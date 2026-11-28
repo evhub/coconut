@@ -925,6 +925,9 @@ line 6''')
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
     assert "x: int = 1\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())" in parse("x: int = 1", "block")
     assert "_coconut_lazy_annotate" not in parse("def f():\n    x: int = 1", "block")  # (function variable annotations aren't stored)
+    # imports that Coconut replaces at runtime (like typing) are only imported normally behind the bare TYPE_CHECKING, since that's all pyright recognizes
+    assert "if TYPE_CHECKING:\n    import typing\nelse:\n" in parse("import typing", "block")
+    assert "if TYPE_CHECKING:\n    import json\nelse:\n" in parse("lazy import json", "block")
     # an explicit from __future__ import annotations turns off lazy annotations
     assert "if not TYPE_CHECKING: _coconut_lazy_annotate_def(f)" not in parse("from __future__ import annotations\ndef f(x: int) -> int = x", "file")
     # TypeVarTuple defaults are only Unpacked when they're starred

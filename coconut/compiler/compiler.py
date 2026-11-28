@@ -4742,9 +4742,10 @@ else:
             module_path = (imp if imp_from is None else imp_from).split(".", 1)
             existing_imp = import_existing.get(module_path[0])
             if existing_imp is not None:
+                # (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
                 return handle_indentation(
                     """
-if _coconut.typing.TYPE_CHECKING:
+if TYPE_CHECKING:
     {raw_import}
 else:
     try:
@@ -4759,7 +4760,7 @@ else:
                 )
         if lazy == "emulated":
             out_lines = [
-                "if _coconut.typing.TYPE_CHECKING:",
+                "if TYPE_CHECKING:",
                 openindent + self.make_import_stmt(imp_from, imp, imp_as, raw=True),
                 closeindent + "else:",
                 openindent,
@@ -4875,7 +4876,7 @@ else:
                 # TODO: we have to do this craziness to get mypy to statically handle the version check
                 stmts.append(
                     handle_indentation("""
-if _coconut.typing.TYPE_CHECKING or _coconut_sys.version_info >= {version_check}:
+if TYPE_CHECKING or _coconut_sys.version_info >= {version_check}:
     {new_imp} {type_ignore}
 else:
     {old_imp}
