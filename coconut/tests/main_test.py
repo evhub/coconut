@@ -146,8 +146,10 @@ imp_issue_dir = os.path.join(os.curdir, "coconut-issue")
 cpython_git = "https://github.com/python/cpython.git"
 cpython_test_dir = os.path.join(cpython, "Lib", "test")
 
-# tests from CPython's test suite of Python's syntax and core semantics, which test_cpython compiles as
-#  Coconut and runs, to test that compiling any Python code as Coconut works and doesn't change what it does
+# tests from the newest Python's test suite of Python's syntax and core semantics, which test_cpython compiles
+#  as Coconut, to test that Coconut supports the newest Python's syntax: on the newest Python, it also runs them,
+#  to test that compiling them as Coconut doesn't change what they do, and on older versions of Python, it
+#  checks that they can be backported (except for syntax that requires a newer target)
 cpython_test_modules = (
     "test_augassign",
     "test_binop",
@@ -222,6 +224,13 @@ cpython_tests_not_run = (
     "test.test_type_params.TestEvaluateFunctions.test_general",
     # Coconut's sequence patterns match strings and iterators until Coconut v4 (#911)
     "test.test_patma",
+)
+
+# bugs in older versions of CPython's compiler that make valid code from the newest Python's tests fail to compile
+#  (other than those that crash it with a SystemError) as (test file, version it was fixed in, error message)
+cpython_compiler_bugs = (
+    # assignment expressions in comprehensions that assign to mangled names declared global
+    ("test_named_expressions.py", (3, 11), "no binding for nonlocal"),
 )
 
 # runs the given tests (sys.argv[2:]) other than those whose ids start with the comma-separated prefixes in sys.argv[1]
@@ -800,14 +809,25 @@ def call_python(args, **kwargs):
     call([sys.executable] + args, **kwargs)
 
 
-def call_coconut(args, **kwargs):
-    """Calls Coconut."""
+def get_coconut_args(args):
+    """Add the default test arguments to the given Coconut arguments."""
     if default_recursion_limit is not None and "--recursion-limit" not in args:
         args = ["--recursion-limit", default_recursion_limit] + args
     if default_stack_size is not None and "--stack-size" not in args:
         args = ["--stack-size", default_stack_size] + args
     if default_jobs is not None and "--jobs" not in args:
         args = ["--jobs", default_jobs] + args
+    return args
+
+
+def get_coconut_cmd(args):
+    """Get the command to call Coconut with the given arguments (and the default test arguments)."""
+    return [sys.executable, "-m", "coconut"] + get_coconut_args(args)
+
+
+def call_coconut(args, **kwargs):
+    """Calls Coconut."""
+    args = get_coconut_args(args)
     if "--mypy" in args and "check_mypy" not in kwargs:
         kwargs["check_mypy"] = True
     if PY26:
@@ -1194,18 +1214,29 @@ def comp_all(args=[], agnostic_target=None, **kwargs):
     comp_non_strict(args, **kwargs)
 
 
+newest_python = supported_py3_vers[-1]
+running_newest_python = sys.version_info[:2] == newest_python
+
+
 def get_cpython_refs():
-    """Get the git refs to try to get CPython's tests for the current Python version from, in order."""
-    major, minor, micro, releaselevel, serial = sys.version_info[:5]
-    tag = "v{major}.{minor}.{micro}".format(major=major, minor=minor, micro=micro)
-    if releaselevel != "final":
-        tag += {"alpha": "a", "beta": "b", "candidate": "rc"}[releaselevel] + str(serial)
-    # (fall back to the version's branch and then main for unreleased versions of Python)
-    return [tag, "{major}.{minor}".format(major=major, minor=minor), "main"]
+    """Get the git refs to try to get the newest Python's tests from, in order.
+
+    Coconut promises to support the newest Python's syntax (backporting it to older targets where possible),
+    so these are always the tests for the newest Python, using the exact version if that's what's running."""
+    refs = []
+    if running_newest_python:
+        major, minor, micro, releaselevel, serial = sys.version_info[:5]
+        tag = "v{major}.{minor}.{micro}".format(major=major, minor=minor, micro=micro)
+        if releaselevel != "final":
+            tag += {"alpha": "a", "beta": "b", "candidate": "rc"}[releaselevel] + str(serial)
+        refs.append(tag)
+    # (fall back to main if the newest Python hasn't been branched yet)
+    refs += ["{major}.{minor}".format(major=newest_python[0], minor=newest_python[1]), "main"]
+    return refs
 
 
 def get_cpython_tests():
-    """Get CPython's tests for the current Python version, compile them as Coconut, and return the ones that exist."""
+    """Get the newest Python's tests from CPython, rename them to .coco, and return the ones that exist."""
     import subprocess
     for ref in get_cpython_refs():
         logger.log_cmd(["git", "clone", "--branch", ref, cpython_git])
@@ -1232,22 +1263,56 @@ def get_cpython_tests():
         elif os.path.isfile(module_path + ".py"):
             py_paths = [module_path + ".py"]
         else:
-            # the test doesn't exist in this version of Python
             continue
         for py_path in py_paths:
             os.rename(py_path, py_path[:-len(".py")] + ".coco")
         found_modules.append(module)
     assert len(found_modules) >= len(cpython_test_modules) // 2, "only found CPython tests " + repr(found_modules)
+    return found_modules
 
+
+def comp_cpython_tests():
+    """Compile the newest Python's tests (from get_cpython_tests) for the newest Python."""
     # (TCO and line number comments change tracebacks, and --no-wrap leaves annotations
     #  unstringified, as they are in Python, all of which some of the tests check)
     #  (and the warnings show lines of the tests that mention errors, so just check the return code)
     call_coconut([cpython_test_dir, "--target", "sys", "--force", "--no-tco", "--no-line-numbers", "--no-wrap"], check_errors=False)
-    return found_modules
+
+
+def backport_cpython_tests():
+    """Compile the newest Python's tests (from get_cpython_tests) for the current (older) Python, and check
+    that the only errors are for syntax that requires a newer target and that what compiles is valid Python."""
+    cmd = get_coconut_cmd([cpython_test_dir, "--target", "sys", "--force"])
+    logger.log_cmd(cmd)
+    stdout, stderr, retcode = call_output(cmd, color=False)
+    out = stdout + stderr
+    print(out)
+    errors = re.findall(r"^\s*(Coconut\w*(?:Error|Exception)):", out, re.MULTILINE)
+    assert all(err == "CoconutTargetError" for err in errors), "compiling the newest Python's tests failed with " + repr(errors)
+    assert retcode == (1 if errors else 0), "Return code not as expected ({retcode}) with errors {errors!r}".format(retcode=retcode, errors=errors)
+
+    import py_compile
+    num_compiled = 0
+    for dirpath, dirnames, filenames in os.walk(cpython_test_dir):
+        for name in filenames:
+            compiled_path = os.path.join(dirpath, name[:-len(".coco")] + ".py")
+            if name.endswith(".coco") and os.path.exists(compiled_path):
+                try:
+                    py_compile.compile(compiled_path, doraise=True)
+                except py_compile.PyCompileError as err:
+                    # some of the newest Python's tests are regression tests for bugs in older
+                    #  versions of CPython's compiler, which still fail to compile them
+                    if err.exc_type_name != "SystemError" and not any(
+                        os.path.basename(compiled_path) == bug_name and sys.version_info < fixed_in and err_has in err.msg
+                        for bug_name, fixed_in, err_has in cpython_compiler_bugs
+                    ):
+                        raise
+                num_compiled += 1
+    assert num_compiled >= len(cpython_test_modules) // 2, "only {n} of the newest Python's tests could be backported".format(n=num_compiled)
 
 
 def run_cpython_tests(modules):
-    """Run the given CPython tests (as compiled by get_cpython_tests)."""
+    """Run the given CPython tests (as compiled by comp_cpython_tests)."""
     call_python(
         ["-c", cpython_test_runner, ",".join(cpython_tests_not_run)] + ["test." + module for module in modules],
         cwd=os.path.join(cpython, "Lib"),
@@ -2082,11 +2147,17 @@ if TEST_ALL:
                     if not PYPY and PY38 and not PY310:
                         install_bbopt()
 
-        # (the tests are for CPython, and many of them only work on the version of CPython they're for)
-        if CPYTHON and PY312:
+        # (the tests are for CPython, and they're always the newest Python's tests, which
+        #  are only run on the newest Python, and backported to older versions of Python)
+        if CPYTHON and not PY2:
             def test_cpython(self):
                 with using_paths(cpython):
-                    run_cpython_tests(get_cpython_tests())
+                    modules = get_cpython_tests()
+                    if running_newest_python:
+                        comp_cpython_tests()
+                        run_cpython_tests(modules)
+                    else:
+                        backport_cpython_tests()
 
         def test_imp_issue(self):
             with using_paths(imp_issue_dir):

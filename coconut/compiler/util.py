@@ -2365,6 +2365,53 @@ def sub_all(inputstr, regexes, replacements):
     return inputstr
 
 
+comp_clause_regex = re.compile(r"\b(async\s+for|for|in|if)\b")
+
+
+def has_nested_async_comp(elem, comp):
+    """Determine if the comprehension with the given element and clauses (both compiled) isn't
+    itself asynchronous but has an asynchronous comprehension nested inside it anywhere other
+    than its first iterable (which is evaluated outside of it), which requires Python 3.11."""
+    # find the comprehension's own clauses (those not inside any brackets)
+    depth = 0
+    last = 0
+    own_clauses = []
+    nested_async_locs = []
+    for match in comp_clause_regex.finditer(comp):
+        for c in comp[last:match.start()]:
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+        last = match.start()
+        kwd = match.group(1).split()[0]
+        if depth == 0:
+            own_clauses.append((kwd, match.start()))
+        elif kwd == "async":
+            nested_async_locs.append(match.start())
+    if any(kwd == "async" for kwd, _ in own_clauses):
+        return False
+    # the first iterable goes from the first own "in" to the next own clause
+    first_in = next((loc for kwd, loc in own_clauses if kwd == "in"), None)
+    first_iter_end = next((loc for kwd, loc in own_clauses if kwd != "in" and first_in is not None and loc > first_in), len(comp))
+    if any(not (first_in is not None and first_in < loc < first_iter_end) for loc in nested_async_locs):
+        return True
+    return any(match.group(1).startswith("async") for match in comp_clause_regex.finditer(elem))
+
+
+def is_same_bracket_level(original, loc1, loc2):
+    """Check if loc2 is inside the same brackets as loc1 (and not nested any deeper), e.g. two type parameters in the same list."""
+    depth = 0
+    for c in original[loc1:loc2]:
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 def same_line(original, loc1, loc2):
     """Check if two locations are on the same line in the original string."""
     return lineno(loc1, original) == lineno(loc2, original)

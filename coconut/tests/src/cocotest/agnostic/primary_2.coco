@@ -989,6 +989,10 @@ def primary_test_2() -> bool:
         pass
     else:
         assert False
+    match 0.25 - +1.75j in 0.25 - 1.75j:
+        pass
+    else:
+        assert False
 
     # parenthesized context managers (Python 3.9+ semantics on every target)
     entered: list = []

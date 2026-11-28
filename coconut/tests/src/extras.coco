@@ -225,11 +225,13 @@ case def f[T]:
         -> parse_with_state("type abc[T,T] = T | T"),
         CoconutSyntaxError,
         err_has=r"""
-cannot reassign type variable 'T' (use explicit '\T' syntax if intended) (line 1)
+duplicate type parameter 'T' (line 1)
   type abc[T,T] = T | T
              ^
         """.strip(),
     )
+    # reassigning a type parameter (e.g. in a comprehension) can't be backported below 3.12
+    assert_raises(-> parse_with_state("type Alias[T] = [T for T in range(3)]"), CoconutTargetError, err_has="--target 3.12")
 
     assert_raises(-> parse_with_state("$"), CoconutParseError)
     assert_raises(-> parse_with_state("@"), CoconutParseError)
@@ -905,6 +907,11 @@ line 6''')
     assert "from __future__ import generator_stop\n" in parse("x: int = 1", "file")
 
     setup(line_numbers=False, target="3.8")
+    # async comprehensions nested in non-async comprehensions need Python 3.11 (except in the first iterable)
+    assert_raises(-> parse("async def f(a, b):\n    return [[i async for i in a] for j in b]"), CoconutTargetError, err_has="--target 3.11")
+    assert parse("async def f(z):\n    return [x for x in [y async for y in z]]")
+    # names declared global can't be annotated, so global type aliases use type comments
+    assert "X = 'int'  # type: _coconut.typing.TypeAlias" in parse("def f():\n    global X\n    type X = int")
     # *Ts in subscripts in types and class bases compiles to Unpack (#662)
     assert "Generic[_coconut.typing.Unpack[Shape]]" in parse("class Array(Generic[*Shape]): pass")
     assert "tuple[int, _coconut.typing.Unpack[Shape]]" in parse("def f(x: tuple[int, *Shape]) -> None: pass")

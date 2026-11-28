@@ -225,6 +225,8 @@ from coconut.compiler.util import (
     manage,
     sub_all,
     same_line,
+    is_same_bracket_level,
+    has_nested_async_comp,
     is_atomic_source,
     AssociativeFlattener,
     get_cache_items_for,
@@ -926,8 +928,9 @@ class Compiler(Grammar, pickleable_obj):
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
         )
-        cls.normal_comp_expr <<= manage(
+        cls.normal_comp_expr <<= handle_and_manage(
             cls.normal_comp_expr_ref,
+            cls.method("normal_comp_expr_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
         )
@@ -4889,9 +4892,33 @@ raise {raise_from_var}
                 from_expr=from_expr,
             )
 
-    def normal_dict_comp_handle(self, tokens):
+    def check_nested_async_comp(self, original, loc, elem, comp):
+        """Check for asynchronous comprehensions nested inside non-asynchronous comprehensions (Python 3.11).
+        Returns an error to return if there is one, otherwise None."""
+        if self.target_info < (3, 11) and has_nested_async_comp(elem, comp):
+            return self.raise_or_wrap_error(
+                CoconutTargetError,
+                "found Python 3.11 asynchronous comprehension nested inside a non-asynchronous comprehension",
+                original,
+                loc,
+                target="311",
+            )
+        return None
+
+    def normal_comp_expr_handle(self, original, loc, tokens):
+        """Process standard list/set/generator comprehensions."""
+        elem, comp = tokens
+        err = self.check_nested_async_comp(original, loc, elem, comp)
+        if err is not None:
+            return err
+        return elem + " " + comp
+
+    def normal_dict_comp_handle(self, original, loc, tokens):
         """Process standard dictionary comprehension."""
         key, val, comp = tokens
+        err = self.check_nested_async_comp(original, loc, key + ": " + val, comp)
+        if err is not None:
+            return err
         # on < 3.9 have to use _coconut.dict since it's different than py_dict
         if self.target_info >= (3, 9):
             return "{" + key + ": " + val + " " + comp + "}"
@@ -4907,7 +4934,7 @@ raise {raise_from_var}
         unpack_var = self.get_temp_var("unpack_item", loc)
         return unpack_var + " " + comp + " for " + unpack_var + " in " + item
 
-    def unpack_dict_comp_handle(self, loc, tokens):
+    def unpack_dict_comp_handle(self, original, loc, tokens):
         """Process PEP 798 dict unpacking in dict comprehensions."""
         item, comp = tokens
         if self.target_info >= (3, 15):
@@ -4916,7 +4943,7 @@ raise {raise_from_var}
         map_var = self.get_temp_var("unpack_mapping", loc)
         key_var = self.get_temp_var("unpack_key", loc)
         unpack_comp = comp + " for " + map_var + " in (" + item + ",) for " + key_var + " in " + map_var + ".keys()"
-        return self.normal_dict_comp_handle([key_var, map_var + "[" + key_var + "]", unpack_comp])
+        return self.normal_dict_comp_handle(original, loc, [key_var, map_var + "[" + key_var + "]", unpack_comp])
 
     def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker=""):
         """Construct a pattern-matching error message (raised unconditionally if check_var is None)."""
@@ -6437,7 +6464,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                 raise CoconutInternalException("invalid TypeVarFunc", TypeVarFunc, "(", name, ")")
         return generics
 
-    def type_alias_stmt_handle(self, tokens):
+    def type_alias_stmt_handle(self, original, loc, tokens):
         """Handle type alias statements."""
         if len(tokens) == 2:
             name, typedef = tokens
@@ -6450,6 +6477,9 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
             return "type " + name + " = " + self.wrap_typedef(typedef, for_py_typedef=True)
+        # names declared global or nonlocal can't be annotated, so use a type comment for them instead
+        elif re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
+            return "".join(paramdefs) + name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
         else:
             return "".join(paramdefs) + self.typed_assign_stmt_handle([
                 name,
@@ -6657,14 +6687,24 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                     # if we're looking at the same position where the typevar was defined,
                     #  then we shouldn't treat this as a typevar, since then it's either
                     #  a reparse of a setname in a typevar, or not a typevar at all
-                    if typevar_info["typevar_locs"].get(name, None) != loc:
+                    typevar_loc = typevar_info["typevar_locs"].get(name, None)
+                    if typevar_loc != loc:
                         if assign:
+                            if typevar_loc is not None and is_same_bracket_level(original, typevar_loc, loc):
+                                return local_raise_or_wrap_error(
+                                    CoconutSyntaxError,
+                                    "duplicate type parameter '{name}'".format(name=name),
+                                    original,
+                                    loc,
+                                )
+                            # type parameters are renamed on targets below 3.12 (the only targets where they're
+                            #  in typevar_info), so they can't be reassigned (e.g. by a comprehension) there
                             return local_raise_or_wrap_error(
-                                CoconutSyntaxError,
-                                "cannot reassign type variable '{name}'".format(name=name),
+                                CoconutTargetError,
+                                "found Python 3.12 reassignment of type parameter '{name}'".format(name=name),
                                 original,
                                 loc,
-                                extra="use explicit '\\{name}' syntax if intended".format(name=name),
+                                target="312",
                             )
                         # note that this is the one case where we return early that isn't an error
                         return typevars[name]

@@ -2120,7 +2120,7 @@ class Grammar(object):
             + comp_it_item
         ) + Optional(comp_iter, default="")
         match_comp_expr_ref = addspace(namedexpr_test + match_comp_for)
-        normal_comp_expr_ref = addspace(namedexpr_test + comp_for)
+        normal_comp_expr_ref = namedexpr_test + comp_for
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
         unpack_comp_expr_ref = star.suppress() + expr + comp_for
@@ -2238,7 +2238,7 @@ class Grammar(object):
         match_dotted_name_const = Forward()
         # Python 3.15 allows a unary plus as well as a unary minus in literal patterns
         match_number_sign = neg_minus | plus.suppress()
-        complex_number = condense(Optional(match_number_sign) + number + (plus | sub_minus) + Optional(neg_minus) + imag_num)
+        complex_number = condense(Optional(match_number_sign) + number + (plus | sub_minus) + Optional(match_number_sign) + imag_num)
         match_const = condense(
             (eq | match_check_equals).suppress() + negable_atom_item
             | string_atom
