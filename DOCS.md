@@ -178,8 +178,8 @@ dest                destination directory for compiled files (defaults to
 --pure                enforce functional programming norms
 --no-tco, --notco     disable tail call optimization
 --no-wrap-types, --nowraptypes
-                      disable wrapping type annotations in strings and turn off 'from __future__
-                      import annotations' behavior
+                      evaluate type annotations eagerly when they're defined (rather than lazily, as in
+                      Python 3.14) and don't wrap type parameter bounds in strings
 -c, --code code       run Coconut passed in as a string (can also be piped into stdin)
 -j, --jobs processes  number of additional processes to use (defaults to 'sys') (0 is no additional
                       processes; 'sys' uses machine default)
@@ -2423,7 +2423,9 @@ Since Coconut syntax is a superset of the latest Python 3 syntax, it supports [P
 
 Since not all supported Python versions support the [`typing`](https://docs.python.org/3/library/typing.html) module, Coconut provides the [`TYPE_CHECKING`](#type_checking) built-in for hiding your `typing` imports and `TypeVar` definitions from being executed at runtime. Coconut will also automatically use [`typing_extensions`](https://pypi.org/project/typing-extensions/) over `typing` objects at runtime when importing them from `typing`, even when they aren't natively supported on the current Python version (this works even if you just do `import typing` and then `typing.<Object>`).
 
-Furthermore, when compiling type annotations to Python 3 versions without [PEP 563](https://www.python.org/dev/peps/pep-0563/) support, Coconut wraps annotation in strings to prevent them from being evaluated at runtime (to avoid this, e.g. if you want to use annotations at runtime, `--no-wrap-types` will disable all wrapping, including via PEP 563 support). On `--target 3.14` and above, `--no-wrap-types` does nothing, since there [PEP 649](https://peps.python.org/pep-0649/) deferred evaluation of annotations is used instead.
+Furthermore, Coconut backports Python 3.14's [lazy evaluation of annotations](https://peps.python.org/pep-0649/) to every target that keeps annotations (for functions, that's any Python 3 target; for classes and modules, it's every target). Annotations aren't evaluated when a function, class, or module is defined, which lets them refer to names that are only defined later, such as a class defined further down; instead, they're evaluated, in the scope where they were written (including names defined in enclosing functions and in class bodies), the first time something accesses `__annotations__` (e.g. [`typing.get_type_hints`](https://docs.python.org/3/library/typing.html#typing.get_type_hints), [`inspect.signature`](https://docs.python.org/3/library/inspect.html#inspect.signature), or [`dataclasses`](https://docs.python.org/3/library/dataclasses.html)). The one difference from Python 3.14 is that an annotation that can't be evaluated yet (e.g. because it refers to a name that hasn't been defined yet) is left as a string, as it would be with [`from __future__ import annotations`](https://peps.python.org/pep-0563/), rather than raising an error, and evaluated again the next time `__annotations__` is accessed; that way, code that accesses annotations early (e.g. `dataclasses` on a class that refers to itself) still works on older versions of Python, which don't have Python 3.14's tools for handling such annotations.
+
+If you'd rather have your annotations stay strings, use `from __future__ import annotations`, which Coconut respects on every target. If you'd rather have them evaluated eagerly when they're defined, as Python 3.13 and earlier do by default, pass `--no-wrap-types`. On `--target 3.14` and above, Python's own lazy annotations are used, so `--no-wrap-types` does nothing.
 
 Additionally, Coconut adds special syntax for making type annotations easier and simpler to write. When inside of a type annotation, Coconut treats certain syntax constructs differently, compiling them to type annotations instead of what they would normally represent. Specifically, Coconut applies the following transformations:
 ```coconut
@@ -3334,7 +3336,7 @@ Additionally, Coconut supports the alternative bounds syntax of `type NewType[T 
 
 Note that the `<:` syntax should only be used for [type bounds](https://peps.python.org/pep-0695/#upper-bound-specification), not [type constraints](https://peps.python.org/pep-0695/#constrained-type-specification)—for type constraints, Coconut style prefers the vanilla Python `:` syntax, which helps to disambiguate between the two cases, as they are functionally different but otherwise hard to tell apart at a glance. This is enforced in `--strict` mode.
 
-_Note that, by default, all type declarations are wrapped in strings to enable forward references and improve runtime performance. If you don't want that—e.g. because you want to use type annotations at runtime—simply pass the `--no-wrap-types` flag._
+_Note that, by default, on targets below 3.12 (where type parameters compile to `TypeVar` calls), the bounds, constraints, and defaults of type parameters are wrapped in strings to enable forward references (much like Python 3.12 evaluates them lazily). If you don't want that, simply pass the `--no-wrap-types` flag._
 
 ##### PEP 695 Docs
 

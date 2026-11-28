@@ -101,7 +101,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     reiterables = abc.Sequence, abc.Mapping, abc.Set
     fmappables = list, tuple, dict, set, frozenset, bytes, bytearray
     abc.Sequence.register(collections.deque)
-    Ellipsis, NotImplemented, NotImplementedError, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, str, sum, super, tuple, vars, zip, repr, print{comma_bytearray} = Ellipsis, NotImplemented, NotImplementedError, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}{comma_bytearray}
+    Ellipsis, NotImplemented, NotImplementedError, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, str, sum, super, tuple, vars, zip, repr, print{comma_bytearray} = Ellipsis, NotImplemented, NotImplementedError, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}{comma_bytearray}
     str_like_types = str, bytes, bytearray
     class case_data{object}:
         """Base class of the base classes of all case data types."""
@@ -1885,6 +1885,200 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
 def _coconut_mark_as_match(base_func):{COMMENT._coconut_is_match_is_used_above_and_in_main_coco}
     base_func._coconut_is_match = True
     return base_func
+class _coconut_annotation_scope{object}:
+    """The names (other than globals) that a _coconut_lazy_annotations can evaluate its annotations with."""
+    __slots__ = ("classdict", "closure")
+    def __init__(self, classdict, closure):
+        self.classdict = classdict
+        self.closure = closure
+    def __getitem__(self, name):
+        if self.classdict is not None and name in self.classdict:
+            return self.classdict[name]
+        thunk = self.closure.get(name)
+        if thunk is not None:
+            try:
+                return thunk()
+            except _coconut.NameError:
+                pass
+        raise _coconut.KeyError(name)
+class _coconut_lazy_annotations(_coconut_py_dict):
+    # (this has to be the builtin dict, since Coconut's dict on older Pythons treats all dicts as instances of it)
+    """The __annotations__ of a function, class, or module, which (as in Python 3.14) are only evaluated when they're accessed.
+
+    Each annotation starts out as its source string (as with from __future__ import annotations) and is evaluated,
+    in the scope it was defined in, when the annotations are first accessed; any annotation that can't be evaluated yet
+    (e.g. because it refers to a name that hasn't been defined yet) stays a string until they're accessed again."""
+    __slots__ = ("_coconut_pending", "_coconut_globals", "_coconut_classdict", "_coconut_closure")
+    def __init__(self, annotations, globals, classdict=None, closure=None):
+        _coconut_py_dict.__init__(self)
+        self._coconut_pending = _coconut.set()
+        self._coconut_globals = globals
+        self._coconut_classdict = classdict
+        self._coconut_closure = {{}} if closure is None else _coconut.dict(closure)
+        for name, value in _coconut.dict(annotations).items():
+            self[name] = value
+    def _coconut_evaluate(self):
+        if not self._coconut_pending:
+            return
+        # (clearing pending first keeps annotations that access these annotations from recursing)
+        pending, self._coconut_pending = self._coconut_pending, _coconut.set()
+        scope = _coconut_annotation_scope(self._coconut_classdict, self._coconut_closure)
+        for name in pending:
+            source = _coconut_py_dict.get(self, name)
+            if not _coconut.isinstance(source, (_coconut.str, _coconut_py_str)):
+                continue
+            try:
+                value = _coconut.eval(source, self._coconut_globals, scope)
+            except _coconut.Exception:
+                self._coconut_pending.add(name)
+            else:
+                _coconut_py_dict.__setitem__(self, name, value)
+    def __setitem__(self, name, value):
+        _coconut_py_dict.__setitem__(self, name, value)
+        if _coconut.isinstance(value, (_coconut.str, _coconut_py_str)):
+            self._coconut_pending.add(name)
+        else:
+            self._coconut_pending.discard(name)
+    def __delitem__(self, name):
+        _coconut_py_dict.__delitem__(self, name)
+        self._coconut_pending.discard(name)
+    def __getitem__(self, name):
+        self._coconut_evaluate()
+        return _coconut_py_dict.__getitem__(self, name)
+    def get(self, name, default=None):
+        self._coconut_evaluate()
+        return _coconut_py_dict.get(self, name, default)
+    def __iter__(self):
+        self._coconut_evaluate()
+        return _coconut_py_dict.__iter__(self)
+    def keys(self):
+        self._coconut_evaluate()
+        return _coconut_py_dict.keys(self)
+    def values(self):
+        self._coconut_evaluate()
+        return _coconut_py_dict.values(self)
+    def items(self):
+        self._coconut_evaluate()
+        return _coconut_py_dict.items(self)
+    def copy(self):
+        self._coconut_evaluate()
+        return _coconut.dict(_coconut_py_dict.items(self))
+    def __eq__(self, other):
+        self._coconut_evaluate()
+        if _coconut.isinstance(other, _coconut_lazy_annotations):
+            other._coconut_evaluate()
+        return _coconut_py_dict.__eq__(self, other)
+    def __ne__(self, other):
+        return not self.__eq__(other)
+    __hash__ = None
+    def __repr__(self):
+        self._coconut_evaluate()
+        return _coconut_py_dict.__repr__(self)
+    def __reduce__(self):
+        return (_coconut.dict, (self.copy(),))
+    def update(self, *args, **kwargs):
+        for name, value in _coconut.dict(*args, **kwargs).items():
+            self[name] = value
+    def setdefault(self, name, default=None):
+        if name not in self:
+            self[name] = default
+        return self[name]
+    def pop(self, name, *default):
+        self._coconut_evaluate()
+        self._coconut_pending.discard(name)
+        return _coconut_py_dict.pop(self, name, *default)
+    def popitem(self):
+        self._coconut_evaluate()
+        name, value = _coconut_py_dict.popitem(self)
+        self._coconut_pending.discard(name)
+        return name, value
+    def clear(self):
+        _coconut_py_dict.clear(self)
+        self._coconut_pending.clear()
+def _coconut_lazy_annotate_def(obj, classdict=None, closure=None):
+    """Make the annotations of the function that obj was defined as (which may have been decorated) lazy (see _coconut_lazy_annotations)."""
+    # (this should never break code that worked when annotations were strings, whatever obj is)
+    try:
+        # find the original function, keeping track of everything in between, which may share its annotations
+        chain = []
+        func = obj
+        while func is not None and _coconut.len(chain) < 64:
+            chain.append(func)
+            if _coconut.hasattr(func, "__code__"):
+                break
+            if _coconut.isinstance(func, _coconut.property):
+                for accessor in (func.fget, func.fset, func.fdel):
+                    if accessor is not None:
+                        _coconut_lazy_annotate_def(accessor, classdict, closure)
+                return
+            # (classmethods and staticmethods have __func__, and functools.wraps sets __wrapped__)
+            func = _coconut.getattr(func, "__func__", None) or _coconut.getattr(func, "__wrapped__", None)
+        else:
+            return
+        annotations = _coconut.getattr(func, "__annotations__", None)
+        if not annotations or _coconut.isinstance(annotations, _coconut_lazy_annotations):
+            return
+        lazy_annotations = _coconut_lazy_annotations(annotations, func.__globals__, classdict, closure)
+        for item in chain:
+            if _coconut.getattr(item, "__annotations__", None) is annotations:
+                try:
+                    item.__annotations__ = lazy_annotations
+                except _coconut.Exception:
+                    pass
+    except _coconut.Exception:
+        pass
+class _coconut_lazy_annotations_hook{object}:
+    """Make the annotations of the class this is defined in lazy once the class is created (see _coconut_lazy_annotate_namespace)."""
+    __slots__ = ("globals", "closure")
+    def __init__(self, globals, closure=None):
+        self.globals = globals
+        self.closure = closure
+    def __set_name__(self, owner, name):
+        _coconut_type.__delattr__(owner, name)
+        try:
+            annotations = owner.__annotations__
+        except _coconut.Exception:
+            return
+        if annotations and not _coconut.isinstance(annotations, _coconut_lazy_annotations):
+            owner.__annotations__ = _coconut_lazy_annotations(annotations, self.globals, owner.__dict__, self.closure)
+def _coconut_lazy_annotate_func(annotate, globals):
+    """Make the annotations returned by the given module __annotate__ function lazy (see _coconut_lazy_annotate_namespace)."""
+    def __annotate__(format):
+        annotations = annotate(format)
+        if format == 1 and annotations and not _coconut.isinstance(annotations, _coconut_lazy_annotations):
+            annotations = _coconut_lazy_annotations(annotations, globals)
+        return annotations
+    __annotate__._coconut_is_lazy = True
+    return __annotate__
+def _coconut_lazy_annotate_namespace(namespace, globals, closure=None):
+    """Make the __annotations__ of the class or module with the given namespace lazy (see _coconut_lazy_annotations),
+    along with the annotations of the functions defined directly in it, if it's a class."""
+    classdict = None if namespace is globals else namespace
+    annotations = namespace.get("__annotations__")
+    if _coconut.isinstance(annotations, _coconut_lazy_annotations):
+        if closure:
+            annotations._coconut_closure.update(closure)
+    elif annotations is not None:
+        namespace["__annotations__"] = _coconut_lazy_annotations(annotations, globals, classdict, closure)
+    # on Python 3.14+, code compiled for older targets might still have string-wrapped annotations that use __annotate__
+    elif _coconut_sys.version_info >= (3, 14):
+        if classdict is not None:
+            # the class's __annotate__ only exists once the class has been created
+            namespace["_coconut_lazy_annotations_hook"] = _coconut_lazy_annotations_hook(globals, closure)
+        elif "__annotate__" in namespace and not _coconut.getattr(namespace["__annotate__"], "_coconut_is_lazy", False):
+            namespace["__annotate__"] = _coconut_lazy_annotate_func(namespace["__annotate__"], globals)
+    qualname = namespace.get("__qualname__")
+    if classdict is not None and qualname is not None:
+        for value in _coconut.tuple(namespace.values()):
+            try:
+                defined = value
+                if _coconut.isinstance(defined, _coconut.property):
+                    defined = defined.fget or defined.fset or defined.fdel
+                defined_qualname = _coconut.getattr(defined, "__qualname__", None) or _coconut.getattr(_coconut.getattr(defined, "__func__", None), "__qualname__", None)
+            except _coconut.Exception:
+                continue
+            if _coconut.isinstance(defined_qualname, _coconut.str) and defined_qualname.startswith(qualname + ".") and "." not in defined_qualname[_coconut.len(qualname) + 1:]:
+                _coconut_lazy_annotate_def(value, classdict, closure)
 def addpattern(base_func, *add_funcs, **kwargs):
     """Decorator to add new cases to a pattern-matching function (where the new case is checked last).
 

@@ -3262,6 +3262,7 @@ class Grammar(object):
         start_f_str_regex = compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
         start_f_str_regex_len = 5
         yield_start_regex = compile_regex(r"\s*yield\b")
+        simple_name_regex = compile_regex(r"[^\W\d]\w*$", re.U)
         # (e.g. import a.b after import a just binds a to the same module again)
         reimport_line_regex = compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
 

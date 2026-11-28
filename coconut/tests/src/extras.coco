@@ -905,8 +905,28 @@ line 6''')
     # with --no-wrap, an explicit from __future__ import annotations is kept, since it changes what annotations do
     assert "from __future__ import generator_stop, annotations\n" in parse("from __future__ import annotations\nx: int = 1", "file")
     assert "from __future__ import generator_stop\n" in parse("x: int = 1", "file")
+    # with --no-wrap, annotations are evaluated eagerly
+    assert "_coconut_lazy_annotate" not in parse("def f(x: int) -> int = x", "block")
+    assert "_coconut_lazy_annotate" not in parse("class C:\n    x: int = 1", "block")
 
     setup(line_numbers=False, target="3.8")
+    # lazy annotations (the after-def install is hidden from type checkers, which treat decorated methods differently)
+    assert "\nif not TYPE_CHECKING: _coconut_lazy_annotate_def(f)\n" in parse("def f(x: int) -> int = x", "block")
+    assert "_coconut_lazy_annotate" not in parse("def f(x) = x", "block")
+    assert "_coconut_lazy_annotate" not in parse("match def f(x is int) = x", "block")
+    nested_lazy = parse("def f(T):\n    def g(x: T) -> None: pass\n    return g", "block")
+    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T, "None": lambda: None})' not in nested_lazy  # (None is a keyword)
+    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in nested_lazy, nested_lazy
+    method_lazy = parse("class C:\n    def m(self) -> int = 1", "block")
+    assert "_coconut_lazy_annotate_def" not in method_lazy
+    assert "    _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())\n" in method_lazy
+    assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())" not in parse("class C:\n    def m(self) = 1", "block")
+    class_in_func_lazy = parse("def f(T):\n    class C:\n        x: T\n    return C", "block")
+    assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
+    assert "x: int = 1\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())" in parse("x: int = 1", "block")
+    assert "_coconut_lazy_annotate" not in parse("def f():\n    x: int = 1", "block")  # (function variable annotations aren't stored)
+    # an explicit from __future__ import annotations turns off lazy annotations
+    assert "if not TYPE_CHECKING: _coconut_lazy_annotate_def(f)" not in parse("from __future__ import annotations\ndef f(x: int) -> int = x", "file")
     # TypeVarTuple defaults are only Unpacked when they're starred
     assert "TypeVarTuple(\"_coconut_typevar_Ts_0\", default='int')" in parse("def f[*Ts = int](): pass")
     assert "default=_coconut.typing.Unpack['tuple[int]']" in parse("def f[*Ts = *tuple[int]](): pass")
@@ -971,6 +991,16 @@ line 6''')
         exec(parse("class SingleConstraint[T: (int,)]: pass", "exec"), single_constraint_vars)
         single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
         assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+
+    setup(line_numbers=False, target="3.6")
+    # below 3.7, annotations are wrapped in strings, which lazy annotations have to look inside for closure variables
+    assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in parse("def f(T):\n    def g(x: T) -> T = x\n    return g", "block")
+    assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in parse("def f(T):\n    class C:\n        def m(self) -> T = 1\n    return C", "block")
+
+    setup(line_numbers=False, target="3.14")
+    # annotations are natively lazy on 3.14
+    assert "_coconut_lazy_annotate" not in parse("def f(x: int) -> int = x", "block")
+    assert "_coconut_lazy_annotate" not in parse("class C:\n    x: int = 1", "block")
 
     setup(line_numbers=False, target="3.11")
     assert parse("a[x, *y]")

@@ -131,6 +131,12 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
     if sys.version_info >= (3,):
         from .builtins_typing_test import builtins_typing_test
         assert builtins_typing_test() is True
+        # annotations are only lazy on Python 3.14+ or when they're not evaluated eagerly with --no-wrap
+        def lazy_annotations_probe(x: int) -> None:
+            pass
+        if sys.version_info >= (3, 14) or type(lazy_annotations_probe.__annotations__).__name__ == "_coconut_lazy_annotations":
+            from .lazy_annotations_test import lazy_annotations_test
+            assert lazy_annotations_test() is True
 
     print_dot()  # .........
     from .non_strict_test import non_strict_test

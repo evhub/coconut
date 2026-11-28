@@ -227,6 +227,9 @@ from coconut.compiler.util import (
     same_line,
     is_same_bracket_level,
     has_nested_async_comp,
+    split_def_annotations,
+    get_annotation_names,
+    add_stmt_to_end_of_block,
     is_atomic_source,
     AssociativeFlattener,
     get_cache_items_for,
@@ -711,6 +714,8 @@ class Compiler(Grammar, pickleable_obj):
         self.star_import = False
         # whether from __future__ import annotations has to be added to the header
         self.future_annotations = False
+        # whether the code explicitly does from __future__ import annotations (which turns off lazy annotations)
+        self.explicit_future_annotations = False
         self.kept_lines = []
         self.num_lines = 0
         self.original_lines = ()
@@ -1509,6 +1514,11 @@ class Compiler(Grammar, pickleable_obj):
     def target_info(self):
         """Return information on the current target as a version tuple."""
         return get_target_info(self.target)
+
+    @property
+    def lazy_annotations(self):
+        """Whether to backport Python 3.14's lazy annotations (rather than leaving them as strings or evaluating them eagerly)."""
+        return self.target_info < (3, 14) and not self.no_wrap and not self.explicit_future_annotations
 
     def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, **kwargs):
         """Generate an error of the specified type."""
@@ -2975,7 +2985,41 @@ else:
         func_code = "".join(lines)
         return func_code, tco, tre
 
-    def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda):
+    def compiled_annotation_source(self, annotation):
+        """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
+        source = self.reformat(annotation.strip(), ignore_errors=True).strip()
+        # below 3.7 (where there's no from __future__ import annotations) we wrap all function annotations in strings
+        if self.target_info < (3, 7) and not self.no_wrap:
+            try:
+                unwrapped = ast.literal_eval(source)
+            except (ValueError, SyntaxError):
+                pass
+            else:
+                if isinstance(unwrapped, (str, py_str)):
+                    source = unwrapped
+        return source
+
+    def def_lazy_annotations(self, def_stmt):
+        """Get the annotations of the given (compiled) def statement if they should be made lazy, otherwise None."""
+        # (Python 2 doesn't have function annotations, so they're type comments there)
+        if not self.lazy_annotations or self.target_info < (3,):
+            return None
+        return split_def_annotations(def_stmt) or None
+
+    def annotation_closure_names(self, annotations):
+        """Get the names that the given (compiled) annotations might use from the functions they're in."""
+        closure_names = []
+        for annotation in annotations:
+            for name in get_annotation_names(self.compiled_annotation_source(annotation)):
+                if name not in closure_names:
+                    closure_names.append(name)
+        return closure_names
+
+    def closure_dict_str(self, closure_names):
+        """Get the code for the closure dictionary that lazy annotations use to look up the given names."""
+        return "{" + ", ".join('"' + name + '": lambda: ' + name for name in closure_names) + "}"
+
+    def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False)):
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions."""
         raw_lines = list(literal_lines(funcdef, True))
@@ -3262,6 +3306,21 @@ def {mock_var}({mock_paramdef}):
         if is_match_func:
             decorators += "@_coconut_mark_as_match\n"  # binds most tightly
 
+        # backport Python 3.14's lazy annotations once the function is defined (and decorated)
+        #  (functions defined directly in class bodies get them from _coconut_lazy_annotate_namespace in classdef_handle;
+        #  this has to be after decorating and not a decorator itself, since type checkers treat decorated methods differently)
+        lazy_annotate_stmt = ""
+        in_class_body, in_function = annotation_scope
+        lazy_annotations = None if is_match_func or in_class_body or func_name is None else self.def_lazy_annotations(def_stmt)
+        if lazy_annotations is not None:
+            closure_names = self.annotation_closure_names(lazy_annotations) if in_function else []
+            lazy_annotate_stmt = (
+                "if not TYPE_CHECKING: _coconut_lazy_annotate_def("
+                + func_name
+                + (", None, " + self.closure_dict_str(closure_names) if closure_names else "")
+                + ")\n"
+            )
+
         # handle typed case def functions (must happen before decorators are cleared out)
         type_code = None
         if typed_case_def:
@@ -3395,6 +3454,11 @@ else:
             ]
 
         internal_assert(not decorators, "unhandled decorators", decorators)
+        if lazy_annotate_stmt:
+            # the function might not end in a newline if it ends in a dedent
+            if not out[-1].endswith("\n"):
+                out.append("\n")
+            out.append(lazy_annotate_stmt)
         return "".join(out)
 
     def modify_add_code_before(self, add_code_before_names, code_modifier):
@@ -3446,7 +3510,7 @@ else:
             # look for functions
             if line.startswith(funcwrapper):
                 func_id = int(assert_remove_prefix(line, funcwrapper))
-                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda = self.get_ref("func", func_id)
+                original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope = self.get_ref("func", func_id)
 
                 # process inner code (we use tempsep to tell what was newly added before the funcdef)
                 decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, **kwargs)
@@ -3459,7 +3523,7 @@ else:
                     bef_ind,
                     pre_funcdef,
                     func_indent,
-                    self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda),
+                    self.proc_funcdef(original, loc, decorators, func_code, is_async, in_method, is_stmt_lambda, annotation_scope),
                     func_dedent,
                     aft_ind,
                 ]
@@ -4088,6 +4152,18 @@ while True:
 
         if not classlist_toks and not self.target.startswith("3"):
             base_classes.append("_coconut.object")
+
+        # backport Python 3.14's lazy annotations
+        cls_context = self.current_parsing_context("class")
+        if self.lazy_annotations and cls_context is not None and cls_context.get("lazy_annotations"):
+            closure_names = cls_context.get("lazy_annotation_closure_names", [])
+            body = add_stmt_to_end_of_block(
+                body,
+                "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
+                + (", " + self.closure_dict_str(closure_names) if closure_names else "")
+                + ")"
+                + (self.type_ignore_comment() if closure_names else ""),
+            )
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -4842,14 +4918,12 @@ else:
         if imp_from == "__future__":
             if lazy:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import from __future__", original, loc)
-            # the header only does from __future__ import annotations when annotations
-            #  aren't already lazy (below 3.14) and when they're being wrapped (not --no-wrap)
-            if (
-                "annotations" in get_imported_names(imports)[0]
-                and (self.no_wrap or self.target_info >= (3, 14))
-                and self.target_info >= (3, 7)
-            ):
-                self.future_annotations = True
+            # from __future__ import annotations turns annotations into strings (rather than lazily evaluating them),
+            #  which the header only does itself when it's backporting lazy annotations (on 3.7 through 3.13)
+            if "annotations" in get_imported_names(imports)[0]:
+                self.explicit_future_annotations = True
+                if (self.no_wrap or self.target_info >= (3, 14)) and self.target_info >= (3, 7):
+                    self.future_annotations = True
             else:
                 self.strict_err_or_warn("unnecessary from __future__ import (Coconut does these automatically)", original, loc, noqa_able=True)
             return ""
@@ -5466,7 +5540,16 @@ def {builder_name}({expr_setnames_str}):
         addpattern_match = self.addpattern_def_regex.match(funcdef)
         if addpattern_match:
             self.addpattern_def_locs[addpattern_match.group(1)].add(loc)
-        return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda)) + "\n"
+        # determine whether the function is defined directly in a class body and whether it's inside another function
+        #  (statement lambdas are also parsed in their own function parsing context)
+        func_context = self.current_parsing_context("func", {})
+        annotation_scope = (func_context.get("in_class_body", False), func_context.get("in_function", False))
+        # functions defined directly in class bodies get lazy annotations from the class (see classdef_handle)
+        if annotation_scope[0]:
+            def_annotations = self.def_lazy_annotations(next(literal_lines(funcdef, True), ""))
+            if def_annotations is not None:
+                self.mark_class_lazy_annotations(self.annotation_closure_names(def_annotations), in_function=annotation_scope[1])
+        return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda, annotation_scope)) + "\n"
 
     def await_expr_handle(self, original, loc, tokens):
         """Check for Python 3.5 await expression."""
@@ -5585,12 +5668,15 @@ def {builder_name}({expr_setnames_str}):
         else:
             raise CoconutInternalException("invalid variable type annotation tokens", tokens)
 
+        # (only annotations of simple names are stored in __annotations__)
+        stores_annotation = self.simple_name_regex.match(name) is not None
+
         if self.target_info >= (3, 6):
-            return name + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + ("" if value is None else " = " + value)
+            out = name + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + ("" if value is None else " = " + value)
         else:
             if name.startswith("(") and name.endswith(")"):
                 name = name[1:-1]
-            return handle_indentation(
+            out = handle_indentation(
                 '''
 {name} = {value}{comment}
 if "__annotations__" not in _coconut.locals():
@@ -5606,6 +5692,38 @@ __annotations__["{name}"] = {annotation}
                 annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
                 type_ignore=self.type_ignore_comment(),
             )
+
+        # backport Python 3.14's lazy annotations for classes and modules
+        #  (functions don't store the annotations of their variables)
+        if self.lazy_annotations and stores_annotation:
+            scope_kind = self.annotation_scope_kind()
+            if scope_kind == "module":
+                out += "\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())"
+            elif scope_kind == "class":
+                self.mark_class_lazy_annotations(
+                    get_annotation_names(self.reformat(typedef, ignore_errors=True)),
+                    in_function=bool(self.parsing_context["func"]),
+                )
+        return out
+
+    def mark_class_lazy_annotations(self, annotation_names, in_function):
+        """Mark the current class (inside a function if in_function) as needing lazy annotations that use the given names."""
+        cls_context = self.current_parsing_context("class")
+        internal_assert(cls_context is not None, "lazy annotations outside of a class body")
+        cls_context["lazy_annotations"] = True
+        # classes inside functions can use the functions' variables in their annotations
+        if in_function:
+            closure_names = cls_context.setdefault("lazy_annotation_closure_names", [])
+            for name in annotation_names:
+                if name not in closure_names:
+                    closure_names.append(name)
+
+    def annotation_scope_kind(self):
+        """Determine whether variable annotations here are in a "class" body, at "module" level, or in a "function"."""
+        cls_context = self.current_parsing_context("class")
+        if cls_context is not None:
+            return "function" if cls_context["in_method"] else "class"
+        return "function" if self.parsing_context["func"] else "module"
 
     def with_stmt_handle(self, tokens):
         """Process with statements."""
@@ -6625,6 +6743,9 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
     def func_manage(self, original, loc, item):
         """Manage the function parsing context."""
         cls_context = self.current_parsing_context("class")
+        # whether the function is defined directly in a class body, and inside of another function
+        in_class_body = cls_context is not None and not cls_context["in_method"]
+        in_function = bool(self.parsing_context["func"])
         if cls_context is not None:
             in_method, cls_context["in_method"] = cls_context["in_method"], True
         func_name_match = self.funcdef_name_regex.search(original, loc)
@@ -6632,7 +6753,11 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             # handles support for function type variables and opens a new scope
             with self.scope_manage():
                 with self.add_to_parsing_context({
-                    "func": {"name": func_name_match.group(1) if func_name_match else None},
+                    "func": {
+                        "name": func_name_match.group(1) if func_name_match else None,
+                        "in_class_body": in_class_body,
+                        "in_function": in_function,
+                    },
                 }):
                     yield
         finally:

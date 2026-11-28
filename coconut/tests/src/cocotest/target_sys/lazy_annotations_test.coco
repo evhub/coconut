@@ -1,0 +1,150 @@
+"""Tests for Coconut's backport of Python 3.14's lazy annotations.
+
+This is only imported when annotations are lazy (so not with --no-wrap below Python 3.14),
+since it uses names in annotations before they're defined."""
+
+import sys
+import typing
+import functools
+import dataclasses
+
+
+# forward references
+def fwd(x: Later) -> Later = x
+
+class Later:
+    pass
+
+mod_var: Later = Later()
+
+
+# annotations that can't be evaluated yet stay strings until they can be (below Python 3.14)
+def not_yet(x: NotYet) -> None:
+    pass
+
+not_yet_before: typing.Any
+if sys.version_info < (3, 14):
+    not_yet_before = not_yet.__annotations__["x"]
+else:
+    not_yet_before = "NotYet"  # (Python 3.14 raises a NameError instead)
+
+class NotYet:
+    pass
+
+
+# methods can use names from the class body
+def method_deco(func) = functools.wraps(func)(def (*args) -> func(*args))
+
+class WithClassNames:
+    class U:
+        pass
+    class V:
+        pass
+    y: U
+    def m(self) -> U = self.U()
+    @property
+    def p(self) -> V = self.V()
+    @p.setter
+    def p(self, val: V) -> None:
+        pass
+    @staticmethod
+    def s(x: V) -> V = x
+    @classmethod
+    def c(cls, x: V) -> V = x
+    @method_deco
+    def d(self, x: V) -> V = x
+    class Nested:
+        class W:
+            pass
+        def n(self) -> W = self.W()
+
+
+# closures, including in classes in functions, and with decorators
+def make_closures() -> typing.Any:
+    class Local:
+        pass
+    class Inner:
+        z: Local
+        def m(self, x: Local) -> Local = x
+        @staticmethod
+        def s() -> Local = Local()
+    def deco(func) = functools.wraps(func)(def (*args) -> func(*args))
+    @deco
+    def wrapped(x: Local) -> Local = x
+    def inner(x: Local, y: typing.List[Local] = []) -> None:
+        pass
+    copyclosure def cc(x: Local) -> Local = x
+    return Local, Inner, inner, wrapped, cc
+
+
+# other kinds of functions
+async def async_func(x: Later) -> Later = x
+
+class Holder:
+    dotted: typing.ClassVar[typing.Callable[..., typing.Any]]
+
+def Holder.dotted(x: Later) -> Later = x
+
+stmt_lambda = def (x: Later) -> x
+
+def tco_func(n: int) -> int = n if n <= 0 else tco_func(n - 1)
+
+
+# dataclasses need to see typing.ClassVar
+@dataclasses.dataclass
+class DC:
+    cv: typing.ClassVar[int] = 1
+    f: int = 2
+
+
+def lazy_annotations_test() -> bool:
+    """Test that annotations are evaluated lazily, as in Python 3.14."""
+    assert fwd.__annotations__ == {"x": Later, "return": Later}, fwd.__annotations__
+    assert fwd.__annotations__ is fwd.__annotations__
+    assert typing.get_type_hints(fwd) == {"x": Later, "return": Later}
+    mod_annotations = sys.modules[__name__].__annotations__
+    assert mod_annotations["mod_var"] is Later, mod_annotations
+    assert mod_annotations["not_yet_before"] is typing.Any, mod_annotations
+
+    assert not_yet_before == "NotYet", not_yet_before
+    assert not_yet.__annotations__["x"] is NotYet, not_yet.__annotations__
+
+    U, V, W = WithClassNames.U, WithClassNames.V, WithClassNames.Nested.W
+    assert WithClassNames.__annotations__ == {"y": U}, WithClassNames.__annotations__
+    assert WithClassNames.m.__annotations__ == {"return": U}, WithClassNames.m.__annotations__
+    assert WithClassNames.p.fget.__annotations__ == {"return": V}, WithClassNames.p.fget.__annotations__  # type: ignore
+    assert WithClassNames.p.fset.__annotations__ == {"val": V, "return": None}, WithClassNames.p.fset.__annotations__  # type: ignore
+    assert WithClassNames.s.__annotations__ == {"x": V, "return": V}, WithClassNames.s.__annotations__
+    assert WithClassNames.c.__annotations__ == {"x": V, "return": V}, WithClassNames.c.__annotations__
+    assert WithClassNames.__dict__["c"].__func__.__annotations__ == {"x": V, "return": V}
+    assert WithClassNames.d.__annotations__ == {"x": V, "return": V}, WithClassNames.d.__annotations__
+    assert WithClassNames.Nested.n.__annotations__ == {"return": W}, WithClassNames.Nested.n.__annotations__
+
+    Local, Inner, inner, wrapped, cc = make_closures()
+    assert Inner.__annotations__ == {"z": Local}, Inner.__annotations__
+    assert Inner.m.__annotations__ == {"x": Local, "return": Local}, Inner.m.__annotations__
+    assert Inner.s.__annotations__ == {"return": Local}, Inner.s.__annotations__
+    assert inner.__annotations__ == {"x": Local, "y": typing.List[Local], "return": None}, inner.__annotations__  # type: ignore
+    assert wrapped.__annotations__ == {"x": Local, "return": Local}, wrapped.__annotations__
+    assert cc.__annotations__ == {"x": Local, "return": Local}, cc.__annotations__
+
+    assert async_func.__annotations__ == {"x": Later, "return": Later}, async_func.__annotations__
+    assert Holder.__annotations__ == {"dotted": typing.ClassVar[typing.Callable[..., typing.Any]]}, Holder.__annotations__
+    assert Holder.dotted.__annotations__ == {"x": Later, "return": Later}, Holder.dotted.__annotations__
+    assert stmt_lambda.__annotations__ == {"x": Later}, stmt_lambda.__annotations__
+    assert tco_func.__annotations__ == {"n": int, "return": int}, tco_func.__annotations__
+
+    assert [field.name for field in dataclasses.fields(DC)] == ["f"], dataclasses.fields(DC)
+
+    # string annotations stay strings, like in Python 3.14
+    def str_annotations(a: "Later", b: 1 + 1) -> None:  # type: ignore
+        pass
+    assert str_annotations.__annotations__ == {"a": "Later", "b": 2, "return": None}, str_annotations.__annotations__
+
+    # copying and pickling give normal dicts
+    copied = fwd.__annotations__.copy()
+    assert type(copied).__name__ != "_coconut_lazy_annotations", type(copied)
+    assert copied == {"x": Later, "return": Later}
+    assert dict(fwd.__annotations__) == {"x": Later, "return": Later}
+
+    return True

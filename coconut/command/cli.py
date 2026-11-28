@@ -204,7 +204,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--no-wrap-types", "--nowraptypes",
     action="store_true",
-    help="disable wrapping type annotations in strings and turn off 'from __future__ import annotations' behavior",
+    help="evaluate type annotations eagerly when they're defined (rather than lazily, as in Python 3.14) and don't wrap type parameter bounds in strings",
 )
 
 arguments.add_argument(

@@ -177,6 +177,7 @@ bytes = _builtins.bytes
 dict = _builtins.dict
 dir = _builtins.dir
 enumerate = _builtins.enumerate
+eval = _builtins.eval
 filter = _builtins.filter
 float = _builtins.float
 frozenset = _builtins.frozenset

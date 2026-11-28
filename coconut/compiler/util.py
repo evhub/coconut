@@ -2399,6 +2399,107 @@ def has_nested_async_comp(elem, comp):
     return any(match.group(1).startswith("async") for match in comp_clause_regex.finditer(elem))
 
 
+def split_at_top_level(text, seps, start=0, stop_at=None):
+    """Split text (from start) at the given separators where they're not inside any brackets.
+    Stops at the first stop_at character not inside any brackets (or the end), returning (parts, index of stop)."""
+    parts = []
+    depth = 0
+    part_start = start
+    i = start
+    while i < len(text):
+        c = text[i]
+        if depth == 0 and stop_at is not None and c in stop_at:
+            break
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and c in seps:
+            parts.append(text[part_start:i])
+            part_start = i + 1
+        i += 1
+    parts.append(text[part_start:i])
+    return parts, i
+
+
+def find_top_level_assign(text):
+    """Find the index of the first = in text that's an assignment (not ==, <=, etc.) and not inside any brackets, or -1."""
+    depth = 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif (
+            depth == 0
+            and c == "="
+            and text[i + 1:i + 2] != "="
+            and (i == 0 or text[i - 1] not in "=<>!:")
+        ):
+            return i
+    return -1
+
+
+def split_def_annotations(def_stmt):
+    """Get the (compiled) text of the parameter and return annotations of the given (compiled) def statement."""
+    # find the parameter list, skipping over any type parameters
+    _, params_start = split_at_top_level(def_stmt, (), stop_at="(")
+    if params_start >= len(def_stmt):
+        return []
+    params, params_end = split_at_top_level(def_stmt, ",", start=params_start + 1, stop_at=")")
+    annotations = []
+    for param in params:
+        param_match = re.match(r"\s*\**\s*\w+\s*:", param)
+        if param_match:
+            annotation = param[param_match.end():]
+            assign_index = find_top_level_assign(annotation)
+            if assign_index != -1:
+                annotation = annotation[:assign_index]
+            annotations.append(annotation)
+    rest = def_stmt[params_end + 1:].lstrip()
+    if rest.startswith("->"):
+        (return_annotation,), _ = split_at_top_level(rest, (), start=len("->"), stop_at=":")
+        annotations.append(return_annotation)
+    return annotations
+
+
+def get_annotation_names(annotation):
+    """Get the names that the given annotation (as Python source) looks up in its scope."""
+    import io
+    import keyword
+    import tokenize
+    try:
+        tokens = [
+            tok for tok in tokenize.generate_tokens(io.StringIO(annotation.strip()).readline)
+            if tok[0] not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
+        ]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return []
+    names = []
+    for i, tok in enumerate(tokens):
+        if (
+            tok[0] == tokenize.NAME
+            and not keyword.iskeyword(tok[1])
+            # attributes
+            and not (i > 0 and tokens[i - 1][1] == ".")
+            # keyword arguments
+            and not (i + 1 < len(tokens) and tokens[i + 1][1] == "=")
+            and tok[1] not in names
+        ):
+            names.append(tok[1])
+    return names
+
+
+def add_stmt_to_end_of_block(block, stmt):
+    """Add the given statement to the end of the given (compiled) indented block."""
+    end_index = block.rfind(closeindent)
+    internal_assert(end_index != -1, "invalid block", block)
+    before_end = block[:end_index]
+    if not before_end.endswith("\n"):
+        before_end += "\n"
+    return before_end + stmt + "\n" + block[end_index:]
+
+
 def is_same_bracket_level(original, loc1, loc2):
     """Check if loc2 is inside the same brackets as loc1 (and not nested any deeper), e.g. two type parameters in the same list."""
     depth = 0
