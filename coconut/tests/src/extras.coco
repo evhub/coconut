@@ -999,6 +999,20 @@ line 6''')
     # below 3.7, annotations are wrapped in strings, which lazy annotations have to look inside for closure variables
     assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in parse("def f(T):\n    def g(x: T) -> T = x\n    return g", "block")
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in parse("def f(T):\n    class C:\n        def m(self) -> T = 1\n    return C", "block")
+    # (Python 3.14+ doesn't evaluate the string-wrapped annotations either, so classes with variable annotations get a hook for that)
+    assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), string_annotations=True)" in parse("class C:\n    x: int", "block")
+    assert "string_annotations" not in parse("class C:\n    def m(self) -> int = 1", "block")
+    if sys.version_info >= (3, 6):
+        # (which can't get in the way of classes like Enum that treat everything in their bodies specially)
+        #  (dont_inherit keeps this file's from __future__ import annotations from applying to the code too)
+        enum_vars: dict = {}
+        enum_code = parse("import enum\nclass Color(enum.Enum):\n    RED = 1\n    x: int\n    def describe(self) -> str = self.name\n", "exec")
+        exec(compile(enum_code, "<string>", "exec", dont_inherit=True), enum_vars)
+        Color = enum_vars["Color"]
+        assert list(Color) == [Color.RED], list(Color)
+        assert Color.__annotations__ == {"x": int}, Color.__annotations__
+        assert Color.describe.__annotations__ == {"return": str}, Color.describe.__annotations__
+        assert not hasattr(Color, "_coconut_lazy_annotations_hook")
 
     setup(line_numbers=False, target="3.14")
     # annotations are natively lazy on 3.14

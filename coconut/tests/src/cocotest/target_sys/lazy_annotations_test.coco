@@ -6,6 +6,7 @@ since it uses names in annotations before they're defined."""
 import sys
 import typing
 import functools
+import enum
 import dataclasses
 
 
@@ -89,6 +90,16 @@ stmt_lambda = def (x: Later) -> x
 
 def tco_func(n: int) -> int = n if n <= 0 else tco_func(n - 1)
 
+# (this one actually gets TCO'd, which wraps it in a function from the header)
+def tail_call_func(x: Later) -> Later = fwd(x)
+
+
+# enums treat everything in their bodies specially
+class Color(enum.Enum):
+    RED = 1
+    GREEN = 2
+    def describe(self) -> Later = Later()
+
 
 # dataclasses need to see typing.ClassVar
 @dataclasses.dataclass
@@ -133,6 +144,10 @@ def lazy_annotations_test() -> bool:
     assert Holder.dotted.__annotations__ == {"x": Later, "return": Later}, Holder.dotted.__annotations__
     assert stmt_lambda.__annotations__ == {"x": Later}, stmt_lambda.__annotations__
     assert tco_func.__annotations__ == {"n": int, "return": int}, tco_func.__annotations__
+    assert tail_call_func.__annotations__ == {"x": Later, "return": Later}, tail_call_func.__annotations__
+
+    assert list(Color) == [Color.RED, Color.GREEN], list(Color)
+    assert Color.describe.__annotations__ == {"return": Later}, Color.describe.__annotations__
 
     assert [field.name for field in dataclasses.fields(DC)] == ["f"], dataclasses.fields(DC)
 

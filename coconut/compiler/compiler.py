@@ -4161,6 +4161,7 @@ while True:
                 body,
                 "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
                 + (", " + self.closure_dict_str(closure_names) if closure_names else "")
+                + (", string_annotations=True" if cls_context.get("lazy_string_annotations") else "")
                 + ")"
                 + (self.type_ignore_comment() if closure_names else ""),
             )
@@ -5705,6 +5706,9 @@ __annotations__["{name}"] = {annotation}
                     get_annotation_names(self.reformat(typedef, ignore_errors=True)),
                     in_function=bool(self.parsing_context["func"]),
                 )
+                # below 3.7, we wrap variable annotations in strings ourselves, which Python 3.14+ won't evaluate
+                if self.target_info < (3, 7):
+                    self.current_parsing_context("class")["lazy_string_annotations"] = True
         return out
 
     def mark_class_lazy_annotations(self, annotation_names, in_function):

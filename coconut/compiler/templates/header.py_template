@@ -2000,20 +2000,22 @@ def _coconut_lazy_annotate_def(obj, classdict=None, closure=None):
     # (this should never break code that worked when annotations were strings, whatever obj is)
     try:
         # find the original function, keeping track of everything in between, which may share its annotations
+        #  (including wrappers that are functions themselves, like _coconut_tco, whose globals aren't the original function's)
         chain = []
         func = obj
-        while func is not None and _coconut.len(chain) < 64:
+        while _coconut.len(chain) < 64:
             chain.append(func)
-            if _coconut.hasattr(func, "__code__"):
-                break
             if _coconut.isinstance(func, _coconut.property):
                 for accessor in (func.fget, func.fset, func.fdel):
                     if accessor is not None:
                         _coconut_lazy_annotate_def(accessor, classdict, closure)
                 return
             # (classmethods and staticmethods have __func__, and functools.wraps sets __wrapped__)
-            func = _coconut.getattr(func, "__func__", None) or _coconut.getattr(func, "__wrapped__", None)
-        else:
+            inner_func = _coconut.getattr(func, "__func__", None) or _coconut.getattr(func, "__wrapped__", None)
+            if inner_func is None:
+                break
+            func = inner_func
+        if not _coconut.hasattr(func, "__code__"):
             return
         annotations = _coconut.getattr(func, "__annotations__", None)
         if not annotations or _coconut.isinstance(annotations, _coconut_lazy_annotations):
@@ -2033,6 +2035,9 @@ class _coconut_lazy_annotations_hook{object}:
     def __init__(self, globals, closure=None):
         self.globals = globals
         self.closure = closure
+    # (being a descriptor keeps things like Enum from treating this as a normal class attribute)
+    def __get__(self, obj, objtype=None):
+        return self
     def __set_name__(self, owner, name):
         _coconut_type.__delattr__(owner, name)
         try:
@@ -2050,9 +2055,11 @@ def _coconut_lazy_annotate_func(annotate, globals):
         return annotations
     __annotate__._coconut_is_lazy = True
     return __annotate__
-def _coconut_lazy_annotate_namespace(namespace, globals, closure=None):
+def _coconut_lazy_annotate_namespace(namespace, globals, closure=None, string_annotations=False):
     """Make the __annotations__ of the class or module with the given namespace lazy (see _coconut_lazy_annotations),
-    along with the annotations of the functions defined directly in it, if it's a class."""
+    along with the annotations of the functions defined directly in it, if it's a class.
+
+    string_annotations is whether the class has variable annotations that Coconut wrapped in strings."""
     classdict = None if namespace is globals else namespace
     annotations = namespace.get("__annotations__")
     if _coconut.isinstance(annotations, _coconut_lazy_annotations):
@@ -2060,11 +2067,12 @@ def _coconut_lazy_annotate_namespace(namespace, globals, closure=None):
             annotations._coconut_closure.update(closure)
     elif annotations is not None:
         namespace["__annotations__"] = _coconut_lazy_annotations(annotations, globals, classdict, closure)
-    # on Python 3.14+, code compiled for older targets might still have string-wrapped annotations that use __annotate__
+    # on Python 3.14+, code compiled for targets below 3.7 has string-wrapped annotations that use __annotate__
     elif _coconut_sys.version_info >= (3, 14):
         if classdict is not None:
             # the class's __annotate__ only exists once the class has been created
-            namespace["_coconut_lazy_annotations_hook"] = _coconut_lazy_annotations_hook(globals, closure)
+            if string_annotations:
+                namespace["_coconut_lazy_annotations_hook"] = _coconut_lazy_annotations_hook(globals, closure)
         elif "__annotate__" in namespace and not _coconut.getattr(namespace["__annotate__"], "_coconut_is_lazy", False):
             namespace["__annotate__"] = _coconut_lazy_annotate_func(namespace["__annotate__"], globals)
     qualname = namespace.get("__qualname__")
