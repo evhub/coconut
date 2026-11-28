@@ -49,6 +49,10 @@ def py314_test() -> bool:
     class DefaultVariadic[*Ts = *tuple[str, ...]]:
         pass
     assert DefaultVariadic.__type_params__[0].__default__ == next(iter(tuple[str, ...]))  # type: ignore
+    # a TypeVarTuple default doesn't have to be unpacked
+    class UnstarredDefaultVariadic[*Ts = int]:  # type: ignore
+        pass
+    assert UnstarredDefaultVariadic.__type_params__[0].__default__ is int
     def default_first[T: (int, str) = int](x: T) -> T = x
     assert default_first.__type_params__[0].__default__ is int
 
