@@ -6433,10 +6433,19 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                 typevar_info["typevar_locs"][name] = name_loc
                 name = temp_name
 
-        return '{name} = _coconut.typing.{TypeVarFunc}("{name}"{args}{kwargs}){type_ignore}\n'.format(
+        # TypeVar doesn't allow a single constraint (which type parameters do), so we set it afterwards
+        #  (using a TypeVar with the constraint twice to get it processed the same way as other constraints)
+        set_single_constraint = ""
+        constraint_args = args
+        if bound_op_type == "constraint" and len(constraints) == 1:
+            set_single_constraint = 'if not TYPE_CHECKING: {name}.__constraints__ = _coconut.typing.TypeVar("{name}"{constraint_args}{constraint_args}).__constraints__[:1]\n'
+            args = ""
+
+        return ('{name} = _coconut.typing.{TypeVarFunc}("{name}"{args}{kwargs}){type_ignore}\n' + set_single_constraint).format(
             name=name,
             TypeVarFunc=TypeVarFunc,
             args=args,
+            constraint_args=constraint_args,
             kwargs=kwargs,
             # typeshed only allows default= on 3.13+ (it's supported at runtime by typing_extensions)
             type_ignore=self.type_ignore_comment() if default is not None else "",

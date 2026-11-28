@@ -963,6 +963,15 @@ line 6''')
     assert parse("def f(a, /, b) = a, b")
     assert "(b)(a)" in b"a |> b".decode("coconut")
 
+    if sys.version_info >= (3,):
+        setup(line_numbers=False, target="sys")
+        # a single constraint stays a constraint (rather than becoming a bound), even below 3.12, where TypeVar doesn't allow that
+        #  (this can't be in the main tests, since MyPy reports single constraints while parsing, before it sees type: ignore comments)
+        single_constraint_vars: dict = {}
+        exec(parse("class SingleConstraint[T: (int,)]: pass", "exec"), single_constraint_vars)
+        single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
+        assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+
     setup(line_numbers=False, target="3.11")
     assert parse("a[x, *y]")
     assert "Generic[*Shape]" in parse("class Array(Generic[*Shape]): pass")

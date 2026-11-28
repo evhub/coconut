@@ -2288,6 +2288,10 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")){
     {is_data_var} = True
     __match_args__ = ("result", "error")
     {data_defaults_var} = {lbrace}0: None, 1: None{rbrace}
+    if not _coconut.hasattr(_coconut.tuple, "__class_getitem__"):
+        # (so that Expected[...] works in annotations that are evaluated at runtime, as it does on Python 3.9+)
+        def __class_getitem__(cls, item):
+            return cls
     def __add__(self, other): return _coconut.NotImplemented
     def __mul__(self, other): return _coconut.NotImplemented
     def __rmul__(self, other): return _coconut.NotImplemented
