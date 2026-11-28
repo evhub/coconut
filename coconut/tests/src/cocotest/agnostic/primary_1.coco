@@ -3,6 +3,7 @@ import collections
 # use \collections to avoid shadowing warning since collections is imported above
 import \collections.abc
 import platform
+import typing
 from copy import copy
 
 operator log10
@@ -539,7 +540,7 @@ def primary_test_1() -> bool:
             "one and " + inner_match_expr
         else: "neither"
     assert nested_match_expr == "one and two"
-    match_expr_outs: list[str] = []
+    match_expr_outs: typing.List[str] = []  # (typing.List since list[str] fails at runtime below 3.9 with --no-wrap)
     for match_expr_i in range(3):
         match_expr_res = match match_expr_i:  # comment
             # comment

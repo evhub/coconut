@@ -1276,7 +1276,7 @@ forward 2""") == 900
     # anything else can't be updated without mutating it
     assert_raises(-> UMutable(1) |> (.a = 2), TypeError, err_has="'UMutable' object without mutating it")
     assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")
-    assert_raises(-> "abc" |> (.[0] = "x"), TypeError, err_has="item 0 of 'str'")
+    assert_raises(-> "abc" |> (.[0] = "x"), TypeError, err_has="cannot update item 0 of")  # (the type is 'unicode' on Python 2)
     assert_raises(-> player |> (.["hp"] = 0), TypeError)
     replaceable = UReplaceable(1, 2) |> (.a += 1) |> (.b = 5)
     assert (replaceable.a, replaceable.b) == (2, 5)

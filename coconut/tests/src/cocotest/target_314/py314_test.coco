@@ -37,7 +37,7 @@ def py314_test() -> bool:
     assert constrained.__type_params__[0].__constraints__ == (int, str)  # type: ignore
     assert len(constrained.__type_params__) == 1
     # a single constraint stays a constraint (rather than becoming a bound)
-    class SingleConstraint[T: (int,)]:
+    class SingleConstraint[T: (int,)]:  # type: ignore
         pass
     assert SingleConstraint.__type_params__[0].__constraints__ == (int,)  # type: ignore
     assert SingleConstraint.__type_params__[0].__bound__ is None
