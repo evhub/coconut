@@ -942,11 +942,6 @@ line 6''')
         "for TYPE_CHECKING in []: pass",
     ):
         assert_raises((def -> parse(redefinition, "block")), CoconutSyntaxError, err_has="cannot redefine 'TYPE_CHECKING'")
-    # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
-    #  (see also shadowed_builtins_test.coco)
-    shadowed_vars: dict = {}
-    exec(parse("\\len = 5\n[1, 2] + xs = [1, 2, 3]\n\\isinstance = \\hash = None\nys = s{Expected(1)}\n", "exec"), shadowed_vars)
-    assert shadowed_vars["xs"] == [3]
     # an explicit from __future__ import annotations turns off lazy annotations
     assert "if not TYPE_CHECKING: _coconut_lazy_annotate_def(f)" not in parse("from __future__ import annotations\ndef f(x: int) -> int = x", "file")
     # TypeVarTuple defaults are only Unpacked when they're starred
@@ -1013,6 +1008,11 @@ line 6''')
         exec(parse("class SingleConstraint[T: (int,)]: pass", "exec"), single_constraint_vars)
         single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
         assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+        # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
+        #  (see also shadowed_builtins_test.coco)
+        shadowed_vars: dict = {}
+        exec(parse("\\len = 5\n[1, 2] + xs = [1, 2, 3]\n\\isinstance = \\hash = None\nys = s{Expected(1)}\n", "exec"), shadowed_vars)
+        assert shadowed_vars["xs"] == [3]
 
     setup(line_numbers=False, target="3.6")
     # below 3.7, annotations are wrapped in strings, which lazy annotations have to look inside for closure variables

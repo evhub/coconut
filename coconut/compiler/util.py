@@ -2479,7 +2479,9 @@ def get_annotation_names(annotation):
     for i, tok in enumerate(tokens):
         if (
             tok[0] == tokenize.NAME
+            # (None, True, and False aren't keywords on Python 2)
             and not keyword.iskeyword(tok[1])
+            and tok[1] not in ("None", "True", "False")
             # attributes
             and not (i > 0 and tokens[i - 1][1] == ".")
             # keyword arguments
