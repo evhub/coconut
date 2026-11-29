@@ -1200,9 +1200,9 @@ unpinned_min_versions = {
     "requests": (2, 32),
     ("xarray", "py310"): (2025,),
     ("dataclasses", "py==36"): (0, 8),
-    ("aenum", "py<34"): (3, 1, 16),
-    "pydata-sphinx-theme": (0, 16),
-    "myst-parser": (4,),
+    ("aenum", "py<34"): (3, 1, 17),
+    "pydata-sphinx-theme": (0, 24),
+    "myst-parser": (5,),
     "sphinxcontrib_applehelp": (2,),
     "sphinxcontrib_htmlhelp": (2,),
     "pyright": (1, 1),
@@ -1211,17 +1211,17 @@ unpinned_min_versions = {
     ("typing", "py<35"): (3, 10),
     ("ipykernel", "py>=310"): (7,),
     ("jedi", "py>=39"): (0, 19),
-    ("pygments", "py>=39"): (2, 19),
-    ("xonsh", "py311"): (0, 22),
+    ("pygments", "py>=39"): (2, 21),
+    ("xonsh", "py311"): (0, 25),
     ("async_generator", "py35"): (1, 10),
     ("tstr", "py310"): (0, 4),
     ("exceptiongroup", "py37;py<311"): (1,),
     ("ipython", "py>=311"): (9,),
     "py-spy": (0, 4),
     # whenever this is upgraded, it means we also need to add the new stuff to new_to_old_stdlib
-    ("typing_extensions", "py>=39"): (4, 15),
+    ("typing_extensions", "py>=39"): (4, 16),
     # if this breaks, instead of making it version-specific, just change the MYPY flag above
-    "mypy[python2]": (1, 19),
+    "mypy[python2]": (2, 4),
 }
 
 pinned_min_versions = {

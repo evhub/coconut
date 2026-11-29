@@ -17,6 +17,7 @@ Description: Coconut installation requirements.
 
 from coconut.root import *  # NOQA
 
+import re
 import sys
 import time
 import traceback
@@ -292,10 +293,34 @@ else:
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+_pypi_info_cache = {}
+
+
 def all_versions(req):
     """Get all versions of req from PyPI."""
+    return tuple(pypi_releases(req).keys())
+
+
+def requires_python(req, ver_str):
+    """Get the Python versions that the given version of req supports, according to PyPI (or None if it doesn't say)."""
+    for release_file in pypi_releases(req).get(ver_str, ()):
+        if release_file.get("requires_python"):
+            return release_file["requires_python"]
+    return None
+
+
+def pypi_releases(req):
+    """Get the releases of req from PyPI (cached)."""
+    base_req = get_base_req(req, include_extras=False)
+    if base_req not in _pypi_info_cache:
+        _pypi_info_cache[base_req] = fetch_pypi_releases(base_req)
+    return _pypi_info_cache[base_req]
+
+
+def fetch_pypi_releases(base_req):
+    """Fetch the releases of the given requirement from PyPI."""
     import requests  # expensive
-    url = "https://pypi.python.org/pypi/" + get_base_req(req, include_extras=False) + "/json"
+    url = "https://pypi.python.org/pypi/" + base_req + "/json"
     for i, sleep_time in enumerate(requests_sleep_times):
         time.sleep(sleep_time)
         try:
@@ -309,7 +334,7 @@ def all_versions(req):
         else:
             break
     try:
-        return tuple(result.json()["releases"].keys())
+        return result.json()["releases"]
     except Exception:
         if embed_on_internal_exc:
             traceback.print_exc()
@@ -341,35 +366,67 @@ def pretty_req(req):
     return base_req + (" (" + env_marker + ")" if env_marker else "")
 
 
+def is_stable_version(ver_str):
+    """Determine whether the given version string is for a stable release (not e.g. a pre-release)."""
+    return re.match(r"^[0-9]+(\.[0-9]+)*$", ver_str) is not None
+
+
 def print_new_versions(strict=False):
     """Prints new requirement versions."""
     new_updates = []
     same_updates = []
     pinned_updates = []
-    for req in everything_in(all_reqs):
+    for req in sorted(everything_in(all_reqs), key=pretty_req):
+        min_ver = min_versions[req]
         new_versions = []
         same_versions = []
-        for ver_str in all_versions(req):
-            if newer(ver_str_to_tuple(ver_str), min_versions[req], strict=True):
+        # (only stable releases count, since those are the only ones worth requiring)
+        for ver_str in sorted(filter(is_stable_version, all_versions(req)), key=ver_str_to_tuple):
+            if newer(ver_str_to_tuple(ver_str), min_ver, strict=True):
                 new_versions.append(ver_str)
-            elif not strict and newer(ver_str_to_tuple(ver_str), min_versions[req]):
+            elif not strict and newer(ver_str_to_tuple(ver_str), min_ver):
                 same_versions.append(ver_str)
-        update_str = (
-            pretty_req(req)
-            + " = " + ver_tuple_to_str(min_versions[req])
-            + " -> " + ", ".join(new_versions + ["(" + v + ")" for v in same_versions])
-        )
+        if new_versions:
+            # suggest the newest version, at the same precision as the current minimum, and show what Python the oldest
+            #  release that minimum allows needs, since that's what decides whether it still supports the same Pythons
+            new_min = ver_str_to_tuple(new_versions[-1])[:len(min_ver)]
+            oldest_allowed = next(ver for ver in new_versions if ver_str_to_tuple(ver)[:len(min_ver)] == new_min)
+            oldest_requires_python = requires_python(req, oldest_allowed)
+            update_str = (
+                pretty_req(req)
+                + ": " + ver_tuple_to_str(min_ver)
+                + " -> " + ver_tuple_to_str(new_min)
+                + " (" + (oldest_allowed + " requires Python " + oldest_requires_python + "; " if oldest_requires_python else "")
+                + "latest: " + new_versions[-1] + ")"
+            )
+        else:
+            update_str = pretty_req(req) + ": " + ver_tuple_to_str(min_ver) + " (already allows up to " + same_versions[-1] + ")" if same_versions else ""
         if req in pinned_min_versions:
-            pinned_updates.append(update_str)
+            if new_versions:
+                pinned_updates.append(update_str)
         elif new_versions:
             new_updates.append(update_str)
         elif same_versions:
             same_updates.append(update_str)
-    print("\n".join(new_updates))
+    print_update_section(
+        "Updates to make (in unpinned_min_versions in coconut/constants.py; only make one if the version it requires supports every Python that the requirement's environment marker allows):",
+        new_updates,
+    )
+    print_update_section(
+        "Pinned (in pinned_min_versions in coconut/constants.py; see the comments there before updating these):",
+        pinned_updates,
+    )
+    print_update_section(
+        "Up to date (newer releases only differ past the precision of the current minimum, so they're already allowed):",
+        same_updates,
+    )
+
+
+def print_update_section(header, updates):
+    """Print a labeled section of requirement updates."""
+    print(header)
+    print("\n".join("    " + update for update in updates) if updates else "    (none)")
     print()
-    print("\n".join(same_updates))
-    print()
-    print("\n".join(pinned_updates))
 
 
 if __name__ == "__main__":

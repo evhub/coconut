@@ -278,7 +278,11 @@ CI doesn't catch: anything Windows- or macOS-specific; Python 2.6 and 3.2 to 3.6
 _Steps marked **(confirm)** couldn't be verified from the repository; the maintainer should confirm whether they're still done._
 
 1. Preparation:
-    1. Run `make check-reqs` and update the version bounds in `coconut/constants.py` as necessary.
+    1. Run `make check-reqs` (it needs network access to PyPI) and use it to update Coconut's dependencies. It prints three groups:
+        1. **Updates to make**: requirements in `unpinned_min_versions` in `coconut/constants.py` that have newer releases, each with a suggested new minimum (at the current minimum's precision) and the Python versions that the oldest release allowed by that minimum supports. Update each of these in `unpinned_min_versions`, unless that release doesn't support every Python the requirement's environment marker allows (e.g. `("jedi", "py>=39")` can't require a version that needs Python 3.10, since Coconut supports 3.9). In that case, leave it, or split the requirement into version-specific entries (in both `unpinned_min_versions` and the groups in `all_reqs` that use it). If `typing_extensions` is updated, add anything it newly backports to `new_to_old_stdlib`.
+        2. **Pinned**: requirements in `pinned_min_versions`, which are deliberately held back (see the comment on each). Only update one of these if its reason no longer applies.
+        3. **Up to date**: requirements whose newer releases are already allowed by their current minimums. Nothing needs to change for these.
+        Then reinstall (`make dev`) and run the tests, since the new minimums change what gets installed.
     2. Run `make format`.
     3. If a new Python version has come out or one has reached end of life, update `supported_py3_vers`, `py_vers_with_eols`, and `specific_targets` in `coconut/constants.py`, the list of targets in `DOCS.md`, and the CI matrix in `.github/workflows/run-tests.yml`.
     4. Go through the [full test checklist](#full-test-checklist). The `test-purepy`, `test-minify`, `test-no-wrap`, interactive tutorial, and Windows checks are new to this list **(confirm they pass today)**.
