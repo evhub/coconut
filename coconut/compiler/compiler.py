@@ -2686,7 +2686,8 @@ class Compiler(Grammar, pickleable_obj):
         for line, src_ln, has_wrapped_ln in lines_with_src_lns:
             if src_ln is not None:
                 try:
-                    if not reformatting or has_wrapped_ln:
+                    # (lines that are just generated comments, e.g. a function's type comment, don't need the source line's comments)
+                    if (not reformatting or has_wrapped_ln) and not line.lstrip().startswith("#"):
                         if line.strip() or (src_ln not in src_lns_with_content and src_ln not in src_lns_with_blank_comments):
                             comments = self.comments_to_add_to(line, self.comments[src_ln])
                             if comments and not line.strip():
@@ -4696,8 +4697,12 @@ if not TYPE_CHECKING:
             return ", ".join(out)
         else:
             # Python 2 doesn't support annotations (or trailing commas after *args), so use type comments
+            #  (with each typed argument on its own line, since some versions of MyPy apply
+            #  an argument's type comment to the first argument on its line)
             out = ""
             for i, (arg_str, typedef) in enumerate(all_args):
+                if typedef is not None and not out.endswith(non_syntactic_newline):
+                    out += non_syntactic_newline
                 out += arg_str
                 if i < len(all_args) - 1:
                     out += ","
@@ -5785,7 +5790,9 @@ def {builder_name}({expr_setnames_str}):
             if self.target.startswith("3"):
                 return varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + default + comma
             else:
-                return varname + default + comma + self.wrap_type_comment(typedef, add_newline=True)
+                # (each typed argument goes on its own line, since some versions of MyPy apply
+                #  an argument's type comment to the first argument on its line)
+                return non_syntactic_newline + varname + default + comma + self.wrap_type_comment(typedef, add_newline=True)
 
     def typed_assign_stmt_handle(self, tokens):
         """Process Python 3.6 variable type annotations."""

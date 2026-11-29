@@ -2487,6 +2487,9 @@ def get_annotation_names(annotation):
     import io
     import keyword
     import tokenize
+    # (on Python 2, unwrapping a string annotation gives a byte string, but io.StringIO needs unicode)
+    if not isinstance(annotation, str):
+        annotation = annotation.decode("utf-8")
     try:
         tokens = [
             tok for tok in tokenize.generate_tokens(io.StringIO(annotation.strip()).readline)
