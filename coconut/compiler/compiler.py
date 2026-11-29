@@ -2635,6 +2635,7 @@ class Compiler(Grammar, pickleable_obj):
         """Add end of line comments."""
         out_lines = []
         ln = 1  # line number in pre-processed original
+        src_lns_with_comments = set()
         for line in literal_lines(inputstring):
             add_one_to_ln = False
             try:
@@ -2655,7 +2656,13 @@ class Compiler(Grammar, pickleable_obj):
                 # add comments based on source line number
                 src_ln = self.adjust(ln)
                 if not reformatting or has_wrapped_ln:
-                    line += " ".join(self.comments_to_add_to(line, self.comments[src_ln]))
+                    # (a blank line that the source line compiled to after some code doesn't need
+                    #  its comments again, which would leave e.g. a type: ignore on a line of its own)
+                    if line.strip() or src_ln not in src_lns_with_comments:
+                        comments = self.comments_to_add_to(line, self.comments[src_ln])
+                        if comments and line.strip():
+                            src_lns_with_comments.add(src_ln)
+                        line += " ".join(comments)
                 if not reformatting and line.rstrip() and not line.lstrip().startswith("#"):
                     line += self.ln_comment(src_ln)
 
@@ -2813,7 +2820,7 @@ class Compiler(Grammar, pickleable_obj):
         return handle_indentation(
             """
 try:
-    {tre_check_var} = {func_name} is {func_store} {type_ignore}
+    {tre_check_var} = {func_name} is {func_store}
 except _coconut.NameError:
     {tre_check_var} = False
 if {tre_check_var}:
@@ -4182,11 +4189,13 @@ while True:
             closure_names = cls_context.get("lazy_annotation_closure_names", [])
             body = add_stmt_to_end_of_block(
                 body,
-                "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
+                # type checkers don't need to see this, but they don't allow any statements other than
+                #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
+                "if not TYPE_CHECKING: _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
                 + (", " + self.closure_dict_str(closure_names) if closure_names else "")
                 + (", string_annotations=True" if cls_context.get("lazy_string_annotations") else "")
                 + ")"
-                + (self.type_ignore_comment() if closure_names else ""),
+                + (" " + self.type_ignore_comment() if any("TypedDict" in base or "NamedTuple" in base for base in base_classes) else ""),
             )
 
         joined_bases = ", ".join(base_classes)
@@ -5709,7 +5718,7 @@ def {builder_name}({expr_setnames_str}):
                 '''
 {name} = {value}{comment}
 if "__annotations__" not in _coconut.locals():
-    __annotations__ = {{}} {type_ignore}
+    __annotations__ = {{}}
 __annotations__["{name}"] = {annotation}
                 ''',
             ).format(

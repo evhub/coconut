@@ -1184,7 +1184,7 @@ if {assign_to} is _coconut_sentinel:
         rest_var = self.get_temp_var()
         attr_var = self.get_temp_var()
         self.add_def(
-            "{rest_var} = _coconut.dict(({attr_var}, _coconut.getattr({item}, {attr_var})) for {attr_var} in {match_args}[{num_pos_matches}:]{name_filter}) {type_ignore}".format(
+            "{rest_var} = _coconut.dict(({attr_var}, _coconut.getattr({item}, {attr_var})) for {attr_var} in {match_args}[{num_pos_matches}:]{name_filter})".format(
                 rest_var=rest_var,
                 attr_var=attr_var,
                 item=item,
@@ -1252,7 +1252,7 @@ raise _coconut.TypeError("too many positional args in class match (pattern requi
         other_cls_matcher.add_def(
             handle_indentation(
                 """
-{match_args_var} = _coconut.getattr({cls_name}, '__match_args__', ()) {type_any} {type_ignore}
+{match_args_var} = _coconut.getattr({cls_name}, '__match_args__', ()) {type_any}
 if not _coconut.isinstance({match_args_var}, _coconut.tuple):
     raise _coconut.TypeError("{cls_name}.__match_args__ must be a tuple")
 if _coconut.len({match_args_var}) < {num_pos_matches}:
@@ -1401,7 +1401,7 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         self.add_def(
             handle_indentation(
                 """
-{is_data_result_var} = _coconut.getattr({cls_name}, "{is_data_var}", False) or _coconut.isinstance({cls_name}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_name}) {type_ignore}
+{is_data_result_var} = _coconut.getattr({cls_name}, "{is_data_var}", False) or _coconut.isinstance({cls_name}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_name})
                 """,
             ).format(
                 is_data_result_var=is_data_result_var,

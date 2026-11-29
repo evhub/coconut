@@ -101,6 +101,16 @@ class Color(enum.Enum):
     def describe(self) -> Later = Later()
 
 
+# typed named tuples and typed dicts (whose bodies can only have annotations, as far as type checkers are concerned)
+class TypedTuple(typing.NamedTuple):
+    first: Later
+    second: int = 0
+
+if sys.version_info >= (3, 8):
+    class TypedDictionary(typing.TypedDict):
+        key: Later
+
+
 # dataclasses need to see typing.ClassVar
 @dataclasses.dataclass
 class DC:
@@ -148,6 +158,11 @@ def lazy_annotations_test() -> bool:
 
     assert list(Color) == [Color.RED, Color.GREEN], list(Color)
     assert Color.describe.__annotations__ == {"return": Later}, Color.describe.__annotations__
+
+    assert TypedTuple.__annotations__ == {"first": Later, "second": int}, TypedTuple.__annotations__
+    assert TypedTuple(Later()).second == 0
+    if sys.version_info >= (3, 8):
+        assert TypedDictionary.__annotations__ == {"key": Later}, TypedDictionary.__annotations__
 
     assert [field.name for field in dataclasses.fields(DC)] == ["f"], dataclasses.fields(DC)
 

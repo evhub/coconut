@@ -919,7 +919,7 @@ line 6''')
     assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in nested_lazy, nested_lazy
     method_lazy = parse("class C:\n    def m(self) -> int = 1", "block")
     assert "_coconut_lazy_annotate_def" not in method_lazy
-    assert "    _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())\n" in method_lazy
+    assert "    if not TYPE_CHECKING: _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())\n" in method_lazy
     assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())" not in parse("class C:\n    def m(self) = 1", "block")
     class_in_func_lazy = parse("def f(T):\n    class C:\n        x: T\n    return C", "block")
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
@@ -1226,7 +1226,7 @@ def test_kernel() -> bool:
     # hide imports so as to not enable incremental parsing until we want to
     if PY35 or TYPE_CHECKING:
         import asyncio
-    from coconut.icoconut import CoconutKernel  # type: ignore
+    from coconut.icoconut import CoconutKernel
     from jupyter_client.session import Session
 
     class FakeSession(Session):
@@ -1241,7 +1241,7 @@ def test_kernel() -> bool:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
     else:
-        loop = None  # type: ignore
+        loop = None
 
     k = CoconutKernel()
     fake_session = FakeSession()
@@ -1329,7 +1329,7 @@ def test_numpy() -> bool:
     assert np.array([1, 2]) `isinstance` Sequence
     [1, two] = np.array([1, 2])
     assert two == 2
-    [] = np.array([])  # type: ignore
+    [] = np.array([])
     assert [1,2 ;;; 3,4] |> np.array |> .shape == (2, 1, 2)
     assert [1;2 ;;; 3;4] |> np.array |> .shape == (2, 1, 2)
     assert [1;2 ;;;; 3;4] |> np.array |> .shape == (2, 1, 1, 2)
@@ -1435,9 +1435,9 @@ def test_xarray() -> bool:
     ds = xr.Dataset({"a": da, "b": da + 10})
     assert ds$[0] == "a"
     ds_ = [da; da + 10]
-    assert ds `dataset_equal` ds_  # type: ignore
+    assert ds `dataset_equal` ds_
     ds__ = [da; da |> fmap$(.+10)]
-    assert ds `dataset_equal` ds__  # type: ignore
+    assert ds `dataset_equal` ds__
     assert ds `dataset_equal` (ds |> fmap$(ident))
     assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())
     assert (ds |> fmap$(r -> r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])

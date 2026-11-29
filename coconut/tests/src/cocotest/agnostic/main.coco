@@ -14,11 +14,11 @@ def test_asyncio() -> bool:
 def easter_egg_test() -> bool:
     import sys as _sys
     num_mods_0 = len(_sys.modules)
-    import *  # type: ignore
+    import *
     assert sys is _sys
     assert len(_sys.modules) > num_mods_0
     orig_name = __name__
-    from * import *  # type: ignore
+    from * import *
     assert __name__ == orig_name
     # (since PEP 667, writing to locals() inside a function no longer persists on Python 3.13+)
     if _sys.version_info < (3, 13):

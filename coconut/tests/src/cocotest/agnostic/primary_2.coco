@@ -132,11 +132,11 @@ def primary_test_2() -> bool:
     assert_raises(-> flatten([1, 2, [3, 4]]) |> list, TypeError)  # type: ignore
     assert flatten([[[1,2]], [[3], [4]]], 2) |> list == [1, 2, 3, 4]
     assert flatten([[[1,2]], [[3], [4]]], 2) |> reversed |> list == [4, 3, 2, 1]
-    assert_raises(-> map((+), range(3), range(4), strict=True) |> list, ValueError)  # type: ignore
+    assert_raises(-> map((+), range(3), range(4), strict=True) |> list, ValueError)
     assert cartesian_product((1, 2), (3, 4), repeat=0) |> list == [()]
     assert (a=1, b=2)[1] == 2
     obj = object()
-    assert_raises((def -> obj.abc = 123), AttributeError)  # type: ignore
+    assert_raises((def -> obj.abc = 123), AttributeError)
     hardref = map((.+1), [1,2,3])
     assert weakref.ref(hardref)() |> list == [2, 3, 4]  # type: ignore
     match data tuple(1, 2) in (1, 2, 3):
@@ -179,7 +179,7 @@ def primary_test_2() -> bool:
     optx = (.+1)
     optx <?|= 5
     assert optx == 6
-    assert (+) <*?| None is None  # type: ignore
+    assert (+) <*?| None is None
     assert (+) <*?| (3, 4) == 7
     assert (<*?|)((+), None) is None
     assert (<*?|)((+), (3, 4)) == 7
@@ -189,10 +189,10 @@ def primary_test_2() -> bool:
     optx = (+)
     optx <*?|= (3, 4)
     assert optx == 7
-    assert ((**kwargs) -> kwargs) <**?| None is None  # type: ignore
+    assert ((**kwargs) -> kwargs) <**?| None is None
     assert ((**kwargs) -> kwargs) <**?| {"a": 1, "b": 2} == {"a": 1, "b": 2}  # type: ignore
-    assert (<**?|)((**kwargs) -> kwargs, None) is None  # type: ignore
-    assert (<**?|)((**kwargs) -> kwargs, {"a": 1, "b": 2}) == {"a": 1, "b": 2}  # type: ignore
+    assert (<**?|)((**kwargs) -> kwargs, None) is None
+    assert (<**?|)((**kwargs) -> kwargs, {"a": 1, "b": 2}) == {"a": 1, "b": 2}
     optx = (**kwargs) -> kwargs
     optx <**?|= None
     assert optx is None
@@ -318,7 +318,7 @@ def primary_test_2() -> bool:
     assert (|0, NotImplemented, 2|)$[1] is NotImplemented
     assert m{1, 1, 2} |> fmap$(.+1) == m{2, 2, 3}
     assert (+) ..> ((*) ..> (/)) == (+) ..> (*) ..> (/) == ((+) ..> (*)) ..> (/)
-    def f(x, y=1) = x, y  # type: ignore
+    def f(x, y=1) = x, y
     f.is_f = True  # type: ignore
     assert (f ..*> (+)).is_f  # type: ignore
     really_long_var = 10
@@ -341,7 +341,7 @@ def primary_test_2() -> bool:
     assert (.+1) `and_then` (.*2) `and_then_await` (./3) |> repr == "<built-in function add>$(?, 1) `and_then` <built-in function mul>$(?, 2) `and_then_await` <built-in function truediv>$(?, 3)"
     assert 5.5⏨3 == 5.5 * 10**3
     assert (x => x)(5) == 5 == (def x => x)(5)
-    assert (=> _)(5) == 5 == (def => _)(5)  # type: ignore
+    assert (=> _)(5) == 5 == (def => _)(5)
     assert ((x, y) => (x, y))(1, 2) == (1, 2) == (def (x, y) => (x, y))(1, 2)
     assert (def (int(x)) => x)(5) == 5 == (def (int -> x) => x)("5")
     assert (def (x: int) -> int => x)(5) == 5 == (def (int(x)) -> int => x)(5)
@@ -445,7 +445,7 @@ def primary_test_2() -> bool:
     assert_raises(-> "a" 10, TypeError)
     assert (,) ↤* (1, 2, 3) == (1, 2, 3)
     assert (,) ↤? None is None
-    assert (,) ↤*? None is None  # type: ignore
+    assert (,) ↤*? None is None
     assert '''\u2029'''!='''\n'''
     assert b"a" `isinstance` bytes
     assert b"a" `isinstance` py_bytes
@@ -457,8 +457,8 @@ def primary_test_2() -> bool:
     assert bytearray(b"Abc") |> fmap$(.|32) == bytearray(b"abc")
     assert (bytearray(b"Abc") |> fmap$(.|32)) `isinstance` bytearray
     assert 10 |> lift(+)((x -> x), (def y -> y)) == 20
-    assert (x -> def y -> (x, y))(1)(2) == (1, 2) == (x -> copyclosure def y -> (x, y))(1)(2)  # type: ignore
-    assert ((x, y) -> def z -> (x, y, z))(1, 2)(3) == (1, 2, 3) == (x -> y -> def z -> (x, y, z))(1)(2)(3)  # type: ignore
+    assert (x -> def y -> (x, y))(1)(2) == (1, 2) == (x -> copyclosure def y -> (x, y))(1)(2)
+    assert ((x, y) -> def z -> (x, y, z))(1, 2)(3) == (1, 2, 3) == (x -> y -> def z -> (x, y, z))(1)(2)(3)
     assert [def x -> (x, y) for y in range(10)] |> map$(call$(?, 10)) |> list == [(10, y) for y in range(10)]
     assert [x -> (x, y) for y in range(10)] |> map$(call$(?, 10)) |> list == [(10, 9) for y in range(10)]
     assert [=> y for y in range(2)] |> map$(call) |> list == [1, 1]
@@ -523,12 +523,12 @@ def primary_test_2() -> bool:
     assert None ?↦ abs is None
 
     with process_map.multiple_sequential_calls():
-        assert map((+), range(3), range(4)$[:-1], strict=True) |> list == [0, 2, 4] == process_map((+), range(3), range(4)$[:-1], strict=True) |> list  # type: ignore
-        assert range(3) |> map$((.+1), strict=True) |> list == [1, 2, 3] == range(3) |> process_map$((.+1), strict=True) |> list  # type: ignore
+        assert map((+), range(3), range(4)$[:-1], strict=True) |> list == [0, 2, 4] == process_map((+), range(3), range(4)$[:-1], strict=True) |> list
+        assert range(3) |> map$((.+1), strict=True) |> list == [1, 2, 3] == range(3) |> process_map$((.+1), strict=True) |> list
         my_match_err = MatchError("my match error", 123)
-        assert process_map(ident, [my_match_err]) |> list |> str == str([my_match_err])  # type: ignore
+        assert process_map(ident, [my_match_err]) |> list |> str == str([my_match_err])
         # repeat the same thing again now that my_match_err.str has been called
-        assert process_map(ident, [my_match_err]) |> list |> str == str([my_match_err])  # type: ignore
+        assert process_map(ident, [my_match_err]) |> list |> str == str([my_match_err])
 
     # final variable tests - valid cases
     # 1. Simple final declaration
@@ -1182,10 +1182,10 @@ def primary_test_2() -> bool:
     assert starmap.using_processes(scale_add, arg_pairs, chunksize=2, ordered=False) |> sorted == [12, 34, 56]
     assert starmap.using_processes(scale_add, iter(arg_pairs)) |> list == [12, 34, 56]
     assert fmap(str, starmap.using_threads(scale_add, arg_pairs)) |> list == ["12", "34", "56"]
-    with process_map.multiple_sequential_calls(max_workers=2):  # type: ignore
-        assert starmap.using_processes(scale_add, arg_pairs) == (12, 34, 56)  # type: ignore
+    with process_map.multiple_sequential_calls(max_workers=2):
+        assert starmap.using_processes(scale_add, arg_pairs) == (12, 34, 56)
         assert starmap.using_processes(scale_add, arg_pairs, stream=True) |> list == [12, 34, 56]
-        assert starmap.using_processes(pow, [(2, 3), (3, 2)]) == (8, 9)  # type: ignore
+        assert starmap.using_processes(pow, [(2, 3), (3, 2)]) == (8, 9)
     with thread_map.multiple_sequential_calls():
         assert starmap.using_threads(scale_add, arg_pairs, stream=True) |> list == [12, 34, 56]
     assert_raises(-> starmap.using_threads(scale_add, arg_pairs, map_using=map), TypeError)  # type: ignore
@@ -1241,10 +1241,10 @@ cd' == b"abcd"
     nested_ls = [0]
     [nested_ls][0][0] = 5
     assert nested_ls == [5]
-    assert_raises((def -> "a".__class__ = AttrHolder), TypeError)  # type: ignore
+    assert_raises((def -> "a".__class__ = AttrHolder), TypeError)
     empty_gen = (i for i in [1, 2] if i > 2)
     [] = empty_gen
-    assert_raises((def -> [] = (i for i in [1])), ValueError)  # type: ignore
+    assert_raises((def -> [] = (i for i in [1])), ValueError)
     () = []
     padded_num = 20
     assert f'{padded_num:=10}' == "        20"  # (a format spec, not an assignment expression)

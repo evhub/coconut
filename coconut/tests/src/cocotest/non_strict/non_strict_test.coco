@@ -12,7 +12,7 @@ def non_strict_test() -> bool:
     assert u"abc" == "a" \
         "bc"
     found_x = None
-    match 1, 2:  # type: ignore
+    match 1, 2:
         case x, 1:
             assert False
         case (x, 2) + tail:  # type: ignore
@@ -29,29 +29,29 @@ def non_strict_test() -> bool:
             assert a == 1
     else:
         assert False
-    class A(object):  # type: ignore
+    class A(object):
         CONST = 10
         def __init__(self, x):
             self.x = x
     a1 = A(1)
-    match a1:  # type: ignore
+    match a1:
         case A(x=1):
             pass
     else:
         assert False
-    match [A.CONST] in [10]:  # type: ignore
+    match [A.CONST] in [10]:
         pass
     else:
         assert False
-    match A.CONST in 11:  # type: ignore
+    match A.CONST in 11:
         assert False
     assert A.CONST == 10 == A.("CONST")
-    match {"a": 1, "b": 2}:  # type: ignore
+    match {"a": 1, "b": 2}:
         case {"a": a}:
             pass
         case _:
             assert False
-    assert a == 1  # type: ignore
+    assert a == 1
     x is int = 10
     assert x == 10
     =x = 10
@@ -94,7 +94,7 @@ def non_strict_test() -> bool:
     def fib() = (1, 1) :: map((+), fib(), fib()$[1:])
     assert fib()$[:5] |> list == [1, 1, 2, 3, 5]
     addpattern def args_or_kwargs(*args) = args
-    addpattern def args_or_kwargs(**kwargs) = kwargs  # type: ignore
+    addpattern def args_or_kwargs(**kwargs) = kwargs
     assert args_or_kwargs(1, 2) == (1, 2)
     very_long_name = 10
     assert args_or_kwargs(short_name=5, very_long_name=) == {"short_name": 5, "very_long_name": 10}
