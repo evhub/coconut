@@ -674,8 +674,8 @@ def find_module_source(module, search_dirs):
     if not all(parts):
         raise CoconutException("invalid module name " + repr(module))
     module_exts = code_exts + (comp_ext,)
-    for base_dir in search_dirs:
-        module_path = os.path.join(base_dir, *parts)
+    for search_dir in search_dirs:
+        module_path = os.path.join(search_dir, *parts)
         module_file = None
         for ext in module_exts:
             if os.path.isfile(module_path + ext):
@@ -688,7 +688,7 @@ def find_module_source(module, search_dirs):
         )
         if is_package or module_file is not None:
             if is_package or len(parts) > 1:
-                return os.path.join(base_dir, parts[0])
+                return os.path.join(search_dir, parts[0])
             elif os.path.splitext(module_file)[1] in code_exts:
                 return module_file
             else:

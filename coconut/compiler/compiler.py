@@ -7536,7 +7536,6 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         """Check for Python 3.11 except* statements."""
         return self.check_py("311", "except* statement", original, loc, tokens)
 
-
 # end: CHECKING HANDLERS
 # -----------------------------------------------------------------------------------------------------------------------
 # ENDPOINTS:

@@ -53,7 +53,7 @@ from coconut.compiler.util import should_indent, paren_change, get_comment
 from coconut.command.util import Runner
 
 try:
-    from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC
+    from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
     from IPython.core.compilerop import CachingCompiler
     from IPython.terminal.embed import InteractiveShellEmbed
     from ipykernel.ipkernel import IPythonKernel
