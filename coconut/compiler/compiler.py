@@ -3417,7 +3417,7 @@ if True:
             out = [
                 handle_indentation(
                     '''
-if _coconut.typing.TYPE_CHECKING:
+if TYPE_CHECKING:
     {type_code}
     {vars_var} = {{"{def_name}": {def_name}}}
 else:
@@ -3441,7 +3441,7 @@ else:
             out = [
                 handle_indentation(
                     '''
-if _coconut.typing.TYPE_CHECKING:
+if TYPE_CHECKING:
     {type_code}
 else:
     {code}
@@ -5583,7 +5583,7 @@ def {builder_name}({expr_setnames_str}):
         """Wrap code to add before by putting it behind a TYPE_CHECKING check."""
         if not add_code_before_list:
             return ""
-        return "if _coconut.typing.TYPE_CHECKING:\n" + openindent + "\n".join(add_code_before_list) + closeindent
+        return "if TYPE_CHECKING:\n" + openindent + "\n".join(add_code_before_list) + closeindent
 
     def wrap_typedef(self, typedef, for_py_typedef, duplicate=False):
         """Wrap a type definition in a string to defer it unless --no-wrap or __future__.annotations."""
@@ -6954,6 +6954,17 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             )
         )
 
+        # compiled code checks the bare TYPE_CHECKING (since that's all that type checkers like pyright recognize,
+        #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it from typing
+        #  or setting it to False (as in the usual fallback for when typing isn't available) keep it
+        if assign and not escaped and name == "TYPE_CHECKING" and not self.keeps_type_checking_false(original, loc):
+            return local_raise_or_wrap_error(
+                CoconutSyntaxError,
+                "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it from typing or setting it to False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
+                original,
+                loc,
+            )
+
         if (
             assign
             and not escaped
@@ -7065,6 +7076,19 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             return lazy_get_func + "(" + name + ")"
         else:
             return name
+
+    def keeps_type_checking_false(self, original, loc):
+        """Determine whether the assignment to TYPE_CHECKING at loc is an import of it from typing or setting it to False."""
+        line_start = original.rfind("\n", 0, loc) + 1
+        # TYPE_CHECKING = False
+        if not original[line_start:loc].strip(" \t" + openindent + closeindent) and self.type_checking_false_regex.match(original, loc):
+            return True
+        # from typing import TYPE_CHECKING (or as TYPE_CHECKING), including in parenthesized multi-line imports
+        before = original[:loc].rstrip()
+        if before.endswith(" as") or before.endswith("\tas"):
+            if not before[:-2].rstrip().endswith("TYPE_CHECKING"):
+                return False
+        return self.typing_import_regex.search(original, max(0, loc - 4096), loc) is not None
 
     @contextmanager
     def typedef_manage(self, original, loc, item):

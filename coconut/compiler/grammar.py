@@ -3265,6 +3265,9 @@ class Grammar(object):
         simple_name_regex = compile_regex(r"[^\W\d]\w*$", re.U)
         # (e.g. import a.b after import a just binds a to the same module again)
         reimport_line_regex = compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
+        type_checking_false_regex = compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*False[ \t]*(?:$|[\n;])", re.M)
+        # (matches up to the name being imported, from the start of a from typing import statement)
+        typing_import_regex = compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized; :: is still Coconut's iterator chain operator though)

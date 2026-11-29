@@ -928,6 +928,20 @@ line 6''')
     # imports that Coconut replaces at runtime (like typing) are only imported normally behind the bare TYPE_CHECKING, since that's all pyright recognizes
     assert "if TYPE_CHECKING:\n    import typing\nelse:\n" in parse("import typing", "block")
     assert "if TYPE_CHECKING:\n    import json\nelse:\n" in parse("lazy import json", "block")
+    # compiled code checks the bare TYPE_CHECKING, so it can't be redefined (except in ways that keep it False)
+    assert parse("from typing import TYPE_CHECKING", "block")
+    assert parse("from typing import (\n    Any,\n    TYPE_CHECKING,\n)", "block")
+    assert parse("try:\n    from typing import TYPE_CHECKING\nexcept ImportError:\n    TYPE_CHECKING = False", "block")
+    assert parse("\\TYPE_CHECKING = True", "block")
+    for redefinition in (
+        "TYPE_CHECKING = True",
+        "def f(TYPE_CHECKING) = 1",
+        "from foo import TYPE_CHECKING",
+        "from typing import Any as TYPE_CHECKING",
+        "class C:\n    TYPE_CHECKING = 1",
+        "for TYPE_CHECKING in []: pass",
+    ):
+        assert_raises((def -> parse(redefinition, "block")), CoconutSyntaxError, err_has="cannot redefine 'TYPE_CHECKING'")
     # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
     #  (see also shadowed_builtins_test.coco)
     shadowed_vars: dict = {}
