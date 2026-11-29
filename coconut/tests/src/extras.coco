@@ -928,6 +928,11 @@ line 6''')
     # imports that Coconut replaces at runtime (like typing) are only imported normally behind the bare TYPE_CHECKING, since that's all pyright recognizes
     assert "if TYPE_CHECKING:\n    import typing\nelse:\n" in parse("import typing", "block")
     assert "if TYPE_CHECKING:\n    import json\nelse:\n" in parse("lazy import json", "block")
+    # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
+    #  (see also shadowed_builtins_test.coco)
+    shadowed_vars: dict = {}
+    exec(parse("\\len = 5\n[1, 2] + xs = [1, 2, 3]\n\\isinstance = \\hash = None\nys = s{Expected(1)}\n", "exec"), shadowed_vars)
+    assert shadowed_vars["xs"] == [3]
     # an explicit from __future__ import annotations turns off lazy annotations
     assert "if not TYPE_CHECKING: _coconut_lazy_annotate_def(f)" not in parse("from __future__ import annotations\ndef f(x: int) -> int = x", "file")
     # TypeVarTuple defaults are only Unpacked when they're starred

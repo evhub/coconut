@@ -395,11 +395,11 @@ for items in _coconut.iter(_coconut.zip_longest(*self.iters, fillvalue=_coconut_
 def prepattern(base_func, **kwargs):
     """DEPRECATED: use addpattern instead."""
     def pattern_prepender(func):
-        return addpattern(func, base_func, **kwargs)
+        return _coconut_addpattern(func, base_func, **kwargs)
     return pattern_prepender
 def datamaker(data_type):
     """DEPRECATED: use makedata instead."""
-    return _coconut_partial(makedata, data_type)
+    return _coconut_partial(_coconut_makedata, data_type)
 of, parallel_map, concurrent_map, recursive_iterator = call, process_map, thread_map, recursive_generator
             '''
             if not strict else
@@ -797,7 +797,7 @@ def _coconut_trollius_coroutine(func):
     try:
         import trollius
         return trollius.coroutine(func)
-    except ImportError as err:
+    except _coconut.ImportError as err:
         def raise_import_error(*args, **kwargs):
             raise err
         return raise_import_error

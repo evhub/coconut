@@ -257,9 +257,9 @@ def repr(obj):
     import __builtin__
     try:
         __builtin__.repr = _coconut_repr
-        if isinstance(obj, _coconut_py_unicode):
+        if _coconut.isinstance(obj, _coconut_py_unicode):
             return _coconut_py_unicode(_coconut_py_repr(obj)[1:])
-        if isinstance(obj, _coconut_py_str):
+        if _coconut.isinstance(obj, _coconut_py_str):
             return "b" + _coconut_py_unicode(_coconut_py_repr(obj))
         return _coconut_py_unicode(_coconut_py_repr(obj))
     finally:
@@ -293,7 +293,7 @@ class _coconut_attrgetter(object):
             obj = _coconut.getattr(obj, name)
         return obj
     def __call__(self, obj):
-        if len(self.attrs) == 1:
+        if _coconut.len(self.attrs) == 1:
             return self._getattr(obj, self.attrs[0])
         return _coconut.tuple(self._getattr(obj, attr) for attr in self.attrs)
 _coconut_operator.attrgetter = _coconut_attrgetter
@@ -306,7 +306,7 @@ class _coconut_itemgetter(object):
     def __reduce__(self):
         return (self.__class__, self.items)
     def __call__(self, obj):
-        if len(self.items) == 1:
+        if _coconut.len(self.items) == 1:
             return obj[self.items[0]]
         return _coconut.tuple(obj[item] for item in self.items)
 _coconut_operator.itemgetter = _coconut_itemgetter
@@ -329,20 +329,20 @@ _coconut_operator.methodcaller = _coconut_methodcaller
 '''
 
 _below_py34_extras = '''def min(*args, **kwargs):
-    if len(args) == 1 and "default" in kwargs:
-        obj = tuple(args[0])
+    if _coconut.len(args) == 1 and "default" in kwargs:
+        obj = _coconut.tuple(args[0])
         default = kwargs.pop("default")
-        if len(obj):
+        if _coconut.len(obj):
             return _coconut_py_min(obj, **kwargs)
         else:
             return default
     else:
         return _coconut_py_min(*args, **kwargs)
 def max(*args, **kwargs):
-    if len(args) == 1 and "default" in kwargs:
-        obj = tuple(args[0])
+    if _coconut.len(args) == 1 and "default" in kwargs:
+        obj = _coconut.tuple(args[0])
         default = kwargs.pop("default")
-        if len(obj):
+        if _coconut.len(obj):
             return _coconut_py_max(obj, **kwargs)
         else:
             return default

@@ -316,7 +316,7 @@ try:
     _coconut_norm_dir = _coconut.os.path.normpath(_coconut.os.path.realpath(_coconut.os.path.dirname(__file__)))
 except _coconut.NameError:
     _coconut_norm_file = _coconut_norm_dir = ""
-_coconut_seen_imports = set()
+_coconut_seen_imports = _coconut.set()
 for _coconut_base_path in _coconut_sys.path:
     for _coconut_dirpath, _coconut_dirnames, _coconut_filenames in _coconut.os.walk(_coconut_base_path):
         _coconut_paths_to_imp = []

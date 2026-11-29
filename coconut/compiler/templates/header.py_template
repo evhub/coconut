@@ -172,15 +172,15 @@ def _coconut_get_base_module(obj):
     return obj.__class__.__module__.split(".", 1)[0]
 def _coconut_xarray_to_pandas(obj):
     import xarray
-    if isinstance(obj, xarray.Dataset):
+    if _coconut.isinstance(obj, xarray.Dataset):
         return obj.to_dataframe()
-    elif isinstance(obj, xarray.DataArray):
+    elif _coconut.isinstance(obj, xarray.DataArray):
         return obj.to_series()
     else:
         return obj.to_pandas()
 def _coconut_xarray_to_numpy(obj):
     import xarray
-    if isinstance(obj, xarray.Dataset):
+    if _coconut.isinstance(obj, xarray.Dataset):
         return obj.to_dataframe().to_numpy()
     else:
         return obj.to_numpy()
@@ -200,23 +200,23 @@ class MatchError(_coconut_baseclass, Exception):
         if self._message is None:
             val_repr = _coconut.repr(self.value)
             self._message = "pattern-matching failed for %s in %s" % (_coconut.repr(self.pattern), val_repr if _coconut.len(val_repr) <= self.max_val_repr_len else val_repr[:self.max_val_repr_len] + "...")
-            Exception.__init__(self, self._message)
+            _coconut.Exception.__init__(self, self._message)
         return self._message
     def __repr__(self):
         self.message
-        return Exception.__repr__(self)
+        return _coconut.Exception.__repr__(self)
     def __str__(self):
         self.message
-        return Exception.__str__(self)
+        return _coconut.Exception.__str__(self)
     def __unicode__(self):
         self.message
-        return Exception.__unicode__(self)
+        return _coconut.Exception.__unicode__(self)
     def __reduce__(self):
         return (self.__class__, (self.pattern, self.value), {lbrace}"_message": self._message{rbrace})
     def __setstate__(self, state):
         _coconut_baseclass.__setstate__(self, state)
         if self._message is not None:
-            Exception.__init__(self, self._message)
+            _coconut.Exception.__init__(self, self._message)
 _coconut_cached_MatchError = None if _coconut_cached__coconut__ is None else getattr(_coconut_cached__coconut__, "MatchError", None)
 if _coconut_cached_MatchError is not None:{patch_cached_MatchError}
     MatchError = _coconut_cached_MatchError
@@ -248,7 +248,7 @@ def _coconut_tco(func):
                 if wkref_func is call_func:
                     call_func = call_func._coconut_tco_func
             result = call_func(*args, **kwargs)  # use 'coconut --no-tco' to clean up your traceback
-            if not isinstance(result, _coconut_tail_call):
+            if not _coconut.isinstance(result, _coconut_tail_call):
                 return result
             call_func, args, kwargs = result.func, result.args, result.kwargs
     tail_call_optimized_func._coconut_tco_func = func{COMMENT._coconut_tco_func_attr_is_used_in_main_coco}
@@ -998,7 +998,7 @@ Additionally supports Cartesian products of numpy arrays."""
         if iterables:
             it_modules = [_coconut_get_base_module(it) for it in iterables]
             if _coconut.all(mod in _coconut.numpy_modules for mod in it_modules):
-                iterables = tuple((it.to_numpy() if mod in _coconut.pandas_modules else _coconut_xarray_to_numpy(it) if mod in _coconut.xarray_modules else it) for it, mod in _coconut.zip(iterables, it_modules))
+                iterables = _coconut.tuple((it.to_numpy() if mod in _coconut.pandas_modules else _coconut_xarray_to_numpy(it) if mod in _coconut.xarray_modules else it) for it, mod in _coconut.zip(iterables, it_modules))
                 if _coconut.any(mod in _coconut.jax_numpy_modules for mod in it_modules):
                     from jax import numpy
                 else:
@@ -1508,7 +1508,7 @@ class cycle(_coconut_has_iter):
         return self.__class__({_coconut_}reversed(self.get_new_iter()), self.times)
     def count(self, elem):
         """Count the number of times elem appears in the cycle."""
-        return self.iter.count(elem) * (float("inf") if self.times is None else self.times)
+        return self.iter.count(elem) * (_coconut.float("inf") if self.times is None else self.times)
     def index(self, elem):
         """Find the index of elem in the cycle."""
         if elem not in self.iter:
@@ -2119,7 +2119,7 @@ class _coconut_complex_partial(_coconut_base_callable):
         return _coconut.tuple(self._argdict.get(i) for i in _coconut.range(self._arglen)) + self._stargs
     @property
     def required_nargs(self):
-        return self._arglen - _coconut.len(self._argdict) + len(self._pos_kwargs)
+        return self._arglen - _coconut.len(self._argdict) + _coconut.len(self._pos_kwargs)
     def __call__(self, *args, **kwargs):
         callargs = []
         argind = 0
@@ -2264,6 +2264,7 @@ def makedata(data_type, *args, **kwargs):
     if kwargs:
         raise _coconut.TypeError("makedata() got unexpected keyword arguments " + _coconut.repr(kwargs))
     return _coconut_base_makedata(data_type, args, fallback_to_init=fallback_to_init)
+_coconut_makedata = makedata
 {class_amap}
 def fmap(func, obj, **kwargs):
     """fmap(func, obj) creates a copy of obj with func applied to its contents.
@@ -2325,9 +2326,9 @@ def memoize(*args, **kwargs):
     if _coconut.len(kwargs) == 1 and "user_function" in kwargs and _coconut.callable(kwargs["user_function"]):
         return _coconut_memoize_helper()(kwargs["user_function"])
     return _coconut_memoize_helper(*args, **kwargs)
-memoize.RECURSIVE = _coconut_Sentinel()
+memoize.RECURSIVE = _coconut_memoize_recursive = _coconut_Sentinel()
 def _coconut_memoize_helper(maxsize=None, typed=False):
-    if maxsize is memoize.RECURSIVE:
+    if maxsize is _coconut_memoize_recursive:
         def memoizer(func):
             """memoize(...)"""
             inside = [False]
@@ -2501,7 +2502,7 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")){
     def __eq__(self, other):
         return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)
     def __hash__(self):
-        return _coconut.tuple.__hash__(self) ^ hash(self.__class__)
+        return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)
     def __new__(cls, result=_coconut_sentinel, error=None):
         if result is not _coconut_sentinel and error is not None:
             raise _coconut.TypeError("Expected cannot have both a result and an error")
@@ -2700,7 +2701,7 @@ def mapreduce(key_value_func, iterable, **kwargs):
             old_val = collection.get(key, reduce_func_init)
             if old_val is not _coconut_sentinel:
                 if reduce_func is False:
-                    raise _coconut.ValueError("mapreduce()/collectby() got duplicate key " + repr(key) + " with reduce_func=False")
+                    raise _coconut.ValueError("mapreduce()/collectby() got duplicate key " + _coconut.repr(key) + " with reduce_func=False")
                 val = reduce_func(old_val, val)
             collection[key] = val
     return collection
@@ -2773,15 +2774,15 @@ def _coconut_concatenate(arrs, axis):
         if _coconut.hasattr(a.__class__, "__matconcat__"):
             return a.__class__.__matconcat__(arrs, axis=axis)
     arr_modules = [_coconut_get_base_module(a) for a in arrs]
-    if any(mod in _coconut.xarray_modules for mod in arr_modules):
+    if _coconut.any(mod in _coconut.xarray_modules for mod in arr_modules):
         return _coconut_concatenate([(_coconut_xarray_to_pandas(a) if mod in _coconut.xarray_modules else a) for a, mod in _coconut.zip(arrs, arr_modules)], axis).to_xarray()
-    if any(mod in _coconut.pandas_modules for mod in arr_modules):
+    if _coconut.any(mod in _coconut.pandas_modules for mod in arr_modules):
         import pandas
         return pandas.concat(arrs, axis=axis)
-    if any(mod in _coconut.jax_numpy_modules for mod in arr_modules):
+    if _coconut.any(mod in _coconut.jax_numpy_modules for mod in arr_modules):
         import jax.numpy
         return jax.numpy.concatenate(arrs, axis=axis)
-    if any(mod in _coconut.numpy_modules for mod in arr_modules):
+    if _coconut.any(mod in _coconut.numpy_modules for mod in arr_modules):
         return _coconut.numpy.concatenate(arrs, axis=axis)
     if not axis:
         return _coconut.list(_coconut.itertools.chain.from_iterable(arrs))
