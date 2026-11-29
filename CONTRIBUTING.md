@@ -292,7 +292,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
         2. Check changes in [`compiled-cocotest`](https://github.com/evhub/compiled-cocotest), [`pyprover`](https://github.com/evhub/pyprover) (its test in `TestExternal` is commented out), and [`coconut-prelude`](https://github.com/evhub/coconut-prelude).
     7. Make sure the [GitHub Actions](https://github.com/evhub/coconut/actions) and [readthedocs](https://readthedocs.org/projects/coconut/builds/) builds are passing.
     8. Make sure the [develop documentation](https://coconut.readthedocs.io/en/develop/) looks good.
-    9. In `coconut/root.py`, set `VERSION` to the new version and `DEVELOP = False` (`ALPHA` must be `False` too). Optionally set `VERSION_NAME` for a major release (v2.0.0 had one; v3.0.0 didn't). Only push this when you're ready to release: with `DEVELOP = False` the package is `coconut` rather than `coconut-develop`, so CI's "Publish to PyPI" step uploads the release to PyPI from `develop` as soon as any job passes.
+    9. In `coconut/root.py`, set `VERSION` to the new version and `DEVELOP = False` (`ALPHA` must be `False` too). Optionally set `VERSION_NAME` for a major release (v2.0.0 had one; v3.0.0 didn't). With `DEVELOP = False` the package is `coconut` rather than `coconut-develop`, but CI's PyPI token only covers `coconut-develop`, so CI's "Publish to PyPI" step fails harmlessly (it's allowed to fail) and nothing is published until step 3.5.
 
 2. Pull Request:
     1. Move unresolved issues to the next [milestone](https://github.com/evhub/coconut/milestones).
@@ -308,7 +308,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
     2. Merge the pull request (with a merge commit) and label it `resolved`.
     3. [Release `master` on GitHub](https://github.com/evhub/coconut/releases/new): tag `vX.Y.Z`, title "Coconut vX.Y.Z", and the release notes from the pull request.
     4. `git fetch`, `git checkout master`, and `git pull`.
-    5. Run `make upload`, which runs `make wipe` and `make dev`, then builds and uploads to PyPI with `twine` (it asks for a PyPI token) **(confirm)**. CI's "Publish to PyPI" step would also upload `master` once a job passes, but past releases were uploaded by hand within minutes of merging, after which the CI upload fails harmlessly.
+    5. Run `make upload`, which runs `make wipe` and `make dev`, then builds and uploads to PyPI with `twine` (it asks for a PyPI token) **(confirm)**. This is the only way `coconut` itself gets published: CI's PyPI token only covers `coconut-develop`, so CI's "Publish to PyPI" step fails harmlessly for releases.
     6. `git checkout develop`, `git rebase master` (a fast-forward, since `master` is now `develop` plus the merge commit), and `git push`. `make fix-develop` (`git merge master -s ours`) records a merge of `master` into `develop` without changing `develop`'s files, for when the two have diverged.
     7. Set `DEVELOP = 1` in `coconut/root.py`.
     8. Run `make dev`.
