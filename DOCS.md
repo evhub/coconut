@@ -613,12 +613,11 @@ If you're using an AI coding assistant on a Coconut project, it's recommended to
 
 To hold AI-written code to a consistent style, it's also recommended to turn on [`strict`](#strict-mode) checks in your [project configuration](#project-configuration), so that every compile (and the language server) reports style problems no matter how the assistant invokes Coconut. If you want to enforce functional purity as well, you can also turn on [`pure`](#pure-mode) checks there.
 
-AI coding assistants can also use Coconut's [language server](#language-server) tools directly. For [Claude Code](https://code.claude.com), this repository is a plugin marketplace with a Coconut plugin that gives Claude the language server (so it sees Coconut errors right after each edit and can navigate Coconut code), MCP tools for checking and compiling Coconut and looking up its documentation, and a skill pointing it to the guide above. To install it (after installing `coconut[lsp]`), run
+AI coding assistants can also use Coconut's [language server](#language-server) tools directly. For [Claude Code](https://code.claude.com), this repository is a plugin marketplace with a Coconut plugin that gives Claude the language server (so it sees Coconut errors right after each edit and can navigate Coconut code), MCP tools for checking and compiling Coconut and looking up its documentation, and a skill pointing it to the guide above. To install it (after installing `coconut[lsp]`, so that `coconut` is on the `PATH` that Claude Code runs with), run
 ```
-/plugin marketplace add evhub/coconut
-/plugin install coconut@coconut
+/plugin install coconut --marketplace evhub/coconut
 ```
-in Claude Code. For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, and `coconut_symbols`.
+in Claude Code (or, before Claude Code 2.1.275, `/plugin marketplace add evhub/coconut` and then `/plugin install coconut@coconut`). For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, and `coconut_symbols`.
 
 #### `pytest` Support
 
