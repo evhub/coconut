@@ -1310,7 +1310,12 @@ def iter_identifiers(tokens):
 
 
 def validate_parse_elem_identifiers(validation_dict):
-    """Check that all the identifiers in the given validation_dict refer to the same kinds of parse elements."""
+    """Check that all the identifiers in the given validation_dict refer to the same kinds of parse elements.
+
+    Release builds don't save validation info (validation_dict is None), since a
+    cache is only used by the Coconut version that wrote it, which has the same grammar."""
+    if validation_dict is None:
+        return True
     for identifier, elem_name in validation_dict.items():
         if identifier < len(all_parse_elements):
             maybe_elem = all_parse_elements[identifier]()

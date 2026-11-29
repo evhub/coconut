@@ -1940,6 +1940,26 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(module_dir)
 
+    def test_cache_without_validation_info(self):
+        # release builds (DEVELOP = False) save parsing caches without validation info,
+        #  so make sure compiling a file twice (the second time loading the cache) still works
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "release_cache.coco")
+            with univ_open(src_file, "w") as f:
+                f.write("x = 1 |> (+)$(1)\nassert x == 2\n")
+            release_script = "; ".join([
+                "import sys",
+                "import coconut.compiler.compiler as compiler_module",
+                "compiler_module.cache_validation_info = False",
+                "from coconut.command import Command",
+                "Command().cmd([sys.argv[1], '--force'], interact=False)",
+            ])
+            for _ in range(2):
+                call_python(["-c", release_script, src_file])
+        finally:
+            shutil.rmtree(cache_dir)
+
     def test_project_config(self):
         from coconut.project_config import parse_table, _fallback_parse_table, find_project_config
         toml_text = (

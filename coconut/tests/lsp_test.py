@@ -302,7 +302,7 @@ def test_hover_coconut_builtin(client, main_uri):
     result = client.request("textDocument/hover", {"textDocument": td(main_uri), "position": pos(MAIN, 13, "fmap", 1)})
     value = result["contents"]["value"]
     assert "Coconut" in value and "fmap" in value
-    assert "coconut.readthedocs.io" in value
+    assert "[Coconut documentation](https://coconut.readthedocs.io/en/latest/DOCS.html#fmap)" in value
 
 
 def test_hover_operator_and_keyword(client, main_uri):
