@@ -665,7 +665,7 @@ case def factorial7[Num <: int | float]:
 
 match def fact(n) = fact(n, 1)
 match addpattern def fact(0, acc) = acc
-addpattern match def fact(n, acc) = fact(n-1, acc*n)  # type: ignore
+addpattern match def fact(n, acc) = fact(n-1, acc*n)
 
 match def factorial(0, acc=1) = acc
 addpattern def factorial(int() as n, acc=1 if n > 0) =
@@ -1015,10 +1015,10 @@ def SHOPeriodTerminate(X, t, params):
 
 # Multiple dispatch:
 def add_int_or_str_1(int() as x) = x + 1
-addpattern def add_int_or_str_1(str() as x) = x + "1"  # type: ignore
+addpattern def add_int_or_str_1(str() as x) = x + "1"
 
 def coercive_add(int() as a, b) = a + int(b)
-addpattern def coercive_add(str() as a, b) = a + str(b)  # type: ignore
+addpattern def coercive_add(str() as a, b) = a + str(b)
 
 @addpattern(ident, allow_any_func=True)
 def still_ident(x) =
@@ -1233,7 +1233,7 @@ def take_xy(xy: X &: Y) -> (str; str) =
 # Enhanced Pattern-Matching
 
 def fact_(0, acc=1) = acc
-addpattern def fact_(int() as n, acc=1 if n > 0) = fact_(n-1, acc*n)  # type: ignore
+addpattern def fact_(int() as n, acc=1 if n > 0) = fact_(n-1, acc*n)
 
 def x_is_int(int() as x) = x
 
@@ -1782,7 +1782,7 @@ match def reduce_with_init(f, xs, init=type(xs[0])()) = reduce(f, xs, init)
 def last(n=0 if n >= 0) = -n or None
 
 # TODO: #645 to remove the below type: ignore
-data End(offset `isinstance` int = 0 if offset <= 0):  # type: ignore
+data End(offset `isinstance` int = 0 if offset <= 0):
     def __add__(self, other) =
         End(self.offset + operator.index(other))
     __radd__ = __add__

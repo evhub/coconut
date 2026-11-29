@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import pickle
 from collections.abc import Sequence
@@ -13,18 +14,18 @@ from coconut.constants import (
     PY36,
     PY310,
     PYPY,
-)  # type: ignore
+)
 from coconut._pyparsing import (
     USE_COMPUTATION_GRAPH,
     SUPPORTS_INCREMENTAL,
-)  # type: ignore
+)
 from coconut.terminal import logger
 from coconut.exceptions import (
     CoconutSyntaxError,
     CoconutStyleError,
     CoconutTargetError,
     CoconutParseError,
-)  # type: ignore
+)
 from coconut.convenience import (
     CoconutException,
     cmd,
@@ -999,6 +1000,33 @@ line 6''')
     assert parse("print(a := 1, b := 2)")
     assert parse("def f(a, /, b) = a, b")
     assert "(b)(a)" in b"a |> b".decode("coconut")
+    # data types don't also generate the methods that their bodies define themselves
+    #  (unless the body uses them first), since type checkers don't allow redefining them
+    data_with_eq = parse("data P(x):\n    def __eq__(self, other) = True\n", "lenient")
+    assert data_with_eq.count("def __eq__(") == 1, data_with_eq
+    assert "def __hash__(self):" in data_with_eq
+    assert "def __add__(self, other): return _coconut.NotImplemented" in parse("data P(x):\n    addpattern def __add__(self, other) = 1\n", "lenient")
+    # (MyPy doesn't treat pattern-matching functions as methods, so it needs the default one to type operators)
+    assert "def __add__(self, other): return _coconut.NotImplemented" in parse("data P(x):\n    def __add__(self, int() as n) = n\n", "lenient")
+    data_with_new = parse("data V(*xs):\n    def __new__(cls, *xs) = makedata(cls, *xs)\n", "lenient")
+    assert data_with_new.count("def __new__(") == 1, data_with_new
+    assert "def __new__(cls, x=1):" in parse("data D(x=1)", "lenient")
+    assert "def __new__(_coconut_cls, cls=1):" in parse("data D(cls=1)", "lenient")
+    # the methods that handle starred data fields are hidden from type checkers, which see the right types from NamedTuple
+    starred_data = parse("data S(*xs)", "lenient")
+    assert "if not TYPE_CHECKING: __match_args__ = ()" in starred_data
+    assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
+    # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
+    assert "if TYPE_CHECKING:\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
+    # generated lines after a statement keep the right line numbers
+    setup(line_numbers=True, target="3.8")
+    line_numbers_out = parse("def f(x) = match x:\n    case [y]: y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
+    assert "**_coconut_match_kwargs):  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    assert "H.m = _coconut_dotted_m_0  #7 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    assert "z = 2  #8 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    # (and a type: ignore never ends up on a line of its own)
+    assert not re.search(r"^\s*# type: ignore", parse("class H:\n    pass\ndef H.m(self, x):\n    return x\ndef H.n(self) = 1  # type: ignore\n", "lenient"), re.M)
+    setup(line_numbers=False, target="3.8")
 
     if sys.version_info >= (3,):
         setup(line_numbers=False, target="sys")

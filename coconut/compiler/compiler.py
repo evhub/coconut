@@ -170,6 +170,7 @@ from coconut.compiler.grammar import (
     has_default,
 )
 from coconut.compiler.util import (
+    defined_before_use,
     anchor_col,
     ExceptionNode,
     ComputationNode,
@@ -1476,6 +1477,17 @@ class Compiler(Grammar, pickleable_obj):
         ln = lineno(loc, original)
         return self.wrap_line_number(ln)
 
+    def mark_lines_with_ln(self, code, ln):
+        """Give every line of the given generated code the given line number.
+
+        Otherwise, generated lines after the last line of a statement get the next line's number,
+        and thus that line's comments (e.g. type: ignore) and error locations."""
+        marker = self.wrap_line_number(ln)
+        return "\n".join(
+            line + marker if line.strip(openindent + closeindent + " \t") else line
+            for line in code.split("\n")
+        )
+
     def apply_procs(self, procs, inputstring, log=True, **kwargs):
         """Apply processors to inputstring."""
         for get_proc in procs:
@@ -2633,11 +2645,13 @@ class Compiler(Grammar, pickleable_obj):
 
     def endline_repl(self, inputstring, reformatting=False, ignore_errors=False, **kwargs):
         """Add end of line comments."""
-        out_lines = []
+        # first, figure out which source line each line came from
+        lines_with_src_lns = []  # (line, source line number or None, whether the line had a line number)
         ln = 1  # line number in pre-processed original
-        src_lns_with_comments = set()
         for line in literal_lines(inputstring):
             add_one_to_ln = False
+            src_ln = None
+            has_wrapped_ln = False
             try:
 
                 # extract line number information
@@ -2653,26 +2667,37 @@ class Compiler(Grammar, pickleable_obj):
                         ln = new_ln
                         add_one_to_ln = True
 
-                # add comments based on source line number
                 src_ln = self.adjust(ln)
-                if not reformatting or has_wrapped_ln:
-                    # (a blank line that the source line compiled to after some code doesn't need
-                    #  its comments again, which would leave e.g. a type: ignore on a line of its own)
-                    if line.strip() or src_ln not in src_lns_with_comments:
-                        comments = self.comments_to_add_to(line, self.comments[src_ln])
-                        if comments and line.strip():
-                            src_lns_with_comments.add(src_ln)
-                        line += " ".join(comments)
-                if not reformatting and line.rstrip() and not line.lstrip().startswith("#"):
-                    line += self.ln_comment(src_ln)
 
             except CoconutInternalException as err:
                 if not ignore_errors:
                     complain(err)
 
-            out_lines.append(line)
+            lines_with_src_lns.append((line, src_ln, has_wrapped_ln))
             if add_one_to_ln and ln <= self.num_lines - 1:
                 ln += 1
+
+        # then add comments based on source line number
+        #  (a blank line only gets its source line's comments if that source line didn't compile to anything
+        #  else, since otherwise e.g. a type: ignore could end up on a line of its own)
+        src_lns_with_content = set(src_ln for line, src_ln, has_wrapped_ln in lines_with_src_lns if line.strip())
+        src_lns_with_blank_comments = set()
+        out_lines = []
+        for line, src_ln, has_wrapped_ln in lines_with_src_lns:
+            if src_ln is not None:
+                try:
+                    if not reformatting or has_wrapped_ln:
+                        if line.strip() or (src_ln not in src_lns_with_content and src_ln not in src_lns_with_blank_comments):
+                            comments = self.comments_to_add_to(line, self.comments[src_ln])
+                            if comments and not line.strip():
+                                src_lns_with_blank_comments.add(src_ln)
+                            line += " ".join(comments)
+                    if not reformatting and line.rstrip() and not line.lstrip().startswith("#"):
+                        line += self.ln_comment(src_ln)
+                except CoconutInternalException as err:
+                    if not ignore_errors:
+                        complain(err)
+            out_lines.append(line)
         return "\n".join(out_lines)
 
     def base_passthrough_repl(self, inputstring, wrap_char, ignore_errors=False, **kwargs):
@@ -3157,7 +3182,7 @@ else:
                 handle_indentation(
                     """
 if TYPE_CHECKING:
-    {addpattern_decorator} = _coconut_addpattern({func_name}) {type_ignore}
+    {addpattern_decorator} = _coconut_addpattern({func_name})
 else:
     try:
         {addpattern_decorator} = _coconut_addpattern({func_name})
@@ -3169,7 +3194,6 @@ else:
                 ).format(
                     func_name=func_name,
                     addpattern_decorator=addpattern_decorator,
-                    type_ignore=self.type_ignore_comment(),
                 ),
             )
             decorators += "@" + addpattern_decorator + "\n"
@@ -3344,11 +3368,13 @@ def {mock_var}({mock_paramdef}):
         lazy_annotations = None if is_match_func or in_class_body or func_name is None else self.def_lazy_annotations(def_stmt)
         if lazy_annotations is not None:
             closure_names = self.annotation_closure_names(lazy_annotations) if in_function else []
-            lazy_annotate_stmt = (
+            # (this goes with the last line of the function, so the lines after it keep the right line numbers)
+            lazy_annotate_stmt = self.mark_lines_with_ln(
                 "if not TYPE_CHECKING: _coconut_lazy_annotate_def("
                 + func_name
                 + (", None, " + self.closure_dict_str(closure_names) if closure_names else "")
-                + ")\n"
+                + ")\n",
+                max([lineno(loc, original)] + [int(ln) for ln in self.ln_number_regex.findall(def_stmt + func_code)]),
             )
 
         # handle typed case def functions (must happen before decorators are cleared out)
@@ -3390,31 +3416,37 @@ def {mock_var}({mock_paramdef}):
             # type checkers don't allow assigning to methods or changing attributes' types, which is what addpattern on a dotted name does
             if addpattern:
                 dotted_assign_comment = " " + self.type_ignore_comment()
-            out.append(
-                handle_indentation(
-                    '''
-{def_stmt}{func_code}
+            # (these go with the first line of the function, where a type: ignore for them would go)
+            out += [
+                def_stmt,
+                func_code,
+                "\n",
+                self.mark_lines_with_ln(
+                    handle_indentation(
+                        '''
 {def_name}.__name__ = _coconut_py_str("{undotted_name}")
 {temp_var} = _coconut.getattr({def_name}, "__qualname__", None)
 if {temp_var} is not None:
     {def_name}.__qualname__ = _coconut_py_str("{func_name}" if "." not in {temp_var} else {temp_var}.rsplit(".", 1)[0] + ".{func_name}")
-                ''',
-                    add_newline=True,
-                ).format(
-                    def_name=def_name,
-                    decorators=decorators,
-                    def_stmt=def_stmt,
-                    func_code=func_code,
-                    func_name=func_name,
-                    undotted_name=undotted_name,
-                    temp_var=self.get_temp_var("qualname", loc),
+                    ''',
+                        add_newline=True,
+                    ).format(
+                        def_name=def_name,
+                        func_name=func_name,
+                        undotted_name=undotted_name,
+                        temp_var=self.get_temp_var("qualname", loc),
+                    ),
+                    lineno(loc, original),
                 ),
-            )
+            ]
             # decorating the function must come after __name__ has been set,
             #  and if it's a copyclosure function, it has to happen outside the exec
             if not copyclosure:
-                out += [func_name, " = ", call_decorators(decorators, def_name), dotted_assign_comment, "\n"]
+                out += [func_name, " = ", call_decorators(decorators, def_name), dotted_assign_comment, self.wrap_loc(original, loc), "\n"]
                 decorators = ""
+            # (since the lines above go back to the first line of the function)
+            if self.ln_number_regex.search(func_code):
+                out = [self.back_to_last_line_number("".join(out), original, loc)]
         else:
             def_code = decorators + def_stmt + func_code
             decorators = ""
@@ -3519,6 +3551,18 @@ else:
         for name in self.add_code_before:
             if name not in self.add_code_before_regexes:
                 self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
+
+    def with_raw_funcdefs(self, inputstring):
+        """Replace the deferred functions in the given code with their unprocessed definitions, for inspecting what the code defines."""
+        out = []
+        for raw_line in literal_lines(inputstring, True):
+            bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+            if line.startswith(funcwrapper):
+                func_id = int(assert_remove_prefix(line, funcwrapper))
+                decorators, funcdef = self.get_ref("func", func_id)[2:4]
+                line = decorators + funcdef
+            out += [bef_ind, line, aft_ind]
+        return "".join(out)
 
     def deferred_code_proc(self, inputstring, add_code_at_start=False, ignore_names=(), ignore_errors=False, **kwargs):
         """Process all forms of previously deferred code. All such deferred code needs to be handled here so we can properly handle nested deferred code."""
@@ -4236,20 +4280,25 @@ while True:
         if cond is not None:
             matcher.add_guard(cond)
 
+        matching = matcher.out()
+        pattern_error = self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var)
+        # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
+        new_cls = "_coconut_cls" if re.search(r"\bcls\b", matching + pattern_error) else "cls"
         extra_stmts = handle_indentation(
             '''
-def __new__(_coconut_cls, {match_func_paramdef}):
+def __new__({new_cls}, {match_func_paramdef}):
     {check_var} = False
     {matching}
     {pattern_error}
-    return _coconut.tuple.__new__(_coconut_cls, {arg_tuple})
+    return _coconut.tuple.__new__({new_cls}, {arg_tuple})
             ''',
             add_newline=True,
         ).format(
+            new_cls=new_cls,
             match_func_paramdef=match_func_paramdef,
             check_var=check_var,
-            matching=matcher.out(),
-            pattern_error=self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var),
+            matching=matching,
+            pattern_error=pattern_error,
             arg_tuple=tuple_str_of(matcher.name_list),
         )
         extra_stmts += self.match_data_replace_def(loc, matches, matcher.name_list)
@@ -4301,13 +4350,15 @@ def __new__(_coconut_cls, {match_func_paramdef}):
         if recovered_fields != set(fields):
             return self.match_data_unchecked_replace_def(fields)
 
+        # (type checkers see overriding _replace as an invalid override of NamedTuple's, whose type is already right)
         return handle_indentation(
             """
-def _replace(_self, {kwd_only}_coconut_match_new=__new__, **kwds):
-    _coconut_unexpected_fields = _coconut.set(kwds) - _coconut.set({fields_tuple})
-    if _coconut_unexpected_fields:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(_coconut_unexpected_fields)))
-    return _coconut_match_new(_self.__class__, {call_args})
+if not TYPE_CHECKING:
+    def _replace(_self, {kwd_only}_coconut_match_new=__new__, **kwds):
+        _coconut_unexpected_fields = _coconut.set(kwds) - _coconut.set({fields_tuple})
+        if _coconut_unexpected_fields:
+            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(_coconut_unexpected_fields)))
+        return _coconut_match_new(_self.__class__, {call_args})
             """,
             add_newline=True,
         ).format(
@@ -4320,11 +4371,12 @@ def _replace(_self, {kwd_only}_coconut_match_new=__new__, **kwds):
         """Get a _replace for a pattern-matching data type that substitutes in new values without checking them."""
         return handle_indentation(
             """
-def _replace(_self, **kwds):
-    result = _coconut.tuple.__new__(_self.__class__, _coconut.map(kwds.pop, {fields_tuple}, _self))
-    if kwds:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
-    return result
+if not TYPE_CHECKING:
+    def _replace(_self, **kwds):
+        result = _coconut.tuple.__new__(_self.__class__, _coconut.map(kwds.pop, {fields_tuple}, _self))
+        if kwds:
+            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
+        return result
             """,
             add_newline=True,
         ).format(
@@ -4427,7 +4479,7 @@ def _replace(_self, **kwds):
             "if TYPE_CHECKING:", endline,
             openindent, type_checking_def, endline, closeindent,
         ]
-        return "".join(out)
+        return self.back_to_last_line_number("".join(out), original, loc)
 
     def datadef_handle(self, loc, tokens):
         """Process data blocks."""
@@ -4488,10 +4540,16 @@ def _replace(_self, **kwds):
             arg_str = ("*" if star else "") + argname + ("=" + default if default else "")
             all_args.append((arg_str, typedef))
 
+        # (a field named cls would conflict with the usual name for __new__'s first argument)
+        new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
+        # a __new__ that the body defines replaces ours, and type checkers don't allow redefining it,
+        #  so we leave ours out unless the body uses it first or the field defaults need it
+        keep_new = arg_defaults or not defined_before_use(self.with_raw_funcdefs("".join("".join(stmt) for stmt in stmts)), "__new__", unless_def_has=match_first_arg_var)
+
         extra_stmts = ""
         if starred_arg is not None:
-            # type checkers think the starred field holds a tuple of the starred args rather than the args themselves
-            starred_arg_type_ignore = "" if starred_typedef is None else " " + self.type_ignore_comment()
+            # the methods that handle the starred field are only for runtime, since type checkers
+            #  see them as invalid overrides of NamedTuple's, whose types are already right for data types
             if starred_typedef is None:
                 starred_arg_property_def = "def " + starred_arg + "(self):"
             elif self.target.startswith("3"):
@@ -4499,29 +4557,41 @@ def _replace(_self, **kwds):
             else:
                 starred_arg_property_def = "def " + starred_arg + "(self):" + self.wrap_type_comment(types[len(original_args) - 1], is_return=True)
             if base_args:
+                if keep_new:
+                    extra_stmts += handle_indentation(
+                        '''
+def __new__({new_cls}, {all_args}):
+    return _coconut.tuple.__new__({new_cls}, {base_args_tuple} + {starred_arg})
+                        ''',
+                        add_newline=True,
+                    ).format(
+                        new_cls=new_cls,
+                        all_args=self.join_data_new_args(all_args),
+                        base_args_tuple=tuple_str_of(base_args),
+                        starred_arg=starred_arg,
+                    )
                 extra_stmts += handle_indentation(
                     '''
-def __new__(_coconut_cls, {all_args}):
-    return _coconut.tuple.__new__(_coconut_cls, {base_args_tuple} + {starred_arg})
 _coconut_data_star_field = "{starred_arg}"
-@_coconut.classmethod
-def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=_coconut.len):{make_type_ignore}
-    result = new(cls, iterable)
-    if len(result) < {req_args}:
-        raise _coconut.TypeError("Expected at least {req_args} argument(s), got %d" % len(result))
-    return result
-def _asdict(self):
-    return _coconut.OrderedDict((f, _coconut.getattr(self, f)) for f in self._fields)
 def __repr__(self):
     return "{name}({args_for_repr})".format(**self._asdict())
-def _replace(_self, **kwds):
-    result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, _self)) + kwds.pop("{starred_arg}", _self.{starred_arg}))
-    if kwds:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
-    return result
-@_coconut.property
-{starred_arg_property_def}
-    return self[{num_base_args}:]{starred_arg_type_ignore}
+if not TYPE_CHECKING:
+    @_coconut.classmethod
+    def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=_coconut.len):
+        result = new(cls, iterable)
+        if len(result) < {req_args}:
+            raise _coconut.TypeError("Expected at least {req_args} argument(s), got %d" % len(result))
+        return result
+    def _asdict(self):
+        return _coconut.OrderedDict((f, _coconut.getattr(self, f)) for f in self._fields)
+    def _replace(_self, **kwds):
+        result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, _self)) + kwds.pop("{starred_arg}", _self.{starred_arg}))
+        if kwds:
+            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        return result
+    @_coconut.property
+    {starred_arg_property_def}
+        return self[{num_base_args}:]
                     ''',
                     add_newline=True,
                 ).format(
@@ -4529,77 +4599,81 @@ def _replace(_self, **kwds):
                     args_for_repr=", ".join(arg + "={" + arg.lstrip("*") + "!r}" for arg in base_args + ["*" + starred_arg]),
                     starred_arg=starred_arg,
                     starred_arg_property_def=starred_arg_property_def,
-                    starred_arg_type_ignore=starred_arg_type_ignore,
-                    all_args=self.join_data_new_args(all_args),
                     req_args=req_args,
                     num_base_args=str(len(base_args)),
-                    base_args_tuple=tuple_str_of(base_args),
                     quoted_base_args_tuple=tuple_str_of(base_args, add_quotes=True),
                     kwd_only=("*, " if self.target.startswith("3") else ""),
-                    # (type checkers see this as incompatible with NamedTuple._make)
-                    make_type_ignore=" " + self.type_ignore_comment(),
                 )
             else:
+                if keep_new:
+                    extra_stmts += handle_indentation(
+                        '''
+def __new__({new_cls}, {all_args}):
+    return _coconut.tuple.__new__({new_cls}, {arg})
+                        ''',
+                        add_newline=True,
+                    ).format(
+                        new_cls=new_cls,
+                        all_args=self.join_data_new_args(all_args),
+                        arg=starred_arg,
+                    )
                 extra_stmts += handle_indentation(
                     '''
-def __new__(_coconut_cls, {all_args}):
-    return _coconut.tuple.__new__(_coconut_cls, {arg})
 _coconut_data_star_field = "{arg}"
-@_coconut.classmethod
-def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):{make_type_ignore}
-    return new(cls, iterable)
-def _asdict(self):
-    return _coconut.OrderedDict([("{arg}", self[:])])
 def __repr__(self):
     return "{name}(*{arg}=%r)" % (self[:],)
-def _replace(_self, **kwds):
-    result = _self._make(kwds.pop("{arg}", _self))
-    if kwds:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
-    return result
-@_coconut.property
-{starred_arg_property_def}
-    return self[:]{starred_arg_type_ignore}
+if not TYPE_CHECKING:
+    @_coconut.classmethod
+    def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):
+        return new(cls, iterable)
+    def _asdict(self):
+        return _coconut.OrderedDict([("{arg}", self[:])])
+    def _replace(_self, **kwds):
+        result = _self._make(kwds.pop("{arg}", _self))
+        if kwds:
+            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        return result
+    @_coconut.property
+    {starred_arg_property_def}
+        return self[:]
                     ''',
                     add_newline=True,
                 ).format(
                     name=name,
                     arg=starred_arg,
-                    all_args=self.join_data_new_args(all_args),
                     starred_arg_property_def=starred_arg_property_def,
-                    starred_arg_type_ignore=starred_arg_type_ignore,
                     kwd_only=("*, " if self.target.startswith("3") else ""),
-                    # (type checkers see this as incompatible with NamedTuple._make)
-                    make_type_ignore=" " + self.type_ignore_comment(),
                 )
-        elif arg_defaults:
+        elif keep_new and arg_defaults:
             extra_stmts += handle_indentation(
                 '''
-def __new__(_coconut_cls, {all_args}):
-    return _coconut.tuple.__new__(_coconut_cls, {base_args_tuple})
+def __new__({new_cls}, {all_args}):
+    return _coconut.tuple.__new__({new_cls}, {base_args_tuple})
                 ''',
                 add_newline=True,
             ).format(
+                new_cls=new_cls,
                 all_args=self.join_data_new_args(all_args),
                 base_args_tuple=tuple_str_of(base_args),
             )
 
         if arg_defaults:
+            # (only pattern-matching uses this, and type checkers can't see that __new__.__defaults__ exists)
             extra_stmts += handle_indentation(
                 '''
-{data_defaults_var} = {arg_defaults} {type_ignore}
+if not TYPE_CHECKING:
+    {data_defaults_var} = {arg_defaults}
                 ''',
                 add_newline=True,
             ).format(
                 data_defaults_var=data_defaults_var,
                 arg_defaults=dict_to_str(arg_defaults),
-                type_ignore=self.type_ignore_comment(),
             )
 
         namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
         namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
-        return self.assemble_data(decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs)
+        return self.assemble_data(decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None)
 
     def join_data_new_args(self, all_args):
         """Join the (arg definition, typedef or None) pairs for a data type's __new__ into a typed argument list."""
@@ -4649,7 +4723,7 @@ def __new__(_coconut_cls, {all_args}):
                 for argname, wrapped_type in zip(namedtuple_args, wrapped_types)
             ) + "])" + ("" if of_args is None else tuple_str_of(of_args))
 
-    def assemble_data(self, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=()):
+    def assemble_data(self, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False):
         """Create a data class definition from the given components.
 
         IMPORTANT: Any changes to assemble_data must be reflected in the
@@ -4686,21 +4760,29 @@ def __new__(_coconut_cls, {all_args}):
             """
 __slots__ = ()
 {is_data_var} = True
-__match_args__ = {match_args}
-def __add__(self, other): return _coconut.NotImplemented
-def __mul__(self, other): return _coconut.NotImplemented
-def __rmul__(self, other): return _coconut.NotImplemented
-__ne__ = _coconut.object.__ne__
-def __eq__(self, other):
-    return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)
-def __hash__(self):
-    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)
+{match_args_prefix}__match_args__ = {match_args}
             """,
             add_newline=True,
         ).format(
             is_data_var=is_data_var,
+            # (type checkers expect __match_args__ to list all the fields, including the starred one)
+            match_args_prefix="if not TYPE_CHECKING: " if match_args_differ else "",
             match_args=tuple_str_of(match_args, add_quotes=True),
         )
+        # (methods that the body defines itself are skipped, since type checkers don't allow redefining them,
+        #  unless the body uses the default one first, as in addpattern def __add__, or defines a pattern-matching
+        #  function, since MyPy doesn't treat those as methods, so it needs the default one to type operators)
+        body_code = self.with_raw_funcdefs("".join("".join(stmt) for stmt in stmts))
+        for method_name, method_def in (
+            ("__add__", "def __add__(self, other): return _coconut.NotImplemented"),
+            ("__mul__", "def __mul__(self, other): return _coconut.NotImplemented"),
+            ("__rmul__", "def __rmul__(self, other): return _coconut.NotImplemented"),
+            ("__ne__", "__ne__ = _coconut.object.__ne__"),
+            ("__eq__", "def __eq__(self, other):\n    return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)"),
+            ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
+        ):
+            if not defined_before_use(body_code, method_name, unless_def_has=match_first_arg_var):
+                all_extra_stmts += handle_indentation(method_def, add_newline=True)
         all_extra_stmts += extra_stmts
 
         # manage docstring
@@ -4758,19 +4840,19 @@ def __hash__(self):
 
         return self.make_namedtuple_call(None, names, types, of_args=items)
 
-    def ensure_module_or_create_fake(self, mod_name):
+    def ensure_module_or_create_fake(self, mod_name, type_ignore=True):
         """Create a fake module if it does not already exist."""
         return handle_indentation("""
 try:
-    {mod_name} {type_ignore}
+    {mod_name}{type_ignore}
 except:
     {mod_name} = _coconut.types.ModuleType(_coconut_py_str("{mod_name}"))
 else:
-    if not _coconut.isinstance({mod_name}, _coconut.types.ModuleType): {type_ignore}
+    if not _coconut.isinstance({mod_name}, _coconut.types.ModuleType):{type_ignore}
         {mod_name} = _coconut.types.ModuleType(_coconut_py_str("{mod_name}"))
         """).format(
             mod_name=mod_name,
-            type_ignore=self.type_ignore_comment(),
+            type_ignore=" " + self.type_ignore_comment() if type_ignore else "",
         )
 
     def make_import_stmt(self, imp_from, imp, imp_as, raw=False, lazy=False):
@@ -4805,13 +4887,13 @@ else:
             fake_mods = (imp_from if imp_from is not None else imp).split(".")
             for i in range(1, len(fake_mods)):
                 mod_name = ".".join(fake_mods[:i])
-                out_lines.append(self.ensure_module_or_create_fake(mod_name))
+                # (type checkers only see the real import above)
+                out_lines.append(self.ensure_module_or_create_fake(mod_name, type_ignore=False))
             bind_to = imp_as if imp_as is not None else imp
-            out_lines.append('{bind_to} = _coconut_lazy_module("{module}"{attr_param}) {type_ignore}'.format(
+            out_lines.append('{bind_to} = _coconut_lazy_module("{module}"{attr_param})'.format(
                 bind_to=bind_to,
                 module=imp_from if imp_from is not None else imp,
                 attr_param=', attr="' + imp + '"' if imp_from is not None else "",
-                type_ignore=self.type_ignore_comment(),
             ))
             out_lines.append(closeindent)
             return "\n".join(out_lines)
@@ -5728,7 +5810,6 @@ __annotations__["{name}"] = {annotation}
                 ),
                 comment=self.wrap_type_comment(typedef),
                 annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
-                type_ignore=self.type_ignore_comment(),
             )
 
         # backport Python 3.14's lazy annotations for classes and modules
@@ -5978,7 +6059,17 @@ __annotations__["{name}"] = {annotation}
         else:
             # (the error comes after the match expression, but should point to its first line)
             out += self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
+            out = self.back_to_last_line_number(out, original, loc)
         return out
+
+    def back_to_last_line_number(self, code, original, loc):
+        """Add a line after the given code that goes back to its last line number.
+
+        Lines without line numbers get the line after the last line number before them,
+        so this is needed after any code that ends with an earlier line number than it started with
+        (e.g. one that points to the first line of a multi-line statement)."""
+        last_ln = max([lineno(loc, original)] + [int(ln) for ln in self.ln_number_regex.findall(code)])
+        return code + self.wrap_line_number(last_ln) + "\n"
 
     def assign_match_expr_stmt_handle(self, original, loc, tokens):
         """Process <lhs> = match <value>: ... match expressions."""

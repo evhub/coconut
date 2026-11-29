@@ -139,6 +139,7 @@ class Matcher(object):
         "parent_names",
         "old_rule_flags",
         "hidden_from_type_checkers",
+        "is_child",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -192,11 +193,26 @@ class Matcher(object):
         self.child_groups = []
         self.old_rule_flags = []
         self.hidden_from_type_checkers = False
+        self.is_child = False
         self.increment()
 
     def make_child(self):
         """Get an unregistered child matcher object."""
-        return Matcher(self.comp, self.original, self.loc, self.check_var, self.style, self.name_list, self.names)
+        child = Matcher(self.comp, self.original, self.loc, self.check_var, self.style, self.name_list, self.names)
+        child.is_child = True
+        return child
+
+    def all_names(self):
+        """Get the names that this matcher or any of its children might bind."""
+        names = list(self.names)
+        for children in self.child_groups:
+            if isinstance(children[0], str):
+                children = children[1:]
+            for child in children:
+                for name in child.all_names():
+                    if name not in names:
+                        names.append(name)
+        return names
 
     def branches(self, num_branches):
         """Create num_branches child matchers, one of which must match for the parent match to succeed."""
@@ -1194,7 +1210,6 @@ if {assign_to} is _coconut_sentinel:
                     " if " + attr_var + " not in " + tuple_str_of(name_matches, add_quotes=True)
                     if name_matches else ""
                 ),
-                type_ignore=self.comp.type_ignore_comment(),
             )
         )
         with self.down_a_level():
@@ -1263,7 +1278,6 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
                 match_args_var=match_args_var,
                 num_pos_matches=len(pos_matches),
                 type_any=self.comp.wrap_comment(" type: _coconut.typing.Any"),
-                type_ignore=self.comp.type_ignore_comment(),
             )
         )
         with other_cls_matcher.down_a_level():
@@ -1352,27 +1366,25 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
 
             # handle data types with defaults for some arguments
             elif star_match is None:
-                # use a def so we can type ignore it
+                # (MyPy doesn't narrow some types, e.g. fixed-length tuples, with hasattr, so __match_args__ goes through getattr)
                 temp_var = self.get_temp_var()
                 self.add_def(
                     (
                         '{temp_var} ='
-                        ' _coconut.len({item}) <= _coconut.max({min_len}, _coconut.len({item}.__match_args__))'
+                        ' _coconut.len({item}) <= _coconut.max({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
                         ' and _coconut.all('
                         'i in _coconut.getattr({item}, "{data_defaults_var}", {{}})'
                         ' and {item}[i] == _coconut.getattr({item}, "{data_defaults_var}", {{}})[i]'
-                        ' for i in _coconut.range({min_len}, _coconut.len({item}.__match_args__))'
-                        + (' if {item}.__match_args__[i] not in {name_matches}' if name_matches else '')
+                        ' for i in _coconut.range({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
+                        + (' if _coconut.getattr({item}, "__match_args__")[i] not in {name_matches}' if name_matches else '')
                         + ') if _coconut.hasattr({item}, "__match_args__")'
                         ' else _coconut.len({item}) == {min_len}'
-                        ' {type_ignore}'
                     ).format(
                         item=item,
                         temp_var=temp_var,
                         data_defaults_var=data_defaults_var,
                         min_len=len(pos_matches),
                         name_matches=tuple_str_of(name_matches, add_quotes=True),
-                        type_ignore=self.comp.type_ignore_comment(),
                     )
                 )
                 with self.down_a_level():
@@ -1398,16 +1410,20 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
             return self.match_class(tokens, item)
 
         is_data_result_var = self.get_temp_var()
+        # (the class goes through a temp var since otherwise pyright would narrow the
+        #  class itself to a tuple wherever is_data_result_var was true, even after the match)
+        cls_var = self.get_temp_var()
         self.add_def(
             handle_indentation(
                 """
-{is_data_result_var} = _coconut.getattr({cls_name}, "{is_data_var}", False) or _coconut.isinstance({cls_name}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_name})
+{cls_var} = {cls_name}
+{is_data_result_var} = _coconut.getattr({cls_var}, "{is_data_var}", False) or _coconut.isinstance({cls_var}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_var})
                 """,
             ).format(
                 is_data_result_var=is_data_result_var,
                 is_data_var=is_data_var,
                 cls_name=cls_name,
-                type_ignore=self.comp.type_ignore_comment(),
+                cls_var=cls_var,
             )
         )
 
@@ -1545,6 +1561,13 @@ except _coconut.Exception as _coconut_view_func_exc:
         # set match_set_name_vars to sentinels
         for name in self.names:
             out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
+
+        # type checkers can't tell that the names are always bound when the match succeeds,
+        #  so for them, the names start out bound (to _coconut_sentinel, which they see as Any)
+        if not self.is_child:
+            all_names = self.all_names()
+            if all_names:
+                out.append("if TYPE_CHECKING:\n" + openindent + "".join(name + " = _coconut_sentinel\n" for name in all_names) + closeindent)
 
         # match checkdefs setting check_var
         closes = 0

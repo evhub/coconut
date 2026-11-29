@@ -21,7 +21,7 @@ def primary_test_1() -> bool:
     # must come at start so that local sys binding is correct
     import sys
     import queue as q, builtins, email.mime.base
-    assert q.Queue  # type: ignore
+    assert callable(q.Queue)
     assert builtins.len([1, 1]) == 2
     assert email.mime.base
     from email.mime import base as mimebase

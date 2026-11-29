@@ -3170,7 +3170,7 @@ Type checkers (e.g. via [`--mypy`](#mypy-integration) or [`--pyright`](#pyright-
 
 For complex multi-pattern functions, it is generally recommended to use [`case def`](#case-functions) over `addpattern def` in most situations.
 
-_Deprecated: `addpattern def` will act just like a normal [`match def`](#pattern-matching-functions) if the function has not previously been defined. This will show a [`CoconutWarning`](#coconutwarning) and is not recommended._
+_Deprecated: `addpattern def` will act just like a normal [`match def`](#pattern-matching-functions) if the function has not previously been defined. This will show a [`CoconutWarning`](#coconutwarning) (and type checkers will report the missing function) and is not recommended._
 
 ##### Example
 

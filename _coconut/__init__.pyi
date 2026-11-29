@@ -57,19 +57,20 @@ if sys.version_info >= (3, 4):
 else:
     import trollius as _asyncio  # type: ignore
 
+# (the optional dependencies below only fail to import when they aren't installed, so their ignores are often unused)
 if sys.version_info >= (3, 5):
-    import async_generator as _async_generator  # type: ignore
+    import async_generator as _async_generator  # type: ignore[import, unused-ignore]
 else:
     _async_generator = ...  # type: ignore
 
 if sys.version_info >= (3, 14):
-    import tstr as _tstr  # type: ignore
+    import tstr as _tstr  # type: ignore[import, unused-ignore]
 else:
     _tstr = ...  # type: ignore
 
 try:
-    import numpy as _numpy  # type: ignore
-    import numpy.typing as _npt  # type: ignore
+    import numpy as _numpy  # type: ignore[import, unused-ignore]
+    import numpy.typing as _npt  # type: ignore[import, unused-ignore]
 except ImportError:
     _numpy = ...
     _npt = ...

@@ -45,7 +45,7 @@ def py3_spec_test() -> bool:
     for xs in [
         py_zip((x for x in range(5)), (x for x in range(10))),
         py_map((,), (x for x in range(5)), (x for x in range(10))),
-    ]:  # type: ignore
+    ]:
         assert list(xs) == list(zip(range(5), range(5)))
         assert list(xs) == [] if sys.version_info >= (3,) else list(zip(range(5), range(5)))
     py_xs = py_map((.+1), range(5))
@@ -107,7 +107,7 @@ def py36_spec_test(tco: bool) -> bool:
             name -> PrintLine(f'Hello {name}!',
                                    Return(None))
         )
-    )  # type: ignore
+    )
 
     if tco:
         p = PrintLine('', Return(None))
@@ -175,7 +175,7 @@ def py36_spec_test(tco: bool) -> bool:
 def py37_spec_test() -> bool:
     """Tests for any py37+ version."""
     import asyncio, typing, typing_extensions
-    assert py_breakpoint  # type: ignore
+    assert callable(py_breakpoint)
     ns: typing.Dict[str, typing.Any] = {}
     exec("""async def toa(it):
     for x in it:

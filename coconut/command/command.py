@@ -128,6 +128,12 @@ mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n
 # matches ANSI color codes
 ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
 
+# matches type checkers' reports of unused type: ignore comments
+unused_type_ignore_regex = re.compile(r'(?:Unused|Unnecessary)\s+"(?:#\s+)?type:\s+ignore(?:\[[^\]]*\])?"\s+comment')
+
+# matches a type: ignore comment in compiled code
+type_ignore_comment_regex = re.compile(r"#\s*type:\s*ignore\b")
+
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1098,9 +1104,16 @@ class Command(object):
             if code is not None:  # interpreter
                 args += ["-c", code]
             compiled_lines_cache = {}
+            unused_ignore_reports = []
             for line, is_err in mypy_run(args):
                 line = line.rstrip()
                 if code is None:  # file
+                    # (unused type: ignore reports have to wait until we've seen them all; see filter_unused_ignore_reports)
+                    location = mypy_location_regex.match(line.split("\n", 1)[0])
+                    if location and unused_type_ignore_regex.search(line):
+                        logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
+                        unused_ignore_reports.append((location.group("path"), int(location.group("ln")) - 1, line))
+                        continue
                     line = self.map_mypy_line(line, compiled_lines_cache)
                 logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                 if line.startswith(mypy_silent_err_prefixes):
@@ -1113,12 +1126,16 @@ class Command(object):
                 else:
                     if code is None:  # file
                         logger.printerr(line)
-                        if any(infix in line for infix in mypy_err_infixes):
+                        # (with --pretty, MyPy can wrap the message right after the infix)
+                        if any(infix in line or infix.rstrip() + "\n" in line or line.endswith(infix.rstrip()) for infix in mypy_err_infixes):
                             self.register_exit_code(errmsg="MyPy error")
                     if line not in self.mypy_errs:
                         if code is not None:  # interpreter
                             logger.printerr(line)
                         self.mypy_errs.append(line)
+            for line in self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache):
+                logger.printerr(self.map_mypy_line(line, compiled_lines_cache))
+                self.register_exit_code(errmsg="MyPy error")
         if self.pyright:
             if code is not None:
                 logger.warn("--pyright only works on files, not code snippets or at the interpreter (use --mypy instead)")
@@ -1141,13 +1158,48 @@ class Command(object):
                     self.register_exit_code(result.returncode, errmsg="Pyright error")
                 else:
                     compiled_lines_cache = {}
+                    unused_ignore_reports = [
+                        (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)
+                        for diagnostic in diagnostics
+                        if unused_type_ignore_regex.search(diagnostic.get("message", ""))
+                    ]
+                    shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
                     for diagnostic in diagnostics:
+                        if unused_type_ignore_regex.search(diagnostic.get("message", "")) and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
+                            continue
                         msg = self.format_type_checking_diagnostic(diagnostic, compiled_lines_cache)
                         if diagnostic.get("severity") == "error":
                             logger.printerr(msg)
                             self.register_exit_code(errmsg="Pyright error")
                         else:
                             logger.print(msg)
+
+    def filter_unused_ignore_reports(self, reports, compiled_lines_cache):
+        """Get the type checker reports of unused type: ignore comments that are worth showing.
+
+        Coconut puts a type: ignore comment on every line that its source line compiles to, so
+        it's only unused if every one of those copies is unused, in which case we show it once.
+        Takes and returns (compiled path, compiled line index, report) triples."""
+        shown = []
+        source_lines = []
+        reports_for_source_line = {}
+        for compiled_path, line_ind, report in reports:
+            source_path, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
+            if coconut_ln is None:
+                shown.append(report)
+            else:
+                if (compiled_path, coconut_ln) not in reports_for_source_line:
+                    source_lines.append((compiled_path, coconut_ln))
+                reports_for_source_line.setdefault((compiled_path, coconut_ln), []).append(report)
+        for compiled_path, coconut_ln in source_lines:
+            source_line_reports = reports_for_source_line[compiled_path, coconut_ln]
+            num_type_ignores = sum(
+                1 for line in compiled_lines_cache.get(compiled_path, ())
+                if extract_line_num_from_comment(line) == coconut_ln and type_ignore_comment_regex.search(line)
+            )
+            if len(source_line_reports) >= num_type_ignores:
+                shown.append(source_line_reports[0])
+        return shown
 
     def coconut_location_for(self, compiled_path, line_ind, compiled_lines_cache):
         """Get the (Coconut source path, Coconut line number) for the given compiled location, or (None, None)."""

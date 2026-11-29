@@ -3125,6 +3125,7 @@ class Grammar(object):
         method_kind_decorator_regex = compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
         assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
         ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
+        ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
 
         # --pure mode checks
         funcdef_name_regex = compile_regex(r"\bdef\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")

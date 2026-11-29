@@ -567,6 +567,55 @@ assert redefined(1) == 1
 def redefined(0) = 1  # MYPY
 addpattern def redefined(n) = n + 1
 '''
+
+# (Coconut's generated code for all of these should type check cleanly, with no unused type: ignore comments)
+generated_code_snip = '''
+import typing
+
+data Point(x: int, y: int)
+data Star(a: int, *bs: int)
+data OnlyStar(*cs: str)
+data Defaults(a: int, b: int = 1)
+data Vec(*pts: int):
+    def __new__(cls, *pts: int) -> Vec = makedata(cls, *pts)
+    def __eq__(self, other: object) -> bool = isinstance(other, Vec) and self.pts == other.pts
+    def __hash__(self) -> int = hash(self.pts)
+data Positive(n `isinstance` int if n > 0)
+
+case data Shape:
+    case Circle(r: float)
+    case Square(s: float)
+
+def area(shape: Shape) -> float = match shape:
+    case Circle(r): 3 * r * r
+    case Square(s): s * s
+
+match def fact(0, acc) = acc
+addpattern match def fact(n, acc) = fact(n - 1, acc * n)
+
+class Holder:
+    method: typing.ClassVar[typing.Callable[[Holder, int], int]]
+def Holder.method(self, x: int) -> int = x
+def Holder.undeclared(self) -> int = 1  # type: ignore
+lazy import json
+
+p: Point = Point(1, 2)
+match p:
+    case Point(x, y):
+        q: Point = Point(x, y)
+s = Star(1, 2, 3)
+bs: typing.Tuple[int, ...] = s.bs
+s2: Star = s._replace(a=5)
+cs: typing.Tuple[str, ...] = OnlyStar("a", "b").cs
+d: Defaults = Defaults(1)
+v: Vec = Vec(1, 2)
+pos: Positive = Positive(1)._replace(n=2)
+a: float = area(Circle(1.0))
+h: int = Holder().method(1)
+j: str = json.dumps(1)
+wrong: str = Point(1, 2).x  # ERR
+unused: int = 1  # type: ignore  # ERR
+'''
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -1435,8 +1484,9 @@ class TestShell(unittest.TestCase):
                 with open(mypy_coco, "w") as mypy_file:
                     mypy_file.write("def f(x: int) -> int = x + 1\n\ny: str = f(1)\n")
                 # errors should point to the Coconut source line rather than the compiled line
+                #  (MyPy's cache can report stale errors for files of the same name in other directories)
                 call(
-                    ["coconut", mypy_coco, "--force", "--mypy"],
+                    ["coconut", mypy_coco, "--force", "--mypy", "--cache-dir", os.path.join(mypy_dir, ".mypy_cache")],
                     assert_output=("mypy_lines_test.coco:3: error:",),
                     assert_output_only_at_end=False,
                     check_errors=False,
@@ -1528,6 +1578,46 @@ class TestShell(unittest.TestCase):
                 assert pyright_type_error_lines == expected_type_errors, (pyright_type_error_lines, expected_type_errors, pyright_output)
             finally:
                 shutil.rmtree(addpattern_dir)
+
+        def test_generated_code_type_checks(self):
+            generated_code_dir = tempfile.mkdtemp()
+            try:
+                generated_code_coco = os.path.join(generated_code_dir, "generated_code_test.coco")
+                with open(generated_code_coco, "w") as generated_code_file:
+                    generated_code_file.write(generated_code_snip)
+
+                def get_error_lines(*extra_args):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", generated_code_coco, "--force", "--no-cache"] + list(extra_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    # (errors in the compiled code that couldn't be mapped back to the source would show up as .py errors)
+                    assert not re.search(r"generated_code_test\.py:[0-9]+:[0-9:]* (?:error|warning):", output), (extra_args, output)
+                    # (Pyright only reports unneeded ignore comments if configured to, so those don't count)
+                    return set(int(ln) for ln in re.findall(r"generated_code_test\.coco:([0-9]+): (?:error|warning): (?!Unnecessary \"# pyright: ignore\")", output)), output
+
+                # lines marked "# ERR" should get errors (including the type: ignore that isn't needed, which
+                #  should only be reported once, even though it ends up on every line its source line compiles to)
+                expected_errors = set(i + 1 for i, line in enumerate(generated_code_snip.splitlines()) if "# ERR" in line)
+
+                # (the universal target compiles annotations to type comments)
+                for target_args in ([], ["--target", "sys"]):
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    mypy_error_lines, mypy_output = get_error_lines(*(target_args + [
+                        "--mypy",
+                        "--warn-unused-ignores",
+                        "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache"),
+                    ]))
+                    assert mypy_error_lines == expected_errors, (target_args, mypy_error_lines, expected_errors, mypy_output)
+                    assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == 1, (target_args, mypy_output)
+
+                # (Pyright only reports unneeded type: ignore comments if configured to, so the last line may or may not have an error)
+                last_line = {len(generated_code_snip.splitlines())}
+                pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright")
+                assert pyright_error_lines - last_line == expected_errors - last_line, (pyright_error_lines, expected_errors, pyright_output)
+            finally:
+                shutil.rmtree(generated_code_dir)
 
         def test_pyright(self):
             pyright_dir = tempfile.mkdtemp()

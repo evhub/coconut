@@ -133,8 +133,10 @@ def lazy_annotations_test() -> bool:
     U, V, W = WithClassNames.U, WithClassNames.V, WithClassNames.Nested.W
     assert WithClassNames.__annotations__ == {"y": U}, WithClassNames.__annotations__
     assert WithClassNames.m.__annotations__ == {"return": U}, WithClassNames.m.__annotations__
-    assert WithClassNames.p.fget.__annotations__ == {"return": V}, WithClassNames.p.fget.__annotations__  # type: ignore
-    assert WithClassNames.p.fset.__annotations__ == {"val": V, "return": None}, WithClassNames.p.fset.__annotations__  # type: ignore
+    # (MyPy treats a property with a setter as an overloaded function when it's accessed through the class)
+    p_property = WithClassNames.__dict__["p"]
+    assert p_property.fget.__annotations__ == {"return": V}, p_property.fget.__annotations__
+    assert p_property.fset.__annotations__ == {"val": V, "return": None}, p_property.fset.__annotations__
     assert WithClassNames.s.__annotations__ == {"x": V, "return": V}, WithClassNames.s.__annotations__
     assert WithClassNames.c.__annotations__ == {"x": V, "return": V}, WithClassNames.c.__annotations__
     assert WithClassNames.__dict__["c"].__func__.__annotations__ == {"x": V, "return": V}
