@@ -103,7 +103,7 @@ Top level:
 - `main.py`: the entry points for `coconut` and `coconut-run`.
 - `__init__.py` and `integrations.py`: `embed`, the `%coconut` IPython extension, and the xonsh integration.
 - `__coconut__.py`: does what a compiled `__coconut__.py` header module would do (used by the interpreter).
-- `_pyparsing.py`: chooses between cPyparsing and pyparsing and sets up packrat/incremental parsing and the computation graph.
+- `_pyparsing.py`: chooses between cPyparsing and pyparsing and sets up packrat/incremental parsing and the computation graph (which is always on with the supported versions of cPyparsing and pyparsing; `COCONUT_USE_COMPUTATION_GRAPH=FALSE` turns it off for debugging, but isn't supported, and some features don't work without it).
 - `exceptions.py`, `terminal.py` (`logger`, used for all console output), `util.py`, and `highlighter.py` (Pygments lexers).
 - `project_config.py`: the `[tool.coconut]` table in `pyproject.toml`.
 - `pytest_plugin.py`: the opt-in `pytest -p coconut.pytest_plugin` plugin.
@@ -155,7 +155,6 @@ Most targets first run `make clean`, then compile the test sources with `python 
 | `make test-easter-eggs` | `make test-univ` with `runner.py --test-easter-eggs`. |
 | `make test-minify`, `make test-no-wrap` | `make test-univ` with `--minify` or `--no-wrap`. |
 | `make test-purepy` | `make test-univ` with `COCONUT_PURE_PYTHON=TRUE`: pure-Python `pyparsing` instead of cPyparsing. Several times slower. |
-| `make test-no-computation-graph` | `make test-univ` with `COCONUT_USE_COMPUTATION_GRAPH=FALSE`. |
 | `make test-any-of` | `make test-univ` with `COCONUT_ADAPTIVE_ANY_OF=TRUE` and `COCONUT_REVERSE_ANY_OF=TRUE`, which reverses the alternatives in every `any_of` grammar element (their order shouldn't matter). |
 | `make test-univ-debug` | `make test-univ` with `COCONUT_TEST_DEBUG_PYTHON=TRUE`, which compiles under `python -X dev`. |
 | `make test-verbose` | `make test-univ` with `--verbose`. Variants: `-cache` (reuses the incremental cache), `-no-cache`, `-sync` (`--jobs 0`), and `test-mypy-verbose`. |
@@ -214,7 +213,7 @@ These are the conditions that decide which tests run, with the flag definitions 
 | Running from a source checkout | `test_tutorial` needs `HELP.md`. `lsp_test.py`'s plugin and docs checks need `.claude-plugin/` and `DOCS.md`. | A git checkout | Yes |
 | `COCONUT_TEST_VERBOSE` or `COCONUT_TEST_TRACE` | `test_verbose` (`--verbose`) or `test_trace` (`--trace`) | Set the variable to `TRUE` | **No** |
 | `--test-easter-eggs` | `easter_egg_test` in `main.coco` | `make test-easter-eggs` | **No** |
-| Makefile-only compiler settings | The full suite with `--pyright`, `--check-untyped-defs`, `--minify`, or `--watch`, with pure-Python pyparsing, or without the computation graph | `make test-pyright`, `test-mypy-all`, `test-minify`, `test-watch`, `test-purepy`, `test-no-computation-graph` | **No**, except that PyPy jobs use pure-Python pyparsing |
+| Makefile-only compiler settings | The full suite with `--pyright`, `--check-untyped-defs`, `--minify`, or `--watch`, or with pure-Python pyparsing | `make test-pyright`, `test-mypy-all`, `test-minify`, `test-watch`, `test-purepy` | **No**, except that PyPy jobs use pure-Python pyparsing |
 | `test_computation_graph_pickling` in `constants.py` | Checks that every computation graph action can be pickled, for every handler the suite exercises | Temporarily set it to `True` and run `make test`. `constants_test.py` fails until you set it back. | **No** |
 
 The `.coco` tests also branch on `sys.version_info`, PyPy, and the platform internally, so every extra interpreter tests more code paths. External projects come from GitHub: `test_prelude` and `test_imp_issue` run everywhere `TestExternal` does (except that `test_prelude` doesn't run on PyPy 3), and the pyprover test is commented out.
@@ -256,7 +255,7 @@ To run versions in parallel, give each one its own worktree and `COCONUT_HOME`. 
 CI covers every Python version on Linux, so passing CI covers everything above except the rows marked **No**. Before a release, or after a change that could affect one of those configurations, also run:
 
 1. `make test-all` on CI, or locally on Python 3.11 *and* the newest Python, and on PyPy and Python 2.7 if you touched compatibility code. This covers both the below-3.12 side (`test_no_wrap`, `test_standalone`) and the 3.12+ side of the gates.
-2. `make test-pyright`, `make test-easter-eggs`, `make test-purepy`, `make test-no-computation-graph`, `make test-minify`, and `make test-no-wrap` (which also covers `--no-wrap` on 3.12+).
+2. `make test-pyright`, `make test-easter-eggs`, `make test-purepy`, `make test-minify`, and `make test-no-wrap` (which also covers `--no-wrap` on 3.12+).
 3. `pytest --strict-markers -s "coconut/tests/main_test.py::TestShell::test_tutorial"` with `markdown-it-py` installed.
 4. Set `test_computation_graph_pickling = True` in `coconut/constants.py`, run `make test`, and set it back.
 5. Check that `coconut --watch` recompiles files when they change (`make test-watch`).
@@ -282,7 +281,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
     1. Run `make check-reqs` and update the version bounds in `coconut/constants.py` as necessary.
     2. Run `make format`.
     3. If a new Python version has come out or one has reached end of life, update `supported_py3_vers`, `py_vers_with_eols`, and `specific_targets` in `coconut/constants.py`, the list of targets in `DOCS.md`, and the CI matrix in `.github/workflows/run-tests.yml`.
-    4. Go through the [full test checklist](#full-test-checklist). The `test-purepy`, `test-no-computation-graph`, `test-minify`, `test-no-wrap`, interactive tutorial, and Windows checks are new to this list **(confirm they pass today)**.
+    4. Go through the [full test checklist](#full-test-checklist). The `test-purepy`, `test-minify`, `test-no-wrap`, interactive tutorial, and Windows checks are new to this list **(confirm they pass today)**.
     5. Run `make docs` and make sure the local documentation looks good (`docs/index.html`). If `DOCS.md` changed, make sure `python -m coconut.lsp.generate_docs` was run.
     6. Check all the tooling:
         1. Make sure the [`coconut-develop`](https://pypi.org/project/coconut-develop/) package looks good.
