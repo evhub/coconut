@@ -15,7 +15,8 @@ import builtins as _builtins_module
 # (everything here needs real builtins, so it has to come before the shadowing)
 _shadowed_names = [
     _name
-    for _name in dir(_builtins_module) + [_global for _global in globals()]
+    # (globals() is copied first, since comprehensions add their variables to it on Python 2)
+    for _name in dir(_builtins_module) + list(globals())
     # (before Python 3.9, assert statements themselves look up AssertionError by name)
     if not _name.startswith("_") and _name not in ("True", "False", "None", "TYPE_CHECKING", "AssertionError")
 ]

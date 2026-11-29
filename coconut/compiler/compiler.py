@@ -4231,16 +4231,25 @@ while True:
         cls_context = self.current_parsing_context("class")
         if self.lazy_annotations and cls_context is not None and cls_context.get("lazy_annotations"):
             closure_names = cls_context.get("lazy_annotation_closure_names", [])
-            body = add_stmt_to_end_of_block(
-                body,
-                # type checkers don't need to see this, but they don't allow any statements other than
-                #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
-                "if not TYPE_CHECKING: _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
+            lazy_annotate_call = (
+                "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
                 + (", " + self.closure_dict_str(closure_names) if closure_names else "")
                 + (", string_annotations=True" if cls_context.get("lazy_string_annotations") else "")
                 + ")"
-                + (" " + self.type_ignore_comment() if any("TypedDict" in base or "NamedTuple" in base for base in base_classes) else ""),
             )
+            # type checkers don't need to see this, but they don't allow any statements other than
+            #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
+            #  (which some versions of MyPy only respect on the first line of a multi-line if)
+            # (this goes with the last line of the class, rather than getting the next line's number and comments)
+            last_ln_marker = self.wrap_line_number(max([lineno(loc, original)] + [int(ln) for ln in self.ln_number_regex.findall(body)]))
+            if any("TypedDict" in base or "NamedTuple" in base for base in base_classes):
+                lazy_annotate_stmt = (
+                    "if not TYPE_CHECKING: " + self.type_ignore_comment() + last_ln_marker + "\n"
+                    + openindent + lazy_annotate_call + last_ln_marker + closeindent
+                )
+            else:
+                lazy_annotate_stmt = "if not TYPE_CHECKING: " + lazy_annotate_call + last_ln_marker
+            body = add_stmt_to_end_of_block(body, lazy_annotate_stmt)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:

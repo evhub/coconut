@@ -922,6 +922,9 @@ line 6''')
     assert "_coconut_lazy_annotate_def" not in method_lazy
     assert "    if not TYPE_CHECKING: _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())\n" in method_lazy
     assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())" not in parse("class C:\n    def m(self) = 1", "block")
+    # (TypedDict and NamedTuple bodies can only have annotations as far as type checkers are concerned, and some
+    #  versions of MyPy only respect a type: ignore on the first line of a multi-line if, not on a one-line one)
+    assert "    if not TYPE_CHECKING:  # type: ignore\n        _coconut_lazy_annotate_namespace(" in parse("import typing\nclass T(typing.TypedDict):\n    x: int", "block")
     class_in_func_lazy = parse("def f(T):\n    class C:\n        x: T\n    return C", "block")
     assert '_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), {"T": lambda: T})' in class_in_func_lazy
     assert "x: int = 1\n_coconut_lazy_annotate_namespace(_coconut.globals(), _coconut.globals())" in parse("x: int = 1", "block")
