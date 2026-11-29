@@ -1013,6 +1013,15 @@ line 6''')
         shadowed_vars: dict = {}
         exec(parse("\\len = 5\n[1, 2] + xs = [1, 2, 3]\n\\isinstance = \\hash = None\nys = s{Expected(1)}\n", "exec"), shadowed_vars)
         assert shadowed_vars["xs"] == [3]
+        # the later lines of multiline passthroughs are reindented to match the compiled code around them
+        #  (which isn't indented the same way as the source with --minify, or with source code that isn't indented by 4 spaces)
+        passthrough_code = "def f():\n  if True:\n    \\(\n    def g():\n      return 1\n    )\n    return g()  # NOQA\n"
+        for minify in (False, True):
+            setup(line_numbers=False, target="sys", minify=minify)
+            passthrough_vars: dict = {}
+            exec(parse(passthrough_code, "exec"), passthrough_vars)
+            assert passthrough_vars["f"]() == 1
+        setup(line_numbers=False, target="sys")
 
     setup(line_numbers=False, target="3.6")
     # below 3.7, annotations are wrapped in strings, which lazy annotations have to look inside for closure variables

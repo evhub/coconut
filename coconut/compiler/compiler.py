@@ -1383,10 +1383,15 @@ class Compiler(Grammar, pickleable_obj):
         internal_assert(text_repr[0] == text_repr[-1] and text_repr[0] in ("'", '"'), "cannot wrap str of", text)
         return ("b" if expect_bytes else "") + self.wrap_str(text_repr[1:-1], text_repr[-1])
 
-    def wrap_passthrough(self, text, multiline=True, early=False):
-        """Wrap a passthrough."""
+    def wrap_passthrough(self, text, multiline=True, early=False, source_indent=None):
+        """Wrap a passthrough.
+
+        If given, source_indent is the indentation of the line the passthrough
+        started on, which its later lines are reindented relative to."""
         if not multiline:
             text = text.lstrip()
+        if source_indent is not None and "\n" in text:
+            text = (text, source_indent)
         if early:
             # early passthroughs can be nested, so un-nest them
             while early_passthrough_wrapper in text:
@@ -2330,7 +2335,11 @@ class Compiler(Grammar, pickleable_obj):
                 # we specify that we only care about parens, not brackets or braces
                 count += paren_change(c, opens="(", closes=")")
                 if count >= 0 and c == hold:
-                    out.append(self.wrap_passthrough(found, multiline))
+                    # the indentation that the passthrough's later lines are relative to
+                    line_start = inputstring.rfind("\n", 0, i - len(found)) + 1
+                    line = inputstring[line_start:]
+                    source_indent = line[:len(line) - len(line.lstrip(" \t"))]
+                    out.append(self.wrap_passthrough(found, multiline, source_indent=source_indent))
                     found = None
                     hold = None
                     count = None
@@ -2675,6 +2684,19 @@ class Compiler(Grammar, pickleable_obj):
                         index += c
                     elif c == unwrapper and index:
                         ref = self.get_ref("passthrough", index)
+                        if isinstance(ref, tuple):
+                            # reindent the passthrough's later lines to match the
+                            #  indentation of the compiled line it's now on
+                            text, source_indent = ref
+                            compiled_line = "".join(out).rsplit("\n", 1)[-1]
+                            compiled_indent = compiled_line[:len(compiled_line) - len(compiled_line.lstrip(" \t"))]
+                            lines = text.split("\n")
+                            ref = "\n".join(
+                                [lines[0]] + [
+                                    compiled_indent + line[len(source_indent):] if line.startswith(source_indent) else line
+                                    for line in lines[1:]
+                                ],
+                            )
                         out.append(ref)
                         index = None
                     elif c != wrap_char or index:
@@ -3251,10 +3273,11 @@ if False:
                     mock_body_lines = []
                     for i, name in enumerate(names_with_defaults):
                         mock_body_lines.append(
-                            "if {name} is _coconut_sentinel: {name} = {orig_func}.__defaults__[{i}]".format(
+                            "if {name} is _coconut_sentinel: {name} = {orig_func}.__defaults__[{i}] {type_ignore}".format(
                                 name=name,
                                 orig_func=func_store + ("._coconut_tco_func" if tco else ""),
                                 i=i,
+                                type_ignore=self.type_ignore_comment(),
                             ),
                         )
                     mock_body_lines.append("return " + tuple_str_of_str(func_args))
@@ -4473,7 +4496,7 @@ def __new__(_coconut_cls, {all_args}):
     return _coconut.tuple.__new__(_coconut_cls, {base_args_tuple} + {starred_arg})
 _coconut_data_star_field = "{starred_arg}"
 @_coconut.classmethod
-def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=_coconut.len):
+def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=_coconut.len):{make_type_ignore}
     result = new(cls, iterable)
     if len(result) < {req_args}:
         raise _coconut.TypeError("Expected at least {req_args} argument(s), got %d" % len(result))
@@ -4504,6 +4527,8 @@ def _replace(_self, **kwds):
                     base_args_tuple=tuple_str_of(base_args),
                     quoted_base_args_tuple=tuple_str_of(base_args, add_quotes=True),
                     kwd_only=("*, " if self.target.startswith("3") else ""),
+                    # (type checkers see this as incompatible with NamedTuple._make)
+                    make_type_ignore=" " + self.type_ignore_comment(),
                 )
             else:
                 extra_stmts += handle_indentation(
@@ -4512,7 +4537,7 @@ def __new__(_coconut_cls, {all_args}):
     return _coconut.tuple.__new__(_coconut_cls, {arg})
 _coconut_data_star_field = "{arg}"
 @_coconut.classmethod
-def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):
+def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):{make_type_ignore}
     return new(cls, iterable)
 def _asdict(self):
     return _coconut.OrderedDict([("{arg}", self[:])])
@@ -4535,6 +4560,8 @@ def _replace(_self, **kwds):
                     starred_arg_property_def=starred_arg_property_def,
                     starred_arg_type_ignore=starred_arg_type_ignore,
                     kwd_only=("*, " if self.target.startswith("3") else ""),
+                    # (type checkers see this as incompatible with NamedTuple._make)
+                    make_type_ignore=" " + self.type_ignore_comment(),
                 )
         elif arg_defaults:
             extra_stmts += handle_indentation(
