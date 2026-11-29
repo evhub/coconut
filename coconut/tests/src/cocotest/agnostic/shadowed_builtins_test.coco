@@ -16,7 +16,8 @@ import builtins as _builtins_module
 _shadowed_names = [
     _name
     for _name in dir(_builtins_module) + [_global for _global in globals()]
-    if not _name.startswith("_") and _name not in ("True", "False", "None", "TYPE_CHECKING")
+    # (before Python 3.9, assert statements themselves look up AssertionError by name)
+    if not _name.startswith("_") and _name not in ("True", "False", "None", "TYPE_CHECKING", "AssertionError")
 ]
 _AssertionError = AssertionError
 _module_globals = globals()
@@ -183,7 +184,7 @@ def shadowed_builtins_test() -> bool:
     # None-aware operators
     nothing = None
     assert nothing ?? 5 == 5
-    assert nothing?.attr is None  # type: ignore
+    assert nothing?.attr is None
     assert Holder(1)?.value == 1
 
     # iterators

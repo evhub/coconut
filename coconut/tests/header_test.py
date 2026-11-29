@@ -19,7 +19,6 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
-import symtable
 import unittest
 
 from coconut.constants import (
@@ -48,6 +47,8 @@ def public_global_lookups(code, filename):
     Those lookups happen whenever the function is called, so they break if user code
     in the same namespace rebinds the name (e.g. len = 5), unlike lookups at the module
     level or in class bodies, which happen while the header itself runs."""
+    # (imported here since PyPy doesn't have symtable)
+    import symtable
     lookups = set()
 
     def visit(table, in_function):
