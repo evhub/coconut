@@ -292,7 +292,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
         2. Check changes in [`compiled-cocotest`](https://github.com/evhub/compiled-cocotest), [`pyprover`](https://github.com/evhub/pyprover) (its test in `TestExternal` is commented out), and [`coconut-prelude`](https://github.com/evhub/coconut-prelude).
     7. Make sure the [GitHub Actions](https://github.com/evhub/coconut/actions) and [readthedocs](https://readthedocs.org/projects/coconut/builds/) builds are passing.
     8. Make sure the [develop documentation](https://coconut.readthedocs.io/en/develop/) looks good.
-    9. In `coconut/root.py`, set `VERSION` to the new version and `DEVELOP = False` (`ALPHA` must be `False` too). Optionally set `VERSION_NAME` for a major release (v2.0.0 had one; v3.0.0 didn't).
+    9. In `coconut/root.py`, set `VERSION` to the new version and `DEVELOP = False` (`ALPHA` must be `False` too). Optionally set `VERSION_NAME` for a major release (v2.0.0 had one; v3.0.0 didn't). Only push this when you're ready to release: with `DEVELOP = False` the package is `coconut` rather than `coconut-develop`, so CI's "Publish to PyPI" step uploads the release to PyPI from `develop` as soon as any job passes.
 
 2. Pull Request:
     1. Move unresolved issues to the next [milestone](https://github.com/evhub/coconut/milestones).
