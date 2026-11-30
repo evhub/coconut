@@ -22,7 +22,7 @@ def un_treable_iter(x):
 
 def it_ret(x):
     return x
-    yield None
+    yield None  # NOQA (makes this a generator)
 
 def yield_from_return(x):
     yield x
@@ -33,11 +33,11 @@ def yield_from_return(x):
 
 def it_ret_none():
     return
-    yield None
+    yield None  # NOQA (makes this a generator)
 
 def it_ret_tuple(x, y):
     return x, y
-    yield None
+    yield None  # NOQA (makes this a generator)
 
 
 # Main

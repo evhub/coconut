@@ -2501,6 +2501,8 @@ class Compiler(Grammar, pickleable_obj):
 
         # [(open_char, line, col_ind, adj_ln, line_id) at which the open was seen, oldest to newest]
         opens = []
+        # indentation levels at which a return/raise/break/continue statement has ended the current block
+        terminal_indents = set()
 
         for ln in range(1, len(lines) + 1):  # ln is 1-indexed
             line = lines[ln - 1]  # lines is 0-indexed
@@ -2524,6 +2526,8 @@ class Compiler(Grammar, pickleable_obj):
                 new[-1] = last_line + non_syntactic_newline + line + last_comment
             else:
                 check = self.leading_whitespace(line)
+                if self.strict:
+                    terminal_indents = self.check_unreachable(line, check, ln, terminal_indents)
                 if current is None:
                     if check:
                         raise self.make_err(CoconutSyntaxError, "illegal initial indent", line, 0, self.adjust(ln))
@@ -2575,6 +2579,25 @@ class Compiler(Grammar, pickleable_obj):
             raise self.make_err(CoconutSyntaxError, "unclosed open " + repr(open_char), open_line, open_col_ind, open_adj_ln)
         new.append(closeindent * len(levels))
         return "\n".join(new)
+
+    def check_unreachable(self, line, indent, ln, terminal_indents):
+        """Raise an error on a statement that comes after a return, raise, break, or continue
+        statement at the same indentation level, which can never run. Returns the new terminal_indents."""
+        # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
+        terminal_indents = set(ind for ind in terminal_indents if len(ind) <= len(indent))
+        if indent in terminal_indents:
+            terminal_indents.discard(indent)
+            comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
+            if not self.noqa_regex.search(comment):
+                self.strict_err(
+                    "found unreachable code after a return, raise, break, or continue statement (add '# NOQA' to suppress)",
+                    line,
+                    len(indent),
+                    self.adjust(ln),
+                )
+        if self.terminal_stmt_regex.match(line, len(indent)):
+            terminal_indents.add(indent)
+        return terminal_indents
 
     @property
     def tabideal(self):
