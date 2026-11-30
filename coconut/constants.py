@@ -432,6 +432,16 @@ binary_op_funcs = {
     "_coconut_plus": "_coconut.operator.add",
 }
 
+# the flags allowed in a "# coconut: <flags>" directive at the top of a file, mapped to
+#  the compiler attribute and value that they set while compiling that file
+file_directive_flags = {
+    "--strict": ("strict", True),
+    "--pure": ("pure", True),
+    "--no-tco": ("no_tco", True),
+    "--no-wrap-types": ("no_wrap", True),
+    "--no-infer-variance": ("infer_variance", False),
+}
+
 op_func_protocols = {
     "add": "_coconut_SupportsAdd",
     "plus": "_coconut_SupportsAdd",

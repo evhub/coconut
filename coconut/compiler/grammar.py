@@ -3149,6 +3149,8 @@ class Grammar(object):
         existing_operator_regex = compile_regex(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$")
 
         whitespace_regex = compile_regex(r"\s")
+        # (only comments made entirely of --flags are directives, so that e.g. "# coconut: a language" isn't one)
+        file_directive_regex = compile_regex(r"#\s*coconut:\s*((?:--[\w-]+\s*)+)$")
 
         def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
         addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")

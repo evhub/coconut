@@ -425,6 +425,15 @@ The supported options are `target`, `strict`, `pure`, `no-tco`, `no-wrap-types`,
 
 Project configuration applies whenever Coconut compiles files, whether from the command line (including `coconut-run`), through [`coconut.api`](#coconut-api) (including [automatic compilation](#automatic-compilation)), or in the [language server](#language-server). A `--target` passed on the command line (or set by your editor) takes precedence over the configured `target` (and `coconut-run` and automatic compilation always target the Python they're running on), and `strict`, `pure`, `no-tco`, `no-wrap-types`, and `no-infer-variance` can only turn those options on. The configuration doesn't apply to `coconut -c` or the interpreter.
 
+#### File Directives
+
+To turn options on for just one file, put a `# coconut:` comment listing them at the top of that file (anywhere before its first line of code, such as right after a shebang line):
+```coconut
+#!/usr/bin/env coconut-run
+# coconut: --strict --pure
+```
+The supported flags are `--strict`, `--pure`, `--no-tco`, `--no-wrap-types`, and `--no-infer-variance`, which work like the [command-line flags](#usage) of the same names. As with [project configuration](#project-configuration), file directives can only turn those options on, never off, and they apply however the file is compiled (from the command line, through [`coconut.api`](#coconut-api), in the [language server](#language-server), or by `coconut -c`). A `# coconut:` comment that isn't entirely made of flags (e.g. `# coconut: a functional language`) isn't a directive, but an unsupported flag in a directive is a syntax error. Note that in [`--package`](#usage) mode (the default when compiling a directory), the `__coconut__.py` header that all of a package's files share isn't affected by any one file's directives, so e.g. a `--strict` directive doesn't remove the deprecated built-ins that `--strict` removes from that header (as it does from the header of a file compiled on its own, which is part of the compiled file).
+
 #### Backports
 
 In addition to the newer Python features that Coconut can backport automatically itself to older Python versions, Coconut will also automatically compile code to make use of a variety of external backports as well. These backports are automatically installed with Coconut if needed and Coconut will automatically use them instead of the standard library if the standard library is not available. These backports are:

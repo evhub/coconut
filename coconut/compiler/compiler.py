@@ -60,6 +60,7 @@ from coconut.root import _coconut_partial as partial
 from coconut.constants import (
     PY35,
     python_op_magic_methods,
+    file_directive_flags,
     binary_op_funcs,
     specific_targets,
     targets,
@@ -2066,6 +2067,49 @@ class Compiler(Grammar, pickleable_obj):
                 init = False
         return "".join(out_parts)
 
+    def get_file_directives(self, inputstring, codepath=None):
+        """Get the compiler attributes to set from the "# coconut: <flags>" directives in the comments at the top of the given code."""
+        directives = {}
+        for ln, line in enumerate(inputstring.splitlines(), 1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if not stripped.startswith("#"):
+                break
+            match = self.file_directive_regex.match(stripped)
+            if match is None:
+                continue
+            for flag in match.group(1).split():
+                if flag not in file_directive_flags:
+                    raise CoconutSyntaxError(
+                        "unsupported flag " + repr(flag) + " in '# coconut:' file directive",
+                        line,
+                        line.index(flag),
+                        ln,
+                        extra="supported flags are " + ", ".join(file_directive_flags),
+                        filename=None if codepath is None else os.path.basename(codepath),
+                    )
+                attr, value = file_directive_flags[flag]
+                directives[attr] = value
+        return directives
+
+    @contextmanager
+    def using_file_directives(self, inputstring, codepath=None):
+        """Apply the "# coconut: <flags>" directives at the top of the given code while compiling it."""
+        directives = self.get_file_directives(inputstring, codepath)
+        if not directives:
+            yield
+            return
+        logger.log("Using file directives:", directives)
+        old_values = dict((attr, getattr(self, attr)) for attr in directives)
+        try:
+            for attr, value in directives.items():
+                setattr(self, attr, value)
+            yield
+        finally:
+            for attr, value in old_values.items():
+                setattr(self, attr, value)
+
     def parse(
         self,
         inputstring,
@@ -2081,7 +2125,7 @@ class Compiler(Grammar, pickleable_obj):
         if use_cache is None:
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
-        with self.parsing(keep_state, codepath):
+        with self.parsing(keep_state, codepath), self.using_file_directives(inputstring, codepath):
             if streamline:
                 self.streamline(parser, inputstring)
             # unpickling must happen after streamlining and must occur in the
