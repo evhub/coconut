@@ -39,7 +39,8 @@ def lazy_type_alias_test() -> bool:
 
     (T,) = any_of(Pair).__type_params__
     assert any_of(Pair).__value__ == typing.Tuple[T, T]
-    assert repr(Pair[int]) == "Pair[int]"
+    pair_of_ints = any_of(Pair)[int]
+    assert pair_of_ints.__origin__ is Pair and pair_of_ints.__args__ == (int,)
     (B,) = any_of(Bounded).__type_params__
     assert B.__bound__ in (int, typing.ForwardRef("int"))
     assert_raises(-> rec_list[int], TypeError)
