@@ -72,8 +72,11 @@ def _coconut_wraps(base_func):
     return wrap
 '''
 
-# if a new assignment is added below, a new builtins import should be added alongside it
-_base_py3_header = r'''from builtins import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max, type
+# only the built-ins that the header reassigns (on some Python 3 version) are imported, so that reloading a module
+#  starts from the original built-ins rather than wrapping Coconut's versions again (#400), while all the other
+#  built-ins stay looked up in builtins, so that patching them there (e.g. mock.patch("builtins.open")) works (#402);
+#  so if a new reassignment of a built-in is added to the header, it should be added here too
+_base_py3_header = r'''from builtins import dict, map, super, zip, filter, reversed, enumerate, min, max
 py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_repr, py_min, py_max = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max
 _coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_type = str, super, dict, min, max, type
 exec("_coconut_exec = exec")

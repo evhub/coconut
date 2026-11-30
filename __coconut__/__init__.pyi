@@ -210,14 +210,7 @@ py_breakpoint = breakpoint
 py_min = _builtins.min
 py_max = _builtins.max
 
-# all py_ functions, but not py_ types, go here
-chr = _builtins.chr
-hex = _builtins.hex
-input = _builtins.input
-oct = _builtins.oct
-open = _builtins.open
-print = _builtins.print
-range = _builtins.range
+# the built-ins that the header reassigns on some Python 3 version (others aren't defined by the header at all)
 min = _builtins.min
 max = _builtins.max
 
