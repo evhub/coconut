@@ -1126,6 +1126,44 @@ print(bool(0))
 print(math.log10(100))
 ```
 
+#### Defining Python Operators
+
+The same operator definition syntax can also be used for Python's own operators, directly in a class body, to define the operator's magic method:
+```coconut
+class Vec:
+    def self + other = ...      # def __add__(self, other)
+    def -self = ...             # def __neg__(self)
+```
+The left operand is always the first parameter (normally `self`), so `def self + other` defines `__add__`, and unary operators are written prefix, as in `def -self` (`__neg__`), `def +self` (`__pos__`), and `def ~self` (`__invert__`). The binary operators that can be defined this way are `+`, `-`, `*`, `@`, `/`, `//`, `%`, `**`, `<<`, `>>`, `&`, `^`, `|`, `<`, `<=`, `>`, `>=`, `==`, and `!=` (and their [Unicode alternatives](#unicode-alternatives)). Since these are normal method definitions, all the usual forms work, including [assignment functions](#assignment-functions), type annotations (as in `def self @ (other: Vec) -> float:`), and [pattern-matching functions](#pattern-matching-functions) with `match def` and `addpattern def`. To define reflected (`__radd__`) or in-place (`__iadd__`) methods, or methods for other operators, use their normal names.
+
+##### Example
+
+**Coconut:**
+```coconut
+data Vec(x, y):
+    def self + other = Vec(self.x + other.x, self.y + other.y)
+    def -self = Vec(-self.x, -self.y)
+    def self * k = Vec(self.x * k, self.y * k)
+    def self @ (other: Vec) -> float = self.x * other.x + self.y * other.y
+
+Vec(1, 2) + -Vec(3, 4) |> print
+```
+
+**Python:**
+```coconut_python
+class Vec(collections.namedtuple("Vec", "x y")):
+    def __add__(self, other):
+        return Vec(self.x + other.x, self.y + other.y)
+    def __neg__(self):
+        return Vec(-self.x, -self.y)
+    def __mul__(self, k):
+        return Vec(self.x * k, self.y * k)
+    def __matmul__(self, other: Vec) -> float:
+        return self.x * other.x + self.y * other.y
+
+print(Vec(1, 2) + -Vec(3, 4))
+```
+
 
 ### None Coalescing
 

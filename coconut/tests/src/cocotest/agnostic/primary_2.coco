@@ -1310,5 +1310,59 @@ cd' == b"abcd"
     assert issubclass(StopAsyncIteration, Exception)
     assert issubclass(ResourceWarning, Warning)
     assert issubclass(EncodingWarning, Warning)
+    # operator definition syntax for Python operators defines their magic methods (#675)
+    data OpVec(x, y):
+        def self + other = OpVec(self.x + other.x, self.y + other.y)
+        def self - other = OpVec(self.x - other.x, self.y - other.y)
+        def -self = OpVec(-self.x, -self.y)
+        def +self = self
+        def ~self = OpVec(self.y, self.x)
+        def self * k:
+            return OpVec(self.x * k, self.y * k)
+        def self @ (other: OpVec) -> int = self.x * other.x + self.y * other.y
+        def self / k = OpVec(self.x / k, self.y / k)
+        def self // k = OpVec(self.x // k, self.y // k)
+        def self % k = OpVec(self.x % k, self.y % k)
+        def self << k = OpVec(self.x << k, self.y << k)
+        def self >> k = OpVec(self.x >> k, self.y >> k)
+        def self & other = OpVec(self.x & other.x, self.y & other.y)
+        def self | other = OpVec(self.x | other.x, self.y | other.y)
+        def self ^ other = OpVec(self.x ^ other.x, self.y ^ other.y)
+        def self < other = self @ self < other @ other
+        def self <= other = self @ self <= other @ other
+        def self > other = self @ self > other @ other
+        def self >= other = self @ self >= other @ other
+        match def self ** (int(n)) if n >= 0:
+            return OpVec(self.x ** n, self.y ** n)
+        addpattern def self ** (float()):
+            return "float power"
+    op_a, op_b = OpVec(1, 2), OpVec(3, 4)
+    assert op_a + op_b == OpVec(4, 6)
+    assert op_b - op_a == OpVec(2, 2)
+    assert -op_a == OpVec(-1, -2)
+    assert +op_a is op_a
+    assert ~op_a == OpVec(2, 1)
+    assert op_a * 3 == OpVec(3, 6)
+    assert op_a @ op_b == 11
+    assert op_b / 2 == OpVec(1.5, 2.0)
+    assert op_b // 2 == OpVec(1, 2)
+    assert op_b % 3 == OpVec(0, 1)
+    assert op_a << 1 == OpVec(2, 4)
+    assert op_b >> 1 == OpVec(1, 2)
+    assert op_a & op_b == OpVec(1, 0)
+    assert op_a | op_b == OpVec(3, 6)
+    assert op_a ^ op_b == OpVec(2, 6)
+    assert op_a < op_b and op_a <= op_b and op_b > op_a and op_b >= op_a
+    assert op_a ** 2 == OpVec(1, 4)
+    assert op_a ** 0.5 == "float power"
+    class OpBox:
+        def __init__(self, value):
+            self.value = value
+        def self == other = isinstance(other, OpBox) and self.value == other.value
+        def self != other = not (self == other)
+        __hash__ = None  # type: ignore
+    assert OpBox(1) == OpBox(1)
+    assert OpBox(1) != OpBox(2)
+    assert OpVec.__add__.__name__ == "__add__"
 
     return True

@@ -59,6 +59,7 @@ from coconut._pyparsing import (
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
     PY35,
+    python_op_magic_methods,
     specific_targets,
     targets,
     pseudo_targets,
@@ -159,6 +160,7 @@ from coconut.compiler.grammar import (
     Grammar,
     lazy_list_handle,
     get_infix_items,
+    op_funcdef_handle,
     pipe_info,
     attrgetter_atom_split,
     attrgetter_atom_handle,
@@ -1081,6 +1083,8 @@ class Compiler(Grammar, pickleable_obj):
         cls.full_match <<= attach(cls.full_match_ref, cls.method("full_match_handle"))
         cls.name_match_funcdef <<= attach(cls.name_match_funcdef_ref, cls.method("name_match_funcdef_handle"))
         cls.op_match_funcdef <<= attach(cls.op_match_funcdef_ref, cls.method("op_match_funcdef_handle"))
+        cls.python_op_funcdef <<= attach(cls.python_op_funcdef_ref, cls.method("python_op_funcdef_handle"))
+        cls.python_op_match_funcdef <<= attach(cls.python_op_match_funcdef_ref, cls.method("python_op_match_funcdef_handle"))
         cls.base_case_funcdef <<= attach(cls.base_case_funcdef_ref, cls.method("base_case_funcdef_handle"))
         cls.case_funcdef_case <<= manage(
             cls.case_funcdef_case_ref,
@@ -5394,6 +5398,39 @@ raise {raise_from_var}
         if cond is not None:
             name_tokens.append(cond)
         return self.name_match_funcdef_handle(original, loc, name_tokens)
+
+    def python_op_magic_method(self, loc, op, left_args, right_args):
+        """Get the magic method that operator definition syntax for a Python operator defines."""
+        func_context = self.current_parsing_context("func")
+        if func_context is None or not func_context["in_class_body"]:
+            raise CoconutDeferredSyntaxError(
+                "operator definition syntax for a Python operator (as in 'def a {op} b:') defines the operator's magic method, so it can only be used directly in a class body (use 'operator' to define a new operator)".format(op=op),
+                loc,
+            )
+        num_args = len(left_args) + len(right_args)
+        if not right_args or num_args not in python_op_magic_methods or op not in python_op_magic_methods[num_args]:
+            raise CoconutDeferredSyntaxError(
+                "can't define '{op}' with {operands} (supported: {binary} with two operands, and {unary} with one, as in 'def -self:')".format(
+                    op=op,
+                    operands="an operand only on its left" if left_args and not right_args else "{n} operand(s)".format(n=num_args),
+                    binary=" ".join(python_op_magic_methods[2]),
+                    unary=" ".join(python_op_magic_methods[1]),
+                ),
+                loc,
+            )
+        return python_op_magic_methods[num_args][op]
+
+    def python_op_funcdef_handle(self, original, loc, tokens):
+        """Process operator definitions for Python operators (def a + b:)."""
+        left_args, op, right_args = tokens
+        magic_method = self.python_op_magic_method(loc, op, left_args, right_args)
+        return op_funcdef_handle([left_args, magic_method, right_args])
+
+    def python_op_match_funcdef_handle(self, original, loc, tokens):
+        """Process pattern-matching operator definitions for Python operators (match def a + b:)."""
+        left_args, op, right_args = tokens[:3]
+        magic_method = self.python_op_magic_method(loc, op, left_args, right_args)
+        return self.op_match_funcdef_handle(original, loc, [left_args, magic_method, right_args] + list(tokens[3:]))
 
     def base_case_funcdef_handle(self, original, loc, tokens):
         """Process case def function definitions."""

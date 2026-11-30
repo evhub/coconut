@@ -211,7 +211,7 @@ Tail call optimization only applies to `return f(...)` where the returned value 
 
 ```coconut
 data Point(x: float, y: float):              # immutable, hashable, with __eq__/__repr__ (a namedtuple)
-    def __add__(self, other: Point) -> Point = Point(self.x + other.x, self.y + other.y)
+    def self + (other: Point) -> Point = Point(self.x + other.x, self.y + other.y)   # defines __add__
     def norm(self) -> float = (self.x**2 + self.y**2) ** 0.5
 
 p = Point(3, 4)

@@ -2524,10 +2524,36 @@ class Grammar(object):
             op_funcdef_handle,
         )
 
+        # 'def a + b:' in a class body defines the magic method for a Python operator (__add__)
+        python_op_funcdef_op = (
+            fixto(plus, "+")
+            | fixto(mul_star, "*")
+            | fixto(div_slash, "/")
+            | fixto(unsafe_bar, "|")
+            | fixto(amp, "&")
+            | fixto(lshift, "<<")
+            | fixto(rshift, ">>")
+            | fixto(lt, "<")
+            | fixto(gt, ">")
+            | fixto(eq, "==")
+            | fixto(le, "<=")
+            | fixto(ge, ">=")
+            | fixto(ne, "!=")
+            | fixto(matrix_at, "@")
+            | fixto(div_dubslash, "//")
+            | fixto(caret, "^")
+            | fixto(percent, "%")
+            | fixto(exp_dubstar, "**")
+            | fixto(tilde, "~")
+            | fixto(neg_minus, "-")
+        )
+        python_op_funcdef = Forward()
+        python_op_funcdef_ref = Group(Optional(op_funcdef_arg)) + python_op_funcdef_op + Group(Optional(op_funcdef_arg))
+
         return_typedef = Forward()
         return_typedef_ref = arrow.suppress() + typedef_test
         end_func_colon = return_typedef + colon.suppress() | colon
-        base_funcdef = name_funcdef | op_funcdef
+        base_funcdef = name_funcdef | op_funcdef | python_op_funcdef
         funcdef = addspace(keyword("def") + condense(base_funcdef + end_func_colon + nocolon_suite))
 
         name_match_funcdef = Forward()
@@ -2544,7 +2570,9 @@ class Grammar(object):
         ))
         name_match_funcdef_ref = keyword("def").suppress() + funcname_typeparams + lparen.suppress() + match_args_list + match_guard + rparen.suppress()
         op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + op_funcdef_name + op_match_funcdef_arg + match_guard
-        base_match_funcdef = name_match_funcdef | op_match_funcdef
+        python_op_match_funcdef = Forward()
+        python_op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + python_op_funcdef_op + op_match_funcdef_arg + match_guard
+        base_match_funcdef = name_match_funcdef | op_match_funcdef | python_op_match_funcdef
         func_suite = (
             (
                 newline.suppress()

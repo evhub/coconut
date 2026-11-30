@@ -227,6 +227,13 @@ case def f[T]:
     assert_raises(-> parse_with_state("(.+1) .. x -> x * 2"), CoconutSyntaxError, err_has="<..")
     assert_raises(-> parse_with_state('f"Black holes {*all_black_holes} and revelations"'), CoconutSyntaxError, err_has="format string")
     assert_raises(-> parse("operator ++\noperator ++"), CoconutSyntaxError, err_has="custom operator already declared")
+    # operator definition syntax for Python operators (#675)
+    assert "def __add__(self, other)" in parse("class A:\n    def self + other = 1", "block")
+    assert "def __neg__(self)" in parse("class A:\n    def -self = 1", "block")
+    assert_raises(-> parse("def a + b = 1"), CoconutSyntaxError, err_has="directly in a class body")
+    assert_raises(-> parse("class A:\n    def f(self):\n        def a + b = 1\n        return a"), CoconutSyntaxError, err_has="directly in a class body")
+    assert_raises(-> parse("class A:\n    def a ~ b = 1"), CoconutSyntaxError, err_has="can't define '~' with 2 operand(s)")
+    assert_raises(-> parse("class A:\n    def a - = 1"), CoconutSyntaxError, err_has="operand only on its left")
     assert_raises(-> parse_with_state("type HasIn = (in)"), CoconutSyntaxError, err_has="not supported")
 
     assert_raises(

@@ -958,6 +958,37 @@ all_builtins = frozenset(
     + coconut_exceptions
 )
 
+# the magic methods that operator definition syntax ('def a + b:' and 'def -a:') defines in a class body,
+#  by number of operands and operator
+python_op_magic_methods = {
+    2: {
+        "+": "__add__",
+        "-": "__sub__",
+        "*": "__mul__",
+        "@": "__matmul__",
+        "/": "__truediv__",
+        "//": "__floordiv__",
+        "%": "__mod__",
+        "**": "__pow__",
+        "<<": "__lshift__",
+        ">>": "__rshift__",
+        "&": "__and__",
+        "^": "__xor__",
+        "|": "__or__",
+        "<": "__lt__",
+        "<=": "__le__",
+        ">": "__gt__",
+        ">=": "__ge__",
+        "==": "__eq__",
+        "!=": "__ne__",
+    },
+    1: {
+        "-": "__neg__",
+        "+": "__pos__",
+        "~": "__invert__",
+    },
+}
+
 # in-place mutating methods of built-in types that --pure disallows calling as statements
 pure_mutating_methods = (
     "append",
