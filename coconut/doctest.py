@@ -28,6 +28,7 @@ from coconut.root import *  # NOQA
 
 import os
 import sys
+import ast
 import doctest as _doctest
 import tokenize
 import inspect
@@ -84,11 +85,12 @@ def as_single_statement(code):
     # (some Coconut statements, like operator declarations, compile to nothing)
     if not code.strip():
         return "pass\n"
+    # (compile(..., "single") can't be used to check this, since on Python 2 it ignores everything after the first statement)
     try:
-        compile(code, "<doctest>", "single", 0, True)
+        num_stmts = len(ast.parse(code).body)
     except SyntaxError:
-        pass
-    else:
+        return code
+    if num_stmts <= 1:
         return code
     # (expression statements inside of the if print their values too, just as they would at the top level)
     return "if True:\n" + indent_code(code)

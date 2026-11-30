@@ -1557,8 +1557,8 @@ def doctest_example(x):
     3
     >>> s = '''a
     ... b'''
-    >>> s
-    'a\nb'
+    >>> s == "a\nb"
+    True
     >>> operator ~~
     >>> def a ~~ b = (a, b)
     >>> 1 ~~ 2
