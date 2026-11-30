@@ -62,7 +62,7 @@ jobs:
       - name: Setup GraalPy
         uses: actions/setup-python@v5
         with:
-          python-version: graalpy-25.0
+          python-version: graalpy-25.1
       - run: graalpy -m pip install pytest typing_extensions tstr async_generator anyio
       # set up CPython last so that it's the python on the PATH (graalpy stays available);
       # it has to be the same Python version that GraalPy implements
