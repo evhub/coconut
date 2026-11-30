@@ -20,5 +20,6 @@ prune .mypy_cache
 prune .pytest_cache
 prune *.egg-info
 prune .github
+prune website
 exclude index.rst
 exclude profile.json

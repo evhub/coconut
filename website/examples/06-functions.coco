@@ -1,0 +1,7 @@
+# title: Pattern-matching functions
+# blurb: Define a function case by case, and add cases to it later with <code>addpattern</code>.
+match def factorial(0) = 1
+addpattern def factorial(int(n) if n > 0) =
+    n * factorial(n - 1)
+
+factorial(10) |> print

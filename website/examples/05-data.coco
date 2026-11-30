@@ -1,0 +1,8 @@
+# title: Immutable data types
+# blurb: <code>data</code> types are immutable, hashable, and pattern-matchable, and update sections make updated copies.
+data Account(owner: str, balance: int)
+
+def deposit(account: Account, amount: int) -> Account =
+    account |> (.balance += amount)
+
+Account("ada", 10) |> deposit$(amount=5) |> print

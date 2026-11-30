@@ -1,0 +1,7 @@
+# title: Partial application and lambdas
+# blurb: Fill in some arguments now with <code>$</code> (and <code>?</code> for the gaps), and write short functions with <code>=></code>.
+powers_of_two = map$(pow$(2))
+range(8) |> powers_of_two |> list |> print
+
+squares = map$(pow$(?, 2))
+range(8) |> squares |> list |> print

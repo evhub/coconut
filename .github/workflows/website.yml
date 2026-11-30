@@ -1,0 +1,64 @@
+name: Website
+
+# Builds the website (coconut-lang.org) from website/ and publishes it to the gh-pages branch, which
+# GitHub Pages serves. Building runs every example on the page with the Coconut being built, and the
+# playground is checked in a real browser before anything is published. This runs when master changes
+# (i.e. on each release) and can be run by hand from the Actions tab.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: website
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Coconut
+        run: pip install . pygments
+      - name: Build the website
+        run: python website/build.py
+      - name: Check the playground in a browser
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          cd website
+          python -m http.server 8000 &
+          sleep 1
+          NODE_PATH="$GITHUB_WORKSPACE/node_modules" node test_playground.js http://localhost:8000/
+      - name: Publish to gh-pages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add ../gh-pages origin/gh-pages
+          cd ../gh-pages
+          git checkout -B gh-pages
+          git rm -rq --ignore-unmatch .
+          # publish the built site, without the sources it's built from
+          rsync -a --exclude examples/ --exclude build.py --exclude index.template.html --exclude test_playground.js \
+            --exclude README.md --exclude __pycache__/ "$GITHUB_WORKSPACE/website/" .
+          touch .nojekyll
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The website is already up to date."
+          else
+            git commit -q -m "Update the website from ${GITHUB_SHA::8}"
+            git push origin gh-pages
+          fi
