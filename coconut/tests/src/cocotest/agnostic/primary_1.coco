@@ -464,10 +464,10 @@ def primary_test_1_part_2() -> bool:
     a: int[]? = None  # type: ignore
     assert a is None
     assert range(5) |> iter |> reiterable |> .[1] == 1
-    assert range(5) |> reiterable |> fmap$(-> _ + 1) |> list == [1, 2, 3, 4, 5]
+    assert range(5) |> reiterable |> fmap$(-> _ + 1) |> list == [1, 2, 3, 4, 5]  # type: ignore
 
     a: Iterable[int] = [1] :: [2] :: [3]  # type: ignore
-    a = a |> reiterable
+    a = a |> reiterable  # type: ignore
     b = a |> reiterable
     assert b |> list == [1, 2, 3]
     assert b |> list == [1, 2, 3]
@@ -592,7 +592,7 @@ def primary_test_1_part_2() -> bool:
     assert makedata(list, 1, 2, 3) == [1, 2, 3]
     assert makedata(str, "a", "b", "c") == "abc"
     assert makedata(dict, ("a", 1), ("b", 2)) == {"a": 1, "b": 2}
-    [a] `isinstance` list = [1]
+    [a] `isinstance` list = [1]  # type: ignore
     assert a == 1
     assert makedata(type(iter(())), 1, 2) == (1, 2)
     all_none = count(None, 0) |> reversed
@@ -607,7 +607,7 @@ def primary_test_1_part_2() -> bool:
         assert True
     else:
         assert False
-    match [h] + t not in []:
+    match [h] + t not in []:  # type: ignore
         assert True
     else:
         assert False
@@ -641,9 +641,9 @@ def primary_test_1_part_2() -> bool:
     else:
         assert False
     from itertools import filterfalse as py_filterfalse
-    assert py_filterfalse
+    assert py_filterfalse  # type: ignore
     from itertools import zip_longest as py_zip_longest
-    assert py_zip_longest
+    assert py_zip_longest  # type: ignore
     assert reversed(reiterable(range(10)))[-1] == 0
     assert count("derp", None)[10] == "derp"
     assert count("derp", None)[5:10] |> list == ["derp"] * 5
@@ -654,8 +654,8 @@ def primary_test_1_part_2() -> bool:
     assert f(1, b=2) == (1, 2)
     assert_raises(-> f(a=1, b=2), MatchError)
     class A
-    a = A()
-    f = 10
+    a = A()  # type: ignore
+    f = 10  # type: ignore
     def a.f(x) = x
     def a.a(x) = x
     assert f == 10
@@ -664,7 +664,7 @@ def primary_test_1_part_2() -> bool:
     assert f 1 2 == (1, 2)
     def f(0) = 'a'  # type: ignore
     assert f 0 == 'a'
-    a = 1
+    a = 1  # type: ignore
     assert f"xx{a=}yy" == "xxa=1yy"
     def f(x) = x + 1  # type: ignore
     assert f"{1 |> f=}" == "1 |> f=2"
@@ -694,10 +694,10 @@ def primary_test_1_part_2() -> bool:
     assert 1 == 1.0 == 1.
     assert 1i == 1.0i == 1.i
     exc = MatchError("pat", "val")
-    assert exc._message is None
+    assert exc._message is None  # type: ignore
     expected_msg = "pattern-matching failed for 'pat' in 'val'"
     assert exc.message == expected_msg
-    assert exc._message == expected_msg
+    assert exc._message == expected_msg  # type: ignore
     try:
         int() as x = "a"
     except MatchError as err:
@@ -796,14 +796,14 @@ def primary_test_1_part_3() -> bool:
         assert False
     1, two = 1, 2
     assert two == 2
-    match {"a": a, **{}} = {"a": 1}  # pyright: ignore[reportAssignmentType]
+    match {"a": a, **{}} = {"a": 1}  # type: ignore
     assert a == 1
     big_d = {"a": 1, "b": 2}
-    {"a": a} = big_d  # pyright: ignore[reportAssignmentType]
+    {"a": a} = big_d  # type: ignore
     assert a == 1
-    match {"a": a, **{}} in big_d:  # pyright: ignore[reportAssignmentType]
+    match {"a": a, **{}} in big_d:  # type: ignore
         assert False
-    match {"a": a, **_} in big_d:  # pyright: ignore[reportAssignmentType]
+    match {"a": a, **_} in big_d:  # type: ignore
         pass
     else:
         assert False
@@ -825,7 +825,7 @@ def primary_test_1_part_3() -> bool:
         assert False
     x = 1
     try:
-        x() = x  # pyright: ignore[reportArgumentType]
+        x() = x  # type: ignore
     except TypeError:
         pass
     else:
@@ -835,7 +835,7 @@ def primary_test_1_part_3() -> bool:
     try:
         class B(A):
             @override
-            def f(self): pass  # pyright: ignore[reportGeneralTypeIssues]
+            def f(self): pass  # type: ignore
     except RuntimeError:
         pass
     else:
@@ -858,7 +858,7 @@ def primary_test_1_part_3() -> bool:
     try:
         data B from A:  # type: ignore
             @override
-            def f(self): pass  # pyright: ignore[reportGeneralTypeIssues]
+            def f(self): pass  # type: ignore
     except RuntimeError:
         pass
     else:
@@ -879,7 +879,7 @@ def primary_test_1_part_3() -> bool:
     def f1(0) = 0
     f2 = def (0) -> 0
     assert f1(0) == 0 == f2(0)
-    assert \(f1._coconut_is_match) is True is \(f2._coconut_is_match)  # pyright: ignore[reportFunctionMemberAccess]
+    assert \(f1._coconut_is_match) is True is \(f2._coconut_is_match)  # type: ignore
     f = match def (int() as x) -> x + 1  # pyright: ignore[reportAssignmentType]
     assert f(1) == 2  # pyright: ignore[reportCallIssue]
     assert_raises(-> f("a"), MatchError)  # pyright: ignore[reportCallIssue]
@@ -916,7 +916,7 @@ def primary_test_1_part_3() -> bool:
     def \match(x) = (+)$(1) <| x
     assert match(1) == 2
     try:
-        match[0] = 1  # pyright: ignore[reportIndexIssue]
+        match[0] = 1  # type: ignore
     except TypeError:
         pass
     else:
@@ -930,12 +930,12 @@ def primary_test_1_part_3() -> bool:
         def __instancecheck__(cls, inst):
             return True
     class A(metaclass=metaA): pass  # type: ignore
-    assert isinstance(A(), A)
+    assert isinstance(A(), A)  # type: ignore
     assert isinstance("", A)
     assert isinstance(5, A)
     class B(*()): pass  # type: ignore
-    assert isinstance(B(), B)
-    match a, b, *c in [1, 2, 3, 4]:  # pyright: ignore[reportAssignmentType]
+    assert isinstance(B(), B)  # type: ignore
+    match a, b, *c in [1, 2, 3, 4]:  # type: ignore
         pass
     assert a == 1
     assert b == 2
@@ -981,18 +981,18 @@ def primary_test_1_part_3() -> bool:
     assert x == 6
     {"a": as x} = {"a": 5}
     assert x == 5
-    ns = {}
-    assert exec("x = 1", ns) is None
+    ns = {}  # type: ignore
+    assert exec("x = 1", ns) is None  # type: ignore
     assert ns[py_str("x")] == 1
     assert [range(5), range(1)] |> .[0][3] == 3 == (.[0][3])([range(5), range(1)])
     assert (| (| 0, 1, 2 |) |) |> .$[0]$[1] == 1 == (.$[0]$[1])((| (| 0, 1, 2 |) |))
     x `isinstance` int = 10
     assert x == 10
-    l = range(5)
-    l |>= map$(-> _+1)
+    l = range(5)  # type: ignore
+    l |>= map$(-> _+1)  # type: ignore
     assert list(l) == [1, 2, 3, 4, 5]
-    a = 1  # pyright: ignore[reportAssignmentType]
-    a |>= (-> _+1) |> (f -> x -> (f(x), f(x)))  # pyright: ignore[reportAssignmentType, reportOptionalOperand]
+    a = 1  # type: ignore
+    a |>= (-> _+1) |> (f -> x -> (f(x), f(x)))  # type: ignore
     assert a == (2, 2)
     isinstance$(?, int) -> True = 1
     (isinstance$(?, int) -> True) as x, 4 = 3, 4
@@ -1051,7 +1051,7 @@ def primary_test_1_part_3() -> bool:
     assert 1 `(,)` 2 == (1, 2) == (,) 1 2
     assert (-1+.)(2) == 1
     ==-1 = -1
-    assert collectby((def -> assert False), [], (def (x,y) -> assert False)) == {} == collectby((def -> assert False), [], (def (x,y) -> assert False), map_using=map)  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert collectby((def -> assert False), [], (def (x,y) -> assert False)) == {} == collectby((def -> assert False), [], (def (x,y) -> assert False), map_using=map)  # type: ignore
     assert collectby(ident, range(5)) == {0: [0], 1: [1], 2: [2], 3: [3], 4: [4]} == collectby(ident, range(5), map_using=map)
     assert collectby(.[1], zip(range(5), reversed(range(5)))) == {0: [(4, 0)], 1: [(3, 1)], 2: [(2, 2)], 3: [(1, 3)], 4: [(0, 4)]} == collectby(.[1], zip(range(5), reversed(range(5))), map_using=map)
     assert collectby(ident, range(5) :: range(5)) == {0: [0, 0], 1: [1, 1], 2: [2, 2], 3: [3, 3], 4: [4, 4]} == collectby(ident, range(5) :: range(5), map_using=map)
@@ -1064,7 +1064,7 @@ def primary_test_1_part_3() -> bool:
     assert "_namedtuple_of" in repr((a=1,))
     assert "b=2" in repr <| call$(?, 1, b=2)
     assert lift((,), (.*2), (.**2))(3) == (6, 9)
-    assert_raises(-> (⁻)(1, 2), TypeError)  # pyright: ignore[reportCallIssue]
+    assert_raises(-> (⁻)(1, 2), TypeError)  # type: ignore
     assert -1 == ⁻1
     \(
     def ret_abc():
@@ -1254,8 +1254,8 @@ def primary_test_1_part_4() -> bool:
     late_bound().append(1)
     assert late_bound() == []
     assert groupsof(2, [1, 2, 3, 4]) |> list == [(1, 2), (3, 4)]
-    assert_raises(-> groupsof(2.5, [1, 2, 3, 4]), TypeError)  # pyright: ignore[reportArgumentType]
-    assert_raises(-> (|1,2,3|)$[0.5], TypeError)  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert_raises(-> groupsof(2.5, [1, 2, 3, 4]), TypeError)  # type: ignore
+    assert_raises(-> (|1,2,3|)$[0.5], TypeError)  # type: ignore
     assert_raises(-> (|1,2,3|)$[0.5:], TypeError)
     assert_raises(-> (|1,2,3|)$[:2.5], TypeError)
     assert_raises(-> (|1,2,3|)$[::1.5], TypeError)
@@ -1304,7 +1304,7 @@ def primary_test_1_part_4() -> bool:
     "{" + f"{key}" + ": " + value + "}" = "{abc: aaa}"
     assert value == "aaa"
     try:
-        2 @ 3  # pyright: ignore[reportOperatorIssue]
+        2 @ 3  # type: ignore
     except TypeError as err:
         assert err
     else:
@@ -1335,7 +1335,7 @@ def primary_test_1_part_4() -> bool:
     for x in *(1, 2), *(3, 4):
         xs.append(x)
     assert xs == [1, 2, 3, 4]
-    assert \_coconut.typing.NamedTuple
+    assert \_coconut.typing.NamedTuple  # type: ignore
     class Asup:
         a = 1
     class Bsup(Asup):
@@ -1384,8 +1384,8 @@ def primary_test_1_part_4() -> bool:
     assert test_list() == list((1, 2, 3))
     match def one_or_two(1) = one_or_two.one  # pyright: ignore[reportFunctionMemberAccess]
     addpattern def one_or_two(2) = one_or_two.two  # type: ignore
-    one_or_two.one = 10  # pyright: ignore[reportFunctionMemberAccess]
-    one_or_two.two = 20  # pyright: ignore[reportFunctionMemberAccess]
+    one_or_two.one = 10  # type: ignore
+    one_or_two.two = 20  # type: ignore
     assert one_or_two(1) == 10
     assert one_or_two(2) == 20
     assert cartesian_product() |> list == [()] == cartesian_product(repeat=10) |> list
@@ -1422,7 +1422,7 @@ def primary_test_1_part_4() -> bool:
     assert all(it `isinstance` flatten for it in tee(flatten([[1], [2]])))
     fl12 = flatten([[1], [2]])
     assert fl12.get_new_iter() is fl12.get_new_iter()
-    res, err = safe_call(-> 1 / 0) |> fmap$(.+1)
+    res, err = safe_call(-> 1 / 0) |> fmap$(.+1)  # type: ignore
     assert res is None
     assert err `isinstance` ZeroDivisionError
     assert Expected(10).and_then(safe_call$(.*2)) == Expected(20)
