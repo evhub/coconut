@@ -1,6 +1,6 @@
 # (tests redefine things on purpose, which MyPy allows with --allow-redefinition)
 # pyright: reportRedeclaration=false
-from collections import OrderedDict
+import collections
 
 from .util import *
 from .util import __doc__ as util_doc
@@ -1334,9 +1334,9 @@ def suite_test_part_4() -> bool:
         for update in mutable_updates:
             separately = update(separately)
         assert reduce((..>), mutable_updates)(mutable).__dict__ == separately.__dict__  # type: ignore
-    ordered = OrderedDict([("a", 1)])
-    assert ordered |> (.["b"] = 2) == OrderedDict([("a", 1), ("b", 2)]) and ordered == OrderedDict([("a", 1)])
-    assert type(ordered |> (.["a"] = 0)) is OrderedDict
+    ordered = collections.OrderedDict([("a", 1)])
+    assert ordered |> (.["b"] = 2) == collections.OrderedDict([("a", 1), ("b", 2)]) and ordered == collections.OrderedDict([("a", 1)])
+    assert type(ordered |> (.["a"] = 0)) is collections.OrderedDict
     assert deque([1, 2]) |> (.[0] = 0) == deque([0, 2])
     # objects that copy.copy doesn't copy can't be updated without mutating them
     def no_copy_func() = None
