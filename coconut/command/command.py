@@ -520,7 +520,7 @@ class Command(object):
 
             # handle extra cli tasks
             if args.code is not None:
-                self.execute(self.parse_block(args.code))
+                self.execute(self.parse_block(args.code), filename="<coconut -c>")
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
@@ -530,7 +530,7 @@ class Command(object):
                 logger.log("Reading piped input from stdin...")
                 read_stdin = sys.stdin.read()
                 if read_stdin:
-                    self.execute(self.parse_block(read_stdin))
+                    self.execute(self.parse_block(read_stdin), filename="<stdin>")
                     got_stdin = True
             if args.interact or (
                 interact and not (
@@ -737,7 +737,9 @@ class Command(object):
                     logger.print(compiled)
                 if run:
                     if destpath is None:
-                        self.execute(compiled, path=codepath, allow_show=False)
+                        # run under a filename so that tracebacks show the compiled lines,
+                        #  just as they would if the compiled file had been written
+                        self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">")
                     else:
                         self.execute_file(destpath, argv_source_path=codepath)
                 if callback is not None:
@@ -958,13 +960,15 @@ class Command(object):
         )
         logger.show("(enter 'exit()' or press Ctrl-D to end)")
         self.start_running()
+        num_inputs = 0
         while self.running:
             try:
                 code = self.get_input()
                 if code:
                     compiled = self.handle_input(code)
                     if compiled:
-                        self.execute(compiled, use_eval=None)
+                        num_inputs += 1
+                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs))
             except KeyboardInterrupt:
                 logger.printerr("\nKeyboardInterrupt")
 
@@ -995,7 +999,7 @@ class Command(object):
             logger.print_exc()
         return None
 
-    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True):
+    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None):
         """Execute compiled code."""
         self.check_runner()
         if compiled is not None:
@@ -1014,7 +1018,7 @@ class Command(object):
             else:  # header is included
                 compiled = rem_encoding(compiled)
 
-            self.runner.run(compiled, use_eval=use_eval, path=path, all_errors_exit=path is not None)
+            self.runner.run(compiled, use_eval=use_eval, path=path, all_errors_exit=path is not None, filename=filename)
 
             self.run_type_checking(code=self.runner.was_run_code())
 

@@ -1450,6 +1450,38 @@ class TestShell(unittest.TestCase):
     def test_code(self):
         call(["coconut", "-s", "-c", coconut_snip], assert_output=True)
 
+    def test_traceback_lines(self):
+        # tracebacks from code that's run without being written to a file should still show its lines (#314)
+        traceback_snip = "def f(x) =\n    1 / x\nf(0)"
+        call(
+            ["coconut", "-c", traceback_snip],
+            check_errors=False,
+            assert_output='File "<coconut -c>"',
+            assert_output_only_at_end=False,
+        )
+        call(
+            ["coconut", "-c", traceback_snip],
+            check_errors=False,
+            assert_output="return 1 / x",
+            assert_output_only_at_end=False,
+        )
+        temp_dir = tempfile.mkdtemp()
+        try:
+            temp_file = os.path.join(temp_dir, "traceback_test.coco")
+            with univ_open(temp_file, "w") as opened:
+                opened.write(traceback_snip + "\n")
+            for expected in ("traceback_test.coco>\", line ", "return 1 / x"):
+                call(
+                    ["coconut", temp_file, "--no-write", "--run"],
+                    check_errors=False,
+                    expect_retcode=1,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
+            assert "traceback_test.py" not in os.listdir(temp_dir)
+        finally:
+            shutil.rmtree(temp_dir)
+
     # (on Python 2, Coconut's pickle is cPickle, which can't find the substitute __main__ module)
     if not PY2:
         def test_pickle_main(self):
