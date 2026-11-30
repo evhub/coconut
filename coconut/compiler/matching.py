@@ -1317,10 +1317,24 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
                 name_matches,
             )
 
+    def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
+        """Warn about a data pattern with no arguments for a data type with required fields, which never matches."""
+        if pos_matches or name_matches or star_match is not None or dubstar_match is not None:
+            return
+        if self.comp.data_type_required_fields.get(cls_name):
+            self.comp.strict_err_or_warn(
+                "data pattern " + repr(cls_name + "()") + " never matches, since " + repr(cls_name) + " data types always have fields"
+                " (data patterns match the data type's fields; use " + repr("class " + cls_name + "()") + " or " + repr(cls_name + "(*_)") + " to only check the type)",
+                self.original,
+                self.loc,
+                noqa_able=True,
+            )
+
     def match_data(self, tokens, item):
         """Matches a data type."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
+        self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
         self.add_check("_coconut.isinstance(" + item + ", " + cls_name + ")")
 

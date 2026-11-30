@@ -724,6 +724,9 @@ class Compiler(Grammar, pickleable_obj):
         self.lazy_from_import_locs = {}
         # names of data types defined so far, which pattern-matching uses to tell type checkers how they'll be matched
         self.data_type_names = set()
+        # numbers of required fields of the data types defined so far, which pattern-matching uses
+        #  to warn about data patterns that can never match
+        self.data_type_required_fields = {}
         # locations of addpattern defs by function name, so that the functions they redefine can be marked as such
         self.addpattern_def_locs = defaultdict(set)
         self.star_import = False
@@ -4589,6 +4592,8 @@ if not TYPE_CHECKING:
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
             arg_str = ("*" if star else "") + argname + ("=" + default if default else "")
             all_args.append((arg_str, typedef))
+
+        self.data_type_required_fields[name] = req_args
 
         # (a field named cls would conflict with the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
