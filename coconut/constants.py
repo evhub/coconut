@@ -1468,6 +1468,8 @@ exclude_docs_dirs = (
     # instructions and skills for AI coding assistants, not documentation pages
     ".claude",
     "editors",
+    # the source of the website (coconut-lang.org), which is built separately
+    "website",
 )
 
 script_names = (
