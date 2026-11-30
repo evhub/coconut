@@ -64,6 +64,20 @@ def pyright_available():
         return False
 
 
+def checker_setting(settings, checker, available):
+    """Interpret the pyright or mypy setting: true, false, or "auto" (on whenever the checker is installed).
+
+    Returns whether to run the checker, raising RuntimeError if it was explicitly enabled but isn't installed."""
+    value = settings.get(checker)
+    if value == "auto":
+        return available()
+    if not value:
+        return False
+    if not available():
+        raise RuntimeError("{checker} isn't installed (run: {exe} -m pip install {checker})".format(checker=checker, exe=sys.executable))
+    return True
+
+
 def find_config(root):
     for name in CONFIG_FILES:
         path = os.path.join(root, name)

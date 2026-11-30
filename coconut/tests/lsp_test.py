@@ -529,9 +529,10 @@ def test_mypy_type_checking(project):
         client.close()
 
 
-def test_pyright_type_checking(project):
+@pytest.mark.parametrize("setting", [True, "auto"])
+def test_pyright_type_checking(project, setting):
     pytest.importorskip("pyright")
-    client = LspClient(project, init_options={"pyright": True})
+    client = LspClient(project, init_options={"pyright": setting})
     try:
         text = "def g() -> int = 1\ndef f(x: int) -> str = x\nw: str = g()\nok: int = g()\n"
         uri = client.open(os.path.join(project, "typed.coco"), text)
@@ -658,6 +659,15 @@ def test_mcp_check(mcp, coco_file):
     assert "0 errors" in text and "'sys'" in text
     text, err = tool(mcp, "coconut_check", code="x = (1 +\n")
     assert "1 error" in text and ":1:5: error: unclosed" in text
+
+
+def test_mcp_check_pyright_by_default(mcp):
+    pytest.importorskip("pyright")
+    code = "def f(x: int) -> str = x\n"
+    text, err = tool(mcp, "coconut_check", code=code)
+    assert 'error: Type "int" is not assignable to return type "str"' in text, text
+    text, err = tool(mcp, "coconut_check", code=code, pyright=False)
+    assert "0 errors" in text, text
 
 
 def test_mcp_check_pure(mcp):
@@ -880,6 +890,12 @@ def test_claude_code_plugin():
         lsp = json.load(f)
     assert [lsp["coconut"]["command"]] + lsp["coconut"]["args"] == ["coconut", "--lsp", "--strict"]
     assert lsp["coconut"]["extensionToLanguage"][".coco"] == "coconut"
+    assert lsp["coconut"]["initializationOptions"] == {"pyright": "auto"}
+    # (Claude Code skips the whole file if a server has any other keys)
+    assert set(lsp["coconut"]) <= {
+        "command", "extensionToLanguage", "args", "transport", "env", "initializationOptions", "settings",
+        "workspaceFolder", "startupTimeout", "shutdownTimeout", "requestTimeout", "restartOnCrash", "maxRestarts", "diagnostics",
+    }, lsp
     # both go through the same 'coconut' entry point, so they run in the same environment
     mcp = plugin["mcpServers"]["coconut"]
     assert [mcp["command"]] + mcp["args"] == ["coconut", "--mcp"]

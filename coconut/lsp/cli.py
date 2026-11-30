@@ -124,12 +124,10 @@ class Engine(object):
             raise RuntimeError(result["fatal"])
         diagnostics = list(result.get("diagnostics", []))
         if result.get("compiled") is not None:
-            from coconut.lsp.typecheck import pyright_available, run_pyright, mypy_available, run_mypy
+            from coconut.lsp.typecheck import checker_setting, pyright_available, run_pyright, mypy_available, run_mypy
             for checker, available, run in (("pyright", pyright_available, run_pyright), ("mypy", mypy_available, run_mypy)):
-                if not self.settings.get(checker):
+                if not checker_setting(self.settings, checker, available):
                     continue
-                if not available():
-                    raise RuntimeError("{checker} isn't installed (run: {exe} -m pip install {checker})".format(checker=checker, exe=sys.executable))
                 if text is None:
                     text = read_file(path)
                 diagnostics += run(os.path.abspath(path), text, result["compiled"], self.overlay, self.roots)

@@ -1980,7 +1980,8 @@ class TestShell(unittest.TestCase):
                 with univ_open(dest_file, "r") as f:
                     compiled = f.read()
                 assert ('TypeVar("_coconut_typevar_T_0", infer_variance=True)' in compiled) is expect_infer, (extra_args, compiled)
-                call_python([dest_file])
+                if sys.version_info >= (3, 8):
+                    call_python([dest_file])
         finally:
             shutil.rmtree(variance_dir)
 
@@ -2190,7 +2191,8 @@ class TestCompilation(unittest.TestCase):
     def test_normal(self):
         run()
 
-    if PYRIGHT:
+    # (Pyright can't parse some of the newest Python's syntax, e.g. Python 3.15's unpacking in comprehensions)
+    if PYRIGHT and sys.version_info[:2] < newest_python:
         def test_pyright_sys(self):
             run(["--pyright"], agnostic_target="sys", expect_retcode=None, check_errors=False)  # fails due to tutorial type errors
 

@@ -482,7 +482,9 @@ class CoconutLanguageServer(object):
                 continue
             checkers = []
             for checker, available, run in (("pyright", pyright_available, run_pyright), ("mypy", mypy_available, run_mypy)):
-                if not self.settings.get(checker):
+                setting = self.settings.get(checker)
+                # ("auto" means to type check whenever the checker is installed)
+                if not setting or setting == "auto" and not available():
                     continue
                 if not available():
                     if checker not in self.reported_no_mypy:
