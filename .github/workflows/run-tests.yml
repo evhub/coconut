@@ -50,3 +50,26 @@ jobs:
           user: __token__
           password: ${{ secrets.PYPI_API_TOKEN }}
         continue-on-error: true
+  graalpy:
+    # compiles the tests with CPython and runs the compiled tests on GraalPy
+    runs-on: ubuntu-latest
+    name: GraalPy
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup GraalPy
+        uses: actions/setup-python@v5
+        with:
+          python-version: graalpy-25.0
+      - run: graalpy -m pip install pytest typing_extensions tstr async_generator anyio
+      # set up CPython last so that it's the python on the PATH (graalpy stays available);
+      # it has to be the same Python version that GraalPy implements
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: make install
+      - run: make test-graalpy

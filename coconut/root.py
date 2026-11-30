@@ -78,7 +78,6 @@ py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, 
 _coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_type = str, super, dict, min, max, type
 exec("_coconut_exec = exec")
 class _coconut_partial(_coconut_functools.partial):
-    __slots__ = ()
     def __new__(cls, *args, **kwargs):
         self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
         self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
@@ -103,7 +102,6 @@ from future_builtins import *
 chr, str = unichr, unicode
 from io import open
 class _coconut_partial(_coconut_functools.partial):
-    __slots__ = ()
     def __new__(cls, *args, **kwargs):
         self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
         self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)

@@ -132,6 +132,15 @@ test-pypy3: clean
 	pypy3 ./coconut/tests/dest/runner.py
 	pypy3 ./coconut/tests/dest/extras.py
 
+# compiles the tests with python and runs the compiled tests with GraalPy
+# (python should be the same Python version as graalpy, which also needs
+# pytest and the runtime backports: pytest typing_extensions tstr async_generator anyio)
+.PHONY: test-graalpy
+test-graalpy: export COCONUT_USE_COLOR=TRUE
+test-graalpy: clean
+	python ./coconut/tests --strict --keep-lines --force
+	graalpy ./coconut/tests/dest/runner.py
+
 # same as test-univ but reverses any ofs
 .PHONY: test-any-of
 test-any-of: export COCONUT_ADAPTIVE_ANY_OF=TRUE
