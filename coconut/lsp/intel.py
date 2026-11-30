@@ -422,12 +422,14 @@ class Analyzer(object):
         """Returns (markdown, (line, start, end)) or None."""
         text = self.line(line)
         found = word_at(text, col)
-        if found is None or not (found[1] <= col < found[2] or col == found[2]):
+        if found is None or not found[1] <= col < found[2]:
             op = docs.operator_at(text, col)
-            if op is not None:
+            # an operator under the cursor (e.g. the $ in it$[0]) wins over the word just before it
+            if op is not None and (op[1] <= col < op[2] or found is None or col != found[2]):
                 entry = docs.lookup(op[0])
                 return docs.format_entry(entry, max_chars=1800), (line, op[1], op[2])
-            return None
+            if found is None or col != found[2]:
+                return None
         word, start, end = found
         kw = docs.keyword_entry(text, start, end)
         if kw is not None and docs.lookup(kw):

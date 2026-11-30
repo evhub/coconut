@@ -314,6 +314,21 @@ def test_hover_operator_and_keyword(client, main_uri):
     assert "Pattern-Matching Functions" in result["contents"]["value"]
 
 
+def test_hover_dollar_operators(client, project):
+    text = "it = range(10)\nfirst = it$[0]\nevens = (range(10))$[::2]\nto_strs = map$(str)\n"
+    uri = client.open(os.path.join(project, "dollar.coco"), text)
+    client.diagnostics(uri)
+    # hovering the $ shows its operator even right after a name, and $[ is iterator slicing
+    for line in (1, 2):
+        result = client.request("textDocument/hover", {"textDocument": td(uri), "position": pos(text, line, "$")})
+        assert "Iterator Slicing" in result["contents"]["value"], (line, result)
+    result = client.request("textDocument/hover", {"textDocument": td(uri), "position": pos(text, 3, "$")})
+    assert "Partial Application" in result["contents"]["value"], result
+    # the name before the operator still has its own hover
+    result = client.request("textDocument/hover", {"textDocument": td(uri), "position": pos(text, 1, "it", 1)})
+    assert "range" in result["contents"]["value"], result
+
+
 def test_definition_same_file(client, main_uri):
     result = client.request("textDocument/definition", {"textDocument": td(main_uri), "position": pos(MAIN, 12, "Point", 2)})
     assert result[0]["uri"] == main_uri
@@ -787,6 +802,11 @@ def test_docs():
     assert docs.operator_at("x |> f", 3)[0] == "|>"
     assert docs.operator_at("f ..> g", 2)[0] == "..>"
     assert docs.operator_at("a + b", 2) is None
+    # $ before [ is iterator slicing, not partial application
+    assert docs.operator_at("it$[0]", 2)[0] == "$["
+    assert docs.operator_at("it$[0]", 3)[0] == "$["
+    assert docs.lookup(docs.operator_at("it$[:5]", 2)[0])["title"] == "Iterator Slicing"
+    assert docs.operator_at("f$(x)", 1)[0] == "$"
     assert docs.keyword_entry("match def f(x) = x", 0, 5) == "match def"
     assert docs.keyword_entry("y = match x:", 4, 9) == "match expression"
     assert docs.keyword_entry("    return match x:", 11, 16) == "match expression"

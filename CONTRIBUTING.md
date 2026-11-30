@@ -290,6 +290,9 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
     6. Check all the tooling:
         1. Make sure the [`coconut-develop`](https://pypi.org/project/coconut-develop/) package looks good.
         2. Check changes in [`compiled-cocotest`](https://github.com/evhub/compiled-cocotest), [`pyprover`](https://github.com/evhub/pyprover) (its test in `TestExternal` is commented out), and [`coconut-prelude`](https://github.com/evhub/coconut-prelude).
+        3. Make sure [`sublime-coconut`](https://github.com/evhub/sublime-coconut) (the Sublime Text package and VS Code extension) supports everything new in the release:
+            1. Its syntax highlighting (`sublime_coconut/specification.py`, rebuilt into `langs/Coconut.tmLanguage` by `python build.py`) should highlight every new keyword, built-in, operator, and string prefix, and any other new syntax. Its `server/tests/test_grammar.py` checks the built-ins, keywords, and string prefixes against the installed Coconut (its CI runs it against `coconut-develop`), but check other new syntax by hand.
+            2. Its bundled language server (used with versions of Coconut that don't have `coconut --lsp`) should have any fixes made to `coconut/lsp/` since the last release, and up-to-date hover docs: run `python scripts/generate_docs.py path/to/coconut/DOCS.md`.
     7. Make sure the [GitHub Actions](https://github.com/evhub/coconut/actions) and [readthedocs](https://readthedocs.org/projects/coconut/builds/) builds are passing.
     8. Make sure the [develop documentation](https://coconut.readthedocs.io/en/develop/) looks good.
     9. In `coconut/root.py`, set `VERSION` to the new version and `DEVELOP = False` (`ALPHA` must be `False` too). Optionally set `VERSION_NAME` for a major release (v2.0.0 had one; v3.0.0 didn't). With `DEVELOP = False` the package is `coconut` rather than `coconut-develop`, but CI's PyPI token only covers `coconut-develop`, so CI's "Publish to PyPI" step fails harmlessly (it's allowed to fail) and nothing is published until step 3.5.
@@ -301,10 +304,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
     4. Wait until everything is passing.
 
 3. Release:
-    1. If applicable, release a new version of [`sublime-coconut`](https://github.com/evhub/sublime-coconut), which also provides the VS Code extension:
-        1. Update the version in its [`package.json`](https://github.com/evhub/sublime-coconut/blob/master/package.json).
-        2. Run `make publish`, which publishes to the VS Code Marketplace and Open VSX.
-        3. [Release a new version on GitHub](https://github.com/evhub/sublime-coconut/releases).
+    1. If `sublime-coconut` changed, release it: bump `version` in its [`package.json`](https://github.com/evhub/sublime-coconut/blob/master/package.json) and add a `CHANGELOG.md` entry. Once that reaches its `master`, its Release workflow tags the version, creates the GitHub release, and publishes to the VS Code Marketplace and Open VSX, and Package Control picks up the tag for Sublime Text.
     2. Merge the pull request (with a merge commit) and label it `resolved`.
     3. [Release `master` on GitHub](https://github.com/evhub/coconut/releases/new): tag `vX.Y.Z`, title "Coconut vX.Y.Z", and the release notes from the pull request.
     4. `git fetch`, `git checkout master`, and `git pull`.
@@ -316,8 +316,8 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
     10. Wipe all updated versions on [readthedocs](https://readthedocs.org/projects/coconut/versions/) **(confirm)**.
     11. Build all updated versions on [readthedocs](https://readthedocs.org/projects/coconut/builds/).
     12. Copy the [PyPI](https://pypi.org/project/coconut/) keywords to the [readthedocs tags](https://readthedocs.org/dashboard/coconut/edit/) **(confirm)**.
-    13. Get the SHA-256 hash of the `.tar.gz` file from [PyPI](https://pypi.org/project/coconut/#files), and use it along with the current version requirements in [`constants.py`](https://github.com/evhub/coconut/blob/master/coconut/constants.py) to update the [local feedstock](https://github.com/evhub/coconut-feedstock) **(confirm)**.
-    14. Submit a pull request to update [Coconut's `conda-forge` feedstock](https://github.com/conda-forge/coconut-feedstock), or review the one conda-forge's bot opens **(confirm)**.
+    13. Update the recipe (`recipe/meta.yaml`) of [Coconut's `conda-forge` feedstock](https://github.com/conda-forge/coconut-feedstock), on a branch of the [fork](https://github.com/evhub/coconut-feedstock) made from conda-forge's `main` (the fork's `master` is out of date): set the version and the SHA-256 hash of the `.tar.gz` file from [PyPI](https://pypi.org/project/coconut/#files), and make its run requirements match Coconut's for the Python versions conda-forge supports (`python -c "from coconut.requirements import extras; print(extras)"` prints them; they come from [`constants.py`](https://github.com/evhub/coconut/blob/master/coconut/constants.py)). The recipe is `noarch: python`, so it can't select requirements by Python version; requirements only needed on older Pythons (like `exceptiongroup`) are always included. Use `pyparsing` until `cpyparsing` is on conda-forge.
+    14. Open a pull request from that branch to `conda-forge/coconut-feedstock`, or push to the one conda-forge's bot opens for the new PyPI release. If the build configuration changed (e.g. the Python versions), comment `@conda-forge-admin, please rerender` on it.
     15. Update the [website](https://github.com/evhub/coconut/tree/gh-pages) if it needs updating.
     16. Wait until the feedstock pull request is passing, then merge it.
     17. Close the release [milestone](https://github.com/evhub/coconut/milestones?direction=asc&sort=due_date).

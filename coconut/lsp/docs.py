@@ -34,7 +34,7 @@ COCONUT_KEYWORDS = (
 )
 
 # operator keys that are too ambiguous to explain on hover
-UNHOVERABLE = {".", "`", "\\(", "(|", "|)", "?(", "?[", "$[", "def =", "if then else"}
+UNHOVERABLE = {".", "`", "\\(", "(|", "|)", "?(", "?[", "def =", "if then else"}
 
 OPERATOR_CHARS = set("|<>*?.$:=&-`\\[(")
 
