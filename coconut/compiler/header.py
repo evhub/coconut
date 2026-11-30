@@ -769,6 +769,24 @@ if not hasattr(typing, "Unpack"):
             indent=1,
             newline=True,
         ),
+        import_typing_312=pycondition(
+            (3, 12),
+            if_lt='''
+try:
+    typing.TypeVar("_coconut_T", infer_variance=True)
+except TypeError:
+    def _coconut_drop_infer_variance(func):
+        """Make TypeVar(..., infer_variance=True) work when the installed typing_extensions doesn't support it."""
+        def without_infer_variance(name, *args, **kwargs):
+            kwargs.pop("infer_variance", None)
+            return func(name, *args, **kwargs)
+        return without_infer_variance
+    typing.TypeVar = _coconut_drop_infer_variance(typing.TypeVar)
+    _coconut_drop_infer_variance = staticmethod(_coconut_drop_infer_variance)
+            ''',
+            indent=1,
+            newline=True,
+        ),
         import_typing_313=pycondition(
             (3, 13),
             if_lt='''

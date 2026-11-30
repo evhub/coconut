@@ -432,6 +432,8 @@ class Command(object):
                 no_tco=args.no_tco,
                 no_wrap=args.no_wrap_types,
                 pure=args.pure,
+                # MyPy doesn't support infer_variance in TypeVars
+                infer_variance=args.mypy is None,
             )
             if not self.using_jobs:
                 self.comp.warm_up(

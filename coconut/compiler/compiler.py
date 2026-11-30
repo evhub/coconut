@@ -586,8 +586,12 @@ class Compiler(Grammar, pickleable_obj):
         self.reset()
 
     # changes here should be reflected in __reduce__, get_cli_args, and in the stub for coconut.api.setup
-    def setup(self, target=None, strict=False, minify=False, line_numbers=True, keep_lines=False, no_tco=False, no_wrap=False, pure=False):
-        """Initializes parsing parameters."""
+    def setup(self, target=None, strict=False, minify=False, line_numbers=True, keep_lines=False, no_tco=False, no_wrap=False, pure=False, infer_variance=True):
+        """Initializes parsing parameters.
+
+        infer_variance makes the TypeVars that type parameters compile to below Python 3.12 infer their
+        variance (infer_variance=True), as type parameters do on 3.12+; it's turned off when compiling
+        for MyPy, which doesn't support infer_variance."""
         if target is None:
             target = ""
         else:
@@ -616,10 +620,11 @@ class Compiler(Grammar, pickleable_obj):
         self.no_tco = no_tco
         self.no_wrap = no_wrap
         self.pure = pure
+        self.infer_variance = infer_variance
 
     def __reduce__(self):
         """Get pickling information."""
-        return (self.__class__, (self.target, self.strict, self.minify, self.line_numbers, self.keep_lines, self.no_tco, self.no_wrap, self.pure))
+        return (self.__class__, (self.target, self.strict, self.minify, self.line_numbers, self.keep_lines, self.no_tco, self.no_wrap, self.pure, self.infer_variance))
 
     def get_cli_args(self):
         """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
@@ -638,6 +643,7 @@ class Compiler(Grammar, pickleable_obj):
             args.append("--no-wrap-types")
         if self.pure:
             args.append("--pure")
+        # (infer_variance=False only comes from --mypy, which isn't a compilation option)
         return args
 
     def copy(self, snapshot=False):
@@ -6677,10 +6683,10 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             if TypeVarFunc == "TypeVarTuple" and starred_default:
                 default_type = "_coconut.typing.Unpack[" + default_type + "]"
             kwargs += ", default=" + default_type
-        # TODO: uncomment these lines whenever mypy adds support for infer_variance in TypeVar
-        #  (and remove the warning about it in the DOCS)
-        # if TypeVarFunc == "TypeVar":
-        #     kwargs += ", infer_variance=True"
+        # type parameters infer their variance (PEP 695), but MyPy doesn't support infer_variance
+        #  (https://github.com/python/mypy/issues/17811), so it's left out when compiling for MyPy
+        if TypeVarFunc == "TypeVar" and self.infer_variance:
+            kwargs += ", infer_variance=True"
 
         name_loc = int(name_loc)
         internal_assert(name_loc == loc if TypeVarFunc == "TypeVar" else name_loc >= loc, "invalid name location for " + TypeVarFunc, (name_loc, loc, tokens))

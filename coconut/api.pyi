@@ -83,6 +83,7 @@ def setup(
     no_tco: bool = False,
     no_wrap: bool = False,
     pure: bool = False,
+    infer_variance: bool = True,
     state: Optional[Command] | bool = ...,
 ) -> None:
     """Set up the given state object."""

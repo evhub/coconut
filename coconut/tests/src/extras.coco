@@ -993,7 +993,13 @@ line 6''')
     assert "match_must" not in parse("case def f:\n    case(0) = 1\n", "lenient")
     assert "match_must" not in parse("case def f:  # type: ignore\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
     # PEP 696 type parameter defaults are backported with typing_extensions
-    assert 'TypeVar("_coconut_typevar_T_0", default=\'int\')' in parse("class Box[T = int]: pass")
+    assert 'TypeVar("_coconut_typevar_T_0", default=\'int\', infer_variance=True)' in parse("class Box[T = int]: pass")
+    # type parameters infer their variance below 3.12 too, except when compiling for MyPy, which doesn't support that
+    assert 'TypeVar("_coconut_typevar_T_0", infer_variance=True)' in parse("class Box[T]: pass")
+    assert "infer_variance" not in parse("class Sized[*Ts]: pass") and "infer_variance" not in parse("def f[**P](): pass")
+    setup(line_numbers=False, target="3.8", infer_variance=False)
+    assert 'TypeVar("_coconut_typevar_T_0")' in parse("class Box[T]: pass")
+    setup(line_numbers=False, target="3.8")
     assert "default=_coconut.typing.Unpack['tuple[int, ...]']" in parse("class Box[*Ts = *tuple[int, ...]]: pass")
     # a[*b] is a[(*b,)] (PEP 646), except with slices
     assert "a[(*b,)]" in parse("a[*b]")
