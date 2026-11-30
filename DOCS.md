@@ -5444,7 +5444,7 @@ if not TYPE_CHECKING:
     def reveal_type(x):
         return x
 
-from coconut.__coconut__ import fmap
+from coconut.builtins import fmap
 reveal_type(fmap)
 ```
 
@@ -5520,7 +5520,7 @@ Each _mode_ has two components: what parser it uses, and what header it prepends
     + parser: file
         * The file parser can parse any Coconut code.
     + header: sys
-        * This header imports [`coconut.__coconut__`](#coconut__coconut__) to access the necessary Coconut objects.
+        * This header imports [`coconut.__coconut__`](#coconutbuiltins) (the same module as `coconut.builtins`) to access the necessary Coconut objects.
 - `"exec"`:
     + parser: file
     + header: exec
@@ -5688,14 +5688,16 @@ Errors in the code being compiled raise a `CoconutSyntaxError` (a subclass of `C
 The location attributes are `None` if the location is unknown.
 
 
-### `coconut.__coconut__`
+### `coconut.builtins`
 
-It is sometimes useful to be able to access Coconut built-ins from pure Python. To accomplish this, Coconut provides `coconut.__coconut__`, which behaves exactly like the `__coconut__.py` header file included when Coconut is compiled in package mode.
+It is sometimes useful to be able to access Coconut built-ins from pure Python. To accomplish this, Coconut provides `coconut.builtins`, which behaves exactly like the `__coconut__.py` header file included when Coconut is compiled in package mode.
 
-All Coconut built-ins are accessible from `coconut.__coconut__`. The recommended way to import them is to use `from coconut.__coconut__ import` and import whatever built-ins you'll be using.
+All Coconut built-ins are accessible from `coconut.builtins`. The recommended way to import them is to use `from coconut.builtins import` and import whatever built-ins you'll be using. Type checkers see their full types.
+
+`coconut.builtins` is an alias for `coconut.__coconut__`, its original name, which still works: both names refer to the same module.
 
 ##### Example
 
 ```coconut_python
-from coconut.__coconut__ import process_map
+from coconut.builtins import process_map
 ```

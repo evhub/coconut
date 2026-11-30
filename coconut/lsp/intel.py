@@ -445,7 +445,7 @@ class Analyzer(object):
                 names = []
             for n in names[:1]:
                 mp = str(n.module_path or "")
-                coconut_builtin = "__coconut__" in mp or n.module_name in ("__coconut__", "coconut.__coconut__")
+                coconut_builtin = "__coconut__" in mp or n.module_name in ("__coconut__", "coconut.__coconut__", "coconut.builtins")
                 entry = docs.lookup(word) if coconut_builtin else None
                 signature = docs.signature(entry) if entry is not None else None
                 if signature is not None:

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 os.environ["COCONUT_USE_COLOR"] = "False"
 
 from coconut.__coconut__ import consume as coc_consume
+from coconut.builtins import consume as builtins_consume
 from coconut.constants import (
     IPY,
     NUMPY,
@@ -98,6 +99,12 @@ def test_setup_none() -> bool:
     assert_raises((def -> import \_coconut), ImportError, err_has="should never be done at runtime")  # NOQA
 
     assert consume(range(10), keep_last=1)[0] == 9 == coc_consume(range(10), keep_last=1)[0]
+    # coconut.builtins is an alias for coconut.__coconut__ (#779)
+    import coconut.builtins as builtins_module
+    from coconut import __coconut__ as coconut_header, builtins as coconut_builtins
+    assert builtins_module is coconut_header is coconut_builtins
+    assert builtins_consume is coc_consume is builtins_module.consume
+    assert builtins_module.fmap((.+1), [1, 2]) == [2, 3]
     assert version() == version("num")
     assert version("spec")
     assert version("tag")
