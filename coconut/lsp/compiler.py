@@ -45,6 +45,7 @@ DEFAULT_SETTINGS = {
     "strict": False,
     "pure": False,
     "lint": True,
+    "pyright": False,
     "mypy": False,
 }
 

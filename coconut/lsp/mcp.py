@@ -64,6 +64,7 @@ TOOLS = [
             pure={"type": "boolean", "description": (
                 "Enable Coconut's --pure checks, which flag reassignment, mutation, and other impure code "
                 "(optional; use it for projects that enable --pure)")},
+            pyright={"type": "boolean", "description": "Also type-check the compiled code with Pyright (must be installed)"},
             mypy={"type": "boolean", "description": "Also type-check the compiled code with mypy (must be installed)"},
         ), "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
@@ -136,9 +137,9 @@ class McpServer(object):
         self.writer = writer or sys.stdout
         self.engines = {}
 
-    def engine(self, target=None, strict=False, mypy=False, pure=False):
+    def engine(self, target=None, strict=False, mypy=False, pure=False, pyright=False):
         from coconut.lsp.cli import Engine
-        key = (target or "", bool(strict), bool(mypy), bool(pure))
+        key = (target or "", bool(strict), bool(mypy), bool(pure), bool(pyright))
         if key not in self.engines:
             settings = {}
             if target:
@@ -147,6 +148,8 @@ class McpServer(object):
                 settings["strict"] = True
             if pure:
                 settings["pure"] = True
+            if pyright:
+                settings["pyright"] = True
             if mypy:
                 settings["mypy"] = True
             self.engines[key] = Engine(settings)
@@ -241,7 +244,7 @@ class McpServer(object):
 
     def tool_check(self, args):
         from coconut.lsp.cli import collect_files, diag_to_json
-        engine = self.engine(args.get("target"), args.get("strict"), args.get("mypy"), args.get("pure"))
+        engine = self.engine(args.get("target"), args.get("strict"), args.get("mypy"), args.get("pure"), args.get("pyright"))
         path, code = self._source(args)
         files = [path] if code is not None else collect_files([path])
         lines = []

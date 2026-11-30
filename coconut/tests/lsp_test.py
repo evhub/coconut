@@ -529,6 +529,23 @@ def test_mypy_type_checking(project):
         client.close()
 
 
+def test_pyright_type_checking(project):
+    pytest.importorskip("pyright")
+    client = LspClient(project, init_options={"pyright": True})
+    try:
+        text = "def g() -> int = 1\ndef f(x: int) -> str = x\nw: str = g()\nok: int = g()\n"
+        uri = client.open(os.path.join(project, "typed.coco"), text)
+        diags = client.wait_notification(
+            "textDocument/publishDiagnostics",
+            lambda p: p["uri"] == uri and any(d.get("source") == "pyright" for d in p["diagnostics"]),
+            timeout=330,  # the first run may have to install Pyright's Node.js package
+        )["diagnostics"]
+        pyright = sorted((d["range"]["start"]["line"], d["range"]["start"]["character"], d["code"]) for d in diags if d.get("source") == "pyright")
+        assert pyright == [(1, 23, "reportReturnType"), (2, 9, "reportAssignmentType")], diags
+    finally:
+        client.close()
+
+
 def test_utf16_positions(client, project):
     # columns are UTF-16 code units in LSP; the emoji takes two of them
     text = 'foo = 1\nprint("\U0001F600", foo)\n'
@@ -741,6 +758,14 @@ def test_cli_check_mypy(tmp_path):
     path.write_text("def f(x: int) -> str = x\n")
     code, out, err = run_cli("check", str(path), "--mypy")
     assert code == 1 and ":1:24: error: Incompatible return value type" in out, out + err
+
+
+def test_cli_check_pyright(tmp_path):
+    pytest.importorskip("pyright")
+    path = tmp_path / "typed.coco"
+    path.write_text("def f(x: int) -> str = x\n")
+    code, out, err = run_cli("check", str(path), "--pyright")
+    assert code == 1 and ':1:24: error: Type "int" is not assignable to return type "str"' in out, out + err
 
 
 # -----------------------------------------------------------------------------------------------------------------------

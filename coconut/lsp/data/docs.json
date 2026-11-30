@@ -621,13 +621,13 @@
   },
   "reveal_locals": {
     "category": "Built-Ins",
-    "description": "When using static type analysis tools integrated with Coconut such as [MyPy](https://coconut.readthedocs.io/en/latest/DOCS.html#mypy-integration), `reveal_type(<expr>)` will cause MyPy to print the type of `<expr>` and `reveal_locals()` will cause MyPy to print the types of the current `locals()`. At runtime, `reveal_type(x)` is always the identity function and `reveal_locals()` always returns `None`. See [the MyPy documentation](https://mypy.readthedocs.io/en/stable/common_issues.html#reveal-type) for more information.",
+    "description": "When using static type analysis tools integrated with Coconut such as [Pyright](https://coconut.readthedocs.io/en/latest/DOCS.html#pyright-integration) or [MyPy](https://coconut.readthedocs.io/en/latest/DOCS.html#mypy-integration), `reveal_type(<expr>)` will cause the type checker to print the type of `<expr>` and `reveal_locals()` will cause it to print the types of the current `locals()`. At runtime, `reveal_type(x)` is always the identity function and `reveal_locals()` always returns `None`. See [the MyPy documentation](https://mypy.readthedocs.io/en/stable/common_issues.html#reveal-type) for more information.",
     "title": "reveal_type and reveal_locals",
     "url": "https://coconut.readthedocs.io/en/latest/DOCS.html#reveal_type-and-reveal_locals"
   },
   "reveal_type": {
     "category": "Built-Ins",
-    "description": "When using static type analysis tools integrated with Coconut such as [MyPy](https://coconut.readthedocs.io/en/latest/DOCS.html#mypy-integration), `reveal_type(<expr>)` will cause MyPy to print the type of `<expr>` and `reveal_locals()` will cause MyPy to print the types of the current `locals()`. At runtime, `reveal_type(x)` is always the identity function and `reveal_locals()` always returns `None`. See [the MyPy documentation](https://mypy.readthedocs.io/en/stable/common_issues.html#reveal-type) for more information.",
+    "description": "When using static type analysis tools integrated with Coconut such as [Pyright](https://coconut.readthedocs.io/en/latest/DOCS.html#pyright-integration) or [MyPy](https://coconut.readthedocs.io/en/latest/DOCS.html#mypy-integration), `reveal_type(<expr>)` will cause the type checker to print the type of `<expr>` and `reveal_locals()` will cause it to print the types of the current `locals()`. At runtime, `reveal_type(x)` is always the identity function and `reveal_locals()` always returns `None`. See [the MyPy documentation](https://mypy.readthedocs.io/en/stable/common_issues.html#reveal-type) for more information.",
     "title": "reveal_type and reveal_locals",
     "url": "https://coconut.readthedocs.io/en/latest/DOCS.html#reveal_type-and-reveal_locals"
   },

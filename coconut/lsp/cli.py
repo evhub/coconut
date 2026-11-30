@@ -123,13 +123,16 @@ class Engine(object):
         if result.get("fatal"):
             raise RuntimeError(result["fatal"])
         diagnostics = list(result.get("diagnostics", []))
-        if self.settings.get("mypy") and result.get("compiled") is not None:
-            from coconut.lsp.typecheck import mypy_available, run_mypy
-            if not mypy_available():
-                raise RuntimeError("mypy isn't installed (run: {exe} -m pip install mypy)".format(exe=sys.executable))
-            if text is None:
-                text = read_file(path)
-            diagnostics += run_mypy(os.path.abspath(path), text, result["compiled"], self.overlay, self.roots)
+        if result.get("compiled") is not None:
+            from coconut.lsp.typecheck import pyright_available, run_pyright, mypy_available, run_mypy
+            for checker, available, run in (("pyright", pyright_available, run_pyright), ("mypy", mypy_available, run_mypy)):
+                if not self.settings.get(checker):
+                    continue
+                if not available():
+                    raise RuntimeError("{checker} isn't installed (run: {exe} -m pip install {checker})".format(checker=checker, exe=sys.executable))
+                if text is None:
+                    text = read_file(path)
+                diagnostics += run(os.path.abspath(path), text, result["compiled"], self.overlay, self.roots)
         return diagnostics
 
 
@@ -180,6 +183,7 @@ def make_parser():
         p.add_argument("--pure", action="store_true", help="enable Coconut's --pure functional-purity checks")
         p.add_argument("--no-lint", action="store_true", help="don't run pyflakes on the compiled code")
         if json_flag == "check":
+            p.add_argument("--pyright", action="store_true", help="also type-check the compiled code with Pyright")
             p.add_argument("--mypy", action="store_true", help="also type-check the compiled code with mypy")
         if json_flag:
             p.add_argument("--json", action="store_true", help="output JSON")
@@ -227,6 +231,8 @@ def settings_from(args):
         settings["pure"] = True
     if getattr(args, "no_lint", False):
         settings["lint"] = False
+    if getattr(args, "pyright", False):
+        settings["pyright"] = True
     if getattr(args, "mypy", False):
         settings["mypy"] = True
     return settings
