@@ -3348,6 +3348,20 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 base, base_dedent = split_trailing_indent(base)
                 docstring, base = self.split_docstring(base)
 
+                # the line numbers of the blank lines after the function end up on its last line, where the
+                #  last one would win, so they go on a line of their own after the function instead
+                #  (where they still give any comments on those lines a place to go)
+                last_line_start = base.rfind("\n") + 1
+                found_lns = []
+
+                def keep_first_ln(match):
+                    """Keep only the first line number marker."""
+                    found_lns.append(match.group(0))
+                    return match.group(0) if len(found_lns) == 1 else ""
+
+                base = base[:last_line_start] + self.ln_marker_regex.sub(keep_first_ln, base[last_line_start:])
+                trailing_lns = "".join(found_lns[1:])
+
                 func_code_out = [
                     comment,
                     indent,
@@ -3369,6 +3383,8 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     closeindent, dedent,
                     func_store, " = ", def_name, "\n",
                 ]
+                if trailing_lns:
+                    func_code_out += [trailing_lns, "\n"]
                 func_code = "".join(func_code_out)
 
             if tco:

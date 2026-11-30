@@ -551,7 +551,7 @@ def weird_recursor(n):
         return True
     weird_recursor_ns[-1] -= 1
     return weird_recursor()  # type: ignore
-# pyright: ignore[reportCallIssue]  # (the type errors of a function's last tail call go on the line after it)
+
 @prepattern(weird_recursor)  # type: ignore
 match def weird_recursor() = weird_recursor(weird_recursor_ns[-1])
 
