@@ -327,6 +327,23 @@ pre.output {
 
 .two-col p:first-child { margin-top: 0; }
 
+.lead { font-size: 1.2rem; }
+
+.install-steps {
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-alt);
+}
+
+.install-steps p:first-child { margin-top: 0; }
+.install-steps p:last-child { margin-bottom: 0; }
+.install-steps ol { margin: 0.25rem 0 1rem; padding-left: 1.5rem; }
+.install-steps .install { background: var(--bg); border-color: var(--border); margin-bottom: 0; }
+.install-steps .install code { color: var(--text); }
+.install-steps .copy { color: var(--text); background: var(--bg-alt); border-color: var(--border); }
+.install-steps .copy:hover { background: var(--border); }
+
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -343,7 +360,7 @@ pre.output {
 
 .card h3 { margin: 0 0 0.5rem; font-size: 1.1rem; }
 .card p { margin: 0 0 0.75rem; font-size: 0.95rem; }
-.card pre.output { font-size: 0.75rem; }
+.card pre.output { font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .links { padding-left: 1.2rem; }
 .links li { margin: 0.4rem 0; }
