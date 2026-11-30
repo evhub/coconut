@@ -3068,22 +3068,19 @@ class Grammar(object):
         brackets = originalTextFor(nestedExpr("[", "]", ignoreExpr=None))
         braces = originalTextFor(nestedExpr("{", "}", ignoreExpr=None))
 
-        unsafe_anything_stmt = attach(
-            originalTextFor(regex_item("[^\n]+\n+")),
-            collapse_non_syntactic_newlines_handle,
-        )
-        unsafe_xonsh_command = attach(
-            originalTextFor(
-                (Optional(at) + dollar | bang)
-                + ~(lparen + rparen | lbrack + rbrack | lbrace + rbrace)
-                + any_of(
-                    parens,
-                    brackets,
-                    braces,
-                    unsafe_name,
-                )
-            ),
-            collapse_non_syntactic_newlines_handle,
+        # both of these pass through raw xonsh code, compiling the Coconut code in any @(...)
+        unsafe_anything_stmt = Forward()
+        unsafe_anything_stmt_ref = originalTextFor(regex_item("[^\n]+\n+"))
+        unsafe_xonsh_command = Forward()
+        unsafe_xonsh_command_ref = originalTextFor(
+            (Optional(at) + dollar | bang)
+            + ~(lparen + rparen | lbrack + rbrack | lbrace + rbrace)
+            + any_of(
+                parens,
+                brackets,
+                braces,
+                unsafe_name,
+            )
         )
         unsafe_xonsh_parser, _impl_call_ref = disable_inside(
             single_input - end_marker,

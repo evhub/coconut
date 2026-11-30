@@ -169,6 +169,7 @@ from coconut.compiler.grammar import (
     update_section_handle,
     split_args_list,
     has_default,
+    collapse_non_syntactic_newlines_handle,
 )
 from coconut.compiler.util import (
     defined_before_use,
@@ -1064,6 +1065,8 @@ class Compiler(Grammar, pickleable_obj):
         cls.db_string <<= attach(cls.db_string_ref, cls.method("d_string_handle"))
         cls.df_string <<= attach(cls.df_string_ref, cls.method("d_f_string_handle"))
         cls.dt_string <<= attach(cls.dt_string_ref, cls.method("d_f_string_handle", is_t=True))
+        cls.unsafe_anything_stmt <<= attach(cls.unsafe_anything_stmt_ref, cls.method("xonsh_passthrough_handle"))
+        cls.unsafe_xonsh_command <<= attach(cls.unsafe_xonsh_command_ref, cls.method("xonsh_passthrough_handle"))
         cls.funcname_typeparams <<= attach(cls.funcname_typeparams_tokens, cls.method("funcname_typeparams_handle"))
 
         # standard handlers of the form name <<= attach(name_ref, method("name_handle"))
@@ -6239,6 +6242,44 @@ __annotations__["{name}"] = {annotation}
         if not raw:
             text = text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace(strchar[0], "\\" + strchar[0])
         return text
+
+    def compile_xonsh_substitutions(self, original, loc, code):
+        """Compile the Coconut code in the @(...) Python substitutions in raw xonsh code.
+
+        The code should have its strings and comments removed, and any @(...)
+        whose contents don't compile (e.g. because they use xonsh syntax) is left as is."""
+        out = []
+        last = 0
+        start = code.find("@(")
+        while start != -1:
+            # strings and comments have been removed, so all parens are real
+            depth = 0
+            end = None
+            for i in range(start + 1, len(code)):
+                depth += paren_change(code[i])
+                if depth == 0:
+                    end = i
+                    break
+            if end is None:
+                break
+            co_expr = self.reformat(code[start + 2:end], ignore_errors=True)
+            try:
+                py_expr = self.inner_parse_eval(original, loc, co_expr)
+            except (CoconutException, ParseBaseException):
+                logger.log_exc()
+            else:
+                out.append(code[last:start] + "@(" + self.wrap_passthrough(py_expr) + ")")
+                last = end + 1
+            start = code.find("@(", end + 1)
+        out.append(code[last:])
+        return "".join(out)
+
+    def xonsh_passthrough_handle(self, original, loc, tokens):
+        """Pass through raw xonsh code, compiling the Coconut code in any @(...) Python substitutions."""
+        code = collapse_non_syntactic_newlines_handle(tokens)
+        if "@(" not in code:
+            return code
+        return self.compile_xonsh_substitutions(original, loc, code)
 
     def f_string_handle(self, original, loc, tokens, is_t=False):
         """Process Python 3.6 format strings and Python 3.14 template strings."""

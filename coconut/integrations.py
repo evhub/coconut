@@ -173,6 +173,13 @@ class CoconutXontribLoader(object):
                         # we handle our own inner_environment rather than have remove_strs do it so that we can reformat
                         with self.compiler.inner_environment():
                             line_no_strs = self.compiler.remove_strs(line, inner_environment=False)
+                            if line_no_strs is not None and "@(" in line_no_strs:
+                                # xonsh reparses subprocess-mode lines from these original lines,
+                                #  so the Coconut code in their @(...) substitutions has to be compiled
+                                line_no_strs = self.compiler.compile_xonsh_substitutions(line_no_strs, 0, line_no_strs)
+                                # (xonsh finds commands by column, so the indentation has to stay the same)
+                                indent = line[:len(line) - len(line.lstrip())]
+                                line = indent + self.compiler.reformat(line_no_strs, ignore_errors=True).lstrip()
                             if line_no_strs is not None and ";" in line_no_strs:
                                 remaining_pieces = [
                                     self.compiler.reformat(piece, ignore_errors=True)
