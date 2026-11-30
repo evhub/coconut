@@ -3121,6 +3121,8 @@ class Grammar(object):
         noqa_regex = compile_regex(r"\b[Nn][Oo][Qq][Aa]\b")
         # (statements that end the block they're in, so that anything after them in that block never runs)
         terminal_stmt_regex = compile_regex(r"(?:return|raise|break|continue)\b")
+        # a bare yield after a return is the standard way to make a function a generator
+        generator_idiom_regex = compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
         type_ignore_regex = compile_regex(r"\btype:\s*ignore\b")
         word_regex = compile_regex(r"\w+")
         temp_var_num_regex = compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")

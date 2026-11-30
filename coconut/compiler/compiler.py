@@ -2586,6 +2586,9 @@ class Compiler(Grammar, pickleable_obj):
         # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
         terminal_indents = set(ind for ind in terminal_indents if len(ind) <= len(indent))
         if indent in terminal_indents:
+            # return x followed by a bare yield is the standard way to make a function a generator
+            if self.generator_idiom_regex.match(line, len(indent)):
+                return terminal_indents
             terminal_indents.discard(indent)
             comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
             if not self.noqa_regex.search(comment):
