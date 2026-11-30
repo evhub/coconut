@@ -2032,14 +2032,6 @@ def _coconut_minus(a: _T, _b: _T) -> _T:
 
 
 @_t.overload
-def _coconut_plus(a: _T) -> _T: ...
-@_t.overload
-def _coconut_plus(a: _t.Any, b: _t.Any) -> _t.Any:
-    """Plus operator (+). Effectively equivalent to (a, b=None) -> a + b if b is not None else +a."""
-    ...
-
-
-@_t.overload
 def _coconut_comma_op(_x: _T) -> _t.Tuple[_T]: ...
 @_t.overload
 def _coconut_comma_op(_x: _T, _y: _U) -> _t.Tuple[_T, _U]: ...

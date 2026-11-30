@@ -680,7 +680,7 @@ Next is vector subtraction, which is just like vector addition, but with `(-)` i
         map((-), self.pts, other_pts) |*> vector
 ```
 
-One thing to note here is that unlike most other operator functions, `(-)` can either mean negation or subtraction, the meaning of which will be inferred based on how many arguments are passed, 1 for negation, 2 for subtraction (`(+)` works the same way, with 1 argument meaning unary plus). To show this, we'll use the same `(-)` function to implement vector negation, which should simply negate each element:
+One thing to note here is that unlike the other operator functions, `(-)` can either mean negation or subtraction, the meaning of which will be inferred based on how many arguments are passed, 1 for negation, 2 for subtraction. To show this, we'll use the same `(-)` function to implement vector negation, which should simply negate each element:
 ```coconut
     def __neg__(self) =
         """Retrieve the negative of the vector."""

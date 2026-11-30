@@ -668,11 +668,6 @@ def _coconut_minus(a, b=_coconut_sentinel):
     if b is _coconut_sentinel:
         return -a
     return a - b
-def _coconut_plus(a, b=_coconut_sentinel):
-    """Plus operator (+). Effectively equivalent to (a, b=None) => a + b if b is not None else +a."""
-    if b is _coconut_sentinel:
-        return +a
-    return a + b
 def _coconut_comma_op(*args):
     """Comma operator (,). Equivalent to (*args) => args."""
     return args
