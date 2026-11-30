@@ -590,8 +590,8 @@ class Compiler(Grammar, pickleable_obj):
         """Initializes parsing parameters.
 
         infer_variance makes the TypeVars that type parameters compile to below Python 3.12 infer their
-        variance (infer_variance=True), as type parameters do on 3.12+; it's turned off when compiling
-        for MyPy, which doesn't support infer_variance."""
+        variance (infer_variance=True), as type parameters do on 3.12+; --no-infer-variance (implied by
+        --mypy) turns it off, since MyPy doesn't support infer_variance."""
         if target is None:
             target = ""
         else:
@@ -643,7 +643,8 @@ class Compiler(Grammar, pickleable_obj):
             args.append("--no-wrap-types")
         if self.pure:
             args.append("--pure")
-        # (infer_variance=False only comes from --mypy, which isn't a compilation option)
+        if not self.infer_variance:
+            args.append("--no-infer-variance")
         return args
 
     def copy(self, snapshot=False):

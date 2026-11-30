@@ -275,7 +275,7 @@ class Command(object):
         logger.log("Using [tool.coconut] configuration from", config_file + ":", config)
         if args.target is None and "target" in config:
             args.target = config["target"]
-        for key in ("strict", "pure", "no_tco", "no_wrap_types"):
+        for key in ("strict", "pure", "no_tco", "no_wrap_types", "no_infer_variance"):
             if config.get(key):
                 setattr(args, key, True)
 
@@ -433,7 +433,7 @@ class Command(object):
                 no_wrap=args.no_wrap_types,
                 pure=args.pure,
                 # MyPy doesn't support infer_variance in TypeVars
-                infer_variance=args.mypy is None,
+                infer_variance=not (args.no_infer_variance or args.mypy is not None),
             )
             if not self.using_jobs:
                 self.comp.warm_up(

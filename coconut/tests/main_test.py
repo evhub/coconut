@@ -1964,6 +1964,23 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
+    def test_no_infer_variance(self):
+        # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --no-infer-variance
+        variance_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(variance_dir, "variance.coco")
+            dest_file = os.path.join(variance_dir, "variance.py")
+            with univ_open(src_file, "w") as f:
+                f.write("class Box[T]:\n    def get(self, x: T) -> T = x\nassert Box().get(1) == 1\n")
+            for extra_args, expect_infer in (([], True), (["--no-infer-variance"], False)):
+                call_coconut([src_file, "--target", "3.8", "--force"] + extra_args)
+                with univ_open(dest_file, "r") as f:
+                    compiled = f.read()
+                assert ('TypeVar("_coconut_typevar_T_0", infer_variance=True)' in compiled) is expect_infer, (extra_args, compiled)
+                call_python([dest_file])
+        finally:
+            shutil.rmtree(variance_dir)
+
     def test_project_config(self):
         from coconut.project_config import parse_table, _fallback_parse_table, find_project_config
         toml_text = (

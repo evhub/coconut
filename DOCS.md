@@ -125,7 +125,7 @@ depth: 1
 coconut [-h] [--and source [dest ...]] [-v] [-t version] [-i] [-p] [-a] [-l]
         [--no-line-numbers] [-k] [-w] [-r] [-m module] [-n] [-d] [-q] [-s]
         [--silence-warnings regex] [--pure] [--no-tco]
-        [--no-wrap-types] [-c code] [-j processes] [-f] [--minify] [--jupyter ...]
+        [--no-wrap-types] [--no-infer-variance] [-c code] [-j processes] [-f] [--minify] [--jupyter ...]
         [--mypy ...] [--pyright] [--argv ...] [--tutorial] [--docs] [--lsp] [--mcp] [--ai-docs] [--style name] [--vi-mode]
         [--recursion-limit limit] [--stack-size kbs] [--fail-fast] [--no-cache]
         [--site-install] [--site-uninstall] [--verbose] [--trace] [--profile]
@@ -180,6 +180,9 @@ dest                destination directory for compiled files (defaults to
 --no-wrap-types, --nowraptypes
                       evaluate type annotations eagerly when they're defined (rather than lazily, as in
                       Python 3.14) and don't wrap type parameter bounds in strings
+--no-infer-variance, --noinfervariance
+                      compile type parameters to TypeVars without infer_variance=True on targets below
+                      3.12, for type checkers that don't support it (implied by --mypy)
 -c, --code code       run Coconut passed in as a string (can also be piped into stdin)
 -j, --jobs processes  number of additional processes to use (defaults to 'sys') (0 is no additional
                       processes; 'sys' uses machine default)
@@ -415,9 +418,9 @@ target = "3.10"
 strict = true
 pure = true
 ```
-The supported options are `target`, `strict`, `pure`, `no-tco`, and `no-wrap-types`, which work like the [command-line flags](#usage) of the same names. As with other Python tools, the nearest `pyproject.toml` above the files being compiled (searching upwards) is the one that applies, even if it has no `[tool.coconut]` table, and the search never goes above a `site-packages` directory, so installed packages aren't affected by the configuration of a project they happen to be installed inside.
+The supported options are `target`, `strict`, `pure`, `no-tco`, `no-wrap-types`, and `no-infer-variance`, which work like the [command-line flags](#usage) of the same names. As with other Python tools, the nearest `pyproject.toml` above the files being compiled (searching upwards) is the one that applies, even if it has no `[tool.coconut]` table, and the search never goes above a `site-packages` directory, so installed packages aren't affected by the configuration of a project they happen to be installed inside.
 
-Project configuration applies whenever Coconut compiles files, whether from the command line (including `coconut-run`), through [`coconut.api`](#coconut-api) (including [automatic compilation](#automatic-compilation)), or in the [language server](#language-server). A `--target` passed on the command line (or set by your editor) takes precedence over the configured `target` (and `coconut-run` and automatic compilation always target the Python they're running on), and `strict`, `pure`, `no-tco`, and `no-wrap-types` can only turn those options on. The configuration doesn't apply to `coconut -c` or the interpreter.
+Project configuration applies whenever Coconut compiles files, whether from the command line (including `coconut-run`), through [`coconut.api`](#coconut-api) (including [automatic compilation](#automatic-compilation)), or in the [language server](#language-server). A `--target` passed on the command line (or set by your editor) takes precedence over the configured `target` (and `coconut-run` and automatic compilation always target the Python they're running on), and `strict`, `pure`, `no-tco`, `no-wrap-types`, and `no-infer-variance` can only turn those options on. The configuration doesn't apply to `coconut -c` or the interpreter.
 
 #### Backports
 
@@ -519,6 +522,8 @@ You can also run `mypy`—or any other static type checker—directly on the com
 
 1. run `coconut --mypy install` and
 2. tell your static type checker of choice to look in `~/.coconut_stubs` for stub files (for `mypy`, this is done by adding it to your [`MYPYPATH`](https://mypy.readthedocs.io/en/latest/running_mypy.html#how-imports-are-found)).
+
+If you run MyPy on compiled code yourself, compile with `--no-infer-variance` (which `--mypy` implies), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12.
 
 To distribute your code with checkable type annotations, you'll need to include `coconut` as a dependency (though a `--no-deps` install should be fine), as installing it is necessary to make the requisite stub files available. You'll also probably want to include a [`py.typed`](https://peps.python.org/pep-0561/) file.
 
@@ -3329,7 +3334,7 @@ That includes type parameters for classes, [`data` types](#data), and [all types
 
 Coconut also supports [Python 3.13 PEP 696](https://peps.python.org/pep-0696/) type parameter defaults (e.g. `class Box[T = int]`, `class Shape[*Ts = *tuple[int, ...]]`, or `def f[**P = [int]]`), which compile to native syntax on `--target 3.13` and above and to `TypeVar(..., default=...)` (which requires `typing_extensions` to have any effect at runtime) on targets below 3.12. Since Python 3.12 has type parameter syntax but not defaults, type parameter defaults can't be used with `--target 3.12`.
 
-On targets below 3.12, type parameters compile to `TypeVar(..., infer_variance=True)`, so that type checkers infer their variance (whether e.g. `Box[int]` counts as a `Box[object]`) just as they do for Python 3.12's type parameter syntax. Since MyPy doesn't support `infer_variance` yet, it's left out when compiling with [`--mypy`](#mypy-integration), so with MyPy, type parameters below 3.12 are always invariant. ([Pyright](#pyright-integration) supports it.)
+On targets below 3.12, type parameters compile to `TypeVar(..., infer_variance=True)`, so that type checkers infer their variance (whether e.g. `Box[int]` counts as a `Box[object]`) just as they do for Python 3.12's type parameter syntax. [Pyright](#pyright-integration) supports this, but MyPy doesn't yet, so `--no-infer-variance` leaves out `infer_variance=True`. [`--mypy`](#mypy-integration) implies `--no-infer-variance`, so with MyPy, type parameters below 3.12 are always invariant; if you run MyPy on Coconut's compiled code yourself, compile with `--no-infer-variance`.
 
 Additionally, Coconut supports the alternative bounds syntax of `type NewType[T <: bound] = ...` rather than `type NewType[T: bound] = ...`, to make it more clear that it is an upper bound rather than a type. In `--strict` mode, `<:` is required over `:` for all type parameter bounds. _Deprecated: `<=` can also be used as an alternative to `<:`._
 
