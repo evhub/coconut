@@ -1,7 +1,8 @@
 # title: Function composition
 # blurb: Build functions out of other functions with <code>..></code>, operator functions like <code>(*)</code>, and implicit partials like <code>.split()</code>.
 first_three_words = .split() ..> .$[:3] ..> " ".join
-"Coconut is a functional language" |> first_three_words |> print
+sentence = "Coconut is a functional language"
+sentence |> first_three_words |> print
 
 product = reduce$((*))
 range(1, 6) |> product |> print
