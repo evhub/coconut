@@ -774,6 +774,8 @@ import random
 get_random_number = (=> random.random())
 ```
 
+Since an implicit lambda's `_` is its parameter, it shadows any `_` from an enclosing scope: `(=> _)` always refers to its own argument (or `None`), never to an outer `_`. To write a lambda that takes no arguments and uses an outer `_`, use an explicit empty parameter list, as in `(() => _)`.
+
 _Note: Nesting implicit lambdas can lead to problems with the scope of the `_` parameter to each lambda. It is recommended that nesting implicit lambdas be avoided._
 
 
