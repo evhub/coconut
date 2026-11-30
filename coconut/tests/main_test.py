@@ -1453,18 +1453,15 @@ class TestShell(unittest.TestCase):
     def test_traceback_lines(self):
         # tracebacks from code that's run without being written to a file should still show its lines (#314)
         traceback_snip = "def f(x) =\n    1 / x\nf(0)"
-        call(
-            ["coconut", "-c", traceback_snip],
-            check_errors=False,
-            assert_output='File "<coconut -c>"',
-            assert_output_only_at_end=False,
-        )
-        call(
-            ["coconut", "-c", traceback_snip],
-            check_errors=False,
-            assert_output="return 1 / x",
-            assert_output_only_at_end=False,
-        )
+        # (an error in -c code should also make the exit code 1, as with python -c)
+        for expected in ('File "<coconut -c>"', "return 1 / x"):
+            call(
+                ["coconut", "-c", traceback_snip],
+                check_errors=False,
+                expect_retcode=1,
+                assert_output=expected,
+                assert_output_only_at_end=False,
+            )
         temp_dir = tempfile.mkdtemp()
         try:
             temp_file = os.path.join(temp_dir, "traceback_test.coco")

@@ -925,7 +925,7 @@ class Runner(object):
                     self.vars[var] = static_val
 
     @contextmanager
-    def handling_errors(self, all_errors_exit=False):
+    def handling_errors(self, all_errors_exit=False, on_error=None):
         """Handle execution errors."""
         try:
             yield
@@ -940,6 +940,8 @@ class Runner(object):
             logger.print_exception(etype, value, tb)
             if all_errors_exit:
                 self.exit(1)
+            elif on_error is not None:
+                on_error()
 
     def update_vars(self, global_vars, ignore_vars=None):
         """Add Coconut built-ins to given vars."""
@@ -951,11 +953,12 @@ class Runner(object):
             update_vars = self.vars
         global_vars.update(update_vars)
 
-    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None):
+    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None):
         """Execute Python code.
 
         If filename is given, the code is run under that filename (instead of <string>),
-        such that tracebacks show its lines."""
+        such that tracebacks show its lines. If on_error is given, it's called after
+        any error that doesn't exit."""
         if use_eval is None:
             run_func = partial(interpret, filename=filename)
         elif use_eval:
@@ -965,7 +968,7 @@ class Runner(object):
         logger.log("Running {func}()...".format(func="interpret" if use_eval is None else getattr(run_func, "__name__", run_func)))
         start_time = get_clock_time()
         result = None
-        with self.handling_errors(all_errors_exit):
+        with self.handling_errors(all_errors_exit, on_error):
             if filename is None or use_eval is None:
                 run_code = code
             else:

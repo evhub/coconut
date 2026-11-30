@@ -520,7 +520,7 @@ class Command(object):
 
             # handle extra cli tasks
             if args.code is not None:
-                self.execute(self.parse_block(args.code), filename="<coconut -c>")
+                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True)
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
@@ -530,7 +530,7 @@ class Command(object):
                 logger.log("Reading piped input from stdin...")
                 read_stdin = sys.stdin.read()
                 if read_stdin:
-                    self.execute(self.parse_block(read_stdin), filename="<stdin>")
+                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True)
                     got_stdin = True
             if args.interact or (
                 interact and not (
@@ -999,8 +999,10 @@ class Command(object):
             logger.print_exc()
         return None
 
-    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None):
-        """Execute compiled code."""
+    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None, register_errors=False):
+        """Execute compiled code.
+
+        If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1."""
         self.check_runner()
         if compiled is not None:
 
@@ -1018,7 +1020,14 @@ class Command(object):
             else:  # header is included
                 compiled = rem_encoding(compiled)
 
-            self.runner.run(compiled, use_eval=use_eval, path=path, all_errors_exit=path is not None, filename=filename)
+            self.runner.run(
+                compiled,
+                use_eval=use_eval,
+                path=path,
+                all_errors_exit=path is not None,
+                filename=filename,
+                on_error=self.register_exit_code if register_errors else None,
+            )
 
             self.run_type_checking(code=self.runner.was_run_code())
 
