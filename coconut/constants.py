@@ -1500,6 +1500,14 @@ icoconut_dir = os.path.join(base_dir, "icoconut")
 
 ai_docs_file = os.path.join(base_dir, "llms.txt")
 
+# python -m <module> puts the current directory first on sys.path, so a module or package in it with the
+#  same name as the one being run (or as anything that one imports) would be imported instead; this code
+#  is run with python -c (which puts the current directory first on sys.path as '') to run a module like
+#  -m does but without the current directory on sys.path, removing it before anything that could come from
+#  it is imported (sys is built in); it's used for subprocesses started in directories we don't control, like
+#  the Jupyter kernel (which Jupyter starts in the notebook's directory) and the language server's workers
+python_module_launch_code_template = "import sys; sys.path[:1] == [''] and sys.path.pop(0); import runpy; runpy.run_module('{module}', run_name='__main__', alter_sys=True)"
+
 icoconut_custom_kernel_name = "coconut"
 icoconut_custom_kernel_dir = os.path.join(icoconut_dir, icoconut_custom_kernel_name)
 

@@ -26,6 +26,7 @@ import re
 import shutil
 import functools
 import tempfile
+import json
 from io import StringIO
 from contextlib import contextmanager
 if sys.version_info >= (2, 7):
@@ -35,7 +36,7 @@ else:
 
 import pytest
 
-from coconut.util import noop_ctx, get_target_info, univ_open
+from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -70,6 +71,7 @@ from coconut.constants import (
     supported_py2_vers,
     supported_py3_vers,
     icoconut_default_kernel_names,
+    icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
     mypy_err_infixes,
     get_bool_env_var,
@@ -2198,6 +2200,65 @@ class TestShell(unittest.TestCase):
             kernels = list_kernel_names()
             for kernel in (icoconut_custom_kernel_name,) + icoconut_default_kernel_names:
                 assert kernel in kernels
+
+        def test_kernel_launch(self):
+            # every kernel should launch the same way, which keeps the notebook's directory off of sys.path
+            #  until Coconut has been imported, so that a coconut package there can't be imported instead
+            for kernel_dir in icoconut_default_kernel_dirs:
+                with univ_open(os.path.join(kernel_dir, "kernel.json"), "r") as kernel_file:
+                    argv = json.load(kernel_file)["argv"]
+                assert argv == get_kernel_argv(argv[0]), argv
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # kernels installed by older versions of Coconut should get updated
+                old_kernel_file = os.path.join(temp_dir, "kernel.json")
+                with univ_open(old_kernel_file, "w") as kernel_file:
+                    kernel_file.write(json.dumps({"argv": ["python3", "-m", "coconut.icoconut", "-f", "{connection_file}"], "display_name": "Old", "language": "coconut"}))
+                assert update_old_kernel_file(old_kernel_file)
+                with univ_open(old_kernel_file, "r") as kernel_file:
+                    updated_kernel = json.load(kernel_file)
+                assert updated_kernel == {"argv": get_kernel_argv("python3"), "display_name": "Old", "language": "coconut"}, updated_kernel
+                assert not update_old_kernel_file(old_kernel_file)
+
+                # start the kernel as Jupyter does, in the directory of a notebook with a coconut package next to it
+                if sys.version_info >= (3, 7) and not WINDOWS:
+                    from jupyter_client.manager import KernelManager
+                    from jupyter_client.kernelspec import KernelSpecManager
+                    kernel_dir = os.path.join(temp_dir, "kernels", "coconut_launch_test")
+                    os.makedirs(kernel_dir)
+                    with univ_open(os.path.join(kernel_dir, "kernel.json"), "w") as kernel_file:
+                        kernel_file.write(json.dumps({"argv": get_kernel_argv(sys.executable), "display_name": "Test", "language": "coconut"}))
+                    notebook_dir = os.path.join(temp_dir, "notebook")
+                    os.makedirs(os.path.join(notebook_dir, "coconut"))
+                    shadow_ran_file = os.path.join(temp_dir, "shadow_ran")
+                    with univ_open(os.path.join(notebook_dir, "coconut", "__init__.py"), "w") as shadow_file:
+                        shadow_file.write("open(" + repr(shadow_ran_file) + ", 'w').close()\n")
+                    with univ_open(os.path.join(notebook_dir, "notebook_module.py"), "w") as module_file:
+                        module_file.write("x = 'notebook module'\n")
+                    manager = KernelManager(
+                        kernel_name="coconut_launch_test",
+                        kernel_spec_manager=KernelSpecManager(kernel_dirs=[os.path.join(temp_dir, "kernels")]),
+                    )
+                    manager.start_kernel(cwd=notebook_dir)
+                    try:
+                        client = manager.client()
+                        client.start_channels()
+                        try:
+                            client.wait_for_ready(timeout=120)
+                            # (cells should still be able to import modules from the notebook's directory)
+                            reply = client.execute_interactive(
+                                "import notebook_module\nassert notebook_module.x |> .upper() == 'NOTEBOOK MODULE'",
+                                timeout=120,
+                                output_hook=lambda msg: None,
+                            )
+                            assert reply["content"]["status"] == "ok", reply["content"]
+                        finally:
+                            client.stop_channels()
+                    finally:
+                        manager.shutdown_kernel(now=True)
+                    assert not os.path.exists(shadow_ran_file)
+            finally:
+                shutil.rmtree(temp_dir)
 
         if not WINDOWS and not PYPY:
             def test_jupyter_console(self):

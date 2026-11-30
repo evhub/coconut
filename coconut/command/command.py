@@ -87,6 +87,8 @@ from coconut.util import (
     univ_open,
     ver_tuple_to_str,
     install_custom_kernel,
+    update_old_kernel_file,
+    python_module_argv,
     get_clock_time,
     ensure_dir,
     first_import_time,
@@ -1410,12 +1412,28 @@ class Command(object):
             return []
 
     def get_jupyter_kernels(self, jupyter):
-        """Get the currently installed Jupyter kernels."""
+        """Get the currently installed Jupyter kernels, updating any Coconut kernels that need it."""
         raw_kernel_list = run_cmd(jupyter + ["kernelspec", "list"], show_output=False, raise_errs=False)
 
         kernel_list = []
         for line in raw_kernel_list.splitlines():
-            kernel_list.append(line.split()[0])
+            name_and_dir = line.split(None, 1)
+            if not name_and_dir:
+                continue
+            name = name_and_dir[0]
+            kernel_list.append(name)
+            # kernels installed by older versions of Coconut launch the kernel with -m, which lets
+            #  a coconut package in a notebook's directory run instead, so update them in place
+            #  (wherever they are, since a kernel in the user's directory takes precedence)
+            if len(name_and_dir) == 2 and (name == icoconut_custom_kernel_name or name in icoconut_default_kernel_names):
+                kernel_file = os.path.join(name_and_dir[1].strip(), "kernel.json")
+                try:
+                    updated = update_old_kernel_file(kernel_file)
+                except (IOError, OSError):
+                    logger.warn("failed to update outdated Jupyter kernel {name!r} at {file!r}; reinstall it with 'coconut --jupyter install'".format(name=name, file=kernel_file))
+                else:
+                    if updated:
+                        logger.show_sig("Updated outdated Jupyter kernel {name!r}.".format(name=name))
         return kernel_list
 
     def get_jupyter_command(self):
@@ -1481,7 +1499,7 @@ class Command(object):
             else:
                 ver = "2" if PY2 else "3"
                 try:
-                    self.run_silent_cmd(["python" + ver, "-m", "coconut.main", "--version"])
+                    self.run_silent_cmd(python_module_argv("python" + ver, "coconut.main") + ["--version"])
                 except CalledProcessError:
                     kernel = "coconut_py"
                 else:

@@ -29,6 +29,7 @@ import subprocess
 import sys
 
 from coconut.constants import pyright_config_file, extra_pyright_args
+from coconut.util import python_module_argv
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.sourcemap import CompiledDocument
 
@@ -148,7 +149,8 @@ def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300):
         json.dump(pyright_config([mirror_root, root]), f)
     result = run_checker(
         "pyright",
-        [sys.executable, "-m", "pyright", "--outputjson", "--project", config_path, "--pythonpath", sys.executable, target],
+        # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
+        python_module_argv(sys.executable, "pyright") + ["--outputjson", "--project", config_path, "--pythonpath", sys.executable, target],
         cwd=mirror_root,
         timeout=timeout,
     )
@@ -200,8 +202,8 @@ def parse_pyright_output(data, target, source, compiled):
 def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args=()):
     """Type-check compiled code with mypy; returns a list of LSP diagnostics for the Coconut source."""
     root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
-    args = [
-        sys.executable, "-m", "mypy",
+    # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
+    args = python_module_argv(sys.executable, "mypy") + [
         "--show-column-numbers", "--show-error-codes", "--no-error-summary", "--no-pretty",
         "--hide-error-context", "--no-color-output", "--follow-imports=silent",
         # one cache shared by all projects: the expensive part (the standard library) is reused,

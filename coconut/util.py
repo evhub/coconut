@@ -52,6 +52,7 @@ from coconut.constants import (
     icoconut_custom_kernel_dir,
     icoconut_custom_kernel_install_loc,
     icoconut_custom_kernel_file_loc,
+    python_module_launch_code_template,
     WINDOWS,
     CPYTHON,
     non_syntactic_newline,
@@ -518,12 +519,43 @@ def install_custom_kernel(executable=None, logger=None):
         return kernel_dest
 
 
+def python_module_argv(python, module, python_args=()):
+    """Get the argv that runs the given module with the given Python like "python -m <module>" would,
+    except without putting the current directory on sys.path, so that a module in the current
+    directory can't be imported instead of the right one."""
+    return [python] + list(python_args) + ["-c", python_module_launch_code_template.format(module=module)]
+
+
+def get_kernel_argv(executable):
+    """Get the argv that launches the Coconut Jupyter kernel with the given Python executable
+    (which Jupyter runs in the notebook's directory, so it must not be on sys.path)."""
+    return python_module_argv(executable, "coconut.icoconut") + ["-f", "{connection_file}"]
+
+
+def update_old_kernel_file(kernel_file):
+    """If the given kernel.json launches the Coconut kernel with "python -m coconut.icoconut"
+    (which lets a coconut package in the notebook's directory run instead), rewrite it to
+    launch the kernel with get_kernel_argv instead. Returns whether it was rewritten."""
+    try:
+        with univ_open(kernel_file, "r") as opened:
+            kernel_dict = json.load(opened)
+        argv = kernel_dict["argv"]
+    except (IOError, OSError, ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(argv, list) or len(argv) < 3 or argv[1:3] != ["-m", "coconut.icoconut"]:
+        return False
+    kernel_dict["argv"] = get_kernel_argv(argv[0])[:3] + argv[3:]
+    with univ_open(kernel_file, "wb") as opened:
+        opened.write(json.dumps(kernel_dict, indent=1).encode(encoding=default_encoding))
+    return True
+
+
 def make_custom_kernel(executable=None):
     """Write custom kernel file and return its directory."""
     if executable is None:
         executable = sys.executable
     kernel_dict = {
-        "argv": [executable, "-m", "coconut.icoconut", "-f", "{connection_file}"],
+        "argv": get_kernel_argv(executable),
         "display_name": "Coconut",
         "language": "coconut",
     }
