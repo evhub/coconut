@@ -32,8 +32,8 @@ def py3_test() -> bool:
     assert hasattr(has_exec, "exec")
     assert has_exec.exec(-> 1) == 1
     def exec_rebind_test():
-        \exec = 1
-        assert exec + 1 == 2
+        \exec = 1  # pyright: ignore[reportAssignmentType]
+        assert exec + 1 == 2  # pyright: ignore[reportOperatorIssue]
         def \exec(x) = x
         assert exec(1) == 1
         return True

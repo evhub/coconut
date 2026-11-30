@@ -6,7 +6,7 @@ annotated_global = 10
 def get_annotated_global() -> int:
     # a parenthesized annotation target isn't a local variable
     (annotated_global): int
-    return annotated_global
+    return annotated_global  # pyright: ignore[reportUnboundVariable]
 
 
 def py36_test() -> bool:

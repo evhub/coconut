@@ -625,6 +625,9 @@ ignore_type_errs_with = (
     "with error: MyPy error",
     "with error: Pyright error",
     "tutorial.py",
+    "tutorial.coco:",
+    # (the Pyright equivalent of passing --ignore-missing-imports to MyPy, since tests import modules compiled later)
+    "[reportMissingImports]",
     "unused 'type: ignore' comment",
     "site-packages/numpy",
     ".py: error:"
@@ -2186,6 +2189,10 @@ class TestCompilation(unittest.TestCase):
 
     def test_normal(self):
         run()
+
+    if PYRIGHT:
+        def test_pyright_sys(self):
+            run(["--pyright"], agnostic_target="sys", expect_retcode=None, check_errors=False)  # fails due to tutorial type errors
 
     if MYPY:
         def test_mypy_sys(self):

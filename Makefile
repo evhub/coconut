@@ -1,10 +1,11 @@
 # the main test command to use when developing rapidly
+#  (type checks with Pyright; use test-mypy to type check with MyPy instead, which CI also does)
 .PHONY: test
-test: test-mypy
+test: test-pyright
 
 # same as test, but for testing only changes to the tests
 .PHONY: test-tests
-test-tests: test-mypy-tests
+test-tests: test-pyright-tests
 
 .PHONY: dev
 dev: clean setup

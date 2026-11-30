@@ -654,7 +654,7 @@ def function_builtins_typing_test() -> bool:
         MemoClass().meth("1")  # type: ignore[arg-type]
         memo_show4.cache_info()  # type: ignore[attr-defined]
         memoize(maxsize="128")  # type: ignore[call-overload]
-    assert memo_show(1) == memo_show2(1) == memo_show3(1) == memo_show4(1) == memo_show5(1) == "1"
+    assert memo_show(1) == memo_show2(1) == memo_show3(1) == memo_show4(1) == memo_show5(1) == "1"  # pyright: ignore[reportCallIssue, reportArgumentType]
     assert memo_show.cache_info().hits == 0
     assert MemoClass().meth(1) == "1"
 

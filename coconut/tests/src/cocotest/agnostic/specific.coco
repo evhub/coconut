@@ -154,7 +154,7 @@ def py36_spec_test(tco: bool) -> bool:
             return self.x
 
     hello: Literal["hello"] = "hello"
-    hello = HasStr(hello).get()
+    hello = HasStr(hello).get()  # pyright: ignore[reportAssignmentType]
 
     def forward_compose[**P, T, U](f: (**P) -> T, g: T -> U) -> (**P) -> U =
         (*args, **kwargs) -> g(f(*args, **kwargs))
@@ -167,7 +167,7 @@ def py36_spec_test(tco: bool) -> bool:
             else:
                 return newf(n - 1, f(x, *args, **kwargs), *args, **kwargs)
         return newf
-    assert mk_repeat(+)(3, 1, 2) == 7
+    assert mk_repeat(+)(3, 1, 2) == 7  # pyright: ignore[reportArgumentType]
 
     return True
 

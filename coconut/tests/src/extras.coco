@@ -1143,8 +1143,8 @@ def f[T](x):
     assert error_of("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n").location == (2, 6, 2, 6)
     # the error starts on the first line of the multiline string
     multiline_err = error_of('x = 1\ns = """a\nb""" + $$\n')
-    assert multiline_err.location[0] == 1, multiline_err.location
-    assert multiline_err.location[2:] == (2, 7), multiline_err.location
+    assert multiline_err.location[0] == 1, multiline_err.location  # pyright: ignore[reportOptionalSubscript]
+    assert multiline_err.location[2:] == (2, 7), multiline_err.location  # pyright: ignore[reportOptionalSubscript]
     assert multiline_err.bare_message.startswith("parsing failed"), multiline_err.bare_message
     # the line number shouldn't point past the end of the source
     with collect_warnings():
@@ -1392,7 +1392,7 @@ def test_numpy() -> bool:
     assert list(enumeration) == [((0, 0), 1), ((0, 1), 2), ((1, 0), 3), ((1, 1), 4)]
     for ind, x in multi_enumerate(np.array([1, 2])):
         assert ind `isinstance` tuple, (type(ind), ind)
-        assert x `isinstance` (np.int32, np.int64), (type(x), x)
+        assert x `isinstance` (np.int32, np.int64), (type(x), x)  # pyright: ignore[reportArgumentType]
     assert all_equal(np.array([]))
     assert all_equal(np.array([1]))
     assert all_equal(np.array([1, 1]))
@@ -1437,8 +1437,8 @@ def test_pandas() -> bool:
     assert [d1;; d1].itertuples() |> list == [(0, 1, 'a'), (1, 2, 'b'), (2, 3, 'c'), (0, 1, 'a'), (1, 2, 'b'), (2, 3, 'c')]  # type: ignore
     d2 = pd.DataFrame({"a": range(3) |> list, "b": range(1, 4) |> list})
     d3 = d2 |> fmap$(fmap$(.+1))
-    assert d3["a"] |> list == range(1, 4) |> list
-    assert d3["b"] |> list == range(2, 5) |> list
+    assert d3["a"] |> list == range(1, 4) |> list  # pyright: ignore[reportIndexIssue]
+    assert d3["b"] |> list == range(2, 5) |> list  # pyright: ignore[reportIndexIssue]
     assert multi_enumerate(d1) |> list == [((0, 0), 1), ((1, 0), 2), ((2, 0), 3), ((0, 1), 'a'), ((1, 1), 'b'), ((2, 1), 'c')]
     assert not all_equal(d1)
     assert not all_equal(d2)
@@ -1454,7 +1454,7 @@ def test_pandas() -> bool:
         3; 'c';;
     ], dtype=object)  # type: ignore
     d4 = d1 |> fmap$(def r -> r["nums2"] = r["nums"]*2; r)
-    assert (d4["nums"] * 2 == d4["nums2"]).all()
+    assert (d4["nums"] * 2 == d4["nums2"]).all()  # pyright: ignore[reportIndexIssue]
     df = pd.DataFrame({"123": [1, 2, 3]})
     mapreduce(ident, [("456", [4, 5, 6])], collect_in=df)
     assert df["456"] |> list == [4, 5, 6]
@@ -1476,8 +1476,8 @@ def test_xarray() -> bool:
     ds__ = [da; da |> fmap$(.+10)]
     assert ds `dataset_equal` ds__
     assert ds `dataset_equal` (ds |> fmap$(ident))
-    assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())
-    assert (ds |> fmap$(r -> r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])
+    assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())  # pyright: ignore[reportAttributeAccessIssue]
+    assert (ds |> fmap$(r -> r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])  # pyright: ignore[reportCallIssue, reportArgumentType, reportAttributeAccessIssue]
     assert not all_equal(da)
     assert not all_equal(ds)
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
