@@ -1483,6 +1483,15 @@ class TestShell(unittest.TestCase):
     if not PY2:
         def test_pickle_main(self):
             call(["coconut", "-c", pickle_main_snip], assert_output=True)
+            # (as should code in a file run without writing it)
+            temp_dir = tempfile.mkdtemp()
+            try:
+                temp_file = os.path.join(temp_dir, "pickle_main_test.coco")
+                with univ_open(temp_file, "w") as opened:
+                    opened.write(pickle_main_snip)
+                call(["coconut", temp_file, "--no-write", "--run", "--quiet"], assert_output=True)
+            finally:
+                shutil.rmtree(temp_dir)
 
     if not PY2:
         def test_target_3_snip(self):

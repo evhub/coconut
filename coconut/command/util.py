@@ -897,10 +897,10 @@ class Runner(object):
         return init_vars
 
     @contextmanager
-    def using_main_module(self):
-        """Install our __main__ module in sys.modules while running code in it."""
+    def using_main_module(self, main_module=None):
+        """Install our __main__ module (or the given one) in sys.modules while running code in it."""
         old_main = sys.modules.get("__main__")
-        sys.modules["__main__"] = self.main_module
+        sys.modules["__main__"] = self.main_module if main_module is None else main_module
         try:
             yield
         finally:
@@ -977,9 +977,14 @@ class Runner(object):
                 with self.using_main_module():
                     result = run_func(run_code, self.vars)
             else:
-                use_vars = self.build_vars(path)
+                # run the file in its own __main__ module, so that, as with code run in
+                #  ours, things defined in it can be pickled (e.g. for process_map)
+                path_module = types.ModuleType(py_str("__main__"))
+                use_vars = path_module.__dict__
+                use_vars.update(self.build_vars(path))
                 try:
-                    result = run_func(run_code, use_vars)
+                    with self.using_main_module(path_module):
+                        result = run_func(run_code, use_vars)
                 finally:
                     self.vars.update(use_vars)
             if store:

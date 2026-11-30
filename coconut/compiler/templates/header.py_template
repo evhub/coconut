@@ -1181,9 +1181,12 @@ class process_map(_coconut_base_parallel_map):
     _threadlocal_ns = _coconut.threading.local()
     @staticmethod
     def _main_is_interactive():
-        """Whether __main__ is interactive (e.g. the Coconut interpreter or a notebook), in which case only forked workers can find things defined in it."""
+        """Whether __main__ is interactive (e.g. the Coconut interpreter, a notebook, or a Coconut file run without writing it), in which case only forked workers can find things defined in it."""
         main_module = _coconut_sys.modules.get("__main__")
-        return main_module is not None and _coconut.getattr(main_module, "__file__", None) is None
+        if main_module is None:
+            return False
+        main_file = _coconut.getattr(main_module, "__file__", None)
+        return main_file is None or _coconut.isinstance(main_file, _coconut.str) and main_file.endswith({coconut_source_exts})
     @staticmethod
     def _start_methods():
         """The available multiprocessing start methods, or None if they can't be chosen (Python < 3.4)."""

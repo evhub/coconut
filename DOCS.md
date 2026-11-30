@@ -2140,7 +2140,7 @@ from trio_util import trio_async_generator
 @trio_async_generator
 async def my_generator():
     # yield values, possibly from a nursery or cancel scope
-    # ...
+    ...
 
 async with for value in my_generator():
     print(value)
@@ -2153,7 +2153,7 @@ from trio_util import trio_async_generator
 @trio_async_generator
 async def my_generator():
     # yield values, possibly from a nursery or cancel scope
-    # ...
+    ...
 
 async with my_generator() as agen:
     async for value in agen:

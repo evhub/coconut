@@ -47,6 +47,7 @@ from coconut.constants import (
     coconut_cache_dir,
     max_assert_msg_repr_len,
     update_op_funcs,
+    code_exts,
 )
 from coconut.util import (
     univ_open,
@@ -306,6 +307,7 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         xarray_modules=tuple_str_of(xarray_modules, add_quotes=True),
         pandas_modules=tuple_str_of(pandas_modules, add_quotes=True),
         jax_numpy_modules=tuple_str_of(jax_numpy_modules, add_quotes=True),
+        coconut_source_exts=tuple_str_of(code_exts, add_quotes=True),
         self_match_types=tuple_str_of(self_match_types),
         update_op_funcs="_coconut.dict((" + ", ".join(
             '("' + op + '", ' + func + ")" for op, func in sorted(update_op_funcs.items())
