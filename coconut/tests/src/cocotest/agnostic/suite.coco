@@ -1094,6 +1094,9 @@ def suite_test_part_4() -> bool:
     assert safe_raise_exc(IOError).error `isinstance` IOError  # type: ignore
     assert safe_raise_exc(IOError).handle(IOError, const 10).unwrap() == 10 == safe_raise_exc(IOError).expect_error(IOError).result_or(10)  # type: ignore
     assert pickle_round_trip(ident$(1))() == 1 == pickle_round_trip(ident$(x=?))(1)
+    # pattern-matching functions with several patterns pickle by name (#510)
+    assert pickle_round_trip(is_even_) is is_even_
+    assert pickle_round_trip(is_even_)(4) is True
     assert x_or_y(x=1) == (1, 1) == x_or_y(y=1)
     assert DerivedWithMeths().cls_meth()
     assert DerivedWithMeths().static_meth()

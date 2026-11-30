@@ -1861,6 +1861,7 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
             self.patterns.append(func)
         self.__doc__ = _coconut.getattr(func, "__doc__", self.__doc__)
         self.__name__ = _coconut.getattr(func, "__name__", self.__name__)
+        self.__module__ = _coconut.getattr(func, "__module__", self.__module__)
 {set_qualname_func}
     def __call__(self, *args, **kwargs):
         for func in self.patterns[:-1]:
@@ -1881,6 +1882,14 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
     def __repr__(self):
         return "addpattern(%r)(*%r)" % (self.patterns[0], self.patterns[1:])
     def __reduce__(self):
+        name = _coconut.getattr(self, "__qualname__", None) or self.__name__
+        module = _coconut_sys.modules.get(self.__module__)
+        if name is not None and module is not None:
+            obj = module
+            for attr in name.split("."):
+                obj = _coconut.getattr(obj, attr, None)
+            if obj is self:{COMMENT.pickle_by_name_since_the_patterns_have_the_same_name_as_this}
+                return name
         return (self.__class__, _coconut.tuple(self.patterns))
 def _coconut_mark_as_match(base_func):{COMMENT._coconut_is_match_is_used_above_and_in_main_coco}
     base_func._coconut_is_match = True
