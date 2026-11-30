@@ -983,6 +983,16 @@ forward 2""") == 900
     assert ( * ) is operator.mul
     assert 2***3 == 16
     assert ( *** ) is (***)
+    p = 2
+    p ***= 3
+    assert p == 16
+    ps = [2]
+    ps[0]***=3
+    assert ps == [16]
+    consts = 10
+    consts <$= [1, 2, 3]
+    assert consts == [10, 10, 10]
+    assert 0! != 0  # != is still not equal, even though ! is a custom operator
     match x ?int in 5:
         assert x == 5
     else:

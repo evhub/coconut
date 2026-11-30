@@ -83,6 +83,7 @@ from coconut.constants import (
     op_func_protocols,
     binary_op_funcs,
     reserved_prefix,
+    custom_op_var,
     update_op_funcs,
 )
 from coconut.compiler.util import (
@@ -2194,10 +2195,13 @@ class Grammar(object):
         import_stmt_ref = Optional(keyword("lazy"), default="") + (from_import | basic_import)
 
         augassign_stmt = Forward()
+        # x <op>= y for a custom operator <op>, which operator_proc turns into x `<op name>`= y
+        custom_op_augassign = regex_item("`" + custom_op_var + r"(?:_U[0-9a-f]+)+`=(?!=)")
         augassign_rhs = (
             # pipe_augassign must come first
             labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
             | labeled_group(augassign + test_expr, "simple")
+            | labeled_group(custom_op_augassign + test_expr, "simple")
         )
         augassign_stmt_ref = simple_assign + augassign_rhs
 

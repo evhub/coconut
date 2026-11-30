@@ -2458,6 +2458,13 @@ class Compiler(Grammar, pickleable_obj):
                     "(" + op_name + ")",
                 ))
                 any_delimiter = r"|".join(re.escape(sym) for sym in delimiter_symbols)
+                # in-place version (x <op>= y), unless <op>= is already an operator (e.g. for !, since != is)
+                if not self.existing_operator_regex.match(op + "="):
+                    self.operator_repl_table.append((
+                        compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"=(?!=)"),
+                        ("in-place", op_name + "_U" + hex(ord("="))[2:]),
+                        "`" + op_name + "`=",
+                    ))
                 self.operator_repl_table.append((
                     compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"(?=\s|\b|$|" + any_delimiter + r")"),
                     "prepend group 1",
@@ -2471,6 +2478,13 @@ class Compiler(Grammar, pickleable_obj):
                         def sub_func(match):
                             return repl_to
                     elif repl_type == "prepend group 1":
+                        def sub_func(match):
+                            return match.group(1) + repl_to
+                    elif isinstance(repl_type, tuple) and repl_type[0] == "in-place":
+                        # if <op>= was itself declared as an operator, that takes precedence
+                        if repl_type[1] in self.operators:
+                            continue
+
                         def sub_func(match):
                             return match.group(1) + repl_to
                     else:
@@ -4239,6 +4253,9 @@ while True:
             return name + " = " + in_place_op_funcs[op] + "(" + name + ", (" + item + "))"
         elif op == "??=":
             return name + " = " + item + " if " + name + " is None else " + name
+        elif op.startswith("`"):  # custom operator
+            op_name = assert_remove_suffix(assert_remove_prefix(op, "`"), "`=")
+            return name + " = " + op_name + "(" + name + ", (" + item + "))"
         elif op == "::=":
             ichain_var = self.get_temp_var("lazy_chain", loc)
             # this is necessary to prevent a segfault caused by self-reference

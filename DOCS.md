@@ -1087,9 +1087,12 @@ x = (<op>)
 f(<op>)
 (x <op> .)
 (. <op> y)
+x <op>= y
 match x <op> in ...: ...
 match x <op> y in ...: ...
 ```
+
+As with Python's built-in operators, a custom operator can be used in an augmented assignment, such that `x <op>= y` is equivalent to `x = x <op> y`, where `x` can be anything that can go on the left of an augmented assignment, such as `obj.attr` or `xs[i]` (and is evaluated twice, as in `xs[i] = xs[i] <op> y`). There can't be any whitespace between `<op>` and `=` (with whitespace, `x <op> = y` is instead a [destructuring assignment](#destructuring-assignment) with the pattern `x <op>`), and `x <op>= y` isn't available if `<op>=` is already an operator, either one of Coconut's (e.g. for `operator !`, `x != y` is still the not-equal comparison) or another declared custom operator.
 
 Additionally, to import custom operators from other modules, Coconut supports the special syntax:
 ```
