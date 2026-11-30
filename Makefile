@@ -169,6 +169,14 @@ test-pyright: clean
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py
 
+# same as test-pyright but doesn't use --force
+.PHONY: test-pyright-tests
+test-pyright-tests: export COCONUT_USE_COLOR=TRUE
+test-pyright-tests: clean-no-tests
+	python ./coconut/tests --strict --keep-lines --target sys --pyright
+	python ./coconut/tests/dest/runner.py
+	python ./coconut/tests/dest/extras.py
+
 # same as test-univ but includes verbose output for better debugging
 #  regex for getting non-informational lines to delete: ^(?!'|\s*(Time|Packrat|Loaded|Saving|Adaptive|Errorless|Grammar|Failed|Incremental|Pruned|Compiled|Computation)\s)[^\n]*\n*
 .PHONY: test-verbose

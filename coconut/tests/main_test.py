@@ -56,6 +56,7 @@ from coconut.constants import (
     IPY,
     XONSH,
     MYPY,
+    PYRIGHT,
     PY26,
     PY35,
     PY36,
@@ -275,7 +276,7 @@ always_err_strs = (
 ignore_error_lines_with = (
     # ignore SyntaxWarnings containing assert_raises or raise
     "raise",
-    # ignore type checker errors (which are checked separately for MyPy with check_mypy),
+    # ignore type checker errors (which are checked separately with check_type_errors),
     #  both in Pyright's own format and in the file:line: error: format Coconut reports them in
     " - error: ",
     ": error: ",
@@ -620,8 +621,9 @@ mypy_snip_err = '''error: Incompatible types in assignment (expression has type'
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
 
-ignore_mypy_errs_with = (
+ignore_type_errs_with = (
     "with error: MyPy error",
+    "with error: Pyright error",
     "tutorial.py",
     "unused 'type: ignore' comment",
     "site-packages/numpy",
@@ -707,7 +709,7 @@ def call_with_import(module_name, extra_argv=[], assert_result=True):
 def call(
     raw_cmd,
     assert_output=False,
-    check_mypy=False,
+    check_type_errors=False,
     check_errors=True,
     stderr_first=False,
     expect_retcode=0,
@@ -829,8 +831,8 @@ def call(
             assert "Traceback (most recent call last):" not in line, "Traceback in " + repr(line)
             assert "Exception" not in line, "Exception in " + repr(line)
             assert "Error" not in line, "Error in " + repr(line)
-        if check_mypy and all(test not in line for test in ignore_mypy_errs_with):
-            assert "error:" not in line, "MyPy error in " + repr(line)
+        if check_type_errors and all(test not in line for test in ignore_type_errs_with):
+            assert "error:" not in line, "Type checker error in " + repr(line)
 
     if assert_output_only_at_end:
         last_line = ""
@@ -877,8 +879,8 @@ def get_coconut_cmd(args):
 def call_coconut(args, **kwargs):
     """Calls Coconut."""
     args = get_coconut_args(args)
-    if "--mypy" in args and "check_mypy" not in kwargs:
-        kwargs["check_mypy"] = True
+    if ("--mypy" in args or "--pyright" in args) and "check_type_errors" not in kwargs:
+        kwargs["check_type_errors"] = True
     if PY26:
         call(["coconut"] + args, **kwargs)
     else:
@@ -1097,6 +1099,8 @@ def comp_2(args=[], always_sys=False, **kwargs):
         pass
     else:
         args = args[:mypy_ind]
+    # and Pyright can't check Python 2 code
+    args = [arg for arg in args if arg != "--pyright"]
     comp(path="cocotest", folder="target_2", args=["--target", "2" if not always_sys else "sys"] + args, **kwargs)
 
 
@@ -1458,7 +1462,7 @@ class TestShell(unittest.TestCase):
                 ["coconut", "-c", mypy_snip, "--mypy"],
                 assert_output=mypy_snip_err,
                 check_errors=False,
-                check_mypy=False,
+                check_type_errors=False,
             )
 
         def test_sys_mypy_snip(self):
@@ -1466,7 +1470,7 @@ class TestShell(unittest.TestCase):
                 ["coconut", "--target", "sys", "-c", mypy_snip, "--mypy"],
                 assert_output=mypy_snip_err,
                 check_errors=False,
-                check_mypy=False,
+                check_type_errors=False,
             )
 
         def test_no_wrap_mypy_snip(self):
@@ -1474,7 +1478,7 @@ class TestShell(unittest.TestCase):
                 ["coconut", "--target", "sys", "--no-wrap", "-c", mypy_snip, "--mypy"],
                 assert_output=mypy_snip_err,
                 check_errors=False,
-                check_mypy=False,
+                check_type_errors=False,
             )
 
         def test_mypy_source_lines(self):
@@ -1490,7 +1494,7 @@ class TestShell(unittest.TestCase):
                     assert_output=("mypy_lines_test.coco:3: error:",),
                     assert_output_only_at_end=False,
                     check_errors=False,
-                    check_mypy=False,
+                    check_type_errors=False,
                     expect_retcode=1,
                 )
             finally:

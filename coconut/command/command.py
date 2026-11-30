@@ -1141,7 +1141,9 @@ class Command(object):
         if self.pyright:
             if code is not None:
                 logger.warn("--pyright only works on files, not code snippets or at the interpreter (use --mypy instead)")
-            if paths:
+            if paths and self.type_checking_version.startswith("2"):
+                logger.warn("Pyright can't type check Python 2 code; skipping --pyright for --target " + self.comp.target)
+            elif paths:
                 try:
                     from pyright import run as pyright_run
                 except ImportError:

@@ -98,6 +98,12 @@ MYPY = (
     and not WINDOWS
     and not PYPY
 )
+# Pyright is the type checker the test suite checks against by default (MyPy is also tested)
+PYRIGHT = (
+    PY310
+    and not WINDOWS
+    and not PYPY
+)
 LSP = PY39
 
 XONSH = (
