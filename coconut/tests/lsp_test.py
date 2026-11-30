@@ -22,7 +22,6 @@ from coconut.root import *  # NOQA
 import json
 import os
 import subprocess
-import importlib.util
 import sys
 import textwrap
 import threading
@@ -32,6 +31,7 @@ import pytest
 if sys.version_info < (3, 8):
     pytest.skip("the language server requires Python 3.8+", allow_module_level=True)
 
+import importlib.util  # noqa: E402
 import queue  # noqa: E402
 
 from coconut.lsp import docs  # noqa: E402
