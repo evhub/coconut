@@ -60,6 +60,7 @@ from coconut.root import _coconut_partial as partial
 from coconut.constants import (
     PY35,
     python_op_magic_methods,
+    binary_op_funcs,
     specific_targets,
     targets,
     pseudo_targets,
@@ -3819,10 +3820,10 @@ else:
             self.check_partial_op_precedence(original, loc, inner_toks)
             if "left partial" in inner_toks:
                 _, arg, _, op, _ = inner_toks
-                return "partial", (op, arg, "")
+                return "partial", (binary_op_funcs.get(op, op), arg, "")
             elif "right partial" in inner_toks:
                 _, op, _, arg, _ = inner_toks
-                return "right op partial", (op, arg)
+                return "right op partial", (binary_op_funcs.get(op, op), arg)
             else:
                 raise CoconutInternalException("invalid op partial tokens in pipe_item", inner_toks)
         elif "update" in tokens:

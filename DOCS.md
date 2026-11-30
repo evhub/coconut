@@ -2302,7 +2302,7 @@ A very common thing to do in functional programming is to make use of function v
 ($)         => (functools.partial)
 (.)         => (getattr)
 (,)         => (*args) => args  # (but pickleable)
-(+)         => (operator.add)
+(+)         => # 1 arg: operator.pos, 2 args: operator.add
 (-)         => # 1 arg: operator.neg, 2 args: operator.sub
 (*)         => (operator.mul)
 (**)        => (operator.pow)

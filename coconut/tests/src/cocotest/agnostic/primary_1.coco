@@ -151,6 +151,11 @@ def primary_test_1() -> bool:
     inc_globs(1)
     assert glob_a == 11 == glob_b  # type: ignore
     assert (-)(1) == -1 == (-)$(1)(2)
+    assert (+)(-1) == -1 == (+)$(-2)(1)
+    assert (+)(True) == 1 and (+)(True) is not True
+    assert (+)(1, 2) == 3 == (.+2)(1) == (1+.)(2)
+    assert map((+), [-1, 2]) |> list == [-1, 2]
+    assert map((+), [1, 2], [3, 4]) |> list == [4, 6]
     assert 3 `(<=)` 3
     assert range(10) |> consume |> list == []
     assert range(10) |> consume$(keep_last=2) |> list == [8, 9]

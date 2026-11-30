@@ -81,6 +81,7 @@ from coconut.constants import (
     new_operators,
     wildcard,
     op_func_protocols,
+    binary_op_funcs,
     reserved_prefix,
     update_op_funcs,
 )
@@ -651,9 +652,11 @@ def partial_op_item_handle(tokens):
     tok_grp, = tokens
     if "left partial" in tok_grp:
         _, arg, _, op, _ = tok_grp
+        op = binary_op_funcs.get(op, op)
         return "_coconut_partial(" + op + ", " + arg + ")"
     elif "right partial" in tok_grp:
         _, op, _, arg, _ = tok_grp
+        op = binary_op_funcs.get(op, op)
         return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
     else:
         raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
@@ -1217,7 +1220,7 @@ class Grammar(object):
             # dotdot must come last
             | fixto(dotdot | comp_back_pipe, "_coconut_back_compose")
 
-            | fixto(plus, "_coconut.operator.add")
+            | fixto(plus, "_coconut_plus")
             | fixto(mul_star, "_coconut.operator.mul")
             | fixto(div_slash, "_coconut.operator.truediv")
             | fixto(unsafe_bar, "_coconut.operator.or_")

@@ -426,8 +426,15 @@ update_op_funcs = {
 }
 update_op_funcs.update(in_place_op_funcs)
 
+# operator functions that also take one argument, mapped to their (faster) two-argument versions,
+#  which implicit partials like (. + 1) use, since those always take two arguments
+binary_op_funcs = {
+    "_coconut_plus": "_coconut.operator.add",
+}
+
 op_func_protocols = {
     "add": "_coconut_SupportsAdd",
+    "plus": "_coconut_SupportsAdd",
     "minus": "_coconut_SupportsMinus",
     "mul": "_coconut_SupportsMul",
     "pow": "_coconut_SupportsPow",
