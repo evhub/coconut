@@ -72,28 +72,6 @@
   </div>
 </section>
 
-<section id="everywhere" class="section">
-  <h2>Runs on any Python</h2>
-  <div class="two-col">
-    <div>
-      <p>Coconut compiles to Python that runs <strong>the same on every Python version</strong> you ask it to support, from Python 2.6 to the newest Python 3. Write modern Python and Coconut backports it: <code>match</code> statements, type parameter syntax, the walrus operator, f-strings, <code>except*</code>, and much more work everywhere.</p>
-      <p>Since Coconut is a superset of Python, you can start with an existing Python codebase and adopt Coconut one file, or one feature, at a time. Coconut code can import Python, and Python code can import compiled Coconut.</p>
-    </div>
-<pre class="code plain">
-# compile a whole project for Python 3.8+
-coconut src dest --target 3.8
-
-# or compile and run a file
-coconut-run my_script.coco
-
-# or set it up once in pyproject.toml
-[tool.coconut]
-target = "3.8"
-strict = true
-</pre>
-  </div>
-</section>
-
 <section id="features" class="section">
   <h2>What Coconut adds to Python</h2>
   <div class="features">
