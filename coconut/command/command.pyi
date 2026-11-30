@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Fred Buchanan
+Authors: Evan Hubinger, Fred Buchanan, Claude
 License: Apache 2.0
 Description: MyPy stub file for command.py.
 """
@@ -22,3 +22,6 @@ class Command:
     """Coconut command-line interface."""
     cmd: Callable
     cmd_sys: Callable
+    setup: Callable
+    should_indent: Callable[[str], bool]
+    may_be_complete: Callable[[str], bool]
