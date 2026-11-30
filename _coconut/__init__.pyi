@@ -57,19 +57,20 @@ if sys.version_info >= (3, 4):
 else:
     import trollius as _asyncio  # type: ignore
 
+# (the optional dependencies below only fail to import when they aren't installed, so their ignores are often unused)
 if sys.version_info >= (3, 5):
-    import async_generator as _async_generator  # type: ignore
+    import async_generator as _async_generator  # type: ignore[import, unused-ignore]
 else:
     _async_generator = ...  # type: ignore
 
 if sys.version_info >= (3, 14):
-    import tstr as _tstr  # type: ignore
+    import tstr as _tstr  # type: ignore[import, unused-ignore]
 else:
     _tstr = ...  # type: ignore
 
 try:
-    import numpy as _numpy  # type: ignore
-    import numpy.typing as _npt  # type: ignore
+    import numpy as _numpy  # type: ignore[import, unused-ignore]
+    import numpy.typing as _npt  # type: ignore[import, unused-ignore]
 except ImportError:
     _numpy = ...
     _npt = ...
@@ -124,6 +125,34 @@ jax_numpy_modules: _t.Any = ...
 tee_type: _t.Any = ...
 reiterables: _t.Any = ...
 fmappables: _t.Any = ...
+str_like_types: _t.Tuple[_t.Type[_t.Any], ...] = ...
+class case_data:
+    """Base class of the base classes of all case data types."""
+class case_data_variant:
+    """Base class of all case data variants."""
+
+# type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
+#  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops
+def match_must_be_total(unhandled: _t.NoReturn) -> None:
+    """Rejects anything left unhandled by a match that must be total."""
+class ExhaustiveMatch:
+    """What case_data_leftover returns when no case data variants are left unhandled."""
+_T_variant = _t.TypeVar("_T_variant", bound=case_data_variant)
+class UnhandledCaseDataVariants(_t.Generic[_T_variant]):
+    """What case_data_leftover returns when the given case data variants are left unhandled."""
+# (an empty leftover has to come first, since otherwise some type checkers would match it to the next overload)
+@_t.overload
+def case_data_leftover(unhandled: _t.NoReturn) -> ExhaustiveMatch: ...  # type: ignore[overload-overlap]
+@_t.overload
+def case_data_leftover(unhandled: _T_variant) -> UnhandledCaseDataVariants[_T_variant]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def case_data_leftover(unhandled: object) -> ExhaustiveMatch: ...
+def match_must_handle_case_data(leftover: ExhaustiveMatch) -> None:
+    """Rejects any case data variants left unhandled by a match."""
+@_t.overload
+def match_unhandled(unhandled: _t.NoReturn) -> _t.NoReturn: ...
+@_t.overload
+def match_unhandled(unhandled: object) -> None: ...
 
 Ellipsis = _builtins.Ellipsis
 NotImplemented = _builtins.NotImplemented
@@ -147,7 +176,9 @@ any = _builtins.any
 bool = _builtins.bool
 bytes = _builtins.bytes
 dict = _builtins.dict
+dir = _builtins.dir
 enumerate = _builtins.enumerate
+eval = _builtins.eval
 filter = _builtins.filter
 float = _builtins.float
 frozenset = _builtins.frozenset
@@ -156,7 +187,12 @@ hasattr = _builtins.hasattr
 hash = _builtins.hash
 id = _builtins.id
 int = _builtins.int
-isinstance = _builtins.isinstance
+# re-exported (rather than assigned) so that type checkers narrow types after _coconut.isinstance checks,
+#  which pattern-matching relies on (e.g. for indexing into one data type out of a Union of them)
+if sys.version_info >= (3,):
+    from builtins import isinstance as isinstance
+else:
+    from __builtin__ import isinstance as isinstance
 issubclass = _builtins.issubclass
 iter = _builtins.iter
 len: _t.Callable[..., int] = ...  # pattern-matching needs an untyped _coconut.len to avoid type errors
@@ -180,7 +216,6 @@ str = _builtins.str
 sum = _builtins.sum
 super = _builtins.super
 tuple = _builtins.tuple
-type = _builtins.type
 zip = _builtins.zip
 vars = _builtins.vars
 repr = _builtins.repr

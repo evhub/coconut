@@ -231,11 +231,6 @@ test-easter-eggs: clean
 test-purepy: export COCONUT_PURE_PYTHON=TRUE
 test-purepy: test-univ
 
-# same as test-univ but disables the computation graph
-.PHONY: test-no-computation-graph
-test-no-computation-graph: export COCONUT_USE_COMPUTATION_GRAPH=FALSE
-test-no-computation-graph: test-univ
-
 # same as test-univ but uses --minify
 .PHONY: test-minify
 test-minify: export COCONUT_USE_COLOR=TRUE
@@ -331,7 +326,7 @@ docs: clean
 
 .PHONY: clean-no-tests
 clean-no-tests:
-	rm -rf ./docs ./dist ./build ./bbopt ./pyprover ./pyston ./coconut-prelude ./coconut-issue index.rst ./.mypy_cache
+	rm -rf ./docs ./dist ./build ./bbopt ./pyprover ./cpython ./coconut-prelude ./coconut-issue index.rst ./.mypy_cache
 
 .PHONY: clean
 clean: clean-no-tests

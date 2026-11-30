@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Header utilities for the compiler.
 """
@@ -20,12 +20,17 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import os.path
-from functools import partial
 
-from coconut.root import _indent, _get_root_header
+from coconut.root import (
+    _coconut_partial as partial,
+    _indent,
+    _get_root_header,
+)
 from coconut.exceptions import CoconutInternalException
 from coconut.terminal import internal_assert
 from coconut.constants import (
+    generated_file_comment,
+    coconut_guide_comment,
     hash_prefix,
     tabideal,
     default_encoding,
@@ -40,6 +45,8 @@ from coconut.constants import (
     is_data_var,
     data_defaults_var,
     coconut_cache_dir,
+    max_assert_msg_repr_len,
+    update_op_funcs,
 )
 from coconut.util import (
     univ_open,
@@ -235,12 +242,12 @@ def base_async_def(
     return prepare(out, **kwargs)
 
 
-def make_py_str(str_contents, target, after_py_str_defined=False):
-    """Get code that effectively wraps the given code in py_str."""
+def make_py_str(str_contents, target, after_py_str_defined):
+    """Get code that effectively wraps the given str in py_str."""
     return (
         repr(str_contents) if target.startswith("3")
         else "b" + repr(str_contents) if target.startswith("2")
-        else "py_str(" + repr(str_contents) + ")" if after_py_str_defined
+        else "_coconut_py_str(" + repr(str_contents) + ")" if after_py_str_defined
         else "str(" + repr(str_contents) + ")"
     )
 
@@ -281,14 +288,18 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         typing_line="# type: ignore\n" if which == "__coconut__" else "",
         _coconut_="_coconut_" if which != "__coconut__" else "",  # only for aliases defined at the end of the header
         VERSION_STR=VERSION_STR,
+        generated_comments=generated_file_comment + coconut_guide_comment if which != "__coconut__" else "",
         module_docstring='"""Built-in Coconut utilities."""\n\n' if which == "__coconut__" else "",
-        __coconut__=make_py_str("__coconut__", target),
-        _coconut_cached__coconut__=make_py_str("_coconut_cached__coconut__", target),
-        coconut_cache_dir=make_py_str(coconut_cache_dir, target),
+        __coconut__=make_py_str("__coconut__", target, after_py_str_defined=False),
+        _coconut_cached__coconut__=make_py_str("_coconut_cached__coconut__", target, after_py_str_defined=False),
+        coconut_cache_dir=make_py_str(coconut_cache_dir, target, after_py_str_defined=False),
+        py_str_typing=make_py_str("typing", target, after_py_str_defined=True),
+        py_str_MatchError=make_py_str("MatchError", target, after_py_str_defined=True),
         object="" if target.startswith("3") else "(object)",
         comma_object="" if target.startswith("3") else ", object",
         comma_slash=", /" if target_info >= (3, 8) else "",
         report_this_text=report_this_text,
+        max_assert_msg_repr_len=max_assert_msg_repr_len,
         from_None=" from None" if target.startswith("3") else "",
         cpu_count="_coconut_os.process_cpu_count()" if target_info >= (3, 13) else "_coconut.multiprocessing.cpu_count()",
         numpy_modules=tuple_str_of(numpy_modules, add_quotes=True),
@@ -296,6 +307,9 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         pandas_modules=tuple_str_of(pandas_modules, add_quotes=True),
         jax_numpy_modules=tuple_str_of(jax_numpy_modules, add_quotes=True),
         self_match_types=tuple_str_of(self_match_types),
+        update_op_funcs="_coconut.dict((" + ", ".join(
+            '("' + op + '", ' + func + ")" for op, func in sorted(update_op_funcs.items())
+        ) + "))",
         comma_bytearray=", bytearray" if not target.startswith("3") else "",
         lstatic="staticmethod(" if not target.startswith("3") else "",
         rstatic=")" if not target.startswith("3") else "",
@@ -314,6 +328,18 @@ import cPickle as pickle
 import pickle
             ''',
             indent=1,
+        ),
+        lazy_module_import=pycondition(
+            (2, 7),
+            if_lt='''
+import imp
+mod = imp.load_module(name, *imp.find_module(name))
+            ''',
+            if_ge='''
+import importlib
+mod = importlib.import_module(name)
+            ''',
+            indent=4,
         ),
         import_OrderedDict=prepare(
             r'''
@@ -369,11 +395,11 @@ for items in _coconut.iter(_coconut.zip_longest(*self.iters, fillvalue=_coconut_
 def prepattern(base_func, **kwargs):
     """DEPRECATED: use addpattern instead."""
     def pattern_prepender(func):
-        return addpattern(func, base_func, **kwargs)
+        return _coconut_addpattern(func, base_func, **kwargs)
     return pattern_prepender
 def datamaker(data_type):
     """DEPRECATED: use makedata instead."""
-    return _coconut_partial(makedata, data_type)
+    return _coconut_partial(_coconut_makedata, data_type)
 of, parallel_map, concurrent_map, recursive_iterator = call, process_map, thread_map, recursive_generator
             '''
             if not strict else
@@ -508,7 +534,7 @@ def _coconut_matmul(a, b, **kwargs):
     if "numpy" in (_coconut_get_base_module(a), _coconut_get_base_module(b)):
         from numpy import matmul
         return matmul(a, b)
-    raise _coconut.TypeError("unsupported operand type(s) for @: " + _coconut.repr(_coconut.type(a)) + " and " + _coconut.repr(_coconut.type(b)))
+    raise _coconut.TypeError("unsupported operand type(s) for @: " + _coconut.repr(_coconut_type(a)) + " and " + _coconut.repr(_coconut_type(b)))
             ''',
         ),
         def_total_and_comparisons=pycondition(
@@ -604,7 +630,7 @@ def __call__(self, *args, **kwargs):
         arg = f(arg)
         if await_f:
             arg = yield _coconut.asyncio.From(arg)
-    raise _coconut.asyncio.Return(arg)
+    raise _coconut.asyncio_Return(arg)
                     ''',
             ),
             indent=1
@@ -649,7 +675,7 @@ for _coconut_varname in dir(MatchError):
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_reiterable, _coconut_self_match_types, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_reiterable, _coconut_self_match_types, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace".format(**format_dict),
         import_typing=pycondition(
             (3, 5),
             if_ge='''
@@ -743,23 +769,41 @@ if not hasattr(typing, "Unpack"):
             indent=1,
             newline=True,
         ),
+        import_typing_313=pycondition(
+            (3, 13),
+            if_lt='''
+try:
+    typing.TypeVar("_coconut_T", default=None)
+except TypeError:
+    def _coconut_drop_type_param_default(func):
+        """Make type parameter defaults (PEP 696) work when the installed typing_extensions doesn't support them."""
+        def without_default(name, *args, **kwargs):
+            kwargs.pop("default", None)
+            return func(name, *args, **kwargs)
+        return without_default
+    for _name in ("TypeVar", "ParamSpec", "TypeVarTuple"):
+        if hasattr(typing, _name):
+            setattr(typing, _name, _coconut_drop_type_param_default(getattr(typing, _name)))
+    _coconut_drop_type_param_default = staticmethod(_coconut_drop_type_param_default)
+            ''',
+            indent=1,
+            newline=True,
+        ),
         import_asyncio=pycondition(
             (3, 4),
             if_lt='''
-try:
-    import trollius as asyncio
-except ImportError as trollius_import_err:
-    class you_need_to_install_trollius(_coconut_missing_module):
-        __slots__ = ()
-        def coroutine(self, func):
-            def raise_import_error(*args, **kwargs):
-                raise self._import_err
-            return raise_import_error
-        def Return(self, obj):
-            raise self._import_err
-    asyncio = you_need_to_install_trollius(trollius_import_err)
-asyncio_Return = asyncio.Return
-            '''.format(**format_dict),
+asyncio = _coconut_lazy_module("trollius")
+def _coconut_trollius_coroutine(func):
+    try:
+        import trollius
+        return trollius.coroutine(func)
+    except _coconut.ImportError as err:
+        def raise_import_error(*args, **kwargs):
+            raise err
+        return raise_import_error
+types.ModuleType.__setattr__(asyncio, "coroutine", _coconut_trollius_coroutine)
+asyncio_Return = _coconut_lazy_module("trollius", attr="Return")
+            ''',
             if_ge='''
 import asyncio
 asyncio_Return = StopIteration
@@ -798,11 +842,7 @@ if _coconut.isinstance(obj, _coconut.bytes):
         maybe_bind_lru_cache=pycondition(
             (3, 2),
             if_lt='''
-try:
-    from backports.functools_lru_cache import lru_cache
-    functools.lru_cache = lru_cache
-except ImportError as lru_cache_import_err:
-    functools.lru_cache = _coconut_missing_module(lru_cache_import_err)
+functools.lru_cache = _coconut_lazy_module("backports.functools_lru_cache", attr="lru_cache")
             '''.format(**format_dict),
             if_ge=None,
             indent=1,
@@ -929,7 +969,7 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
 # -*- coding: {default_encoding} -*-
 {hash_line}{typing_line}
 # Compiled with Coconut version {VERSION_STR}
-
+{generated_comments}
 {module_docstring}'''.format(**format_dict)
     elif use_hash is not None:
         raise CoconutInternalException("can only add a hash to an initial or __coconut__ header, not", which)
@@ -976,24 +1016,24 @@ import os as _coconut_os
 _coconut_cached__coconut__ = _coconut_sys.modules.get({__coconut__})
 _coconut_file_dir = {coconut_file_dir}
 _coconut_pop_path = False
-if _coconut_cached__coconut__ is None or getattr(_coconut_cached__coconut__, "_coconut_header_info", None) != _coconut_header_info and _coconut_os.path.dirname(_coconut_cached__coconut__.__file__ or "") != _coconut_file_dir:  # type: ignore
+if _coconut_cached__coconut__ is None or getattr(_coconut_cached__coconut__, "_coconut_header_info", None) != _coconut_header_info and _coconut_os.path.dirname(_coconut_cached__coconut__.__file__ or "") != _coconut_file_dir:
     if _coconut_cached__coconut__ is not None:
         _coconut_sys.modules[{_coconut_cached__coconut__}] = _coconut_cached__coconut__
         del _coconut_sys.modules[{__coconut__}]
     _coconut_sys.path.insert(0, _coconut_file_dir)
     _coconut_pop_path = True
     _coconut_module_name = _coconut_os.path.splitext(_coconut_os.path.basename(_coconut_file_dir))[0]
-    if _coconut_module_name and _coconut_module_name[0].isalpha() and all(c.isalpha() or c.isdigit() for c in _coconut_module_name) and "__init__.py" in _coconut_os.listdir(_coconut_file_dir):  # type: ignore
-        _coconut_full_module_name = str(_coconut_module_name + ".__coconut__")  # type: ignore
+    if _coconut_module_name and _coconut_module_name[0].isalpha() and all(c.isalpha() or c.isdigit() for c in _coconut_module_name) and _coconut_os.path.exists(_coconut_os.path.join(_coconut_file_dir, "__init__.py")):
+        _coconut_full_module_name = str(_coconut_module_name + ".__coconut__")
         import __coconut__ as _coconut__coconut__
         _coconut__coconut__.__name__ = _coconut_full_module_name
-        for _coconut_v in vars(_coconut__coconut__).values():  # type: ignore
-            if getattr(_coconut_v, "__module__", None) == {__coconut__}:  # type: ignore
+        for _coconut_v in vars(_coconut__coconut__).values():
+            if getattr(_coconut_v, "__module__", None) == {__coconut__}:
                 try:
                     _coconut_v.__module__ = _coconut_full_module_name
                 except AttributeError:
-                    _coconut_v_type = type(_coconut_v)  # type: ignore
-                    if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:  # type: ignore
+                    _coconut_v_type = type(_coconut_v)
+                    if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
                         _coconut_v_type.__module__ = _coconut_full_module_name
         _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
 from __coconut__ import *

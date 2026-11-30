@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Ishaan Verma
+Authors: Evan Hubinger, Ishaan Verma, Claude
 License: Apache 2.0
 Description: Defines arguments for the Coconut CLI.
 """
@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import re
 import argparse
 
 from coconut._pyparsing import PYPARSING_INFO
@@ -46,6 +47,15 @@ cli_version_str = main_sig + cli_version
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
+
+
+def warning_regex(regex):
+    """Compile a --silence-warnings regex."""
+    try:
+        return re.compile(regex)
+    except re.error as err:
+        raise argparse.ArgumentTypeError("invalid regex {regex!r}: {err}".format(regex=regex, err=err))
+
 
 arguments = argparse.ArgumentParser(
     prog="coconut",
@@ -141,6 +151,13 @@ arguments.add_argument(
 )
 
 arguments.add_argument(
+    "-m", "--module",
+    metavar="module",
+    type=str,
+    help="compile the given module (found like an import) along with the rest of its package, then run it with 'python -m' (pass arguments to it with --argv)",
+)
+
+arguments.add_argument(
     "-n", "--no-write", "--nowrite",
     action="store_true",
     help="disable writing compiled Python",
@@ -165,6 +182,20 @@ arguments.add_argument(
 )
 
 arguments.add_argument(
+    "--silence-warnings",
+    metavar="regex",
+    type=warning_regex,
+    action="append",
+    help="don't show warnings whose message matches the given regex (can be passed multiple times)",
+)
+
+arguments.add_argument(
+    "--pure",
+    action="store_true",
+    help="enforce functional programming norms",
+)
+
+arguments.add_argument(
     "--no-tco", "--notco",
     action="store_true",
     help="disable tail call optimization",
@@ -173,7 +204,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--no-wrap-types", "--nowraptypes",
     action="store_true",
-    help="disable wrapping type annotations in strings and turn off 'from __future__ import annotations' behavior",
+    help="evaluate type annotations eagerly when they're defined (rather than lazily, as in Python 3.14) and don't wrap type parameter bounds in strings",
 )
 
 arguments.add_argument(
@@ -239,6 +270,24 @@ arguments.add_argument(
     "--docs", "--documentation",
     action="store_true",
     help="open Coconut's documentation in the default web browser",
+)
+
+arguments.add_argument(
+    "--lsp",
+    action="store_true",
+    help="start the Coconut language server (communicates over stdio; install coconut[lsp] for completions, hover, go to definition, and linting)",
+)
+
+arguments.add_argument(
+    "--mcp",
+    action="store_true",
+    help="start a Model Context Protocol server with tools for AI coding assistants to check and compile Coconut code and look up its documentation (communicates over stdio)",
+)
+
+arguments.add_argument(
+    "--ai-docs",
+    action="store_true",
+    help="print a condensed guide to writing idiomatic Coconut (intended for AI coding assistants)",
 )
 
 arguments.add_argument(

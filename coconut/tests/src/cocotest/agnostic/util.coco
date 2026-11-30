@@ -26,12 +26,13 @@ class AccessCounter():
             self.counts[attr] += 1
         return super(AccessCounter, self).__getattribute__(attr)
 
-def assert_raises(c, exc):
-    """Test whether callable c raises an exception of type exc."""
+def assert_raises(c, exc, err_has=None):
+    """Test whether callable c raises an exception of type exc (whose message contains err_has)."""
     try:
         c()
-    except exc:
-        pass
+    except exc as err:
+        if err_has is not None:
+            assert err_has in str(err), (err_has, err)
     except BaseException as err:
         raise AssertionError(f"got wrong exception {err} (expected {exc})")
     else:
@@ -48,7 +49,7 @@ def pickle_round_trip(obj) = (
 try:
     prepattern()  # type: ignore
 except NameError, TypeError:
-    def prepattern(base_func, **kwargs):  # type: ignore
+    def prepattern(base_func, **kwargs):
         """Decorator to add a new case to a pattern-matching function,
         where the new case is checked first."""
         def pattern_prepender(func):
@@ -83,20 +84,20 @@ square = (.**2)
 times2 = (2*.)
 
 # Function Compositions:
-plus1sq_1 = square..plus1  # type: ignore
+plus1sq_1 = square..plus1
 sqplus1_1 = plus1
-sqplus1_1 ..= square  # type: ignore
+sqplus1_1 ..= square
 
-plus1sq_2 = (x) -> x |> plus1 |> square  # type: ignore
+plus1sq_2 = (x) -> x |> plus1 |> square
 sqplus1_2 = (x) -> x |> square |> plus1
 
 plus1sq_3 = square <.. plus1
 sqplus1_3 = plus1
-sqplus1_3 <..= square  # type: ignore
+sqplus1_3 <..= square
 
 plus1sq_4 = plus1 ..> square
 sqplus1_4 = square
-sqplus1_4 ..>= plus1  # type: ignore
+sqplus1_4 ..>= plus1
 
 def plus1sq_5(x) = z where:
     y = x+1
@@ -132,14 +133,16 @@ plus1sqsum_all_ = sum <.. square_all <*.. plus1_all
 
 min_and_max = min `lift(,)` max
 
+starmap_ = lift_apart(map)((<*|)$, ident)
+
 # Basic Functions:
 product = reduce$((*), ?, 1)
 product_ = reduce$(*)
 def zipwith(f, *args) = map((items) -> f(*items), zip(*args))
 def zipwith_(f, *args) = starmap$(f)..zip <*| args
-zipsum = zip ..> map$(sum)  # type: ignore
+zipsum = zip ..> map$(sum)
 ident_ = (x) -> x
-@ ident .. ident  # type: ignore
+@ ident .. ident
 def plus1_(x: int) -> int = x + 1
 def sqrt(x: int) -> float = x**0.5
 def sqrt_(x) = x**0.5
@@ -220,14 +223,14 @@ lols = [-1]
 match def lol =
     lols[0] += 1
     "lol"
-addpattern def (s) lol =  # type: ignore
+addpattern def (s) lol =
     lols[0] += 1
     s + "ol"
 lol
 
 operator ***
 match def x***(1) = x
-addpattern def x***y = (x *** (y-1)) ** x  # type: ignore
+addpattern def x***y = (x *** (y-1)) ** x
 
 :operator ?int
 def x ?int = x `isinstance` int
@@ -240,10 +243,10 @@ operator ”
 (“) = (”) = (,) ..> map$(str) ..> "".join
 
 operator !
-match def (int(x))! = 0 if x else 1  # type: ignore
-addpattern def (float(x))! = 0.0 if x else 1.0  # type: ignore
-addpattern def x! if x = False  # type: ignore
-addpattern def x! = True  # type: ignore
+match def (int(x))! = 0 if x else 1
+addpattern def (float(x))! = 0.0 if x else 1.0
+addpattern def x! if x = False
+addpattern def x! = True
 
 operator <>
 case def <>:
@@ -418,10 +421,10 @@ def is_odd(n) =
     is_even(n-1)
 
 def is_even_(0) = True
-addpattern def is_even_(n) = is_odd_(n-1)  # type: ignore
+addpattern def is_even_(n) = is_odd_(n-1)
 
 def is_odd_(0) = False
-addpattern def is_odd_(n) = is_even_(n-1)  # type: ignore
+addpattern def is_odd_(n) = is_even_(n-1)
 
 # TCO/TRE tests:
 
@@ -568,7 +571,7 @@ class InitAndIter:
 try:
     datamaker()  # type: ignore
 except NameError, TypeError:
-    def datamaker(data_type):  # type: ignore
+    def datamaker(data_type):
         """Get the original constructor of the given data type or class."""
         return makedata$(data_type)
 
@@ -589,7 +592,7 @@ data vector(x, y):
             raise TypeError()
     def __add__(self, vector(x_, y_)) =  # type: ignore
         vector(self.x + x_, self.y + y_)
-    addpattern def __add__(self, int() as n) =  # type: ignore
+    addpattern def __add__(self, int() as n) =
         vector(self.x + n, self.y + n)
     __radd__ = __add__
 data triangle(a, b, c):
@@ -661,11 +664,11 @@ case def factorial7[Num <: int | float]:
     case(int(n), acc=... if n < 0) = None
 
 match def fact(n) = fact(n, 1)
-match addpattern def fact(0, acc) = acc  # type: ignore
-addpattern match def fact(n, acc) = fact(n-1, acc*n)  # type: ignore
+match addpattern def fact(0, acc) = acc
+addpattern match def fact(n, acc) = fact(n-1, acc*n)
 
 match def factorial(0, acc=1) = acc
-addpattern def factorial(int() as n, acc=1 if n > 0) =  # type: ignore
+addpattern def factorial(int() as n, acc=1 if n > 0) =
     """this is a docstring"""
     factorial(n-1, acc*n)
 
@@ -799,8 +802,8 @@ case def depth_3:
     case(tree(l=l, r=r)) = 1 + max(depth_3(l), depth_3(r))
 
 def size(empty()) = 0
-addpattern def size(leaf(n)) = 1  # type: ignore
-addpattern def size(node(l, r)) = size(l) + size(r)  # type: ignore
+addpattern def size(leaf(n)) = 1
+addpattern def size(node(l, r)) = size(l) + size(r)
 
 case def size_:
     case(empty()) = 0
@@ -812,7 +815,7 @@ data Node(*children) from Tree
 data Leaf(elem) from Tree
 
 def tree_depth(Leaf(_)) = 0
-addpattern def tree_depth(Node(*children)) =  # type: ignore
+addpattern def tree_depth(Node(*children)) =
     children |> map$(tree_depth) |> max |> (.+1)
 
 # Monads:
@@ -1012,10 +1015,10 @@ def SHOPeriodTerminate(X, t, params):
 
 # Multiple dispatch:
 def add_int_or_str_1(int() as x) = x + 1
-addpattern def add_int_or_str_1(str() as x) = x + "1"  # type: ignore
+addpattern def add_int_or_str_1(str() as x) = x + "1"
 
 def coercive_add(int() as a, b) = a + int(b)
-addpattern def coercive_add(str() as a, b) = a + str(b)  # type: ignore
+addpattern def coercive_add(str() as a, b) = a + str(b)
 
 @addpattern(ident, allow_any_func=True)
 def still_ident(x) =
@@ -1028,10 +1031,10 @@ def not_ident(x) = "bar"
 # Pattern-matching functions
 
 def pattern_abs(x if x < 0) = -x
-addpattern def pattern_abs(x) = x  # type: ignore
+addpattern def pattern_abs(x) = x
 
 def `pattern_abs_` (x) if x < 0 = -x
-addpattern def `pattern_abs_` (x) = x  # type: ignore
+addpattern def `pattern_abs_` (x) = x
 
 def x_or_y(x and y) = (x, y)
 
@@ -1059,7 +1062,7 @@ def nest(x) = (|x, nest(x)|)
 def sieve((||)) = []
 
 @prepattern(sieve)  # type: ignore
-def sieve([head] :: tail) = [head] :: sieve(n for n in tail if n % head)  # type: ignore
+def sieve([head] :: tail) = [head] :: sieve(n for n in tail if n % head)
 
 # "Assignment function" definitions
 
@@ -1230,7 +1233,7 @@ def take_xy(xy: X &: Y) -> (str; str) =
 # Enhanced Pattern-Matching
 
 def fact_(0, acc=1) = acc
-addpattern def fact_(int() as n, acc=1 if n > 0) = fact_(n-1, acc*n)  # type: ignore
+addpattern def fact_(int() as n, acc=1 if n > 0) = fact_(n-1, acc*n)
 
 def x_is_int(int() as x) = x
 
@@ -1256,9 +1259,9 @@ class altclass:
     func: (Any, Any) -> Any
     zero: (Any, int) -> int
 
-def altclass.func(self, x) = x  # type: ignore
+def altclass.func(self, x) = x
 
-def altclass.zero(self, x: int) -> int =  # type: ignore
+def altclass.zero(self, x: int) -> int =
     if x == 0:
         return 0
     altclass.zero(self, x-1)  # tail recursive
@@ -1330,7 +1333,7 @@ none_to_ten: () -> int = () -> 10
 def int_map(f: int->int, xs: int[]) -> int[]: return list(map(f, xs))
 
 def sum_list_range(n: int) -> int =
-    range(1, n) |> list |> sum  # type: ignore
+    range(1, n) |> list |> sum
 
 # Context managers
 def context_produces(out):
@@ -1356,7 +1359,7 @@ def ridiculously_recursive1(n):
         result += ridiculously_recursive1(n-i)
     return result
 
-@functools.lru_cache(maxsize=None)  # type: ignore
+@functools.lru_cache(maxsize=None)
 def ridiculously_recursive2(n):
     """Requires maxsize=None when called on large numbers."""
     if n <= 0:
@@ -1366,7 +1369,7 @@ def ridiculously_recursive2(n):
         result += ridiculously_recursive2(n-i)
     return result
 
-@memoize(memoize.RECURSIVE)  # type: ignore
+@memoize(memoize.RECURSIVE)
 def ridiculously_recursive3(n):
     """Requires maxsize=None when called on large numbers."""
     if n <= 0:
@@ -1377,8 +1380,8 @@ def ridiculously_recursive3(n):
     return result
 
 def fib(n if n < 2) = n
-@memoize()  # type: ignore
-addpattern def fib(n) = fib(n-1) + fib(n-2)  # type: ignore
+@memoize()
+addpattern def fib(n) = fib(n-1) + fib(n-2)
 
 @recursive_generator
 def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])
@@ -1386,23 +1389,21 @@ def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])
 fib_ = reiterable(Fibs())$[]
 
 def fib_alt1(n if n < 2) = n
-@memoize  # type: ignore
-addpattern def fib_alt1(n) = fib_alt1(n-1) + fib_alt1(n-2)  # type: ignore
+@memoize
+addpattern def fib_alt1(n) = fib_alt1(n-1) + fib_alt1(n-2)
 
 def fib_alt2(n if n < 2) = n
-@memoize$(user_function=?)  # type: ignore
+@memoize$(user_function=?)
 addpattern def fib_alt2(n) = fib_alt2(n-1) + fib_alt2(n-2)  # type: ignore
 
 # MapReduce
-from collections import defaultdict
-
 join_pairs1 = reduce$((def (acc, (k, v)) ->
     acc[k] += v;
     acc
 ), ?, defaultdict(list))
 
 def join_pairs2([]) = defaultdict(list)
-addpattern def join_pairs2([(k, v)] + tail) =  # type: ignore
+addpattern def join_pairs2([(k, v)] + tail) =
     result = join_pairs2(tail)
     result[k] += v
     result
@@ -1454,12 +1455,12 @@ class HasDefs:
 
     @staticmethod
     case def case_def:
-        type(_: int) -> int
+        type(_: typing.Literal[0, 1]) -> int
         case(0) = 1
         case(1) = 0
 
-def HasDefs.a_def(self, 0) = 1  # type: ignore
-addpattern def HasDefs.a_def(self, x) = x + 1  # type: ignore
+def HasDefs.a_def(self, 0) = 1
+addpattern def HasDefs.a_def(self, x) = x + 1
 
 @staticmethod  # type: ignore
 case def HasDefs.case_def_:  # type: ignore
@@ -1511,15 +1512,15 @@ class Matchable:
 def eval_iters(() :: it) =
     it |> map$(eval_iters) |> list
 
-addpattern def eval_iters(x) = x  # type: ignore
+addpattern def eval_iters(x) = x
 
 
 def recursive_map(func, () :: it) =
     it |> map$(recursive_map$(func)) |> func
-addpattern def recursive_map(func, x) = func(x)  # type: ignore
+addpattern def recursive_map(func, x) = func(x)
 
 def list_it(() :: it) = list(it)
-addpattern def list_it(x) = x  # type: ignore
+addpattern def list_it(x) = x
 
 eval_iters_ = recursive_map$(list_it)
 
@@ -1624,13 +1625,13 @@ branched = lift_apart(,)
 
 sq_and_t2p1 = (
     branch(ident, (.*2))
-    ..*> branched((.**2), (.+1))  # type: ignore
+    ..*> branched((.**2), (.+1))
 )
 
 first_false_and_last_true = (
     lift(,)(ident, reversed)
-    ..*> lift_apart(,)(dropwhile$(bool), dropwhile$(not))  # type: ignore
-    ..*> lift_apart(,)(.$[0], .$[0])  # type: ignore
+    ..*> lift_apart(,)(dropwhile$(bool), dropwhile$(not))
+    ..*> lift_apart(,)(.$[0], .$[0])
 )
 
 
@@ -1654,7 +1655,7 @@ maxdiff2 = (
 )
 
 maxdiff3 = (
-    ident `lift(zip)` scan$(min)  # type: ignore
+    ident `lift(zip)` scan$(min)
     ..> starmap$(-)
     ..> filter$(ne_zero)
     ..> reduce$(max, ?, -1)
@@ -1778,13 +1779,11 @@ match def reduce_with_init(f, xs, init=type(xs[0])()) = reduce(f, xs, init)
 
 
 # last/end
-import operator
-
 def last(n=0 if n >= 0) = -n or None
 
 # TODO: #645 to remove the below type: ignore
-data End(offset `isinstance` int = 0 if offset <= 0):  # type: ignore
-    def __add__(self, other) =  # type: ignore
+data End(offset `isinstance` int = 0 if offset <= 0):
+    def __add__(self, other) =
         End(self.offset + operator.index(other))
     __radd__ = __add__
     def __sub__(self, other) =
@@ -1878,7 +1877,7 @@ max_sum_partition = (
 split_in_half = lift(groupsof)(
     len ..> (.+1) ..> (.//2),
     ident,
-)  # type: ignore
+)
 
 def arr_of_prod(arr) = (
     range(len(arr))
@@ -1930,7 +1929,7 @@ left_right_diff = (
     lift(zip)(shifted_left_sum, shifted_right_sum)
     ..> starmap$(-)
     ..> map$(abs)
-)  # type: ignore
+)
 
 num_until_neg_sum = (
     sorted
@@ -1939,6 +1938,14 @@ num_until_neg_sum = (
     ..> filter$(.>0)
     ..> list
     ..> len
+)
+
+stt = (
+    map$(set)
+    ..> (::)$([s{}], ?, [s{}])
+    ..> windowsof$(2)
+    ..> starmap$(lift(,)(flip(-), (-)))
+    ..> list
 )
 
 
@@ -1967,7 +1974,7 @@ def primes() =
 def twin_primes(_ :: [p, (.-2) -> p] :: ps) =
     [(p, p+2)] :: twin_primes([p + 2] :: ps)
 
-addpattern def twin_primes() =  # type: ignore
+addpattern def twin_primes() =
     twin_primes(primes())
 
 case def twin_primes_:
@@ -2014,7 +2021,7 @@ match def is_complex_tree(
         ]
     )
 ) = True
-addpattern def is_complex_tree(_) = False  # type: ignore
+addpattern def is_complex_tree(_) = False
 
 
 # Custom multidim arrs
@@ -2047,7 +2054,7 @@ def setind(arr, ind, val):
     return arr
 
 data Arr(shape, arr):
-    @property  # type: ignore
+    @property
     def ndim(self) = len(self.shape)
     def reshape(self, new_shape):
         assert product(self.shape) == product(new_shape), (self.shape, new_shape)
@@ -2144,3 +2151,220 @@ case def my_min[T]:
     type(x: T, y: T) -> T
     case(x, y if x <= y) = x
     case(x, y) = y
+
+
+# case data
+
+case data Shape:
+    """A shape."""
+    case Circle(r: float)
+    case Square(side: float)
+    case Rect(w: float, h: float):
+        def is_square(self) -> bool = self.w == self.h
+
+    def kind(self) -> str = type(self).__name__.lower()
+
+def shape_area(shape: Shape) -> float:
+    match shape:
+        case Circle(r):
+            return 3 * r ** 2
+        case Square(s):
+            return s ** 2
+        case Rect(w, h):
+            return w * h
+    raise TypeError(shape)
+
+case def shape_sides:
+    type(shape: Shape) -> int
+    case(Circle(_)) = 0
+    case(Square(_)) = 4
+    case(Rect(_, _)) = 4
+
+case data BinTree[T]:
+    case BinLeaf(value: T)
+    case BinNode(left: BinTree[T], right: BinTree[T])
+
+def tree_sum(t: BinTree[int]) -> int:
+    match t:
+        case BinLeaf(v):
+            return v
+        case BinNode(l, r):
+            return tree_sum(l) + tree_sum(r)
+    raise TypeError(t)
+
+case data Token from object:
+    case Num(n: int)
+    case Op(sym: str)
+    case Empty()
+
+# exhaustive matches (any missing case would be a type error in the MyPy tests)
+def token_str(tok: Token) -> str:
+    match tok:
+        case Num(n):
+            return str(n)
+        case Op(sym):
+            return sym
+        case Empty():
+            return ""
+    raise TypeError(tok)
+
+def leftmost(t: BinTree[int]) -> int:
+    match t:
+        case BinLeaf(v):
+            return v
+        case BinNode(BinLeaf(v), _):
+            return v
+        case BinNode(BinNode(l, _), _):
+            return leftmost(l)
+    raise TypeError(t)
+
+def tree_shape(t: BinTree[int]) -> str:
+    match t:
+        case BinNode(BinLeaf(0), right=BinLeaf(_)):
+            return "zero and leaf"
+        case BinNode(_, BinNode(_, _)):
+            return "right-deep"
+        case BinNode(x, x):
+            return "twins"
+        case BinNode(_, _):
+            return "node"
+        case BinLeaf(_):
+            return "leaf"
+    raise TypeError(t)
+
+def shape_or_bool(x: Shape | bool) -> str:
+    match x:
+        case True:
+            return "yes"
+        case False:
+            return "no"
+        case Circle(_) | Square(_):
+            return "round or square"
+        case Rect(w, h):
+            return "rect"
+    raise TypeError(x)
+
+def int_or_str(x: int | str) -> str:
+    match x:
+        case int(n):
+            return "int"
+        case str(s):
+            return "str"
+        case _:
+            typing.assert_never(x)
+    raise TypeError(x)
+
+case def shape_kind:
+    type(shape: Shape) -> str
+    type(shape: Shape, short: bool) -> str
+    case(Circle(_)) = "circle"
+    case(Square(_) | Rect(_, _)) = "polygon"
+    case(Circle(_), True) = "c"
+    case(Circle(_), False) = "circle"
+    case(Square(_) | Rect(_, _), _) = "polygon"
+
+class ShapeNamer:
+    case def name:
+        type(self, shape: Shape) -> str
+        case(self, Circle(_)) = "circle"
+        case(self, Square(_)) = "square"
+        case(self, Rect(_, _)) = "rect"
+
+
+# match expressions
+
+def shape_area_expr(shape: Shape) -> float = match shape:
+    case Circle(r): 3 * r ** 2
+    case Square(s): s ** 2
+    case Rect(w, h): w * h
+
+def command_reply(command: str) -> str:
+    reply = match command.split():
+        case ["quit"] | ["exit"]: "Goodbye!"
+        case ["say", *words]: " ".join(words)
+        else: "Unknown command"
+    return reply
+
+def zero_or_other(x):
+    return match x:
+        case 0: "zero"
+        case _: "other"
+
+def tree_depth_expr(t: BinTree[int]) -> int = match t:
+    case BinLeaf(_): 1
+    case BinNode(l, r):
+        left_depth = tree_depth_expr(l)
+        right_depth = tree_depth_expr(r)
+        1 + max(left_depth, right_depth)
+
+def sign_expr(x: int) -> str:
+    sign = match x:
+        case n if n > 0: "positive"
+        case 0: "zero"
+        else:
+            negative = "negative"
+            negative
+    return sign
+
+def int_or_str_expr(x: int | str) -> str = match x:
+    case int(_): "int"
+    case str(_): "str"
+    case _: typing.assert_never(x)
+
+def count_down_expr(n: int, acc: int = 0) -> int = match n:
+    case 0: acc
+    case _: count_down_expr(n - 1, acc + 1)
+
+case def token_len:
+    type(tok: Token) -> int
+    case(tok) = match tok:
+        case Num(n): len(str(n))
+        case Op(sym): len(sym)
+        case Empty(): 0
+
+match def first_or_default([x] + _, default) = match x:
+    case None: default
+    case _: x
+
+class MatchExprKind:
+    def kind(self, x) = match x:
+        case int(): "int"
+        case str(): "str"
+        else: "other"
+
+
+# update sections
+
+data UPoint(x: int, y: int)
+data UPlayer(name: str, pos: UPoint, hp: int)
+data UBag(items: typing.List[int], meta: typing.Dict[str, typing.Any])  # (typing.List since list[int] fails at runtime below 3.9 with --no-wrap)
+
+data UInterval(int() as lo, int() as hi if hi >= lo):
+    def width(self) = self.hi - self.lo
+class USubInterval(UInterval):
+    __slots__ = ()
+match data UKwd(int() as x, *, int() as y = 0)
+match data UStar(int() as x, *ys)
+match data UDubStar(int() as x, **kwargs)
+match data UAlias(int() as a as b)
+match data UTwice(x, x)
+# the argument can't be recovered from the fields, so _replace can't check it
+match data UPair((x, y))
+
+data UVec(*pts)
+data UHead(head, *rest)
+data UFromVec(a, b) from UVec  # type: ignore
+
+class UReplaceable:
+    """Supports Python 3.13's copy.replace protocol."""
+    def __init__(self, a, b):
+        self.a = a
+        self.b = b
+    def __replace__(self, **kwargs):
+        new_kwargs = {"a": self.a, "b": self.b}
+        new_kwargs.update(kwargs)
+        return type(self)(**new_kwargs)
+
+class UMutable:
+    def __init__(self, a):
+        self.a = a

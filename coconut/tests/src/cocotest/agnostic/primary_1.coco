@@ -1,7 +1,9 @@
 import itertools
 import collections
-import collections.abc
+# use \collections to avoid shadowing warning since collections is imported above
+import \collections.abc
 import platform
+import typing
 from copy import copy
 
 operator log10
@@ -19,7 +21,7 @@ def primary_test_1() -> bool:
     # must come at start so that local sys binding is correct
     import sys
     import queue as q, builtins, email.mime.base
-    assert q.Queue  # type: ignore
+    assert callable(q.Queue)
     assert builtins.len([1, 1]) == 2
     assert email.mime.base
     from email.mime import base as mimebase
@@ -122,7 +124,7 @@ def primary_test_1() -> bool:
     assert .001j == .001i
     assert 1e100j == 1e100i
     assert 3.14e-10j == 3.14e-10i
-    {"text": text, "tags": [first] + rest} = {"text": "abc", "tags": [1, 2, 3]}  # type: ignore
+    {"text": text, "tags": [first] + rest} = {"text": "abc", "tags": [1, 2, 3]}
     assert text == "abc"
     assert first == 1
     assert rest == [2, 3]
@@ -184,37 +186,37 @@ def primary_test_1() -> bool:
     assert range(4) |> reversed |> tuple == (3,2,1,0)
     assert range(5)[1:] |> tuple == (1,2,3,4) == range(5)$[1:] |> tuple
     assert range(10)[-3:-1] |> tuple == (7,8) == range(10)$[-3:-1] |> tuple
-    assert map(abs, (1,-2,-5,2))$[:] |> tuple == (1,2,5,2)  # type: ignore
+    assert map(abs, (1,-2,-5,2))$[:] |> tuple == (1,2,5,2)
     assert (|1,2|)$[-1] == 2 == (|1,2|) |> iter |> .$[-1]
     assert (|0,1,2,3|)$[-2:] |> tuple == (2,3) == (|0,1,2,3|) |> iter |> .$[-2:] |> tuple
     assert (|0,1,2,3|)$[:-2] |> tuple == (0,1) == (|0,1,2,3|) |> iter |> .$[:-2] |> tuple
-    assert map((+), (|10, 20|), (|1, 2|))$[-1] == 22 == map((+), (|10, 20|), (|1, 2|))[-1]  # type: ignore
+    assert map((+), (|10, 20|), (|1, 2|))$[-1] == 22 == map((+), (|10, 20|), (|1, 2|))[-1]
     assert map((x)->x+1, range(10**9))$[-1] == 10**9 == count()$[10**9]
     assert count()$[10:15] |> tuple == (10,11,12,13,14) == count()[10:15] |> tuple
     assert zip((1,2), (3,4)) |> tuple == ((1,3),(2,4)) == zip((1,2), (3,4))$[:] |> tuple
-    assert zip((|10, 20|), (|1, 2|))$[-1] |> tuple == (20,2) == zip((|10, 20|), (|1, 2|))[-1] |> tuple  # type: ignore
-    assert zip(count(), count())$[10**9] |> tuple == (10**9, 10**9) == zip(count(), count())[10**9] |> tuple  # type: ignore
+    assert zip((|10, 20|), (|1, 2|))$[-1] |> tuple == (20,2) == zip((|10, 20|), (|1, 2|))[-1] |> tuple
+    assert zip(count(), count())$[10**9] |> tuple == (10**9, 10**9) == zip(count(), count())[10**9] |> tuple
     assert count(1.5, 0.5)$[0] == 1.5 == (1.5,2,2.5,3)$[0]
     assert count(1.5, 0.5)$[1:3] |> tuple == (2,2.5) == (1.5,2,2.5,3)$[1:3] |> tuple
     assert iter((0,1,2,3,4))$[::2] |> tuple == (0,2,4), (iter((0,1,2,3,4)), iter((0,1,2,3,4))$[::2], iter((0,1,2,3,4))$[::2] |> tuple)
     assert iter((0,1,2,3,4))$[::-1] |> tuple == (4,3,2,1,0), (iter((0,1,2,3,4)), iter((0,1,2,3,4))$[::-1], iter((0,1,2,3,4))$[::-1] |> tuple)
     assert {x:x for x in range(5)} == {0:0, 1:1, 2:2, 3:3, 4:4}
-    match x = 12  # type: ignore
+    match x = 12
     assert x == 12
     get_int = () -> int
-    x `isinstance` get_int() = 5  # type: ignore
+    x `isinstance` get_int() = 5
     assert x == 5
     class a(get_int()): pass  # type: ignore
     assert isinstance(a(), int)  # type: ignore
-    assert map((+), range(5), range(6)) |> len == 5 == zip(range(5), range(6)) |> len  # type: ignore
-    assert map((-), range(5)).func(3) == -3  # type: ignore
-    assert map((-), range(5)).iters[0] |> tuple == range(5) |> tuple == zip(range(5), range(6)).iters[0] |> tuple  # type: ignore
+    assert map((+), range(5), range(6)) |> len == 5 == zip(range(5), range(6)) |> len
+    assert map((-), range(5)).func(3) == -3
+    assert map((-), range(5)).iters[0] |> tuple == range(5) |> tuple == zip(range(5), range(6)).iters[0] |> tuple
     assert repr(zip((0,1), (1,2))) == "zip((0, 1), (1, 2))"
-    assert repr(map((-), range(5))).startswith("map(")  # type: ignore
-    assert repr(thread_map((-), range(5))).startswith("thread_map(")  # type: ignore
-    with thread_map.multiple_sequential_calls(max_workers=4):  # type: ignore
-        assert thread_map((-), range(5), stream=True) |> tuple == (0, -1, -2, -3, -4) == thread_map(map$((-)), (range(5),))$[0] |> tuple  # type: ignore
-    assert thread_map(zip, (range(2),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (1,1)),)  # type: ignore
+    assert repr(map((-), range(5))).startswith("map(")
+    assert repr(thread_map((-), range(5))).startswith("thread_map(")
+    with thread_map.multiple_sequential_calls(max_workers=4):
+        assert thread_map((-), range(5), stream=True) |> tuple == (0, -1, -2, -3, -4) == thread_map(map$((-)), (range(5),))$[0] |> tuple
+    assert thread_map(zip, (range(2),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (1,1)),)
     assert (range(0, 5), range(5, 10)) |*> map$(+) |> tuple == (5, 7, 9, 11, 13)
     assert thread_map((*)$(2)..(+)$(1), range(5)) |> tuple == (2, 4, 6, 8, 10)
     assert 0 in range(1)
@@ -230,10 +232,10 @@ def primary_test_1() -> bool:
     assert range(1,5,3).index(4) == 1
     assert range(1,5,3)[1] == 4
     assert_raises(-> range(1,2,3).index(2), ValueError)
-    assert 0 in count()  # type: ignore
-    assert count().count(0) == 1  # type: ignore
-    assert -1 not in count()  # type: ignore
-    assert count().count(-1) == 0  # type: ignore
+    assert 0 in count()
+    assert count().count(0) == 1
+    assert -1 not in count()
+    assert count().count(-1) == 0
     assert 1 not in count(5)
     assert count(5).count(1) == 0
     assert 2 not in count(1,2)
@@ -243,20 +245,20 @@ def primary_test_1() -> bool:
     assert count(1,3)[0] == 1
     assert count(1,3).index(4) == 1
     assert count(1,3)[1] == 4
-    assert len <| map((x) -> x, [1, 2]) == 2  # type: ignore
+    assert len <| map((x) -> x, [1, 2]) == 2
     assert repr("hello") == "'hello'" == ascii("hello")
     assert count(1,3) |> .index(1) == 0 == (.index(1))(count(1, 3))
     assert copy(count(1))$[0] == 1 == (.$[])(count(1), 0)
     assert tee(count()) |> map$((t) -> isinstance(t, count)) |> all
     assert tee(range(10)) |> map$((t) -> isinstance(t, range)) |> all
     assert tee([1, 2, 3]) |> map$((t) -> isinstance(t, list)) |> all
-    assert (-> 5)() == 5  # type: ignore
-    assert (-> _[0])([1, 2, 3]) == 1  # type: ignore
+    assert (-> 5)() == 5
+    assert (-> _[0])([1, 2, 3]) == 1
     assert iter(range(10))$[-8:-5] |> list == [2, 3, 4] == (.$[])(iter(range(10)), slice(-8, -5)) |> list
     assert iter(range(10))$[-2:] |> list == [8, 9] == (.$[])(iter(range(10)), slice(-2, None)) |> list
     assert (.[1])(range(1, 5)) == 2 == (.$[1])(range(1, 5))
     assert range(1, 5) |> .[1] == 2 == range(1, 5) |> .$[1]
-    assert (.[:5])(range(10)) |> list == [0, 1, 2, 3, 4] == (.$[:5])(range(10)) |> list  # type: ignore
+    assert (.[:5])(range(10)) |> list == [0, 1, 2, 3, 4] == (.$[:5])(range(10)) |> list
     assert range(10) |> .[:5] |> list == [0, 1, 2, 3, 4] == range(10) |> .$[:5] |> list
     assert range(10) |> map$(def (x) -> y = x) |> list == [None]*10
     assert range(5) |> map$(def (x) -> yield x) |> map$(list) |> list == [[0], [1], [2], [3], [4]]
@@ -275,7 +277,7 @@ def primary_test_1() -> bool:
     herpaderp = 5
     def derp():
         herp = 10
-        return (def -> herpaderp + herp)  # type: ignore
+        return (def -> herpaderp + herp)
     assert derp()() == 15
     data abc(xyz)
     data abc_(xyz: int)
@@ -292,15 +294,15 @@ def primary_test_1() -> bool:
     assert tee((1,2)) |*> (is)
     assert tee(f{1,2}) |*> (is)
     assert (x -> 2 / x)(4) == 1/2
-    :match [a, *b, c] = range(10)  # type: ignore
+    :match [a, *b, c] = range(10)
     assert a == 0
     assert b == [1, 2, 3, 4, 5, 6, 7, 8]
     assert c == 9
-    match [a, *b, a] in range(10):  # type: ignore
+    match [a, *b, a] in range(10):
         assert False
     else:
         assert True
-    a = 1; b = 1  # type: ignore
+    a = 1; b = 1
     assert a == 1 == b
     assert count(5) == count(5)
     assert count(5) != count(3)
@@ -313,33 +315,33 @@ def primary_test_1() -> bool:
     assert [] |> reduce$((+), ?, ()) == ()
     assert pow$(?, 2) |> repr == "<built-in function pow>$(?, 2)"
     assert pow$(?, 2).args == (None, 2)
-    assert range(20) |> filter$((x) -> x < 5) |> reversed |> tuple == (4,3,2,1,0) == (0,1,2,3,4,5,6,7,8,9) |> filter$((x) -> x < 5) |> reversed |> tuple  # type: ignore
-    assert (range(10) |> map$((x) -> x) |> reversed) `isinstance` map  # type: ignore
+    assert range(20) |> filter$((x) -> x < 5) |> reversed |> tuple == (4,3,2,1,0) == (0,1,2,3,4,5,6,7,8,9) |> filter$((x) -> x < 5) |> reversed |> tuple
+    assert (range(10) |> map$((x) -> x) |> reversed) `isinstance` map
 
-    assert range(10) |> reversed |> reversed |> tuple == range(10) |> tuple  # type: ignore
-    assert range(10) |> reversed |> len == 10  # type: ignore
-    assert range(10) |> reversed |> .[1] == 8  # type: ignore
-    assert range(10) |> reversed |> .[-1] == 0  # type: ignore
-    assert range(10) |> reversed |> .[:-1] |> tuple == range(1, 10) |> reversed |> tuple  # type: ignore
-    assert range(10) |> reversed |> .[1:] |> tuple == range(9) |> reversed |> tuple  # type: ignore
-    assert range(10) |> reversed |> .[2:-3] |> tuple == range(3, 8) |> reversed |> tuple  # type: ignore
+    assert range(10) |> reversed |> reversed |> tuple == range(10) |> tuple
+    assert range(10) |> reversed |> len == 10
+    assert range(10) |> reversed |> .[1] == 8
+    assert range(10) |> reversed |> .[-1] == 0
+    assert range(10) |> reversed |> .[:-1] |> tuple == range(1, 10) |> reversed |> tuple
+    assert range(10) |> reversed |> .[1:] |> tuple == range(9) |> reversed |> tuple
+    assert range(10) |> reversed |> .[2:-3] |> tuple == range(3, 8) |> reversed |> tuple
     assert 5 in (range(10) |> reversed)
-    assert (range(10) |> reversed).count(3) == 1  # type: ignore
-    assert (range(10) |> reversed).count(10) == 0  # type: ignore
-    assert (range(10) |> reversed).index(3)  # type: ignore
+    assert (range(10) |> reversed).count(3) == 1
+    assert (range(10) |> reversed).count(10) == 0
+    assert (range(10) |> reversed).index(3)
 
-    range10 = range(10) |> list  # type: ignore
-    assert range10 |> reversed |> reversed == range10  # type: ignore
-    assert range10 |> reversed |> len == 10  # type: ignore
-    assert range10 |> reversed |> .[1] == 8  # type: ignore
-    assert range10 |> reversed |> .[-1] == 0  # type: ignore
-    assert range10 |> reversed |> .[:-1] |> tuple == range(1, 10) |> reversed |> tuple  # type: ignore
-    assert range10 |> reversed |> .[1:] |> tuple == range(9) |> reversed |> tuple  # type: ignore
-    assert range10 |> reversed |> .[2:-3] |> tuple == range(3, 8) |> reversed |> tuple  # type: ignore
+    range10 = range(10) |> list
+    assert range10 |> reversed |> reversed == range10
+    assert range10 |> reversed |> len == 10
+    assert range10 |> reversed |> .[1] == 8
+    assert range10 |> reversed |> .[-1] == 0
+    assert range10 |> reversed |> .[:-1] |> tuple == range(1, 10) |> reversed |> tuple
+    assert range10 |> reversed |> .[1:] |> tuple == range(9) |> reversed |> tuple
+    assert range10 |> reversed |> .[2:-3] |> tuple == range(3, 8) |> reversed |> tuple
     assert 5 in (range10 |> reversed)
-    assert (range10 |> reversed).count(3) == 1  # type: ignore
-    assert (range10 |> reversed).count(10) == 0  # type: ignore
-    assert (range10 |> reversed).index(3)  # type: ignore
+    assert (range10 |> reversed).count(3) == 1
+    assert (range10 |> reversed).count(10) == 0
+    assert (range10 |> reversed).index(3)
 
     assert range(1,11) |> groupsof$(1) |> list == [(1,),(2,),(3,),(4,),(5,),(6,),(7,),(8,),(9,),(10,)]
     assert range(1,11) |> groupsof$(2) |> list == [(1,2),(3,4),(5,6),(7,8),(9,10)]
@@ -353,11 +355,11 @@ def primary_test_1() -> bool:
 
     assert range(1, 3) |> enumerate |> list == [(0, 1), (1, 2)]
     assert range(2) |> enumerate$(start=1) |> list == [(1, 0), (2, 1)]
-    assert range(10) |> enumerate |> len == 10  # type: ignore
-    assert range(10) |> enumerate |> .[1] == (1, 1)  # type: ignore
-    assert range(10) |> enumerate |> .[:1] |> list == [(0, 0)]  # type: ignore
-    assert range(10) |> enumerate |> .[1:3] |> list == [(1, 1), (2, 2)]  # type: ignore
-    assert range(10) |> enumerate |> .[-1:] |> list == [(9, 9)]  # type: ignore
+    assert range(10) |> enumerate |> len == 10
+    assert range(10) |> enumerate |> .[1] == (1, 1)
+    assert range(10) |> enumerate |> .[:1] |> list == [(0, 0)]
+    assert range(10) |> enumerate |> .[1:3] |> list == [(1, 1), (2, 2)]
+    assert range(10) |> enumerate |> .[-1:] |> list == [(9, 9)]
     assert range(3, 0, -1) |> tuple == (3, 2, 1)
     assert range(10, 0, -1)[9:1:-1] |> tuple == tuple(range(10, 0, -1))[9:1:-1]
     assert count(1)[1:] == count(2)
@@ -384,32 +386,32 @@ def primary_test_1() -> bool:
     assert isinstance(os, object)
     assert not isinstance(os, pyobjsub)
     assert [] == \([)\(])
-    "a" + b + "c" = "abc"  # type: ignore
+    "a" + b + "c" = "abc"
     assert b == "b"
-    "a" + bc = "abc"  # type: ignore
+    "a" + bc = "abc"
     assert bc == "bc"
-    ab + "c" = "abc"  # type: ignore
+    ab + "c" = "abc"
     assert ab == "ab"
-    match "a" + b in 5:  # type: ignore
+    match "a" + b in 5:
         assert False
-    "ab" + cd + "ef" = "abcdef"  # type: ignore
+    "ab" + cd + "ef" = "abcdef"
     assert cd == "cd"
-    b"ab" + cd + b"ef" = b"abcdef"  # type: ignore
+    b"ab" + cd + b"ef" = b"abcdef"
     assert cd == b"cd"
     assert 400 == 10 |> x -> x*2 |> x -> x**2
     assert 100 == 10 |> x -> x*2 |> y -> x**2
     assert 3 == 1 `(x, y) -> x + y` 2
-    match {"a": a, **rest} = {"a": 2, "b": 3}  # type: ignore
+    match {"a": a, **rest} = {"a": 2, "b": 3}
     assert a == 2
     assert rest == {"b": 3}
     _ = None
-    match {"a": a **_} = {"a": 4, "b": 5}  # type: ignore
+    match {"a": a **_} = {"a": 4, "b": 5}
     assert a == 4
     assert _ is None
-    a = 1,  # type: ignore
+    a = 1,
     assert a == (1,)
-    (x,) = a  # type: ignore
-    assert x == 1 == a[0]  # type: ignore
+    (x,) = a
+    assert x == 1 == a[0]
     assert (10,)[0] == 10
     x, x = 1, 2
     assert x == 2
@@ -444,10 +446,10 @@ def primary_test_1() -> bool:
     price = 100
     assert 0 == (requested_quantity ?? default_quantity) * price
     assert range(10) |> .[1] .. .[1:] == 2 == range(10) |> .[1:] |> .[1]
-    assert None?.herp(derp) is None  # type: ignore
-    assert None?[herp].derp is None  # type: ignore
-    assert None?(derp)[herp] is None  # type: ignore
-    assert None?$(herp)(derp) is None  # type: ignore
+    assert None?.herp(derp) is None  # NOQA
+    assert None?[herp].derp is None  # type: ignore  # NOQA
+    assert None?(derp)[herp] is None  # type: ignore  # NOQA
+    assert None?$(herp)(derp) is None  # type: ignore  # NOQA
     a: int[]? = None  # type: ignore
     assert a is None
     assert range(5) |> iter |> reiterable |> .[1] == 1
@@ -474,6 +476,87 @@ def primary_test_1() -> bool:
     where = ten where:
         ten = 10
     assert where == 10 == \where
+    # function definitions directly after where statements (used to produce invalid code)
+    where_then_def_result = where_then_def_a + 1 where:
+        where_then_def_a = 1
+    def where_then_def(x) = x + where_then_def_result
+    assert where_then_def(1) == 3
+    out = where:
+        x1 = 1 + 2
+        x2 = 3 + 4
+        x1 + x2
+    assert out == 10
+    total = where:
+        x1 = 1 + 2 + 3
+        x2 = 4 + 5 + 6
+        x3 = 7 + 8 + 9
+        x1 + x2 + x3
+    assert total == 45
+    product = where:
+        a = 2 * 3
+        b = 4 * 5
+        a * b
+    assert product == 120
+    text = where:
+        x = 'Hello '
+        y = 'World'
+        x + y
+    assert text == 'Hello World'
+    chain = where:
+        a = 5
+        b = a + 10
+        c = b * 2
+        c - a
+    assert chain == 25
+    div_result = where:
+        x = 100
+        y = 10
+        x / y
+    assert div_result == 10.0
+    scope_sentinel = "outer"
+    _ignored = where:
+        scope_sentinel = "inner"
+        scope_sentinel + "!"
+    assert scope_sentinel == "outer"  # block where: variables must not leak to enclosing scope
+    match_expr_out = match [1, 2, 3]:
+        case []: "empty"
+        case [x] + rest if len(rest) > 5: "long"
+        case [x] + rest:
+            rest_len = len(rest)
+            f"{x} then {rest_len} more"
+    assert match_expr_out == "1 then 2 more"
+    head, tail = match (1, 2, 3):  # destructuring assignment target
+        case (x, *xs): x, xs
+    assert head == 1 and tail == [2, 3]
+    match_expr_dict = {"key": "a"}
+    match_expr_dict["key"] = match "a" + "b":
+        case "a" + rest: rest
+    assert match_expr_dict == {"key": "b"}
+    nested_match_expr = match 1:
+        case 1:
+            inner_match_expr = match 2:
+                case 2: "two"
+                else: "not two"
+            "one and " + inner_match_expr
+        else: "neither"
+    assert nested_match_expr == "one and two"
+    match_expr_outs: typing.List[str] = []  # (typing.List since list[str] fails at runtime below 3.9 with --no-wrap)
+    for match_expr_i in range(3):
+        match_expr_res = match match_expr_i:  # comment
+            # comment
+            case 0: "zero"  # comment
+            case n if n * 2 > 2: str(n * 2)
+            else: str(match_expr_i)
+        match_expr_outs.append(match_expr_res)
+    assert match_expr_outs == ["zero", "1", "4"]
+    try:
+        unbound_match_expr = match 5:
+            case 1: "one"
+    except MatchError as err:
+        assert err.value == 5
+    else:
+        assert False
+    assert "unbound_match_expr" not in locals()
     assert true where: true = True
     assert a == 5 where:
         {"a": a} = {"a": 5}
@@ -562,8 +645,8 @@ def primary_test_1() -> bool:
     class A
     a = A()
     f = 10
-    def a.f(x) = x  # type: ignore
-    def a.a(x) = x  # type: ignore
+    def a.f(x) = x
+    def a.a(x) = x
     assert f == 10
     assert a.f 1 == 1 == a.a 1
     def f(x, y) = (x, y)  # type: ignore
@@ -574,7 +657,17 @@ def primary_test_1() -> bool:
     assert f"xx{a=}yy" == "xxa=1yy"
     def f(x) = x + 1  # type: ignore
     assert f"{1 |> f=}" == "1 |> f=2"
-    assert f"{'abc'=}" == "'abc'=abc"
+    assert f"{'abc'=}" in ("'abc'='abc'", "'abc'=u'abc'")  # (repr adds a u on Python 2)
+    assert f"{a  # PEP 701 comment
+    }" == "1"
+    assert f"{
+        a
+        |> f
+    }" == "2"
+    assert f"{"#" + str(a)  # comment with "quotes"
+    }" == "#1"
+    assert f"{'#' * 3}" == "###"
+    assert f"{'#1' + '#2'}" == "#1#2"
     assert a == 3 where:
         (1, 2, a) = (1, 2, 3)
     assert a == 2 == b where:
@@ -618,7 +711,7 @@ def primary_test_1() -> bool:
     for map_func in (process_map, thread_map):
         m1 = map_func((+)$(1), range(5))
         assert m1 `isinstance` map_func
-        with map_func.multiple_sequential_calls():  # type: ignore
+        with map_func.multiple_sequential_calls():
             m2 = map_func((+)$(1), range(5))
             assert m2 `isinstance` tuple
             assert m1.result is None
@@ -642,7 +735,8 @@ def primary_test_1() -> bool:
     assert list(z[10:]) == []
     hook = getattr(sys, "breakpointhook", None)
     try:
-        def sys.breakpointhook() = 5
+        # use \sys to avoid shadowing warning when defining attribute on imported module
+        def \sys.breakpointhook() = 5
         assert breakpoint() == 5
     finally:
         if hook is None:
@@ -737,7 +831,7 @@ def primary_test_1() -> bool:
         def f(self) = self
     d = D()
     assert d.f() is d
-    def d.f(self) = 1  # type: ignore
+    def d.f(self) = 1
     assert d.f(d) == 1
     class E(D):
         @override
@@ -776,7 +870,7 @@ def primary_test_1() -> bool:
     assert zip((|1, 2|), (|3, 4|), strict=True) |> list == [(1, 3), (2, 4)]
     assert_raises(-> zip((|1, 2|), (|3, 4, 5|), strict=True) |> list, ValueError)
     assert zip([1], [2], strict=True) |> repr == "zip([1], [2], strict=True)"
-    (|x, y|) = (|1, 2|)  # type: ignore
+    (|x, y|) = (|1, 2|)
     assert (x, y) == (1, 2)
     def f(x):  # type: ignore
         if x > 0:
@@ -806,7 +900,7 @@ def primary_test_1() -> bool:
     def \match(x) = (+)$(1) <| x
     assert match(1) == 2
     try:
-        match[0] = 1  # type: ignore
+        match[0] = 1
     except TypeError:
         pass
     else:
@@ -960,7 +1054,7 @@ def primary_test_1() -> bool:
     def ret_abc():
         return "abc"
     )
-    assert ret_abc() == "abc"
+    assert ret_abc() == "abc"  # NOQA
     assert """" """ == '" '
     assert "" == """"""
     assert (,)(*(1, 2), 3) == (1, 2, 3)
@@ -1024,6 +1118,46 @@ def primary_test_1() -> bool:
         pass
     else:
         assert False
+    # match comprehension tests
+    data TestPair(fst, snd)
+    test_pairs = [TestPair(1, 2), TestPair(3, 4)]
+    # explicit match keyword
+    assert [fst + snd match for TestPair(fst, snd) in test_pairs] == [3, 7]
+    # implicit match (no match keyword)
+    assert [fst + snd for TestPair(fst, snd) in test_pairs] == [3, 7]
+    # set comprehension
+    assert {fst + snd match for TestPair(fst, snd) in test_pairs} == {3, 7}
+    # generator expression
+    assert list(fst + snd match for TestPair(fst, snd) in test_pairs) == [3, 7]
+    # dict comprehension
+    assert {fst: snd match for TestPair(fst, snd) in test_pairs} == {1: 2, 3: 4}
+    assert {fst: snd for TestPair(fst, snd) in test_pairs} == {1: 2, 3: 4}
+    # match error on non-matching pattern
+    try:
+        [x match for int(x) in ["not", "ints"]]
+    except MatchError:
+        pass
+    else:
+        assert False
+    # mixing pattern-matching and normal clauses (#887)
+    assert [fst + snd for TestPair(fst, snd) in test_pairs if fst > 1] == [7]
+    assert [fst + i for TestPair(fst, snd) in test_pairs for i in range(snd - fst + 1)] == [1, 2, 3, 4]
+    assert [fst + snd for ps in [test_pairs] for TestPair(fst, snd) in ps] == [3, 7]
+    assert [fst for z in [1, 3] match for TestPair(fst, snd) in test_pairs if fst == z] == [1, 3]
+    assert [fst * x for TestPair(fst, snd) in test_pairs for TestPair(x, _) in test_pairs[:1]] == [1, 3]
+    assert {fst: snd for ps in [test_pairs] for TestPair(fst, snd) in ps if snd > 2} == {3: 4}
+    assert [1 for TestPair(_, _) in test_pairs] == [1, 1]
+    assert [(def -> fst)() for TestPair(fst, snd) in test_pairs] == [1, 3]
+    assert [x for x in range(2) for y in range(2)] == [0, 0, 1, 1]
+    try:
+        [fst for ps in [test_pairs] for TestPair(fst, snd) in ps + [10]]
+    except MatchError:
+        pass
+    else:
+        assert False
+    class MatchCompInClass:
+        fsts = [fst for TestPair(fst, snd) in test_pairs]
+    assert MatchCompInClass.fsts == [1, 3]
     assert consume(range(10)) `isinstance` collections.abc.Sequence
     assert consume(range(10), keep_last=5) `isinstance` collections.abc.Sequence
     assert range(5) |> reduce$((+), ?, 10) == 20
@@ -1043,12 +1177,12 @@ def primary_test_1() -> bool:
     assert x == 10
     match "abc" + x + "bcd" in "abcd":
         assert False
-    match a, b, *c in (|1, 2, 3, 4|):
+    match (| a, b, *c |) in (|1, 2, 3, 4|):
         assert (a, b, c) == (1, 2, [3, 4])
         assert c `isinstance` list
     else:
         assert False
-    match a, b in (|1, 2|):
+    match (| a, b |) in (|1, 2|):
         assert (a, b) == (1, 2)
     else:
         assert False
@@ -1058,10 +1192,10 @@ def primary_test_1() -> bool:
     assert b"ab" + b"cd" == b"abcd" == rb"ab" + br"cd"
     "a" + "c" = "ac"
     b"a" + b"c" = b"ac"
-    (1, *xs, 4) = (|1, 2, 3, 4|)
+    (| 1, *xs, 4 |) = (|1, 2, 3, 4|)
     assert xs == [2, 3]
     assert xs `isinstance` list
-    (1, *(2, 3), 4) = (|1, 2, 3, 4|)
+    (| 1, *(2, 3), 4 |) = (|1, 2, 3, 4|)
     int(1) = 1
     [1] + [2] + m + [3] + [4] = [1,2,"?",3,4]
     assert m == ["?"]
@@ -1079,9 +1213,9 @@ def primary_test_1() -> bool:
     assert _1 == "1"
     match "a:" + _1 + ",b:" + _1 in "a:1,b:2":
         assert False
-    cs + [","] + cs = "12,12"
-    assert cs == ["1", "2"]
-    match cs + [","] + cs in "12,34":
+    cs + "," + cs = "12,12"
+    assert cs == "12"
+    match cs + "," + cs in "12,34":
         assert False
     [] + xs + [] + ys + [] = (1, 2, 3)
     assert xs == []
@@ -1149,7 +1283,7 @@ def primary_test_1() -> bool:
     "{" + f"{key}" + ": " + value + "}" = "{abc: aaa}"
     assert value == "aaa"
     try:
-        2 @ 3  # type: ignore
+        2 @ 3
     except TypeError as err:
         assert err
     else:
@@ -1170,7 +1304,7 @@ def primary_test_1() -> bool:
     operator()
     assert isinstance((), tuple)
     assert [1,2;;3,4;;;5,6;;7,8] |> multi_enumerate |> list == [((0, 0, 0), 1), ((0, 0, 1), 2), ((0, 1, 0), 3), ((0, 1, 1), 4), ((1, 0, 0), 5), ((1, 0, 1), 6), ((1, 1, 0), 7), ((1, 1, 1), 8)]
-    assert [1,2;;3,4;;;5,6;;7,8] |> multi_enumerate |> .[1:3] |> list == [((0, 0, 1), 2), ((0, 1, 0), 3)]  # type: ignore
+    assert [1,2;;3,4;;;5,6;;7,8] |> multi_enumerate |> .[1:3] |> list == [((0, 0, 1), 2), ((0, 1, 0), 3)]
     chirps = [0]
     def `chirp`: chirps[0] += 1
     `chirp`
@@ -1266,7 +1400,7 @@ def primary_test_1() -> bool:
     assert not Expected(error=TypeError())
     assert all(it `isinstance` flatten for it in tee(flatten([[1], [2]])))
     fl12 = flatten([[1], [2]])
-    assert fl12.get_new_iter() is fl12.get_new_iter()  # type: ignore
+    assert fl12.get_new_iter() is fl12.get_new_iter()
     res, err = safe_call(-> 1 / 0) |> fmap$(.+1)
     assert res is None
     assert err `isinstance` ZeroDivisionError
@@ -1289,15 +1423,15 @@ def primary_test_1() -> bool:
     assert err is some_err
     assert Expected(error=TypeError()).map_error(const some_err) == Expected(error=some_err)
     assert Expected(10).map_error(const some_err) == Expected(10)
-    assert repr(process_map((-), range(5))).startswith("process_map(")  # type: ignore
+    assert repr(process_map((-), range(5))).startswith("process_map(")
 
-    with process_map.multiple_sequential_calls():  # type: ignore
-        assert process_map((-), range(5)) |> tuple == (0, -1, -2, -3, -4) == process_map(map$((-)), (range(5),))$[0] |> tuple  # type: ignore
-        assert process_map(zip, (range(2),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (1,1)),)  # type: ignore
-        assert process_map(zip_longest$(fillvalue=10), (range(1),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (10,1)),)  # type: ignore
+    with process_map.multiple_sequential_calls():
+        assert process_map((-), range(5)) |> tuple == (0, -1, -2, -3, -4) == process_map(map$((-)), (range(5),))$[0] |> tuple
+        assert process_map(zip, (range(2),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (1,1)),)
+        assert process_map(zip_longest$(fillvalue=10), (range(1),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (10,1)),)
         assert (range(0, 5), range(5, 10)) |*> map$(+) |> tuple == (5, 7, 9, 11, 13)
         assert process_map((*)$(2)..(+)$(1), range(5)) |> tuple == (2, 4, 6, 8, 10)
-        assert process_map((+), range(5), range(5), chunksize=2) |> list == map((*)$(2), range(5)) |> list == thread_map((+), range(5), range(5), chunksize=2) |> list  # type: ignore
+        assert process_map((+), range(5), range(5), chunksize=2) |> list == map((*)$(2), range(5)) |> list == thread_map((+), range(5), range(5), chunksize=2) |> list
         assert process_map(pow$(?, 2), range(10)) |> tuple == (0, 1, 4, 9, 16, 25, 36, 49, 64, 81)
         assert process_map((.+(10,)), [
             (a=1, b=2),

@@ -1,0 +1,15 @@
+{
+  "coconut": {
+    "args": [
+      "--lsp",
+      "--strict"
+    ],
+    "command": "coconut",
+    "extensionToLanguage": {
+      ".coc": "coconut",
+      ".coco": "coconut",
+      ".coconut": "coconut"
+    },
+    "startupTimeout": 30000
+  }
+}

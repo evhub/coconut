@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha)
 License: Apache 2.0
 Description: Defines the Coconut grammar.
 """
@@ -27,10 +27,10 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import re
 from collections import defaultdict
 from contextlib import contextmanager
-from functools import partial
-
+from coconut.root import _coconut_partial as partial
 from coconut._pyparsing import (
     USE_LINE_BY_LINE,
     Forward,
@@ -64,11 +64,14 @@ from coconut.terminal import (
     internal_assert,
 )
 from coconut.constants import (
+    non_syntactic_newline,
     openindent,
     closeindent,
     strwrapper,
     unwrapper,
+    lnwrapper,
     keyword_vars,
+    pure_mutating_methods,
     const_vars,
     reserved_vars,
     none_coalesce_var,
@@ -78,6 +81,8 @@ from coconut.constants import (
     new_operators,
     wildcard,
     op_func_protocols,
+    reserved_prefix,
+    update_op_funcs,
 )
 from coconut.compiler.util import (
     combine,
@@ -117,6 +122,7 @@ from coconut.compiler.util import (
     disambiguate_literal,
     any_of,
     StartOfStrGrammar,
+    tuple_str_of,
 )
 
 
@@ -182,7 +188,10 @@ def pipe_info(op):
 
 
 def split_args_list(tokens, loc):
-    """Splits function definition arguments."""
+    """Splits function definition arguments.
+
+    Positional-only arguments with default values are included in pos_only_args
+    as (arg, default) tuples, the same way they're included in default_args."""
     pos_only_args = []
     req_args = []
     default_args = []
@@ -190,6 +199,7 @@ def split_args_list(tokens, loc):
     kwd_only_args = []
     dubstar_arg = None
     pos = 0
+    saw_slash = False
     for arg in tokens:
         # only the first two components matter; if there's a third it's a typedef
         arg = arg[:2]
@@ -201,15 +211,17 @@ def split_args_list(tokens, loc):
                     raise CoconutDeferredSyntaxError("star separator at invalid position in function definition", loc)
                 pos = 2
             elif arg[0] == "/":
-                # slash sep (pos = 0)
-                if pos > 0:
+                # slash sep (pos = 0, or pos = 1 after positional-only arguments with defaults)
+                if pos > 1:
                     raise CoconutDeferredSyntaxError("slash separator at invalid position in function definition", loc)
-                if pos_only_args:
+                if saw_slash:
                     raise CoconutDeferredSyntaxError("only one slash separator allowed in function definition", loc)
-                if not req_args:
+                if not req_args and not default_args:
                     raise CoconutDeferredSyntaxError("slash separator must come after arguments to mark as positional-only", loc)
-                pos_only_args = req_args
+                saw_slash = True
+                pos_only_args = req_args + default_args
                 req_args = []
+                default_args = []
             else:
                 # pos arg (pos = 0)
                 if pos == 0:
@@ -250,6 +262,11 @@ def split_args_list(tokens, loc):
     return pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg
 
 
+def has_default(arg):
+    """Determine if an argument from the pos_only_args of split_args_list has a default value."""
+    return isinstance(arg, tuple)
+
+
 # end: HELPERS
 # -----------------------------------------------------------------------------------------------------------------------
 # HANDLERS:
@@ -266,6 +283,19 @@ def add_bracks_handle(tokens):
     """Add brackets."""
     item, = tokens
     return "[" + item + "]"
+
+
+collapse_non_syntactic_newlines_regex = re.compile(re.escape(non_syntactic_newline) + r"[ \t]*")
+
+
+def collapse_non_syntactic_newlines_handle(tokens):
+    """Collapse line continuations in raw text into single spaces.
+
+    Raw text (e.g. xonsh shell commands) is passed through verbatim, so any line continuations in it,
+    which are represented by non_syntactic_newline, need to be collapsed, otherwise they'd be expanded
+    back out into (indented) separate lines without their original backslashes."""
+    item, = tokens
+    return collapse_non_syntactic_newlines_regex.sub(" ", item)
 
 
 def strip_parens_handle(tokens):
@@ -346,12 +376,32 @@ def attrgetter_atom_handle(loc, tokens):
         return '_coconut.operator.methodcaller("' + name + '", ' + args + ")"
 
 
+plain_name_regex = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
 def lazy_list_handle(loc, tokens):
     """Process lazy lists."""
+    # (parse actions mustn't take extra arguments, since pure-Python pyparsing infers their arity)
+    return make_lazy_list(loc, tokens)
+
+
+def make_lazy_list(loc, tokens, eager_names=False):
+    """Make a lazy list.
+
+    If eager_names, operands that are just names are looked up immediately if they're
+    defined (there's no benefit to delaying the lookup, and doing so would make e.g.
+    'x = x :: y' refer to itself), but are still looked up lazily if they aren't yet
+    defined (so that e.g. 'xs = [1] :: xs' can still refer to itself)."""
     if len(tokens) == 0:
         return "_coconut_reiterable(())"
     else:
-        lambda_exprs = "lambda: " + ", lambda: ".join(tokens)
+        lambda_exprs = ", ".join(
+            (
+                "_coconut_eager_thunk(lambda: " + tok + ")"
+                if eager_names and plain_name_regex.match(tok) and tok not in keyword_vars
+                else "lambda: " + tok
+            ) for tok in tokens
+        )
         # := changes meaning inside lambdas, so we must disallow it when wrapping
         #  user expressions in lambdas (and naive string analysis is safe here)
         if ":=" in lambda_exprs:
@@ -368,7 +418,7 @@ def chain_handle(loc, tokens):
     if len(tokens) == 1:
         return tokens[0]
     else:
-        return "_coconut_flatten(" + lazy_list_handle(loc, tokens) + ")"
+        return "_coconut_flatten(" + make_lazy_list(loc, tokens, eager_names=True) + ")"
 
 
 chain_handle.ignore_one_token = True
@@ -600,13 +650,36 @@ def partial_op_item_handle(tokens):
     """Handle operator function implicit partials."""
     tok_grp, = tokens
     if "left partial" in tok_grp:
-        arg, op = tok_grp
+        _, arg, _, op, _ = tok_grp
         return "_coconut_partial(" + op + ", " + arg + ")"
     elif "right partial" in tok_grp:
-        op, arg = tok_grp
+        _, op, _, arg, _ = tok_grp
         return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
     else:
         raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
+
+
+def update_section_item(tokens):
+    """Get the (path, op, value) tuple that _coconut_update and _coconut_updater take for an update section,
+    where path is a tuple of steps, each either an attribute name or a one-element list of an index."""
+    path, op, value = tokens
+    internal_assert(op == "=" or op in update_op_funcs, "invalid update section operator", op)
+    steps = []
+    for step in path:
+        if isinstance(step, str):  # .attr
+            steps.append('"' + step + '"')
+        else:  # [index] or [index, ...]
+            indices = [index for index in step if index != ","]
+            if len(indices) == 1 and len(step) == 1:
+                steps.append("[" + indices[0] + "]")
+            else:
+                steps.append("[" + tuple_str_of(indices) + "]")
+    return "(" + tuple_str_of(steps) + ', "' + op + '", ' + value + ")"
+
+
+def update_section_handle(tokens):
+    """Process update sections (.<path> <op> <value>)."""
+    return "_coconut_updater(" + update_section_item(tokens) + ")"
 
 
 def partial_arr_concat_handle(tokens):
@@ -813,7 +886,7 @@ class Grammar(object):
         kwds = keydefaultdict(partial(base_keyword, explicit_prefix=colon))
         keyword = kwds.__getitem__
 
-        except_star_kwd = combine(keyword("except") + star)
+        except_star_kwd = fixto(keyword("except") + star, "except*")
         kwds["except"] = ~except_star_kwd + keyword("except")
         kwds["lambda"] = keyword("lambda") | fixto(keyword("\u03bb"), "lambda")
         kwds["operator"] = base_keyword("operator", explicit_prefix=colon, require_whitespace=True)
@@ -859,15 +932,26 @@ class Grammar(object):
         base_name = regex_item(base_name_regex)
 
         refname = Forward()
-        setname = Forward()
         expr_setname = Forward()
-        classname = Forward()
+        final_setname = Forward()
+        nonfinal_setname = Forward()
+        # classname and outer_setname define their vars in the outer scope
+        final_classname = Forward()
+        nonfinal_classname = Forward()
+        final_outer_setname = Forward()
+        nonfinal_outer_setname = Forward()
+
         name_ref = combine(Optional(backslash) + base_name)
+        final_setname_ref = keyword("final").suppress() + name_ref
+        setname = final_setname | nonfinal_setname
+        classname = final_classname | nonfinal_classname
+        outer_setname = final_outer_setname | nonfinal_outer_setname
         unsafe_name = combine(Optional(backslash.suppress()) + base_name)
 
         # use unsafe_name for dotted components since name should only be used for base names
         dotted_refname = condense(refname + ZeroOrMore(dot + unsafe_name))
         dotted_setname = condense(setname + ZeroOrMore(dot + unsafe_name))
+        dotted_outer_setname = condense(outer_setname + ZeroOrMore(dot + unsafe_name))
         unsafe_dotted_name = condense(unsafe_name + ZeroOrMore(dot + unsafe_name))
         must_be_dotted_name = condense(refname + OneOrMore(dot + unsafe_name))
 
@@ -930,22 +1014,32 @@ class Grammar(object):
         u_string = Forward()
         f_string = Forward()
         t_string = Forward()
+        d_string = Forward()
+        db_string = Forward()
+        df_string = Forward()
+        dt_string = Forward()
 
         bit_b = caseless_literal("b")
         raw_r = caseless_literal("r")
         unicode_u = caseless_literal("u", suppress=True)
         format_f = caseless_literal("f", suppress=True)
         template_t = caseless_literal("t", suppress=True)
+        dedent_d = caseless_literal("d", suppress=True)
 
         string = combine(Optional(raw_r) + string_item)
-        # Python 2 only supports br"..." not rb"..."
-        b_string = combine((bit_b + Optional(raw_r) | fixto(raw_r + bit_b, "br")) + string_item)
         # ur"..."/ru"..." strings are not suppored in Python 3
         u_string_ref = combine(unicode_u + string_item)
         f_string_tokens = combine((format_f + Optional(raw_r) | raw_r + format_f) + string_item)
         t_string_tokens = combine((template_t + Optional(raw_r) | raw_r + template_t) + string_item)
-        nonbf_string = string | u_string
-        nonb_string = nonbf_string | f_string | t_string
+        # d-string (PEP 822) dedented string variants
+        d_string_ref = combine(any_len_perm(raw_r, required=(dedent_d,)) + string_item)
+        db_string_ref = combine(any_len_perm(raw_r, required=(dedent_d, bit_b)) + string_item)
+        df_string_ref = combine(any_len_perm(raw_r, required=(dedent_d, format_f)) + string_item)
+        dt_string_ref = combine(any_len_perm(raw_r, required=(dedent_d, template_t)) + string_item)
+        # Python 2 only supports br"..." not rb"..."
+        b_string = combine((bit_b + Optional(raw_r) | fixto(raw_r + bit_b, "br")) + string_item) | db_string
+        nonbf_string = string | u_string | d_string
+        nonb_string = nonbf_string | f_string | t_string | df_string | dt_string
         any_string = nonb_string | b_string
         moduledoc = any_string + newline
         docstring = condense(moduledoc)
@@ -1023,6 +1117,9 @@ class Grammar(object):
         # for namedexpr locations only supported in Python 3.10
         new_namedexpr_test = Forward()
         comp_for = Forward()
+        match_comp_for = Forward()
+        normal_comp_expr = Forward()
+        match_comp_expr = Forward()
         comprehension_expr = Forward()
 
         typedef = Forward()
@@ -1032,6 +1129,13 @@ class Grammar(object):
         typedef_tuple = Forward()
         typedef_ellipsis = Forward()
         typedef_op_item = Forward()
+        unpack_typedef = Forward()
+        star_subscript = Forward()
+        typedef_star_subscript = Forward()
+        class_star_subscript = Forward()
+        star_unpack_typedef = Forward()
+        varargs_typedef = Forward()
+        kwargs_typedef = Forward()
 
         expr_lambdef = Forward()
         stmt_lambdef = Forward()
@@ -1052,7 +1156,9 @@ class Grammar(object):
         new_testlist_star_expr_ref = testlist_star_expr
 
         yield_from = Forward()
-        dict_comp = Forward()
+        normal_dict_comp = Forward()
+        match_dict_comp = Forward()
+        unpack_dict_comp = Forward()
         dict_literal = Forward()
         yield_classic = addspace(keyword("yield") + Optional(new_testlist_star_expr))
         yield_from_ref = keyword("yield").suppress() + keyword("from").suppress() + test
@@ -1061,9 +1167,14 @@ class Grammar(object):
             yield_from
             | yield_classic
         )
-        dict_comp_ref = lbrace.suppress() + (
-            test + colon.suppress() + test + comp_for
-            | invalid_syntax(dubstar_expr + comp_for, "dict unpacking cannot be used in dict comprehension")
+        normal_dict_comp_ref = test + colon.suppress() + test + comp_for
+        match_dict_comp_ref = test + colon.suppress() + test + match_comp_for
+        # PEP 798 dict unpacking in dict comprehensions
+        unpack_dict_comp_ref = dubstar.suppress() + expr + comp_for
+        dict_comp = lbrace.suppress() + (
+            normal_dict_comp
+            | match_dict_comp
+            | unpack_dict_comp
         ) + rbrace.suppress()
         dict_literal_ref = (
             lbrace.suppress()
@@ -1149,18 +1260,24 @@ class Grammar(object):
         )
         partialable_op = ~keyword("if") + (base_op_item | infix_op)
         partial_op_item_tokens = (
-            labeled_group(dot.suppress() + partialable_op + test_no_infix, "right partial")
-            | labeled_group(test_no_infix + partialable_op + dot.suppress(), "left partial")
+            # (the stored locations are used to check that the operand doesn't bind less tightly than the operator)
+            labeled_group(dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
+            | labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
         )
-        partial_op_item = attach(partial_op_item_tokens, partial_op_item_handle)
+        partial_op_item = Forward()
+        # (.<path> <op> <value>); like operator sections, these need their own parentheses
+        update_section_tokens = Forward()
+        update_section = attach(update_section_tokens, update_section_handle)
         op_item = (
             # must stay in exactly this order
             partial_op_item
+            | update_section
             | typedef_op_item
             | base_op_item
         )
 
         partial_op_atom_tokens = lparen.suppress() + partial_op_item_tokens + rparen.suppress()
+        update_section_atom_tokens = lparen.suppress() + update_section_tokens + rparen.suppress()
 
         partial_arr_concat_tokens = lbrack.suppress() + (
             labeled_group(dot.suppress() + multisemicolon + test_no_infix + rbrack.suppress(), "right arr concat partial")
@@ -1172,11 +1289,19 @@ class Grammar(object):
         arg_comma = comma | fixto(FollowedBy(rparen), "")
         setarg_comma = arg_comma | fixto(FollowedBy(colon), "")
         typedef_ref = setname + colon.suppress() + typedef_test + arg_comma
+        # *args: *Ts (PEP 646) and **kwargs: **TD (PEP 692)
+        star_unpack_typedef_ref = star.suppress() + typedef_test
+        varargs_typedef_ref = setname + colon.suppress() + (star_unpack_typedef | typedef_test) + arg_comma
+        unpack_typedef_ref = dubstar.suppress() + typedef_test
+        kwargs_typedef_ref = setname + colon.suppress() + (unpack_typedef | typedef_test) + arg_comma
         default = condense(equals + test)
-        unsafe_typedef_default_ref = setname + colon.suppress() + typedef_test + Optional(default)
+        # defaults for parameters (as opposed to keyword arguments in calls), which --pure checks
+        param_default = Forward()
+        param_default_ref = default
+        unsafe_typedef_default_ref = setname + colon.suppress() + typedef_test + Optional(param_default)
         typedef_default_ref = unsafe_typedef_default_ref + arg_comma
         tfpdef = condense(setname + arg_comma) | typedef
-        tfpdef_default = condense(setname + Optional(default) + arg_comma) | typedef_default
+        tfpdef_default = condense(setname + Optional(param_default) + arg_comma) | typedef_default
 
         star_sep_arg = Forward()
         star_sep_arg_ref = condense(star + arg_comma)
@@ -1193,6 +1318,8 @@ class Grammar(object):
         just_op = just_star | just_slash
 
         match = Forward()
+        many_match = Forward()
+
         args_list = (
             ~just_op
             + addspace(
@@ -1200,7 +1327,8 @@ class Grammar(object):
                     condense(
                         # everything here must end with arg_comma
                         tfpdef_default
-                        | (star | dubstar) + tfpdef
+                        | star + (condense(setname + arg_comma) | varargs_typedef)
+                        | dubstar + (condense(setname + arg_comma) | kwargs_typedef)
                         | star_sep_arg
                         | slash_sep_arg
                     )
@@ -1214,7 +1342,7 @@ class Grammar(object):
                 ZeroOrMore(
                     condense(
                         # everything here must end with setarg_comma
-                        expr_setname + Optional(default) + setarg_comma
+                        expr_setname + Optional(param_default) + setarg_comma
                         | (star | dubstar) + expr_setname + setarg_comma
                         | star_sep_setarg
                         | slash_sep_setarg
@@ -1275,11 +1403,16 @@ class Grammar(object):
         subscript_star_ref = star
         slicetest = Optional(test_no_chain)
         sliceop = condense(indexing_colon + slicetest)
+        # *Ts in subscripts in type annotations and class bases (compiled to Unpack[Ts] on < 3.11)
+        star_subscript_ref = star.suppress() + new_namedexpr_test
         subscript = condense(
             slicetest + sliceop + Optional(sliceop)
+            | typedef_star_subscript
+            | class_star_subscript
             | Optional(subscript_star) + new_namedexpr_test
         )
-        subscriptlist = itemlist(subscript, comma, suppress_trailing=False)
+        subscriptlist = Forward()
+        subscriptlist_ref = tokenlist(subscript, comma, suppress=False, suppress_trailing=False)
 
         # for .$[]
         slicetestgroup = Optional(test_no_chain, default="")
@@ -1290,6 +1423,18 @@ class Grammar(object):
             subscriptgroup_handle,
         )
         subscriptgrouplist = itemlist(subscriptgroup, comma)
+
+        # paths are attribute names (as strings) and indices (as groups)
+        update_section_index = Group(lbrack.suppress() + tokenlist(subscriptgroup, comma, suppress=False) + rbrack.suppress())
+        update_section_tokens <<= (
+            dot.suppress()
+            + Group(
+                (unsafe_name | update_section_index)
+                + ZeroOrMore(dot.suppress() + unsafe_name | update_section_index)
+            )
+            + (augassign | equals)
+            + test
+        )
 
         anon_namedtuple = Forward()
         maybe_typedef = Optional(colon.suppress() + typedef_test)
@@ -1340,7 +1485,7 @@ class Grammar(object):
         string_atom_ref = OneOrMore(nonb_string) | OneOrMore(b_string)
         fixed_len_string_tokens = OneOrMore(nonbf_string) | OneOrMore(b_string)
         f_string_atom = Forward()
-        f_string_atom_ref = ZeroOrMore(nonbf_string) + f_string + ZeroOrMore(nonb_string)
+        f_string_atom_ref = ZeroOrMore(nonbf_string) + (f_string | df_string) + ZeroOrMore(nonb_string)
 
         keyword_atom = any_keyword_in(const_vars)
         passthrough_atom = addspace(OneOrMore(passthrough_item))
@@ -1466,17 +1611,20 @@ class Grammar(object):
         simple_assign_ref = maybeparens(
             lparen,
             (
-                # refname if there's a trailer, setname if not
-                (refname | passthrough_atom) + OneOrMore(ZeroOrMore(complex_trailer) + OneOrMore(simple_trailer))
+                # refname (or any other atom) if there's a trailer, setname if not
+                atom + OneOrMore(ZeroOrMore(complex_trailer) + OneOrMore(simple_trailer))
                 | setname
                 | passthrough_atom
             ),
             rparen,
         )
+        # (an empty target unpacks an empty iterable; () isn't a valid target before Python 3.8, so it's always compiled to [])
+        empty_assign_item = fixto(lparen + rparen | lbrack + rbrack, "[]")
         base_assign_item = condense(
             simple_assign
             | lparen + assignlist + rparen
             | lbrack + assignlist + rbrack
+            | empty_assign_item
         )
         star_assign_item_ref = condense(star + base_assign_item)
         assign_item = base_assign_item | star_assign_item
@@ -1489,8 +1637,8 @@ class Grammar(object):
         expr_simple_assign_ref = maybeparens(
             lparen,
             (
-                # refname if there's a trailer, expr_setname if not
-                (refname | passthrough_atom) + OneOrMore(ZeroOrMore(complex_trailer) + OneOrMore(simple_trailer))
+                # refname (or any other atom) if there's a trailer, expr_setname if not
+                atom + OneOrMore(ZeroOrMore(complex_trailer) + OneOrMore(simple_trailer))
                 | expr_setname
                 | passthrough_atom
             ),
@@ -1500,31 +1648,63 @@ class Grammar(object):
             expr_simple_assign
             | lparen + expr_assignlist + rparen
             | lbrack + expr_assignlist + rbrack
+            | empty_assign_item
         )
         expr_star_assign_item_ref = condense(star + expr_base_assign_item)
         expr_assign_item = expr_base_assign_item | expr_star_assign_item
         expr_assignlist <<= itemlist(expr_assign_item, comma, suppress_trailing=False)
 
-        simple_assignlist = maybeparens(lparen, itemlist(simple_assign, comma, suppress_trailing=False), rparen)
+        # must be kept in sync with assignlist block above (but with unsafe_name)
+        unsafe_simple_assign = Forward()
+        unsafe_simple_assign_ref = maybeparens(
+            lparen,
+            (
+                # refname (or any other atom) if there's a trailer, unsafe_name if not
+                atom + OneOrMore(ZeroOrMore(complex_trailer) + OneOrMore(simple_trailer))
+                | unsafe_name
+                | passthrough_atom
+            ),
+            rparen,
+        )
+
+        # (for del, so it can have parenthesized and bracketed groups of targets, as in Python)
+        simple_assignlist = Forward()
+        simple_assignlist_item = condense(
+            simple_assign
+            | lparen + Optional(simple_assignlist) + rparen
+            | lbrack + Optional(simple_assignlist) + rbrack
+        )
+        simple_assignlist <<= itemlist(simple_assignlist_item, comma, suppress_trailing=False)
         typed_assign_stmt = Forward()
-        typed_assign_stmt_ref = simple_assign + colon.suppress() + typedef_test + Optional(equals.suppress() + test_expr)
-        basic_stmt = addspace(ZeroOrMore(assignlist + equals) + test_expr)
+        typed_assign_stmt_ref = (
+            # with assignment value, use simple_assign
+            #  (keeping any parentheses, since e.g. (x): int doesn't make x a local variable)
+            (condense(lparen + simple_assign + rparen) | simple_assign) + colon.suppress() + typedef_test + equals.suppress() + test_expr
+            # bare annotation, use unsafe_simple_assign
+            | (condense(lparen + unsafe_simple_assign + rparen) | unsafe_simple_assign) + colon.suppress() + typedef_test
+        )
+        basic_stmt = Forward()
+        basic_stmt_ref = addspace(ZeroOrMore(assignlist + equals) + test_expr)
 
         type_param = Forward()
         type_param_bound_op = lt_colon | colon | le
         type_var_name = stores_loc_item + setname
         type_param_constraint = lparen.suppress() + Group(tokenlist(typedef_test, comma, require_sep=True)) + rparen.suppress()
+        # PEP 696 type parameter defaults (kept with the "=" so the handler can find them)
+        type_param_default = equals + typedef_test
+        # (a TypeVarTuple's default is usually an unpacked tuple, but doesn't have to be)
+        type_var_tuple_default = equals + star.suppress() + typedef_test | fixto(equals, "=unstarred") + typedef_test
         type_param_ref = (
             # constraint must come before test
-            (type_var_name + type_param_bound_op + type_param_constraint)("TypeVar constraint")
-            | (type_var_name + Optional(type_param_bound_op + typedef_test))("TypeVar")
-            | (star.suppress() + type_var_name)("TypeVarTuple")
-            | (dubstar.suppress() + type_var_name)("ParamSpec")
+            (type_var_name + type_param_bound_op + type_param_constraint + Optional(type_param_default))("TypeVar constraint")
+            | (type_var_name + Optional(type_param_bound_op + typedef_test) + Optional(type_param_default))("TypeVar")
+            | (star.suppress() + type_var_name + Optional(type_var_tuple_default))("TypeVarTuple")
+            | (dubstar.suppress() + type_var_name + Optional(type_param_default))("ParamSpec")
         )
         type_params = Group(lbrack.suppress() + tokenlist(type_param, comma) + rbrack.suppress())
 
         type_alias_stmt = Forward()
-        type_alias_stmt_ref = keyword("type").suppress() + setname + Optional(type_params) + equals.suppress() + typedef_test
+        type_alias_stmt_ref = keyword("type").suppress() + outer_setname + Optional(type_params) + equals.suppress() + typedef_test
 
         await_expr = Forward()
         await_expr_ref = keyword("await").suppress() + atom_item
@@ -1533,7 +1713,9 @@ class Grammar(object):
         factor = Forward()
         unary = neg_minus | plus | tilde
 
-        power = condense(exp_dubstar + ZeroOrMore(unary) + await_item)
+        # (like Python, the right side of ** can itself use **, as in a**b**c)
+        power = Forward()
+        power <<= condense(exp_dubstar + ZeroOrMore(unary) + await_item + Optional(power))
         power_in_impl_call = Forward()
 
         impl_call_arg = condense((
@@ -1674,6 +1856,7 @@ class Grammar(object):
             | labeled_group(itemgetter_atom_tokens, "itemgetter") + pipe_op
             | labeled_group(attrgetter_atom_tokens, "attrgetter") + pipe_op
             | labeled_group(partial_op_atom_tokens, "op partial") + pipe_op
+            | labeled_group(update_section_atom_tokens, "update") + pipe_op
             | labeled_group(partial_arr_concat_tokens, "arr concat partial") + pipe_op
             | labeled_group(pipe_namedexpr_partial, "namedexpr") + pipe_op
             # expr must come at end
@@ -1686,6 +1869,7 @@ class Grammar(object):
             | labeled_group(itemgetter_atom_tokens, "itemgetter") + end_simple_stmt_item
             | labeled_group(attrgetter_atom_tokens, "attrgetter") + end_simple_stmt_item
             | labeled_group(partial_op_atom_tokens, "op partial") + end_simple_stmt_item
+            | labeled_group(update_section_atom_tokens, "update") + end_simple_stmt_item
             | labeled_group(partial_arr_concat_tokens, "arr concat partial") + end_simple_stmt_item
             | labeled_group(pipe_namedexpr_partial, "namedexpr") + end_simple_stmt_item
         )
@@ -1698,6 +1882,7 @@ class Grammar(object):
                 itemgetter_atom_tokens("itemgetter"),
                 attrgetter_atom_tokens("attrgetter"),
                 partial_op_atom_tokens("op partial"),
+                update_section_atom_tokens("update"),
                 partial_arr_concat_tokens("arr concat partial"),
                 pipe_namedexpr_partial("namedexpr"),
                 comp_pipe_expr("expr"),
@@ -1836,7 +2021,7 @@ class Grammar(object):
 
         unsafe_typedef_op_item = attach(base_op_item, typedef_op_item_handle)
 
-        unsafe_typedef_test, typedef_callable, _typedef_trailer, _typedef_or_expr, _typedef_tuple, _typedef_ellipsis, _typedef_op_item = disable_outside(
+        unsafe_typedef_test, typedef_callable, _typedef_trailer, _typedef_or_expr, _typedef_tuple, _typedef_ellipsis, _typedef_op_item, _typedef_star_subscript = disable_outside(
             test,
             unsafe_typedef_callable,
             unsafe_typedef_trailer,
@@ -1844,7 +2029,9 @@ class Grammar(object):
             unsafe_typedef_tuple,
             unsafe_typedef_ellipsis,
             unsafe_typedef_op_item,
+            star_subscript,
         )
+        typedef_star_subscript <<= _typedef_star_subscript
         typedef_trailer <<= _typedef_trailer
         typedef_or_expr <<= _typedef_or_expr
         typedef_tuple <<= _typedef_tuple
@@ -1855,12 +2042,17 @@ class Grammar(object):
             unsafe_typedef_test,
             unsafe_lambda_arrow,
         )
-        typedef_test <<= _typedef_test
+        typedef_test_ref = _typedef_test
         lambda_arrow <<= _lambda_arrow
 
         alt_ternary_expr = attach(keyword("if").suppress() + test_item + keyword("then").suppress() + test_item + keyword("else").suppress() + test, alt_ternary_handle)
+        # fast path for the very common case of a bare name followed by a delimiter,
+        #  which would otherwise have to go through every level of the expression grammar
+        #  (all of which just pass a single name through unchanged)
+        fast_name_test = refname + FollowedBy(regex_item(r"[,)\]}\n]"))
         test <<= (
-            typedef_callable
+            fast_name_test
+            | typedef_callable
             | lambdef
             # must come near end since it includes plain test_item
             | addspace(test_item + Optional(keyword("if") + test_item + keyword("else") + test))
@@ -1889,8 +2081,13 @@ class Grammar(object):
 
         classdef = Forward()
         decorators = Forward()
+        class_function_call_tokens, _class_star_subscript = disable_outside(
+            function_call_tokens,
+            star_subscript,
+        )
+        class_star_subscript <<= _class_star_subscript
         classlist = Group(
-            Optional(function_call_tokens)
+            Optional(class_function_call_tokens)
             + ~equals,  # don't match class destructuring assignment
         )
         class_suite = suite | attach(newline, class_suite_handle)
@@ -1913,10 +2110,24 @@ class Grammar(object):
         async_comp_for_ref = addspace(keyword("async") + base_comp_for)
         comp_for <<= base_comp_for | async_comp_for
         comp_if = addspace(keyword("if") + test_no_cond + Optional(comp_iter))
-        comp_iter <<= any_of(comp_for, comp_if)
-        comprehension_expr_ref = (
-            addspace(namedexpr_test + comp_for)
-            | invalid_syntax(star_expr + comp_for, "iterable unpacking cannot be used in comprehension")
+        # pattern-matching for clauses only get used if the target isn't a valid assignment target
+        comp_iter <<= any_of(comp_for, comp_if) | match_comp_for
+        match_comp_for_ref = Group(
+            Optional(keyword("match")).suppress()
+            + keyword("for").suppress()
+            + many_match
+            + keyword("in").suppress()
+            + comp_it_item
+        ) + Optional(comp_iter, default="")
+        match_comp_expr_ref = addspace(namedexpr_test + match_comp_for)
+        normal_comp_expr_ref = namedexpr_test + comp_for
+        # PEP 798 iterable unpacking in comprehensions
+        unpack_comp_expr = Forward()
+        unpack_comp_expr_ref = star.suppress() + expr + comp_for
+        comprehension_expr <<= (
+            normal_comp_expr
+            | match_comp_expr
+            | unpack_comp_expr
         )
 
         return_stmt = addspace(keyword("return") - Optional(new_testlist_star_expr))
@@ -1977,7 +2188,7 @@ class Grammar(object):
             - keyword("import").suppress() - from_import_names
         )
         import_stmt = Forward()
-        import_stmt_ref = from_import | basic_import
+        import_stmt_ref = Optional(keyword("lazy"), default="") + (from_import | basic_import)
 
         augassign_stmt = Forward()
         augassign_rhs = (
@@ -1997,19 +2208,25 @@ class Grammar(object):
             kwd_augassign
             | simple_kwd_assign
         )
-        global_stmt = addspace(keyword("global") + kwd_assign)
+        global_stmt = Forward()
+        global_stmt_ref = addspace(keyword("global") + kwd_assign)
         nonlocal_stmt = Forward()
         nonlocal_stmt_ref = addspace(keyword("nonlocal") + kwd_assign)
 
         del_stmt = addspace(keyword("del") - simple_assignlist)
 
         interior_name_match = labeled_group(setname, "var")
+        interior_capture_match = (
+            interior_name_match
+            | labeled_group(lparen.suppress() + match + rparen.suppress(), "paren")
+        )
         matchlist_anon_named_tuple_item = (
             Group(Optional(dot) + unsafe_name) + equals + match
             | Group(Optional(dot) + interior_name_match) + equals
         )
         matchlist_data_item = (
             matchlist_anon_named_tuple_item
+            | dubstar + match
             | Optional(star) + match
         )
         matchlist_data = Group(Optional(tokenlist(Group(matchlist_data_item), comma)))
@@ -2019,12 +2236,14 @@ class Grammar(object):
         match_check_equals_ref = equals
 
         match_dotted_name_const = Forward()
-        complex_number = condense(Optional(neg_minus) + number + (plus | sub_minus) + Optional(neg_minus) + imag_num)
+        # Python 3.15 allows a unary plus as well as a unary minus in literal patterns
+        match_number_sign = neg_minus | plus.suppress()
+        complex_number = condense(Optional(match_number_sign) + number + (plus | sub_minus) + Optional(match_number_sign) + imag_num)
         match_const = condense(
             (eq | match_check_equals).suppress() + negable_atom_item
             | string_atom
             | complex_number
-            | Optional(neg_minus) + number
+            | Optional(match_number_sign) + number
             | match_dotted_name_const
         )
         empty_const = fixto(
@@ -2051,18 +2270,18 @@ class Grammar(object):
         match_string = interleaved_tokenlist(
             # f_string_atom must come first
             f_string_atom("f_string") | fixed_len_string_tokens("string"),
-            interior_name_match("capture"),
+            interior_capture_match("capture"),
             plus,
             at_least_two=True,
         )("string_sequence")
         sequence_match = interleaved_tokenlist(
             (match_list | match_tuple)("literal"),
-            interior_name_match("capture"),
+            interior_capture_match("capture"),
             plus,
         )("sequence")
         iter_match = interleaved_tokenlist(
             (match_list | match_tuple | match_lazy)("literal"),
-            interior_name_match("capture"),
+            interior_capture_match("capture"),
             unsafe_dubcolon,
             at_least_two=True,
         )("iter")
@@ -2076,6 +2295,7 @@ class Grammar(object):
             lbrack.suppress() + matchlist_star + rbrack.suppress()
             | lparen.suppress() + matchlist_star + rparen.suppress()
         )("star")
+        lazy_star_match = (lbanana.suppress() + matchlist_star + rbanana.suppress())("lazy_star")
 
         base_match = Group(
             (negable_atom_item + arrow.suppress() + match)("view")
@@ -2085,6 +2305,7 @@ class Grammar(object):
             | (keyword("in").suppress() + negable_atom_item)("in")
             | iter_match
             | match_lazy("lazy")
+            | lazy_star_match
             | sequence_match
             | star_match
             | (lparen.suppress() + match + rparen.suppress())("paren")
@@ -2142,8 +2363,7 @@ class Grammar(object):
         )
 
         match <<= kwd_or_match
-
-        many_match = (
+        many_match <<= (
             labeled_group(matchlist_star, "star")
             | labeled_group(matchlist_tuple_items, "implicit_tuple")
             | match
@@ -2196,11 +2416,41 @@ class Grammar(object):
         cases_stmt = Forward()
         cases_stmt_ref = cases_stmt_co_syntax | cases_stmt_py_syntax
 
-        assert_stmt = addspace(
-            keyword("assert")
-            - (
-                lparen.suppress() + testlist + rparen.suppress() + end_simple_stmt_item
-                | testlist
+        # simple comparisons get better error messages, but only if re-evaluating
+        #  the operands to show their values can't have any side effects
+        assert_literal_operand = (
+            const_atom
+            | string_atom
+            | condense(neg_minus + num_atom)
+        )
+        assert_ref_operand = condense(
+            refname
+            + ZeroOrMore(
+                condense(dot + unsafe_name)
+                | condense(lbrack + (assert_literal_operand | refname) + rbrack)
+            )
+        )
+        assert_simple_operand = Group(
+            # literal must come first to properly parse string prefixes
+            assert_literal_operand("literal")
+            | assert_ref_operand("ref")
+        )
+        simple_assert_stmt = Forward()
+        simple_assert_stmt_ref = (
+            keyword("assert").suppress()
+            + assert_simple_operand
+            + comp_op
+            + assert_simple_operand
+            + end_simple_stmt_item
+        )
+        assert_stmt = (
+            simple_assert_stmt
+            | addspace(
+                keyword("assert")
+                - (
+                    lparen.suppress() + testlist + rparen.suppress() + end_simple_stmt_item
+                    | testlist
+                )
             )
         )
         if_stmt = condense(
@@ -2238,26 +2488,32 @@ class Grammar(object):
         except_clause = attach(keyword("except") + except_item, except_handle)
         except_star_clause = Forward()
         except_star_clause_ref = attach(except_star_kwd + except_item, except_handle)
+        finally_clause = Forward()
+        finally_clause_ref = keyword("finally") - suite
         try_stmt = condense(
             keyword("try") - suite + (
-                keyword("finally") - suite
+                finally_clause
                 | (
                     OneOrMore(except_clause - suite) - Optional(keyword("except") - suite)
                     | keyword("except") - suite
                     | OneOrMore(except_star_clause - suite)
-                ) - Optional(else_stmt) - Optional(keyword("finally") - suite)
+                ) - Optional(else_stmt) - Optional(finally_clause)
             )
         )
 
         with_item = addspace(test + Optional(keyword("as") + base_assign_item))
-        with_item_list = Group(maybeparens(lparen, tokenlist(with_item, comma), rparen))
+        with_item_list = Group(
+            # like Python 3.9+, parse 'with (a, b):' as two context managers rather than a tuple
+            lparen.suppress() + tokenlist(with_item, comma) + rparen.suppress() + FollowedBy(colon)
+            | maybeparens(lparen, tokenlist(with_item, comma), rparen)
+        )
         with_stmt_ref = keyword("with").suppress() + with_item_list + suite
         with_stmt = Forward()
 
         funcname_typeparams = Forward()
-        funcname_typeparams_tokens = dotted_setname + Optional(type_params)
+        funcname_typeparams_tokens = dotted_outer_setname + Optional(type_params)
         name_funcdef = condense(funcname_typeparams + parameters)
-        op_tfpdef = unsafe_typedef_default | condense(setname + Optional(default))
+        op_tfpdef = unsafe_typedef_default | condense(setname + Optional(param_default))
         op_funcdef_arg = setname | condense(lparen.suppress() + op_tfpdef + rparen.suppress())
         op_funcdef_name = unsafe_backtick.suppress() + funcname_typeparams + unsafe_backtick.suppress()
         op_funcdef_name_tokens = unsafe_backtick.suppress() + funcname_typeparams_tokens + unsafe_backtick.suppress()
@@ -2319,6 +2575,77 @@ class Grammar(object):
         where_item_ref = unsafe_simple_stmt_item
         where_stmt_ref = where_item + where_suite
 
+        # <lhs> = where:
+        #     <stmts>
+        #     <result expr>
+        block_where_item = Forward()
+        block_where_item_ref = Group(assignlist)
+        block_where_result = condense(new_testlist_star_expr + newline)
+        block_where_stmt = Forward()
+        block_where_stmt_ref = (
+            block_where_item
+            + equals.suppress()
+            + keyword("where").suppress()
+            + colon.suppress()
+            - newline.suppress()
+            - indent.suppress()
+            - Group(ZeroOrMore(~(stmt + dedent) + stmt))
+            - (
+                block_where_result
+                | invalid_syntax(stmt, "block where expected expression as last statement")
+            )
+            - dedent.suppress()
+        )
+
+        # match <value>:
+        #     case <pattern> [if <cond>]: <result expr>
+        #     case <pattern> [if <cond>]:
+        #         <stmts>
+        #         <result expr>
+        #     [else: <result expr or block as above>]
+        # (only allowed as <lhs> = match ..., return match ..., and def f(...) = match ...)
+        # (the result's newline is kept separate, since it can contain comments that need to
+        #  go after any type: ignore comment added to the result by the exhaustiveness check)
+        match_expr_result = testlist_star_expr + newline
+        match_expr_body = (
+            labeled_group(
+                newline.suppress()
+                - indent.suppress()
+                - Group(ZeroOrMore(~(stmt + dedent) + stmt))
+                - (
+                    match_expr_result
+                    | invalid_syntax(stmt, "match expression case expected expression as last statement")
+                )
+                - dedent.suppress(),
+                "block",
+            )
+            | labeled_group(match_expr_result, "expr")
+            | invalid_syntax(simple_stmt, "match expression case expected expression but got statement instead")
+        )
+        match_expr_case = Group(
+            keyword("case").suppress()
+            + stores_loc_item
+            + many_match
+            + match_guard
+            - colon.suppress()
+            - match_expr_body
+        )
+        match_expr_tokens = (
+            keyword("match").suppress()
+            + testlist_star_namedexpr
+            + colon.suppress()
+            + newline.suppress()
+            + indent.suppress()
+            - Group(OneOrMore(match_expr_case))
+            - Optional(keyword("else").suppress() - colon.suppress() - match_expr_body)
+            - dedent.suppress()
+        )
+        assign_match_expr_stmt = Forward()
+        assign_match_expr_stmt_ref = Group(assignlist) + equals.suppress() + match_expr_tokens
+        return_match_expr = Forward()
+        return_match_expr_ref = match_expr_tokens
+        return_match_expr_stmt = keyword("return").suppress() + return_match_expr
+
         implicit_return = (
             invalid_syntax(return_stmt, "assignment function expected expression as last statement but got return instead")
             | attach(new_testlist_star_expr, implicit_return_handle)
@@ -2331,11 +2658,14 @@ class Grammar(object):
             condense(implicit_return + newline)
             | implicit_return_where
         )
+        # the body of def f(...) = <body> when it starts on the same line
+        #  (match expressions must come first, since where statements would greedily parse match as a name)
+        implicit_return_suite = attach(return_match_expr | implicit_return_stmt, make_suite_handle)
 
         math_funcdef_body = condense(ZeroOrMore(~(implicit_return_stmt + dedent) + stmt) - implicit_return_stmt)
         math_funcdef_suite = (
             condense(newline - indent - math_funcdef_body - dedent)
-            | attach(implicit_return_stmt, make_suite_handle)
+            | implicit_return_suite
         )
         end_func_equals = return_typedef + equals.suppress() | fixto(equals, ":")
         math_funcdef = attach(
@@ -2355,13 +2685,48 @@ class Grammar(object):
                         - attach(math_funcdef_body, make_suite_handle)
                         - dedent.suppress()
                     )
-                    | attach(implicit_return_stmt, make_suite_handle)
+                    | implicit_return_suite
                 ),
                 join_match_funcdef,
             )
         )
 
         base_case_funcdef = Forward()
+        case_funcdef_case = Forward()
+        case_funcdef_case_ref = (
+            keyword("case").suppress()
+            + lparen.suppress()
+            + match_args_list
+            + match_guard
+            + rparen.suppress()
+            + (
+                colon.suppress()
+                + (
+                    newline.suppress()
+                    + indent.suppress()
+                    + attach(condense(OneOrMore(stmt)), make_suite_handle)
+                    + dedent.suppress()
+                    | attach(simple_stmt, make_suite_handle)
+                )
+                | equals.suppress()
+                + (
+                    (
+                        newline.suppress()
+                        + indent.suppress()
+                        + attach(math_funcdef_body, make_suite_handle)
+                        + dedent.suppress()
+                    )
+                    | implicit_return_suite
+                )
+            )
+        )
+        case_funcdef_type = Forward()
+        case_funcdef_type_ref = (
+            keyword("type").suppress()
+            + parameters
+            + return_typedef
+            + newline.suppress()
+        )
         base_case_funcdef_ref = (
             keyword("def").suppress()
             + Group(
@@ -2374,38 +2739,11 @@ class Grammar(object):
             - Optional(docstring)
             - Group(OneOrMore(
                 labeled_group(
-                    keyword("case").suppress()
-                    + lparen.suppress()
-                    + match_args_list
-                    + match_guard
-                    + rparen.suppress()
-                    + (
-                        colon.suppress()
-                        + (
-                            newline.suppress()
-                            + indent.suppress()
-                            + attach(condense(OneOrMore(stmt)), make_suite_handle)
-                            + dedent.suppress()
-                            | attach(simple_stmt, make_suite_handle)
-                        )
-                        | equals.suppress()
-                        + (
-                            (
-                                newline.suppress()
-                                + indent.suppress()
-                                + attach(math_funcdef_body, make_suite_handle)
-                                + dedent.suppress()
-                            )
-                            | attach(implicit_return_stmt, make_suite_handle)
-                        )
-                    ),
+                    case_funcdef_case,
                     "match",
                 )
                 | labeled_group(
-                    keyword("type").suppress()
-                    + parameters
-                    + return_typedef
-                    + newline.suppress(),
+                    case_funcdef_type,
                     "type",
                 )
             ))
@@ -2546,6 +2884,7 @@ class Grammar(object):
                 (unsafe_name + arg_comma.suppress())("name")
                 | (unsafe_name + equals.suppress() + test + arg_comma.suppress())("default")
                 | (star.suppress() + unsafe_name + arg_comma.suppress())("star")
+                | (star.suppress() + unsafe_name + colon.suppress() + typedef_test + arg_comma.suppress())("type star")
                 | (unsafe_name + colon.suppress() + typedef_test + equals.suppress() + test + arg_comma.suppress())("type default")
                 | (unsafe_name + colon.suppress() + typedef_test + arg_comma.suppress())("type")
             )) + rparen.suppress()
@@ -2581,6 +2920,29 @@ class Grammar(object):
             + match_data_args
             + data_inherit
             + data_suite
+        )
+
+        # case data blocks define a sum type whose variants are data types inheriting from it
+        case_data_variant = Forward()
+        case_data_variant_ref = keyword("case").suppress() + classname + data_args + data_suite
+        case_datadef = Forward()
+        case_datadef_ref = (
+            keyword("case").suppress()
+            + keyword("data").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + Optional(keyword("from").suppress() + testlist, default="")
+            + colon.suppress()
+            - newline.suppress()
+            - indent.suppress()
+            - Optional(docstring, default="")
+            - Group(OneOrMore(
+                # variants must come first so that case lines aren't parsed as statements
+                # (with locations so that line numbers can be kept accurate after reordering)
+                labeled_group(stores_loc_item + case_data_variant, "variant")
+                | labeled_group(stores_loc_item + stmt, "stmt")
+            ))
+            - dedent.suppress()
         )
 
         simple_decorator = condense(dotted_refname + Optional(function_call) + newline)("simple")
@@ -2622,6 +2984,7 @@ class Grammar(object):
             any_for_stmt,
             async_stmt,
             decoratable_data_stmt,
+            case_datadef,
             match_stmt,
             passthrough_stmt,
         )
@@ -2669,7 +3032,12 @@ class Grammar(object):
             compound_stmt
             | simple_stmt  # includes destructuring
             | cases_stmt  # must be after destructuring due to ambiguity
+            # match expressions must come before where statements, since
+            #  where statements would greedily parse match as a name
+            | assign_match_expr_stmt  # lhs = match <value>: <cases with results>
+            | return_match_expr_stmt  # return match <value>: <cases with results>
             | where_stmt  # slows down parsing when put before simple_stmt
+            | block_where_stmt  # lhs = where: <body with last stmt as result>
             # at the very end as a fallback case for the anything parser
             | anything_stmt
         )
@@ -2700,16 +3068,22 @@ class Grammar(object):
         brackets = originalTextFor(nestedExpr("[", "]", ignoreExpr=None))
         braces = originalTextFor(nestedExpr("{", "}", ignoreExpr=None))
 
-        unsafe_anything_stmt = originalTextFor(regex_item("[^\n]+\n+"))
-        unsafe_xonsh_command = originalTextFor(
-            (Optional(at) + dollar | bang)
-            + ~(lparen + rparen | lbrack + rbrack | lbrace + rbrace)
-            + any_of(
-                parens,
-                brackets,
-                braces,
-                unsafe_name,
-            )
+        unsafe_anything_stmt = attach(
+            originalTextFor(regex_item("[^\n]+\n+")),
+            collapse_non_syntactic_newlines_handle,
+        )
+        unsafe_xonsh_command = attach(
+            originalTextFor(
+                (Optional(at) + dollar | bang)
+                + ~(lparen + rparen | lbrack + rbrack | lbrace + rbrace)
+                + any_of(
+                    parens,
+                    brackets,
+                    braces,
+                    unsafe_name,
+                )
+            ),
+            collapse_non_syntactic_newlines_handle,
         )
         unsafe_xonsh_parser, _impl_call_ref = disable_inside(
             single_input - end_marker,
@@ -2736,6 +3110,7 @@ class Grammar(object):
         whitespace_regex = compile_regex(r"\s")
 
         def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
+        addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")
 
         yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio\.From)\b")
         yield_from_regex = compile_regex(r"\byield\s+from\b")
@@ -2744,13 +3119,33 @@ class Grammar(object):
         return_regex = compile_regex(r"\breturn\b")
 
         noqa_regex = compile_regex(r"\b[Nn][Oo][Qq][Aa]\b")
+        type_ignore_regex = compile_regex(r"\btype:\s*ignore\b")
+        word_regex = compile_regex(r"\w+")
+        temp_var_num_regex = compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
+        method_kind_decorator_regex = compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
+        assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
+        ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
+        ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
+
+        # --pure mode checks
+        funcdef_name_regex = compile_regex(r"\bdef\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")
+        mutable_default_regex = compile_regex(
+            r"=\s*(?:\[.*\]|\{.*\}|(?:_coconut\.)?(?:collections\.)?(?:list|dict|set|bytearray|deque|defaultdict|OrderedDict|Counter)\(.*\))\s*$",
+        )
+        mutating_method_call_regex = compile_regex(
+            r"^\(?[\w.\[\]'\"]+\.(?P<method>"
+            + "|".join(pure_mutating_methods)
+            + r")\)?\(.*\)\s*$",
+        )
 
         just_non_none_atom = StartOfStrGrammar(~keyword("None") + known_atom + end_marker)
 
         original_function_call_tokens = (
             lparen.suppress() + rparen.suppress()
             # we need to keep the parens here, since f(x for x in y) is fine but tail_call(f, x for x in y) is not
-            | condense(lparen + originalTextFor(comprehension_expr) + rparen)
+            #  (but we only check for a comprehension if there's a for in the line, since otherwise
+            #  we'd be fully parsing every argument list just to find out it isn't a comprehension)
+            | condense(lparen + FollowedBy(regex_item(r"[^\n]*\bfor\b")) + originalTextFor(comprehension_expr) + rparen)
             | attach(parens, strip_parens_handle)
         )
 
@@ -2865,10 +3260,19 @@ class Grammar(object):
             | fixto(end_of_line, "misplaced newline (maybe missing ':')")
         )
 
-        start_f_str_regex = compile_regex(r"\br?[ft]r?$")
-        start_f_str_regex_len = 4
+        start_f_str_regex = compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
+        start_f_str_regex_len = 5
+        yield_start_regex = compile_regex(r"\s*yield\b")
+        simple_name_regex = compile_regex(r"[^\W\d]\w*$", re.U)
+        # (e.g. import a.b after import a just binds a to the same module again)
+        reimport_line_regex = compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
+        type_checking_false_regex = compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*False[ \t]*(?:$|[\n;])", re.M)
+        # (matches up to the name being imported, from the start of a from typing import statement)
+        typing_import_regex = compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
 
-        end_f_str_expr = StartOfStrGrammar(combine(rbrace | colon | bang).leaveWhitespace())
+        # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
+        #  assignment expressions have to be parenthesized; :: is still Coconut's iterator chain operator though)
+        end_f_str_expr = StartOfStrGrammar(combine(rbrace | disambiguate_literal(":", ["::"]) | bang).leaveWhitespace())
 
         python_quoted_string = regex_item(
             # multiline strings must come first

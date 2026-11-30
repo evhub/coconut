@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Sphinx configuration file for the Coconut Programming Language.
 """
@@ -68,6 +68,13 @@ source_suffix = [".rst", ".md"]
 
 exclude_patterns = list(exclude_docs_dirs)
 
+# serve the condensed guide for AI coding assistants and the interactive tutorial at the root of the docs
+from interactive_tutorial import write_interactive_tutorial  # NOQA
+html_extra_path = [
+    "coconut/llms.txt",
+    write_interactive_tutorial("HELP.md", os.path.join("docs_extra", "interactive.html"), VERSION, bool(DEVELOP)),
+]
+
 default_role = "code"
 
 extensions = ["myst_parser"]
@@ -76,7 +83,7 @@ myst_enable_extensions = [
     "smartquotes",
 ]
 
-myst_heading_anchors = 4
+myst_heading_anchors = 5
 
 html_sidebars = {
     "**": [

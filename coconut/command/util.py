@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Fred Buchanan
+Authors: Evan Hubinger, Fred Buchanan, Claude
 License: Apache 2.0
 Description: Utility functions for the main command module.
 """
@@ -20,6 +20,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import sys
+import types
 import os
 import subprocess
 import shutil
@@ -56,6 +57,8 @@ from coconut.util import (
 from coconut.constants import (
     WINDOWS,
     CPYTHON,
+    kill_children_max_rounds,
+    kill_children_timeout,
     PY26,
     PY32,
     PY34,
@@ -93,6 +96,8 @@ from coconut.constants import (
     extra_pyright_args,
     pyright_config_file,
     tabideal,
+    code_exts,
+    comp_ext,
 )
 
 if PY26:
@@ -252,14 +257,26 @@ def kill_children():
         )
     else:
         parent = psutil.Process()
-        children = parent.children(recursive=True)
-        while children:
+        # keep going for a few rounds in case any children get respawned (e.g. by a
+        #  multiprocessing pool), but don't loop forever, since some children (e.g.
+        #  multiprocessing's resource tracker) ignore SIGTERM
+        for _ in range(kill_children_max_rounds):
+            children = parent.children(recursive=True)
+            if not children:
+                break
             for child in children:
                 try:
                     child.terminate()
                 except psutil.NoSuchProcess:
                     pass  # process is already dead, so do nothing
-            children = parent.children(recursive=True)
+            # waiting also reaps zombie children, which would otherwise still show up
+            _, still_alive = psutil.wait_procs(children, timeout=kill_children_timeout)
+            for child in still_alive:
+                try:
+                    child.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            psutil.wait_procs(still_alive, timeout=kill_children_timeout)
 
 
 def splitname(path):
@@ -611,6 +628,14 @@ def run_with_stack_size(stack_kbs, func, *args, **kwargs):
     return out[0]
 
 
+def stdin_is_tty():
+    """Determine whether stdin is an interactive terminal."""
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (ValueError, OSError):  # e.g. if stdin is closed
+        return False
+
+
 def proc_run_args(args=()):
     """Process args to use for coconut-run or the import hook."""
     args = list(args)
@@ -621,6 +646,57 @@ def proc_run_args(args=()):
         if not any(arg.startswith(run_arg_name) for arg in args):
             args.append(run_arg)
     return args
+
+
+def get_run_module_and_argv(args):
+    """If args starts with -m/--module, return (module, the args after the module), else None."""
+    if not args:
+        return None
+    arg = args[0]
+    if arg in ("-m", "--module"):
+        if len(args) < 2:
+            return None  # let argparse report the missing module
+        return args[1], args[2:]
+    if arg.startswith("--module="):
+        return arg[len("--module="):], args[1:]
+    if arg.startswith("-m") and not arg.startswith("--"):
+        return arg[len("-m"):], args[1:]
+    return None
+
+
+def find_module_source(module, search_dirs):
+    """Find the source path to compile to be able to run the given module with python -m.
+
+    That's the module's top-level package (so that its relative imports work), or the module
+    itself if it isn't in a package. Returns None for a Python module with no Coconut source
+    and raises CoconutException if the module can't be found in search_dirs."""
+    parts = module.split(".")
+    if not all(parts):
+        raise CoconutException("invalid module name " + repr(module))
+    module_exts = code_exts + (comp_ext,)
+    for search_dir in search_dirs:
+        module_path = os.path.join(search_dir, *parts)
+        module_file = None
+        for ext in module_exts:
+            if os.path.isfile(module_path + ext):
+                module_file = module_path + ext
+                break
+        # like Python, prefer a regular package over a module, but a module over a namespace package
+        is_package = os.path.isdir(module_path) and (
+            module_file is None
+            or any(os.path.isfile(os.path.join(module_path, "__init__" + ext)) for ext in module_exts)
+        )
+        if is_package or module_file is not None:
+            if is_package or len(parts) > 1:
+                return os.path.join(search_dir, parts[0])
+            elif os.path.splitext(module_file)[1] in code_exts:
+                return module_file
+            else:
+                return None
+    raise CoconutException(
+        "could not find module " + repr(module),
+        extra="-m/--module looks for modules in the current directory and sys.path, just like 'python -m'",
+    )
 
 
 def get_python_lib():
@@ -726,7 +802,8 @@ class Prompt(object):
             msg = more_prompt
         else:
             msg = main_prompt
-        if self.style is not None:
+        # only use prompt_toolkit if we're actually reading from a terminal
+        if self.style is not None and stdin_is_tty():
             internal_assert(prompt_toolkit is not None, "without prompt_toolkit cannot highlight style", self.style)
             try:
                 return self.prompt(msg)
@@ -773,7 +850,11 @@ class Runner(object):
         auto_compilation(on=interpreter_uses_auto_compilation, args=comp.get_cli_args() if comp else None)
         use_coconut_breakpoint(on=interpreter_uses_coconut_breakpoint)
         self.exit = exit
-        self.vars = self.build_vars(path, init=True)
+        # run code in a real __main__ module (installed while running code) so that things
+        #  defined in it can be pickled (e.g. for process_map) and found by name like normal
+        self.main_module = types.ModuleType(py_str("__main__"))
+        self.main_module.__dict__.update(self.build_vars(path, init=True))
+        self.vars = self.main_module.__dict__
         self.stored = [] if store else None
         if comp is not None:
             self.store(comp.getheader("package:0"))
@@ -797,6 +878,19 @@ class Runner(object):
                 if var not in dir(builtins):
                     init_vars[var] = None
         return init_vars
+
+    @contextmanager
+    def using_main_module(self):
+        """Install our __main__ module in sys.modules while running code in it."""
+        old_main = sys.modules.get("__main__")
+        sys.modules["__main__"] = self.main_module
+        try:
+            yield
+        finally:
+            if old_main is None:
+                sys.modules.pop("__main__", None)
+            else:
+                sys.modules["__main__"] = old_main
 
     def store(self, line):
         """Store a line."""
@@ -853,7 +947,8 @@ class Runner(object):
         result = None
         with self.handling_errors(all_errors_exit):
             if path is None:
-                result = run_func(code, self.vars)
+                with self.using_main_module():
+                    result = run_func(code, self.vars)
             else:
                 use_vars = self.build_vars(path)
                 try:

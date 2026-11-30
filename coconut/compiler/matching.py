@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Handles Coconut pattern-matching.
 """
@@ -46,7 +46,10 @@ from coconut.constants import (
     match_to_args_var,
     match_to_kwargs_var,
 )
-from coconut.util import noop_ctx
+from coconut.util import (
+    noop_ctx,
+    clean,
+)
 from coconut.compiler.grammar import split_args_list
 from coconut.compiler.util import (
     paren_join,
@@ -54,6 +57,7 @@ from coconut.compiler.util import (
     add_int_and_strs,
     ordered,
     tuple_str_of,
+    getline,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -133,12 +137,16 @@ class Matcher(object):
         "child_groups",
         "guards",
         "parent_names",
+        "old_rule_flags",
+        "hidden_from_type_checkers",
+        "is_child",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
         "sequence": lambda self: self.match_sequence,
         "implicit_tuple": lambda self: self.match_implicit_tuple,
         "lazy": lambda self: self.match_lazy,
+        "lazy_star": lambda self: self.match_lazy_star,
         "iter": lambda self: self.match_iter,
         "string_sequence": lambda self: self.match_string_sequence,
         "star": lambda self: self.match_star,
@@ -183,11 +191,28 @@ class Matcher(object):
         self.names = OrderedDict()  # ensures deterministic ordering of name setting code
         self.guards = []
         self.child_groups = []
+        self.old_rule_flags = []
+        self.hidden_from_type_checkers = False
+        self.is_child = False
         self.increment()
 
     def make_child(self):
         """Get an unregistered child matcher object."""
-        return Matcher(self.comp, self.original, self.loc, self.check_var, self.style, self.name_list, self.names)
+        child = Matcher(self.comp, self.original, self.loc, self.check_var, self.style, self.name_list, self.names)
+        child.is_child = True
+        return child
+
+    def all_names(self):
+        """Get the names that this matcher or any of its children might bind."""
+        names = list(self.names)
+        for children in self.child_groups:
+            if isinstance(children[0], str):
+                children = children[1:]
+            for child in children:
+                for name in child.all_names():
+                    if name not in names:
+                        names.append(name)
+        return names
 
     def branches(self, num_branches):
         """Create num_branches child matchers, one of which must match for the parent match to succeed."""
@@ -272,6 +297,39 @@ class Matcher(object):
     def add_guard(self, cond):
         """Adds cond as a guard."""
         self.guards.append(cond)
+
+    def add_old_rule_check(self, cond):
+        """Record that the checks just added only pass under Coconut's old,
+        deprecated sequence matching rules (not Python's PEP 634 rules) when cond is true.
+        If the overall match then succeeds, a deprecation warning is issued at runtime."""
+        flag_var = self.get_temp_var()
+        self.add_def(flag_var + " = " + cond)
+        self.old_rule_flags.append(flag_var)
+
+    def iter_children(self):
+        """Iterate over all child matchers."""
+        for children in self.child_groups:
+            if isinstance(children[0], str):
+                _, child = children
+                yield child
+            else:
+                for child in children:
+                    yield child
+
+    def uses_old_rules(self):
+        """Whether this matcher or any of its children might match using Coconut's old sequence matching rules."""
+        return bool(self.old_rule_flags) or any(child.uses_old_rules() for child in self.iter_children())
+
+    def old_rules_warning(self):
+        """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
+        base_line = clean(self.comp.reformat(getline(self.loc, self.original), ignore_errors=True)).strip()
+        message = (
+            "found deprecated non-Python pattern-matching behavior in '{line}':"
+            " a string was matched by a sequence pattern or a non-sequence iterable was matched by a star or tuple pattern,"
+            " which will no longer match in Coconut v4 for consistency with Python pattern-matching"
+            " (use a lazy list pattern like '(| x, *xs |)' to match any iterable or a string pattern like 'a + \",\" + b' to match strings)"
+        ).format(line=base_line)
+        return "_coconut.warnings.warn(" + self.comp.wrap_str_of(message) + ", _coconut_CoconutWarning)"
 
     def set_position(self, position):
         """Sets the if-statement position."""
@@ -447,7 +505,7 @@ if {assign_to} is _coconut_sentinel:
             self.match_in_args_kwargs(pos_only_match_args, match_args, args, kwargs, allow_star_args=star_arg is not None)
 
             if star_arg is not None:
-                self.match(star_arg, args + "[" + str(len(match_args)) + ":]")
+                self.match(star_arg, args + "[" + str(len(pos_only_match_args) + len(match_args)) + ":]")
 
             self.match_in_kwargs(kwd_only_match_args, kwargs)
 
@@ -812,6 +870,8 @@ if {assign_to} is _coconut_sentinel:
                 if len(seq_groups) == 3:
                     (front_gtype, front_match), mid_group, (back_gtype, back_match) = seq_groups
                     internal_assert(front_gtype == "capture" == back_gtype, "invalid sequence match middle groups", seq_groups)
+                    if "paren" in front_match or "paren" in back_match:
+                        raise CoconutDeferredSyntaxError("parenthesized match patterns cannot be used in sequence search patterns", self.loc)
                     mid_gtype, mid_contents = mid_group
 
                     if iter_match:
@@ -915,6 +975,8 @@ if {assign_to} is _coconut_sentinel:
 
         # abc check
         self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Sequence)")
+        # TODO: in Coconut v4, switch to PEP 634 rules and don't match strings here
+        self.add_old_rule_check("_coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
         # extract groups
         seq_type, seq_groups = self.proc_sequence_match(tokens)
@@ -942,6 +1004,8 @@ if {assign_to} is _coconut_sentinel:
 
         # abc check
         self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+        # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
+        self.add_old_rule_check("not _coconut.isinstance(" + item + ", _coconut.abc.Sequence) or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
         # match sequence
         temp_item_var = self.get_temp_var()
@@ -955,7 +1019,22 @@ if {assign_to} is _coconut_sentinel:
 
         # abc check
         self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+        # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
+        self.add_old_rule_check("not _coconut.isinstance(" + item + ", _coconut.abc.Sequence) or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
+        self.handle_star_sequence(tokens, item)
+
+    def match_lazy_star(self, tokens, item):
+        """Matches starred lazy list patterns."""
+        internal_assert(len(tokens) >= 1, "invalid lazy star match tokens", tokens)
+
+        # abc check
+        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+
+        self.handle_star_sequence(tokens, item)
+
+    def handle_star_sequence(self, tokens, item):
+        """Match the contents of a starred pattern against any iterable."""
         # extract groups
         _, seq_groups = self.proc_sequence_match(tokens)
 
@@ -1059,11 +1138,14 @@ if {assign_to} is _coconut_sentinel:
                 self.add_check(const + " in " + item)
 
     def split_data_or_class_matches(self, matches):
-        """Split data/class match tokens into pos_matches, name_matches, star_match."""
+        """Split data/class match tokens into pos_matches, name_matches, star_match, dubstar_match."""
         pos_matches = []
         name_matches = {}
         star_match = None
+        dubstar_match = None
         for match_arg in matches:
+            if dubstar_match is not None:
+                raise CoconutDeferredSyntaxError("double-starred arg must come last in data/class match", self.loc)
             # positional arg
             if len(match_arg) == 1:
                 match, = match_arg
@@ -1080,6 +1162,12 @@ if {assign_to} is _coconut_sentinel:
                 if name_matches:
                     raise CoconutDeferredSyntaxError("both starred arg and keyword arg in data/class match", self.loc)
                 star_match = match
+            # double-starred arg
+            elif len(match_arg) == 2 and match_arg[0] == "**":
+                _, match = match_arg
+                if star_match is not None:
+                    raise CoconutDeferredSyntaxError("both starred arg and double-starred arg in data/class match", self.loc)
+                dubstar_match = match
             # keyword arg
             else:
                 internal_assert(match_arg[1] == "=", "invalid keyword data/class match arg tokens", match_arg)
@@ -1105,7 +1193,27 @@ if {assign_to} is _coconut_sentinel:
                     raise CoconutDeferredSyntaxError("duplicate keyword arg {name!r} in data/class match".format(name=name), self.loc)
                 name_matches[name] = (match, strict)
 
-        return pos_matches, name_matches, star_match
+        return pos_matches, name_matches, star_match, dubstar_match
+
+    def match_rest_names(self, dubstar_match, item, match_args, num_pos_matches, name_matches):
+        """Match a double-starred data/class pattern against a dict of all the remaining match_args attributes."""
+        rest_var = self.get_temp_var()
+        attr_var = self.get_temp_var()
+        self.add_def(
+            "{rest_var} = _coconut.dict(({attr_var}, _coconut.getattr({item}, {attr_var})) for {attr_var} in {match_args}[{num_pos_matches}:]{name_filter})".format(
+                rest_var=rest_var,
+                attr_var=attr_var,
+                item=item,
+                match_args=match_args,
+                num_pos_matches=num_pos_matches,
+                name_filter=(
+                    " if " + attr_var + " not in " + tuple_str_of(name_matches, add_quotes=True)
+                    if name_matches else ""
+                ),
+            )
+        )
+        with self.down_a_level():
+            self.match(dubstar_match, rest_var)
 
     def match_class_attr(self, match, attr, item):
         """Match an attribute for a class match where attr is an expression that evaluates to the attribute name."""
@@ -1126,14 +1234,18 @@ if {assign_to} is _coconut_sentinel:
     def match_class(self, tokens, item):
         """Matches a class PEP-622-style."""
         cls_name, matches = tokens
-        pos_matches, name_matches, star_match = self.split_data_or_class_matches(matches)
+        pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
 
         self.add_check("_coconut.isinstance(" + item + ", " + cls_name + ")")
 
         self_match_matcher, other_cls_matcher = self.branches(2)
 
         # handle instances of _coconut_self_match_types
-        self_match_matcher.add_check("_coconut.type(" + item + ") in _coconut_self_match_types")
+        self_match_matcher.add_check("_coconut_type(" + item + ") in _coconut_self_match_types")
+        if cls_name not in self_match_types:
+            # only built-in types can be self-match types, so type checkers shouldn't consider this
+            #  (it would e.g. bind the whole object to the first positional pattern of a data type)
+            self_match_matcher.hidden_from_type_checkers = True
         if pos_matches:
             if len(pos_matches) > 1:
                 self_match_matcher.add_def(
@@ -1150,12 +1262,12 @@ raise _coconut.TypeError("too many positional args in class match (pattern requi
                 self_match_matcher.match(pos_matches[0], item)
 
         # handle all other classes
-        other_cls_matcher.add_check("not _coconut.type(" + item + ") in _coconut_self_match_types")
+        other_cls_matcher.add_check("not _coconut_type(" + item + ") in _coconut_self_match_types")
         match_args_var = other_cls_matcher.get_temp_var()
         other_cls_matcher.add_def(
             handle_indentation(
                 """
-{match_args_var} = _coconut.getattr({cls_name}, '__match_args__', ()) {type_any} {type_ignore}
+{match_args_var} = _coconut.getattr({cls_name}, '__match_args__', ()) {type_any}
 if not _coconut.isinstance({match_args_var}, _coconut.tuple):
     raise _coconut.TypeError("{cls_name}.__match_args__ must be a tuple")
 if _coconut.len({match_args_var}) < {num_pos_matches}:
@@ -1166,7 +1278,6 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
                 match_args_var=match_args_var,
                 num_pos_matches=len(pos_matches),
                 type_any=self.comp.wrap_comment(" type: _coconut.typing.Any"),
-                type_ignore=self.comp.type_ignore_comment(),
             )
         )
         with other_cls_matcher.down_a_level():
@@ -1196,10 +1307,20 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         # handle keyword args
         self.match_class_names(name_matches, item)
 
+        # handle double-starred arg
+        if dubstar_match is not None:
+            self.match_rest_names(
+                dubstar_match,
+                item,
+                "_coconut.getattr(" + cls_name + ", '__match_args__', ())",
+                len(pos_matches),
+                name_matches,
+            )
+
     def match_data(self, tokens, item):
         """Matches a data type."""
         cls_name, matches = tokens
-        pos_matches, name_matches, star_match = self.split_data_or_class_matches(matches)
+        pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
 
         self.add_check("_coconut.isinstance(" + item + ", " + cls_name + ")")
 
@@ -1212,46 +1333,67 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
                 )
             )
 
-        self.match_all_in(pos_matches, item)
+        # refutable sub-patterns get checked outside of the block where item is known to be
+        #  an instance of cls_name, so to let type checkers see that, give them a new name for it
+        #  (and do all the sub-pattern matching after that name has been defined)
+        sub_matches = pos_matches + [match for match, _ in name_matches.values()] + ([star_match] if star_match is not None else [])
+        if any("var" not in match for match in sub_matches):
+            narrowed_item = self.get_temp_var()
+            self.add_def(narrowed_item + " = " + item)
+            item = narrowed_item
+            sub_match_ctx = self.down_a_level()
+        else:
+            sub_match_ctx = noop_ctx()
 
-        if star_match is not None:
-            self.match(star_match, item + "[" + str(len(pos_matches)) + ":]")
+        with sub_match_ctx:
+            self.match_all_in(pos_matches, item)
 
-        # handle keyword args
-        self.match_class_names(name_matches, item)
+            if star_match is not None:
+                self.match(star_match, item + "[" + str(len(pos_matches)) + ":]")
 
-        # handle data types with defaults for some arguments
-        if star_match is None:
-            # use a def so we can type ignore it
-            temp_var = self.get_temp_var()
-            self.add_def(
-                (
-                    '{temp_var} ='
-                    ' _coconut.len({item}) <= _coconut.max({min_len}, _coconut.len({item}.__match_args__))'
-                    ' and _coconut.all('
-                    'i in _coconut.getattr({item}, "{data_defaults_var}", {{}})'
-                    ' and {item}[i] == _coconut.getattr({item}, "{data_defaults_var}", {{}})[i]'
-                    ' for i in _coconut.range({min_len}, _coconut.len({item}.__match_args__))'
-                    + (' if {item}.__match_args__[i] not in {name_matches}' if name_matches else '')
-                    + ') if _coconut.hasattr({item}, "__match_args__")'
-                    ' else _coconut.len({item}) == {min_len}'
-                    ' {type_ignore}'
-                ).format(
-                    item=item,
-                    temp_var=temp_var,
-                    data_defaults_var=data_defaults_var,
-                    min_len=len(pos_matches),
-                    name_matches=tuple_str_of(name_matches, add_quotes=True),
-                    type_ignore=self.comp.type_ignore_comment(),
+            # handle keyword args
+            self.match_class_names(name_matches, item)
+
+            # handle double-starred arg
+            if dubstar_match is not None:
+                self.match_rest_names(
+                    dubstar_match,
+                    item,
+                    "_coconut.getattr(" + item + ", '__match_args__', ())",
+                    len(pos_matches),
+                    name_matches,
                 )
-            )
-            with self.down_a_level():
-                self.add_check(temp_var)
+
+            # handle data types with defaults for some arguments
+            elif star_match is None:
+                # (MyPy doesn't narrow some types, e.g. fixed-length tuples, with hasattr, so __match_args__ goes through getattr)
+                temp_var = self.get_temp_var()
+                self.add_def(
+                    (
+                        '{temp_var} ='
+                        ' _coconut.len({item}) <= _coconut.max({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
+                        ' and _coconut.all('
+                        'i in _coconut.getattr({item}, "{data_defaults_var}", {{}})'
+                        ' and {item}[i] == _coconut.getattr({item}, "{data_defaults_var}", {{}})[i]'
+                        ' for i in _coconut.range({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
+                        + (' if _coconut.getattr({item}, "__match_args__")[i] not in {name_matches}' if name_matches else '')
+                        + ') if _coconut.hasattr({item}, "__match_args__")'
+                        ' else _coconut.len({item}) == {min_len}'
+                    ).format(
+                        item=item,
+                        temp_var=temp_var,
+                        data_defaults_var=data_defaults_var,
+                        min_len=len(pos_matches),
+                        name_matches=tuple_str_of(name_matches, add_quotes=True),
+                    )
+                )
+                with self.down_a_level():
+                    self.add_check(temp_var)
 
     def match_anon_named_tuple(self, tokens, item):
         """Matches an anonymous named tuple pattern."""
-        pos_matches, name_matches, star_match = self.split_data_or_class_matches(tokens)
-        internal_assert(not pos_matches and not star_match, "got invalid pos/star matches in anon named tuple pattern", (pos_matches, star_match))
+        pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(tokens)
+        internal_assert(not pos_matches and not star_match and not dubstar_match, "got invalid pos/star matches in anon named tuple pattern", (pos_matches, star_match, dubstar_match))
         self.add_check("_coconut.isinstance(" + item + ", tuple)")
         self.add_check("_coconut.len({item}) == {expected_len}".format(
             item=item,
@@ -1263,26 +1405,41 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         """Matches an ambiguous data or class match."""
         cls_name, matches = tokens
 
+        # built-in types like int can't be data types
+        if cls_name in self_match_types:
+            return self.match_class(tokens, item)
+
         is_data_result_var = self.get_temp_var()
+        # (the class goes through a temp var since otherwise pyright would narrow the
+        #  class itself to a tuple wherever is_data_result_var was true, even after the match)
+        cls_var = self.get_temp_var()
         self.add_def(
             handle_indentation(
                 """
-{is_data_result_var} = _coconut.getattr({cls_name}, "{is_data_var}", False) or _coconut.isinstance({cls_name}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_name}) {type_ignore}
+{cls_var} = {cls_name}
+{is_data_result_var} = _coconut.getattr({cls_var}, "{is_data_var}", False) or _coconut.isinstance({cls_var}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_var})
                 """,
             ).format(
                 is_data_result_var=is_data_result_var,
                 is_data_var=is_data_var,
                 cls_name=cls_name,
-                type_ignore=self.comp.type_ignore_comment(),
+                cls_var=cls_var,
             )
         )
 
         if_data, if_class = self.branches(2)
 
         if_data.add_check(is_data_result_var)
-        if_data.match_data(tokens, item)
-
         if_class.add_check("not " + is_data_result_var)
+
+        # type checkers can't tell which of these will be taken, and each is wrong (e.g. indexing
+        #  into a non-data class) for the other case, so only show them the one that should apply
+        if cls_name in self.comp.data_type_names:
+            if_class.hidden_from_type_checkers = True
+        else:
+            if_data.hidden_from_type_checkers = True
+
+        if_data.match_data(tokens, item)
         if_class.match_class(tokens, item)
 
     def match_paren(self, tokens, item):
@@ -1387,13 +1544,30 @@ except _coconut.Exception as _coconut_view_func_exc:
                 return get_handler(self)(tokens, item)
         raise CoconutInternalException("invalid pattern-matching tokens", tokens)
 
-    def out(self):
-        """Return pattern-matching code assuming check_var starts False."""
+    def out(self, old_rules_flag=None):
+        """Return pattern-matching code assuming check_var starts False.
+
+        If old_rules_flag is passed, this matcher is a child matcher, and old_rules_flag will be set to True
+        if this matcher succeeds using Coconut's old sequence matching rules. Otherwise, this matcher
+        is the top-level matcher and will issue a deprecation warning if it succeeds using those rules."""
         out = []
+        old_rule_flags = self.old_rule_flags[:]
+
+        # initialize our own old rules flags (they're only checked after they're set, but they're
+        #  set deep inside the checks, which type checkers might not see, e.g. due to TYPE_CHECKING guards)
+        for flag_var in self.old_rule_flags:
+            out.append(flag_var + " = False\n")
 
         # set match_set_name_vars to sentinels
         for name in self.names:
             out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
+
+        # type checkers can't tell that the names are always bound when the match succeeds,
+        #  so for them, the names start out bound (to _coconut_sentinel, which they see as Any)
+        if not self.is_child:
+            all_names = self.all_names()
+            if all_names:
+                out.append("if TYPE_CHECKING:\n" + openindent + "".join(name + " = _coconut_sentinel\n" for name in all_names) + closeindent)
 
         # match checkdefs setting check_var
         closes = 0
@@ -1412,6 +1586,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             # handle parameterized child groups
             if isinstance(children[0], str):
                 parameterization, child = children
+                child_flag = self.init_child_old_rules_flag(child, out, old_rule_flags)
                 out.append(
                     handle_indentation(
                         """
@@ -1426,23 +1601,27 @@ if {check_var}:
                     ).format(
                         check_var=self.check_var,
                         parameterization=parameterization,
-                        child_checks=child.out().rstrip(),
+                        child_checks=child.out(child_flag).rstrip(),
                     )
                 )
 
             # handle normal child groups
             else:
+                child_flags = [self.init_child_old_rules_flag(child, out, old_rule_flags) for child in children]
                 children_checks = "".join(
                     handle_indentation(
                         """
-if not {check_var}:
+if not {check_var}{hide_from_type_checkers}:
     {child_out}
                         """,
                         add_newline=True,
                     ).format(
                         check_var=self.check_var,
-                        child_out=child.out(),
-                    ) for child in children
+                        # hide the whole child, including everything checked after its first level
+                        #  (which can use names it defines), not just the child's first-level checks
+                        hide_from_type_checkers=" and not TYPE_CHECKING" if child.hidden_from_type_checkers else "",
+                        child_out=child.out(child_flag),
+                    ) for child, child_flag in zip(children, child_flags)
                 )
                 out.append(
                     handle_indentation(
@@ -1501,7 +1680,36 @@ if {check_var} and not ({guards}):
                 )
             )
 
+        # handle use of old sequence matching rules
+        if old_rule_flags:
+            out.append(
+                handle_indentation(
+                    """
+if {check_var} and ({old_rule_flags}):
+    {on_old_rules}
+                    """,
+                    add_newline=True,
+                ).format(
+                    check_var=self.check_var,
+                    old_rule_flags=" or ".join(old_rule_flags),
+                    on_old_rules=(
+                        self.old_rules_warning() if old_rules_flag is None
+                        else old_rules_flag + " = True"
+                    ),
+                )
+            )
+
         return "".join(out)
+
+    def init_child_old_rules_flag(self, child, out, old_rule_flags):
+        """If child might use old sequence matching rules, get a flag for it to set,
+        initialize that flag, and register it in old_rule_flags."""
+        if not child.uses_old_rules():
+            return None
+        child_flag = self.get_temp_var()
+        out.append(child_flag + " = False\n")
+        old_rule_flags.append(child_flag)
+        return child_flag
 
     def build(self, stmts=None, set_check_var=True, invert=False):
         """Construct code for performing the match then executing stmts."""

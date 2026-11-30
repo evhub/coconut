@@ -49,7 +49,8 @@ def join_lines(lines):
     for line in lines:
         if (
             line.startswith(mypy_silent_err_prefixes + mypy_silent_non_err_prefixes)
-            or any(infix in line for infix in mypy_err_infixes + mypy_non_err_infixes)
+            # (with --pretty, MyPy can wrap the message right after the infix, leaving no space after it)
+            or any(infix in line or line.rstrip().endswith(infix.rstrip()) for infix in mypy_err_infixes + mypy_non_err_infixes)
         ):
             if running:
                 yield running

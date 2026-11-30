@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Fred Buchanan
+Authors: Evan Hubinger, Fred Buchanan, Claude
 License: Apache 2.0
 Description: This file contains all the global constants used across Coconut.
 """
@@ -93,12 +93,13 @@ IPY = (
     and sys.version_info[:2] != (3, 7)
 )
 MYPY = (
-    PY39
+    # (MyPy 1.19, the last version to support Python 3.9, gets many of the built-in stubs' types wrong)
+    PY310
     and not WINDOWS
     and not PYPY
-    # TODO: disabled until MyPy supports PEP 695
-    and not PY312
 )
+LSP = PY39
+
 XONSH = (
     PY35
     and not (PYPY and PY39)
@@ -119,6 +120,7 @@ py_version_str = sys.version.split()[0]
 use_fast_pyparsing_reprs = get_bool_env_var("COCONUT_FAST_PYPARSING_REPRS", True)
 
 warn_on_multiline_regex = False
+warn_on_undefined_ParseResults_name = False
 
 default_whitespace_chars = " \t\f"  # the only non-newline whitespace Python allows
 
@@ -216,7 +218,18 @@ legal_indent_chars = " \t"  # the only Python-legal indent chars
 
 non_syntactic_newline = "\f"  # must be a single character
 
+lazy_get_func = "_coconut_lazy_get"
+
+# how many times to try to terminate child processes on exit (they can get respawned),
+#  and how long to wait for them to exit each time before killing them
+kill_children_max_rounds = 5
+kill_children_timeout = 3
+
+# how long the repr of a value shown in the error message of a failed assert can be
+max_assert_msg_repr_len = 1000
+
 # both must be in ascending order and must be unbroken with no missing 2 num vers
+#  and must be kept in sync with eols and targets below
 supported_py2_vers = (
     (2, 6),
     (2, 7),
@@ -235,6 +248,7 @@ supported_py3_vers = (
     (3, 12),
     (3, 13),
     (3, 14),
+    (3, 15),
 )
 
 # must be in ascending order and kept up-to-date with https://devguide.python.org/versions
@@ -247,6 +261,7 @@ py_vers_with_eols = (
     ("312", dt.datetime(2028, 11, 1)),
     ("313", dt.datetime(2029, 11, 1)),
     ("314", dt.datetime(2030, 11, 1)),
+    ("315", dt.datetime(2031, 11, 1)),
 )
 
 # must match supported vers above and must be replicated in DOCS
@@ -266,6 +281,7 @@ specific_targets = (
     "312",
     "313",
     "314",
+    "315",
 )
 pseudo_targets = {
     "universal": "",
@@ -290,6 +306,7 @@ none_coalesce_var = reserved_prefix + "_x"
 func_var = reserved_prefix + "_func"
 format_var = reserved_prefix + "_format"
 is_data_var = reserved_prefix + "_is_data"
+case_data_base_prefix = reserved_prefix + "_case_data_"
 custom_op_var = reserved_prefix + "_op"
 is_data_var = reserved_prefix + "_is_data"
 data_defaults_var = reserved_prefix + "_data_defaults"
@@ -374,6 +391,35 @@ in_place_op_funcs = {
     "..?**>=": "_coconut_forward_none_dubstar_compose",
 }
 
+# for update sections, (.<path> <op>= <value>), maps each augmented assignment operator
+#  to a function that computes the new value as (old, value) => old <op> value
+#  (these are evaluated in the header, so they can use anything defined there)
+update_op_funcs = {
+    "+=": "_coconut.operator.add",
+    "-=": "_coconut.operator.sub",
+    "*=": "_coconut.operator.mul",
+    "/=": "_coconut.operator.truediv",
+    "//=": "_coconut.operator.floordiv",
+    "%=": "_coconut.operator.mod",
+    "**=": "_coconut.operator.pow",
+    "@=": "_coconut_matmul",
+    "&=": "_coconut.operator.and_",
+    "|=": "_coconut.operator.or_",
+    "^=": "_coconut.operator.xor",
+    "<<=": "_coconut.operator.lshift",
+    ">>=": "_coconut.operator.rshift",
+    "??=": "_coconut_none_coalesce",
+    # like the :: operator, but without the laziness, since the value has already been evaluated
+    "::=": "lambda a, b: _coconut_flatten((a, b))",
+    "|>=": "_coconut_pipe",
+    "|*>=": "_coconut_star_pipe",
+    "|**>=": "_coconut_dubstar_pipe",
+    "<|=": "_coconut_back_pipe",
+    "<*|=": "_coconut_back_star_pipe",
+    "<**|=": "_coconut_back_dubstar_pipe",
+}
+update_op_funcs.update(in_place_op_funcs)
+
 op_func_protocols = {
     "add": "_coconut_SupportsAdd",
     "minus": "_coconut_SupportsMinus",
@@ -442,11 +488,13 @@ reserved_vars = (
     "case",
     "cases",
     "where",
+    "final",
     "addpattern",
     "then",
     "operator",
     "type",
     "copyclosure",
+    "lazy",
     "\u03bb",  # lambda
 )
 
@@ -577,11 +625,22 @@ new_to_old_stdlib = {
     "typing.Self": ("typing_extensions./Self", (3, 11)),
     "typing.TypeVarTuple": ("typing_extensions./TypeVarTuple", (3, 11)),
     "typing.Unpack": ("typing_extensions./Unpack", (3, 11)),
-    "typing.TypeForm": ("typing_extensions./TypeForm", (3, 14)),
+    "typing.override": ("typing_extensions./override", (3, 12)),
+    "typing.TypeAliasType": ("typing_extensions./TypeAliasType", (3, 12)),
+    "typing.get_original_bases": ("typing_extensions./get_original_bases", (3, 12)),
+    "collections.abc.Buffer": ("typing_extensions./Buffer", (3, 12)),
+    "typing.TypeIs": ("typing_extensions./TypeIs", (3, 13)),
+    "typing.ReadOnly": ("typing_extensions./ReadOnly", (3, 13)),
+    "typing.NoDefault": ("typing_extensions./NoDefault", (3, 13)),
+    "typing.get_protocol_members": ("typing_extensions./get_protocol_members", (3, 13)),
+    "typing.is_protocol": ("typing_extensions./is_protocol", (3, 13)),
+    "warnings.deprecated": ("typing_extensions./deprecated", (3, 13)),
+    "typing.TypeForm": ("typing_extensions./TypeForm", (3, 15)),
 }
 
 import_existing = {
     "typing": "_coconut.typing",
+    "numpy": "_coconut.numpy",
 }
 
 self_match_types = (
@@ -700,6 +759,12 @@ info_tabulation = 18  # offset for tabulated info messages
 rtfd_url = "http://coconut.readthedocs.io/en/" + version_tag
 tutorial_url = rtfd_url + "/HELP.html"
 documentation_url = rtfd_url + "/DOCS.html"
+ai_docs_url = rtfd_url + "/llms.txt"
+
+# comments added to the top of compiled files (so that, e.g., AI agents know to edit the source and how to write Coconut)
+generated_file_comment = "# This file was generated by the Coconut compiler; edit the Coconut source code rather than this file.\n"
+generated_file_from_source_comment = "# This file was compiled from {source} by the Coconut compiler; edit that file rather than this one.\n"
+coconut_guide_comment = "# For a guide to writing Coconut, see " + ai_docs_url + " (or run 'coconut --ai-docs').\n"
 
 new_issue_url = "https://github.com/evhub/coconut/issues/new"
 report_this_text = "(you should report this at " + new_issue_url + ")"
@@ -833,10 +898,13 @@ coconut_specific_builtins = (
     "cartesian_product",
     "multiset",
     "cycle",
+    "iterate",
+    "unfold",
     "windowsof",
     "and_then",
     "and_then_await",
     "async_map",
+    "py_bytes",
     "py_chr",
     "py_dict",
     "py_hex",
@@ -883,6 +951,59 @@ all_builtins = frozenset(
     + coconut_specific_builtins
     + coconut_exceptions
 )
+
+# in-place mutating methods of built-in types that --pure disallows calling as statements
+pure_mutating_methods = (
+    "append",
+    "extend",
+    "insert",
+    "remove",
+    "pop",
+    "popitem",
+    "clear",
+    "sort",
+    "reverse",
+    "update",
+    "setdefault",
+    "add",
+    "discard",
+    "difference_update",
+    "intersection_update",
+    "symmetric_difference_update",
+    "appendleft",
+    "extendleft",
+    "popleft",
+    "rotate",
+    "__setitem__",
+    "__delitem__",
+    "__setattr__",
+    "__delattr__",
+)
+
+# methods where --pure allows initializing attributes on self/cls
+pure_mutation_ok_methods = (
+    "__init__",
+    "__new__",
+    "__post_init__",
+    "__init_subclass__",
+    "__set_name__",
+    "__setstate__",
+)
+
+# builtins that are defined (so using them isn't an undefined name) but that are new
+#  or uncommon enough that assigning to them shouldn't warn about shadowing a builtin
+unshadow_checked_builtins = frozenset((
+    "override",  # Coconut's, which is fine to replace with typing.override
+    "frozendict",  # 3.15
+    "sentinel",  # 3.15
+    "ImportCycleError",  # 3.15
+    "PythonFinalizationError",  # 3.13
+    "exit",
+    "quit",
+    "copyright",
+    "credits",
+    "license",
+))
 
 magic_methods = (
     "__fmap__",
@@ -1021,6 +1142,10 @@ all_reqs = {
         "types-backports",
         ("typing", "py<35"),
     ),
+    "lsp": (
+        ("jedi", "py>=39"),
+        ("pyflakes", "py>=39"),
+    ),
     "watch": (
         "watchdog",
     ),
@@ -1063,7 +1188,7 @@ all_reqs = {
 
 # min versions are inclusive
 unpinned_min_versions = {
-    "cPyparsing": (2, 4, 7, 2, 4, 1),
+    "cPyparsing": (2, 4, 7, 2, 4, 4),
     ("pre-commit", "py3"): (4,),
     ("psutil", "py3"): (7,),
     "jupyter": (1, 1),
@@ -1075,27 +1200,28 @@ unpinned_min_versions = {
     "requests": (2, 32),
     ("xarray", "py310"): (2025,),
     ("dataclasses", "py==36"): (0, 8),
-    ("aenum", "py<34"): (3, 1, 16),
-    "pydata-sphinx-theme": (0, 16),
-    "myst-parser": (4,),
+    ("aenum", "py<34"): (3, 1, 17),
+    "pydata-sphinx-theme": (0, 24),
+    "myst-parser": (5,),
     "sphinxcontrib_applehelp": (2,),
     "sphinxcontrib_htmlhelp": (2,),
     "pyright": (1, 1),
+    ("pyflakes", "py>=39"): (3, 2),
     ("jupyter-console", "py>=37"): (6, 6),
     ("typing", "py<35"): (3, 10),
     ("ipykernel", "py>=310"): (7,),
     ("jedi", "py>=39"): (0, 19),
-    ("pygments", "py>=39"): (2, 19),
-    ("xonsh", "py311"): (0, 22),
+    ("pygments", "py>=39"): (2, 21),
+    ("xonsh", "py311"): (0, 25),
     ("async_generator", "py35"): (1, 10),
     ("tstr", "py310"): (0, 4),
     ("exceptiongroup", "py37;py<311"): (1,),
     ("ipython", "py>=311"): (9,),
     "py-spy": (0, 4),
     # whenever this is upgraded, it means we also need to add the new stuff to new_to_old_stdlib
-    ("typing_extensions", "py>=39"): (4, 15),
+    ("typing_extensions", "py>=39"): (4, 16),
     # if this breaks, instead of making it version-specific, just change the MYPY flag above
-    "mypy[python2]": (1, 19),
+    "mypy[python2]": (2, 4),
 }
 
 pinned_min_versions = {
@@ -1205,6 +1331,9 @@ classifiers = (
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Other",
     "Programming Language :: Other Scripting Engines",
     "Programming Language :: Python :: Implementation :: CPython",
@@ -1226,7 +1355,6 @@ search_terms = (
     "data types",
     "lambda",
     "lambdas",
-    "lazy",
     "evaluation",
     "lazy list",
     "lazy lists",
@@ -1282,7 +1410,7 @@ search_terms = (
 exclude_install_dirs = (
     os.path.join("coconut", "tests", "dest"),
     "docs",
-    "pyston",
+    "cpython",
     "pyprover",
     "bbopt",
     "coconut-prelude",
@@ -1290,6 +1418,9 @@ exclude_install_dirs = (
 exclude_docs_dirs = (
     ".pytest_cache",
     "README.*",
+    # instructions and skills for AI coding assistants, not documentation pages
+    ".claude",
+    "editors",
 )
 
 script_names = (
@@ -1316,9 +1447,11 @@ requests_sleep_times = (0, 0.1, 0.2, 0.3, 0.4, 1)
 # -----------------------------------------------------------------------------------------------------------------------
 
 # must be replicated in DOCS; must include --line-numbers for xonsh line number extraction
-coconut_kernel_kwargs = dict(target="sys", line_numbers=True, keep_lines=True, no_wrap=True)  # passed to Compiler.setup
+coconut_kernel_kwargs = dict(target="sys", line_numbers=True, keep_lines=True)  # passed to Compiler.setup
 
 icoconut_dir = os.path.join(base_dir, "icoconut")
+
+ai_docs_file = os.path.join(base_dir, "llms.txt")
 
 icoconut_custom_kernel_name = "coconut"
 icoconut_custom_kernel_dir = os.path.join(icoconut_dir, icoconut_custom_kernel_name)

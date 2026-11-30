@@ -133,7 +133,8 @@ __pypackages__/
 # Coconut
 /coconut/tests/dest/
 /docs/
-pyston/
+/docs_extra/
+cpython/
 pyprover/
 bbopt/
 coconut-prelude/
@@ -148,3 +149,6 @@ profile.svg
 profile.speedscope
 runtime_profile.svg
 runtime_profile.speedscope
+
+# Claude
+.claude/worktrees/

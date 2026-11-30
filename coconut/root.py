@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Basic Coconut constants and compatibility handling.
 """
@@ -23,7 +23,7 @@ import sys as _coconut_sys
 # VERSION:
 # -----------------------------------------------------------------------------------------------------------------------
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
 DEVELOP = False
@@ -73,20 +73,47 @@ def _coconut_wraps(base_func):
 '''
 
 # if a new assignment is added below, a new builtins import should be added alongside it
-_base_py3_header = r'''from builtins import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr
+_base_py3_header = r'''from builtins import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max, type
 py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_repr, py_min, py_max = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max
-_coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max = str, super, dict, min, max
+_coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_type = str, super, dict, min, max, type
 exec("_coconut_exec = exec")
+class _coconut_partial(_coconut_functools.partial):
+    __slots__ = ()
+    def __new__(cls, *args, **kwargs):
+        self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
+        self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
+        return self
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return _coconut.types.MethodType(self, obj)
+    @property
+    def __signature__(self):
+        return _coconut.inspect.signature(_coconut_functools.partial(self.func, *self.args, **self.keywords))
+    def __repr__(self):
+        return "functools.partial({0})".format(", ".join([_coconut.repr(self.func)] + [_coconut.repr(a) for a in self.args] + ["{0}={1}".format(k, _coconut.repr(v)) for k, v in self.keywords.items()]))
 '''
 
 # if a new assignment is added below, a new builtins import should be added alongside it
-_base_py2_header = r'''from __builtin__ import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, long
+_base_py2_header = r'''from __builtin__ import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, long, min, max, type
 py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_raw_input, py_xrange, py_repr, py_min, py_max = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, min, max
-_coconut_py_raw_input, _coconut_py_xrange, _coconut_py_int, _coconut_py_long, _coconut_py_print, _coconut_py_str, _coconut_py_super, _coconut_py_unicode, _coconut_py_repr, _coconut_py_dict, _coconut_py_bytes, _coconut_py_min, _coconut_py_max = raw_input, xrange, int, long, print, str, super, unicode, repr, dict, bytes, min, max
+_coconut_py_raw_input, _coconut_py_xrange, _coconut_py_int, _coconut_py_long, _coconut_py_print, _coconut_py_str, _coconut_py_super, _coconut_py_unicode, _coconut_py_repr, _coconut_py_dict, _coconut_py_bytes, _coconut_py_min, _coconut_py_max, _coconut_type = raw_input, xrange, int, long, print, str, super, unicode, repr, dict, bytes, min, max, type
 from collections import Sequence as _coconut_Sequence
 from future_builtins import *
 chr, str = unichr, unicode
 from io import open
+class _coconut_partial(_coconut_functools.partial):
+    __slots__ = ()
+    def __new__(cls, *args, **kwargs):
+        self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
+        self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
+        return self
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return _coconut.types.MethodType(self, obj, objtype)
+    def __repr__(self):
+        return "functools.partial({0})".format(", ".join([_coconut.repr(self.func)] + [_coconut.repr(a) for a in self.args] + ["{0}={1}".format(k, _coconut.repr(v)) for k, v in self.keywords.items()]))
 class object(object):
     __slots__ = ()
     def __ne__(self, other):
@@ -96,7 +123,7 @@ class object(object):
         if _coconut.hasattr(self, "__bool__"):
             got = self.__bool__()
             if not _coconut.isinstance(got, _coconut.bool):
-                raise _coconut.TypeError("__bool__ should return bool, returned " + _coconut.type(got).__name__)
+                raise _coconut.TypeError("__bool__ should return bool, returned " + _coconut_type(got).__name__)
             return got
         return True
 class int(_coconut_py_int):
@@ -110,7 +137,7 @@ class int(_coconut_py_int):
         def __eq__(cls, other):
             if other is _coconut_py_int or other is _coconut_py_long:
                 return True
-            return _coconut.type.__eq__(cls, other)
+            return _coconut_type.__eq__(cls, other)
         def __hash__(cls):
             return _coconut.hash(_coconut_py_int)
 class bytes(_coconut_py_bytes):
@@ -124,7 +151,7 @@ class bytes(_coconut_py_bytes):
         def __eq__(cls, other):
             if other is _coconut_py_bytes:
                 return True
-            return _coconut.type.__eq__(cls, other)
+            return _coconut_type.__eq__(cls, other)
         def __hash__(cls):
             return _coconut.hash(_coconut_py_bytes)
     def __new__(self, *args):
@@ -230,9 +257,9 @@ def repr(obj):
     import __builtin__
     try:
         __builtin__.repr = _coconut_repr
-        if isinstance(obj, _coconut_py_unicode):
+        if _coconut.isinstance(obj, _coconut_py_unicode):
             return _coconut_py_unicode(_coconut_py_repr(obj)[1:])
-        if isinstance(obj, _coconut_py_str):
+        if _coconut.isinstance(obj, _coconut_py_str):
             return "b" + _coconut_py_unicode(_coconut_py_repr(obj))
         return _coconut_py_unicode(_coconut_py_repr(obj))
     finally:
@@ -266,7 +293,7 @@ class _coconut_attrgetter(object):
             obj = _coconut.getattr(obj, name)
         return obj
     def __call__(self, obj):
-        if len(self.attrs) == 1:
+        if _coconut.len(self.attrs) == 1:
             return self._getattr(obj, self.attrs[0])
         return _coconut.tuple(self._getattr(obj, attr) for attr in self.attrs)
 _coconut_operator.attrgetter = _coconut_attrgetter
@@ -279,7 +306,7 @@ class _coconut_itemgetter(object):
     def __reduce__(self):
         return (self.__class__, self.items)
     def __call__(self, obj):
-        if len(self.items) == 1:
+        if _coconut.len(self.items) == 1:
             return obj[self.items[0]]
         return _coconut.tuple(obj[item] for item in self.items)
 _coconut_operator.itemgetter = _coconut_itemgetter
@@ -302,20 +329,20 @@ _coconut_operator.methodcaller = _coconut_methodcaller
 '''
 
 _below_py34_extras = '''def min(*args, **kwargs):
-    if len(args) == 1 and "default" in kwargs:
-        obj = tuple(args[0])
+    if _coconut.len(args) == 1 and "default" in kwargs:
+        obj = _coconut.tuple(args[0])
         default = kwargs.pop("default")
-        if len(obj):
+        if _coconut.len(obj):
             return _coconut_py_min(obj, **kwargs)
         else:
             return default
     else:
         return _coconut_py_min(*args, **kwargs)
 def max(*args, **kwargs):
-    if len(args) == 1 and "default" in kwargs:
-        obj = tuple(args[0])
+    if _coconut.len(args) == 1 and "default" in kwargs:
+        obj = _coconut.tuple(args[0])
         default = kwargs.pop("default")
-        if len(obj):
+        if _coconut.len(obj):
             return _coconut_py_max(obj, **kwargs)
         else:
             return default
@@ -486,5 +513,11 @@ _coconut.pickle = _pickle
 
 import os as _os
 _coconut.os = _os
+
+import types as _types
+_coconut.types = _types
+
+import inspect as _inspect
+_coconut.inspect = _inspect
 
 exec(_get_root_header())

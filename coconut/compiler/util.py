@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Utilities for use in the compiler.
 """
@@ -18,6 +18,7 @@ Description: Utilities for use in the compiler.
 #   - Targets
 #   - Parse Elements
 #   - Utilities
+#   - Extras
 
 # -----------------------------------------------------------------------------------------------------------------------
 # IMPORTS:
@@ -34,8 +35,9 @@ import inspect
 import __future__
 import itertools
 import weakref
+import warnings
 import datetime as dt
-from functools import partial, reduce
+from functools import reduce
 from collections import defaultdict
 from contextlib import contextmanager
 from pprint import pformat, pprint
@@ -70,13 +72,16 @@ from coconut._pyparsing import (
     _trim_arity,
     _ParseResultsWithOffset,
     line as _line,
+    lineno,
     all_parse_elements,
 )
 
+from coconut.root import _coconut_partial as partial
 from coconut.integrations import embed
 from coconut.util import (
     pickle,
     override,
+    clip,
     get_name,
     get_target_info,
     memoize,
@@ -117,6 +122,7 @@ from coconut.constants import (
     repeatedly_clear_incremental_cache,
     py_vers_with_eols,
     unwrapper,
+    strwrapper,
     incremental_cache_limit,
     incremental_mode_cache_successes,
     use_adaptive_any_of,
@@ -133,6 +139,15 @@ from coconut.exceptions import (
     CoconutException,
     CoconutInternalException,
     CoconutDeferredSyntaxError,
+)
+
+# cPyparsing calls os.path.commonprefix, which is deprecated on Python 3.15+, producing a deprecation
+#  warning for every parse (attributed to the parse calls in this module), so we silence those here
+warnings.filterwarnings(
+    "ignore",
+    message=r"os\.path\.commonprefix\(\) is deprecated",
+    category=DeprecationWarning,
+    module=r"coconut\.compiler\.util",
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -253,7 +268,7 @@ def evaluate_tokens(tokens, **kwargs):
         if isinstance(tokens, (str, bool)) or tokens is None:
             return tokens
 
-        elif isinstance(tokens, ComputationNode):
+        elif isinstance(tokens, (ComputationNode, SideEffectNode)):
             result = tokens.evaluate()
             if is_final and isinstance(result, ExceptionNode):
                 result.evaluate()
@@ -442,6 +457,20 @@ class DeferredNode(object):
     def evaluate(self):
         """Evaluate the deferred computation."""
         return unpack(self.tokens)
+
+
+class SideEffectNode(object):
+    """A node in the computation graph that performs a side effect when evaluated."""
+    __slots__ = ("result", "side_effect")
+
+    def __init__(self, result, side_effect):
+        self.result = result
+        self.side_effect = side_effect
+
+    def evaluate(self):
+        """Call the stored function to get the result."""
+        self.side_effect()
+        return self.result
 
 
 class ExceptionNode(object):
@@ -694,8 +723,29 @@ class StartOfStrGrammar(object):
         return self.grammar.setName(*args, **kwargs)
 
 
+# maps (id(grammar), for_scan, add_unpack) to (grammar, prepped grammar)
+_prepped_grammar_cache = {}
+
+
 def prep_grammar(grammar, for_scan, streamline=False, add_unpack=False):
-    """Prepare a grammar item to be used as the root of a parse."""
+    """Prepare a grammar item to be used as the root of a parse.
+
+    Results are cached, since preparing a grammar (especially with add_unpack,
+    which copies it) is expensive and the same root grammars are used repeatedly."""
+    if streamline:
+        return _prep_grammar(grammar, for_scan, streamline, add_unpack)
+    cache_key = (id(grammar), for_scan, add_unpack)
+    cached = _prepped_grammar_cache.get(cache_key)
+    # check identity in case the original grammar was garbage collected and its id reused
+    if cached is not None and cached[0] is grammar:
+        return cached[1]
+    prepped = _prep_grammar(grammar, for_scan, streamline, add_unpack)
+    _prepped_grammar_cache[cache_key] = (grammar, prepped)
+    return prepped
+
+
+def _prep_grammar(grammar, for_scan, streamline=False, add_unpack=False):
+    """Prepare a grammar item to be used as the root of a parse (uncached)."""
     if isinstance(grammar, StartOfStrGrammar):
         if for_scan:
             grammar = grammar.with_start_marker()
@@ -986,8 +1036,10 @@ assert _value_useful == -1, "value must end with usefullness obj"
 
 def maybe_copy_elem(item, name):
     """Copy the given grammar element if it's referenced somewhere else."""
-    item_ref_count = sys.getrefcount(item) if CPYTHON and not on_new_python else float("inf")
-    if isinstance(min_observed_ref_count, dict):
+    item_ref_count = sys.getrefcount(item) if CPYTHON else float("inf")
+    if on_new_python:
+        temp_grammar_item_ref_count = 1
+    elif isinstance(min_observed_ref_count, dict):
         temp_grammar_item_ref_count = min_observed_ref_count[name]
     else:
         temp_grammar_item_ref_count = min_observed_ref_count
@@ -1190,10 +1242,18 @@ def get_cache_items_for(original, only_useful=False, exclude_stale=True):
 def get_highest_parse_loc(original):
     """Get the highest observed parse location.
     Note that there's no point in filtering for successes/failures, since we always see both at the same locations."""
+    # this is called for every error and warning, so it avoids get_cache_items_for's per-item overhead,
+    #  and checks the location before doing a potentially expensive comparison of the original string
     highest_loc = 0
-    for lookup, _ in get_cache_items_for(original):
+    incremental = ParserElement._incrementalEnabled
+    for lookup, value in get_pyparsing_cache().items():
         loc = lookup[_lookup_loc]
-        if loc > highest_loc:
+        if loc <= highest_loc:
+            continue
+        # skip stale entries, as in get_cache_items_for
+        if incremental and value[_value_useful][0] >= 2:
+            continue
+        if lookup[_lookup_orig] == original:
             highest_loc = loc
     return highest_loc
 
@@ -1233,6 +1293,35 @@ def parse_elem_to_identifier(elem, validation_dict=None):
     if validation_dict is not None:
         validation_dict[identifier] = elem.__class__.__name__
     return identifier
+
+
+identifier_regex = re.compile(r"^[A-Za-z_]\w*$")
+
+
+def iter_identifiers(tokens):
+    """Iterate over all the identifier strings in the given (possibly nested) tokens."""
+    if isinstance(tokens, str):
+        if identifier_regex.match(tokens):
+            yield tokens
+    else:
+        for tok in tokens:
+            for ident in iter_identifiers(tok):
+                yield ident
+
+
+def validate_parse_elem_identifiers(validation_dict):
+    """Check that all the identifiers in the given validation_dict refer to the same kinds of parse elements.
+
+    Release builds don't save validation info (validation_dict is None), since a
+    cache is only used by the Coconut version that wrote it, which has the same grammar."""
+    if validation_dict is None:
+        return True
+    for identifier, elem_name in validation_dict.items():
+        if identifier < len(all_parse_elements):
+            maybe_elem = all_parse_elements[identifier]()
+            if maybe_elem is not None and maybe_elem.__class__.__name__ != elem_name:
+                return False
+    return True
 
 
 def identifier_to_parse_elem(identifier, validation_dict=None):
@@ -1359,7 +1448,7 @@ class Wrap(ParseElementEnhance):
                         if self.greedy:
                             if logger.tracing and not final_evaluate_tokens.enabled:
                                 logger.log_tag("cached_parse invalidated by", self)
-                            tokens = evaluate_tokens(tokens)
+                            tokens = ParseResults(evaluate_tokens(tokens))
                 if reparse and parse_loc is None:
                     raise CoconutInternalException("illegal double reparse in", self)
                 reparse = True
@@ -1375,7 +1464,10 @@ class Wrap(ParseElementEnhance):
 
 
 def manage(item, manager, include_in_packrat_context, greedy=True):
-    """Attach a manager to the given parse item."""
+    """Attach a manager to the given parse item.
+
+    include_in_packrat_context should be True if the manager changes whether a parse can succeed and False otherwise.
+    """
     return Wrap(item, manager, include_in_packrat_context=include_in_packrat_context, greedy=greedy)
 
 
@@ -1772,6 +1864,29 @@ def getline(loc, original):
     return _line(loc, original.replace(non_syntactic_newline, "\n"))
 
 
+def anchor_col(snippet_line, col, real_line):
+    """Convert col in snippet_line into the corresponding column in real_line, where
+    snippet_line is a (possibly reformatted) version of real_line."""
+    snippet_line = snippet_line.rstrip("\r\n")
+    if snippet_line == real_line:
+        return clip(col, 0, len(real_line))
+    snippet_contents = snippet_line.strip()
+    snippet_indent = len(snippet_line) - len(snippet_line.lstrip())
+    if not snippet_contents:
+        return clip(col, 0, len(real_line))
+    # find where the snippet's contents start in real_line (they will usually
+    #  only differ in their indentation, e.g. if real_line uses tabs)
+    if snippet_contents == real_line.strip():
+        contents_start = len(real_line) - len(real_line.lstrip())
+    else:
+        contents_start = real_line.find(snippet_contents)
+        if contents_start == -1:
+            return clip(col, 0, len(real_line))
+    if col < snippet_indent:
+        return clip(col, 0, contents_start)
+    return clip(col - snippet_indent + contents_start, 0, len(real_line))
+
+
 def powerset(items, min_len=0):
     """Return the powerset of the given items."""
     return itertools.chain.from_iterable(
@@ -1856,6 +1971,25 @@ def open_char_for(close_char):
 def ind_change(inputstr):
     """Determine the change in indentation level (num opens - num closes)."""
     return inputstr.count(openindent) - inputstr.count(closeindent)
+
+
+def defined_before_use(code, name, unless_def_has=None):
+    """Determine whether the given compiled block defines the given name at its top level
+    (with a def or an assignment) before anything in it refers to that name.
+
+    If unless_def_has is passed, a definition that includes it doesn't count."""
+    def_regex = compile_regex(r"(?:async\s+)?def\s+" + re.escape(name) + r"\s*\(|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)")
+    use_regex = compile_regex(r"\b" + re.escape(name) + r"\b")
+    level = 0
+    for line in code.splitlines(True):
+        content = line.lstrip(openindent + closeindent + " \t")
+        level += ind_change(line[:len(line) - len(content)])
+        if level == 0 and def_regex.match(content):
+            return unless_def_has is None or unless_def_has not in content
+        if use_regex.search(content):
+            return False
+        level += ind_change(content)
+    return False
 
 
 def tuple_str_of(items, add_quotes=False, add_parens=True):
@@ -2048,6 +2182,47 @@ def final_indentation_level(code):
     return level
 
 
+def strip_comments_and_join_lines(code, join_lines=True):
+    """Remove comments and line breaks outside of strings from the given expression.
+
+    Inside f-string replacement fields (as inside brackets), line breaks and comments
+    are insignificant (PEP 701), so this gives an equivalent single-line expression.
+    If not join_lines, only removes comments."""
+    out = []
+    i = 0
+    quote = None
+    while i < len(code):
+        c = code[i]
+        if quote is None:
+            if c == "#":
+                while i < len(code) and code[i] != "\n":
+                    i += 1
+            elif join_lines and c == "\\" and code[i + 1:i + 2] == "\n":
+                out.append(" ")
+                i += 2
+            elif join_lines and c in "\r\n":
+                out.append(" ")
+                i += 1
+            elif c in "'\"":
+                quote = c * 3 if code.startswith(c * 3, i) else c
+                out.append(quote)
+                i += len(quote)
+            else:
+                out.append(c)
+                i += 1
+        elif c == "\\":
+            out.append(code[i:i + 2])
+            i += 2
+        elif code.startswith(quote, i):
+            out.append(quote)
+            i += len(quote)
+            quote = None
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def interleaved_join(first_list, second_list):
     """Interleaves two lists of strings and joins the result.
 
@@ -2212,6 +2387,248 @@ def sub_all(inputstr, regexes, replacements):
     for key, regex in regexes.items():
         inputstr = regex.sub(lambda match: replacements[key], inputstr)
     return inputstr
+
+
+comp_clause_regex = re.compile(r"\b(async\s+for|for|in|if)\b")
+
+
+def has_nested_async_comp(elem, comp):
+    """Determine if the comprehension with the given element and clauses (both compiled) isn't
+    itself asynchronous but has an asynchronous comprehension nested inside it anywhere other
+    than its first iterable (which is evaluated outside of it), which requires Python 3.11."""
+    # find the comprehension's own clauses (those not inside any brackets)
+    depth = 0
+    last = 0
+    own_clauses = []
+    nested_async_locs = []
+    for match in comp_clause_regex.finditer(comp):
+        for c in comp[last:match.start()]:
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+        last = match.start()
+        kwd = match.group(1).split()[0]
+        if depth == 0:
+            own_clauses.append((kwd, match.start()))
+        elif kwd == "async":
+            nested_async_locs.append(match.start())
+    if any(kwd == "async" for kwd, _ in own_clauses):
+        return False
+    # the first iterable goes from the first own "in" to the next own clause
+    first_in = next((loc for kwd, loc in own_clauses if kwd == "in"), None)
+    first_iter_end = next((loc for kwd, loc in own_clauses if kwd != "in" and first_in is not None and loc > first_in), len(comp))
+    if any(not (first_in is not None and first_in < loc < first_iter_end) for loc in nested_async_locs):
+        return True
+    return any(match.group(1).startswith("async") for match in comp_clause_regex.finditer(elem))
+
+
+def split_at_top_level(text, seps, start=0, stop_at=None):
+    """Split text (from start) at the given separators where they're not inside any brackets.
+    Stops at the first stop_at character not inside any brackets (or the end), returning (parts, index of stop)."""
+    parts = []
+    depth = 0
+    part_start = start
+    i = start
+    while i < len(text):
+        c = text[i]
+        if depth == 0 and stop_at is not None and c in stop_at:
+            break
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and c in seps:
+            parts.append(text[part_start:i])
+            part_start = i + 1
+        i += 1
+    parts.append(text[part_start:i])
+    return parts, i
+
+
+def find_top_level_assign(text):
+    """Find the index of the first = in text that's an assignment (not ==, <=, etc.) and not inside any brackets, or -1."""
+    depth = 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif (
+            depth == 0
+            and c == "="
+            and text[i + 1:i + 2] != "="
+            and (i == 0 or text[i - 1] not in "=<>!:")
+        ):
+            return i
+    return -1
+
+
+def split_def_annotations(def_stmt):
+    """Get the (compiled) text of the parameter and return annotations of the given (compiled) def statement."""
+    # find the parameter list, skipping over any type parameters
+    _, params_start = split_at_top_level(def_stmt, (), stop_at="(")
+    if params_start >= len(def_stmt):
+        return []
+    params, params_end = split_at_top_level(def_stmt, ",", start=params_start + 1, stop_at=")")
+    annotations = []
+    for param in params:
+        param_match = re.match(r"\s*\**\s*\w+\s*:", param)
+        if param_match:
+            annotation = param[param_match.end():]
+            assign_index = find_top_level_assign(annotation)
+            if assign_index != -1:
+                annotation = annotation[:assign_index]
+            annotations.append(annotation)
+    rest = def_stmt[params_end + 1:].lstrip()
+    if rest.startswith("->"):
+        (return_annotation,), _ = split_at_top_level(rest, (), start=len("->"), stop_at=":")
+        annotations.append(return_annotation)
+    return annotations
+
+
+def get_annotation_names(annotation):
+    """Get the names that the given annotation (as Python source) looks up in its scope."""
+    import io
+    import keyword
+    import tokenize
+    # (on Python 2, unwrapping a string annotation gives a byte string, but io.StringIO needs unicode)
+    if not isinstance(annotation, str):
+        annotation = annotation.decode("utf-8")
+    try:
+        tokens = [
+            tok for tok in tokenize.generate_tokens(io.StringIO(annotation.strip()).readline)
+            if tok[0] not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
+        ]
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return []
+    names = []
+    for i, tok in enumerate(tokens):
+        if (
+            tok[0] == tokenize.NAME
+            # (None, True, and False aren't keywords on Python 2)
+            and not keyword.iskeyword(tok[1])
+            and tok[1] not in ("None", "True", "False")
+            # attributes
+            and not (i > 0 and tokens[i - 1][1] == ".")
+            # keyword arguments
+            and not (i + 1 < len(tokens) and tokens[i + 1][1] == "=")
+            and tok[1] not in names
+        ):
+            names.append(tok[1])
+    return names
+
+
+def add_stmt_to_end_of_block(block, stmt):
+    """Add the given statement to the end of the given (compiled) indented block."""
+    end_index = block.rfind(closeindent)
+    internal_assert(end_index != -1, "invalid block", block)
+    before_end = block[:end_index]
+    if not before_end.endswith("\n"):
+        before_end += "\n"
+    return before_end + stmt + "\n" + block[end_index:]
+
+
+def is_same_bracket_level(original, loc1, loc2):
+    """Check if loc2 is inside the same brackets as loc1 (and not nested any deeper), e.g. two type parameters in the same list."""
+    depth = 0
+    for c in original[loc1:loc2]:
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def same_line(original, loc1, loc2):
+    """Check if two locations are on the same line in the original string."""
+    return lineno(loc1, original) == lineno(loc2, original)
+
+
+class AssociativeFlattener(ast.NodeTransformer):
+    """Flatten nested uses of associative operations in compiled code (and, or, function composition,
+    and :: chains), so that code that only differs in how those are grouped compares equal."""
+    zero_dump = ast.dump(ast.parse("0", mode="eval").body)
+    false_dump = ast.dump(ast.parse("False", mode="eval").body)
+
+    @staticmethod
+    def is_call_to(node, func_name):
+        """Whether node is a call to the function with the given name with at least one positional argument."""
+        return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == func_name and bool(node.args)
+
+    def visit_BoolOp(self, node):
+        self.generic_visit(node)
+        values = []
+        for value in node.values:
+            if isinstance(value, ast.BoolOp) and type(value.op) is type(node.op):
+                values.extend(value.values)
+            else:
+                values.append(value)
+        node.values = values
+        return node
+
+    def chain_thunks(self, node):
+        """Get the list of thunks in the given :: chain, or None if it isn't one."""
+        if not self.is_call_to(node, "_coconut_flatten"):
+            return None
+        reiterable = node.args[0]
+        if not self.is_call_to(reiterable, "_coconut_reiterable") or not isinstance(reiterable.args[0], ast.GeneratorExp):
+            return None
+        generators = reiterable.args[0].generators
+        if len(generators) != 1 or not isinstance(generators[0].iter, ast.Tuple):
+            return None
+        return generators[0].iter.elts
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        # function composition: _coconut_base_compose(f, (g, stars, none_aware), ...)
+        if self.is_call_to(node, "_coconut_base_compose"):
+            first = node.args[0]
+            # (backward composition nests in the first position)
+            args = list(first.args) if self.is_call_to(first, "_coconut_base_compose") else [first]
+            for arg in node.args[1:]:
+                if (
+                    isinstance(arg, ast.Tuple)
+                    and len(arg.elts) == 3
+                    and self.is_call_to(arg.elts[0], "_coconut_base_compose")
+                    and ast.dump(arg.elts[1]) == self.zero_dump
+                    and ast.dump(arg.elts[2]) == self.false_dump
+                ):
+                    inner_args = arg.elts[0].args
+                    args.append(ast.Tuple(elts=[inner_args[0], arg.elts[1], arg.elts[2]], ctx=ast.Load()))
+                    args.extend(inner_args[1:])
+                else:
+                    args.append(arg)
+            node.args = args
+        # :: chains: _coconut_flatten(_coconut_reiterable(_coconut_func() for _coconut_func in (thunk, ...)))
+        thunks = self.chain_thunks(node)
+        if thunks is not None:
+            new_thunks = []
+            for thunk in thunks:
+                inner_thunks = self.chain_thunks(thunk.body) if isinstance(thunk, ast.Lambda) else None
+                if inner_thunks is None:
+                    new_thunks.append(thunk)
+                else:
+                    new_thunks.extend(inner_thunks)
+            thunks[:] = new_thunks
+        return node
+
+
+def is_atomic_source(code):
+    """Determine whether the given (preprocessed) Coconut code is definitely a single atom
+    (a name, number, string, or bracketed expression, plus any attribute accesses, calls, and
+    subscripts), such that no operator could bind more tightly to part of it."""
+    depth = 0
+    for c in code.strip():
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and not (c.isalnum() or c in "_.$" + strwrapper + unwrapper):
+            return False
+    return True
 
 
 # -----------------------------------------------------------------------------------------------------------------------

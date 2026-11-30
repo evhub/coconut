@@ -1,0 +1,258 @@
+"""Tests that Coconut's compiled code never looks up builtins (or Coconut's built-ins) by name.
+
+Everything at the top of this file shadows every builtin and Coconut built-in in this module's
+namespace with an object that fails loudly when it's used, so anything defined after that only
+works if the code Coconut generates for it gets them through _coconut instead (which is what makes
+code like `len = 5; [1, 2] + xs = [1, 2, 3]` work). Note that this means that the code below can't
+use any builtins or Coconut built-ins by name itself, only syntax.
+
+(In package mode, this only tests the code generated for this file, since the header is imported
+from __coconut__; with --standalone, the header is in this file, so it tests the header too.)
+"""
+
+import builtins as _builtins_module
+
+# (everything here needs real builtins, so it has to come before the shadowing)
+_shadowed_names = [
+    _name
+    # (globals() is copied first, since comprehensions add their variables to it on Python 2)
+    for _name in dir(_builtins_module) + list(globals())
+    # (before Python 3.9, assert statements themselves look up AssertionError by name)
+    if not _name.startswith("_") and _name not in ("True", "False", "None", "TYPE_CHECKING", "AssertionError")
+]
+_AssertionError = AssertionError
+_module_globals = globals()
+# (Coconut built-ins that the tests below call through these names, to test the code they run)
+_builtin_Expected, _builtin_MatchError, _builtin_safe_call, _builtin_memoize, _builtin_cycle, _builtin_count, _builtin_fmap, _builtin_flatten, _builtin_collectby, _builtin_lift = (
+    Expected, MatchError, safe_call, memoize, cycle, count, fmap, flatten, collectby, lift
+)
+
+
+class _Shadowed:
+    """Stands in for a shadowed builtin, failing loudly whenever it's used."""
+    def __init__(self, name):
+        self._name = name
+    def _fail(self, *args, **kwargs):
+        raise _AssertionError("Coconut's compiled code used the shadowed builtin " + self._name)
+    __call__ = __getitem__ = __iter__ = __len__ = __bool__ = __nonzero__ = __eq__ = __hash__ = _fail
+    def __getattr__(self, attr):
+        self._fail()
+    def __repr__(self):
+        return "<shadowed builtin " + self._name + ">"
+
+
+for _name in _shadowed_names:
+    _module_globals[_name] = _Shadowed(_name)
+
+
+# Everything below here can only use syntax, not builtins or Coconut built-ins.
+
+data Point(x, y)
+data Vec(*xs)
+data Positive(n):
+    def is_positive(self) = self.n > 0
+
+case data Shape:
+    case Circle(r)
+    case Square(s)
+
+import typing
+
+class Holder:
+    count: Point? = None
+    dotted: typing.Any
+    def __init__(self, value):
+        self.value = value
+    def doubled(self) = self.value * 2
+    def method(self, x) = self.value + x
+
+def Holder.dotted(self) = self.value - 1
+
+match def only_one(1) = 1
+
+match def classify(0) = "zero"
+addpattern def classify(Point(x, y)) = "point"
+addpattern def classify([head] + tail) = "seq"
+addpattern def classify(_) = "other"
+
+case def area:
+    case(Circle(r)) = 3 * r * r
+    case(Square(s)) = s * s
+
+def tail_recursive(n, acc=0) = acc if n == 0 else tail_recursive(n - 1, acc + n)
+def mutual_a(n) = "done" if n == 0 else mutual_b(n - 1)
+def mutual_b(n) = mutual_a(n)
+
+def gen():
+    yield 1
+    yield from (|2, 3|)
+
+match def kwonly(a, *args, k=1, **kwargs) = (a, args, k, kwargs)
+
+def annotated(p: Point) -> Point = p
+
+lazy import json
+
+final FINAL_VALUE = 10
+
+# (annotations here can only use names defined in this file, since --no-wrap evaluates them eagerly)
+data Typed(x: Holder, y: Holder? = None)
+
+
+def shadowed_builtins_test() -> bool:
+    """Run Coconut features with every builtin shadowed."""
+    # destructuring assignment
+    [1, 2] + xs = [1, 2, 3]
+    assert xs == [3]
+    match (a, *mid, z) = [1, 2, 3, 4]
+    assert (a, mid, z) == (1, [2, 3], 4)
+    {"k": v, **rest} = {"k": 1, "j": 2}
+    assert v == 1 and rest == {"j": 2}
+    "pre" + suffix = "prefix"
+    assert suffix == "fix"
+    (| first, second |) = (|1, 2|)
+    assert (first, second) == (1, 2)
+
+    # match statements
+    match [1, (2, 3), {"k": 4}, Point(5, 6), "abc", Vec(7, 8)]:
+        case [w, (x, y), {"k": d}, Point(x=e, y=f), "a" + g, Vec(*vs)] if w == 1:
+            assert (w, x, y, d, e, f, g, vs) == (1, 2, 3, 4, 5, 6, "bc", (7, 8))
+        case _:
+            assert False
+    match Point(1, 2):
+        case Point(1, _) | Point(_, 1) as p:
+            assert p == Point(1, 2)
+    match 5:
+        case Point(_, _):
+            assert False
+        case n if n > 3:
+            assert n == 5
+    match [1, 2, 3]:
+        case [*init, last]:
+            assert (init, last) == ([1, 2], 3)
+    match Positive(3):
+        case Positive(n) if Positive(n).is_positive():
+            assert n == 3
+    match {"a": [1, {"b": 2}]}:
+        case {"a": [1, {"b": inner}]}:
+            assert inner == 2
+
+    # pattern-matching functions
+    assert classify(0) == "zero"
+    assert classify(Point(1, 2)) == "point"
+    assert classify([1, 2]) == "seq"
+    assert classify("") == "other"
+    assert area(Circle(2)) == 12
+    assert area(Square(3)) == 9
+
+    # match expressions
+    def describe(shape) = match shape:
+        case Circle(r): "circle " + f"{r}"
+        case Square(s): "square " + f"{s}"
+    assert describe(Circle(1)) == "circle 1"
+    assert describe(Square(2)) == "square 2"
+
+    # data types and update sections
+    p = Point(1, 2)
+    assert p |> (.x = 10) == Point(10, 2)
+    assert p |> (.y += 1) == Point(1, 3)
+    assert p._replace(x=0) == Point(0, 2)
+    holder = Holder(1)
+    assert Typed(holder) == Typed(holder, None)
+    assert Vec(1, 2).xs == (1, 2)
+    assert Circle(1) != Square(1)
+
+    # pipes, composition, and partials
+    add = (+)
+    assert 1 |> add$(2) == 3
+    assert (1, 2) |*> add == 3
+    assert {"x": 1, "y": 2} |**> Point == Point(1, 2)
+    inc = (x) => x + 1
+    double = (x) => x * 2
+    assert 3 |> inc ..> double == 8
+    assert 3 |> double <.. inc == 8
+    assert (inc .. double)(3) == 7
+    assert add$(?, 10)(1) == 11
+    assert None |?> inc is None
+    assert 1 |?> inc == 2
+    assert [1, 2] |> .[0] == 1
+    assert Holder(1) |> .method(2) == 3
+    assert Holder(3) |> .doubled() == 6
+    assert Holder(3).dotted() == 2
+    assert (1 `add` 2) == 3
+    assert (in)(1, [1]) and (not in)(1, [2])
+
+    # None-aware operators
+    nothing = None
+    assert nothing ?? 5 == 5
+    assert nothing?.attr is None
+    assert Holder(1)?.value == 1
+
+    # iterators
+    chained = (|1, 2|) :: (|3|) :: [4]
+    assert [*chained] == [1, 2, 3, 4]
+    assert [*((|1, 2, 3, 4|)$[1:3])] == [2, 3]
+    assert (|1, 2, 3|)$[0] == 1
+    assert [*gen()] == [1, 2, 3]
+    assert [*(x * 2 for x in (|1, 2|))] == [2, 4]
+
+    # literals
+    assert s{1, 1} == {1}
+    assert m{1, 1} == m{1, 1}
+    assert {**{"a": 1}, **{"b": 2}} == {"a": 1, "b": 2}
+    two = 2
+    assert 3 two == 6
+    assert f"{p!r}" == "Point(x=1, y=2)"
+
+    # functions
+    assert tail_recursive(100) == 5050
+    assert mutual_a(10) == "done"
+    assert kwonly(1, 2, k=3, j=4) == (1, (2,), 3, {"j": 4})
+    base = 1
+    copyclosure def adder(x) = x + base
+    base = 100
+    assert adder(2) == 3
+    assert (def (x) -> x + 1)(1) == 2
+    assert ((x) => x * 3)(2) == 6
+    assert annotated(p) == p
+    assert json.dumps(1) == "1"
+    assert FINAL_VALUE == 10
+
+    # Coconut built-ins (called through other names, since their names are shadowed)
+    assert s{_builtin_Expected(1)} == s{_builtin_Expected(1)}
+    assert _builtin_safe_call((x) => x + 1, 1) == _builtin_Expected(2)
+    assert _builtin_safe_call((x) => 1 // x, 0).error is not None
+    memoized = _builtin_memoize()((x) => x * 2)
+    assert memoized(2) == 4 == memoized(2)
+    rec_memoized = _builtin_memoize(_builtin_memoize.RECURSIVE)((x) => x * 3)
+    assert rec_memoized(2) == 6
+    assert [*_builtin_cycle((|1, 2|), 2)] == [1, 2, 1, 2]
+    assert _builtin_cycle([1]).count(1) > 1000
+    assert [*(_builtin_count()$[:3])] == [0, 1, 2]
+    assert _builtin_fmap((x) => x + 1, [1, 2]) == [2, 3]
+    assert [*_builtin_flatten([[1], [2, 3]])] == [1, 2, 3]
+    assert _builtin_collectby((x) => x % 2, [1, 2, 3]) == {1: [1, 3], 0: [2]}
+    assert _builtin_lift(add)(inc, double)(3) == 10
+    assert [1, 2 ;; 3, 4] == [[1, 2], [3, 4]]
+    try:
+        only_one(2)
+    except _builtin_MatchError as err:
+        assert "pattern-matching failed" in err.message
+    else:
+        assert False
+
+    # where
+    result = where:
+        base = 2
+        base * 3
+    assert result == 6
+
+    # assertion messages (which compile to a call that shows the operands)
+    try:
+        assert two == 3
+    except _AssertionError as err:
+        assert "two" in err.args[0]
+    else:
+        assert False
+
+    return True

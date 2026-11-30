@@ -13,9 +13,9 @@ def non_py26_test() -> bool:
     assert test["a"] == 1
     exec("a = 2", globals(), test)
     assert test["a"] == 2
-    test: dict = {}
-    exec("b = mod(5, 3)", globals(), test)
-    assert test["b"] == 2
+    test2: dict = {}
+    exec("b = mod(5, 3)", globals(), test2)
+    assert test2["b"] == 2
     assert 5 .bit_length() == 3
     assert 5 .imag == 0
     return True
@@ -45,7 +45,7 @@ def py3_spec_test() -> bool:
     for xs in [
         py_zip((x for x in range(5)), (x for x in range(10))),
         py_map((,), (x for x in range(5)), (x for x in range(10))),
-    ]:  # type: ignore
+    ]:
         assert list(xs) == list(zip(range(5), range(5)))
         assert list(xs) == [] if sys.version_info >= (3,) else list(zip(range(5), range(5)))
     py_xs = py_map((.+1), range(5))
@@ -70,7 +70,7 @@ def py33_spec_test() -> bool:
 def py36_spec_test(tco: bool) -> bool:
     """Tests for any py36+ version."""
     from dataclasses import dataclass
-    from typing import Any, Literal
+    from typing import \Any, Literal  # \Any to suppress overwriting
 
     outfile = StringIO()
 
@@ -107,13 +107,13 @@ def py36_spec_test(tco: bool) -> bool:
             name -> PrintLine(f'Hello {name}!',
                                    Return(None))
         )
-    )  # type: ignore
+    )
 
     if tco:
-        p = PrintLine('', Return(None))  # type: ignore
+        p = PrintLine('', Return(None))
         for _ in range(10000):
-            p = PrintLine('', p)  # type: ignore
-        p.interpret()  # type: ignore
+            p = PrintLine('', p)
+        p.interpret()
 
         assert outfile.getvalue() == "\n" * 10001
 
@@ -123,10 +123,10 @@ def py36_spec_test(tco: bool) -> bool:
     class HasPSpec[**P]
     assert HasPSpec `issubclass` object
 
-    data D1[T](x: T, y: T)  # type: ignore
+    data D1[T](x: T, y: T)
     assert D1(10, 20).y == 20
 
-    data D2[T <: int[]](xs: T)  # type: ignore
+    data D2[T <: int[]](xs: T)
     assert D2((10, 20)).xs == (10, 20)
 
     def myid[ T ]( x : T ) -> T = x
@@ -175,7 +175,7 @@ def py36_spec_test(tco: bool) -> bool:
 def py37_spec_test() -> bool:
     """Tests for any py37+ version."""
     import asyncio, typing, typing_extensions
-    assert py_breakpoint  # type: ignore
+    assert callable(py_breakpoint)
     ns: typing.Dict[str, typing.Any] = {}
     exec("""async def toa(it):
     for x in it:
@@ -188,11 +188,36 @@ def py37_spec_test() -> bool:
     l: typing.List[int] = []
     range(10) |> toa |> fmap$(l.append) |> aconsume |> asyncio.run
     assert l == list(range(10))
-    class HasVarGen[*Ts]  # type: ignore
+    class HasVarGen[*Ts]
     assert HasVarGen `issubclass` object
     assert typing.Protocol is typing_extensions.Protocol
     assert_raises((def -> raise ExceptionGroup("derp", [Exception("herp")])), ExceptionGroup)
     assert_raises((def -> raise BaseExceptionGroup("derp", [BaseException("herp")])), BaseExceptionGroup)
+
+    # update sections on dataclasses
+    import dataclasses
+    @dataclasses.dataclass(frozen=True)
+    class Item:
+        name: str
+        tags: typing.List[str] = dataclasses.field(default_factory=list)
+    @dataclasses.dataclass
+    class Inventory:
+        owner: str
+        items: typing.List[Item]
+        count: int = 0
+        def __post_init__(self):
+            if self.count < 0:
+                raise ValueError("negative count")
+    inv = Inventory("me", [Item("a")])
+    new_inv = inv |> (.items[0].tags += ["x"]) |> (.count += 2) |> (.owner = "you")
+    assert new_inv == Inventory("you", [Item("a", ["x"])], 2)
+    assert inv == Inventory("me", [Item("a")], 0)
+    assert_raises(-> inv |> (.count -= 1), ValueError)
+    # (since __post_init__ could check intermediate values, updates on dataclasses aren't merged)
+    assert_raises(-> inv |> (.count -= 1) |> (.count += 2), ValueError)
+    assert inv |> (.count += 2) |> (.count -= 1) == Inventory("me", [Item("a")], 1)
+    assert [Item("a"), Item("b")] |> map$(.name *= 2) |> list == [Item("aa"), Item("bb")]
+    assert_raises(-> inv |> (.[0] = "you"), TypeError)
     return True
 
 
@@ -236,5 +261,50 @@ def py310_spec_test() -> bool:
     assert template5.interpolations[0].value == 1
     assert template5.interpolations[1].value == 2
     assert template5.interpolations[2].value == 3
+
+    # dt-string (PEP 822 + t-string) tests
+    dt_name = "World"
+    dt_template = dt"""
+        Hello, {dt_name}!
+        """
+    assert type(dt_template).__name__ == "Template"
+    assert dt_template.strings == ("Hello, ", "!\n")
+    assert len(dt_template.interpolations) == 1
+    assert dt_template.interpolations[0].value == "World"
+
+    # dt-string prefix permutations: td
+    td_template = td"""
+        Hello, {dt_name}!
+        """
+    assert type(td_template).__name__ == "Template"
+    assert td_template.strings == ("Hello, ", "!\n")
+    assert td_template.interpolations[0].value == "World"
+
+    # dt-string prefix permutations: dtr/drt/tdr/trd/rdt/rtd
+    dtr_template = dtr"""
+        Hello\n, {dt_name}!
+        """
+    assert type(dtr_template).__name__ == "Template"
+    assert dtr_template.strings == ("Hello\\n, ", "!\n")
+    drt_template = drt"""
+        Hello\n, {dt_name}!
+        """
+    assert drt_template.strings == ("Hello\\n, ", "!\n")
+    tdr_template = tdr"""
+        Hello\n, {dt_name}!
+        """
+    assert tdr_template.strings == ("Hello\\n, ", "!\n")
+    trd_template = trd"""
+        Hello\n, {dt_name}!
+        """
+    assert trd_template.strings == ("Hello\\n, ", "!\n")
+    rdt_template = rdt"""
+        Hello\n, {dt_name}!
+        """
+    assert rdt_template.strings == ("Hello\\n, ", "!\n")
+    rtd_template = rtd"""
+        Hello\n, {dt_name}!
+        """
+    assert rtd_template.strings == ("Hello\\n, ", "!\n")
 
     return True

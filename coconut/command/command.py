@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Fred Buchanan, Noah Lipsyc, Ishaan Verma
+Authors: Evan Hubinger, Fred Buchanan, Noah Lipsyc, Ishaan Verma, Claude, Bortlesboat
 License: Apache 2.0
 Description: The Coconut command-line utility.
 """
@@ -25,6 +25,9 @@ import time
 import shutil
 import random
 import sysconfig
+import re
+import json
+import subprocess
 from contextlib import contextmanager
 from subprocess import CalledProcessError
 
@@ -54,6 +57,8 @@ from coconut.constants import (
     icoconut_default_kernel_names,
     icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
+    icoconut_custom_kernel_dir,
+    ai_docs_file,
     icoconut_old_kernel_names,
     exit_chars,
     verbose_mypy_args,
@@ -103,15 +108,31 @@ from coconut.command.util import (
     invert_mypy_arg,
     run_with_stack_size,
     proc_run_args,
+    get_run_module_and_argv,
+    find_module_source,
     get_python_lib,
     update_pyright_config,
 )
 from coconut.compiler.util import (
     should_indent,
     get_target_info_smart,
+    extract_line_num_from_comment,
 )
 from coconut.compiler.header import gethash
 from coconut.command.cli import arguments, cli_version
+from coconut.project_config import find_project_config_file, load_project_config
+
+# matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
+mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
+
+# matches ANSI color codes
+ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
+
+# matches type checkers' reports of unused type: ignore comments
+unused_type_ignore_regex = re.compile(r'(?:Unused|Unnecessary)\s+"(?:#\s+)?type:\s+ignore(?:\[[^\]]*\])?"\s+comment')
+
+# matches a type: ignore comment in compiled code
+type_ignore_comment_regex = re.compile(r"#\s*type:\s*ignore\b")
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
@@ -134,6 +155,7 @@ class Command(object):
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
     fail_fast = False  # corresponds to --fail-fast flag
+    dest_to_source = {}  # maps compiled file paths to their Coconut source paths
 
     prompt = Prompt()
 
@@ -141,18 +163,28 @@ class Command(object):
         """Endpoint for coconut and coconut-run."""
         if run:
             args, argv = [], []
-            # for coconut-run, all args beyond the source file should be wrapped in an --argv
+            # for coconut-run, all args beyond the source file (or -m module) should be wrapped in an --argv
             source = None
+            module = None
             for i in range(1, len(sys.argv)):
                 arg = sys.argv[i]
-                # if arg is source file, put everything else in argv
-                if not arg.startswith("-") and can_parse(arguments, args):
-                    source = arg
-                    argv = sys.argv[i + 1:]
+                module_and_argv = get_run_module_and_argv(sys.argv[i:])
+                # (if args can't be parsed, then arg must be the value of the last option in args)
+                if (module_and_argv is not None or not arg.startswith("-")) and can_parse(arguments, args):
+                    # if arg is -m module, put everything after the module in argv
+                    if module_and_argv is not None:
+                        module, argv = module_and_argv
+                    # if arg is source file, put everything else in argv
+                    else:
+                        source = arg
+                        argv = sys.argv[i + 1:]
                     break
-                else:
-                    args.append(arg)
+                args.append(arg)
             args = proc_run_args(args)
+            if module is not None:
+                # -m always runs the module (and is incompatible with --run), so don't add --run
+                self.cmd_sys(args + ["--module", module], argv=argv)
+                return
             if "--run" in args:
                 logger.warn("extraneous --run argument passed; coconut-run implies --run")
             else:
@@ -187,7 +219,7 @@ class Command(object):
                 parsed_args = arguments.parse_args(args)
             if argv is not None:
                 if parsed_args.argv is not None:
-                    raise CoconutException("cannot pass --argv/--args when using coconut-run (coconut-run interprets any arguments after the source file as --argv/--args)")
+                    raise CoconutException("cannot pass --argv/--args when using coconut-run (coconut-run interprets any arguments after the source file or -m module as --argv/--args)")
                 parsed_args.argv = argv
             if parsed_args.target is None:
                 parsed_args.target = default_target
@@ -231,6 +263,22 @@ class Command(object):
                 kill_children()
             sys.exit(self.exit_code)
 
+    def apply_project_config(self, args):
+        """Apply the [tool.coconut] configuration in the pyproject.toml that applies to args.source.
+        Explicit command-line arguments take precedence, and boolean options can only turn things on."""
+        config_file = find_project_config_file(args.source)
+        if config_file is None:
+            return
+        config = load_project_config(config_file)
+        if not config:
+            return
+        logger.log("Using [tool.coconut] configuration from", config_file + ":", config)
+        if args.target is None and "target" in config:
+            args.target = config["target"]
+        for key in ("strict", "pure", "no_tco", "no_wrap_types"):
+            if config.get(key):
+                setattr(args, key, True)
+
     def execute_args(self, args, interact=True, original_args=None):
         """Handle command-line arguments."""
         with self.handling_exceptions():
@@ -243,6 +291,7 @@ class Command(object):
                 quiet=args.quiet,
                 verbose=args.verbose,
                 tracing=args.trace,
+                silence_warnings=args.silence_warnings or (),
             )
             if args.trace or args.profile:
                 unset_fast_pyparsing_reprs()
@@ -253,6 +302,29 @@ class Command(object):
             if original_args is not None:
                 logger.log("Directly passed args:", original_args)
             logger.log("Parsed args:", args)
+
+            # the language and MCP servers take over stdin/stdout, so they have to be handled before anything else
+            if args.lsp or args.mcp:
+                if sys.version_info < (3, 8):
+                    raise CoconutException(
+                        "coconut {flag} requires Python 3.8 or later".format(flag="--lsp" if args.lsp else "--mcp"),
+                        extra="run it with a newer Python (the code it checks can still target any Python version)",
+                    )
+                if args.lsp:
+                    from coconut.lsp.server import main as start_language_server
+                    # flags passed alongside --lsp become the server's default settings
+                    default_settings = {}
+                    if args.strict:
+                        default_settings["strict"] = True
+                    if args.pure:
+                        default_settings["pure"] = True
+                    if args.target is not None:
+                        default_settings["target"] = args.target
+                    start_language_server(default_settings=default_settings)
+                else:
+                    from coconut.lsp.mcp import serve_mcp
+                    serve_mcp()
+                return
 
             type_checking_arg = "--mypy" if args.mypy else "--pyright" if args.pyright else None
 
@@ -277,6 +349,23 @@ class Command(object):
                 raise CoconutException("cannot compile as both --package (implied by --{type_checking_arg}) and --standalone".format(type_checking_arg=type_checking_arg))
             if args.no_write and type_checking_arg:
                 raise CoconutException("cannot compile with --no-write when using --{type_checking_arg}".format(type_checking_arg=type_checking_arg))
+            if args.module is not None:
+                if args.source is not None:
+                    raise CoconutException(
+                        "cannot pass a source file/folder with -m/--module (got {source!r})".format(source=args.source),
+                        extra="-m/--module compiles the module's package itself; pass arguments to the module with --argv",
+                    )
+                for incompatible_flag, incompatible_flag_passed in (
+                    ("--interact", args.interact),
+                    ("--run", args.run),
+                    ("--watch", args.watch),
+                    ("--no-write", args.no_write),
+                ):
+                    if incompatible_flag_passed:
+                        raise CoconutException(
+                            "cannot use -m/--module with {flag}".format(flag=incompatible_flag),
+                            extra="-m/--module runs the module with 'python -m' after compiling it",
+                        )
             for and_args in getattr(args, "and") or []:
                 if len(and_args) > 2:
                     raise CoconutException(
@@ -308,10 +397,21 @@ class Command(object):
                 launch_documentation()
             if args.tutorial:
                 launch_tutorial()
+            if args.ai_docs:
+                with univ_open(ai_docs_file, "r") as ai_docs:
+                    print(ai_docs.read())
             if args.site_uninstall:
                 self.site_uninstall()
             if args.site_install:
                 self.site_install()
+
+            # for -m/--module, compile the module's package (python -m looks in the current directory, then the rest of sys.path)
+            if args.module is not None:
+                args.source = find_module_source(args.module, [os.getcwd()] + [path or os.getcwd() for path in sys.path[1:]])
+
+            # apply the project's [tool.coconut] configuration, if any
+            if args.source is not None:
+                self.apply_project_config(args)
 
             # process general compiler args
             if args.line_numbers:
@@ -331,6 +431,7 @@ class Command(object):
                 keep_lines=args.keep_lines,
                 no_tco=args.no_tco,
                 no_wrap=args.no_wrap_types,
+                pure=args.pure,
             )
             if not self.using_jobs:
                 self.comp.warm_up(
@@ -394,8 +495,8 @@ class Command(object):
             # validate args if no source is given
             elif getattr(args, "and"):
                 raise CoconutException("--and should only be used for extra source/dest pairs, not the first source/dest pair")
-            elif (
-                args.run
+            elif args.module is None and (
+                (args.run and not args.interact)
                 or args.no_write
                 or args.force
                 or args.package
@@ -405,13 +506,19 @@ class Command(object):
             ):
                 raise CoconutException("a source file/folder must be specified when options that depend on the source are enabled")
 
+            # run the module for -m/--module now that it's compiled
+            if args.module is not None:
+                self.run_module(args.module)
+
             # handle extra cli tasks
             if args.code is not None:
                 self.execute(self.parse_block(args.code))
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
-            elif stdin_readable():
+            # only read piped stdin when running from the command line, since otherwise
+            #  (e.g. when using the import hook or -m/--module) the stdin belongs to the user's program
+            elif interact and args.module is None and stdin_readable():
                 logger.log("Reading piped input from stdin...")
                 read_stdin = sys.stdin.read()
                 if read_stdin:
@@ -421,9 +528,11 @@ class Command(object):
                 interact and not (
                     got_stdin
                     or args.source
+                    or args.module
                     or args.code
                     or args.tutorial
                     or args.docs
+                    or args.ai_docs
                     or args.watch
                     or args.site_uninstall
                     or args.site_install
@@ -576,6 +685,8 @@ class Command(object):
                         "found destination path with " + dest_ext + " extension; aborting compilation",
                         extra="pass --force to override",
                     )
+        if destpath is not None:
+            self.dest_to_source[fixpath(destpath)] = filepath
         self.compile(filepath, destpath, package, force=force, **kwargs)
         return destpath
 
@@ -584,15 +695,14 @@ class Command(object):
         with univ_open(codepath, "r") as opened:
             code = opened.read()
 
-        package_level = -1
+        # the package level is needed even when not writing (e.g. with --no-write)
+        package_level = self.get_package_level(codepath) if package is True else -1
         if destpath is not None:
             destpath = fixpath(destpath)
             destdir = os.path.dirname(destpath)
             ensure_dir(destdir, logger=logger)
-            if package is True:
-                package_level = self.get_package_level(codepath)
-                if package_level == 0:
-                    self.create_package(destdir)
+            if package is True and package_level == 0:
+                self.create_package(destdir)
 
         foundhash = None if force else self.has_hash_of(destpath, code, package_level)
         if foundhash:
@@ -900,6 +1010,14 @@ class Command(object):
 
             self.run_type_checking(code=self.runner.was_run_code())
 
+    def run_module(self, module):
+        """Run the given (compiled) module with python -m, passing it any --argv arguments."""
+        # make sure anything we've printed shows up before the module's output
+        sys.stdout.flush()
+        sys.stderr.flush()
+        run_args = [sys.executable, "-m", module] + (self.argv_args or [])
+        self.register_exit_code(run_cmd(run_args, raise_errs=False))
+
     def execute_file(self, destpath, **kwargs):
         """Execute compiled file."""
         self.check_runner(**kwargs)
@@ -985,8 +1103,18 @@ class Command(object):
             args = list(paths) + self.mypy_args
             if code is not None:  # interpreter
                 args += ["-c", code]
+            compiled_lines_cache = {}
+            unused_ignore_reports = []
             for line, is_err in mypy_run(args):
                 line = line.rstrip()
+                if code is None:  # file
+                    # (unused type: ignore reports have to wait until we've seen them all; see filter_unused_ignore_reports)
+                    location = mypy_location_regex.match(line.split("\n", 1)[0])
+                    if location and unused_type_ignore_regex.search(line):
+                        logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
+                        unused_ignore_reports.append((location.group("path"), int(location.group("ln")) - 1, line))
+                        continue
+                    line = self.map_mypy_line(line, compiled_lines_cache)
                 logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                 if line.startswith(mypy_silent_err_prefixes):
                     if code is None:  # file
@@ -998,25 +1126,161 @@ class Command(object):
                 else:
                     if code is None:  # file
                         logger.printerr(line)
-                        if any(infix in line for infix in mypy_err_infixes):
+                        # (with --pretty, MyPy can wrap the message right after the infix)
+                        if any(infix in line or infix.rstrip() + "\n" in line or line.endswith(infix.rstrip()) for infix in mypy_err_infixes):
                             self.register_exit_code(errmsg="MyPy error")
                     if line not in self.mypy_errs:
                         if code is not None:  # interpreter
                             logger.printerr(line)
                         self.mypy_errs.append(line)
+            for line in self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache):
+                logger.printerr(self.map_mypy_line(line, compiled_lines_cache))
+                self.register_exit_code(errmsg="MyPy error")
         if self.pyright:
             if code is not None:
                 logger.warn("--pyright only works on files, not code snippets or at the interpreter (use --mypy instead)")
             if paths:
                 try:
-                    from pyright import main
+                    from pyright import run as pyright_run
                 except ImportError:
                     raise CoconutException(
                         "coconut --pyright requires Pyright",
                         extra="run '{python} -m pip install coconut[pyright]' to fix".format(python=sys.executable),
                     )
-                args = ["--project", pyright_config_file, "--pythonversion", self.type_checking_version] + list(paths)
-                self.register_exit_code(main(args), errmsg="Pyright error")
+                args = ["--project", pyright_config_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
+                result = pyright_run(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                logger.log("[Pyright:out]", result.stdout)
+                try:
+                    diagnostics = json.loads(result.stdout)["generalDiagnostics"]
+                except (ValueError, KeyError, TypeError):
+                    # if we can't parse pyright's output, just show it as-is
+                    logger.printerr((result.stdout or "") + (result.stderr or ""))
+                    self.register_exit_code(result.returncode, errmsg="Pyright error")
+                else:
+                    compiled_lines_cache = {}
+                    unused_ignore_reports = [
+                        (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)
+                        for diagnostic in diagnostics
+                        if unused_type_ignore_regex.search(diagnostic.get("message", ""))
+                    ]
+                    shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
+                    for diagnostic in diagnostics:
+                        if unused_type_ignore_regex.search(diagnostic.get("message", "")) and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
+                            continue
+                        msg = self.format_type_checking_diagnostic(diagnostic, compiled_lines_cache)
+                        if diagnostic.get("severity") == "error":
+                            logger.printerr(msg)
+                            self.register_exit_code(errmsg="Pyright error")
+                        else:
+                            logger.print(msg)
+
+    def filter_unused_ignore_reports(self, reports, compiled_lines_cache):
+        """Get the type checker reports of unused type: ignore comments that are worth showing.
+
+        Coconut puts a type: ignore comment on every line that its source line compiles to, so
+        it's only unused if every one of those copies is unused, in which case we show it once.
+        Takes and returns (compiled path, compiled line index, report) triples."""
+        shown = []
+        source_lines = []
+        reports_for_source_line = {}
+        for compiled_path, line_ind, report in reports:
+            source_path, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
+            if coconut_ln is None:
+                shown.append(report)
+            else:
+                if (compiled_path, coconut_ln) not in reports_for_source_line:
+                    source_lines.append((compiled_path, coconut_ln))
+                reports_for_source_line.setdefault((compiled_path, coconut_ln), []).append(report)
+        for compiled_path, coconut_ln in source_lines:
+            source_line_reports = reports_for_source_line[compiled_path, coconut_ln]
+            num_type_ignores = sum(
+                1 for line in compiled_lines_cache.get(compiled_path, ())
+                if extract_line_num_from_comment(line) == coconut_ln and type_ignore_comment_regex.search(line)
+            )
+            if len(source_line_reports) >= num_type_ignores:
+                shown.append(source_line_reports[0])
+        return shown
+
+    def coconut_location_for(self, compiled_path, line_ind, compiled_lines_cache):
+        """Get the (Coconut source path, Coconut line number) for the given compiled location, or (None, None)."""
+        source_path = self.dest_to_source.get(fixpath(compiled_path)) if compiled_path else None
+        if source_path is None:
+            return None, None
+        if compiled_path not in compiled_lines_cache:
+            try:
+                with univ_open(compiled_path, "r") as compiled_file:
+                    compiled_lines_cache[compiled_path] = compiled_file.read().splitlines()
+            except IOError:
+                compiled_lines_cache[compiled_path] = []
+        compiled_lines = compiled_lines_cache[compiled_path]
+        if line_ind >= len(compiled_lines):
+            return None, None
+        coconut_ln = extract_line_num_from_comment(compiled_lines[line_ind])
+        if coconut_ln is None:
+            return None, None
+        return source_path, coconut_ln
+
+    def map_mypy_line(self, line, compiled_lines_cache):
+        """Rewrite the location at the start of a MyPy output line to point to the Coconut source if possible."""
+        # MyPy messages can span multiple lines (with --pretty, the message is wrapped
+        #  and followed by an indented snippet of the offending code), but the
+        #  location is always at the start of the first line
+        msg_lines = line.split("\n")
+        match = mypy_location_regex.match(msg_lines[0])
+        if not match:
+            return line
+        compiled_path, ln = match.group("path"), int(match.group("ln"))
+        source_path, coconut_ln = self.coconut_location_for(compiled_path, ln - 1, compiled_lines_cache)
+        if coconut_ln is None:
+            return line
+        msg_lines[0] = "{color}{source}:{coconut_ln}{rest}".format(
+            color=match.group("color"),
+            source=showpath(source_path),
+            coconut_ln=coconut_ln,
+            rest=match.group("rest"),
+        )
+        # put the compiled location at the end of the message, before any code snippet
+        end_of_msg_ind = 0
+        while end_of_msg_ind + 1 < len(msg_lines) and not ansii_escape_regex.sub("", msg_lines[end_of_msg_ind + 1])[:1].isspace():
+            end_of_msg_ind += 1
+        msg_lines[end_of_msg_ind] += " (compiled: {compiled}:{ln})".format(compiled=compiled_path, ln=ln)
+        return "\n".join(msg_lines)
+
+    def format_type_checking_diagnostic(self, diagnostic, compiled_lines_cache):
+        """Format a pyright JSON diagnostic, pointing to the Coconut source when possible."""
+        compiled_path = diagnostic.get("file", "")
+        start = diagnostic.get("range", {}).get("start", {})
+        line_ind = start.get("line", 0)
+        col_ind = start.get("character", 0)
+        severity = diagnostic.get("severity", "error")
+        message = diagnostic.get("message", "").rstrip()
+        rule = diagnostic.get("rule")
+        if rule:
+            message += " [" + rule + "]"
+
+        source_path, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
+        if coconut_ln is None:
+            return "{path}:{ln}:{col}: {severity}: {message}".format(
+                path=showpath(compiled_path),
+                ln=line_ind + 1,
+                col=col_ind + 1,
+                severity=severity,
+                message=message,
+            )
+        msg = "{path}:{ln}: {severity}: {message}".format(
+            path=showpath(source_path),
+            ln=coconut_ln,
+            severity=severity,
+            message=message,
+        )
+        try:
+            with univ_open(source_path, "r") as source_file:
+                source_lines = source_file.read().splitlines()
+        except IOError:
+            source_lines = []
+        if 1 <= coconut_ln <= len(source_lines):
+            msg += "\n    " + source_lines[coconut_ln - 1].strip()
+        return msg
 
     def run_silent_cmd(self, *args):
         """Same as run_cmd$(show_output=logger.verbose)."""
@@ -1115,10 +1379,14 @@ class Command(object):
         install_args = args if just_install else []
 
         # always update the custom kernel, but only reinstall it if it isn't already there or just installing
-        custom_kernel_dir = install_custom_kernel(logger=logger)
-        if custom_kernel_dir is not None and (icoconut_custom_kernel_name not in kernel_list or just_install):
+        custom_kernel_installed = install_custom_kernel(logger=logger) is not None
+        if custom_kernel_installed and (icoconut_custom_kernel_name not in kernel_list or just_install):
             logger.show_sig("Installing Jupyter kernel {name!r}...".format(name=icoconut_custom_kernel_name))
-            if self.install_jupyter_kernel(jupyter, custom_kernel_dir, install_args):
+            # we install from icoconut_custom_kernel_dir rather than the directory returned by
+            #  install_custom_kernel since the latter might be the same as the destination
+            #  jupyter installs to (e.g. when sys.exec_prefix is /usr/local), in which case
+            #  jupyter would delete the kernel before copying it
+            if self.install_jupyter_kernel(jupyter, icoconut_custom_kernel_dir, install_args):
                 newly_installed_kernels.append(icoconut_custom_kernel_name)
 
         if just_install:

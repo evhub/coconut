@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Fred Buchanan
+Authors: Evan Hubinger, Fred Buchanan, Claude
 License: Apache 2.0
 Description: Main Coconut tests.
 """
@@ -22,8 +22,11 @@ from coconut.root import *  # NOQA
 import unittest
 import sys
 import os
+import re
 import shutil
 import functools
+import tempfile
+from io import StringIO
 from contextlib import contextmanager
 if sys.version_info >= (2, 7):
     import importlib
@@ -32,7 +35,7 @@ else:
 
 import pytest
 
-from coconut.util import noop_ctx, get_target_info
+from coconut.util import noop_ctx, get_target_info, univ_open
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -46,6 +49,8 @@ from coconut.compiler.util import (
     get_psf_target,
 )
 from coconut.constants import (
+    ai_docs_file,
+    LSP,
     WINDOWS,
     PYPY,
     IPY,
@@ -132,19 +137,133 @@ importable_coco = os.path.join(src, "importable.coco")
 importable_py = os.path.join(src, "importable.py")
 importable_compiled_loc = src_cache_dir if default_use_cache_dir else importable_py
 
-pyston = os.path.join(os.curdir, "pyston")
+cpython = os.path.join(os.curdir, "cpython")
 pyprover = os.path.join(os.curdir, "pyprover")
 prelude = os.path.join(os.curdir, "coconut-prelude")
 bbopt = os.path.join(os.curdir, "bbopt")
 imp_issue_dir = os.path.join(os.curdir, "coconut-issue")
 
-pyston_git = "https://github.com/evhub/pyston.git"
+cpython_git = "https://github.com/python/cpython.git"
+cpython_test_dir = os.path.join(cpython, "Lib", "test")
+
+# tests from the newest Python's test suite of Python's syntax and core semantics, which test_cpython compiles
+#  as Coconut, to test that Coconut supports the newest Python's syntax: on the newest Python, it also runs them,
+#  to test that compiling them as Coconut doesn't change what they do, and on older versions of Python, it
+#  checks that they can be backported (except for syntax that requires a newer target)
+cpython_test_modules = (
+    "test_augassign",
+    "test_binop",
+    "test_bool",
+    "test_class",
+    "test_compare",
+    "test_coroutines",
+    "test_dataclasses",
+    "test_decorators",
+    "test_descr",
+    "test_dict",
+    "test_dictcomps",
+    "test_except_star",
+    "test_exception_group",
+    "test_format",
+    "test_fstring",
+    "test_generators",
+    "test_genexps",
+    "test_global",
+    "test_grammar",
+    "test_int",
+    "test_iter",
+    "test_keywordonlyarg",
+    "test_list",
+    "test_listcomps",
+    "test_long",
+    "test_named_expressions",
+    "test_opcodes",
+    "test_patma",
+    "test_peepholer",
+    "test_positional_only_arg",
+    "test_print",
+    "test_property",
+    "test_raise",
+    "test_scope",
+    "test_setcomps",
+    "test_slice",
+    "test_string",
+    "test_string_literals",
+    "test_super",
+    "test_syntax",
+    "test_tuple",
+    "test_type_params",
+    "test_unpack",
+    "test_unpack_ex",
+    "test_with",
+)
+
+# the parts of CPython's test suite that the tests above use (which aren't compiled as Coconut)
+cpython_test_support = (
+    "__init__.py",
+    "support/",
+    "typinganndata/",
+    "list_tests.py",
+    "mapping_tests.py",
+    "seq_tests.py",
+)
+
+# tests above that are skipped (by test id prefix), since they test things Coconut intentionally does differently
+cpython_tests_not_run = (
+    # Coconut's reversed returns a reversible, reiterable view rather than an iterator, and
+    #  doesn't look up __reversed__ on the type the way CPython's special method lookup does
+    "test.test_descr.ClassPropertiesAndMethods.test_special_method_lookup",
+    "test.test_list.ListTest.test_free_after_iterating",
+    "test.test_list.ListTest.test_reversed",
+    "test.test_tuple.TupleTest.test_free_after_iterating",
+    "test.test_tuple.TupleTest.test_reversed_pickle",
+    # importing typing gives Coconut's version of typing, which uses typing_extensions where possible,
+    #  so it isn't the typing module (which dataclasses checks for in string annotations like "typing.ClassVar"),
+    #  and some of its contents are typing_extensions' versions (e.g. TypeAliasType, which lacks evaluate_value)
+    "test.test_dataclasses.TestStringAnnotations.test_classvar",
+    "test.test_type_params.TestEvaluateFunctions.test_general",
+    # Coconut's sequence patterns match strings and iterators until Coconut v4 (#911)
+    "test.test_patma",
+)
+
+# bugs in older versions of CPython's compiler that make valid code from the newest Python's tests fail to compile
+#  (other than those that crash it with a SystemError) as (test file, version it was fixed in, error message)
+cpython_compiler_bugs = (
+    # assignment expressions in comprehensions that assign to mangled names declared global
+    ("test_named_expressions.py", (3, 11), "no binding for nonlocal"),
+)
+
+# runs the given tests (sys.argv[2:]) other than those whose ids start with the comma-separated prefixes in sys.argv[1]
+cpython_test_runner = """
+import sys
+import unittest
+skip_prefixes = tuple(prefix for prefix in sys.argv[1].split(",") if prefix)
+def skip_tests(suite):
+    kept = []
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            kept.append(skip_tests(test))
+        elif not test.id().startswith(skip_prefixes):
+            kept.append(test)
+    return unittest.TestSuite(kept)
+suite = skip_tests(unittest.defaultTestLoader.loadTestsFromNames(sys.argv[2:]))
+sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())
+"""
 pyprover_git = "https://github.com/evhub/pyprover.git"
 prelude_git = "https://github.com/evhub/coconut-prelude"
 bbopt_git = "https://github.com/evhub/bbopt.git"
 imp_issue_git = "https://github.com/evhub/coconut-issue.git"
 
 coconut_snip = "msg = '<success>'; pmsg = print$(msg); `pmsg`"
+pickle_main_snip = """
+import pickle
+class PickleMainC:
+    pass
+assert pickle.loads(pickle.dumps(PickleMainC())).__class__.__name__ == "PickleMainC"
+def pickle_main_sq(x) = x * x
+assert process_map(pickle_main_sq, range(3)) |> list == [0, 1, 4]
+print("<success>")
+"""
 target_3_snip = "assert super is py_super; print('<success>')"
 
 always_err_strs = (
@@ -156,11 +275,347 @@ always_err_strs = (
 ignore_error_lines_with = (
     # ignore SyntaxWarnings containing assert_raises or raise
     "raise",
-    # ignore Pyright errors
+    # ignore type checker errors (which are checked separately for MyPy with check_mypy),
+    #  both in Pyright's own format and in the file:line: error: format Coconut reports them in
     " - error: ",
+    ": error: ",
 )
 
 mypy_snip = "a: str = count()[0]"
+
+repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+tutorial_file = os.path.join(repo_root, "HELP.md")
+tutorial_exceptions = ("TypeError", "MatchError", "ValueError", "AttributeError", "NameError")
+
+
+def tutorial_statements(block):
+    """Split a tutorial code block into the statements one would enter into the interpreter."""
+    out, cur = [], []
+    for line in block.splitlines():
+        if (
+            line and not line[0].isspace() and cur
+            and not cur[-1].rstrip().endswith(("=", "(", ",", "\\"))
+            and not cur[-1].startswith("@")
+            and not line.startswith((")", "else", "except", "elif", "finally"))
+        ):
+            out.append("\n".join(cur))
+            cur = []
+        cur.append(line)
+    if cur:
+        out.append("\n".join(cur))
+    return [stmt for stmt in out if stmt.strip()]
+
+
+def check_tutorial(tutorial):
+    """Run the tutorial's examples in order, as if entered into the interpreter, checking that each
+    line ending in "|> print  # <output>" prints that output and each "# <Exception>" line raises it.
+    Returns a list of failures. Exercise tests (blocks followed by a solution) are rerun after later
+    blocks until they pass, since they're meant to be run with the reader's solution."""
+    from coconut.api import parse
+    # (use the same examples as the interactive tutorial does)
+    sys.path.insert(0, repo_root)
+    try:
+        from interactive_tutorial import is_example
+    finally:
+        sys.path.pop(0)
+    fence = "`" * 3
+    blocks = []
+    exercise_tests = set()
+    for match in re.finditer(fence + r"coconut\n(.*?)" + fence, tutorial, re.DOTALL):
+        rest = tutorial[match.end():]
+        next_block, next_solution = rest.find(fence + "coconut"), rest.find("<details>")
+        if next_solution != -1 and (next_block == -1 or next_solution < next_block):
+            exercise_tests.add(len(blocks))
+        blocks.append(match.group(1))
+
+    namespace = {}
+    exec(parse("pass", "sys"), namespace)
+
+    def run(stmt):
+        first_line = stmt.splitlines()[0]
+        comment_match = re.search(r"#\s*(.*)$", first_line) if "|> print" in first_line or any(exc in first_line for exc in tutorial_exceptions) else None
+        comment = comment_match.group(1).strip() if comment_match else None
+        expected_exc = next((exc for exc in tutorial_exceptions if comment and exc in comment), None)
+        stdout = StringIO()
+        old_stdout, sys.stdout = sys.stdout, stdout
+        try:
+            exec(parse(stmt, "block"), namespace)
+        except Exception as err:
+            if expected_exc and expected_exc in type(err).__name__:
+                return None
+            if isinstance(err, NameError):
+                return "undefined"
+            return "raised {exc}: {err}".format(exc=type(err).__name__, err=err)
+        finally:
+            sys.stdout = old_stdout
+        if expected_exc:
+            return "expected {exc}, but printed {out!r}".format(exc=expected_exc, out=stdout.getvalue())
+        if comment is not None and "|> print" in first_line and "should be the same" not in comment:
+            printed, expected = stdout.getvalue().strip(), comment.split(" (should")[0].strip()
+            if printed != expected:
+                return "printed {printed!r}, but the comment says {expected!r}".format(printed=printed, expected=expected)
+        return None
+
+    failures, pending = [], []
+    for i, block in enumerate(blocks):
+        if not is_example(block):
+            continue
+        to_run = [(i, stmt) for stmt in tutorial_statements(block)] + pending
+        pending = []
+        for j, stmt in to_run:
+            failure = run(stmt)
+            if failure is not None and (failure == "undefined" or j in exercise_tests):
+                pending.append((j, stmt))
+            elif failure is not None:
+                failures.append((stmt.splitlines()[0], failure))
+    failures += [(stmt.splitlines()[0], "never ran successfully") for _, stmt in pending]
+    return failures
+
+
+exhaustiveness_snip = """
+from typing import assert_never
+
+case data Shape:
+    case Circle(r: float)
+    case Square(side: float)
+
+case data Tree:
+    case Leaf(value: int)
+    case Node(left: Tree, right: Tree)
+
+def shape_missing(shape: Shape) -> None:
+    match shape:  # ERR
+        case Circle(r):
+            pass
+
+def shape_complete(shape: Shape) -> None:
+    match shape:
+        case Circle(r):
+            pass
+        case Square(s):
+            pass
+
+def shape_guarded(shape: Shape) -> None:
+    match shape:  # ERR
+        case Circle(r) if r > 0:
+            pass
+        case Square(s):
+            pass
+
+def shape_ignored(shape: Shape) -> None:
+    match shape:  # type: ignore
+        case Circle(r):
+            pass
+
+def tree_missing(t: Tree) -> None:
+    match t:  # ERR
+        case Leaf(_):
+            pass
+        case Node(Leaf(_), _):
+            pass
+
+def tree_complete(t: Tree) -> None:
+    match t:
+        case Leaf(_):
+            pass
+        case Node(Leaf(_), _) | Node(_, Leaf(_)):
+            pass
+        case Node(Node(_, _), _):
+            pass
+
+def int_partial(x: int | str) -> None:
+    match x:  # PURE
+        case int(_):
+            pass
+
+def int_total_missing(x: int | str) -> None:
+    match x:  # ERR
+        case int(_):
+            pass
+        case _:
+            assert_never(x)
+
+def int_total_complete(x: int | str) -> None:
+    match x:
+        case int(_):
+            pass
+        case str(_):
+            pass
+        case _:
+            assert_never(x)
+
+def sequence(x: Shape | list[int]) -> None:
+    match x:
+        case [_]:
+            pass
+        case Circle(_):
+            pass
+
+def one_line(x: int | str) -> None:
+    match int(_) in x:
+        pass
+
+case def area_missing:  # ERR
+    type(shape: Shape) -> float
+    case(Circle(r)) = r
+
+case def area_complete:
+    type(shape: Shape) -> float
+    case(Circle(r)) = r
+    case(Square(s)) = s
+
+case def area_ignored:  # type: ignore
+    type(shape: Shape) -> float
+    case(Circle(r)) = r
+
+case def int_missing:  # PURE
+    type(x: int) -> int
+    type(x: str) -> int
+    case(int(n)) = n
+
+def area_expr_missing(shape: Shape) -> float = match shape:  # ERR
+    case Circle(r): r
+
+def area_expr_complete(shape: Shape) -> float = match shape:
+    case Circle(r): r
+    case Square(s): s
+
+def area_expr_guarded(shape: Shape) -> float = match shape:  # ERR
+    case Circle(r) if r > 0: r
+    case Square(s): s
+
+def area_expr_else(shape: Shape) -> float = match shape:
+    case Circle(r): r
+    else: 0.0
+
+def assign_expr_missing(shape: Shape) -> float:
+    area = match shape:  # ERR
+        case Square(s): s
+    return area
+
+def assign_expr_complete(shape: Shape) -> float:
+    area = match shape:
+        case Circle(r):
+            r_squared = r * r
+            r_squared
+        case Square(s): s
+    return area
+
+def return_expr_missing(t: Tree) -> int:
+    return match t:  # ERR
+        case Leaf(v): v
+        case Node(Leaf(lv), _): lv
+
+def int_expr_guarded(x: int) -> str = match x:  # PURE
+    case pos if pos > 0: "positive"
+    case nonpos if nonpos <= 0: "nonpositive"
+
+def int_expr_total(x: int) -> str = match x:
+    case pos if pos > 0: "positive"
+    case _: "nonpositive"
+
+def int_expr_partial(x: int | str) -> int = match x:  # PURE
+    case int(n): n
+
+def int_expr_total_missing(x: int | str) -> int = match x:  # ERR
+    case int(n): n
+    case _: assert_never(x)
+
+def int_expr_total_complete(x: int | str) -> int:
+    y = match x:
+        case int(n): n
+        case str(s): len(s)
+        else: assert_never(x)
+    return y
+"""
+
+addpattern_snip = '''
+def factorial(0) = 1
+
+addpattern def factorial(int() as n if n > 0) =
+    """Compute n! where n is an integer >= 0."""
+    n * factorial(n - 1)
+
+match def typed_f(int(x)) -> int = x
+addpattern def typed_f(str(s)) -> int = len(s)
+addpattern def typed_f([]) -> int = 0
+x: int = typed_f("abc")
+y: str = typed_f(1)  # ERR
+
+class A:
+    def meth(self, 0) = 0
+    addpattern def meth(self, n) = n
+
+class B:
+    def bmeth(self, 0) = 0
+addpattern def B.bmeth(self, n) = n
+
+def cc(0) = 0
+copyclosure addpattern def cc(n) = n
+
+def outer() -> None:
+    def g(0) = 1
+    addpattern def g(n) = n
+
+def incompat(0) -> int = 0
+addpattern def incompat(str(s)) -> str = s  # MYPY
+
+# (this used to crash MyPy's overload merging)
+def redefined(0) = 0
+addpattern def redefined(n) = n
+assert redefined(1) == 1
+def redefined(0) = 1  # MYPY
+addpattern def redefined(n) = n + 1
+'''
+
+# (Coconut's generated code for all of these should type check cleanly, with no unused type: ignore comments)
+generated_code_snip = '''
+import typing
+
+data Point(x: int, y: int)
+data Star(a: int, *bs: int)
+data OnlyStar(*cs: str)
+data Defaults(a: int, b: int = 1)
+data Vec(*pts: int):
+    def __new__(cls, *pts: int) -> Vec = makedata(cls, *pts)
+    def __eq__(self, other: object) -> bool = isinstance(other, Vec) and self.pts == other.pts
+    def __hash__(self) -> int = hash(self.pts)
+data Positive(n `isinstance` int if n > 0)
+
+case data Shape:
+    case Circle(r: float)
+    case Square(s: float)
+
+def area(shape: Shape) -> float = match shape:
+    case Circle(r): 3 * r * r
+    case Square(s): s * s
+
+match def fact(0, acc) = acc
+addpattern match def fact(n, acc) = fact(n - 1, acc * n)
+
+class Holder:
+    method: typing.ClassVar[typing.Callable[[Holder, int], int]]
+def Holder.method(self, x: int) -> int = x
+def Holder.undeclared(self) -> int = 1  # type: ignore
+lazy import json
+
+p: Point = Point(1, 2)
+match p:
+    case Point(x, y):
+        q: Point = Point(x, y)
+s = Star(1, 2, 3)
+bs: typing.Tuple[int, ...] = s.bs
+s2: Star = s._replace(a=5)
+cs: typing.Tuple[str, ...] = OnlyStar("a", "b").cs
+d: Defaults = Defaults(1)
+v: Vec = Vec(1, 2)
+pos: Positive = Positive(1)._replace(n=2)
+a: float = area(Circle(1.0))
+h: int = Holder().method(1)
+j: str = json.dumps(1)
+wrong: str = Point(1, 2).x  # ERR
+unused: int = 1  # type: ignore  # ERR
+'''
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -403,14 +858,25 @@ def call_python(args, **kwargs):
     call([sys.executable] + args, **kwargs)
 
 
-def call_coconut(args, **kwargs):
-    """Calls Coconut."""
+def get_coconut_args(args):
+    """Add the default test arguments to the given Coconut arguments."""
     if default_recursion_limit is not None and "--recursion-limit" not in args:
         args = ["--recursion-limit", default_recursion_limit] + args
     if default_stack_size is not None and "--stack-size" not in args:
         args = ["--stack-size", default_stack_size] + args
     if default_jobs is not None and "--jobs" not in args:
         args = ["--jobs", default_jobs] + args
+    return args
+
+
+def get_coconut_cmd(args):
+    """Get the command to call Coconut with the given arguments (and the default test arguments)."""
+    return [sys.executable, "-m", "coconut"] + get_coconut_args(args)
+
+
+def call_coconut(args, **kwargs):
+    """Calls Coconut."""
+    args = get_coconut_args(args)
     if "--mypy" in args and "check_mypy" not in kwargs:
         kwargs["check_mypy"] = True
     if PY26:
@@ -797,15 +1263,111 @@ def comp_all(args=[], agnostic_target=None, **kwargs):
     comp_non_strict(args, **kwargs)
 
 
-def comp_pyston(args=[], **kwargs):
-    """Compiles evhub/pyston."""
-    call(["git", "clone", pyston_git])
-    call_coconut(["pyston", "--force"] + args, check_errors=False, **kwargs)
+newest_python = supported_py3_vers[-1]
+running_newest_python = sys.version_info[:2] == newest_python
 
 
-def run_pyston(**kwargs):
-    """Runs pyston."""
-    call_python([os.path.join(pyston, "runner.py")], assert_output=True, **kwargs)
+def get_cpython_refs():
+    """Get the git refs to try to get the newest Python's tests from, in order.
+
+    Coconut promises to support the newest Python's syntax (backporting it to older targets where possible),
+    so these are always the tests for the newest Python, using the exact version if that's what's running."""
+    refs = []
+    if running_newest_python:
+        major, minor, micro, releaselevel, serial = sys.version_info[:5]
+        tag = "v{major}.{minor}.{micro}".format(major=major, minor=minor, micro=micro)
+        if releaselevel != "final":
+            tag += {"alpha": "a", "beta": "b", "candidate": "rc"}[releaselevel] + str(serial)
+        refs.append(tag)
+    # (fall back to main if the newest Python hasn't been branched yet)
+    refs += ["{major}.{minor}".format(major=newest_python[0], minor=newest_python[1]), "main"]
+    return refs
+
+
+def get_cpython_tests():
+    """Get the newest Python's tests from CPython, rename them to .coco, and return the ones that exist."""
+    import subprocess
+    for ref in get_cpython_refs():
+        logger.log_cmd(["git", "clone", "--branch", ref, cpython_git])
+        if subprocess.call(["git", "clone", "--quiet", "--depth", "1", "--filter=blob:none", "--sparse", "--branch", ref, cpython_git, cpython]) == 0:
+            break
+    else:
+        raise AssertionError("failed to clone " + cpython_git)
+    # only check out the tests we need, along with the parts of the test suite they use
+    call(["git", "-C", cpython, "sparse-checkout", "set", "--no-cone"] + [
+        "/Lib/test/" + path
+        for path in cpython_test_support
+    ] + [
+        path
+        for module in cpython_test_modules
+        for path in ("/Lib/test/" + module + ".py", "/Lib/test/" + module + "/")
+    ])
+
+    # rename the tests to .coco so that they're compiled as Coconut
+    found_modules = []
+    for module in cpython_test_modules:
+        module_path = os.path.join(cpython_test_dir, module)
+        if os.path.isdir(module_path):
+            py_paths = [os.path.join(module_path, name) for name in os.listdir(module_path) if name.endswith(".py")]
+        elif os.path.isfile(module_path + ".py"):
+            py_paths = [module_path + ".py"]
+        else:
+            continue
+        for py_path in py_paths:
+            os.rename(py_path, py_path[:-len(".py")] + ".coco")
+        found_modules.append(module)
+    assert len(found_modules) >= len(cpython_test_modules) // 2, "only found CPython tests " + repr(found_modules)
+    return found_modules
+
+
+def comp_cpython_tests():
+    """Compile the newest Python's tests (from get_cpython_tests) for the newest Python."""
+    # (TCO and line number comments change tracebacks, and --no-wrap leaves annotations
+    #  unstringified, as they are in Python, all of which some of the tests check)
+    #  (and the warnings show lines of the tests that mention errors, so just check the return code)
+    call_coconut([cpython_test_dir, "--target", "sys", "--force", "--no-tco", "--no-line-numbers", "--no-wrap"], check_errors=False)
+
+
+def backport_cpython_tests():
+    """Compile the newest Python's tests (from get_cpython_tests) for the current (older) Python, and check
+    that the only errors are for syntax that requires a newer target and that what compiles is valid Python."""
+    cmd = get_coconut_cmd([cpython_test_dir, "--target", "sys", "--force"])
+    logger.log_cmd(cmd)
+    stdout, stderr, retcode = call_output(cmd, color=False)
+    out = stdout + stderr
+    print(out)
+    errors = re.findall(r"^\s*(Coconut\w*(?:Error|Exception)):", out, re.MULTILINE)
+    assert all(err == "CoconutTargetError" for err in errors), "compiling the newest Python's tests failed with " + repr(errors)
+    assert retcode == (1 if errors else 0), "Return code not as expected ({retcode}) with errors {errors!r}".format(retcode=retcode, errors=errors)
+
+    import py_compile
+    num_compiled = 0
+    for dirpath, dirnames, filenames in os.walk(cpython_test_dir):
+        for name in filenames:
+            compiled_path = os.path.join(dirpath, name[:-len(".coco")] + ".py")
+            if name.endswith(".coco") and os.path.exists(compiled_path):
+                try:
+                    py_compile.compile(compiled_path, doraise=True)
+                except py_compile.PyCompileError as err:
+                    # some of the newest Python's tests are regression tests for bugs in older
+                    #  versions of CPython's compiler, which still fail to compile them
+                    if err.exc_type_name != "SystemError" and not any(
+                        os.path.basename(compiled_path) == bug_name and sys.version_info < fixed_in and err_has in err.msg
+                        for bug_name, fixed_in, err_has in cpython_compiler_bugs
+                    ):
+                        raise
+                num_compiled += 1
+    assert num_compiled >= len(cpython_test_modules) // 2, "only {n} of the newest Python's tests could be backported".format(n=num_compiled)
+
+
+def run_cpython_tests(modules):
+    """Run the given CPython tests (as compiled by comp_cpython_tests)."""
+    call_python(
+        ["-c", cpython_test_runner, ",".join(cpython_tests_not_run)] + ["test." + module for module in modules],
+        cwd=os.path.join(cpython, "Lib"),
+        check_errors=False,
+        assert_output="OK",
+    )
 
 
 def comp_pyprover(args=[], **kwargs):
@@ -881,6 +1443,11 @@ class TestShell(unittest.TestCase):
     def test_code(self):
         call(["coconut", "-s", "-c", coconut_snip], assert_output=True)
 
+    # (on Python 2, Coconut's pickle is cPickle, which can't find the substitute __main__ module)
+    if not PY2:
+        def test_pickle_main(self):
+            call(["coconut", "-c", pickle_main_snip], assert_output=True)
+
     if not PY2:
         def test_target_3_snip(self):
             call(["coconut", "-t3", "-c", target_3_snip], assert_output=True)
@@ -910,8 +1477,542 @@ class TestShell(unittest.TestCase):
                 check_mypy=False,
             )
 
+        def test_mypy_source_lines(self):
+            mypy_dir = tempfile.mkdtemp()
+            try:
+                mypy_coco = os.path.join(mypy_dir, "mypy_lines_test.coco")
+                with open(mypy_coco, "w") as mypy_file:
+                    mypy_file.write("def f(x: int) -> int = x + 1\n\ny: str = f(1)\n")
+                # errors should point to the Coconut source line rather than the compiled line
+                #  (MyPy's cache can report stale errors for files of the same name in other directories)
+                call(
+                    ["coconut", mypy_coco, "--force", "--mypy", "--cache-dir", os.path.join(mypy_dir, ".mypy_cache")],
+                    assert_output=("mypy_lines_test.coco:3: error:",),
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    check_mypy=False,
+                    expect_retcode=1,
+                )
+            finally:
+                shutil.rmtree(mypy_dir)
+
+        def test_exhaustiveness(self):
+            exhaustiveness_dir = tempfile.mkdtemp()
+            try:
+                exhaustiveness_coco = os.path.join(exhaustiveness_dir, "exhaustiveness_test.coco")
+                with open(exhaustiveness_coco, "w") as exhaustiveness_file:
+                    exhaustiveness_file.write(exhaustiveness_snip)
+
+                def get_error_lines(*extra_args, **kwargs):
+                    pyright = kwargs.pop("pyright", False)
+                    if pyright:
+                        type_checking_args = ["--pyright"]
+                        # (Pyright reports other issues with the compiled pattern-matching code, so only look at ours)
+                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error: [^\n]*match_must"
+                    else:
+                        # (MyPy's cache can report stale errors for files of the same name in other directories)
+                        type_checking_args = ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")]
+                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error:"
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", exhaustiveness_coco, "--force", "--no-cache", "--target", "sys"] + list(extra_args) + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(error_regex, output))
+                    return error_lines, output
+
+                snip_lines = exhaustiveness_snip.splitlines()
+                # lines marked "# ERR" should get exhaustiveness errors, and lines marked "# PURE" only under --pure
+                expected_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR" in line)
+                expected_pure_errors = expected_errors | set(i + 1 for i, line in enumerate(snip_lines) if "# PURE" in line)
+
+                error_lines, output = get_error_lines()
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+                pure_error_lines, pure_output = get_error_lines("--pure")
+                assert pure_error_lines == expected_pure_errors, (pure_error_lines, expected_pure_errors, pure_output)
+                pyright_error_lines, pyright_output = get_error_lines(pyright=True)
+                assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+            finally:
+                shutil.rmtree(exhaustiveness_dir)
+
+        def test_addpattern_redefinition(self):
+            addpattern_dir = tempfile.mkdtemp()
+            try:
+                addpattern_coco = os.path.join(addpattern_dir, "addpattern_test.coco")
+                with open(addpattern_coco, "w") as addpattern_file:
+                    addpattern_file.write(addpattern_snip)
+
+                def get_output(*extra_args):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", addpattern_coco, "--force", "--no-cache"] + list(extra_args),
+                        color=False,
+                    )
+                    return "".join(stdout + stderr)
+
+                # addpattern def shouldn't produce any redefinition errors; lines marked "# ERR" should get type errors
+                #  (showing that the combined function keeps a real type), and lines marked "# MYPY" should get mypy errors
+                #  (since mypy keeps the type of the first definition, so later cases have to be compatible with it)
+                snip_lines = addpattern_snip.splitlines()
+                expected_type_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR" in line)
+                expected_mypy_errors = expected_type_errors | set(i + 1 for i, line in enumerate(snip_lines) if "# MYPY" in line)
+
+                # (the universal target compiles annotations to type comments)
+                for target_args in ([], ["--target", "sys"]):
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    mypy_output = get_output(*(target_args + ["--mypy", "--cache-dir", os.path.join(addpattern_dir, ".mypy_cache")]))
+                    mypy_error_lines = set(int(ln) for ln in re.findall(r"addpattern_test\.coco:([0-9]+): error:", mypy_output))
+                    assert mypy_error_lines == expected_mypy_errors, (target_args, mypy_error_lines, expected_mypy_errors, mypy_output)
+                    assert not re.search(r"addpattern_test\.py:[0-9]+: error:", mypy_output), (target_args, mypy_output)
+
+                # (Pyright reports other issues with the compiled pattern-matching code, so only look at the relevant errors)
+                pyright_output = get_output("--target", "sys", "--pyright")
+                pyright_redef_lines = set(int(ln) for ln in re.findall(
+                    r"addpattern_test\.coco:([0-9]+): error: (?:[^\n]*obscured by a declaration of the same name|Cannot assign to attribute)",
+                    pyright_output,
+                ))
+                assert not pyright_redef_lines, (pyright_redef_lines, pyright_output)
+                pyright_type_error_lines = set(int(ln) for ln in re.findall(
+                    r"addpattern_test\.coco:([0-9]+): error: Type \"int\" is not assignable to declared type \"str\"",
+                    pyright_output,
+                ))
+                assert pyright_type_error_lines == expected_type_errors, (pyright_type_error_lines, expected_type_errors, pyright_output)
+            finally:
+                shutil.rmtree(addpattern_dir)
+
+        def test_generated_code_type_checks(self):
+            generated_code_dir = tempfile.mkdtemp()
+            try:
+                generated_code_coco = os.path.join(generated_code_dir, "generated_code_test.coco")
+                with open(generated_code_coco, "w") as generated_code_file:
+                    generated_code_file.write(generated_code_snip)
+
+                def get_error_lines(*extra_args):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", generated_code_coco, "--force", "--no-cache"] + list(extra_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    # (errors in the compiled code that couldn't be mapped back to the source would show up as .py errors)
+                    assert not re.search(r"generated_code_test\.py:[0-9]+:[0-9:]* (?:error|warning):", output), (extra_args, output)
+                    # (Pyright only reports unneeded ignore comments if configured to, so those don't count)
+                    return set(int(ln) for ln in re.findall(r"generated_code_test\.coco:([0-9]+): (?:error|warning): (?!Unnecessary \"# pyright: ignore\")", output)), output
+
+                # lines marked "# ERR" should get errors (including the type: ignore that isn't needed, which
+                #  should only be reported once, even though it ends up on every line its source line compiles to)
+                expected_errors = set(i + 1 for i, line in enumerate(generated_code_snip.splitlines()) if "# ERR" in line)
+
+                # (the universal target compiles annotations to type comments)
+                for target_args in ([], ["--target", "sys"]):
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    mypy_error_lines, mypy_output = get_error_lines(*(target_args + [
+                        "--mypy",
+                        "--warn-unused-ignores",
+                        "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache"),
+                    ]))
+                    assert mypy_error_lines == expected_errors, (target_args, mypy_error_lines, expected_errors, mypy_output)
+                    assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == 1, (target_args, mypy_output)
+
+                # (Pyright only reports unneeded type: ignore comments if configured to, so the last line may or may not have an error)
+                last_line = {len(generated_code_snip.splitlines())}
+                pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright")
+                assert pyright_error_lines - last_line == expected_errors - last_line, (pyright_error_lines, expected_errors, pyright_output)
+            finally:
+                shutil.rmtree(generated_code_dir)
+
+        def test_pyright(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "pyright_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write("def f(x: int) -> int = x + 1\n\ny: str = f(1)\n")
+                # errors should point to the Coconut source line rather than the compiled line
+                call(
+                    ["coconut", pyright_coco, "--pyright"],
+                    assert_output=("pyright_test.coco:3: error:", "y: str = f(1)"),
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    expect_retcode=1,
+                )
+            finally:
+                shutil.rmtree(pyright_dir)
+
+    def test_silence_warnings(self):
+        warn_dir = tempfile.mkdtemp()
+        try:
+            warn_coco = os.path.join(warn_dir, "silence_warnings_test.coco")
+            with open(warn_coco, "w") as warn_file:
+                warn_file.write("class A(object):\n    pass\nf = getattr.\n")
+            base_cmd = ["coconut", warn_coco, "--force", "--no-cache"]
+
+            def get_output(*extra_args):
+                stdout, stderr, retcode = call_output(base_cmd + list(extra_args), color=False)
+                assert retcode == 0, (stdout, stderr)
+                return "".join(stdout + stderr)
+
+            unsilenced = get_output()
+            assert "inheriting from object" in unsilenced, unsilenced
+            assert "getattr" in unsilenced, unsilenced
+            partly_silenced = get_output("--silence-warnings", "inheriting from")
+            assert "inheriting from object" not in partly_silenced, partly_silenced
+            assert "getattr" in partly_silenced, partly_silenced
+            # only the warning message should be matched, not the code snippet that follows it
+            snippet_silenced = get_output("--silence-warnings", "class A")
+            assert "inheriting from object" in snippet_silenced, snippet_silenced
+            fully_silenced = get_output("--silence-warnings", "object", "--silence-warnings", r"silence_warnings_test\.coco")
+            assert "CoconutSyntaxWarning" not in fully_silenced, fully_silenced
+        finally:
+            shutil.rmtree(warn_dir)
+
+    if sys.version_info >= (3, 5):
+        def test_zipapp(self):
+            zipapp_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(zipapp_dir, "src")
+                build_dir = os.path.join(zipapp_dir, "build")
+                os.makedirs(os.path.join(src_dir, "zipapp_pkg"))
+                with open(os.path.join(src_dir, "zipapp_pkg", "__init__.coco"), "w") as init_file:
+                    init_file.write("\n")
+                with open(os.path.join(src_dir, "zipapp_pkg", "mod.coco"), "w") as mod_file:
+                    mod_file.write("def run() = range(3) |> map$(.*2) |> list\n")
+                with open(os.path.join(src_dir, "__main__.coco"), "w") as main_file:
+                    main_file.write("from zipapp_pkg.mod import run\nprint(run())\n")
+                call(["coconut", src_dir, build_dir, "--force"])
+                app_path = os.path.join(zipapp_dir, "app.pyz")
+                call([sys.executable, "-m", "zipapp", build_dir, "-o", app_path])
+                call([sys.executable, app_path], assert_output="[0, 2, 4]", convert_to_import=False)
+            finally:
+                shutil.rmtree(zipapp_dir)
+
     def test_pipe(self):
         call('echo ' + escape(coconut_snip) + "| coconut -s", shell=True, assert_output=True)
+
+    def test_code_interact(self):
+        call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
+
+    if not PY2 and int(pytest.__version__.split(".")[0]) >= 7:
+        def test_pytest_plugin(self):
+            plugin_dir = tempfile.mkdtemp()
+            try:
+                with open(os.path.join(plugin_dir, "plugin_helpers.coco"), "w") as helper_file:
+                    helper_file.write("def double(x) = x * 2\n")
+                with open(os.path.join(plugin_dir, "test_plugin_example.coco"), "w") as test_file:
+                    test_file.write(
+                        "from plugin_helpers import double\n"
+                        "def test_double():\n"
+                        "    assert range(3) |> map$(double) |> list == [0, 2, 4]\n"
+                        "def test_fails():\n"
+                        "    assert double(2) == 5\n"
+                    )
+                call(
+                    [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider", plugin_dir],
+                    assert_output=("assert 4 == 5", "1 failed, 1 passed"),
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    expect_retcode=1,
+                )
+            finally:
+                shutil.rmtree(plugin_dir)
+
+    if LSP:
+        def test_lsp(self):
+            import json
+            import subprocess
+            import threading
+            try:
+                import queue
+            except ImportError:
+                import Queue as queue  # type: ignore
+
+            # how long to wait for any single response from the server before failing
+            lsp_timeout = 300
+
+            proc = subprocess.Popen(["coconut", "--lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            next_id = [0]
+            messages = queue.Queue()
+
+            def send(msg):
+                data = json.dumps(msg).encode("utf-8")
+                proc.stdin.write(("Content-Length: %d\r\n\r\n" % len(data)).encode("ascii") + data)
+                proc.stdin.flush()
+
+            def read_messages():
+                # read messages on a separate thread so that a server that stops
+                #  responding fails the test rather than hanging it
+                try:
+                    while True:
+                        headers = {}
+                        while True:
+                            line = proc.stdout.readline()
+                            if not line:
+                                return  # server exited
+                            line = line.decode("ascii").strip()
+                            if not line:
+                                break
+                            key, val = line.split(":", 1)
+                            headers[key.strip().lower()] = val.strip()
+                        messages.put(json.loads(proc.stdout.read(int(headers["content-length"]))))
+                finally:
+                    messages.put(None)
+            reader = threading.Thread(target=read_messages)
+            reader.daemon = True
+            reader.start()
+
+            def wait_for(pred):
+                while True:
+                    try:
+                        msg = messages.get(timeout=lsp_timeout)
+                    except queue.Empty:
+                        raise AssertionError("timed out waiting for the language server to respond")
+                    if msg is None:
+                        raise AssertionError("language server exited unexpectedly:\n" + proc.stderr.read().decode("utf-8", "replace"))
+                    if pred(msg):
+                        return msg
+
+            def request(method, params):
+                next_id[0] += 1
+                req_id = next_id[0]
+                send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+                return wait_for(lambda msg: msg.get("id") == req_id and "method" not in msg)["result"]
+
+            def notify(method, params):
+                send({"jsonrpc": "2.0", "method": method, "params": params})
+
+            try:
+                uri = "file:///lsp_test.coco"
+                src = "import json\n\ndata Point(x, y)\n\ndef total(ps) =\n    ps |> map$(p => p.x + p.y) |> sum\n\nresult = total([Point(1, 2)])\nencoded = json.dumps(result)\n"
+                capabilities = request("initialize", {"processId": None, "rootUri": None, "capabilities": {}})["capabilities"]
+                for capability in ("hoverProvider", "definitionProvider", "completionProvider", "documentSymbolProvider", "referencesProvider", "documentHighlightProvider", "signatureHelpProvider", "renameProvider", "workspaceSymbolProvider", "typeDefinitionProvider", "codeActionProvider"):
+                    assert capabilities.get(capability), capabilities
+                notify("initialized", {})
+
+                # diagnostics
+                notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "coconut", "version": 1, "text": src}})
+                diagnostics = wait_for(lambda msg: msg.get("method") == "textDocument/publishDiagnostics")["params"]["diagnostics"]
+                assert diagnostics == [], diagnostics
+
+                # hover and go to definition
+                hover = request("textDocument/hover", {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 10}})
+                assert "total(ps)" in hover["contents"]["value"], hover
+                definition = request("textDocument/definition", {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 17}})
+                assert definition[0]["range"]["start"] == {"line": 2, "character": 5}, definition
+
+                # references and highlights
+                result_refs = [((7, 0), (7, 6)), ((8, 21), (8, 27))]
+                references = request("textDocument/references", {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 23}, "context": {"includeDeclaration": True}})
+                assert [((ref["range"]["start"]["line"], ref["range"]["start"]["character"]), (ref["range"]["end"]["line"], ref["range"]["end"]["character"])) for ref in references] == result_refs, references
+                highlights = request("textDocument/documentHighlight", {"textDocument": {"uri": uri}, "position": {"line": 7, "character": 2}})
+                assert [((hl["range"]["start"]["line"], hl["range"]["start"]["character"]), (hl["range"]["end"]["line"], hl["range"]["end"]["character"])) for hl in highlights] == result_refs, highlights
+
+                # error diagnostics
+                bad_src = src.replace("json.dumps(result)", "json.dumps(result")
+                notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": bad_src}]})
+                diagnostics = wait_for(lambda msg: msg.get("method") == "textDocument/publishDiagnostics" and msg["params"].get("version") == 2)["params"]["diagnostics"]
+                assert len(diagnostics) == 1 and diagnostics[0]["range"]["start"]["line"] == 8, diagnostics
+
+                # completion in the middle of typing
+                typing_src = src.replace("json.dumps(result)", "json.du")
+                notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": typing_src}]})
+                completions = request("textDocument/completion", {"textDocument": {"uri": uri}, "position": {"line": 8, "character": 17}})
+                assert "dumps" in [item["label"] for item in completions["items"]], completions
+
+                # signature help in the middle of typing
+                sig_src = src.replace("json.dumps(result)", "total(")
+                notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": sig_src}]})
+                sig_help = request("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": {"line": 8, "character": len("encoded = total(")}})
+                assert sig_help["signatures"][0]["label"].startswith("total(ps"), sig_help
+                assert sig_help["activeParameter"] == 0, sig_help
+
+                # document symbols
+                symbols = request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+                # (the line being typed, 'encoded = total(', doesn't compile yet, so it isn't a symbol yet)
+                assert [sym["name"] for sym in symbols] == ["Point", "total", "result"], symbols
+
+                request("shutdown", None)
+                notify("exit", None)
+                assert proc.wait(timeout=30) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    # (Counter reprs and dict ordering differ on older Pythons)
+    if sys.version_info >= (3, 7) and os.path.exists(tutorial_file):
+        def test_tutorial(self):
+            # all the examples in the tutorial should work exactly as the tutorial says they do
+            with univ_open(tutorial_file, "r") as tutorial:
+                tutorial_text = tutorial.read()
+            failures = check_tutorial(tutorial_text)
+            assert not failures, failures
+
+            # and the interactive tutorial should let you run all of them
+            try:
+                import markdown_it  # NOQA
+            except ImportError:
+                return
+            sys.path.insert(0, repo_root)
+            try:
+                from interactive_tutorial import make_interactive_tutorial, is_example, pyodide_packages
+            finally:
+                sys.path.pop(0)
+            page = make_interactive_tutorial(tutorial_text, ["pyparsing==2.4.7", "coconut"])
+            num_examples = len([block for block in re.findall(r"```coconut\n(.*?)```", tutorial_text, re.DOTALL) if is_example(block)])
+            assert page.count('<div class="example">') == num_examples, (page.count('<div class="example">'), num_examples)
+            # Pyodide's setuptools depends on Pyodide's pyparsing, which is pyparsing 3
+            assert "setuptools" not in pyodide_packages, pyodide_packages
+
+    def test_ai_docs(self):
+        # (the guide mentions exception names, so don't check for errors in its text)
+        call(["coconut", "--ai-docs"], assert_output="Common pitfalls", assert_output_only_at_end=False, check_errors=False)
+        # all the code examples in the AI guide should actually work
+        with univ_open(ai_docs_file, "r") as ai_docs:
+            guide = ai_docs.read()
+        code_blocks = re.findall(r"```coconut\n(.*?)```", guide, re.DOTALL)
+        assert code_blocks, guide
+        guide_dir = tempfile.mkdtemp()
+        try:
+            guide_coco = os.path.join(guide_dir, "ai_guide_examples.coco")
+            with univ_open(guide_coco, "w") as guide_file:
+                guide_file.write("\n".join(code_blocks) + '\nprint("<success>")\n')
+            # (run it separately, rather than with --run, since on Python 2, process_map can't
+            #  pickle functions defined in code that Coconut runs itself)
+            call_coconut([guide_coco, "--target", "sys", "--force"], check_errors=False)
+            call_python([os.path.join(guide_dir, "ai_guide_examples.py")], assert_output=True, check_errors=False)
+            # compiled files should point back to their source and the guide
+            with univ_open(os.path.join(guide_dir, "ai_guide_examples.py"), "r") as compiled_file:
+                compiled_header = compiled_file.read(1024)
+            assert "compiled from ai_guide_examples.coco" in compiled_header, compiled_header
+            assert "coconut --ai-docs" in compiled_header, compiled_header
+        finally:
+            shutil.rmtree(guide_dir)
+
+    def test_no_write_package(self):
+        pkg_dir = tempfile.mkdtemp()
+        try:
+            os.mkdir(os.path.join(pkg_dir, "pkg"))
+            with univ_open(os.path.join(pkg_dir, "pkg", "mod.coco"), "w") as mod_file:
+                mod_file.write("x = 1\n")
+            # compiling a directory without writing used to fail with an invalid package level
+            call_coconut([pkg_dir, "--no-write"])
+            assert not os.path.exists(os.path.join(pkg_dir, "pkg", "mod.py"))
+        finally:
+            shutil.rmtree(pkg_dir)
+
+    def test_module_arg(self):
+        module_dir = tempfile.mkdtemp()
+        try:
+            pkg_dir = os.path.join(module_dir, "coconut_m_test_pkg")
+            os.mkdir(pkg_dir)
+            for name, contents in (
+                ("__init__.coco", '"""A package to test coconut -m."""\n'),
+                ("helper.coco", "def double(x) = x * 2\n"),
+                ("main.coco", (
+                    "import sys\n"
+                    "from .helper import double\n"  # relative imports should work
+                    "assert __name__ == '__main__' and __package__ == 'coconut_m_test_pkg'\n"
+                    "assert double(sys.argv[1:]) == ['a', 'b'] * 2, sys.argv\n"
+                    "assert sys.stdin.read() == 'stdin for the module', 'got the wrong stdin'\n"  # stdin should be left for the module
+                    "print('<success>')\n"
+                )),
+                ("exits.coco", "import sys\nsys.exit(int(sys.argv[1]))\n"),
+            ):
+                with univ_open(os.path.join(pkg_dir, name), "w") as module_file:
+                    module_file.write(contents)
+
+            call_coconut(["--no-cache", "-m", "coconut_m_test_pkg.main", "--argv", "a", "b"], cwd=module_dir, stdin=b"stdin for the module", assert_output=True)
+            # the whole package is compiled in place so that python -m can find it
+            for name in ("__init__.py", "helper.py", "main.py", "exits.py"):
+                assert os.path.isfile(os.path.join(pkg_dir, name)), os.listdir(pkg_dir)
+            call_python(["-m", "coconut_m_test_pkg.main", "a", "b"], cwd=module_dir, stdin=b"stdin for the module", assert_output=True, convert_to_import=False)
+
+            # coconut-run -m passes everything after the module to it
+            call(["coconut-run", "--no-cache", "-m", "coconut_m_test_pkg.main", "a", "b"], cwd=module_dir, stdin=b"stdin for the module", assert_output=True)
+
+            # the module's exit code is passed through
+            call_coconut(["--no-cache", "-m", "coconut_m_test_pkg.exits", "--argv", "3"], cwd=module_dir, expect_retcode=3)
+            call(["coconut-run", "--no-cache", "--module", "coconut_m_test_pkg.exits", "4"], cwd=module_dir, expect_retcode=4)
+
+            # -m can't be combined with --run or a source, and the module has to exist
+            for bad_args, err_msg in (
+                (["-m", "coconut_m_test_pkg.main", "--run"], "cannot use -m/--module with --run"),
+                (["-m", "coconut_m_test_pkg.main", pkg_dir], "cannot pass a source file/folder with -m/--module"),
+                (["-m", "coconut_m_test_pkg.nonexistent"], "could not find module"),
+            ):
+                call_coconut(bad_args, cwd=module_dir, assert_output=err_msg, assert_output_only_at_end=False, check_errors=False, expect_retcode=1)
+        finally:
+            shutil.rmtree(module_dir)
+
+    def test_cache_without_validation_info(self):
+        # release builds (DEVELOP = False) save parsing caches without validation info,
+        #  so make sure compiling a file twice (the second time loading the cache) still works
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "release_cache.coco")
+            with univ_open(src_file, "w") as f:
+                f.write("x = 1 |> (+)$(1)\nassert x == 2\n")
+            release_script = "; ".join([
+                "import sys",
+                "import coconut.compiler.compiler as compiler_module",
+                "compiler_module.cache_validation_info = False",
+                "from coconut.command import Command",
+                "Command().cmd([sys.argv[1], '--force'], interact=False)",
+            ])
+            for _ in range(2):
+                call_python(["-c", release_script, src_file])
+        finally:
+            shutil.rmtree(cache_dir)
+
+    def test_project_config(self):
+        from coconut.project_config import parse_table, _fallback_parse_table, find_project_config
+        toml_text = (
+            '[project]\nname = "pkg"\n\n'
+            '[tool.coconut]  # comment\ntarget = "3.10"\npure = true\nno-tco = false\n\n'
+            '[tool.other]\nstrict = true\n'
+        )
+        expected = {"target": "3.10", "pure": True, "no-tco": False}
+        assert parse_table(toml_text, ("tool", "coconut")) == expected
+        assert _fallback_parse_table(toml_text, ("tool", "coconut"), "<test>") == expected
+        assert parse_table("[project]\n", ("tool", "coconut")) == {}
+
+        proj_dir = tempfile.mkdtemp()
+        try:
+            src_dir = os.path.join(proj_dir, "src")
+            os.mkdir(src_dir)
+            with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
+                config_file.write('[tool.coconut]\nstrict = true\npure = true\ntarget = "3.10"\n')
+            assert find_project_config(src_dir) == {"strict": True, "pure": True, "target": "3.10"}
+            impure_file = os.path.join(src_dir, "impure.coco")
+            with univ_open(impure_file, "w") as impure:
+                impure.write("x = 1\nx = 2\n")
+            call_coconut(
+                [impure_file, "--no-write"],
+                assert_output="disallowed reassignment",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+            # a pyproject.toml without a [tool.coconut] table means no configuration
+            with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
+                config_file.write('[project]\nname = "pkg"\n')
+            call_coconut([impure_file, "--no-write"])
+        finally:
+            shutil.rmtree(proj_dir)
+
+    if not WINDOWS:
+        def test_import_hook_preserves_stdin(self):
+            hook_dir = tempfile.mkdtemp()
+            try:
+                with open(os.path.join(hook_dir, "stdin_hook_mod.coco"), "w") as mod_file:
+                    mod_file.write("x = 1 |> (.+1)\n")
+                # importing a Coconut module shouldn't consume (and execute) the program's piped stdin
+                call(
+                    "cd " + hook_dir + " && echo 'print(\"HIJACKED\")' | " + sys.executable + ' -c "'
+                    + "import sys, coconut.api; import stdin_hook_mod; "
+                    + "assert stdin_hook_mod.x == 2; assert 'HIJACKED' in sys.stdin.read(); print('<success>')"
+                    + '"',
+                    shell=True,
+                    assert_output=True,
+                )
+            finally:
+                shutil.rmtree(hook_dir)
 
     def test_api(self):
         call_python(["-c", 'from coconut.api import parse; exec(parse("' + coconut_snip + '"))'], assert_output=True)
@@ -952,41 +2053,50 @@ class TestShell(unittest.TestCase):
 
     if not WINDOWS and XONSH:
         def test_xontrib(self):
-            p = spawn_cmd("xonsh")
-            pexpect(p, "$")
-            p.sendline("xontrib load coconut")
-            pexpect(p, "$")
-            p.sendline("!(ls -la) |> bool")
-            pexpect(p, "True")
-            p.sendline("'1; 2' |> print")
-            pexpect(p, "1; 2")
-            p.sendline('$ENV_VAR = "ABC"')
-            pexpect(p, "$")
-            p.sendline('echo f"{$ENV_VAR}"; echo f"{$ENV_VAR}"')
-            pexpect(p, "ABC")
-            pexpect(p, "ABC")
-            p.sendline('len("""1\n3\n5""")\n')
-            pexpect(p, "5")
-            if not PYPY or PY39:
-                if PY36:
-                    p.sendline("echo 123;; 123")
-                    pexpect(p, "123;; 123")
-                    p.sendline("echo abc; echo abc")
-                    pexpect(p, "abc")
-                    pexpect(p, "abc")
-                    p.sendline("echo abc; print(1 |> (.+1))")
-                    pexpect(p, "abc")
-                    pexpect(p, "2")
-                p.sendline('execx("10 |> print")')
-                pexpect(p, ["subprocess mode", "IndexError"])
-            p.sendline("xontrib unload coconut")
-            pexpect(p, "$")
-            if (not PYPY or PY39) and PY36:
-                p.sendline("1 |> print")
-                pexpect(p, ["subprocess mode", "IndexError"])
-            p.sendeof()
-            if p.isalive():
-                p.terminate()
+            # don't let xonsh history (from this or earlier sessions) affect the session, since
+            #  history-based autosuggestions change how input is echoed
+            with using_env_vars({"XONSH_HISTORY_BACKEND": "dummy"}):
+                # xonsh generates its parser tables the first time it parses anything (which can take
+                #  a very long time), so make sure that happens before the interactive session
+                call(["xonsh", "-c", "echo xonsh_warmup"], assert_output="xonsh_warmup", check_errors=False)
+                p = spawn_cmd("xonsh")
+                pexpect(p, "$")
+                p.sendline("xontrib load coconut")
+                pexpect(p, "$")
+                p.sendline("!(ls -la) |> bool")
+                pexpect(p, "True")
+                p.sendline("'1; 2' |> print")
+                pexpect(p, "1; 2")
+                p.sendline('$ENV_VAR = "ABC"')
+                pexpect(p, "$")
+                p.sendline('echo f"{$ENV_VAR}"; echo f"{$ENV_VAR}"')
+                pexpect(p, "ABC")
+                pexpect(p, "ABC")
+                p.sendline('len("""1\n3\n5""")\n')
+                pexpect(p, "5")
+                if not PYPY or PY39:
+                    if PY36:
+                        p.sendline("echo 123;; 123")
+                        # match the output rather than the echoed input: newer xonshes print 123; and 123 on separate
+                        #  lines (possibly with color codes in between) while older ones print 123;; 123, but
+                        #  either way the output starts right after a newline or escape code, unlike the echoed input
+                        pexpect(p, r"(?:\n|\x1b\[[0-9;?>]*[A-Za-z])123;(?:; |\r?\n(?:\x1b\[[0-9;?>]*[A-Za-z])*)123")
+                        p.sendline("echo abc; echo abc")
+                        pexpect(p, "abc")
+                        pexpect(p, "abc")
+                        p.sendline("echo abc; print(1 |> (.+1))")
+                        pexpect(p, "abc")
+                        pexpect(p, "2")
+                    p.sendline('execx("10 |> print")')
+                    pexpect(p, ["subprocess mode", "IndexError"])
+                p.sendline("xontrib unload coconut")
+                pexpect(p, "$")
+                if (not PYPY or PY39) and PY36:
+                    p.sendline("1 |> print")
+                    pexpect(p, ["subprocess mode", "IndexError"])
+                p.sendeof()
+                if p.isalive():
+                    p.terminate()
 
     if IPY and (not WINDOWS or PY35):
         def test_ipython_extension(self):
@@ -996,6 +2106,22 @@ class TestShell(unittest.TestCase):
                 stderr_first=WINDOWS,
                 check_errors=not WINDOWS,
                 expect_retcode=0 if not WINDOWS else None,
+            )
+
+        def test_kernel_run_cell_kwargs(self):
+            # newer ipykernels pass extra kwargs (cell_id, cell_meta) that older IPythons don't accept (#908)
+            call_python(
+                ["-c", "\n".join((
+                    "from coconut.icoconut.root import CoconutShell, filter_kwargs_for",
+                    "def old_run_cell(self, raw_cell, store_history=False, silent=False, shell_futures=True, cell_id=None): pass",
+                    "assert filter_kwargs_for(old_run_cell, dict(cell_id=1, cell_meta=2)) == dict(cell_id=1)",
+                    "assert filter_kwargs_for(lambda **kwargs: None, dict(cell_id=1, cell_meta=2)) == dict(cell_id=1, cell_meta=2)",
+                    "res = CoconutShell.instance().run_cell('x = 1 |> (.+1)', cell_id='abc', cell_meta=dict(cellId='abc'))",
+                    "assert res.success, res",
+                    "assert CoconutShell.instance().user_ns['x'] == 2",
+                    "print('<success>')",
+                ))],
+                assert_output="<success>",
             )
 
         def test_kernel_installation(self):
@@ -1113,7 +2239,7 @@ if TEST_ALL:
         if not PYPY or PY2:
             def test_prelude(self):
                 with using_paths(prelude):
-                    comp_prelude(expect_retcode=None)
+                    comp_prelude(["--strict", "--pure"], expect_retcode=None)
                     if MYPY and PY38:
                         run_prelude()
 
@@ -1131,11 +2257,17 @@ if TEST_ALL:
                     if not PYPY and PY38 and not PY310:
                         install_bbopt()
 
-            def test_pyston(self):
-                with using_paths(pyston):
-                    comp_pyston(["--no-tco"])
-                    if PYPY and PY2:
-                        run_pyston()
+        # (the tests are for CPython, and they're always the newest Python's tests, which
+        #  are only run on the newest Python, and backported to older versions of Python)
+        if CPYTHON and not PY2:
+            def test_cpython(self):
+                with using_paths(cpython):
+                    modules = get_cpython_tests()
+                    if running_newest_python:
+                        comp_cpython_tests()
+                        run_cpython_tests(modules)
+                    else:
+                        backport_cpython_tests()
 
         def test_imp_issue(self):
             with using_paths(imp_issue_dir):

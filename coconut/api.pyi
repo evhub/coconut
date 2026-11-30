@@ -3,7 +3,7 @@
 #-----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: MyPy stub file for api.py.
 """
@@ -15,8 +15,10 @@ Description: MyPy stub file for api.py.
 from typing import (
     Any,
     Callable,
+    ContextManager,
     Dict,
     Iterable,
+    List,
     Optional,
     Text,
 )
@@ -38,7 +40,7 @@ class CoconutException(Exception):
 GLOBAL_STATE: Optional[Command] = None
 
 
-def get_state(state: Optional[Command] = None) -> Command:
+def get_state(state: Optional[Command] | bool = None) -> Command:
     """Get a Coconut state object; None gets a new state, False gets the global state."""
     ...
 
@@ -46,7 +48,7 @@ def get_state(state: Optional[Command] = None) -> Command:
 def cmd(
     args: Text | bytes | Iterable,
     *,
-    state: Command | None = ...,
+    state: Optional[Command] | bool = ...,
     argv: Iterable[Text] | None = None,
     interact: bool = False,
     default_target: Text | None = None,
@@ -73,14 +75,15 @@ def version(which: Optional[Text] = None) -> Text:
 
 def setup(
     target: Optional[str] = None,
+    *,
     strict: bool = False,
     minify: bool = False,
     line_numbers: bool = True,
     keep_lines: bool = False,
     no_tco: bool = False,
     no_wrap: bool = False,
-    *,
-    state: Optional[Command] = ...,
+    pure: bool = False,
+    state: Optional[Command] | bool = ...,
 ) -> None:
     """Set up the given state object."""
     ...
@@ -90,9 +93,20 @@ def warm_up(
     streamline: bool = False,
     enable_incremental_mode: bool = False,
     *,
-    state: Optional[Command] = ...,
+    state: Optional[Command] | bool = ...,
 ) -> None:
     """Warm up the given state object."""
+    ...
+
+
+def collect_warnings() -> ContextManager[List[Any]]:
+    """Context manager that collects the CoconutSyntaxWarnings (and other CoconutWarnings)
+    issued in its block into the list it yields instead of showing them."""
+    ...
+
+
+def use_incremental_parsing(on: bool = True) -> bool:
+    """Turn incremental parsing mode on or off. Returns whether incremental parsing mode is now enabled."""
     ...
 
 
@@ -102,7 +116,7 @@ PARSERS: Dict[Text, Callable] = ...
 def parse(
     code: Text,
     mode: Text = ...,
-    state: Optional[Command] = ...,
+    state: Optional[Command] | bool = ...,
     keep_internal_state: Optional[bool] = None,
 ) -> Text:
     """Compile Coconut code."""
@@ -113,7 +127,7 @@ def coconut_exec(
     expression: Text,
     globals: Optional[Dict[Text, Any]] = None,
     locals: Optional[Dict[Text, Any]] = None,
-    state: Optional[Command] = ...,
+    state: Optional[Command] | bool = ...,
     keep_internal_state: Optional[bool] = None,
 ) -> None:
     """Compile and evaluate Coconut code."""
@@ -124,7 +138,7 @@ def coconut_eval(
     expression: Text,
     globals: Optional[Dict[Text, Any]] = None,
     locals: Optional[Dict[Text, Any]] = None,
-    state: Optional[Command] = ...,
+    state: Optional[Command] | bool = ...,
     keep_internal_state: Optional[bool] = None,
 ) -> Any:
     """Compile and evaluate Coconut code."""
