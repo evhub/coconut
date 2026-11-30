@@ -418,6 +418,38 @@ except ImportError:
     ExceptionGroup = BaseExceptionGroup = you_need_to_install_exceptiongroup()
 '''
 
+# exception classes added since Python 2, as aliases of their base classes on Pythons that don't have them,
+#  in order of the Python version that added them (the base classes of the OSError subclasses are
+#  EnvironmentError because before Python 3.3, OSError and IOError were separate subclasses of it)
+_new_exceptions = (
+    ((3, 2), '''ResourceWarning = Warning
+'''),
+    ((3, 3), '''BlockingIOError = ChildProcessError = ConnectionError = FileExistsError = FileNotFoundError = InterruptedError = IsADirectoryError = NotADirectoryError = PermissionError = ProcessLookupError = TimeoutError = EnvironmentError
+BrokenPipeError = ConnectionAbortedError = ConnectionRefusedError = ConnectionResetError = ConnectionError
+'''),
+    ((3, 5), '''RecursionError = RuntimeError
+class StopAsyncIteration(Exception):
+    pass
+'''),
+    ((3, 6), '''ModuleNotFoundError = ImportError
+'''),
+    ((3, 10), '''EncodingWarning = Warning
+'''),
+    ((3, 13), '''PythonFinalizationError = RuntimeError
+'''),
+)
+
+
+def _new_exceptions_header(version_info):
+    """Define the exception classes that a Python of at least version_info might be missing."""
+    header = ""
+    for added, definitions in _new_exceptions:
+        if version_info < (3,):
+            header += definitions
+        elif version_info < added:
+            header += "if _coconut_sys.version_info < " + repr(added) + ":\n" + _indent(definitions)
+    return header
+
 
 # whenever new versions are added here, header.py must be updated to use them
 ROOT_HEADER_VERSIONS = (
@@ -483,6 +515,8 @@ dict.items = _coconut_OrderedDict.viewitems
     if (3,) <= version_info < (3, 11):
         header += r'''if _coconut_sys.version_info < (3, 11):
 ''' + _indent(_py3_before_py311_extras)
+
+    header += _new_exceptions_header(version_info)
 
     return header
 
