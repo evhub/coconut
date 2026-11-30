@@ -2342,6 +2342,7 @@ class MatchExprKind:
 # update sections
 
 data UPoint(x: int, y: int)
+data UHolder(x, y)
 data UPlayer(name: str, pos: UPoint, hp: int)
 data UBag(items: typing.List[int], meta: typing.Dict[str, typing.Any])  # (typing.List since list[int] fails at runtime below 3.9 with --no-wrap)
 
@@ -2374,3 +2375,12 @@ class UReplaceable:
 class UMutable:
     def __init__(self, a):
         self.a = a
+
+class UClassAttr:
+    x = 1
+
+class USlotted:
+    __slots__ = ("p", "q")
+    def __init__(self, p, q):
+        self.p = p
+        self.q = q

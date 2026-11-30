@@ -2463,12 +2463,12 @@ where `<path>` is a chain of attribute accesses and/or indexes starting with `.a
 
 As with [operator implicit partials](#implicit-partial-application) such as `(.+1)`, update sections require their own parentheses (which is what makes the `=` unambiguous), except that, as with [operator functions](#operator-functions), if an update section is the only argument to a function call or [partial](#partial-application), the parentheses of the call can also serve as the parentheses for the update section, as in `map$(.hp -= 1)`. Also like operator implicit partials, `<value>` is evaluated when the update section is created, not each time it's called.
 
-Update sections can update:
-- the attributes of [`data` types](#data) and [`namedtuple`s](https://docs.python.org/3/library/collections.html#collections.namedtuple) (via `._replace`), of [dataclasses](https://docs.python.org/3/library/dataclasses.html) (via `dataclasses.replace`), and of any object that supports Python 3.13's [`copy.replace`](https://docs.python.org/3/library/copy.html#copy.replace) protocol by defining `__replace__` (on any Python version);
-- the items of `tuple`s (making a new tuple), `list`s (making a copy of the list), and `dict`s (making a copy of the dict, which adds the key if it isn't already there), including slices of `tuple`s and `list`s; and
-- the fields of `data` types and `namedtuple`s by their integer indexes.
+How each object along the path gets copied depends on its type:
+- the attributes of [`data` types](#data) and [`namedtuple`s](https://docs.python.org/3/library/collections.html#collections.namedtuple) are replaced using `._replace` (which also lets their fields be updated by their integer indexes), those of [dataclasses](https://docs.python.org/3/library/dataclasses.html) using `dataclasses.replace`, and those of any object that supports Python 3.13's [`copy.replace`](https://docs.python.org/3/library/copy.html#copy.replace) protocol by defining `__replace__` (on any Python version) using `__replace__`;
+- the items of `tuple`s are updated by making a new tuple, and those of `list`s and `dict`s by making a copy of the list or dict (which, for a `dict`, adds the key if it isn't already there), including slices of `tuple`s and `list`s; and
+- any other object is copied with [`copy.copy`](https://docs.python.org/3/library/copy.html#copy.copy), and then the new values are set on that shallow copy, using `setattr` for attributes (which can also add new attributes) and item assignment for items.
 
-Trying to update anything else raises a `TypeError`, since it can't be updated without mutating it. Since update sections never mutate anything, they're allowed in [`--pure` mode](#pure-mode), and type checkers see their result as having the same type as the object passed in.
+At each step of the path, the object there is copied the way its own type is, such that, if `obj` is a `data` type but `obj.a` is an instance of a normal class, `obj |> (.a.x = 1)` uses `._replace` for `obj` and `copy.copy` for `obj.a`. Since every object along the path is copied, the original object is never mutated, but, as with any shallow copy, the copy shares everything not along the path with the original. Objects that `copy.copy` returns unchanged, such as strings, functions, and classes, can't be updated without mutating them, so trying to update them raises a `TypeError`. Since update sections never mutate anything, they're allowed in [`--pure` mode](#pure-mode), and type checkers see their result as having the same type as the object passed in.
 
 When update sections are used in [pipes](#pipes), Coconut [compiles them inline](#optimizations) rather than creating function objects, and merges consecutive update sections on the same object into a single update that copies each object only once, such that `player |> (.pos.x += 1) |> (.hp -= 10)` makes one copy of `player` and one copy of `player.pos`. Merging updates always gives the same result as applying them one at a time, so for objects where making a copy might do more than substitute in the new values—such as [`match data`](#match-data) types (whose `._replace` checks the new values), dataclasses (which might define `__post_init__`), and objects defining `__replace__`—the updates are still applied one at a time, such that every intermediate value is still checked.
 
@@ -2494,6 +2494,13 @@ assert [player, moved] |> map$(.hp -= 1) |> map$(.hp) |> list == [99, 89]
 
 assert (1, 2, 3) |> (.[0] += 10) == (11, 2, 3)
 assert {"board": ["", "", ""]} |> (.["board"][2] = "X") == {"board": ["", "", "X"]}
+
+class Config:
+    def __init__(self, debug):
+        self.debug = debug
+config = Config(False)
+debug_config = config |> (.debug = True)
+assert debug_config.debug and not config.debug  # config is unchanged
 ```
 
 **Python:**
@@ -2505,6 +2512,8 @@ t = (1, 2, 3)
 bumped = (t[0] + 10,) + t[1:]
 game = {"board": ["", "", ""]}
 fixed = {**game, "board": game["board"][:2] + ["X"] + game["board"][3:]}
+debug_config = copy.copy(config)
+debug_config.debug = True
 ```
 
 

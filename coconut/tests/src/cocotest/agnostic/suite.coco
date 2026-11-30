@@ -1,5 +1,7 @@
 # (tests redefine things on purpose, which MyPy allows with --allow-redefinition)
 # pyright: reportRedeclaration=false
+from collections import OrderedDict
+
 from .util import *
 from .util import __doc__ as util_doc
 from .util import operator
@@ -1305,10 +1307,43 @@ def suite_test_part_4() -> bool:
     assert UAlias(1)._replace(b=2) == UAlias(2) == UAlias(1)._replace(a=2)
     assert UTwice(1, 1)._replace(x=2) == UTwice(2, 2)
     assert UPair((1, 2))._replace(x=3) == UPair((3, 2))
-    # anything else can't be updated without mutating it
-    assert_raises(-> UMutable(1) |> (.a = 2), TypeError, err_has="'UMutable' object without mutating it")
-    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")
+    # any other object is updated by setting its attributes and items on a shallow copy
+    mutable = UMutable(1)
+    new_mutable = mutable |> (.a = 2)
+    assert mutable.a == 1 and new_mutable.a == 2 and type(new_mutable) is UMutable and new_mutable is not mutable
+    assert (mutable |> (.a += 1) |> (.b = [3]) |> (.b[0] *= 2)).__dict__ == {"a": 2, "b": [6]}
+    assert mutable.__dict__ == {"a": 1}
+    class_attr_obj = UClassAttr()
+    assert class_attr_obj |> (.x = 2) |> .x == 2 and class_attr_obj.x == 1 == UClassAttr.x
+    # (data types use ._replace and other objects a shallow copy, at each step of the path)
+    nested = UMutable(UHolder(0, UMutable([1])))
+    new_nested = nested |> (.a.y.a[0] += 1) |> (.a.x = 5)
+    assert type(new_nested.a) is UHolder and (new_nested.a.x, new_nested.a.y.a) == (5, [2])
+    assert (nested.a.x, nested.a.y.a) == (0, [1])
+    held = UHolder(UMutable(0), 0)
+    assert held |> (.x.a = 1) |> .x.a == 1 and held.x.a == 0
+    slotted = USlotted(1, (2,))
+    new_slotted = slotted |> (.p += 1) |> (.q[0] = 5)
+    assert (slotted.p, slotted.q) == (1, (2,)) and (new_slotted.p, new_slotted.q) == (2, (5,))
+    for mutable_updates in [
+        [(.a += 1), (.b = 0)],
+        [(.a = UMutable(0)), (.a.a += 1), (.a = 5)],
+        [(.a = [1, 2]), (.a[0] = 0), (.b = 1), (.a[1] += 1)],
+    ]:
+        separately = mutable
+        for update in mutable_updates:
+            separately = update(separately)
+        assert reduce((..>), mutable_updates)(mutable).__dict__ == separately.__dict__  # type: ignore
+    ordered = OrderedDict([("a", 1)])
+    assert ordered |> (.["b"] = 2) == OrderedDict([("a", 1), ("b", 2)]) and ordered == OrderedDict([("a", 1)])
+    assert type(ordered |> (.["a"] = 0)) is OrderedDict
+    assert deque([1, 2]) |> (.[0] = 0) == deque([0, 2])
+    # objects that copy.copy doesn't copy can't be updated without mutating them
+    def no_copy_func() = None
+    assert_raises(-> no_copy_func |> (.x = 1), TypeError, err_has="'function' object without mutating it")
+    assert not hasattr(no_copy_func, "x")
     assert_raises(-> "abc" |> (.[0] = "x"), TypeError, err_has="cannot update item 0 of")  # (the type is 'unicode' on Python 2)
+    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")
     assert_raises(-> player |> (.["hp"] = 0), TypeError)
     replaceable = UReplaceable(1, 2) |> (.a += 1) |> (.b = 5)
     assert (replaceable.a, replaceable.b) == (2, 5)
