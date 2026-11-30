@@ -1343,6 +1343,16 @@ def _coconut_lazy_annotate_namespace(
 ) -> None: ...
 
 
+def _coconut_type_alias(
+    name: _t.Text,
+    source: _t.Text,
+    globals: _t.Dict[_t.Text, _t.Any],
+    classdict: _t.Optional[_t.Mapping[_t.Text, _t.Any]] = None,
+    closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
+    type_params: _t.Tuple[_t.Any, ...] = (),
+) -> _t.Any: ...
+
+
 class _coconut_complex_partial(_t.Generic[_T]):
     func: _t.Callable[..., _T] = ...
     args: _Tuple = ...

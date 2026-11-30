@@ -2087,6 +2087,82 @@ def _coconut_lazy_annotate_namespace(namespace, globals, closure=None, string_an
                 continue
             if _coconut.isinstance(defined_qualname, _coconut.str) and defined_qualname.startswith(qualname + ".") and "." not in defined_qualname[_coconut.len(qualname) + 1:]:
                 _coconut_lazy_annotate_def(value, classdict, closure)
+class _coconut_TypeAliasType{object}:
+    """The type alias made by a type statement below Python 3.12 (see _coconut_type_alias), which, like typing.TypeAliasType, only evaluates its value when it's accessed."""
+    def __init__(self, name, evaluate, type_params, module):
+        self.__name__ = name
+        self.__module__ = module
+        self.__type_params__ = type_params
+        self.__parameters__ = type_params
+        self._coconut_evaluate = evaluate
+        self._coconut_evaluated = False
+    @property
+    def __value__(self):
+        if not self._coconut_evaluated:
+            self._coconut_value = self._coconut_evaluate()
+            self._coconut_evaluated = True
+        return self._coconut_value
+    def __getitem__(self, params):
+        if not self.__type_params__:
+            raise _coconut.TypeError("Only generic type aliases are subscriptable")
+        if not _coconut.isinstance(params, _coconut.tuple):
+            params = (params,)
+        GenericAlias = _coconut.getattr(_coconut.types, "GenericAlias", None) or _coconut.getattr(_coconut.typing, "_GenericAlias", None)
+        if GenericAlias is None:
+            return self
+        return GenericAlias(self, params)
+    def __or__(self, other):
+        return _coconut.typing.Union[self, other]
+    def __ror__(self, other):
+        return _coconut.typing.Union[other, self]
+    def __call__(self, *args, **kwargs):
+        # (being callable is what lets type aliases go in typing.Union before Python 3.11)
+        raise _coconut.TypeError("Type alias " + _coconut.repr(self.__name__) + " is not callable")
+    def __repr__(self):
+        return self.__name__
+    def __reduce__(self):
+        return self.__name__
+def _coconut_type_alias(name, source, globals, classdict=None, closure=None, type_params=()):
+    """Make the type alias that a type statement defines below Python 3.12, whose value, as on Python 3.12+, is only evaluated when it's accessed.
+
+    The value is the source string of the type, evaluated in the scope of the type statement (see _coconut_annotation_scope).
+    On Python 3.12+, this makes a typing.TypeAliasType (with its own type parameters, copied from the given ones)."""
+    module = globals.get("__name__")
+    def evaluate(params=None):
+        names = classdict
+        if params is not None:
+            # (the type statement's own type parameters replace the given ones)
+            names = {{}} if classdict is None else _coconut.dict(classdict)
+            for old_param, new_param in _coconut.zip(type_params, params):
+                names[old_param.__name__] = new_param
+        return _coconut.eval(source, globals, _coconut_annotation_scope(names, {{}} if closure is None else closure))
+    if _coconut_sys.version_info < (3, 12):
+        return _coconut_TypeAliasType(name, evaluate, _coconut.tuple(type_params), module)
+    # on Python 3.12+, a type statement makes the type alias, with type parameters copied from the given ones that the value then uses
+    from typing import ParamSpec, TypeVarTuple
+    param_defs = []
+    for i, param in _coconut.enumerate(type_params):
+        param_ref = "_coconut_type_params[" + _coconut.str(i) + "]"
+        if _coconut.isinstance(param, ParamSpec):
+            param_def = "**" + param.__name__
+        elif _coconut.isinstance(param, TypeVarTuple):
+            param_def = "*" + param.__name__
+        else:
+            param_def = param.__name__
+            if param.__constraints__:
+                param_def += ": (" + "".join(param_ref + ".__constraints__[" + _coconut.str(j) + "], " for j in _coconut.range(_coconut.len(param.__constraints__))) + ")"
+            elif param.__bound__ is not None:
+                param_def += ": " + param_ref + ".__bound__"
+        has_default = _coconut.getattr(param, "has_default", None)
+        if has_default is not None and has_default() and _coconut_sys.version_info >= (3, 13):
+            param_def += " = " + param_ref + ".__default__"
+        param_defs.append(param_def)
+    namespace = {{"__name__": module, "_coconut_type_params": _coconut.tuple(type_params), "_coconut_evaluate": evaluate}}
+    if param_defs:
+        _coconut_exec("type " + name + "[" + ", ".join(param_defs) + "] = _coconut_evaluate((" + "".join(param.__name__ + ", " for param in type_params) + "))", namespace)
+    else:
+        _coconut_exec("type " + name + " = _coconut_evaluate()", namespace)
+    return namespace[name]
 def addpattern(base_func, *add_funcs, **kwargs):
     """Decorator to add new cases to a pattern-matching function (where the new case is checked last).
 

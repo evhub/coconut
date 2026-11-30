@@ -137,6 +137,12 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
         if sys.version_info >= (3, 14) or type(lazy_annotations_probe.__annotations__).__name__ == "_coconut_lazy_annotations":
             from .lazy_annotations_test import lazy_annotations_test
             assert lazy_annotations_test() is True
+    # type aliases are lazy unless they're evaluated eagerly with --no-wrap-types
+    if sys.version_info >= (3, 7):
+        from .util import LazyTypeAliasProbe
+        if hasattr(LazyTypeAliasProbe, "__value__"):
+            from .lazy_type_alias_test import lazy_type_alias_test
+            assert lazy_type_alias_test() is True
 
     from .shadowed_builtins_test import shadowed_builtins_test
     assert shadowed_builtins_test() is True

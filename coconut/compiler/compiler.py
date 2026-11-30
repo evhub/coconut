@@ -6857,15 +6857,54 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
             return "type " + name + " = " + self.wrap_typedef(typedef, for_py_typedef=True)
+
         # names declared global or nonlocal can't be annotated, so use a type comment for them instead
-        elif re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
-            return "".join(paramdefs) + name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
+        if self.target_info < (3, 6) or re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
+            type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
         else:
-            return "".join(paramdefs) + self.typed_assign_stmt_handle([
-                name,
-                "_coconut.typing.TypeAlias",
-                self.wrap_typedef(typedef, for_py_typedef=False),
-            ])
+            type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
+
+        # with --no-wrap-types, the value is evaluated right away, as with any other assignment
+        if self.no_wrap:
+            return "".join(paramdefs) + type_alias_def
+
+        # otherwise, type checkers see a plain type alias, but at runtime, as on 3.12+, the value is only evaluated when it's accessed
+        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        type_alias_args = [
+            repr(name),
+            self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
+            "_coconut.globals()",
+        ]
+        closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
+        scope_kind = self.annotation_scope_kind()
+        if scope_kind == "class":
+            type_alias_args.append("_coconut.locals()")
+            type_alias_args.append(self.closure_dict_str(closure_names) if self.parsing_context["func"] else "None")
+        elif scope_kind == "function":
+            type_alias_args.append("None")
+            type_alias_args.append(self.closure_dict_str(closure_names))
+        else:
+            type_alias_args.append("None")
+            type_alias_args.append("None")
+        if paramdefs:
+            typevar_info = self.current_parsing_context("typevars")
+            internal_assert(typevar_info is not None, "missing typevars for type alias with type params", tokens)
+            type_alias_args.append("(" + ", ".join(typevar for _, typevar in typevar_info["new_typevars"]) + ",)")
+        while type_alias_args[-1] == "None":
+            type_alias_args.pop()
+        return "".join(paramdefs) + handle_indentation(
+            """
+if TYPE_CHECKING:
+    {type_alias_def}
+else:
+    {name} = _coconut_type_alias({type_alias_args})
+            """,
+            add_newline=True,
+        ).format(
+            type_alias_def=type_alias_def,
+            name=name,
+            type_alias_args=", ".join(type_alias_args),
+        )
 
     def where_item_handle(self, tokens):
         """Manage where items."""

@@ -2481,6 +2481,8 @@ which will allow `<type>` to include Coconut's special type annotation syntax an
 
 Such type alias statements—as well as all `class`, `data`, and function definitions in Coconut—also support Coconut's [type parameter syntax](#type-parameter-syntax), allowing you to do things like `type OrStr[T] = T | str`.
 
+As with Python 3.12's `type` statement, the value of a type alias is only evaluated when it's first accessed, so type aliases can refer to themselves or to things that are defined later (e.g. `type Tree = int | list[Tree]`). On targets below 3.12, type checkers see a plain [`typing.TypeAlias`](https://docs.python.org/3/library/typing.html#typing.TypeAlias), while at runtime the type alias is a [`typing.TypeAliasType`](https://docs.python.org/3/library/typing.html#typing.TypeAliasType) on Python 3.12+ and, before that, an object that works the same way: its value is `.__value__` (evaluated the first time it's accessed), its type parameters are `.__type_params__`, and it can be subscripted (if it has type parameters), combined with `|`, and pickled. With `--no-wrap-types`, the value is instead evaluated right away, as with any other assignment.
+
 ##### Supported Protocols
 
 Using Coconut's [operator function](#operator-functions) syntax inside of a type annotation will instead produce a [`Protocol`](https://docs.python.org/3/library/typing.html#typing.Protocol) corresponding to that operator (or raise a syntax error if no such `Protocol` is available). All available `Protocol`s are listed below.

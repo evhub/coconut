@@ -270,6 +270,8 @@ if sys.version_info >= (3, 5) or TYPE_CHECKING:
 
     type NumList[T : (int, float)] = typing.List[T]
 
+    type LazyTypeAliasProbe = int
+
 class HasT:
     T = 1
 
