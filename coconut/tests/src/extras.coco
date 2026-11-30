@@ -1065,6 +1065,23 @@ line 6''')
     assert "**_coconut_match_kwargs):  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "H.m = _coconut_dotted_m_0  #7 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "z = 2  #8 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    # the code that checks each case of a case block gets the line number of that case
+    case_line_numbers_out = parse("x = 1\nmatch x:\n    case 1:\n        y = 2\n\n    # c\n    case _:\n        y = 3\n", "lenient")
+    assert "if _coconut_case_match_to_0 == 1:  #3 (line in Coconut source)" in case_line_numbers_out, case_line_numbers_out
+    assert "if not _coconut_case_match_check_0:  #7 (line in Coconut source)" in case_line_numbers_out, case_line_numbers_out
+    # as does the first statement of a data type's body, while the methods it generates get the data line's
+    data_line_numbers_out = parse('data D(a):\n    """doc"""\n\n    @staticmethod\n    def f() = 1\nx = 1\n', "lenient")
+    assert "    @staticmethod  #4 (line in Coconut source)" in data_line_numbers_out, data_line_numbers_out
+    assert "    def __eq__(self, other):  #1 (line in Coconut source)" in data_line_numbers_out, data_line_numbers_out
+    # as does the main statement of a where statement, even though it goes after the where block
+    where_line_numbers_out = parse("z = a where:\n    a = 1\nw = [\n    1]\n", "lenient")
+    assert "z = _coconut_where_a_0  #1 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
+    assert "w = [1,]  #3 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
+    # and each case of a case def, as well as the code around them
+    case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
+    assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
+    assert "raise _coconut_FunctionMatchError('case def g:', _coconut_match_args)  #1 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
+    assert "w = [1,]  #5 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     # (and a type: ignore never ends up on a line of its own)
     assert not re.search(r"^\s*# type: ignore", parse("class H:\n    pass\ndef H.m(self, x):\n    return x\ndef H.n(self) = 1  # type: ignore\n", "lenient"), re.M)
     setup(line_numbers=False, target="3.8")

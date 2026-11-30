@@ -2377,6 +2377,9 @@ class Grammar(object):
         )
 
         else_stmt = condense(keyword("else") - suite)
+        # (with no line numbers in between, the code that comes before the body of a full_suite or func_suite
+        #  gets the line number of the line it starts on, as it should; other newline.suppress()s need their
+        #  handlers to add the right line numbers to whatever comes after them, as noted below)
         full_suite = colon.suppress() - Group((newline.suppress() - indent.suppress() - OneOrMore(stmt) - dedent.suppress()) | simple_stmt)
         full_match = Forward()
         full_match_ref = (
@@ -2403,6 +2406,7 @@ class Grammar(object):
             + Optional(keyword("if").suppress() + namedexpr_test)
             - full_suite
         )
+        # (match_case_tokens gives the code for each case its line number)
         cases_stmt_co_syntax = (
             (keyword("cases") | keyword("case")) + testlist_star_namedexpr + colon.suppress() + newline.suppress()
             + indent.suppress() + Group(OneOrMore(case_match_co_syntax))
@@ -2617,6 +2621,7 @@ class Grammar(object):
         block_where_item_ref = Group(assignlist)
         block_where_result = condense(new_testlist_star_expr + newline)
         block_where_stmt = Forward()
+        # (where_stmt_handle gives the main statement its line number)
         block_where_stmt_ref = (
             block_where_item
             + equals.suppress()
@@ -2642,6 +2647,7 @@ class Grammar(object):
         # (the result's newline is kept separate, since it can contain comments that need to
         #  go after any type: ignore comment added to the result by the exhaustiveness check)
         match_expr_result = testlist_star_expr + newline
+        # (match_case_tokens gives the code for each case its line number)
         match_expr_body = (
             labeled_group(
                 newline.suppress()
@@ -2727,9 +2733,11 @@ class Grammar(object):
         )
 
         base_case_funcdef = Forward()
+        # (base_case_funcdef_handle gives the code for each case, and the code around them, their line numbers)
         case_funcdef_case = Forward()
         case_funcdef_case_ref = (
             keyword("case").suppress()
+            + stores_loc_item
             + lparen.suppress()
             + match_args_list
             + match_guard
@@ -2925,9 +2933,10 @@ class Grammar(object):
             )) + rparen.suppress()
         ))
         data_inherit = Optional(keyword("from").suppress() + testlist)
+        # (assemble_data gives the first statement of a complex body its line number)
         data_suite = Group(
             colon.suppress() - (
-                (newline.suppress() + indent.suppress() + Optional(docstring) + Group(OneOrMore(stmt)) - dedent.suppress())("complex")
+                (newline.suppress() + indent.suppress() + Optional(docstring) + stores_loc_item + Group(OneOrMore(stmt)) - dedent.suppress())("complex")
                 | (newline.suppress() + indent.suppress() + docstring - dedent.suppress() | docstring)("docstring")
                 | simple_stmt("simple")
             ) | newline("empty")

@@ -1509,9 +1509,26 @@ class Compiler(Grammar, pickleable_obj):
         and thus that line's comments (e.g. type: ignore) and error locations."""
         marker = self.wrap_line_number(ln)
         return "\n".join(
-            line + marker if line.strip(openindent + closeindent + " \t") else line
+            # (deferred function definitions are expanded later, so they can't be marked)
+            line + marker if line.strip(openindent + closeindent + " \t") and not line.lstrip(openindent + closeindent + " \t").startswith(funcwrapper) else line
             for line in code.split("\n")
         )
+
+    def last_ln_in(self, code, start_ln):
+        """Get the last line number in the given compiled code that starts at start_ln (including inside of deferred functions)."""
+        return max([start_ln] + [int(ln) for ln in self.ln_number_regex.findall(self.with_raw_funcdefs(code))])
+
+    def mark_first_line_with_ln(self, code, ln):
+        """Give the first line of the given generated code the given line number.
+
+        Needed for code whose first line wouldn't otherwise have the right line number,
+        e.g. because the newline before it was suppressed or because it was reordered."""
+        first_line, sep, rest = code.partition("\n")
+        if split_leading_trailing_indent(first_line)[1].startswith(funcwrapper):
+            # deferred function definitions are expanded later, so we can't add to their line,
+            #  but marking the line before (which ends up blank) sets the line number for them
+            return self.wrap_line_number(ln - 1) + "\n" + code
+        return first_line + self.wrap_line_number(ln) + sep + rest
 
     def apply_procs(self, procs, inputstring, log=True, **kwargs):
         """Apply processors to inputstring."""
@@ -3585,19 +3602,21 @@ else:
                 ),
             ]
         elif type_code:
-            out = [
-                handle_indentation(
-                    '''
+            # the type checking code goes with the first line of the function
+            def_ln = lineno(loc, original)
+            before_code, after_code = handle_indentation(
+                '''
 if TYPE_CHECKING:
     {type_code}
 else:
     {code}
-                    ''',
-                    add_newline=True,
-                ).format(
-                    type_code=type_code,
-                    code="".join(out),
-                ),
+                ''',
+                add_newline=True,
+            ).split("{code}")
+            out = [
+                self.mark_lines_with_ln(before_code.format(type_code=type_code), def_ln)
+                + self.mark_first_line_with_ln("".join(out), def_ln)
+                + after_code,
             ]
 
         internal_assert(not decorators, "unhandled decorators", decorators)
@@ -4329,7 +4348,7 @@ while True:
             #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
             #  (which some versions of MyPy only respect on the first line of a multi-line if)
             # (this goes with the last line of the class, rather than getting the next line's number and comments)
-            last_ln_marker = self.wrap_line_number(max([lineno(loc, original)] + [int(ln) for ln in self.ln_number_regex.findall(body)]))
+            last_ln_marker = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original)))
             if any("TypedDict" in base or "NamedTuple" in base for base in base_classes):
                 lazy_annotate_stmt = (
                     "if not TYPE_CHECKING: " + self.type_ignore_comment() + last_ln_marker + "\n"
@@ -4347,8 +4366,9 @@ while True:
         out += "(" + joined_bases + ")" + body
 
         # add override detection
+        #  (which goes with the last line of the class, rather than getting the next line's number and comments)
         if self.target_info < (3, 6):
-            out += "_coconut_call_set_names(" + name + ")\n"
+            out += "_coconut_call_set_names(" + name + ")" + self.wrap_line_number(self.last_ln_in(body, lineno(loc, original))) + "\n"
 
         return out
 
@@ -4401,7 +4421,7 @@ def __new__({new_cls}, {match_func_paramdef}):
         extra_stmts += self.match_data_replace_def(loc, matches, matcher.name_list)
 
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list)
-        return self.assemble_data(decorators, name, namedtuple_call, inherit, extra_stmts, stmts, matcher.name_list)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, matcher.name_list)
 
     def match_data_replace_def(self, loc, matches, fields):
         """Get a _replace for a pattern-matching data type that reruns its constructor's checks.
@@ -4492,12 +4512,7 @@ if not TYPE_CHECKING:
         #  so make sure the first line of each piece has the right line number
         def with_ln(code, item_loc):
             """Mark the first line of code with the line number of item_loc."""
-            first_line, sep, rest = code.partition("\n")
-            if split_leading_trailing_indent(first_line)[1].startswith(funcwrapper):
-                # deferred function definitions are expanded later, so we can't add to their line,
-                #  but marking the line before (which ends up blank) sets the line number for them
-                return self.wrap_line_number(lineno(item_loc, original) - 1) + "\n" + code
-            return first_line + self.wrap_loc(original, item_loc) + sep + rest
+            return self.mark_first_line_with_ln(code, lineno(item_loc, original))
         endline = self.wrap_loc(original, loc) + "\n"
 
         # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12)
@@ -4551,7 +4566,7 @@ if not TYPE_CHECKING:
         for variant in variants:
             variant_loc, variant_name, variant_args, variant_stmts = variant
             variant_names.append(variant_name)
-            out.append(with_ln(self.make_datadef(int(variant_loc), [
+            out.append(with_ln(self.make_datadef(original, int(variant_loc), [
                 "",
                 variant_name,
                 paramdefs if self.target_info >= (3, 12) else (),
@@ -4578,11 +4593,11 @@ if not TYPE_CHECKING:
             out += ["else:", endline, openindent] + runtime_def + [closeindent]
         return self.back_to_last_line_number("".join(out), original, loc)
 
-    def datadef_handle(self, loc, tokens):
+    def datadef_handle(self, original, loc, tokens):
         """Process data blocks."""
-        return self.make_datadef(loc, tokens)
+        return self.make_datadef(original, loc, tokens)
 
-    def make_datadef(self, loc, tokens, generic_args=None):
+    def make_datadef(self, original, loc, tokens, generic_args=None):
         """Create a data type from data block tokens.
 
         generic_args are the type parameters (as subscript arguments) that the data type is generic in
@@ -4650,7 +4665,7 @@ if not TYPE_CHECKING:
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
         # a __new__ that the body defines replaces ours, and type checkers don't allow redefining it,
         #  so we leave ours out unless the body uses it first or the field defaults need it
-        keep_new = arg_defaults or not defined_before_use(self.with_raw_funcdefs("".join("".join(stmt) for stmt in stmts)), "__new__", unless_def_has=match_first_arg_var)
+        keep_new = arg_defaults or not defined_before_use(self.data_body_code(stmts), "__new__", unless_def_has=match_first_arg_var)
 
         extra_stmts = ""
         if starred_arg is not None:
@@ -4787,7 +4802,7 @@ if not TYPE_CHECKING:
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
-        return self.assemble_data(decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def)
 
     def get_type_param_args(self, paramdefs):
         """Get the arguments to subscript a generic class with for the given type parameter definitions."""
@@ -4897,7 +4912,15 @@ else:
                 for argname, wrapped_type in zip(namedtuple_args, wrapped_types)
             ) + "])" + ("" if of_args is None else tuple_str_of(of_args))
 
-    def assemble_data(self, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def=""):
+    def data_body_code(self, stmts):
+        """Get the code of the given data body tokens, for inspecting what it defines."""
+        return self.with_raw_funcdefs("".join(
+            "".join(stmt) for stmt in stmts
+            # (the location of the first statement of a complex body isn't code)
+            if not isinstance(stmt, str) or not stmt.isdigit()
+        ))
+
+    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def=""):
         """Create a data class definition from the given components.
 
         IMPORTANT: Any changes to assemble_data must be reflected in the
@@ -4947,7 +4970,7 @@ __slots__ = ()
         # (methods that the body defines itself are skipped, since type checkers don't allow redefining them,
         #  unless the body uses the default one first, as in addpattern def __add__, or defines a pattern-matching
         #  function, since MyPy doesn't treat those as methods, so it needs the default one to type operators)
-        body_code = self.with_raw_funcdefs("".join("".join(stmt) for stmt in stmts))
+        body_code = self.data_body_code(stmts)
         for method_name, method_def in (
             ("__add__", "def __add__(self, other): return _coconut.NotImplemented"),
             ("__mul__", "def __mul__(self, other): return _coconut.NotImplemented"),
@@ -4959,6 +4982,9 @@ __slots__ = ()
             if not defined_before_use(body_code, method_name, unless_def_has=match_first_arg_var):
                 all_extra_stmts += handle_indentation(method_def, add_newline=True)
         all_extra_stmts += extra_stmts
+        # (the generated statements go with the data line, rather than whatever line comes before them)
+        data_ln = lineno(loc, original)
+        all_extra_stmts = self.mark_lines_with_ln(all_extra_stmts, data_ln)
 
         # manage docstring
         rest = None
@@ -4967,12 +4993,15 @@ __slots__ = ()
             rest = stmts[0]
         elif "docstring" in stmts and len(stmts) == 1:
             out += [stmts[0], all_extra_stmts]
-        elif "complex" in stmts and len(stmts) == 1:
-            out += [all_extra_stmts]
-            rest = "".join(stmts[0])
         elif "complex" in stmts and len(stmts) == 2:
-            out += [stmts[0], all_extra_stmts]
-            rest = "".join(stmts[1])
+            stmts_loc, body = stmts
+            out += [all_extra_stmts]
+            # the newline before the body is suppressed, so its first line needs its line number
+            rest = self.mark_first_line_with_ln("".join(body), lineno(int(stmts_loc), original))
+        elif "complex" in stmts and len(stmts) == 3:
+            docstring, stmts_loc, body = stmts
+            out += [docstring, all_extra_stmts]
+            rest = self.mark_first_line_with_ln("".join(body), lineno(int(stmts_loc), original))
         elif "empty" in stmts and len(stmts) == 1:
             out += [all_extra_stmts.rstrip(), stmts[0]]
         else:
@@ -4984,8 +5013,9 @@ __slots__ = ()
         out.append(closeindent)
 
         # add override detection
+        #  (which goes with the last line of the data type, rather than getting the next line's number and comments)
         if self.target_info < (3, 6):
-            out += ["_coconut_call_set_names(", name, ")\n"]
+            out += ["_coconut_call_set_names(", name, ")", self.wrap_line_number(self.last_ln_in("".join(out), data_ln)), "\n"]
 
         return "".join(out)
 
@@ -5482,11 +5512,11 @@ raise {raise_from_var}
         case_patterns = []
         for case_toks in cases:
             if "match" in case_toks:
-                if len(case_toks) == 2:
-                    matches, body = case_toks
+                if len(case_toks) == 3:
+                    case_loc, matches, body = case_toks
                     cond = None
                 else:
-                    matches, cond, body = case_toks
+                    case_loc, matches, cond, body = case_toks
                 if case_patterns is not None:
                     case_patterns.append(self.get_case_def_patterns(matches, cond, loc))
                     if case_patterns[-1] is False:
@@ -5495,18 +5525,23 @@ raise {raise_from_var}
                 matcher.match_function_toks(matches, include_setup=False)
                 if cond is not None:
                     matcher.add_guard(cond)
-                all_case_code.append(handle_indentation("""
+                before_body, after_body = handle_indentation("""
 if not {check_var}:
     {match_to_kwargs_var} = {match_to_kwargs_var}_store.copy()
     {match_out}
     if {check_var}:
         {body}
-                """).format(
-                    check_var=check_var,
-                    match_to_kwargs_var=match_to_kwargs_var,
-                    match_out=matcher.out(),
-                    body=body,
-                ))
+                """).split("{body}")
+                # the code that checks the case's patterns gets the case's line number
+                before_body = self.mark_lines_with_ln(
+                    before_body.format(
+                        check_var=check_var,
+                        match_to_kwargs_var=match_to_kwargs_var,
+                        match_out=matcher.out(),
+                    ),
+                    lineno(int(case_loc), original),
+                )
+                all_case_code.append(before_body + body + after_body)
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
                 all_typed_params.append(typed_params)
@@ -5540,7 +5575,10 @@ def {name}(*_coconut_args, **_coconut_kwargs):
                 ellipsis=self.any_type_ellipsis(),
             ))
 
-        func_code = handle_indentation("""
+        # the code before and after the cases gets the case def's line number
+        #  (and then we go back to the last line of the case def for whatever comes after it)
+        case_def_ln = lineno(loc, original)
+        before_cases, after_cases = handle_indentation("""
 def {name}({match_func_paramdef}):
     {docstring}
     {check_var} = False
@@ -5548,16 +5586,30 @@ def {name}({match_func_paramdef}):
     {match_to_kwargs_var}_store = {match_to_kwargs_var}
     {all_case_code}
     {error}
-        """).format(
-            name=name,
-            match_func_paramdef=match_func_paramdef,
-            docstring=docstring if docstring is not None else "",
-            check_var=check_var,
-            setup_code=match_funcdef_setup_code(),
-            match_to_kwargs_var=match_to_kwargs_var,
-            all_case_code="\n".join(all_case_code),
-            error=self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var),
+        """).split("{all_case_code}")
+        before_cases = self.mark_lines_with_ln(
+            before_cases.format(
+                name=name,
+                match_func_paramdef=match_func_paramdef,
+                docstring=docstring if docstring is not None else "",
+                check_var=check_var,
+                setup_code=match_funcdef_setup_code(),
+                match_to_kwargs_var=match_to_kwargs_var,
+            ),
+            case_def_ln,
         )
+        all_case_code = "\n".join(all_case_code)
+        after_cases = self.mark_lines_with_ln(
+            after_cases.format(
+                error=self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var),
+            ),
+            case_def_ln,
+        )
+        func_code = before_cases + all_case_code + after_cases
+        # (the line that goes back to the last line goes before the final dedent,
+        #  since more code can get added to the end of the function, as with yield case def)
+        func_code, final_dedent = split_trailing_indent(func_code)
+        func_code = func_code.rstrip("\n") + "\n" + self.wrap_line_number(self.last_ln_in(func_code, case_def_ln)) + "\n" + final_dedent
 
         if not (type_param_code or all_type_defs):
             return func_code
@@ -6095,7 +6147,16 @@ __annotations__["{name}"] = {annotation}
         matching.match(matches, match_var)
         if cond:
             matching.add_guard(cond)
-        return matching.build(stmts, set_check_var=top)
+        # the code that checks the case's pattern gets the case's line number (rather than the line number
+        #  of the match/case line before it, which is what lines without line numbers would otherwise get)
+        return (
+            self.mark_lines_with_ln(matching.build(set_check_var=top) + "if " + check_var + ":\n", lineno(loc, original))
+            + openindent + "".join(stmts) + closeindent
+        )
+
+    def match_case_else_line(self, check_var, original, tokens):
+        """Build the line that checks that no earlier case matched before the given case."""
+        return self.mark_lines_with_ln("if not " + check_var + ":\n", lineno(int(tokens[0]), original))
 
     def is_assert_never_code(self, code):
         """Whether the given compiled code is just a call to assert_never."""
@@ -6193,7 +6254,7 @@ __annotations__["{name}"] = {annotation}
         )
         for case in cases[1:]:
             out += (
-                "if not " + check_var + ":\n" + openindent
+                self.match_case_else_line(check_var, original, case) + openindent
                 + self.match_case_tokens(match_var, check_var, original, case, False) + closeindent
             )
         if default is not None:
@@ -6254,7 +6315,7 @@ __annotations__["{name}"] = {annotation}
         )
         for case in cases[1:]:
             out += (
-                "if not " + check_var + ":\n" + openindent
+                self.match_case_else_line(check_var, original, case) + openindent
                 + self.match_case_tokens(match_var, check_var, original, case, False) + closeindent
             )
 
@@ -6272,13 +6333,13 @@ __annotations__["{name}"] = {annotation}
             out = self.back_to_last_line_number(out, original, loc)
         return out
 
-    def back_to_last_line_number(self, code, original, loc):
-        """Add a line after the given code that goes back to its last line number.
+    def back_to_last_line_number(self, code, original, loc, code_before=""):
+        """Add a line after the given code that goes back to its last line number (including that of code_before, which comes before it).
 
         Lines without line numbers get the line after the last line number before them,
         so this is needed after any code that ends with an earlier line number than it started with
         (e.g. one that points to the first line of a multi-line statement)."""
-        last_ln = max([lineno(loc, original)] + [int(ln) for ln in self.ln_number_regex.findall(code)])
+        last_ln = self.last_ln_in(code_before + code, lineno(loc, original))
         return code + self.wrap_line_number(last_ln) + "\n"
 
     def assign_match_expr_stmt_handle(self, original, loc, tokens):
@@ -7050,7 +7111,7 @@ else:
         }):
             yield
 
-    def where_stmt_handle(self, loc, tokens):
+    def where_stmt_handle(self, original, loc, tokens):
         """Process where statements."""
         main_stmt, body_stmts = tokens
 
@@ -7058,7 +7119,18 @@ else:
         internal_assert(lambda: where_assigns is not None, "missing where_assigns")
 
         where_init = "".join(body_stmts)
-        where_final = main_stmt + "\n"
+        # the main statement goes after the where block, but still needs the line number of its own line
+        #  (unless it already has one, as with the result of a block where statement),
+        #  after which we go back to the last line of the where block for whatever comes next
+        if self.ln_number_regex.search(main_stmt):
+            where_final = main_stmt + "\n"
+        else:
+            where_final = self.back_to_last_line_number(
+                self.mark_lines_with_ln(main_stmt, lineno(loc, original)) + "\n",
+                original,
+                loc,
+                code_before=where_init,
+            )
         out = where_init + where_final
         if not where_assigns:
             return out
@@ -7088,11 +7160,11 @@ else:
         internal_assert(out.endswith("\n"), "invalid where statement output", out)
         return self.wrap_passthrough(out[:-1], early=True) + "\n"
 
-    def block_where_stmt_handle(self, loc, tokens):
+    def block_where_stmt_handle(self, original, loc, tokens):
         """Process block where statements (<lhs> = where: <stmts> <result expr>)."""
         lhs_tokens, body_stmts, result = tokens
         main_stmt = "".join(lhs_tokens) + " = " + result.rstrip("\n")
-        return self.where_stmt_handle(loc, [main_stmt, body_stmts])
+        return self.where_stmt_handle(original, loc, [main_stmt, body_stmts])
 
     @property
     def in_method(self):
