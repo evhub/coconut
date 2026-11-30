@@ -1367,6 +1367,8 @@ def test_kernel() -> bool:
     assert k.do_is_complete("if abc:")["status"] == "incomplete"
     assert k.do_is_complete("f(")["status"] == "incomplete"
     assert k.do_is_complete("abc")["status"] == "complete"
+    assert k.do_is_complete('x = "("')["status"] == "complete"
+    assert k.do_is_complete('x = """a')["status"] == "incomplete"
 
     inspect_result = k.do_inspect("derp", 4, 0)
     assert inspect_result["status"] == "ok"
@@ -1591,6 +1593,27 @@ def test_doctest() -> bool:
     return True
 
 
+def test_interpreter_input() -> bool:
+    from coconut.command import Command
+    command = Command()
+    command.setup(target="sys")
+    # brackets and comment characters in strings shouldn't count
+    assert not command.should_indent('x = "("')
+    assert not command.should_indent("f('a', '#(')")
+    assert command.should_indent('x = "(" + (')
+    assert command.should_indent("if x:  # (")
+    assert command.should_indent('x = """a')
+    assert command.should_indent("def f(x) =")
+    # multi-line statements that don't open blocks don't need a blank line to end them
+    assert command.may_be_complete('y = """a\nb"""')
+    assert command.may_be_complete("z = (1,\n    2)")
+    assert not command.may_be_complete("z = (1,\n    2,")
+    assert not command.may_be_complete("if x:\n    y")
+    assert not command.may_be_complete("def f(x) =\n    x")
+    assert not command.may_be_complete("x = y where:\n    y = 1")
+    return True
+
+
 def test_extras() -> bool:
     if NUMPY:
         assert test_numpy() is True
@@ -1605,6 +1628,7 @@ def test_extras() -> bool:
     print(".")  # ditto
     assert test_api() is True  # ....
     assert test_doctest() is True
+    assert test_interpreter_input() is True
     # everything after here uses incremental parsing, so it must come last
     print(".", end="")
     assert test_incremental() is True  # .....

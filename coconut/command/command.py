@@ -117,6 +117,8 @@ from coconut.command.util import (
 )
 from coconut.compiler.util import (
     should_indent,
+    rem_comment,
+    paren_change,
     get_target_info_smart,
     extract_line_num_from_comment,
 )
@@ -977,10 +979,28 @@ class Command(object):
         self.register_exit_code(exit_code)
         self.running = False
 
+    def should_indent(self, code):
+        """Determine whether the given interpreter input needs more lines."""
+        no_strs_code = self.comp.remove_strs(code)
+        # (the strings can't be removed if there's an unclosed string)
+        return no_strs_code is None or should_indent(no_strs_code)
+
+    def may_be_complete(self, code):
+        """Determine whether the given multi-line interpreter input might be a complete
+        statement that, as in Python's interpreter, doesn't need a blank line to end it
+        (i.e. it doesn't need more lines and doesn't open a block)."""
+        no_strs_code = self.comp.remove_strs(code)
+        if no_strs_code is None or should_indent(no_strs_code) or paren_change(no_strs_code) < 0:
+            return False
+        return not any(
+            rem_comment(line).rstrip().endswith((":", "="))
+            for line in no_strs_code.splitlines()
+        )
+
     def handle_input(self, code):
         """Compile Coconut interpreter input."""
         if not self.prompt.multiline:
-            if not should_indent(code):
+            if not self.should_indent(code):
                 try:
                     return self.parse_block(code)
                 except CoconutException:
@@ -991,6 +1011,12 @@ class Command(object):
                     return None
                 elif line:
                     code += "\n" + line
+                    # e.g. a line that closes a string or parenthesis can complete a statement
+                    if self.may_be_complete(code):
+                        try:
+                            return self.parse_block(code)
+                        except CoconutException:
+                            pass
                 else:
                     break
         try:
