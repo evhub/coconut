@@ -1024,6 +1024,8 @@ import os as _coconut_os
         header += "_coconut_header_info = " + header_info + "\n"
 
     levels_up = None
+    # (the star imports of Coconut's built-ins have pyright: ignores since redefining a built-in, which is fine,
+    #  makes Pyright report an error on the import, which isn't anywhere in the Coconut source)
     if which.startswith("package"):
         levels_up = int(assert_remove_prefix(which, "package:"))
         coconut_file_dir = "_coconut_os.path.dirname(_coconut_os.path.abspath(__file__))"
@@ -1054,7 +1056,7 @@ if _coconut_cached__coconut__ is None or getattr(_coconut_cached__coconut__, "_c
                     if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
                         _coconut_v_type.__module__ = _coconut_full_module_name
         _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
-from __coconut__ import *
+from __coconut__ import *  # pyright: ignore[reportAssignmentType]
 from __coconut__ import {underscore_imports}
 if _coconut_pop_path:
     _coconut_sys.path.pop(0)
@@ -1066,7 +1068,7 @@ if _coconut_pop_path:
         )
 
     if which == "sys":
-        header += '''from coconut.__coconut__ import *
+        header += '''from coconut.__coconut__ import *  # pyright: ignore[reportAssignmentType]
 from coconut.__coconut__ import {underscore_imports}
 '''.format(**format_dict)
 

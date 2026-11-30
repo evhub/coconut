@@ -313,8 +313,8 @@ func_var = reserved_prefix + "_func"
 format_var = reserved_prefix + "_format"
 is_data_var = reserved_prefix + "_is_data"
 case_data_base_prefix = reserved_prefix + "_case_data_"
+data_fields_prefix = reserved_prefix + "_data_fields_"
 custom_op_var = reserved_prefix + "_op"
-is_data_var = reserved_prefix + "_is_data"
 data_defaults_var = reserved_prefix + "_data_defaults"
 
 # prefer Matcher.get_temp_var to proliferating more vars here

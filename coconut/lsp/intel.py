@@ -647,7 +647,7 @@ class Analyzer(object):
         return found[0], refs
 
 
-_HEADER_IMPORT = "from coconut.__coconut__ import *\n"
+_HEADER_IMPORT = "\nfrom coconut.__coconut__ import *"  # (followed by a pyright: ignore comment in newer versions)
 _TYPED_DATA_RE = re.compile(r'_coconut\.typing\.NamedTuple\("(\w+)", \[(.*)\]\)\)')
 
 
@@ -657,7 +657,7 @@ def jedi_friendly(code):
     alias or the functional typing.NamedTuple form used for 'data' types."""
     if _HEADER_IMPORT not in code:
         return code
-    code = code.replace(_HEADER_IMPORT, "from coconut.__coconut__ import *; import collections as _coconut_ls_collections\n", 1)
+    code = code.replace(_HEADER_IMPORT, _HEADER_IMPORT + "; import collections as _coconut_ls_collections", 1)
     code = code.replace("_coconut.collections.namedtuple(", "_coconut_ls_collections.namedtuple(")
 
     def typed(m):

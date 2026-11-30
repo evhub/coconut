@@ -28,6 +28,7 @@ import sysconfig
 import re
 import json
 import subprocess
+import tempfile
 from contextlib import contextmanager
 from subprocess import CalledProcessError
 
@@ -80,6 +81,7 @@ from coconut.constants import (
     coconut_sys_kwargs,
     interpreter_uses_incremental,
     pyright_config_file,
+    tabideal,
 )
 from coconut.util import (
     univ_open,
@@ -320,6 +322,10 @@ class Command(object):
                         default_settings["pure"] = True
                     if args.target is not None:
                         default_settings["target"] = args.target
+                    if args.pyright:
+                        default_settings["pyright"] = True
+                    if args.mypy is not None:
+                        default_settings["mypy"] = True
                     start_language_server(default_settings=default_settings)
                 else:
                     from coconut.lsp.mcp import serve_mcp
@@ -1151,8 +1157,12 @@ class Command(object):
                         "coconut --pyright requires Pyright",
                         extra="run '{python} -m pip install coconut[pyright]' to fix".format(python=sys.executable),
                     )
-                args = ["--project", pyright_config_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
-                result = pyright_run(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                project_file = self.make_pyright_project_file(paths)
+                try:
+                    args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
+                    result = pyright_run(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                finally:
+                    os.remove(project_file)
                 logger.log("[Pyright:out]", result.stdout)
                 try:
                     diagnostics = json.loads(result.stdout)["generalDiagnostics"]
@@ -1177,6 +1187,31 @@ class Command(object):
                             self.register_exit_code(errmsg="Pyright error")
                         else:
                             logger.print(msg)
+
+    def make_pyright_project_file(self, paths):
+        """Write a Pyright configuration file for type checking the given paths.
+
+        Pyright resolves imports from the directory of its configuration file, so, as MyPy does,
+        this adds the root of the package that each path is in (or its directory, if it's not
+        in a package) to the extraPaths of the configuration in pyright_config_file."""
+        with univ_open(pyright_config_file, "r") as config_file:
+            config = json.load(config_file)
+        config_dir = os.path.dirname(pyright_config_file)
+        extra_paths = [os.path.join(config_dir, path) for path in config.get("extraPaths", [])]
+        for path in paths:
+            root = os.path.abspath(path)
+            if not os.path.isdir(root):
+                root = os.path.dirname(root)
+            while os.path.isfile(os.path.join(root, "__init__.py")) and os.path.dirname(root) != root:
+                root = os.path.dirname(root)
+            if root not in extra_paths:
+                extra_paths.append(root)
+        config["extraPaths"] = extra_paths
+        # (in the same directory, so that any other relative paths in the configuration still work)
+        fd, project_file = tempfile.mkstemp(prefix=".coconut_pyrightconfig_", suffix=".json", dir=config_dir)
+        with os.fdopen(fd, "w") as project:
+            json.dump(config, project, indent=tabideal)
+        return project_file
 
     def filter_unused_ignore_reports(self, reports, compiled_lines_cache):
         """Get the type checker reports of unused type: ignore comments that are worth showing.

@@ -57,11 +57,15 @@ if sys.version_info >= (3, 4):
 else:
     import trollius as _asyncio  # type: ignore
 
+# (async_generator has no type information, and the async functions it decorates look like coroutines rather than async generators)
+_async_generator_P = _t.ParamSpec("_async_generator_P")
+class _async_generator:
+    @staticmethod
+    def async_generator(coroutine_maker: _t.Callable[_async_generator_P, _t.Awaitable[_t.Any]]) -> _t.Callable[_async_generator_P, _t.AsyncGenerator[_t.Any, _t.Any]]: ...
+    @staticmethod
+    async def yield_(value: _t.Any = None) -> _t.Any: ...
+
 # (the optional dependencies below only fail to import when they aren't installed, so their ignores are often unused)
-if sys.version_info >= (3, 5):
-    import async_generator as _async_generator  # type: ignore[import, unused-ignore]
-else:
-    _async_generator = ...  # type: ignore
 
 if sys.version_info >= (3, 14):
     import tstr as _tstr  # type: ignore[import, unused-ignore]

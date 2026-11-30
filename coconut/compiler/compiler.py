@@ -84,6 +84,7 @@ from coconut.constants import (
     none_coalesce_var,
     is_data_var,
     case_data_base_prefix,
+    data_fields_prefix,
     data_defaults_var,
     funcwrapper,
     non_syntactic_newline,
@@ -269,13 +270,19 @@ comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
 type_ignore_comment_regex = re.compile(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
 
 
-def set_to_tuple(tokens):
-    """Converts set literal tokens to tuples."""
+def set_to_iterable(tokens):
+    """Converts set literal tokens to an iterable of their items.
+
+    Uses lists rather than tuples, since type checkers infer the types of a tuple's
+    items as literals (e.g. multiset((1, 2)) is a multiset[Literal[1, 2]] for Pyright)."""
     internal_assert(len(tokens) == 1, "invalid set maker tokens", tokens)
-    if "list" in tokens or "comp" in tokens or "testlist_star_expr" in tokens:
+    if "comp" in tokens:
         return "(" + tokens[0] + ")"
-    elif "test" in tokens:
-        return "(" + tokens[0] + ",)"
+    elif "list" in tokens or "test" in tokens:
+        return "[" + tokens[0] + "]"
+    elif "testlist_star_expr" in tokens:
+        # (starred items can already be in a tuple(...) call, so this has to stay as is)
+        return "(" + tokens[0] + ")"
     else:
         raise CoconutInternalException("invalid set maker item", tokens[0])
 
@@ -3320,15 +3327,18 @@ if False:
                             ),
                         )
                     mock_body_lines.append("return " + tuple_str_of_str(func_args))
+                    # (the mock's return type is Any so that type checkers keep the declared types of the
+                    #  arguments it rebinds, rather than inferring its return type from each call, as Pyright does)
                     mock_def = handle_indentation(
                         """
-def {mock_var}({mock_paramdef}):
+def {mock_var}({mock_paramdef}):{return_type_comment}
     {mock_body}
                         """,
                         add_newline=True,
                     ).format(
                         mock_var=mock_var,
                         mock_paramdef=mock_paramdef,
+                        return_type_comment=self.wrap_comment(" type: (...) -> _coconut.typing.Any"),
                         mock_body="\n".join(mock_body_lines),
                     )
 
@@ -4422,16 +4432,12 @@ if not TYPE_CHECKING:
 
         # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12)
         native_params = typevar_code = ""
-        param_args = []
         if paramdefs:
             if self.target_info >= (3, 12):
                 native_params = "[" + ", ".join(paramdefs) + "]"
-                for paramdef in paramdefs:
-                    param_name = paramdef.split(":", 1)[0].split("=", 1)[0].strip()
-                    param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
             else:
                 typevar_code = "".join(paramdefs)
-                param_args = self.get_typevar_args()
+        param_args = self.get_type_param_args(paramdefs)
         params_subscript = "[" + ", ".join(param_args) + "]" if param_args else ""
 
         # base class (with all the non-variant statements)
@@ -4461,26 +4467,28 @@ if not TYPE_CHECKING:
         ] + shared_stmts + [
             closeindent,
             base_name, ".__name__ = ", base_name, ".__qualname__ = _coconut_py_str(", repr(name), ")", endline,
-            # the runtime sees the base class, which must be defined before the variants, since
-            #  their field types can refer to it, and aren't always wrapped in strings (e.g. with --no-wrap)
-            # (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
-            "if not TYPE_CHECKING:", endline,
-            openindent, name, " = ", base_name, endline, closeindent,
         ]
+        # the runtime sees the base class, which with --no-wrap must be defined before the variants, since
+        #  their field types can refer to it, but otherwise is defined after them, since type checkers
+        #  don't resolve references to the type checking definition properly after another definition
+        # (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        runtime_def = [name, " = ", base_name, endline]
+        if self.no_wrap:
+            out += ["if not TYPE_CHECKING:", endline, openindent] + runtime_def + [closeindent]
 
         # variants, which are data types inheriting from the base class
         variant_names = []
         for variant in variants:
             variant_loc, variant_name, variant_args, variant_stmts = variant
             variant_names.append(variant_name)
-            out.append(with_ln(self.datadef_handle(int(variant_loc), [
+            out.append(with_ln(self.make_datadef(int(variant_loc), [
                 "",
                 variant_name,
                 paramdefs if self.target_info >= (3, 12) else (),
                 variant_args,
                 base_name + params_subscript + ", _coconut.case_data_variant",
                 variant_stmts,
-            ]), int(variant_loc)))
+            ], generic_args=param_args), int(variant_loc)))
 
         # while the type checker sees the Union of the variants
         union_members = [variant_name + params_subscript for variant_name in variant_names]
@@ -4496,10 +4504,19 @@ if not TYPE_CHECKING:
             "if TYPE_CHECKING:", endline,
             openindent, type_checking_def, endline, closeindent,
         ]
+        if not self.no_wrap:
+            out += ["else:", endline, openindent] + runtime_def + [closeindent]
         return self.back_to_last_line_number("".join(out), original, loc)
 
     def datadef_handle(self, loc, tokens):
         """Process data blocks."""
+        return self.make_datadef(loc, tokens)
+
+    def make_datadef(self, loc, tokens, generic_args=None):
+        """Create a data type from data block tokens.
+
+        generic_args are the type parameters (as subscript arguments) that the data type is generic in
+        (by default, those of its own type parameters), which its fields' types can refer to."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -4688,9 +4705,73 @@ if not TYPE_CHECKING:
             )
 
         namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
-        namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
+        if generic_args is None:
+            generic_args = self.get_type_param_args(paramdefs)
+        fields_def = ""
+        if types and generic_args and self.target_info >= (3, 6):
+            # the fields' types refer to the type parameters, so type checkers need a generic NamedTuple
+            #  (which only the class syntax can define) to specialize them (e.g. Box[int]().x is an int)
+            fields_def, namedtuple_call = self.make_generic_namedtuple_base(name, namedtuple_args, types, paramdefs, generic_args)
+        else:
+            namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
-        return self.assemble_data(decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None)
+        return self.assemble_data(decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def)
+
+    def get_type_param_args(self, paramdefs):
+        """Get the arguments to subscript a generic class with for the given type parameter definitions."""
+        if not paramdefs:
+            return []
+        if self.target_info < (3, 12):
+            return self.get_typevar_args()
+        param_args = []
+        for paramdef in paramdefs:
+            param_name = paramdef.split(":", 1)[0].split("=", 1)[0].strip()
+            param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
+        return param_args
+
+    def make_generic_namedtuple_base(self, name, namedtuple_args, types, paramdefs, generic_args):
+        """Define a generic NamedTuple with the given fields for a generic data type to inherit from.
+
+        Returns (definition, base class)."""
+        base_name = data_fields_prefix + name
+        params_subscript = "[" + ", ".join(generic_args) + "]"
+        class_fields = "\n".join(
+            argname + ": " + self.wrap_typedef(types.get(i, "_coconut.typing.Any"), for_py_typedef=False)
+            for i, argname in enumerate(namedtuple_args)
+        )
+        if self.target_info >= (3, 12):
+            # (the type parameters are the data type's, which are only in scope in its own definition)
+            fields_def = handle_indentation(
+                """
+class {base_name}[{paramdefs}](_coconut.typing.NamedTuple):
+    {class_fields}
+                """,
+                add_newline=True,
+            ).format(
+                base_name=base_name,
+                paramdefs=", ".join(paramdefs),
+                class_fields=class_fields,
+            )
+        else:
+            # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
+            #  a generic subclass of a functional NamedTuple stands in for it
+            fields_def = handle_indentation(
+                """
+if TYPE_CHECKING:
+    class {base_name}(_coconut.typing.NamedTuple, {generic}):
+        {class_fields}
+else:
+    class {base_name}({namedtuple_call}, {generic}):
+        __slots__ = ()
+                """,
+                add_newline=True,
+            ).format(
+                base_name=base_name,
+                generic="_coconut.typing.Generic" + params_subscript,
+                class_fields=class_fields,
+                namedtuple_call=self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True),
+            )
+        return fields_def, base_name + params_subscript
 
     def join_data_new_args(self, all_args):
         """Join the (arg definition, typedef or None) pairs for a data type's __new__ into a typed argument list."""
@@ -4719,11 +4800,11 @@ if not TYPE_CHECKING:
                     out += " "
             return out
 
-    def make_namedtuple_call(self, name, namedtuple_args, types=None, of_args=None):
+    def make_namedtuple_call(self, name, namedtuple_args, types=None, of_args=None, duplicate=False):
         """Construct a namedtuple call."""
         if types:
             wrapped_types = [
-                self.wrap_typedef(types.get(i, "_coconut.typing.Any"), for_py_typedef=False)
+                self.wrap_typedef(types.get(i, "_coconut.typing.Any"), for_py_typedef=False, duplicate=duplicate)
                 for i in range(len(namedtuple_args))
             ]
         else:
@@ -4744,7 +4825,7 @@ if not TYPE_CHECKING:
                 for argname, wrapped_type in zip(namedtuple_args, wrapped_types)
             ) + "])" + ("" if of_args is None else tuple_str_of(of_args))
 
-    def assemble_data(self, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False):
+    def assemble_data(self, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def=""):
         """Create a data class definition from the given components.
 
         IMPORTANT: Any changes to assemble_data must be reflected in the
@@ -4759,6 +4840,7 @@ if not TYPE_CHECKING:
             else:
                 out += ["".join(paramdefs)]
         out += [
+            fields_def,
             decorators,
             "class ",
             name,
@@ -5438,7 +5520,7 @@ def {name}({match_func_paramdef}):
         internal_assert(len(tokens) == 1 and len(tokens[0]) == 1, "invalid set literal tokens", tokens)
         contents, = tokens
         if self.target_info < (2, 7) or "testlist_star_expr" in contents:
-            return "_coconut.set(" + set_to_tuple(contents) + ")"
+            return "_coconut.set(" + set_to_iterable(contents) + ")"
         else:
             return "{" + contents[0] + "}"
 
@@ -5460,9 +5542,9 @@ def {name}({match_func_paramdef}):
             if set_type == "s":
                 return self.set_literal_handle([set_items])
             elif set_type == "f":
-                return "_coconut.frozenset(" + set_to_tuple(set_items) + ")"
+                return "_coconut.frozenset(" + set_to_iterable(set_items) + ")"
             elif set_type == "m":
-                return "_coconut_multiset(" + set_to_tuple(set_items) + ")"
+                return "_coconut_multiset(" + set_to_iterable(set_items) + ")"
             else:
                 raise CoconutInternalException("invalid set type", set_type)
         else:
