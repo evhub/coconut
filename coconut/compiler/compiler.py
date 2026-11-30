@@ -6949,6 +6949,11 @@ else:
         where_final = self.deferred_code_proc(where_final)
         out = where_init + where_final
 
+        # nested where statements are early passthroughs, which have to be unwrapped first
+        #  so that the names of this where statement get renamed inside of them too
+        while early_passthrough_wrapper in out:
+            out = self.base_passthrough_repl(out, wrap_char=early_passthrough_wrapper)
+
         out = sub_all(out, name_regexes, name_replacements)
 
         # keep the final newline outside of the passthrough so that the next statement

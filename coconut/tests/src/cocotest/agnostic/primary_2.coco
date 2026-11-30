@@ -377,6 +377,11 @@ def primary_test_2_part_2() -> bool:
             def g() = x where:
                 x = 5
     assert nested()()() == 5
+    def uses_outer_where() = a + b where:
+        a = 1
+        b = c where:
+            c = a + 1
+    assert uses_outer_where() == 3
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)
