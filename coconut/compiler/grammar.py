@@ -3112,7 +3112,9 @@ class Grammar(object):
 
         # both of these pass through raw xonsh code, compiling the Coconut code in any @(...)
         unsafe_anything_stmt = Forward()
-        unsafe_anything_stmt_ref = originalTextFor(regex_item("[^\n]+\n+"))
+        # (a line starting with an indentation marker starts or ends a block, which isn't something to pass through;
+        #  otherwise, a passed-through line at the end of a block would take the next line's dedent with it)
+        unsafe_anything_stmt_ref = originalTextFor(regex_item("[^\n" + openindent + closeindent + "][^\n]*\n+"))
         unsafe_xonsh_command = Forward()
         unsafe_xonsh_command_ref = originalTextFor(
             (Optional(at) + dollar | bang)
@@ -3124,17 +3126,19 @@ class Grammar(object):
                 unsafe_name,
             )
         )
-        unsafe_xonsh_parser, _impl_call_ref = disable_inside(
-            single_input - end_marker,
+        # (xonsh_parser parses interactive commands, xonsh_exec_parser whole .xsh files; based on anki-code's work in #907)
+        unsafe_xonsh_parser, unsafe_xonsh_exec_parser, _impl_call_ref = disable_inside(
+            (single_input - end_marker, file_input - end_marker),
             unsafe_impl_call_ref,
         )
         impl_call_ref <<= _impl_call_ref
-        _xonsh_parser, _anything_stmt, _xonsh_command = disable_outside(
-            unsafe_xonsh_parser,
+        _xonsh_parser, _xonsh_exec_parser, _anything_stmt, _xonsh_command = disable_outside(
+            (unsafe_xonsh_parser, unsafe_xonsh_exec_parser),
             unsafe_anything_stmt,
             unsafe_xonsh_command,
         )
         xonsh_parser = StartOfStrGrammar(_xonsh_parser)
+        xonsh_exec_parser = StartOfStrGrammar(_xonsh_exec_parser)
         anything_stmt <<= _anything_stmt
         xonsh_command <<= _xonsh_command
 

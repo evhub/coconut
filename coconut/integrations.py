@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude, Anton (anki-code)
 License: Apache 2.0
 Description: Endpoints for Coconut's external integrations.
 """
@@ -24,6 +24,7 @@ from types import MethodType
 from coconut.constants import (
     coconut_kernel_kwargs,
     enabled_xonsh_modes,
+    xonsh_exec_env_var,
     interpreter_uses_incremental,
 )
 from coconut.util import memoize_with_exceptions
@@ -96,13 +97,28 @@ class CoconutXontribLoader(object):
     loaded = False
     compiler = None
     runner = None
+    xsh = None
     timing_info = []
 
-    @memoize_with_exceptions(128)
-    def memoized_parse_xonsh(self, code):
-        return self.compiler.parse_xonsh(code, keep_state=True)
+    def exec_enabled(self):
+        """Whether code that xonsh runs in exec mode (.xsh files, execx, ...) should be compiled
+        too, which it is only if the user sets $COCONUT_XONSH_EXEC (based on anki-code's work in #907)."""
+        env = self.xsh.env if self.xsh is not None else {}
+        enabled = env.get(xonsh_exec_env_var, False)
+        if isinstance(enabled, str):
+            from xonsh.tools import to_bool
+            enabled = to_bool(enabled)
+        return bool(enabled)
 
-    def compile_code(self, code, log_name="parse"):
+    def compiles_mode(self, mode):
+        """Whether Coconut should compile code that xonsh parses in the given mode."""
+        return self.loaded and (mode in enabled_xonsh_modes or mode == "exec" and self.exec_enabled())
+
+    @memoize_with_exceptions(128)
+    def memoized_parse_xonsh(self, code, exec_mode=False):
+        return self.compiler.parse_xonsh(code, exec_mode=exec_mode, keep_state=True)
+
+    def compile_code(self, code, log_name="parse", exec_mode=False):
         """Memoized self.compiler.parse_xonsh."""
         # hide imports to avoid circular dependencies
         from coconut.exceptions import CoconutException
@@ -114,8 +130,12 @@ class CoconutXontribLoader(object):
         quiet, logger.quiet = logger.quiet, True
         success = False
         try:
-            # .strip() outside the memoization
-            compiled = self.memoized_parse_xonsh(code.strip())
+            if exec_mode:
+                # (whole files aren't stripped, so that their line numbers stay the same)
+                compiled = self.memoized_parse_xonsh(code, exec_mode=True)
+            else:
+                # .strip() outside the memoization
+                compiled = self.memoized_parse_xonsh(code.strip())
         except CoconutException as err:
             err_str = format_error(err).splitlines()[0]
             compiled = code + "  #" + err_str
@@ -140,21 +160,57 @@ class CoconutXontribLoader(object):
 
     def new_parse(self, parser, code, mode="exec", *args, **kwargs):
         """Coconut-aware version of xonsh's _parse."""
-        if self.loaded and mode in enabled_xonsh_modes:
-            code, _ = self.compile_code(code)
+        if self.compiles_mode(mode):
+            compiled, success = self.compile_code(code, exec_mode=mode == "exec")
+            if mode == "exec" and success:
+                try:
+                    return parser.__class__.parse(parser, compiled, mode=mode, *args, **kwargs)
+                except SyntaxError as err:
+                    self.fix_error_line(err, compiled)
+                    raise
+            code = compiled
         return parser.__class__.parse(parser, code, mode=mode, *args, **kwargs)
+
+    def fix_error_line(self, err, compiled):
+        """Make a syntax error in the given compiled code point to the line in the original code that it's from.
+
+        xonsh recovers from syntax errors (e.g. by running the line as a subprocess command) by looking up
+        the line they're on in the code that it passed in, which, for whole files, can have fewer lines
+        than the compiled code, since one line of Coconut can compile to several lines of Python."""
+        # hide imports to avoid circular dependencies
+        from coconut.compiler.util import extract_line_num_from_comment
+
+        loc = getattr(err, "loc", None)
+        if loc is None:
+            return
+        compiled_lines = compiled.splitlines()
+        if not 1 <= loc.lineno <= len(compiled_lines):
+            return
+        ln = extract_line_num_from_comment(compiled_lines[loc.lineno - 1])
+        if ln is not None and ln != loc.lineno:
+            err.loc = loc.__class__(loc.fname, ln, loc.column)
+            err.lineno = ln
+
+    def new_compile(self, execer, input, *args, **kwargs):
+        """Version of xonsh's Execer.compile that gives code compiled from Coconut the Coconut built-ins
+        that it needs, even when it's run without them in its globals (as execx does by default)."""
+        mode = kwargs.get("mode", args[0] if args else "exec")
+        glbs = kwargs.get("glbs", args[1] if len(args) > 1 else None)
+        if self.compiles_mode(mode) and isinstance(glbs, dict) and "_coconut" not in glbs:
+            self.runner.update_vars(glbs)
+        return execer.__class__.compile(execer, input, *args, **kwargs)
 
     def new_ctxvisit(self, ctxtransformer, node, inp, ctx, mode="exec", *args, **kwargs):
         """Version of ctxvisit that ensures looking up original lines in inp
         using Coconut line numbers will work properly."""
-        if self.loaded and mode in enabled_xonsh_modes:
+        if self.compiles_mode(mode):
             from xonsh.tools import get_logical_line
 
             # hide imports to avoid circular dependencies
             from coconut.terminal import logger
             from coconut.compiler.util import extract_line_num_from_comment
 
-            compiled, success = self.compile_code(inp, log_name="ctxvisit")
+            compiled, success = self.compile_code(inp, log_name="ctxvisit", exec_mode=mode == "exec")
 
             if success:
                 original_lines = tuple(inp.splitlines())
@@ -216,8 +272,12 @@ class CoconutXontribLoader(object):
             self.runner = Runner(self.compiler)
 
         self.runner.update_vars(xsh.ctx)
+        self.xsh = xsh
 
-        main_parser = xsh.execer.parser
+        execer = xsh.execer
+        execer.compile = MethodType(self.new_compile, execer)
+
+        main_parser = execer.parser
         main_parser.parse = MethodType(self.new_parse, main_parser)
 
         ctxtransformer = xsh.execer.ctxtransformer

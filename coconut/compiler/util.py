@@ -1477,9 +1477,9 @@ def handle_and_manage(item, handler, manager, **kwargs):
 
 
 def disable_inside(item, *elems, **kwargs):
-    """Prevent elems from matching inside of item.
+    """Prevent elems from matching inside of item (or inside of any of the items, if item is a tuple).
 
-    Returns (item with elems disabled, *new versions of elems).
+    Returns (item(s) with elems disabled, *new versions of elems).
     """
     _invert = kwargs.pop("_invert", False)
     internal_assert(not kwargs, "excess keyword arguments passed to disable_inside", kwargs)
@@ -1494,7 +1494,8 @@ def disable_inside(item, *elems, **kwargs):
         finally:
             level[0] -= 1
 
-    yield Wrap(item, manage_item, include_in_packrat_context=True)
+    for each_item in (item if isinstance(item, tuple) else (item,)):
+        yield Wrap(each_item, manage_item, include_in_packrat_context=True)
 
     @contextmanager
     def manage_elem(original, loc, self):
@@ -1508,9 +1509,9 @@ def disable_inside(item, *elems, **kwargs):
 
 
 def disable_outside(item, *elems):
-    """Prevent elems from matching outside of item.
+    """Prevent elems from matching outside of item (or outside of all of the items, if item is a tuple).
 
-    Returns (item with elems enabled, *new versions of elems).
+    Returns (item(s) with elems enabled, *new versions of elems).
     """
     for wrapped in disable_inside(item, *elems, _invert=True):
         yield wrapped

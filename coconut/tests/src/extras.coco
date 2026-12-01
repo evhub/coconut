@@ -40,6 +40,7 @@ from coconut.convenience import (
 from coconut.api import (
     collect_warnings,
     use_incremental_parsing,
+    get_state,
 )
 
 
@@ -385,6 +386,15 @@ duplicate type parameter 'T' (line 1)
     assert "(list)((map)(str, [1" in parse_with_state('rg -n x @([1] |> map$(str) |> list)  # NOQA', "xonsh")
     assert parse_with_state('x = $(echo @("a" |> .upper()))', "xonsh").startswith('x = $(echo @(("a").upper()))')
     assert parse_with_state('$(echo @($HOME))', "xonsh").startswith('$(echo @($HOME))')
+    # a shell command at the end of a block doesn't take the next line's dedent with it
+    assert "\n    print(1)" in parse_with_state("if True:\n    for i in range(2):\n        echo hi\n    print(1)", "xonsh")
+    # whole .xsh files, which the xontrib compiles with $COCONUT_XONSH_EXEC (#907)
+    xonsh_file = "def double(x) = x * 2\nfor i in range(2):\n    echo @(i |> double |> str)\necho done\n"
+    xonsh_file_compiled = get_state(False).comp.parse_xonsh(xonsh_file, exec_mode=True, keep_state=True)
+    assert "def double(x):" in xonsh_file_compiled, xonsh_file_compiled
+    # (the line number comments are what let the xontrib map xonsh's syntax errors back to the original lines)
+    assert any(line.startswith("    ") and "double" in line and "#3" in line for line in xonsh_file_compiled.splitlines()), xonsh_file_compiled
+    assert "\necho done  #4" in xonsh_file_compiled, xonsh_file_compiled
     assert "builder" not in parse_with_state("def x -> x", "lenient")
     assert parse_with_state("def x -> x", "lenient").count("def") == 1
     assert "builder" in parse_with_state("x -> def y -> (x, y)", "lenient")

@@ -258,6 +258,15 @@ bbopt_git = "https://github.com/evhub/bbopt.git"
 imp_issue_git = "https://github.com/evhub/coconut-issue.git"
 
 coconut_snip = "msg = '<success>'; pmsg = print$(msg); `pmsg`"
+# (double compiles to more than one line, so the commands after it are on different lines in the compiled code,
+#  and the echo at the end of the for block is followed by a dedent)
+xonsh_script_snip = """
+def double(x) = x * 2
+for i in range(2):
+    echo @(i |> double |> str)
+echo done
+[1, 2] |> map$(double) |> list |> print
+"""
 pickle_main_snip = """
 import pickle
 class PickleMainC:
@@ -2159,6 +2168,15 @@ class TestShell(unittest.TestCase):
                         pexpect(p, "ABC")
                     p.sendline('execx("10 |> print")')
                     pexpect(p, ["subprocess mode", "IndexError"])
+                    if PY36:
+                        # setting $COCONUT_XONSH_EXEC compiles code that xonsh runs in exec mode too (#907)
+                        p.sendline("$COCONUT_XONSH_EXEC = True")
+                        pexpect(p, "$")
+                        # (the output doesn't appear in the echoed input)
+                        p.sendline('execx("5 |> (.*2) |> print")')
+                        pexpect(p, "10")
+                        p.sendline("$COCONUT_XONSH_EXEC = False")
+                        pexpect(p, "$")
                 p.sendline("xontrib unload coconut")
                 pexpect(p, "$")
                 if (not PYPY or PY39) and PY36:
@@ -2167,6 +2185,22 @@ class TestShell(unittest.TestCase):
                 p.sendeof()
                 if p.isalive():
                     p.terminate()
+
+                if (not PYPY or PY39) and PY36:
+                    # with $COCONUT_XONSH_EXEC, .xsh scripts can use Coconut too (#907)
+                    #  (set in the environment, since older xonshes don't run rc files for scripts)
+                    temp_dir = tempfile.mkdtemp()
+                    try:
+                        rc_file = os.path.join(temp_dir, "rc.xsh")
+                        with univ_open(rc_file, "w") as opened:
+                            opened.write("xontrib load coconut\n")
+                        script_file = os.path.join(temp_dir, "script.xsh")
+                        with univ_open(script_file, "w") as opened:
+                            opened.write(xonsh_script_snip)
+                        with using_env_vars({"COCONUT_XONSH_EXEC": "True"}):
+                            call(["xonsh", "--rc", rc_file, "--", script_file], assert_output="0\n2\ndone\n[2, 4]\n")
+                    finally:
+                        shutil.rmtree(temp_dir)
 
     if IPY and (not WINDOWS or PY35):
         def test_ipython_extension(self):

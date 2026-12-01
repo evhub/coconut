@@ -1551,7 +1551,10 @@ all_keywords = keyword_vars + const_vars + reserved_vars
 
 conda_build_env_var = "CONDA_BUILD"
 
+# xonsh modes that Coconut always compiles (interactive commands)
 enabled_xonsh_modes = ("single",)
+# setting this (e.g. $COCONUT_XONSH_EXEC = True) also compiles code xonsh runs in exec mode (.xsh files, execx, ...)
+xonsh_exec_env_var = "COCONUT_XONSH_EXEC"
 
 # 1 is safe, 2 seems to work okay, and 3 breaks stuff like '"""\n(\n)\n"""'
 num_assemble_logical_lines_tries = 1

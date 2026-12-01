@@ -630,7 +630,11 @@ Coconut code also works inside the `@(<code>)` Python substitutions of subproces
 user@computer ~ @ ls @(Path(".").glob("*.py") |> map$(.name) |> sorted)
 ```
 
-Note that the way that Coconut integrates with `xonsh`, the `execx` command will only work with Python code, not Coconut code. Additionally, Coconut will only compile individual commands—Coconut will not touch the `.xonshrc` or any other `.xsh` files.
+By default, Coconut only compiles the commands you enter at the prompt—it doesn't touch your `.xonshrc` or any other `.xsh` files, and `execx` only runs Python code. To use Coconut in those too, set `$COCONUT_XONSH_EXEC` to `True`. Then Coconut also compiles `.xsh` scripts, files run with `source`, rc files run after Coconut's xontrib is loaded, and code run with `execx`. Set it in your `xonshrc` (after `xontrib load coconut`), or, for scripts (which some versions of `xonsh` run without loading rc files), in the environment that runs them:
+```
+COCONUT_XONSH_EXEC=1 xonsh script.xsh
+```
+Those files then go through Coconut's compiler before `xonsh` runs them, but `xonsh` caches compiled scripts and rc files (unless `$XONSH_CACHE_SCRIPTS` is off), so each one is only compiled again when it changes. Code run with `execx` or `source` isn't cached, though. (`evalx` still only works with Python code.)
 
 #### Language Server
 

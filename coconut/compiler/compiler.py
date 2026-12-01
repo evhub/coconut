@@ -7975,8 +7975,11 @@ else:
         """Parse any code."""
         return self.parse(inputstring, self.file_parser, {"strip": True}, {"header": "none", "initial": "none", "final_endline": newline}, **kwargs)
 
-    def parse_xonsh(self, inputstring, **kwargs):
-        """Parse xonsh code."""
+    def parse_xonsh(self, inputstring, exec_mode=False, **kwargs):
+        """Parse xonsh code: an interactive command, or, with exec_mode, a whole file
+        (which isn't stripped, so that its line numbers stay the same)."""
+        if exec_mode:
+            return self.parse(inputstring, self.xonsh_exec_parser, {}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
         return self.parse(inputstring, self.xonsh_parser, {"strip": True}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
 
     def warm_up(self, streamline=False, enable_incremental_mode=False, set_debug_names=False):
