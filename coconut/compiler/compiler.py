@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha), nae3x
+Authors: Evan Hubinger, Claude, Adam Forest (ad4mf06), Sam (esvanha), nae3x
 License: Apache 2.0
 Description: Compiles Coconut code into Python code.
 """
@@ -5839,7 +5839,8 @@ def {name}({match_func_paramdef}):
         return "assert " + expr + ", _coconut_assert_msg(" + ", ".join(msg_args) + ")"
 
     def match_comp_for_handle(self, original, loc, tokens):
-        """Build a pattern-matching comprehension for clause.
+        """Build a pattern-matching comprehension for clause
+        (#887, which ad4mf06 first worked on in #901).
 
         Compiles [match] for <pattern> in <iterable> into
             for <item> in <iterable> for (<bound names>,) in (<match func>(<item>),)

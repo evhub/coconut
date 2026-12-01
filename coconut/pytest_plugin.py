@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Adam Forest, Claude
+Authors: Evan Hubinger, Adam Forest (ad4mf06), Claude
 License: Apache 2.0
 Description: Opt-in pytest plugin for collecting and running Coconut test files.
 

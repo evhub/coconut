@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha), nae3x
+Authors: Evan Hubinger, Claude, Adam Forest (ad4mf06), Sam (esvanha), nae3x, Anton (anki-code)
 License: Apache 2.0
 Description: Defines the Coconut grammar.
 """
@@ -294,7 +294,8 @@ def collapse_non_syntactic_newlines_handle(tokens):
 
     Raw text (e.g. xonsh shell commands) is passed through verbatim, so any line continuations in it,
     which are represented by non_syntactic_newline, need to be collapsed, otherwise they'd be expanded
-    back out into (indented) separate lines without their original backslashes."""
+    back out into (indented) separate lines without their original backslashes.
+    (Based on anki-code's fix in #905.)"""
     item, = tokens
     return collapse_non_syntactic_newlines_regex.sub(" ", item)
 
