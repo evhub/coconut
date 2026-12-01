@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha)
+Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha), nae3x
 License: Apache 2.0
 Description: Compiles Coconut code into Python code.
 """
@@ -2664,7 +2664,8 @@ class Compiler(Grammar, pickleable_obj):
 
     def check_unreachable(self, line, indent, ln, terminal_indents):
         """Raise an error on a statement that comes after a return, raise, break, or continue
-        statement at the same indentation level, which can never run. Returns the new terminal_indents."""
+        statement at the same indentation level, which can never run. Returns the new terminal_indents.
+        (Based on the unreachable code detection nae3x designed in #904.)"""
         # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
         terminal_indents = set(ind for ind in terminal_indents if len(ind) <= len(indent))
         if indent in terminal_indents:

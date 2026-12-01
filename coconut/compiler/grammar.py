@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha)
+Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha), nae3x
 License: Apache 2.0
 Description: Defines the Coconut grammar.
 """
