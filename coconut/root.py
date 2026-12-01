@@ -23,7 +23,7 @@ import sys as _coconut_sys
 # VERSION:
 # -----------------------------------------------------------------------------------------------------------------------
 
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
 DEVELOP = False
@@ -72,13 +72,15 @@ def _coconut_wraps(base_func):
     return wrap
 '''
 
-# if a new assignment is added below, a new builtins import should be added alongside it
-_base_py3_header = r'''from builtins import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max, type
+# only the built-ins that the header reassigns (on some Python 3 version) are imported, so that reloading a module
+#  starts from the original built-ins rather than wrapping Coconut's versions again (#400), while all the other
+#  built-ins stay looked up in builtins, so that patching them there (e.g. mock.patch("builtins.open")) works (#402);
+#  so if a new reassignment of a built-in is added to the header, it should be added here too
+_base_py3_header = r'''from builtins import dict, map, super, zip, filter, reversed, enumerate, min, max
 py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_repr, py_min, py_max = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max
 _coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_type = str, super, dict, min, max, type
 exec("_coconut_exec = exec")
 class _coconut_partial(_coconut_functools.partial):
-    __slots__ = ()
     def __new__(cls, *args, **kwargs):
         self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
         self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
@@ -103,7 +105,6 @@ from future_builtins import *
 chr, str = unichr, unicode
 from io import open
 class _coconut_partial(_coconut_functools.partial):
-    __slots__ = ()
     def __new__(cls, *args, **kwargs):
         self = _coconut_functools.partial.__new__(cls, *args, **kwargs)
         self.__name__ = _coconut.getattr(args[0] if args else self.func, "__name__", None)
@@ -420,6 +421,38 @@ except ImportError:
     ExceptionGroup = BaseExceptionGroup = you_need_to_install_exceptiongroup()
 '''
 
+# exception classes added since Python 2, as aliases of their base classes on Pythons that don't have them,
+#  in order of the Python version that added them (the base classes of the OSError subclasses are
+#  EnvironmentError because before Python 3.3, OSError and IOError were separate subclasses of it)
+_new_exceptions = (
+    ((3, 2), '''ResourceWarning = Warning
+'''),
+    ((3, 3), '''BlockingIOError = ChildProcessError = ConnectionError = FileExistsError = FileNotFoundError = InterruptedError = IsADirectoryError = NotADirectoryError = PermissionError = ProcessLookupError = TimeoutError = EnvironmentError
+BrokenPipeError = ConnectionAbortedError = ConnectionRefusedError = ConnectionResetError = ConnectionError
+'''),
+    ((3, 5), '''RecursionError = RuntimeError
+class StopAsyncIteration(Exception):
+    pass
+'''),
+    ((3, 6), '''ModuleNotFoundError = ImportError
+'''),
+    ((3, 10), '''EncodingWarning = Warning
+'''),
+    ((3, 13), '''PythonFinalizationError = RuntimeError
+'''),
+)
+
+
+def _new_exceptions_header(version_info):
+    """Define the exception classes that a Python of at least version_info might be missing."""
+    header = ""
+    for added, definitions in _new_exceptions:
+        if version_info < (3,):
+            header += definitions
+        elif version_info < added:
+            header += "if _coconut_sys.version_info < " + repr(added) + ":\n" + _indent(definitions)
+    return header
+
 
 # whenever new versions are added here, header.py must be updated to use them
 ROOT_HEADER_VERSIONS = (
@@ -485,6 +518,8 @@ dict.items = _coconut_OrderedDict.viewitems
     if (3,) <= version_info < (3, 11):
         header += r'''if _coconut_sys.version_info < (3, 11):
 ''' + _indent(_py3_before_py311_extras)
+
+    header += _new_exceptions_header(version_info)
 
     return header
 

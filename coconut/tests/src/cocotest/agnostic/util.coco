@@ -1,3 +1,5 @@
+# (tests redefine things on purpose, which MyPy allows with --allow-redefinition)
+# pyright: reportRedeclaration=false
 # Imports:
 import sys
 import random
@@ -139,7 +141,7 @@ starmap_ = lift_apart(map)((<*|)$, ident)
 product = reduce$((*), ?, 1)
 product_ = reduce$(*)
 def zipwith(f, *args) = map((items) -> f(*items), zip(*args))
-def zipwith_(f, *args) = starmap$(f)..zip <*| args
+def zipwith_(f, *args) = starmap$(f)..zip <*| args  # pyright: ignore[reportArgumentType]
 zipsum = zip ..> map$(sum)
 ident_ = (x) -> x
 @ ident .. ident
@@ -193,7 +195,7 @@ def cycle_slide(it, times=None, slide=0):
             it = cache
             cache = None
         for _ in range(slide):
-            it.append(it.popleft())
+            it.append(it.popleft())  # pyright: ignore[reportAttributeAccessIssue]
         i += 1
 
 def windowsof_(n, it):
@@ -267,6 +269,8 @@ if sys.version_info >= (3, 5) or TYPE_CHECKING:
     type TextMap[T <: typing.Text, U] = typing.Mapping[T, U]
 
     type NumList[T : (int, float)] = typing.List[T]
+
+    type LazyTypeAliasProbe = int
 
 class HasT:
     T = 1
@@ -440,7 +444,7 @@ def partition(items, pivot, lprefix=[], rprefix=[]):
                 return partition(tail, pivot, lprefix, [head]::rprefix)
         match []::_:
             return lprefix, rprefix
-partition_ = recursive_generator(partition)
+partition_ = recursive_generator(partition)  # pyright: ignore[reportCallIssue, reportArgumentType]
 
 def myreduce(func, items):
     match [first]::tail1 in items:
@@ -525,7 +529,7 @@ class stored_default_cls:
         if not x:
             return l
         l.append(x)
-        return stored_default(x-1)
+        return stored_default(x-1)  # pyright: ignore[reportOperatorIssue]
 
     def __call__(self, x, l=[]):
         if not x:
@@ -554,9 +558,9 @@ def weird_recursor(n):
 match def weird_recursor() = weird_recursor(weird_recursor_ns[-1])
 
 def summer():
-    if not summer.args:
-        return summer.acc
-    summer.acc += summer.args.pop()
+    if not summer.args:  # pyright: ignore[reportFunctionMemberAccess]
+        return summer.acc  # pyright: ignore[reportFunctionMemberAccess]
+    summer.acc += summer.args.pop()  # pyright: ignore[reportFunctionMemberAccess]
     return summer()
 
 class InitAndIter:
@@ -630,7 +634,7 @@ def factorial3(value):
     match 0 in value:
         return 1
     match int() as n in value if n > 0:
-        return n * factorial3(n-1)
+        return n * factorial3(n-1)  # pyright: ignore[reportOperatorIssue, reportCallIssue]
     match [] in value:
         return []
     match [head] + tail in value:
@@ -736,7 +740,7 @@ def map_(func, args):
         return [func(x)] + map_(func, xs)
 def duplicate_first1(value):
     match [x] + xs as l in value:
-        return [x] + l
+        return [x] + l  # pyright: ignore[reportOperatorIssue]
     else:
         raise TypeError()
 def duplicate_first2(value):
@@ -786,7 +790,7 @@ def depth_1(t):
     match tree(n) in t:
         return 1
     match tree(l, r) in t:
-        return 1 + max([depth_1(l), depth_1(r)])
+        return 1 + max([depth_1(l), depth_1(r)])  # pyright: ignore[reportArgumentType]
 
 def depth_2(t):
     match tree() in t:
@@ -794,7 +798,7 @@ def depth_2(t):
     match tree(n=n) in t:
         return 1
     match tree(l=l, r=r) in t:
-        return 1 + max([depth_2(l), depth_2(r)])
+        return 1 + max([depth_2(l), depth_2(r)])  # pyright: ignore[reportArgumentType]
 
 case def depth_3:
     case(tree()) = 0
@@ -907,7 +911,7 @@ class clsA:
         return True
     def not_super(self):
         def \super() = self
-        return super().true()
+        return super().true()  # pyright: ignore[reportAttributeAccessIssue]
     @classmethod
     def cls_true(cls) = True
 class inh_A(clsA):
@@ -918,7 +922,7 @@ class inh_A(clsA):
     def inh_true3(nonstandard_self) =
         super().true()
     def inh_true4(self) =
-        py_super(inh_A, self).true()
+        py_super(inh_A, self).true()  # pyright: ignore[reportAttributeAccessIssue]
     inh_true5 = def (self) -> super().true()
     @classmethod
     def inh_cls_true(cls) = super().cls_true()
@@ -931,7 +935,7 @@ class clsD:
 
 class inh_inh_A(inh_A):
     @override
-    def true(self) = False
+    def true(self) = False  # pyright: ignore[reportIncompatibleMethodOverride]
 
 class BaseWithMeths:
     @classmethod
@@ -942,10 +946,10 @@ class BaseWithMeths:
 class DerivedWithMeths(BaseWithMeths):
     @override
     @classmethod
-    def cls_meth(cls) = True
+    def cls_meth(cls) = True  # pyright: ignore[reportIncompatibleMethodOverride]
     @override
     @staticmethod
-    def static_meth() = True
+    def static_meth() = True  # pyright: ignore[reportIncompatibleMethodOverride]
 
 class MyExc(Exception):
     def __init__(self, m):
@@ -1043,7 +1047,7 @@ def x_or_y(x and y) = (x, y)
 @recursive_generator
 def fibs() =
     fibs_calls[0] += 1
-    (1, 1) :: map((+), fibs(), fibs()$[1:])
+    (1, 1) :: map((+), fibs(), fibs()$[1:])  # pyright: ignore[reportArgumentType]
 
 fibs_calls = [0]
 
@@ -1136,7 +1140,7 @@ class counter:
 class unrepresentable:
     class Fail(Exception)
     def __repr__(self):
-        raise Fail("unrepresentable")
+        raise Fail("unrepresentable")  # pyright: ignore[reportUndefinedVariable]
 
 class hasloc:
     def __init__(self, arr):
@@ -1169,11 +1173,11 @@ if TYPE_CHECKING or sys.version_info >= (3, 5):
     V = TypeVar("V", covariant=True)
 
     class SupportsAdd(Protocol, Generic[T, U, V]):
-        def __add__(self: T, other: U) -> V:
+        def __add__(self: T, other: U) -> V:  # pyright: ignore[reportGeneralTypeIssues]
             raise NotImplementedError
 
     class SupportsMul(Protocol, Generic[T, U, V]):
-        def __mul__(self: T, other: U) -> V:
+        def __mul__(self: T, other: U) -> V:  # pyright: ignore[reportGeneralTypeIssues]
             raise NotImplementedError
 
     class X(Protocol):
@@ -1185,7 +1189,7 @@ if TYPE_CHECKING or sys.version_info >= (3, 5):
 else:
     def cast(typ, value) = value
 
-obj_with_add_and_mul: SupportsAdd &: SupportsMul = 10
+obj_with_add_and_mul: SupportsAdd &: SupportsMul = 10  # pyright: ignore[reportAssignmentType]
 an_int: (
     (+)
     &: (-)
@@ -1384,7 +1388,7 @@ def fib(n if n < 2) = n
 addpattern def fib(n) = fib(n-1) + fib(n-2)
 
 @recursive_generator
-def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])
+def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])  # pyright: ignore[reportArgumentType]
 
 fib_ = reiterable(Fibs())$[]
 
@@ -1726,7 +1730,7 @@ matching_parens_4 = (
 )
 
 # point-free
-odd_digits_to_chars = (
+odd_digits_to_chars = (  # pyright: ignore[reportOperatorIssue, reportArgumentType]
     groupsof$(2)
     ..> starmap$(
         (c, x=None) ->
@@ -1832,7 +1836,7 @@ final_aim = (
     ..*> (*)
 )
 
-def gam_eps_rate(bitarr) = (
+def gam_eps_rate(bitarr) = (  # pyright: ignore[reportArgumentType]
     bitarr
     |*> zip
     |> map$(map$(int))
@@ -1979,7 +1983,7 @@ addpattern def twin_primes() =
 
 case def twin_primes_:
     case(_ :: [p, (.-2) -> p] :: ps) =
-        [(p, p+2)] :: twin_primes_([p + 2] :: ps)
+        [(p, p+2)] :: twin_primes_([p + 2] :: ps)  # pyright: ignore[reportArgumentType]
     case() =
         twin_primes_(primes())
 
@@ -2069,7 +2073,7 @@ data Arr(shape, arr):
         new_arr = zeros(new_shape)
         for i, arr in enumerate(arrs):
             for ind in indices(arr.shape):
-                setind(
+                setind(  # pyright: ignore[reportOperatorIssue]
                     new_arr,
                     ind[:axis] + (
                         ind[axis] + sum(arr.shape[axis] for arr in arrs[:i]),
@@ -2113,7 +2117,7 @@ def outer_func_3():
         class inner_cls
         @staticmethod
         copyclosure def inner_cls.inner_func() = x
-        funcs.append(inner_cls.inner_func)
+        funcs.append(inner_cls.inner_func)  # pyright: ignore[reportAttributeAccessIssue]
     return funcs
 
 def outer_func_4():
@@ -2180,6 +2184,8 @@ case def shape_sides:
     case(Square(_)) = 4
     case(Rect(_, _)) = 4
 
+# (the pyright: ignores on BinTree uses work around Pyright mis-specializing the fields of recursive
+#  generic data types when another module uses them first)
 case data BinTree[T]:
     case BinLeaf(value: T)
     case BinNode(left: BinTree[T], right: BinTree[T])
@@ -2189,7 +2195,7 @@ def tree_sum(t: BinTree[int]) -> int:
         case BinLeaf(v):
             return v
         case BinNode(l, r):
-            return tree_sum(l) + tree_sum(r)
+            return tree_sum(l) + tree_sum(r)  # pyright: ignore[reportArgumentType]
     raise TypeError(t)
 
 case data Token from object:
@@ -2213,9 +2219,9 @@ def leftmost(t: BinTree[int]) -> int:
         case BinLeaf(v):
             return v
         case BinNode(BinLeaf(v), _):
-            return v
+            return v  # pyright: ignore[reportReturnType]
         case BinNode(BinNode(l, _), _):
-            return leftmost(l)
+            return leftmost(l)  # pyright: ignore[reportArgumentType]
     raise TypeError(t)
 
 def tree_shape(t: BinTree[int]) -> str:
@@ -2293,8 +2299,8 @@ def zero_or_other(x):
 def tree_depth_expr(t: BinTree[int]) -> int = match t:
     case BinLeaf(_): 1
     case BinNode(l, r):
-        left_depth = tree_depth_expr(l)
-        right_depth = tree_depth_expr(r)
+        left_depth = tree_depth_expr(l)  # pyright: ignore[reportArgumentType]
+        right_depth = tree_depth_expr(r)  # pyright: ignore[reportArgumentType]
         1 + max(left_depth, right_depth)
 
 def sign_expr(x: int) -> str:
@@ -2336,6 +2342,7 @@ class MatchExprKind:
 # update sections
 
 data UPoint(x: int, y: int)
+data UHolder(x, y)
 data UPlayer(name: str, pos: UPoint, hp: int)
 data UBag(items: typing.List[int], meta: typing.Dict[str, typing.Any])  # (typing.List since list[int] fails at runtime below 3.9 with --no-wrap)
 
@@ -2368,3 +2375,12 @@ class UReplaceable:
 class UMutable:
     def __init__(self, a):
         self.a = a
+
+class UClassAttr:
+    x = 1
+
+class USlotted:
+    __slots__ = ("p", "q")
+    def __init__(self, p, q):
+        self.p = p
+        self.q = q

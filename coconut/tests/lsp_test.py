@@ -31,12 +31,14 @@ import pytest
 if sys.version_info < (3, 8):
     pytest.skip("the language server requires Python 3.8+", allow_module_level=True)
 
+import importlib.util  # noqa: E402
 import queue  # noqa: E402
 
 from coconut.lsp import docs  # noqa: E402
 from coconut.lsp.compiler import compile_coconut, repair_source  # noqa: E402
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, blank_strings_and_comments, word_occurrences  # noqa: E402
 from coconut.lsp.uris import path_to_uri, uri_to_path  # noqa: E402
+from coconut.util import python_module_argv  # noqa: E402
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -55,9 +57,10 @@ else:
 
 class LspClient(object):
 
-    def __init__(self, root, init_options=None, cmd=None):
+    def __init__(self, root, init_options=None, cmd=None, cwd=None):
         self.proc = subprocess.Popen(
             cmd or SERVER_CMD,
+            cwd=cwd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -529,6 +532,57 @@ def test_mypy_type_checking(project):
         client.close()
 
 
+@pytest.mark.parametrize("setting", [True, "auto"])
+def test_pyright_type_checking(project, setting):
+    pytest.importorskip("pyright")
+    client = LspClient(project, init_options={"pyright": setting})
+    try:
+        text = "def g() -> int = 1\ndef f(x: int) -> str = x\nw: str = g()\nok: int = g()\n"
+        uri = client.open(os.path.join(project, "typed.coco"), text)
+        diags = client.wait_notification(
+            "textDocument/publishDiagnostics",
+            lambda p: p["uri"] == uri and any(d.get("source") == "pyright" for d in p["diagnostics"]),
+            timeout=330,  # the first run may have to install Pyright's Node.js package
+        )["diagnostics"]
+        pyright = sorted((d["range"]["start"]["line"], d["range"]["start"]["character"], d["code"]) for d in diags if d.get("source") == "pyright")
+        assert pyright == [(1, 23, "reportReturnType"), (2, 9, "reportAssignmentType")], diags
+    finally:
+        client.close()
+
+
+def test_workspace_modules_never_run(tmp_path):
+    # the server's compile worker runs in the server's working directory (often the workspace), and the
+    #  type checkers in the mirror of the workspace, so none of them can import from there instead of
+    #  importing Coconut, Pyright, or mypy
+    ran_file = tmp_path / "ran"
+    workspace = tmp_path / "workspace"
+    (workspace / "coconut").mkdir(parents=True)
+    record_run = "open({ran_file!r}, 'a').write(__name__ + ' ')\n".format(ran_file=str(ran_file))
+    (workspace / "coconut" / "__init__.py").write_text(record_run)
+    (workspace / "pyright.py").write_text(record_run)
+    (workspace / "mypy.py").write_text(record_run)
+    (workspace / "helper.py").write_text("y = 1\n")
+    text = "import helper\nx: str = helper.y\n"
+    (workspace / "main.coco").write_text(text)
+    checkers = [checker for checker in ("pyright", "mypy") if importlib.util.find_spec(checker) is not None]
+    # (the server itself has to be started without -m, as the coconut command does)
+    server_cmd = python_module_argv(sys.executable, "coconut.lsp")
+    client = LspClient(str(workspace), init_options={checker: True for checker in checkers}, cmd=server_cmd, cwd=str(workspace))
+    try:
+        uri = client.open(str(workspace / "main.coco"), text)
+        sources = set()
+
+        def checked(params):
+            if params["uri"] == uri:
+                sources.update(d.get("source") for d in params["diagnostics"])
+            return sources.issuperset(checkers)
+        # (the first diagnostics come from the compile worker, so wait for them even with no checkers)
+        client.wait_notification("textDocument/publishDiagnostics", lambda params: checked(params) and params["uri"] == uri, timeout=330)
+    finally:
+        client.close()
+    assert not ran_file.exists(), ran_file.read_text()
+
+
 def test_utf16_positions(client, project):
     # columns are UTF-16 code units in LSP; the emoji takes two of them
     text = 'foo = 1\nprint("\U0001F600", foo)\n'
@@ -643,6 +697,15 @@ def test_mcp_check(mcp, coco_file):
     assert "1 error" in text and ":1:5: error: unclosed" in text
 
 
+def test_mcp_check_pyright_by_default(mcp):
+    pytest.importorskip("pyright")
+    code = "def f(x: int) -> str = x\n"
+    text, err = tool(mcp, "coconut_check", code=code)
+    assert 'error: Type "int" is not assignable to return type "str"' in text, text
+    text, err = tool(mcp, "coconut_check", code=code, pyright=False)
+    assert "0 errors" in text, text
+
+
 def test_mcp_check_pure(mcp):
     text, err = tool(mcp, "coconut_check", code=PURE_CODE)
     assert "mutating method" not in text
@@ -741,6 +804,14 @@ def test_cli_check_mypy(tmp_path):
     path.write_text("def f(x: int) -> str = x\n")
     code, out, err = run_cli("check", str(path), "--mypy")
     assert code == 1 and ":1:24: error: Incompatible return value type" in out, out + err
+
+
+def test_cli_check_pyright(tmp_path):
+    pytest.importorskip("pyright")
+    path = tmp_path / "typed.coco"
+    path.write_text("def f(x: int) -> str = x\n")
+    code, out, err = run_cli("check", str(path), "--pyright")
+    assert code == 1 and ':1:24: error: Type "int" is not assignable to return type "str"' in out, out + err
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -855,6 +926,12 @@ def test_claude_code_plugin():
         lsp = json.load(f)
     assert [lsp["coconut"]["command"]] + lsp["coconut"]["args"] == ["coconut", "--lsp", "--strict"]
     assert lsp["coconut"]["extensionToLanguage"][".coco"] == "coconut"
+    assert lsp["coconut"]["initializationOptions"] == {"pyright": "auto"}
+    # (Claude Code skips the whole file if a server has any other keys)
+    assert set(lsp["coconut"]) <= {
+        "command", "extensionToLanguage", "args", "transport", "env", "initializationOptions", "settings",
+        "workspaceFolder", "startupTimeout", "shutdownTimeout", "requestTimeout", "restartOnCrash", "maxRestarts", "diagnostics",
+    }, lsp
     # both go through the same 'coconut' entry point, so they run in the same environment
     mcp = plugin["mcpServers"]["coconut"]
     assert [mcp["command"]] + mcp["args"] == ["coconut", "--mcp"]

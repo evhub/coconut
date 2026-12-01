@@ -1,0 +1,10 @@
+# title: Pattern-matching functions
+# blurb: Define a function case by case with <code>case def</code>, with patterns and guards right in the arguments.
+case def factorial:
+    case(0) = 1
+    case(int(n) if n > 0) = n * factorial(n - 1)
+
+def head_tail([head] + tail) = (head, tail)
+
+factorial(10) |> print
+[1, 2, 3] |> head_tail |> print

@@ -6,7 +6,8 @@ def py311_test() -> bool:
         raise multi_err
     except* ValueError as err:
         got_err = err
-    assert repr(got_err) == repr(multi_err), (got_err, multi_err)
+    assert got_err is not None
+    assert got_err.message == multi_err.message and list(got_err.exceptions) == list(multi_err.exceptions), (got_err, multi_err)
     got_errs: list[BaseExceptionGroup] = []
     try:
         raise ExceptionGroup("derp", [TypeError("a"), ValueError("b")])

@@ -1,0 +1,9 @@
+# title: Lazy, infinite iterators
+# blurb: Build infinite sequences with <code>::</code> and <code>iterate</code>, and slice any iterator lazily with <code>$[]</code>.
+@recursive_generator
+def fibs() = (0, 1) :: map((+), fibs(), fibs()$[1:])
+
+fibs()$[:10] |> list |> print
+
+powers_of_two = iterate((.*2), 1)
+powers_of_two$[:10] |> list |> print

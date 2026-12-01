@@ -8,10 +8,10 @@
 """
 Authors: Evan Hubinger, Claude
 License: Apache 2.0
-Description: Optional mypy type checking of the compiled Python, mapped back to the Coconut source.
+Description: Optional Pyright and mypy type checking of the compiled Python, mapped back to the Coconut source.
 
 The compiled document is written into the workspace mirror (see overlay.py), next to compiled
-versions of the Coconut modules it imports, and mypy checks it there.
+versions of the Coconut modules it imports, and the type checker checks it there.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -24,10 +24,13 @@ from coconut.root import *  # NOQA
 
 import os
 import re
+import json
 import subprocess
 import sys
 
-from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_INFORMATION, make_range
+from coconut.constants import pyright_config_file, extra_pyright_args
+from coconut.util import python_module_argv
+from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.sourcemap import CompiledDocument
 
 MYPY_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?:(?P<col>\d+):)? (?P<sev>error|note|warning): (?P<msg>.*?)(?:  \[(?P<code>[\w-]+)\])?$")
@@ -35,7 +38,7 @@ _running = set()
 
 
 def kill_running():
-    """Kill any mypy processes still running (e.g. when the server exits)."""
+    """Kill any type checker processes still running (e.g. when the server exits)."""
     for proc in list(_running):
         try:
             proc.kill()
@@ -54,6 +57,28 @@ def mypy_available(python=None):
         return False
 
 
+def pyright_available():
+    try:
+        import importlib.util
+        return importlib.util.find_spec("pyright") is not None
+    except Exception:
+        return False
+
+
+def checker_setting(settings, checker, available):
+    """Interpret the pyright or mypy setting: true, false, or "auto" (on whenever the checker is installed).
+
+    Returns whether to run the checker, raising RuntimeError if it was explicitly enabled but isn't installed."""
+    value = settings.get(checker)
+    if value == "auto":
+        return available()
+    if not value:
+        return False
+    if not available():
+        raise RuntimeError("{checker} isn't installed (run: {exe} -m pip install {checker})".format(checker=checker, exe=sys.executable))
+    return True
+
+
 def find_config(root):
     for name in CONFIG_FILES:
         path = os.path.join(root, name)
@@ -69,8 +94,8 @@ def find_config(root):
     return None
 
 
-def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args=()):
-    """Type-check compiled code; returns a list of LSP diagnostics for the Coconut source."""
+def write_compiled(doc_path, source, compiled, overlay, roots):
+    """Write the compiled document into the workspace mirror; returns (project root, mirror root, compiled path)."""
     root = overlay.root_for(doc_path, roots)
     mirror_root = overlay.mirror_root(root)
     target = overlay.script_path(doc_path, roots)
@@ -78,8 +103,107 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8") as f:
         f.write(compiled)
-    args = [
-        sys.executable, "-m", "mypy",
+    return root, mirror_root, target
+
+
+def run_checker(name, args, cwd, timeout, env=None):
+    """Run a type checker process; returns (stdout, stderr, return code), or None if it timed out."""
+    # stdin must not be inherited: in the language server it's the LSP pipe from the editor
+    proc = subprocess.Popen(
+        args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    _running.add(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        sys.stderr.write("{name} timed out after {t} seconds\n".format(name=name, t=timeout))
+        return None
+    finally:
+        _running.discard(proc)
+    return out, err, proc.returncode
+
+
+def pyright_config(extra_paths):
+    """Get the settings that coconut --pyright uses (from pyright_config_file), plus the given extraPaths."""
+    config = dict(extra_pyright_args)
+    if os.path.isfile(pyright_config_file):
+        try:
+            with open(pyright_config_file, encoding="utf-8") as f:
+                config = json.load(f)
+        except (OSError, ValueError):
+            pass
+    config_dir = os.path.dirname(pyright_config_file)
+    config["extraPaths"] = list(extra_paths) + [os.path.join(config_dir, path) for path in config.get("extraPaths", [])]
+    return config
+
+
+def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300):
+    """Type-check compiled code with Pyright; returns a list of LSP diagnostics for the Coconut source."""
+    root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
+    # (the mirror has compiled versions of the Coconut modules the document imports)
+    config_path = os.path.join(mirror_root, "pyrightconfig.json")
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(pyright_config([mirror_root, root]), f)
+    result = run_checker(
+        "pyright",
+        # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
+        python_module_argv(sys.executable, "pyright") + ["--outputjson", "--project", config_path, "--pythonpath", sys.executable, target],
+        cwd=mirror_root,
+        timeout=timeout,
+    )
+    if result is None:
+        return []
+    out, err, returncode = result
+    try:
+        data = json.loads(out)
+    except ValueError:
+        # pyright itself failed (bad config, couldn't install, ...): say why rather than silently reporting nothing
+        sys.stderr.write("pyright exited with code {c}:\n{o}\n{e}\n".format(c=returncode, o=out[-2000:], e=err[-2000:]))
+        return []
+    return parse_pyright_output(data, target, source, compiled)
+
+
+def parse_pyright_output(data, target, source, compiled):
+    doc = CompiledDocument(source, compiled)
+    target_norm = _canonical(target)
+    diagnostics = []
+    seen = set()
+    for pyright_diag in data.get("generalDiagnostics", []):
+        if _canonical(pyright_diag.get("file", "")) != target_norm:
+            continue
+        message = pyright_diag.get("message", "")
+        if "_coconut" in message or "__coconut__" in message:
+            continue
+        start = pyright_diag.get("range", {}).get("start", {})
+        mapped = doc.compiled_to_source(start.get("line", 0), start.get("character"))
+        if mapped is None:
+            continue
+        sline, scol, ecol = mapped
+        key = (sline, scol, message)
+        if key in seen:
+            continue
+        seen.add(key)
+        severity = pyright_diag.get("severity")
+        diag = {
+            "range": make_range(sline, scol, sline, ecol),
+            "severity": SEVERITY_ERROR if severity == "error" else SEVERITY_WARNING if severity == "warning" else SEVERITY_INFORMATION,
+            "source": "pyright",
+            "message": message,
+        }
+        if pyright_diag.get("rule"):
+            diag["code"] = pyright_diag["rule"]
+        diagnostics.append(diag)
+    return diagnostics
+
+
+def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args=()):
+    """Type-check compiled code with mypy; returns a list of LSP diagnostics for the Coconut source."""
+    root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
+    # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
+    args = python_module_argv(sys.executable, "mypy") + [
         "--show-column-numbers", "--show-error-codes", "--no-error-summary", "--no-pretty",
         "--hide-error-context", "--no-color-output", "--follow-imports=silent",
         # one cache shared by all projects: the expensive part (the standard library) is reused,
@@ -92,27 +216,16 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
     args += list(extra_args) + [target]
     env = dict(os.environ)
     env["MYPYPATH"] = mirror_root + (os.pathsep + root)
-    # stdin must not be inherited: in the language server it's the LSP pipe from the editor
-    proc = subprocess.Popen(
-        args, cwd=mirror_root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        universal_newlines=True,
-    )
-    _running.add(proc)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        sys.stderr.write("mypy timed out after {t} seconds\n".format(t=timeout))
+    result = run_checker("mypy", args, cwd=mirror_root, timeout=timeout, env=env)
+    if result is None:
         return []
-    finally:
-        _running.discard(proc)
+    out, err, returncode = result
     diagnostics = parse_mypy_output(out, target, source, compiled, cwd=mirror_root)
-    if not diagnostics and proc.returncode == 1:
+    if not diagnostics and returncode == 1:
         sys.stderr.write("mypy reported errors, but none could be mapped to {t}:\n{o}\n".format(t=target, o=out[-2000:]))
-    if proc.returncode not in (0, 1):
+    if returncode not in (0, 1):
         # mypy itself failed (bad config, crash, ...): say why rather than silently reporting nothing
-        sys.stderr.write("mypy exited with code {c}:\n{o}\n{e}\n".format(c=proc.returncode, o=out[-2000:], e=err[-2000:]))
+        sys.stderr.write("mypy exited with code {c}:\n{o}\n{e}\n".format(c=returncode, o=out[-2000:], e=err[-2000:]))
     return diagnostics
 
 

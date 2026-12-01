@@ -56,6 +56,11 @@ MESSAGE_WARNING = 2
 MESSAGE_INFO = 3
 
 
+def type_checking(settings):
+    """Whether the given settings enable type checking (with Pyright or mypy)."""
+    return bool(settings.get("pyright") or settings.get("mypy"))
+
+
 def flatten_settings(settings):
     """Accept {coconut: {target, strict, languageServer: {lint}}} or already-flat dicts."""
     if not isinstance(settings, dict):
@@ -115,7 +120,7 @@ class CoconutLanguageServer(object):
         self.mypy_cond = threading.Condition()
         self.mypy_thread = threading.Thread(target=self.mypy_loop, name="coconut-mypy")
         self.mypy_thread.daemon = True
-        self.reported_no_mypy = False
+        self.reported_no_mypy = set()  # the type checkers we've told the user aren't installed
         self.utf32 = False  # whether the client accepted UTF-32 (code point) positions
         self.initialized_event = threading.Event()
         self.handlers = {
@@ -279,7 +284,7 @@ class CoconutLanguageServer(object):
                 for doc in docs:
                     doc.needs_compile = True
                     doc.compile_after = 0
-                    if not self.settings.get("mypy"):
+                    if not type_checking(self.settings):
                         doc.mypy_diagnostics = []
                 self.cond.notify_all()
             for doc in docs:
@@ -454,7 +459,8 @@ class CoconutLanguageServer(object):
     # ------------------------------------------------------------------ mypy
 
     def request_mypy(self, doc):
-        if not self.settings.get("mypy"):
+        """Queue the given document to be type checked (with whichever of Pyright and mypy are enabled)."""
+        if not type_checking(self.settings):
             return
         with self.mypy_cond:
             if doc.uri not in self.mypy_queue:
@@ -462,7 +468,8 @@ class CoconutLanguageServer(object):
             self.mypy_cond.notify_all()
 
     def mypy_loop(self):
-        from coconut.lsp.typecheck import mypy_available, run_mypy
+        """Type check queued documents (with whichever of Pyright and mypy are enabled)."""
+        from coconut.lsp.typecheck import pyright_available, run_pyright, mypy_available, run_mypy
         while True:
             with self.mypy_cond:
                 while not self.mypy_queue and not self.shutting_down:
@@ -471,28 +478,38 @@ class CoconutLanguageServer(object):
                     return
                 uri = self.mypy_queue.pop(0)
             doc = self.docs.get(uri)
-            if doc is None or not self.settings.get("mypy"):
+            if doc is None:
                 continue
-            if not mypy_available():
-                if not self.reported_no_mypy:
-                    self.reported_no_mypy = True
-                    self.conn.notify("window/showMessage", {
-                        "type": MESSAGE_WARNING,
-                        "message": "Coconut: type checking is enabled but mypy isn't installed for {exe} (install it with: {exe} -m pip install mypy)".format(exe=sys.executable),
-                    })
+            checkers = []
+            for checker, available, run in (("pyright", pyright_available, run_pyright), ("mypy", mypy_available, run_mypy)):
+                setting = self.settings.get(checker)
+                # ("auto" means to type check whenever the checker is installed)
+                if not setting or setting == "auto" and not available():
+                    continue
+                if not available():
+                    if checker not in self.reported_no_mypy:
+                        self.reported_no_mypy.add(checker)
+                        self.conn.notify("window/showMessage", {
+                            "type": MESSAGE_WARNING,
+                            "message": "Coconut: type checking with {checker} is enabled but {checker} isn't installed for {exe} (install it with: {exe} -m pip install {checker})".format(checker=checker, exe=sys.executable),
+                        })
+                    continue
+                checkers.append((checker, run))
+            if not checkers:
                 continue
             # type-check the version that was just saved/opened, once it has compiled
             doc.compiled_event.wait(self.compiler.timeout)
             with self.cond:
                 if self.docs.get(uri) is not doc or doc.good is None or doc.good_version != doc.version:
-                    log("skipping mypy for", uri, "(closed, changed, or doesn't compile)")
+                    log("skipping type checking for", uri, "(closed, changed, or doesn't compile)")
                     continue
                 source, compiled = doc.good.source, doc.good.compiled
-            try:
-                diagnostics = run_mypy(doc.path, source, compiled, self.overlay, self.roots)
-            except Exception:
-                log("mypy failed:", traceback.format_exc())
-                continue
+            diagnostics = []
+            for checker, run in checkers:
+                try:
+                    diagnostics += run(doc.path, source, compiled, self.overlay, self.roots)
+                except Exception:
+                    log(checker, "failed:", traceback.format_exc())
             with self.cond:
                 if self.docs.get(uri) is not doc:
                     continue

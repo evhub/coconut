@@ -1,0 +1,7 @@
+# title: Easy parallelism
+# blurb: Swap <code>map</code> for <code>process_map</code> or <code>thread_map</code> to run it in parallel.
+# playground: no
+def square(x) = x ** 2
+
+if __name__ == "__main__":
+    range(10) |> process_map$(square) |> list |> print

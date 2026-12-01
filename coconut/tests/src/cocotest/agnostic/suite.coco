@@ -1,3 +1,7 @@
+# (tests redefine things on purpose, which MyPy allows with --allow-redefinition)
+# pyright: reportRedeclaration=false
+import collections
+
 from .util import *
 from .util import __doc__ as util_doc
 from .util import operator
@@ -35,7 +39,7 @@ def suite_test() -> bool:
     assert all(same((1, 2, 3), [1, 2, 3]))
     assert chain2((|1, 2|), (|3, 4|)) |> list == [1, 2, 3, 4]
     assert threeple$(1, 2)(3) == (1, 2, 3)
-    assert 1 `range` 5 |> product == 24 == 1 `range` 5 |> product_
+    assert 1 `range` 5 |> product == 24 == 1 `range` 5 |> product_  # pyright: ignore[reportCallIssue]
     assert plus1(4) == 5 == plus1_(4)
     assert 2 `plus1` == 3 == plus1(2)
     assert plus1(plus1(5)) == 7 == (plus1..plus1)(5)
@@ -57,10 +61,10 @@ def suite_test() -> bool:
     assert 3 |> plus1 |> square == 16 == 3 |> plus1_ |> square
     assert reduce((|>), [3, plus1, square]) == 16 == pipe(pipe(3, plus1), square)  # type: ignore
     assert reduce((..), [sqrt, square, plus1])(3) == 4 == compose(compose(sqrt, square), plus1)(3)  # type: ignore
-    assert sum_([1,7,3,5]) == 16
+    assert sum_([1,7,3,5]) == 16  # pyright: ignore[reportCallIssue]
     assert add([1,2,3], [10,20,30]) |> list == [11,22,33]
     assert add_([1,2,3], [10,20,30]) |> list == [11,22,33]
-    assert zipsum([1,2,3], [10,20,30]) |> list == [11,22,33]
+    assert zipsum([1,2,3], [10,20,30]) |> list == [11,22,33]  # pyright: ignore[reportCallIssue]
     assert clean("   ab cd ef   ") == "ab cd ef" == "   ab cd ef   " |> clean
     assert add2 <| 2 <| 3 == 5
     qsorts = [qsort1, qsort2, qsort3, qsort4, qsort5, qsort6, qsort7, qsort8]
@@ -69,12 +73,12 @@ def suite_test() -> bool:
         assert to_sort |> qsort |> tuple == to_sort |> sorted |> tuple, qsort
     to_sort = rand_list(10)
     assert repeat(3)$[2] == 3 == repeat_(3)$[2]
-    assert sum_(repeat(1)$[:5]) == 5 == sum_(repeat_(1)$[:5])
-    assert (sum_(takewhile((x)-> x<5, N()))
+    assert sum_(repeat(1)$[:5]) == 5 == sum_(repeat_(1)$[:5])  # pyright: ignore[reportCallIssue]
+    assert (sum_(takewhile((x)-> x<5, N()))  # pyright: ignore[reportCallIssue, reportOperatorIssue]
             == 10
             == dropwhile((>)$(0), (range(-10, 0) :: N()))$[:5] |> sum
             )
-    assert "ABCDEFG" |> ((s) -> map(s[], (1, 3, 5))) |> sum_ == "BDF"
+    assert "ABCDEFG" |> ((s) -> map(s[], (1, 3, 5))) |> sum_ == "BDF"  # pyright: ignore[reportCallIssue]
     assert N()$[10:15] |> list == [10,11,12,13,14] == N_()$[10:15] |> list
     assert (N() |> takewhile$((>)$(5)) |> list
             == [0,1,2,3,4]
@@ -335,6 +339,11 @@ def suite_test() -> bool:
     else:
         assert False
     assert must_pass_x(1, x=2) == ((1,), 2), must_pass_x(1, x=2)
+    return suite_test_part_2()
+
+
+def suite_test_part_2() -> bool:
+    """Executes the main test suite (part 2 of 4)."""
     try:
         must_pass_x(1, 2)
     except MatchError:
@@ -355,8 +364,8 @@ def suite_test() -> bool:
     else:
         assert False
     a = altclass()
-    assert a.func(1) == 1
-    assert a.zero(10) == 0
+    assert a.func(1) == 1  # type: ignore
+    assert a.zero(10) == 0  # type: ignore
     assert altclass.func.__name__ == "func"
     assert altclass.zero.__name__ == "zero"
     with Vars.using(globals()):
@@ -367,8 +376,8 @@ def suite_test() -> bool:
         pass
     else:
         assert False
-    assert Just(3) |> map$(-> _*2) |*> Just == Just(6) == Just(3) |> fmap$(-> _*2)
-    assert Nothing() |> map$(-> _*2) |*> Nothing == Nothing() == Nothing() |> fmap$(-> _*2)
+    assert Just(3) |> map$(-> _*2) |*> Just == Just(6) == Just(3) |> fmap$(-> _*2)  # type: ignore
+    assert Nothing() |> map$(-> _*2) |*> Nothing == Nothing() == Nothing() |> fmap$(-> _*2)  # type: ignore
     assert Elems(1, 2, 3) != Elems(1, 2)
     assert map(plus1, (1, 2, 3)) |> fmap$(times2) |> repr == map(times2..plus1, (1, 2, 3)) |> repr
     assert reversed((1, 2, 3)) |> fmap$(plus1) |> repr == map(plus1, (1, 2, 3)) |> reversed |> repr
@@ -396,7 +405,7 @@ def suite_test() -> bool:
     assert repr(t) == "Tuple_(*elems=(1, 2))"
     assert t.elems == (1, 2)
     assert isinstance(t.elems, tuple)
-    assert t |> fmap$(-> _+1) == Tuple_(2, 3)
+    assert t |> fmap$(-> _+1) == Tuple_(2, 3)  # type: ignore
     Tuple_(x, y) = t
     assert x == 1 and y == 2
     p = Pred("name", 1, 2)
@@ -406,7 +415,7 @@ def suite_test() -> bool:
     assert repr(p) in ("Pred(name='name', *args=(1, 2))", "Pred(name=u'name', *args=(1, 2))")
     assert repr(p_) in ("Pred_(name='name', *args=(1, 2))", "Pred_(name=u'name', *args=(1, 2))")
     for Pred_test, p_test in [(Pred, p), (Pred_, p_)]:
-        assert isinstance(p_test.args, tuple)
+        assert isinstance(p_test.args, tuple)  # type: ignore
         Pred_test(name, *args) = p_test
         assert name == "name"
         assert args == (1, 2)
@@ -418,15 +427,15 @@ def suite_test() -> bool:
     assert repr(q) in ("Quant(name='name', var='var', *args=(1, 2))", "Quant(name=u'name', var=u'var', *args=(1, 2))")
     assert repr(q_) in ("Quant_(name='name', var='var', *args=(1, 2))", "Quant_(name=u'name', var=u'var', *args=(1, 2))")
     for Quant_test, q_test in [(Quant, q), (Quant_, q_)]:
-        assert isinstance(q_test.args, tuple)
+        assert isinstance(q_test.args, tuple)  # type: ignore
         Quant_test(name, var, *args) = q_test
         assert name == "name"
         assert var == "var"
         assert args == (1, 2)
-    assert Pred(0, 1, 2) |> fmap$(-> _+1) == Pred(1, 2, 3)
-    assert Pred_(0, 1, 2) |> fmap$(-> _+1) == Pred_(1, 2, 3)
-    assert Quant(0, 1, 2) |> fmap$(-> _+1) == Quant(1, 2, 3)
-    assert Quant_(0, 1, 2) |> fmap$(-> _+1) == Quant_(1, 2, 3)
+    assert Pred(0, 1, 2) |> fmap$(-> _+1) == Pred(1, 2, 3)  # type: ignore
+    assert Pred_(0, 1, 2) |> fmap$(-> _+1) == Pred_(1, 2, 3)  # type: ignore
+    assert Quant(0, 1, 2) |> fmap$(-> _+1) == Quant(1, 2, 3)  # type: ignore
+    assert Quant_(0, 1, 2) |> fmap$(-> _+1) == Quant_(1, 2, 3)  # type: ignore
     a = Nest()
     assert a.b.c.d == "data"
     assert a |> .b.c.d == "data" == (.b.c.d)(a)
@@ -437,7 +446,7 @@ def suite_test() -> bool:
     assert a?.b?.c?.m?() == "method"
     assert a.b.c.none?.derp.herp is None
     assert tco_chain([1, 2, 3]) |> list == ["last"]
-    assert partition([1, 2, 3], 2) |> map$(tuple) |> list == [(1,), (3, 2)] == partition_([1, 2, 3], 2) |> map$(tuple) |> list
+    assert partition([1, 2, 3], 2) |> map$(tuple) |> list == [(1,), (3, 2)] == partition_([1, 2, 3], 2) |> map$(tuple) |> list  # pyright: ignore[reportArgumentType]
     assert myreduce((+), (1, 2, 3)) == 6
     assert recurse_n_times(10000)
     assert recurse_n_times_(10000)
@@ -479,21 +488,21 @@ def suite_test() -> bool:
         assert False
     for u, Point_test in [("", Point), ("_", Point_)]:
         p = Point_test()
-        assert p.x == 0 == p.y
+        assert p.x == 0 == p.y  # type: ignore
         assert repr(p) == "Point{u}(x=0, y=0)".format(u=u)
         p = Point_test(1)
-        assert p.x == 1
-        assert p.y == 0
+        assert p.x == 1  # type: ignore
+        assert p.y == 0  # type: ignore
         assert repr(p) == "Point{u}(x=1, y=0)".format(u=u)
         p = Point_test(2, 3)
-        assert p.x == 2
-        assert p.y == 3
+        assert p.x == 2  # type: ignore
+        assert p.y == 3  # type: ignore
         assert repr(p) == "Point{u}(x=2, y=3)".format(u=u)
     try:
-        RadialVector()
+        RadialVector()  # type: ignore
     except TypeError:
         try:
-            RadialVector_()
+            RadialVector_()  # type: ignore
         except TypeError:
             pass
         else:
@@ -508,31 +517,31 @@ def suite_test() -> bool:
     assert repr(rv_) == "RadialVector_(mag=1, angle=0)"
     for u, ABC_test in [("", ABC), ("_", ABC_)]:
         try:
-            ABC_test()
+            ABC_test()  # type: ignore
         except TypeError:
             pass
         else:
             assert False
         abc = ABC_test(2)
-        assert abc.a == 2
-        assert abc.b == 1
-        assert abc.c == ()
+        assert abc.a == 2  # type: ignore
+        assert abc.b == 1  # type: ignore
+        assert abc.c == ()  # type: ignore
         assert repr(abc) == "ABC{u}(a=2, b=1, *c=())".format(u=u)
         abc = ABC_test(3, 4, 5)
-        assert abc.a == 3
-        assert abc.b == 4
-        assert abc.c == (5,)
+        assert abc.a == 3  # type: ignore
+        assert abc.b == 4  # type: ignore
+        assert abc.c == (5,)  # type: ignore
         assert repr(abc) == "ABC{u}(a=3, b=4, *c=(5,))".format(u=u)
         abc = ABC_test(5, 6, 7, 8)
-        assert abc.a == 5
-        assert abc.b == 6
-        assert abc.c == (7, 8)
+        assert abc.a == 5  # type: ignore
+        assert abc.b == 6  # type: ignore
+        assert abc.c == (7, 8)  # type: ignore
         assert repr(abc) == "ABC{u}(a=5, b=6, *c=(7, 8))".format(u=u)
     tv = typed_vector(3, 4)
     assert repr(tv) == "typed_vector(x=3, y=4)"
     assert abs(tv) == 5
     try:
-        tv.x = 2
+        tv.x = 2  # type: ignore
     except AttributeError:
         pass
     else:
@@ -555,11 +564,11 @@ def suite_test() -> bool:
     else:
         assert False
     assert cnt.count == 1
-    assert plus1sq_all(1, 2, 3) |> list == [4, 9, 16] == plus1sq_all_(1, 2, 3) |> list
+    assert plus1sq_all(1, 2, 3) |> list == [4, 9, 16] == plus1sq_all_(1, 2, 3) |> list  # pyright: ignore[reportCallIssue]
     assert sqplus1_all(1, 2, 3) |> list == [2, 5, 10] == sqplus1_all_(1, 2, 3) |> list
-    assert square_times2_plus1_all(1, 2) |> list == [3, 9] == square_times2_plus1_all_(1, 2) |> list
+    assert square_times2_plus1_all(1, 2) |> list == [3, 9] == square_times2_plus1_all_(1, 2) |> list  # pyright: ignore[reportCallIssue]
     assert plus1_square_times2_all(1, 2) |> list == [8, 18] == plus1_square_times2_all_(1, 2) |> list
-    assert plus1sqsum_all(1, 2) == 13 == plus1sqsum_all_(1, 2)
+    assert plus1sqsum_all(1, 2) == 13 == plus1sqsum_all_(1, 2)  # pyright: ignore[reportCallIssue]
     assert sum_list_range(10) == 45
     assert sum2([3, 4]) == 7
     with process_map.multiple_sequential_calls():
@@ -567,8 +576,8 @@ def suite_test() -> bool:
             got = process_map(ridiculously_recursive, [300])
             assert got == (201666561657114122540576123152528437944095370972927688812965354745141489205495516550423117825,), got
     assert [fib(n) for n in range(16)] == [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610] == [fib_(n) for n in range(16)]
-    assert [fib_alt1(n) for n in range(16)] == [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610] == [fib_alt2(n) for n in range(16)]
-    assert fib.cache_info().hits == 28
+    assert [fib_alt1(n) for n in range(16)] == [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610] == [fib_alt2(n) for n in range(16)]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert fib.cache_info().hits == 28  # type: ignore
     fib_N = 100
     assert range(fib_N) |> map$(fib) |> .$[-1] == fibs()$[fib_N-2] == fib_(fib_N-1) == fibs_()$[fib_N-2]
     assert range(10*fib_N) |> map$(fib) |> consume$(keep_last=1) |> .$[-1] == fibs()$[10*fib_N-2] == fibs_()$[10*fib_N-2]
@@ -601,19 +610,19 @@ def suite_test() -> bool:
 
     ret_dict = -> dict(x=2)
 
-    assert (ret_dict ..**> ret_args_kwargs$(1))() == ((1,), dict(x=2)) == ((..**>)(ret_dict, ret_args_kwargs$(1)))()
+    assert (ret_dict ..**> ret_args_kwargs$(1))() == ((1,), dict(x=2)) == ((..**>)(ret_dict, ret_args_kwargs$(1)))()  # pyright: ignore[reportCallIssue]
     x = ret_dict
     x ..**>= ret_args_kwargs$(1)
     assert x() == ((1,), dict(x=2))
 
-    assert (ret_args_kwargs$(1) <**.. ret_dict)() == ((1,), dict(x=2)) == ((<**..)(ret_args_kwargs$(1), ret_dict))()
+    assert (ret_args_kwargs$(1) <**.. ret_dict)() == ((1,), dict(x=2)) == ((<**..)(ret_args_kwargs$(1), ret_dict))()  # pyright: ignore[reportCallIssue]
     f = ret_args_kwargs$(1)
     f <**..= ret_dict
     assert f() == ((1,), dict(x=2))
 
-    assert data1(1) |> fmap$(-> _ + 1) == data1(2)
+    assert data1(1) |> fmap$(-> _ + 1) == data1(2)  # type: ignore
     assert data1(1).x == 1
-    assert data2(1) |> fmap$(-> _ + 1) == data2(2)
+    assert data2(1) |> fmap$(-> _ + 1) == data2(2)  # type: ignore
     try:
         data2("a")
     except MatchError as err:
@@ -639,7 +648,7 @@ def suite_test() -> bool:
     assert dt.N()$[:2] |> list == [(dt, 0), (dt, 1)] == dt.N_()$[:2] |> list
     assert map(HasDefs().a_def, range(5)) |> list == range(1, 6) |> list
     assert HasDefs().a_def 1 == 2
-    assert HasDefs().case_def 1 == 0 == HasDefs().case_def_ 1
+    assert HasDefs().case_def 1 == 0 == HasDefs().case_def_ 1  # type: ignore
     assert HasDefs.__annotations__.keys() |> set == {"a_def"}, HasDefs.__annotations__
     assert store.plus1 store.one == store.two
     assert ret_locals()["my_loc"] == 1
@@ -652,6 +661,11 @@ def suite_test() -> bool:
     else:
         assert False
     assert kwd_only(a=10) == 10
+    return suite_test_part_3()
+
+
+def suite_test_part_3() -> bool:
+    """Executes the main test suite (part 3 of 4)."""
     try:
         kwd_only(10)
     except MatchError as err:
@@ -767,7 +781,7 @@ def suite_test() -> bool:
     starsum$ x y .. starproduct$ 2 2 <| 2 == 12
     assert x_and_y(x=1) == (1, 1) == x_and_y(y=1)
     ac = AccessCounter()
-    ac.x = 1
+    ac.x = 1  # type: ignore
     assert not ac.counts
     AccessCounter(x=1) = ac
     assert ac.counts["x"] == 1
@@ -782,7 +796,7 @@ def suite_test() -> bool:
     match tree() in leaf(1):
         assert False
     x = y = -1
-    x `flip(call)` is_even or y = 2
+    x `flip(call)` is_even or y = 2  # type: ignore
     assert x == 2
     assert y == -1
     x `(x, f) -> f(x)` is_even or y = 3
@@ -811,8 +825,8 @@ def suite_test() -> bool:
     assert odd_digits_to_chars("a1c1e1") == "abcdef"
     assert odd_digits_to_chars("a1b2c3d4e") == "abbdcfdhe"
     assert truncate_sentence(2)("hello how are you") == "hello how"
-    assert maxcolsum([range(3), range(1,4)]) == 6 == range(1, 4) |> sum
-    (assert)(unrepresentable(), unrepresentable())
+    assert maxcolsum([range(3), range(1,4)]) == 6 == range(1, 4) |> sum  # pyright: ignore[reportCallIssue]
+    (assert)(unrepresentable(), unrepresentable())  # type: ignore
     l = [199, 200, 208, 210, 200, 207, 240, 269, 260, 263]
     assert l |> binary_reduce$(<) |> sum == 7 == l |> binary_reduce_$(<) |> sum
     assert range(10)$[:last()] == range(10) == range(10)[:last()]
@@ -857,10 +871,10 @@ forward 2""") == 900
     assert lenient_2vec("1", 2.5)._asdict() == {"x": 1, "y": 2} == lenient_2vec(1.5, "2")._asdict()
     assert manyvec(1, 2, 3)._asdict() == {"xs": (1, 2, 3)} == manyvec(4, 5)._replace(xs=(1, 2, 3))._asdict()
     def tup3(a: int, b: int, c: int?=None) = a, b, c
-    assert flip(tup3)(2, 1, 3) == (3, 1, 2)
+    assert flip(tup3)(2, 1, 3) == (3, 1, 2)  # pyright: ignore[reportCallIssue]
     assert flip(tup3, 2)(2, 1, 3) == (1, 2, 3)
-    assert flip2(tup3)(2, 1, 3) == (1, 2, 3) == flip2_(tup3)(2, 1, 3)
-    assert flip(tup3)(2, 1, c=3) == (1, 2, 3) == flip(tup3, 2)(2, 1, c=3)
+    assert flip2(tup3)(2, 1, 3) == (1, 2, 3) == flip2_(tup3)(2, 1, 3)  # type: ignore
+    assert flip(tup3)(2, 1, c=3) == (1, 2, 3) == flip(tup3, 2)(2, 1, c=3)  # pyright: ignore[reportCallIssue]
     assert ", 2" in repr(flip2(tup3))
     assert tup3 `of_data` (a=1, b=2, c=3) == (1, 2, 3)
     assert get_frame().f_locals["secret"] == "hidden"
@@ -876,11 +890,11 @@ forward 2""") == 900
     assert split1_comma(",") == ("", "")
     assert split1_comma("abcd") == ("abcd", "")
     assert primes()$[:5] |> tuple == (2, 3, 5, 7, 11)
-    assert twin_primes()$[:5] |> list == [(3, 5), (5, 7), (11, 13), (17, 19), (29, 31)] == twin_primes_()$[:5] |> list
+    assert twin_primes()$[:5] |> list == [(3, 5), (5, 7), (11, 13), (17, 19), (29, 31)] == twin_primes_()$[:5] |> list  # pyright: ignore[reportCallIssue, reportArgumentType]
     assert stored_default(2) == [2, 1] == stored_default_cls()(2)
     assert stored_default(2) == [2, 1, 2, 1] == stored_default_cls()(2)
     if sys.version_info >= (3,):  # naive namespace classes don't work on py2
-        assert stored_default_cls.stored_default(3) == [2, 1, 2, 1, 3, 2, 1]
+        assert stored_default_cls.stored_default(3) == [2, 1, 2, 1, 3, 2, 1]  # type: ignore
     bad = assert_raises$(exc=TypeError)
     tr = triangle(1, 2, 3)
     tv = typed_vector(1, 2)
@@ -932,7 +946,7 @@ forward 2""") == 900
     clsA(.a=1) = clsA()
     match clsA(.a=2) in clsA():
         assert False
-    assert_raises((def -> clsA(.b=1) = clsA()), AttributeError)
+    assert_raises((def -> clsA(.b=1) = clsA()), AttributeError)  # pyright: ignore[reportAttributeAccessIssue]
     assert MySubExc("derp") `isinstance` Exception
     assert clsA().not_super() is True
     match class store.A(1) = store.A(1)
@@ -971,14 +985,29 @@ forward 2""") == 900
     assert ( * ) is operator.mul
     assert 2***3 == 16
     assert ( *** ) is (***)
+    p = 2
+    p ***= 3
+    assert p == 16
+    ps = [2]
+    ps[0]***=3
+    assert ps == [16]
+    consts = 10
+    consts <$= [1, 2, 3]
+    assert consts == [10, 10, 10]
+    assert 0! != 0  # != is still not equal, even though ! is a custom operator
     match x ?int in 5:
         assert x == 5
     else:
         assert False
+    return suite_test_part_4()
+
+
+def suite_test_part_4() -> bool:
+    """Executes the main test suite (part 4 of 4)."""
     match x ?int in 5.0:
         assert False
     assert CONST |> (.+1) == 11
-    assert "abc1020" == “"abc"” “10” “20”
+    assert "abc1020" == “"abc"” “10” “20”  # pyright: ignore[reportCallIssue]
     assert !0 == 1
     assert ![] is True
     assert (<$).__name__ == '_coconut_op_U3c_U24' == f"{(<$).__name__}"
@@ -989,11 +1018,11 @@ forward 2""") == 900
     a_seq: Seq[int] = a_tuple
     a_dict: TextMap[str, int] = {"a": 1}
     assert HasT().T == 1
-    assert dict_zip({"a": 1, "b": 2}, {"a": 3, "b": 4}) == {"a": [1, 3], "b": [2, 4]}
+    assert dict_zip({"a": 1, "b": 2}, {"a": 3, "b": 4}) == {"a": [1, 3], "b": [2, 4]}  # pyright: ignore[reportCallIssue]
     assert intdata(x=2).x == 2 == intdata_(x=2).x
-    assert weird_recursor()
-    summer.acc = 0
-    summer.args = list(range(100_000))
+    assert weird_recursor()  # type: ignore
+    summer.acc = 0  # type: ignore
+    summer.args = list(range(100_000))  # type: ignore
     assert summer() == sum(range(100_000))
     assert util_doc == "docstring"
     assert max_sum_partition("""
@@ -1022,10 +1051,10 @@ forward 2""") == 900
     assert cycle_slide("123", slide=1)$[:9] |> "".join == "123231312"
     assert "1234" |> windowsof_$(2) |> map$("".join) |> list == ["12", "23", "34"] == "1234" |> windowsof$(2) |> map$("".join) |> list
     assert try_divide(1, 2) |> fmap$(.+1) == Expected(1.5)
-    assert sum_evens(0, 5) == 6 == sum_evens(1, 6)
-    assert sum_evens(7, 3) == 0 == sum_evens(4, 4)
+    assert sum_evens(0, 5) == 6 == sum_evens(1, 6)  # pyright: ignore[reportCallIssue]
+    assert sum_evens(7, 3) == 0 == sum_evens(4, 4)  # pyright: ignore[reportCallIssue]
     assert num_it() |> list == [5]
-    assert left_right_diff([10,4,8,3]) |> list == [15, 1, 11, 22]
+    assert left_right_diff([10,4,8,3]) |> list == [15, 1, 11, 22]  # pyright: ignore[reportArgumentType]
     assert num_until_neg_sum([2,-1,0,1,-3,3,-3]) == 6
     assert S((+), (.*10)) <| 2 == 22
     assert K 1 <| 2 == 1
@@ -1045,8 +1074,8 @@ forward 2""") == 900
     assert E((+), 10, (*), 2) <| 3 == 16
     assert Phi1((,), (+), (*), 2) <| 3 == (5, 6)
     assert BE((,), (+), 10, 2, (*), 2) <| 3 == (12, 6)
-    assert (+) `on` (.*2) <*| (3, 5) == 16
-    assert test_super_B().method({'somekey': 'string', 'someotherkey': 42})
+    assert (+) `on` (.*2) <*| (3, 5) == 16  # pyright: ignore[reportCallIssue]
+    assert test_super_B().method({'somekey': 'string', 'someotherkey': 42})  # type: ignore
     assert outer_func_normal() |> map$(call) |> list == [4] * 5
     for outer_func in (outer_func_1, outer_func_2, outer_func_3, outer_func_4, outer_func_5, outer_func_6):
         assert outer_func() |> map$(call) |> list == range(5) |> list
@@ -1060,7 +1089,7 @@ forward 2""") == 900
     really_long_var = 10
     assert ret_args_kwargs(really_long_var=) == ((), {"really_long_var": 10}) == ret_args_kwargs$(really_long_var=)()
     assert ret_args_kwargs(123, really_long_var=, abc="abc") == ((123,), {"really_long_var": 10, "abc": "abc"}) == ret_args_kwargs$(123, really_long_var=, abc="abc")()
-    assert "Coconut version of typing" in typing.__doc__
+    assert "Coconut version of typing" in typing.__doc__  # pyright: ignore[reportOperatorIssue]
     numlist: NumList = [1, 2.3, 5]
     assert hasloc([[1, 2]]).loc[0][1] == 2 == hasloc([[1, 2]]) |> .loc[0][1]
     locgetter = .loc[0][1]
@@ -1068,15 +1097,18 @@ forward 2""") == 900
     haslocobj = hasloc([[1, 2]])
     haslocobj |>= .loc[0][1]
     assert haslocobj == 2
-    assert hasloc([[1, 2]]).iloc$[0]$[1] == 2 == hasloc([[1, 2]]) |> .iloc$[0]$[1]
+    assert hasloc([[1, 2]]).iloc$[0]$[1] == 2 == hasloc([[1, 2]]) |> .iloc$[0]$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
     locgetter = .iloc$[0]$[1]
-    assert hasloc([[1, 2]]) |> locgetter == 2 == (hasloc([[1, 2]]) |> .iloc$[0])$[1]
+    assert hasloc([[1, 2]]) |> locgetter == 2 == (hasloc([[1, 2]]) |> .iloc$[0])$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
     haslocobj = hasloc([[1, 2]])
-    haslocobj |>= .iloc$[0]$[1]
+    haslocobj |>= .iloc$[0]$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
     assert haslocobj == 2
-    assert safe_raise_exc(IOError).error `isinstance` IOError
-    assert safe_raise_exc(IOError).handle(IOError, const 10).unwrap() == 10 == safe_raise_exc(IOError).expect_error(IOError).result_or(10)
+    assert safe_raise_exc(IOError).error `isinstance` IOError  # type: ignore
+    assert safe_raise_exc(IOError).handle(IOError, const 10).unwrap() == 10 == safe_raise_exc(IOError).expect_error(IOError).result_or(10)  # type: ignore
     assert pickle_round_trip(ident$(1))() == 1 == pickle_round_trip(ident$(x=?))(1)
+    # pattern-matching functions with several patterns pickle by name (#510)
+    assert pickle_round_trip(is_even_) is is_even_
+    assert pickle_round_trip(is_even_)(4) is True
     assert x_or_y(x=1) == (1, 1) == x_or_y(y=1)
     assert DerivedWithMeths().cls_meth()
     assert DerivedWithMeths().static_meth()
@@ -1088,7 +1120,7 @@ forward 2""") == 900
     assert pickle_round_trip(.method(0)) <| (method=const 10) == 10
     assert pickle_round_trip(.method(x=10)) <| (method=x -> x) == 10
     assert sq_and_t2p1(10) == (100, 21)
-    assert first_false_and_last_true([3, 2, 1, 0, "11", "1", ""]) == (0, "1")
+    assert first_false_and_last_true([3, 2, 1, 0, "11", "1", ""]) == (0, "1")  # pyright: ignore[reportArgumentType]
     assert ret_args_kwargs ↤** dict(a=1) == ((), dict(a=1))
     assert ret_args_kwargs ↤**? None is None
     assert [1, 2, 3] |> reduce_with_init$(+) == 6 == (1, 2, 3) |> iter |> reduce_with_init$((+), init=0)
@@ -1097,6 +1129,8 @@ forward 2""") == 900
     assert 3 <> 4
     assert stt([[1], [1,2], [1]]) == [({1}, s{}), ({2}, s{}), (s{}, {2}), (s{}, {1})]
 
+    qsorts = [qsort1, qsort2, qsort3, qsort4, qsort5, qsort6, qsort7, qsort8]
+    to_sort = rand_list(10)
     with process_map.multiple_sequential_calls():
         assert process_map(tuple <.. (|>)$(to_sort), qsorts) |> list == [to_sort |> sorted |> tuple] * len(qsorts)
         assert process_map(list .. .$[:2] .. loop, ([1], [2]))$[:2] |> tuple == ([1, 1], [2, 2])
@@ -1117,7 +1151,7 @@ forward 2""") == 900
         case _:
             assert False
     assert tree_sum(BinNode(BinLeaf(1), BinNode(BinLeaf(2), BinLeaf(3)))) == 6
-    assert BinLeaf(1) `isinstance` BinTree
+    assert BinLeaf(1) `isinstance` BinTree  # type: ignore
     assert [Num(1), Op("+"), Empty()] |> map$(.__class__.__name__) |> list == ["Num", "Op", "Empty"]
     assert Empty() `isinstance` Token
     assert token_str(Num(1)) == "1" and token_str(Op("+")) == "+" and token_str(Empty()) == ""
@@ -1146,7 +1180,7 @@ forward 2""") == 900
     assert first_or_default([None, 1], 2) == 2 and first_or_default([3], 2) == 3
     assert MatchExprKind().kind(1) == "int" and MatchExprKind().kind("a") == "str" and MatchExprKind().kind(None) == "other"
     try:
-        shape_area_expr(None)
+        shape_area_expr(None)  # type: ignore
     except MatchError as err:
         assert err.value is None
         assert err.pattern == "def shape_area_expr(shape: Shape) -> float = match shape:"
@@ -1236,7 +1270,7 @@ forward 2""") == 900
         separately = player
         for update in updates:
             separately = update(separately)
-        assert reduce((..>), updates)(player) == separately
+        assert reduce((..>), updates)(player) == separately  # type: ignore
     assert player |> (.hp -= 1) |> (.hp *= 2) |> (.pos.y = 5) |> (.hp += 3) == UPlayer("p", UPoint(1, 5), 201)
     assert player |> (.pos = UPoint(0, 0)) |> (.pos.x += 1) == player._replace(pos=UPoint(1, 0))
     assert player |> (.pos.x += 1) |> (.pos = UPoint(0, 0)) == player._replace(pos=UPoint(0, 0))
@@ -1258,7 +1292,7 @@ forward 2""") == 900
     assert interval._replace(hi=5) == UInterval(1, 5) and interval._replace(lo=2).width() == 1
     assert_raises(-> interval._replace(hi=0), MatchError)
     assert_raises(-> interval._replace(lo="a"), MatchError)
-    assert_raises(-> interval._replace(foo=1), ValueError)
+    assert_raises(-> interval._replace(foo=1), ValueError)  # type: ignore
     assert_raises(-> interval |> (.hi = 0), MatchError)
     assert_raises(-> interval |> (.[1] = 0), MatchError)
     # (updates on data types that check their values can't be merged, since intermediate values have to be checked)
@@ -1273,10 +1307,43 @@ forward 2""") == 900
     assert UAlias(1)._replace(b=2) == UAlias(2) == UAlias(1)._replace(a=2)
     assert UTwice(1, 1)._replace(x=2) == UTwice(2, 2)
     assert UPair((1, 2))._replace(x=3) == UPair((3, 2))
-    # anything else can't be updated without mutating it
-    assert_raises(-> UMutable(1) |> (.a = 2), TypeError, err_has="'UMutable' object without mutating it")
-    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")
+    # any other object is updated by setting its attributes and items on a shallow copy
+    mutable = UMutable(1)
+    new_mutable = mutable |> (.a = 2)
+    assert mutable.a == 1 and new_mutable.a == 2 and type(new_mutable) is UMutable and new_mutable is not mutable
+    assert (mutable |> (.a += 1) |> (.b = [3]) |> (.b[0] *= 2)).__dict__ == {"a": 2, "b": [6]}
+    assert mutable.__dict__ == {"a": 1}
+    class_attr_obj = UClassAttr()
+    assert class_attr_obj |> (.x = 2) |> .x == 2 and class_attr_obj.x == 1 == UClassAttr.x
+    # (data types use ._replace and other objects a shallow copy, at each step of the path)
+    nested = UMutable(UHolder(0, UMutable([1])))
+    new_nested = nested |> (.a.y.a[0] += 1) |> (.a.x = 5)
+    assert type(new_nested.a) is UHolder and (new_nested.a.x, new_nested.a.y.a) == (5, [2])
+    assert (nested.a.x, nested.a.y.a) == (0, [1])
+    held = UHolder(UMutable(0), 0)
+    assert held |> (.x.a = 1) |> .x.a == 1 and held.x.a == 0
+    slotted = USlotted(1, (2,))
+    new_slotted = slotted |> (.p += 1) |> (.q[0] = 5)
+    assert (slotted.p, slotted.q) == (1, (2,)) and (new_slotted.p, new_slotted.q) == (2, (5,))
+    for mutable_updates in [
+        [(.a += 1), (.b = 0)],
+        [(.a = UMutable(0)), (.a.a += 1), (.a = 5)],
+        [(.a = [1, 2]), (.a[0] = 0), (.b = 1), (.a[1] += 1)],
+    ]:
+        separately = mutable
+        for update in mutable_updates:
+            separately = update(separately)
+        assert reduce((..>), mutable_updates)(mutable).__dict__ == separately.__dict__  # type: ignore
+    ordered = collections.OrderedDict([("a", 1)])
+    assert ordered |> (.["b"] = 2) == collections.OrderedDict([("a", 1), ("b", 2)]) and ordered == collections.OrderedDict([("a", 1)])
+    assert type(ordered |> (.["a"] = 0)) is collections.OrderedDict
+    assert deque([1, 2]) |> (.[0] = 0) == deque([0, 2])
+    # objects that copy.copy doesn't copy can't be updated without mutating them
+    def no_copy_func() = None
+    assert_raises(-> no_copy_func |> (.x = 1), TypeError, err_has="'function' object without mutating it")
+    assert not hasattr(no_copy_func, "x")
     assert_raises(-> "abc" |> (.[0] = "x"), TypeError, err_has="cannot update item 0 of")  # (the type is 'unicode' on Python 2)
+    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")
     assert_raises(-> player |> (.["hp"] = 0), TypeError)
     replaceable = UReplaceable(1, 2) |> (.a += 1) |> (.b = 5)
     assert (replaceable.a, replaceable.b) == (2, 5)

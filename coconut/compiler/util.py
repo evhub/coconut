@@ -2062,8 +2062,11 @@ def get_comment(line):
 
 
 def should_indent(code):
-    """Determines whether the next line should be indented."""
-    last_line = rem_comment(code.splitlines()[-1])
+    """Determines whether the next line should be indented.
+
+    Expects code with its strings removed (e.g. by Compiler.remove_strs), since
+    brackets and comment characters in strings would otherwise count."""
+    last_line = rem_comment(code.splitlines()[-1]).rstrip()
     return last_line.endswith((":", "=", "\\")) or paren_change(last_line) < 0
 
 

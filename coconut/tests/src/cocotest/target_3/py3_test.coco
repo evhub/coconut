@@ -32,10 +32,22 @@ def py3_test() -> bool:
     assert hasattr(has_exec, "exec")
     assert has_exec.exec(-> 1) == 1
     def exec_rebind_test():
-        \exec = 1
-        assert exec + 1 == 2
+        \exec = 1  # pyright: ignore[reportAssignmentType]
+        assert exec + 1 == 2  # pyright: ignore[reportOperatorIssue]
         def \exec(x) = x
         assert exec(1) == 1
         return True
     assert exec_rebind_test() is True
+    # built-ins that Coconut doesn't replace stay looked up in builtins, so patching them there works (#402)
+    from unittest import mock
+    def ask() = input("name? ")
+    def shout(text) = print(text.upper())
+    def first_line(path) = open(path).readline()
+    with mock.patch("builtins.input", return_value="mocked input"):
+        assert ask() == "mocked input"
+    with mock.patch("builtins.print") as fake_print:
+        shout("hi")
+    assert fake_print.call_args_list == [mock.call("HI")]
+    with mock.patch("builtins.open", mock.mock_open(read_data="first\nsecond\n")):
+        assert first_line("some_file.txt") == "first\n"
     return True

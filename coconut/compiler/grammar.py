@@ -82,6 +82,7 @@ from coconut.constants import (
     wildcard,
     op_func_protocols,
     reserved_prefix,
+    custom_op_var,
     update_op_funcs,
 )
 from coconut.compiler.util import (
@@ -2191,10 +2192,13 @@ class Grammar(object):
         import_stmt_ref = Optional(keyword("lazy"), default="") + (from_import | basic_import)
 
         augassign_stmt = Forward()
+        # x <op>= y for a custom operator <op>, which operator_proc turns into x `<op name>`= y
+        custom_op_augassign = regex_item("`" + custom_op_var + r"(?:_U[0-9a-f]+)+`=(?!=)")
         augassign_rhs = (
             # pipe_augassign must come first
             labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
             | labeled_group(augassign + test_expr, "simple")
+            | labeled_group(custom_op_augassign + test_expr, "simple")
         )
         augassign_stmt_ref = simple_assign + augassign_rhs
 
@@ -2370,6 +2374,9 @@ class Grammar(object):
         )
 
         else_stmt = condense(keyword("else") - suite)
+        # (with no line numbers in between, the code that comes before the body of a full_suite or func_suite
+        #  gets the line number of the line it starts on, as it should; other newline.suppress()s need their
+        #  handlers to add the right line numbers to whatever comes after them, as noted below)
         full_suite = colon.suppress() - Group((newline.suppress() - indent.suppress() - OneOrMore(stmt) - dedent.suppress()) | simple_stmt)
         full_match = Forward()
         full_match_ref = (
@@ -2396,6 +2403,7 @@ class Grammar(object):
             + Optional(keyword("if").suppress() + namedexpr_test)
             - full_suite
         )
+        # (match_case_tokens gives the code for each case its line number)
         cases_stmt_co_syntax = (
             (keyword("cases") | keyword("case")) + testlist_star_namedexpr + colon.suppress() + newline.suppress()
             + indent.suppress() + Group(OneOrMore(case_match_co_syntax))
@@ -2524,10 +2532,36 @@ class Grammar(object):
             op_funcdef_handle,
         )
 
+        # 'def a + b:' in a class body defines the magic method for a Python operator (__add__)
+        python_op_funcdef_op = (
+            fixto(plus, "+")
+            | fixto(mul_star, "*")
+            | fixto(div_slash, "/")
+            | fixto(unsafe_bar, "|")
+            | fixto(amp, "&")
+            | fixto(lshift, "<<")
+            | fixto(rshift, ">>")
+            | fixto(lt, "<")
+            | fixto(gt, ">")
+            | fixto(eq, "==")
+            | fixto(le, "<=")
+            | fixto(ge, ">=")
+            | fixto(ne, "!=")
+            | fixto(matrix_at, "@")
+            | fixto(div_dubslash, "//")
+            | fixto(caret, "^")
+            | fixto(percent, "%")
+            | fixto(exp_dubstar, "**")
+            | fixto(tilde, "~")
+            | fixto(neg_minus, "-")
+        )
+        python_op_funcdef = Forward()
+        python_op_funcdef_ref = Group(Optional(op_funcdef_arg)) + python_op_funcdef_op + Group(Optional(op_funcdef_arg))
+
         return_typedef = Forward()
         return_typedef_ref = arrow.suppress() + typedef_test
         end_func_colon = return_typedef + colon.suppress() | colon
-        base_funcdef = name_funcdef | op_funcdef
+        base_funcdef = name_funcdef | op_funcdef | python_op_funcdef
         funcdef = addspace(keyword("def") + condense(base_funcdef + end_func_colon + nocolon_suite))
 
         name_match_funcdef = Forward()
@@ -2544,7 +2578,9 @@ class Grammar(object):
         ))
         name_match_funcdef_ref = keyword("def").suppress() + funcname_typeparams + lparen.suppress() + match_args_list + match_guard + rparen.suppress()
         op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + op_funcdef_name + op_match_funcdef_arg + match_guard
-        base_match_funcdef = name_match_funcdef | op_match_funcdef
+        python_op_match_funcdef = Forward()
+        python_op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + python_op_funcdef_op + op_match_funcdef_arg + match_guard
+        base_match_funcdef = name_match_funcdef | op_match_funcdef | python_op_match_funcdef
         func_suite = (
             (
                 newline.suppress()
@@ -2582,6 +2618,7 @@ class Grammar(object):
         block_where_item_ref = Group(assignlist)
         block_where_result = condense(new_testlist_star_expr + newline)
         block_where_stmt = Forward()
+        # (where_stmt_handle gives the main statement its line number)
         block_where_stmt_ref = (
             block_where_item
             + equals.suppress()
@@ -2607,6 +2644,7 @@ class Grammar(object):
         # (the result's newline is kept separate, since it can contain comments that need to
         #  go after any type: ignore comment added to the result by the exhaustiveness check)
         match_expr_result = testlist_star_expr + newline
+        # (match_case_tokens gives the code for each case its line number)
         match_expr_body = (
             labeled_group(
                 newline.suppress()
@@ -2692,9 +2730,11 @@ class Grammar(object):
         )
 
         base_case_funcdef = Forward()
+        # (base_case_funcdef_handle gives the code for each case, and the code around them, their line numbers)
         case_funcdef_case = Forward()
         case_funcdef_case_ref = (
             keyword("case").suppress()
+            + stores_loc_item
             + lparen.suppress()
             + match_args_list
             + match_guard
@@ -2890,9 +2930,10 @@ class Grammar(object):
             )) + rparen.suppress()
         ))
         data_inherit = Optional(keyword("from").suppress() + testlist)
+        # (assemble_data gives the first statement of a complex body its line number)
         data_suite = Group(
             colon.suppress() - (
-                (newline.suppress() + indent.suppress() + Optional(docstring) + Group(OneOrMore(stmt)) - dedent.suppress())("complex")
+                (newline.suppress() + indent.suppress() + Optional(docstring) + stores_loc_item + Group(OneOrMore(stmt)) - dedent.suppress())("complex")
                 | (newline.suppress() + indent.suppress() + docstring - dedent.suppress() | docstring)("docstring")
                 | simple_stmt("simple")
             ) | newline("empty")
@@ -3068,22 +3109,19 @@ class Grammar(object):
         brackets = originalTextFor(nestedExpr("[", "]", ignoreExpr=None))
         braces = originalTextFor(nestedExpr("{", "}", ignoreExpr=None))
 
-        unsafe_anything_stmt = attach(
-            originalTextFor(regex_item("[^\n]+\n+")),
-            collapse_non_syntactic_newlines_handle,
-        )
-        unsafe_xonsh_command = attach(
-            originalTextFor(
-                (Optional(at) + dollar | bang)
-                + ~(lparen + rparen | lbrack + rbrack | lbrace + rbrace)
-                + any_of(
-                    parens,
-                    brackets,
-                    braces,
-                    unsafe_name,
-                )
-            ),
-            collapse_non_syntactic_newlines_handle,
+        # both of these pass through raw xonsh code, compiling the Coconut code in any @(...)
+        unsafe_anything_stmt = Forward()
+        unsafe_anything_stmt_ref = originalTextFor(regex_item("[^\n]+\n+"))
+        unsafe_xonsh_command = Forward()
+        unsafe_xonsh_command_ref = originalTextFor(
+            (Optional(at) + dollar | bang)
+            + ~(lparen + rparen | lbrack + rbrack | lbrace + rbrace)
+            + any_of(
+                parens,
+                brackets,
+                braces,
+                unsafe_name,
+            )
         )
         unsafe_xonsh_parser, _impl_call_ref = disable_inside(
             single_input - end_marker,
@@ -3108,6 +3146,9 @@ class Grammar(object):
         existing_operator_regex = compile_regex(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$")
 
         whitespace_regex = compile_regex(r"\s")
+        # (only comments made entirely of --flags are directives, so that e.g. "# coconut: a language" isn't one;
+        #  flags must be separated by whitespace, since otherwise a long run of dashes backtracks exponentially)
+        file_directive_regex = compile_regex(r"#\s*coconut:\s*(--[\w-]+(?:\s+--[\w-]+)*)\s*$")
 
         def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
         addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")
@@ -3119,6 +3160,10 @@ class Grammar(object):
         return_regex = compile_regex(r"\breturn\b")
 
         noqa_regex = compile_regex(r"\b[Nn][Oo][Qq][Aa]\b")
+        # (statements that end the block they're in, so that anything after them in that block never runs)
+        terminal_stmt_regex = compile_regex(r"(?:return|raise|break|continue)\b")
+        # a bare yield after a return is the standard way to make a function a generator
+        generator_idiom_regex = compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
         type_ignore_regex = compile_regex(r"\btype:\s*ignore\b")
         word_regex = compile_regex(r"\w+")
         temp_var_num_regex = compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")

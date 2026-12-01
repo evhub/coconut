@@ -120,6 +120,8 @@ Top level:
 
 Most of Coconut's tests are written in Coconut, as `assert` statements in `.coco` files under `coconut/tests/src/`. `make test` compiles them with `--strict` (except `non_strict/`), so test code has to pass strict mode.
 
+The suite is also type checked, with Pyright by `make test` and with MyPy by `make test-mypy` (CI does both). Where a test does something odd on purpose that a type checker rejects, put a `# type: ignore` (for both) or `# pyright: ignore[<rule>]` comment on that line. Keep test functions to a few hundred lines, since Pyright doesn't check functions that are too complex for it to analyze.
+
 - `cocotest/agnostic/` is compiled with whichever target the run uses:
   - `primary_1.coco`, `primary_2.coco`: most simple tests of syntax and built-ins.
   - `util.coco` and `suite.coco`: larger definitions go in `util.coco`, and the tests that use them go in `suite.coco`.
@@ -144,13 +146,13 @@ Most targets first run `make clean`, then compile the test sources with `python 
 
 | Target | What it does |
 | --- | --- |
-| `make test` | The default while developing. Same as `make test-mypy`: `--target sys`, `--strict --keep-lines --force --no-cache`, and `--mypy`. Use it to test any compiler change. |
+| `make test` | The default while developing. Same as `make test-pyright`: `--target sys`, `--strict --keep-lines --force --no-cache`, and `--pyright`. Use it to test any compiler change. |
 | `make test-tests` | `make test` without `make clean` or `--force`, so only test files that changed are recompiled. Use it only when you've changed nothing but the tests: unchanged test files aren't recompiled with your modified compiler. |
 | `make test-all` | `make clean`, then `pytest --strict-markers -s ./coconut/tests`. Runs all three test files, and is what CI runs. |
 | `make test-univ` | Universal target, no MyPy. `make test-univ-tests` skips `--force`, like `test-tests`. |
 | `make test-mypy-univ` | Universal target with `--mypy`. |
-| `make test-mypy-all` | `make test` plus `--check-untyped-defs`. |
-| `make test-pyright` | `--target sys --pyright`. |
+| `make test-mypy` | `make test`, but type checking with `--mypy` (plus `--follow-imports silent --ignore-missing-imports --allow-redefinition`) instead of `--pyright`. `make test-mypy-tests` skips `--force`, like `test-tests`. |
+| `make test-mypy-all` | `make test-mypy` plus `--check-untyped-defs`. |
 | `make test-py2`, `test-py3`, `test-pypy`, `test-pypy3` | `make test-univ` with `python2`, `python3 ... --target 3`, `pypy`, or `pypy3`. |
 | `make test-easter-eggs` | `make test-univ` with `runner.py --test-easter-eggs`. |
 | `make test-minify`, `make test-no-wrap` | `make test-univ` with `--minify` or `--no-wrap`. |
@@ -170,7 +172,7 @@ Run pytest tests from the repository root by file and node ID:
 
 ```bash
 pytest --strict-markers -s "coconut/tests/main_test.py::TestCompilation::test_no_wrap"
-pytest --strict-markers -s coconut/tests/main_test.py -k mypy
+pytest --strict-markers -s coconut/tests/main_test.py -k pyright
 pytest --strict-markers -s coconut/tests/lsp_test.py
 ```
 
@@ -202,8 +204,8 @@ These are the conditions that decide which tests run, with the flag definitions 
 | Python 3.5, 3.6, 3.8, 3.11, or 3.14+ | The matching `target_<N>` folder, plus `specific.coco` tests gated on the version. `make test` compiles every folder but only runs those the current Python supports. `target_314` is only MyPy-checked on 3.14+, and `target_2` never is. `test_zipapp` needs 3.5+, and `test_tutorial` needs 3.7+. | The newest Python, plus older ones | 2.7 and 3.7 to 3.15 |
 | `always_sys_versions` (the newest Python 2 and the two newest Python 3 versions: currently 2.7, 3.14, and 3.15) | `test_always_sys` (every folder compiled with `--target sys`) | One of those versions | Yes |
 | Python at least the oldest version the PSF still supports (currently 3.11; set by the dates in `py_vers_with_eols`) | `test_simple_psf` | 3.11+ | 3.11+, including PyPy 3.11 |
-| `MYPY`: CPython 3.10+, not on Windows | The MyPy and Pyright snippet tests in `TestShell` (`test_*_mypy_snip`, `test_mypy_source_lines`, `test_exhaustiveness`, `test_addpattern_redefinition`, `test_pyright`), `test_mypy_sys`, and running coconut-prelude's tests in `test_prelude`. The `tests` extra only installs MyPy and Pyright when this holds. | CPython 3.10+ on Linux or macOS | CPython 3.10 to 3.15 |
-| `LSP`: Python 3.9+ | `test_lsp`. `lsp_test.py` skips itself below 3.8. Some of its checks also need `pyflakes` or `mypy` installed. | 3.9+ with `.[tests]` | `lsp_test.py`: 3.8+; `test_lsp`: 3.9+ |
+| `MYPY` and `PYRIGHT`: CPython 3.10+, not on Windows | The MyPy and Pyright snippet tests in `TestShell` (`test_*_mypy_snip`, `test_mypy_source_lines`, `test_exhaustiveness`, `test_addpattern_redefinition`, `test_pyright`), `test_mypy_sys` and `test_pyright_sys` (the whole suite type checked with each), and running coconut-prelude's tests in `test_prelude`. The `tests` extra only installs MyPy and Pyright when these hold. | CPython 3.10+ on Linux or macOS | CPython 3.10 to 3.15 |
+| `LSP`: Python 3.9+ | `test_lsp`. `lsp_test.py` skips itself below 3.8. Some of its checks also need `pyflakes`, `pyright`, or `mypy` installed. | 3.9+ with `.[tests]` | `lsp_test.py`: 3.8+; `test_lsp`: 3.9+ |
 | `IPY`: 3.6+, but not 3.7, not PyPy below 3.11, and not PyPy on Windows | `test_ipython_extension`, `test_kernel_run_cell_kwargs`, `test_kernel_installation`, `test_jupyter_console` (not on Windows or PyPy), and the kernel tests in `extras.coco` | CPython 3.8+ | CPython 3.8 to 3.15, PyPy 3.11 |
 | `XONSH`: 3.5 or 3.8+, excluding PyPy 3.9+, and not on Windows | `test_xontrib` | CPython 3.8+ on Linux or macOS | CPython 3.8 to 3.15 |
 | `NUMPY`: CPython 2.7 or 3.4+ | The numpy tests in `extras.coco`, plus pandas (3.6+) and xarray (3.10+) | CPython | CPython |
@@ -213,7 +215,7 @@ These are the conditions that decide which tests run, with the flag definitions 
 | Running from a source checkout | `test_tutorial` needs `HELP.md`. `lsp_test.py`'s plugin and docs checks need `.claude-plugin/` and `DOCS.md`. | A git checkout | Yes |
 | `COCONUT_TEST_VERBOSE` or `COCONUT_TEST_TRACE` | `test_verbose` (`--verbose`) or `test_trace` (`--trace`) | Set the variable to `TRUE` | **No** |
 | `--test-easter-eggs` | `easter_egg_test` in `main.coco` | `make test-easter-eggs` | **No** |
-| Makefile-only compiler settings | The full suite with `--pyright`, `--check-untyped-defs`, `--minify`, or `--watch`, or with pure-Python pyparsing (`test-mypy-all`'s `--check-untyped-defs` also checks the suite's own untyped test code, which isn't written to pass it, so it's expected to report errors there; it's for catching type errors in Coconut's generated code) | `make test-pyright`, `test-mypy-all`, `test-minify`, `test-watch`, `test-purepy` | **No**, except that PyPy jobs use pure-Python pyparsing |
+| Makefile-only compiler settings | The full suite with `--check-untyped-defs`, `--minify`, or `--watch`, or with pure-Python pyparsing (`test-mypy-all`'s `--check-untyped-defs` also checks the suite's own untyped test code, which isn't written to pass it, so it's expected to report errors there; it's for catching type errors in Coconut's generated code) | `make test-mypy-all`, `test-minify`, `test-watch`, `test-purepy` | **No**, except that PyPy jobs use pure-Python pyparsing |
 | `test_computation_graph_pickling` in `constants.py` | Checks that every computation graph action can be pickled, for every handler the suite exercises | Temporarily set it to `True` and run `make test`. `constants_test.py` fails until you set it back. | **No** |
 
 The `.coco` tests also branch on `sys.version_info`, PyPy, and the platform internally, so every extra interpreter tests more code paths. External projects come from GitHub: `test_prelude` and `test_imp_issue` run everywhere `TestExternal` does (except that `test_prelude` doesn't run on PyPy 3), and the pyprover test is commented out.
@@ -255,7 +257,7 @@ To run versions in parallel, give each one its own worktree and `COCONUT_HOME`. 
 CI covers every Python version on Linux, so passing CI covers everything above except the rows marked **No**. Before a release, or after a change that could affect one of those configurations, also run:
 
 1. `make test-all` on CI, or locally on Python 3.11 *and* the newest Python, and on PyPy and Python 2.7 if you touched compatibility code. This covers both the below-3.12 side (`test_no_wrap`, `test_standalone`) and the 3.12+ side of the gates.
-2. `make test-pyright`, `make test-easter-eggs`, `make test-purepy`, `make test-minify`, and `make test-no-wrap` (which also covers `--no-wrap` on 3.12+).
+2. `make test-mypy`, `make test-easter-eggs`, `make test-purepy`, `make test-minify`, and `make test-no-wrap` (which also covers `--no-wrap` on 3.12+).
 3. `pytest --strict-markers -s "coconut/tests/main_test.py::TestShell::test_tutorial"` with `markdown-it-py` installed.
 4. Set `test_computation_graph_pickling = True` in `coconut/constants.py`, run `make test`, and set it back.
 5. Check that `coconut --watch` recompiles files when they change (`make test-watch`).
@@ -264,6 +266,7 @@ CI covers every Python version on Linux, so passing CI covers everything above e
 ### What CI Covers
 
 - **`.github/workflows/run-tests.yml`** runs on every push to `evhub/coconut` (it has no `pull_request` trigger, so for a pull request from a fork, enable Actions on your fork to run it there). Superseded runs on the same branch are cancelled. It runs on Linux with CPython 2.7 and 3.7 to 3.15 and PyPy 2.7, 3.9, 3.10, and 3.11. Each job runs `make install` (`pip install -e .[tests]`), `make test-all` with the default environment (so `COCONUT_TEST_ALL` is on), and `make build`. On `master` and `develop`, it then uploads to PyPI ("Publish to PyPI", `continue-on-error`). Jobs time out after 150 minutes.
+- **`.github/workflows/website.yml`** builds the website from `website/` and publishes it to the `gh-pages` branch (which GitHub Pages serves at coconut-lang.org) on each push to `master`, or by hand.
 - **`.github/workflows/codeql-analysis.yml`** runs CodeQL on pushes and pull requests to `master` and `gh-pages`, and weekly.
 - **`.github/workflows/claude.yml`** and **`claude-code-review.yml`** run Claude Code on `@claude` mentions and review pull requests.
 - **`.appveyor.yml`** would run `make test-all` on Windows (Python 2.6, 2.7, 3.5, 3.9, 3.10, and 3.11), but the AppVeyor project hasn't built since March 2024.
@@ -306,7 +309,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
 3. Release:
     1. If `sublime-coconut` changed, release it: bump `version` in its [`package.json`](https://github.com/evhub/sublime-coconut/blob/master/package.json) and add a `CHANGELOG.md` entry. Once that reaches its `master`, its Release workflow tags the version, creates the GitHub release, and publishes to the VS Code Marketplace and Open VSX, and Package Control picks up the tag for Sublime Text.
     2. Merge the pull request (with a merge commit) and label it `resolved`.
-    3. [Release `master` on GitHub](https://github.com/evhub/coconut/releases/new): tag `vX.Y.Z`, title "Coconut vX.Y.Z", and the release notes from the pull request.
+    3. Check that the [Release workflow](https://github.com/evhub/coconut/actions/workflows/release.yml) made the [GitHub release](https://github.com/evhub/coconut/releases): when `master` gets a release version (`DEVELOP = False`) with no tag yet, it creates the `vX.Y.Z` tag and the "Coconut vX.Y.Z" release, with the pull request's description as the release notes. If it didn't, [release `master` on GitHub](https://github.com/evhub/coconut/releases/new) by hand with that tag, title, and notes.
     4. `git fetch`, `git checkout master`, and `git pull`.
     5. Run `make upload`, which runs `make wipe` and `make dev`, then builds and uploads to PyPI with `twine` (it asks for a PyPI token) **(confirm)**. This is the only way `coconut` itself gets published: CI's PyPI token only covers `coconut-develop`, so CI's "Publish to PyPI" step fails harmlessly for releases.
     6. `git checkout develop`, `git rebase master` (a fast-forward, since `master` is now `develop` plus the merge commit), and `git push`. `make fix-develop` (`git merge master -s ours`) records a merge of `master` into `develop` without changing `develop`'s files, for when the two have diverged.
@@ -318,6 +321,6 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
     12. Copy the [PyPI](https://pypi.org/project/coconut/) keywords to the [readthedocs tags](https://readthedocs.org/dashboard/coconut/edit/) **(confirm)**.
     13. Update the recipe (`recipe/meta.yaml`) of [Coconut's `conda-forge` feedstock](https://github.com/conda-forge/coconut-feedstock), on a branch of the [fork](https://github.com/evhub/coconut-feedstock) made from conda-forge's `main` (the fork's `master` is out of date): set the version and the SHA-256 hash of the `.tar.gz` file from [PyPI](https://pypi.org/project/coconut/#files), and make its run requirements match Coconut's for the Python versions conda-forge supports (`python -c "from coconut.requirements import extras; print(extras)"` prints them; they come from [`constants.py`](https://github.com/evhub/coconut/blob/master/coconut/constants.py)). The recipe is `noarch: python`, so it can't select requirements by Python version; requirements only needed on older Pythons (like `exceptiongroup`) are always included. Use `pyparsing` until `cpyparsing` is on conda-forge.
     14. Open a pull request from that branch to `conda-forge/coconut-feedstock`, or push to the one conda-forge's bot opens for the new PyPI release. If the build configuration changed (e.g. the Python versions), comment `@conda-forge-admin, please rerender` on it.
-    15. Update the [website](https://github.com/evhub/coconut/tree/gh-pages) if it needs updating.
+    15. Check that the [Website workflow](https://github.com/evhub/coconut/actions/workflows/website.yml) published the [website](https://coconut-lang.org), which it rebuilds from `website/` (running every example on the page, and checking the in-browser playground) whenever `master` changes. If the new release has features worth showing off, add examples for them to `website/examples/` (see `website/README.md`).
     16. Wait until the feedstock pull request is passing, then merge it.
     17. Close the release [milestone](https://github.com/evhub/coconut/milestones?direction=asc&sort=due_date).

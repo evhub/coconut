@@ -1126,14 +1126,15 @@ case def depth:
     case(Empty()) = 0
     case(Leaf(_)) = 1
 ```
-Then compile it with Coconut's [MyPy integration](./DOCS.md#mypy-integration) (which requires installing MyPy, e.g. with `pip install coconut[mypy]`):
+Then compile it with Coconut's [Pyright integration](./DOCS.md#pyright-integration) (which requires installing Pyright, e.g. with `pip install coconut[pyright]`):
 ```
-coconut tree.coco --mypy
+coconut tree.coco --pyright
 ```
-and MyPy will tell you exactly what's missing:
+and Pyright will tell you exactly what's missing:
 ```
-tree.coco:7: error: Argument 1 to "match_must_handle_case_data" has incompatible type "UnhandledCaseDataVariants[Node]"; expected "ExhaustiveMatch"
+tree.coco:7: error: Argument of type "UnhandledCaseDataVariants[Node]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"
 ```
+(MyPy works too: install `coconut[mypy]` and pass `--mypy` instead.)
 That is, `depth` doesn't handle `Node`. Add the missing case,
 ```coconut
     case(Node(l, r)) = 1 + max(depth(l), depth(r))
@@ -1415,14 +1416,14 @@ timeout |> print  # 30
 
 ### Type Annotations
 
-For many people, one of the big downsides of Python is the fact that it is dynamically-typed. In Python, this problem is addressed by [MyPy](http://mypy-lang.org/), a static type analyzer for Python, which can check Python-3-style type annotations such as
+For many people, one of the big downsides of Python is the fact that it is dynamically-typed. In Python, this problem is addressed by static type checkers like [Pyright](https://github.com/microsoft/pyright) and [MyPy](http://mypy-lang.org/), which can check Python-3-style type annotations such as
 ```coconut_python
 def plus1(x: int) -> int:
     return x + 1
 a: int = plus1(10)
 ```
 
-Unfortunately, in Python, such type annotation syntax only exists in Python 3. Not to worry in Coconut, however, which compiles Python-3-style type annotations to universally compatible type comments. Not only that, but Coconut has built-in [MyPy integration](./DOCS.md#mypy-integration) for automatically type-checking your code, and its own [enhanced type annotation syntax](./DOCS.md#enhanced-type-annotation) for more easily expressing complex types, like so:
+Unfortunately, in Python, such type annotation syntax only exists in Python 3. Not to worry in Coconut, however, which compiles Python-3-style type annotations to universally compatible type comments. Not only that, but Coconut has built-in [Pyright](./DOCS.md#pyright-integration) and [MyPy](./DOCS.md#mypy-integration) integration for automatically type-checking your code, and its own [enhanced type annotation syntax](./DOCS.md#enhanced-type-annotation) for more easily expressing complex types, like so:
 ```coconut
 def int_map(
     f: int -> int,
@@ -1436,7 +1437,7 @@ def int_map(
 Coconut can check your code for a lot more than just syntax errors:
 - **`--strict`** enables a set of style checks (like the ban on Python `lambda` that we mentioned earlier) and turns all of Coconut's warnings into errors. We recommend always using `--strict` for new code.
 - **`--pure`** additionally enforces functional programming norms: no variable reassignment, no mutating objects, and (when type-checking) every multi-case `match` must handle every possible value. It's optional, but if you want to write purely functional code, `--pure` will keep you honest.
-- **`--mypy`** runs [MyPy](http://mypy-lang.org/) on the compiled code, mapping any errors back to your Coconut source, which is how you get the [exhaustiveness checking](#exhaustiveness-checking) we saw in the last case study. (Pyright works too, with `--pyright`.)
+- **`--pyright`** runs [Pyright](https://github.com/microsoft/pyright) on the compiled code, mapping any errors back to your Coconut source, which is how you get the [exhaustiveness checking](#exhaustiveness-checking) we saw in the last case study. (MyPy works too, with `--mypy`.)
 
 You can also turn on any of these for a whole project in your `pyproject.toml`:
 ```toml

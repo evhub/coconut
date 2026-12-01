@@ -7,6 +7,7 @@ from collections.abc import Sequence
 os.environ["COCONUT_USE_COLOR"] = "False"
 
 from coconut.__coconut__ import consume as coc_consume
+from coconut.builtins import consume as builtins_consume
 from coconut.constants import (
     IPY,
     NUMPY,
@@ -98,6 +99,12 @@ def test_setup_none() -> bool:
     assert_raises((def -> import \_coconut), ImportError, err_has="should never be done at runtime")  # NOQA
 
     assert consume(range(10), keep_last=1)[0] == 9 == coc_consume(range(10), keep_last=1)[0]
+    # coconut.builtins is an alias for coconut.__coconut__ (#779)
+    import coconut.builtins as builtins_module
+    from coconut import __coconut__ as coconut_header, builtins as coconut_builtins
+    assert builtins_module is coconut_header is coconut_builtins
+    assert builtins_consume is coc_consume is builtins_module.consume
+    assert builtins_module.fmap((.+1), [1, 2]) == [2, 3]
     assert version() == version("num")
     assert version("spec")
     assert version("tag")
@@ -220,6 +227,13 @@ case def f[T]:
     assert_raises(-> parse_with_state("(.+1) .. x -> x * 2"), CoconutSyntaxError, err_has="<..")
     assert_raises(-> parse_with_state('f"Black holes {*all_black_holes} and revelations"'), CoconutSyntaxError, err_has="format string")
     assert_raises(-> parse("operator ++\noperator ++"), CoconutSyntaxError, err_has="custom operator already declared")
+    # operator definition syntax for Python operators (#675)
+    assert "def __add__(self, other)" in parse("class A:\n    def self + other = 1", "block")
+    assert "def __neg__(self)" in parse("class A:\n    def -self = 1", "block")
+    assert_raises(-> parse("def a + b = 1"), CoconutSyntaxError, err_has="directly in a class body")
+    assert_raises(-> parse("class A:\n    def f(self):\n        def a + b = 1\n        return a"), CoconutSyntaxError, err_has="directly in a class body")
+    assert_raises(-> parse("class A:\n    def a ~ b = 1"), CoconutSyntaxError, err_has="can't define '~' with 2 operand(s)")
+    assert_raises(-> parse("class A:\n    def a - = 1"), CoconutSyntaxError, err_has="operand only on its left")
     assert_raises(-> parse_with_state("type HasIn = (in)"), CoconutSyntaxError, err_has="not supported")
 
     assert_raises(
@@ -367,6 +381,10 @@ duplicate type parameter 'T' (line 1)
     assert parse_with_state("echo a \\\n  b  # NOQA", "xonsh").startswith("echo a  b"), parse_with_state("echo a \\\n  b  # NOQA", "xonsh")
     assert parse_with_state("$(ls \\\n  -la)", "xonsh").startswith("$(ls  -la)"), parse_with_state("$(ls \\\n  -la)", "xonsh")
     assert parse_with_state("x = 1 + \\\n  2", "xonsh").startswith("x = 1 + 2"), parse_with_state("x = 1 + \\\n  2", "xonsh")
+    # Coconut code in @(...) Python substitutions (#883)
+    assert "(list)((map)(str, [1" in parse_with_state('rg -n x @([1] |> map$(str) |> list)  # NOQA', "xonsh")
+    assert parse_with_state('x = $(echo @("a" |> .upper()))', "xonsh").startswith('x = $(echo @(("a").upper()))')
+    assert parse_with_state('$(echo @($HOME))', "xonsh").startswith('$(echo @($HOME))')
     assert "builder" not in parse_with_state("def x -> x", "lenient")
     assert parse_with_state("def x -> x", "lenient").count("def") == 1
     assert "builder" in parse_with_state("x -> def y -> (x, y)", "lenient")
@@ -431,6 +449,23 @@ line 6''')
     assert "Deprecated Coconut built-in 'datamaker' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'of' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
 
+    # a "# coconut: <flags>" directive at the top of a file turns those options on for just that file
+    assert_raises(-> parse_with_state("#!/usr/bin/env coconut\n# coconut: --strict\n\nlambda x: x"), CoconutStyleError)
+    assert parse_with_state("lambda x: x")
+    assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" in parse_with_state("# coconut: --strict\n", mode="file")
+    assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
+    assert "_coconut_tail_call" not in parse_with_state("# coconut: --no-tco\ndef f(x) = int(x)\n")
+    assert "_coconut_tail_call" in parse_with_state("def f(x) = int(x)\n")
+    assert_raises(-> parse_with_state("# coconut: --strict --pure\nx = 1\nx = 2\n"), CoconutSyntaxError, err_has="reassignment")
+    assert_raises(-> parse_with_state("# coconut: --stric\nx = 1\n"), CoconutSyntaxError, err_has="unsupported flag '--stric'")
+    assert "_coconut_tail_call" not in parse_with_state("#coconut:  --pure   --no-tco \t\ndef f(x) = int(x)\n")
+    assert_raises(-> parse_with_state("# coconut: --strict--pure\nx = 1\n"), CoconutSyntaxError, err_has="unsupported flag '--strict--pure'")
+    # (comments that aren't made of flags, and directives after the first line of code, aren't directives)
+    assert parse_with_state("# coconut: a functional language\nlambda x: x")
+    assert parse_with_state("x = 1\n# coconut: --strict\nlambda x: x")
+    # (and checking whether a comment is a directive takes linear time, even for a long run of dashes)
+    assert parse_with_state("# coconut: --" + "-" * 100 + "!\nlambda x: x")
+
     setup(line_numbers=False, strict=True)
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'datamaker' disabled by --strict compilation" in parse_with_state("\n", mode="file")
@@ -443,6 +478,20 @@ line 6''')
     assert_raises(-> parse_with_state("abc "), CoconutStyleError, err_has="\n     ^")
     assert_raises(-> parse_with_state("abc", "file"), CoconutStyleError)
     assert_raises(-> parse_with_state("class derp(object)"), CoconutStyleError)
+    assert_raises(-> parse_with_state("data Const(name)\nmatch Const() in Const('a'):\n    pass"), CoconutStyleError, err_has="never matches")
+    assert parse_with_state("data Const(name)\nmatch class Const() in Const('a'):\n    pass")
+    assert parse_with_state("data Const(name)\nmatch Const(*_) in Const('a'):\n    pass")
+    assert parse_with_state("data Const(name='a')\nmatch Const() in Const():\n    pass")
+    assert_raises(-> parse_with_state("def f():\n    return 1\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
+    assert_raises(-> parse_with_state("for x in y:\n    if x:\n        continue\n        print(x)\n"), CoconutStyleError, err_has="unreachable")
+    assert_raises(-> parse_with_state("def f():\n    return x where:\n        x = 1\n    y = 2\n"), CoconutStyleError, err_has="unreachable")
+    assert parse_with_state("def f():\n    return 1\n    yield  # NOQA\n")
+    assert parse_with_state("def f():\n    return 1\n    yield\n")
+    assert parse_with_state("def f():\n    return\n    yield None  # makes f a generator\n")
+    assert_raises(-> parse_with_state("def f():\n    return 1\n    yield\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
+    assert_raises(-> parse_with_state("def f():\n    return 1\n    yield 2\n"), CoconutStyleError, err_has="unreachable")
+    assert parse_with_state("def f(x):\n    if x:\n        return 1\n    else:\n        raise ValueError()\n    return_value = 2\n")
+    assert parse_with_state("def f():\n    return x where:\n        x = 1\ndef g():\n    return 2\n")
     assert_raises(-> parse_with_state("f = (.%2==0)"), CoconutStyleError, err_has="ambiguous operator partial")
     assert_raises(-> parse_with_state("def f():\n    try:\n        pass\n    finally:\n        return 1\n"), CoconutStyleError, err_has="PEP 765")
     assert_raises(-> parse_with_state("def f(a.b) = True"), CoconutStyleError, err_has="\n        ^")
@@ -993,7 +1042,13 @@ line 6''')
     assert "match_must" not in parse("case def f:\n    case(0) = 1\n", "lenient")
     assert "match_must" not in parse("case def f:  # type: ignore\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
     # PEP 696 type parameter defaults are backported with typing_extensions
-    assert 'TypeVar("_coconut_typevar_T_0", default=\'int\')' in parse("class Box[T = int]: pass")
+    assert 'TypeVar("_coconut_typevar_T_0", default=\'int\', infer_variance=True)' in parse("class Box[T = int]: pass")
+    # type parameters infer their variance below 3.12 too, except when compiling for MyPy, which doesn't support that
+    assert 'TypeVar("_coconut_typevar_T_0", infer_variance=True)' in parse("class Box[T]: pass")
+    assert "infer_variance" not in parse("class Sized[*Ts]: pass") and "infer_variance" not in parse("def f[**P](): pass")
+    setup(line_numbers=False, target="3.8", infer_variance=False)
+    assert 'TypeVar("_coconut_typevar_T_0")' in parse("class Box[T]: pass")
+    setup(line_numbers=False, target="3.8")
     assert "default=_coconut.typing.Unpack['tuple[int, ...]']" in parse("class Box[*Ts = *tuple[int, ...]]: pass")
     # a[*b] is a[(*b,)] (PEP 646), except with slices
     assert "a[(*b,)]" in parse("a[*b]")
@@ -1027,6 +1082,23 @@ line 6''')
     assert "**_coconut_match_kwargs):  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "H.m = _coconut_dotted_m_0  #7 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "z = 2  #8 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    # the code that checks each case of a case block gets the line number of that case
+    case_line_numbers_out = parse("x = 1\nmatch x:\n    case 1:\n        y = 2\n\n    # c\n    case _:\n        y = 3\n", "lenient")
+    assert "if _coconut_case_match_to_0 == 1:  #3 (line in Coconut source)" in case_line_numbers_out, case_line_numbers_out
+    assert "if not _coconut_case_match_check_0:  #7 (line in Coconut source)" in case_line_numbers_out, case_line_numbers_out
+    # as does the first statement of a data type's body, while the methods it generates get the data line's
+    data_line_numbers_out = parse('data D(a):\n    """doc"""\n\n    @staticmethod\n    def f() = 1\nx = 1\n', "lenient")
+    assert "    @staticmethod  #4 (line in Coconut source)" in data_line_numbers_out, data_line_numbers_out
+    assert "    def __eq__(self, other):  #1 (line in Coconut source)" in data_line_numbers_out, data_line_numbers_out
+    # as does the main statement of a where statement, even though it goes after the where block
+    where_line_numbers_out = parse("z = a where:\n    a = 1\nw = [\n    1]\n", "lenient")
+    assert "z = _coconut_where_a_0  #1 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
+    assert "w = [1,]  #3 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
+    # and each case of a case def, as well as the code around them
+    case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
+    assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
+    assert "raise _coconut_FunctionMatchError('case def g:', _coconut_match_args)  #1 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
+    assert "w = [1,]  #5 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     # (and a type: ignore never ends up on a line of its own)
     assert not re.search(r"^\s*# type: ignore", parse("class H:\n    pass\ndef H.m(self, x):\n    return x\ndef H.n(self) = 1  # type: ignore\n", "lenient"), re.M)
     setup(line_numbers=False, target="3.8")
@@ -1137,8 +1209,8 @@ def f[T](x):
     assert error_of("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n").location == (2, 6, 2, 6)
     # the error starts on the first line of the multiline string
     multiline_err = error_of('x = 1\ns = """a\nb""" + $$\n')
-    assert multiline_err.location[0] == 1, multiline_err.location
-    assert multiline_err.location[2:] == (2, 7), multiline_err.location
+    assert multiline_err.location[0] == 1, multiline_err.location  # pyright: ignore[reportOptionalSubscript]
+    assert multiline_err.location[2:] == (2, 7), multiline_err.location  # pyright: ignore[reportOptionalSubscript]
     assert multiline_err.bare_message.startswith("parsing failed"), multiline_err.bare_message
     # the line number shouldn't point past the end of the source
     with collect_warnings():
@@ -1299,6 +1371,8 @@ def test_kernel() -> bool:
     assert k.do_is_complete("if abc:")["status"] == "incomplete"
     assert k.do_is_complete("f(")["status"] == "incomplete"
     assert k.do_is_complete("abc")["status"] == "complete"
+    assert k.do_is_complete('x = "("')["status"] == "complete"
+    assert k.do_is_complete('x = """a')["status"] == "incomplete"
 
     inspect_result = k.do_inspect("derp", 4, 0)
     assert inspect_result["status"] == "ok"
@@ -1386,7 +1460,7 @@ def test_numpy() -> bool:
     assert list(enumeration) == [((0, 0), 1), ((0, 1), 2), ((1, 0), 3), ((1, 1), 4)]
     for ind, x in multi_enumerate(np.array([1, 2])):
         assert ind `isinstance` tuple, (type(ind), ind)
-        assert x `isinstance` (np.int32, np.int64), (type(x), x)
+        assert x `isinstance` (np.int32, np.int64), (type(x), x)  # pyright: ignore[reportArgumentType]
     assert all_equal(np.array([]))
     assert all_equal(np.array([1]))
     assert all_equal(np.array([1, 1]))
@@ -1431,8 +1505,8 @@ def test_pandas() -> bool:
     assert [d1;; d1].itertuples() |> list == [(0, 1, 'a'), (1, 2, 'b'), (2, 3, 'c'), (0, 1, 'a'), (1, 2, 'b'), (2, 3, 'c')]  # type: ignore
     d2 = pd.DataFrame({"a": range(3) |> list, "b": range(1, 4) |> list})
     d3 = d2 |> fmap$(fmap$(.+1))
-    assert d3["a"] |> list == range(1, 4) |> list
-    assert d3["b"] |> list == range(2, 5) |> list
+    assert d3["a"] |> list == range(1, 4) |> list  # pyright: ignore[reportIndexIssue]
+    assert d3["b"] |> list == range(2, 5) |> list  # pyright: ignore[reportIndexIssue]
     assert multi_enumerate(d1) |> list == [((0, 0), 1), ((1, 0), 2), ((2, 0), 3), ((0, 1), 'a'), ((1, 1), 'b'), ((2, 1), 'c')]
     assert not all_equal(d1)
     assert not all_equal(d2)
@@ -1448,7 +1522,7 @@ def test_pandas() -> bool:
         3; 'c';;
     ], dtype=object)  # type: ignore
     d4 = d1 |> fmap$(def r -> r["nums2"] = r["nums"]*2; r)
-    assert (d4["nums"] * 2 == d4["nums2"]).all()
+    assert (d4["nums"] * 2 == d4["nums2"]).all()  # pyright: ignore[reportIndexIssue]
     df = pd.DataFrame({"123": [1, 2, 3]})
     mapreduce(ident, [("456", [4, 5, 6])], collect_in=df)
     assert df["456"] |> list == [4, 5, 6]
@@ -1470,12 +1544,77 @@ def test_xarray() -> bool:
     ds__ = [da; da |> fmap$(.+10)]
     assert ds `dataset_equal` ds__
     assert ds `dataset_equal` (ds |> fmap$(ident))
-    assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())
-    assert (ds |> fmap$(r -> r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])
+    assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())  # pyright: ignore[reportAttributeAccessIssue]
+    assert (ds |> fmap$(r -> r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])  # pyright: ignore[reportCallIssue, reportArgumentType, reportAttributeAccessIssue]
     assert not all_equal(da)
     assert not all_equal(ds)
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
     assert cartesian_product(da.sel(x=0), da.sel(x=1)) `np.array_equal` np.array([10; 12;; 10; 13;; 11; 12;; 11; 13])  # type: ignore
+    return True
+
+
+def doctest_example(x):
+    r"""Double x, with doctests written in Coconut.
+
+    >>> 3 |> doctest_example
+    6
+    >>> match [a, b] in [1, 2]:
+    ...     a + b
+    3
+    >>> s = '''a
+    ... b'''
+    >>> s == "a\nb"
+    True
+    >>> operator ~~
+    >>> def a ~~ b = (a, b)
+    >>> 1 ~~ 2
+    (1, 2)
+    """
+    return x * 2
+
+
+def doctest_failing_example() -> None:
+    """
+    >>> 1 |> (.+1)
+    3
+    >>> 1 |>
+    2
+    """
+
+
+def test_doctest() -> bool:
+    import doctest
+    from coconut.doctest import DocTestFinder, with_coconut_globals
+    for func, failures, tries in [
+        (doctest_example, 0, 7),
+        (doctest_failing_example, 2, 2),
+    ]:
+        runner = doctest.DocTestRunner(verbose=False)
+        globs = with_coconut_globals({func.__name__: func})
+        for test in DocTestFinder().find(func, func.__name__, globs=globs):
+            runner.run(test, out=(_ => None))
+        assert (runner.failures, runner.tries) == (failures, tries), (func, runner.failures, runner.tries)
+    return True
+
+
+def test_interpreter_input() -> bool:
+    from coconut.command import Command
+    command = Command()
+    command.setup(target="sys")
+    # brackets and comment characters in strings shouldn't count
+    assert not command.should_indent('x = "("')
+    assert not command.should_indent("f('a', '#(')")
+    assert command.should_indent('x = "(" + (')
+    assert command.should_indent("if x:  # (")
+    assert command.should_indent('x = """a')
+    assert command.should_indent("def f(x) =")
+    # multi-line statements that don't open blocks don't need a blank line to end them
+    assert command.may_be_complete('y = """a\nb"""')
+    assert command.may_be_complete("z = (1,\n    2)")
+    assert not command.may_be_complete("z = (1,\n    2,")
+    assert not command.may_be_complete("if x:\n    y")
+    assert not command.may_be_complete("def f(x) =\n    x")
+    assert not command.may_be_complete("x = y where:\n    y = 1")
     return True
 
 
@@ -1492,6 +1631,8 @@ def test_extras() -> bool:
     assert test_setup_none() is True  # ...
     print(".")  # ditto
     assert test_api() is True  # ....
+    assert test_doctest() is True
+    assert test_interpreter_input() is True
     # everything after here uses incremental parsing, so it must come last
     print(".", end="")
     assert test_incremental() is True  # .....

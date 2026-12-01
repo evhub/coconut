@@ -98,6 +98,12 @@ MYPY = (
     and not WINDOWS
     and not PYPY
 )
+# Pyright is the type checker the test suite checks against by default (MyPy is also tested)
+PYRIGHT = (
+    PY310
+    and not WINDOWS
+    and not PYPY
+)
 LSP = PY39
 
 XONSH = (
@@ -307,8 +313,8 @@ func_var = reserved_prefix + "_func"
 format_var = reserved_prefix + "_format"
 is_data_var = reserved_prefix + "_is_data"
 case_data_base_prefix = reserved_prefix + "_case_data_"
+data_fields_prefix = reserved_prefix + "_data_fields_"
 custom_op_var = reserved_prefix + "_op"
-is_data_var = reserved_prefix + "_is_data"
 data_defaults_var = reserved_prefix + "_data_defaults"
 
 # prefer Matcher.get_temp_var to proliferating more vars here
@@ -419,6 +425,16 @@ update_op_funcs = {
     "<**|=": "_coconut_back_dubstar_pipe",
 }
 update_op_funcs.update(in_place_op_funcs)
+
+# the flags allowed in a "# coconut: <flags>" directive at the top of a file, mapped to
+#  the compiler attribute and value that they set while compiling that file
+file_directive_flags = {
+    "--strict": ("strict", True),
+    "--pure": ("pure", True),
+    "--no-tco": ("no_tco", True),
+    "--no-wrap-types": ("no_wrap", True),
+    "--no-infer-variance": ("infer_variance", False),
+}
 
 op_func_protocols = {
     "add": "_coconut_SupportsAdd",
@@ -692,7 +708,7 @@ python_builtins = (
 )
 
 python_exceptions = (
-    'ArithmeticError', 'AssertionError', 'AttributeError', 'BaseException', 'BaseExceptionGroup', 'BlockingIOError', 'BrokenPipeError', 'BufferError', 'BytesWarning', 'ChildProcessError', 'ConnectionAbortedError', 'ConnectionError', 'ConnectionRefusedError', 'ConnectionResetError', 'DeprecationWarning', 'EOFError', 'EncodingWarning', 'EnvironmentError', 'Exception', 'ExceptionGroup', 'FileExistsError', 'FileNotFoundError', 'FloatingPointError', 'FutureWarning', 'GeneratorExit', 'IOError', 'ImportError', 'ImportWarning', 'IndentationError', 'IndexError', 'InterruptedError', 'IsADirectoryError', 'KeyError', 'KeyboardInterrupt', 'LookupError', 'MemoryError', 'ModuleNotFoundError', 'NameError', 'NotADirectoryError', 'NotImplemented', 'NotImplementedError', 'OSError', 'OverflowError', 'PendingDeprecationWarning', 'PermissionError', 'ProcessLookupError', 'RecursionError', 'ReferenceError', 'ResourceWarning', 'RuntimeError', 'RuntimeWarning', 'StopAsyncIteration', 'StopIteration', 'SyntaxError', 'SyntaxWarning', 'SystemError', 'SystemExit', 'TabError', 'TimeoutError', 'TypeError', 'UnboundLocalError', 'UnicodeDecodeError', 'UnicodeEncodeError', 'UnicodeError', 'UnicodeTranslateError', 'UnicodeWarning', 'UserWarning', 'ValueError', 'Warning', 'WindowsError', 'ZeroDivisionError'
+    'ArithmeticError', 'AssertionError', 'AttributeError', 'BaseException', 'BaseExceptionGroup', 'BlockingIOError', 'BrokenPipeError', 'BufferError', 'BytesWarning', 'ChildProcessError', 'ConnectionAbortedError', 'ConnectionError', 'ConnectionRefusedError', 'ConnectionResetError', 'DeprecationWarning', 'EOFError', 'EncodingWarning', 'EnvironmentError', 'Exception', 'ExceptionGroup', 'FileExistsError', 'FileNotFoundError', 'FloatingPointError', 'FutureWarning', 'GeneratorExit', 'IOError', 'ImportError', 'ImportWarning', 'IndentationError', 'IndexError', 'InterruptedError', 'IsADirectoryError', 'KeyError', 'KeyboardInterrupt', 'LookupError', 'MemoryError', 'ModuleNotFoundError', 'NameError', 'NotADirectoryError', 'NotImplemented', 'NotImplementedError', 'OSError', 'OverflowError', 'PendingDeprecationWarning', 'PermissionError', 'ProcessLookupError', 'PythonFinalizationError', 'RecursionError', 'ReferenceError', 'ResourceWarning', 'RuntimeError', 'RuntimeWarning', 'StopAsyncIteration', 'StopIteration', 'SyntaxError', 'SyntaxWarning', 'SystemError', 'SystemExit', 'TabError', 'TimeoutError', 'TypeError', 'UnboundLocalError', 'UnicodeDecodeError', 'UnicodeEncodeError', 'UnicodeError', 'UnicodeTranslateError', 'UnicodeWarning', 'UserWarning', 'ValueError', 'Warning', 'WindowsError', 'ZeroDivisionError'
 )
 
 always_keep_parse_name_prefix = "HAS_"
@@ -951,6 +967,37 @@ all_builtins = frozenset(
     + coconut_specific_builtins
     + coconut_exceptions
 )
+
+# the magic methods that operator definition syntax ('def a + b:' and 'def -a:') defines in a class body,
+#  by number of operands and operator
+python_op_magic_methods = {
+    2: {
+        "+": "__add__",
+        "-": "__sub__",
+        "*": "__mul__",
+        "@": "__matmul__",
+        "/": "__truediv__",
+        "//": "__floordiv__",
+        "%": "__mod__",
+        "**": "__pow__",
+        "<<": "__lshift__",
+        ">>": "__rshift__",
+        "&": "__and__",
+        "^": "__xor__",
+        "|": "__or__",
+        "<": "__lt__",
+        "<=": "__le__",
+        ">": "__gt__",
+        ">=": "__ge__",
+        "==": "__eq__",
+        "!=": "__ne__",
+    },
+    1: {
+        "-": "__neg__",
+        "+": "__pos__",
+        "~": "__invert__",
+    },
+}
 
 # in-place mutating methods of built-in types that --pure disallows calling as statements
 pure_mutating_methods = (
@@ -1421,6 +1468,8 @@ exclude_docs_dirs = (
     # instructions and skills for AI coding assistants, not documentation pages
     ".claude",
     "editors",
+    # the source of the website (coconut-lang.org), which is built separately
+    "website",
 )
 
 script_names = (
@@ -1452,6 +1501,14 @@ coconut_kernel_kwargs = dict(target="sys", line_numbers=True, keep_lines=True)  
 icoconut_dir = os.path.join(base_dir, "icoconut")
 
 ai_docs_file = os.path.join(base_dir, "llms.txt")
+
+# python -m <module> puts the current directory first on sys.path, so a module or package in it with the
+#  same name as the one being run (or as anything that one imports) would be imported instead; this code
+#  is run with python -c (which puts the current directory first on sys.path as '') to run a module like
+#  -m does but without the current directory on sys.path, removing it before anything that could come from
+#  it is imported (sys is built in); it's used for subprocesses started in directories we don't control, like
+#  the Jupyter kernel (which Jupyter starts in the notebook's directory) and the language server's workers
+python_module_launch_code_template = "import sys; sys.path[:1] == [''] and sys.path.pop(0); import runpy; runpy.run_module('{module}', run_name='__main__', alter_sys=True)"
 
 icoconut_custom_kernel_name = "coconut"
 icoconut_custom_kernel_dir = os.path.join(icoconut_dir, icoconut_custom_kernel_name)

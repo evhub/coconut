@@ -1,0 +1,73 @@
+name: Release
+
+# When master has a release version (DEVELOP = False in coconut/root.py) with no tag yet, this
+# creates the vX.Y.Z tag and the "Coconut vX.Y.Z" GitHub release, using the description of the
+# merged "Release vX.Y.Z" pull request as the release notes. It doesn't upload to PyPI, which is
+# done with `make upload` (see CONTRIBUTING.md). If the release was already made (e.g. from
+# GitHub's web UI), it does nothing.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decide whether to release
+        id: version
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import re
+          src = open("coconut/root.py").read()
+          version = re.search(r'^VERSION = "([^"]+)"', src, re.M).group(1)
+          develop = re.search(r"^DEVELOP = (\S+)", src, re.M).group(1)
+          print("tag=v" + version)
+          print("is_release=" + ("true" if develop == "False" else "false"))
+          PY
+      - name: Check for an existing release
+        id: check
+        if: steps.version.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # the commit an existing tag points to (the peeled ^{} line for annotated tags)
+          tagged=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | sort -k2 | tail -n 1 | cut -f1)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG was already released"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::warning::$TAG is already tagged at another commit ($tagged); make its GitHub release by hand"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create the GitHub release
+        if: steps.check.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh pr list --repo "$GITHUB_REPOSITORY" --state merged --base master --search "\"Release $TAG\" in:title" --limit 20 --json title,body > release_prs.json
+          python3 - <<'PY'
+          import json, os, re
+          tag = os.environ["TAG"]
+          prs = [pr for pr in json.load(open("release_prs.json")) if pr["title"].strip() == "Release " + tag]
+          notes = prs[0]["body"] if prs else ""
+          # drop a trailing "Generated with Claude Code" footer from the pull request description
+          notes = re.sub(r"\s*(\U0001F916 )?Generated with \[Claude Code\].*\Z", "", notes, flags=re.S).strip()
+          if not notes:
+              notes = "See [the documentation](https://coconut.readthedocs.io/en/master/DOCS.html) for more information."
+          with open("release_notes.md", "w") as f:
+              f.write(notes + "\n")
+          PY
+          # creates the tag at this commit
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Coconut $TAG" --notes-file release_notes.md

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en-us">
+<head>
+  <meta charset="UTF-8">
+  <title>Coconut Programming Language</title>
+  <meta name="description" content="Coconut is a functional programming language that compiles to Python: pipelines, pattern matching, algebraic data types, partial application, lazy iterators, and more, on any Python version.">
+  <meta name="keywords" content="Python, Functional, Programming, Language, Coconut, Pattern Matching">
+  <meta name="author" content="Evan Hubinger">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta property="og:title" content="Coconut Programming Language">
+  <meta property="og:description" content="Simple, elegant, Pythonic functional programming.">
+  <meta property="og:image" content="https://coconut-lang.org/coconut.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <link rel="mask-icon" href="/safari-pinned-tab.svg" color="#5bbad5">
+  <meta name="msapplication-TileColor" content="#da532c">
+  <meta name="theme-color" content="#155799">
+  <link rel="stylesheet" href="stylesheets/site.css">
+  <link rel="stylesheet" href="stylesheets/pygments.css">
+  <script async defer src="https://buttons.github.io/buttons.js"></script>
+</head>
+<body>
+
+<header class="hero">
+  <nav class="top-nav">
+    <a href="#about">About</a>
+    <a href="#features">Features</a>
+    <a href="#playground">Try it</a>
+    <a href="#tooling">Tooling</a>
+    <a href="https://coconut.readthedocs.io/en/master/HELP.html">Tutorial</a>
+    <a href="https://coconut.readthedocs.io/en/master/DOCS.html">Docs</a>
+    <a href="https://github.com/evhub/coconut">GitHub</a>
+  </nav>
+  <div class="hero-body">
+    <img class="logo" src="coconut.png" alt="Coconut logo" width="181" height="177">
+    <div class="hero-text">
+      <h1>Coconut</h1>
+      <p class="tagline">Simple, elegant, Pythonic functional programming.</p>
+      <div class="hero-buttons">
+        <a class="btn primary" href="#playground">Try it in your browser</a>
+        <a class="btn" href="https://coconut.readthedocs.io/en/master/HELP.html">Tutorial</a>
+        <a class="btn" href="https://coconut.readthedocs.io/en/master/DOCS.html">Documentation</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<section id="about" class="section">
+  <div class="two-col">
+    <div>
+      <p class="lead">Coconut is a <strong>functional programming language</strong> that <strong>compiles to <a href="https://www.python.org/">Python</a></strong>. Since <strong>all valid Python is valid Coconut</strong>, using Coconut will only extend and enhance what you're already capable of in Python.</p>
+      <p>Coconut aims to enhance the repertoire of Python programmers to include the tools of modern functional programming in as Pythonic a way as possible. Additionally, <strong>Coconut code runs the same on any Python version</strong>, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.</p>
+    </div>
+    <div id="install" class="install-steps">
+      <p>Installing Coconut is as easy as</p>
+      <ol>
+        <li>installing <a href="https://www.python.org/downloads/">Python</a>,</li>
+        <li>opening a command-line prompt,</li>
+        <li>and entering:</li>
+      </ol>
+      <div class="install">
+        <code id="install-command">pip install coconut</code>
+        <button class="copy" type="button" data-copy="install-command" aria-label="Copy install command">Copy</button>
+      </div>
+      <p>Then run <code>coconut</code> for an interactive interpreter, or <code>coconut-run my_script.coco</code> to compile and run a file.</p>
+    </div>
+  </div>
+</section>
+
+<section id="features" class="section">
+  <h2>What Coconut adds to Python</h2>
+  <div class="features">
+<!-- FEATURES -->
+  </div>
+  <p class="more">And much more: see the <a href="https://coconut.readthedocs.io/en/master/DOCS.html">documentation</a> for everything Coconut can do.</p>
+</section>
+
+<section id="playground" class="section">
+  <h2>Try Coconut</h2>
+  <p class="section-intro">Coconut runs right here in your browser, compiled and run with <a href="https://pyodide.org">Pyodide</a>. Edit the code and press <kbd>Run</kbd> (or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>).</p>
+  <div class="playground">
+    <div class="playground-toolbar">
+      <label>Example
+        <select id="example-select" aria-label="Load an example"></select>
+      </label>
+      <label class="toggle"><input type="checkbox" id="show-python"> Show compiled Python</label>
+      <span id="status" class="status" role="status">Python loads when you get here.</span>
+      <button id="run" class="btn primary" type="button" disabled>Run</button>
+    </div>
+    <div class="playground-panes">
+      <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
+# Edit me, then press Run (or Ctrl+Enter)!
+case data Shape:
+    case Circle(radius: float)
+    case Rect(width: float, height: float)
+
+def area(shape: Shape) -> float = match shape:
+    case Circle(r): 3.14159 * r ** 2
+    case Rect(w, h): w * h
+
+shapes = [Circle(1), Rect(2, 3), Circle(0.5)]
+shapes |> map$(area) |> sorted |> print
+
+"hello, world!" |> .title() |> print
+</textarea>
+      <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
+    </div>
+  </div>
+</section>
+
+<section id="tooling" class="section">
+  <h2>Tooling</h2>
+  <div class="cards">
+    <div class="card">
+      <h3>Type checking</h3>
+      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>match</code>:</p>
+      <pre class="output">shapes.coco:5: error: Argument of type
+"UnhandledCaseDataVariants[Rect]" cannot be
+assigned to parameter "leftover" of type
+"ExhaustiveMatch"</pre>
+    </div>
+    <div class="card">
+      <h3>Editors</h3>
+      <p>Coconut's <a href="https://coconut.readthedocs.io/en/master/DOCS.html#language-server">language server</a> (<code>coconut --lsp</code>) gives you errors as you type, completions, hover documentation, go to definition, and renaming. Get it with the <a href="https://marketplace.visualstudio.com/items?itemName=evhub.coconut">VS Code extension</a>, the <a href="https://packagecontrol.io/packages/Coconut">Sublime Text package</a>, or any editor with LSP support, like Neovim.</p>
+    </div>
+    <div class="card">
+      <h3>Jupyter and the REPL</h3>
+      <p>Run <code>coconut</code> for an interactive interpreter with syntax highlighting, or <code>coconut --jupyter notebook</code> for Coconut in <a href="https://coconut.readthedocs.io/en/master/DOCS.html#kernel">Jupyter</a>. Coconut also works with IPython, xonsh, and pytest.</p>
+    </div>
+    <div class="card">
+      <h3>AI coding assistants</h3>
+      <p>Coconut ships a <a href="https://coconut.readthedocs.io/en/master/llms.txt">guide to idiomatic Coconut</a> for AI assistants (<code>coconut --ai-docs</code>), an MCP server (<code>coconut --mcp</code>), and a <a href="https://coconut.readthedocs.io/en/master/DOCS.html#ai-coding-assistant-support">Claude Code plugin</a> that gives Claude the language server.</p>
+    </div>
+  </div>
+</section>
+
+<section id="get-started" class="section">
+  <h2>Get started</h2>
+  <p>Like what you see? Don't forget to star Coconut on GitHub!</p>
+  <div class="star">
+    <a class="github-button" href="https://github.com/evhub/coconut" data-icon="octicon-star" data-size="large" data-show-count="true" aria-label="Star evhub/coconut on GitHub">Star Coconut on GitHub</a>
+  </div>
+  <p>Ready to get started? Here are some links to help you out:</p>
+  <ul class="links">
+    <li><a href="https://coconut.readthedocs.io/en/master/HELP.html"><strong>Tutorial</strong></a>: start enhancing your Python with Coconut, step by step.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/DOCS.html"><strong>Documentation</strong></a>: everything Coconut can do, in detail.</li>
+    <li><a href="https://coconut.readthedocs.io/en/master/FAQ.html"><strong>FAQ</strong></a>: who Coconut is for, and whether you should use it.</li>
+    <li><a href="https://github.com/evhub/coconut/issues/new"><strong>Open an issue</strong></a>: the best way to get help or report a problem.</li>
+    <li><a href="https://gitter.im/evhub/coconut"><strong>Chat</strong></a>: ask questions and talk with other Coconut developers.</li>
+  </ul>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <p><a href="https://github.com/evhub/coconut">Coconut</a> was created by <a href="https://github.com/evhub">Evan Hubinger</a> and is licensed under <a href="https://www.apache.org/licenses/LICENSE-2.0">Apache 2.0</a>.</p>
+</footer>
+
+<script id="examples-data" type="application/json">/* EXAMPLES */null</script>
+<script src="scripts/site.js"></script>
+</body>
+</html>

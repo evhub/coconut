@@ -1,0 +1,8 @@
+# title: Concise type annotations
+# blurb: Coconut's type syntax (<code>int -> str</code>, <code>int[]</code>, <code>int?</code>, and more) compiles to standard Python types that type checkers understand.
+def twice(f: int -> int) -> int -> int = f ..> f
+
+def first(xs: int[]) -> int? = xs[0] if xs else None
+
+twice(x => x * 3)(2) |> print
+[] |> first |> print

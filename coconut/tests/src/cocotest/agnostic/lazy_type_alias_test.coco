@@ -1,0 +1,58 @@
+"""Tests for type aliases being lazy, as on Python 3.12+.
+
+This is only imported when type aliases are lazy (so not with --no-wrap-types below Python 3.12),
+since its type aliases use names before they're defined."""
+
+import pickle
+import typing
+
+from .util import assert_raises
+
+
+# type aliases can refer to themselves and to things defined after them
+type RecList = int | typing.List[RecList]
+
+type LaterAlias = DefinedLater
+
+type Pair[T] = typing.Tuple[T, T]
+
+type Bounded[T <: int] = typing.List[T]
+
+class DefinedLater:
+    type Inner = int
+    # (class-level type aliases can use the class's names)
+    type InnerList = typing.List[Inner]
+
+
+def any_of(x: typing.Any) -> typing.Any = x
+
+
+def lazy_type_alias_test() -> bool:
+    rec_list = any_of(RecList)
+    assert rec_list.__name__ == "RecList" == repr(rec_list)
+    assert rec_list.__module__ == __name__
+    assert rec_list.__type_params__ == ()
+    assert rec_list.__value__ == typing.Union[int, typing.List[RecList]]
+    assert any_of(LaterAlias).__value__ is DefinedLater
+    assert any_of(DefinedLater.InnerList).__value__ == typing.List[DefinedLater.Inner]
+    assert any_of(DefinedLater.Inner).__value__ is int
+
+    (T,) = any_of(Pair).__type_params__
+    assert any_of(Pair).__value__ == typing.Tuple[T, T]
+    pair_of_ints = any_of(Pair)[int]
+    assert pair_of_ints.__origin__ is Pair and pair_of_ints.__args__ == (int,)
+    (B,) = any_of(Bounded).__type_params__
+    assert B.__bound__ in (int, typing.ForwardRef("int"))
+    assert_raises(-> rec_list[int], TypeError)
+
+    assert typing.Optional[RecList] == typing.Union[RecList, None] == rec_list | None
+    assert pickle.loads(pickle.dumps(RecList)) is RecList
+
+    def local_alias():
+        local_type = bytes
+        type LocalAlias = typing.Tuple[local_type, LocalAlias]  # pyright: ignore
+        return LocalAlias
+    local = any_of(local_alias())
+    assert local.__value__ == typing.Tuple[bytes, local]
+
+    return True

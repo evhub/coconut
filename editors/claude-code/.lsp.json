@@ -10,6 +10,9 @@
       ".coco": "coconut",
       ".coconut": "coconut"
     },
+    "initializationOptions": {
+      "pyright": "auto"
+    },
     "startupTimeout": 30000
   }
 }

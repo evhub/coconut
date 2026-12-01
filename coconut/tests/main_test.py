@@ -26,6 +26,7 @@ import re
 import shutil
 import functools
 import tempfile
+import json
 from io import StringIO
 from contextlib import contextmanager
 if sys.version_info >= (2, 7):
@@ -35,7 +36,7 @@ else:
 
 import pytest
 
-from coconut.util import noop_ctx, get_target_info, univ_open
+from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -56,6 +57,7 @@ from coconut.constants import (
     IPY,
     XONSH,
     MYPY,
+    PYRIGHT,
     PY26,
     PY35,
     PY36,
@@ -69,6 +71,7 @@ from coconut.constants import (
     supported_py2_vers,
     supported_py3_vers,
     icoconut_default_kernel_names,
+    icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
     mypy_err_infixes,
     get_bool_env_var,
@@ -275,7 +278,7 @@ always_err_strs = (
 ignore_error_lines_with = (
     # ignore SyntaxWarnings containing assert_raises or raise
     "raise",
-    # ignore type checker errors (which are checked separately for MyPy with check_mypy),
+    # ignore type checker errors (which are checked separately with check_type_errors),
     #  both in Pyright's own format and in the file:line: error: format Coconut reports them in
     " - error: ",
     ": error: ",
@@ -620,9 +623,13 @@ mypy_snip_err = '''error: Incompatible types in assignment (expression has type'
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
 
-ignore_mypy_errs_with = (
+ignore_type_errs_with = (
     "with error: MyPy error",
+    "with error: Pyright error",
     "tutorial.py",
+    "tutorial.coco:",
+    # (the Pyright equivalent of passing --ignore-missing-imports to MyPy, since tests import modules compiled later)
+    "[reportMissingImports]",
     "unused 'type: ignore' comment",
     "site-packages/numpy",
     ".py: error:"
@@ -707,7 +714,7 @@ def call_with_import(module_name, extra_argv=[], assert_result=True):
 def call(
     raw_cmd,
     assert_output=False,
-    check_mypy=False,
+    check_type_errors=False,
     check_errors=True,
     stderr_first=False,
     expect_retcode=0,
@@ -829,8 +836,8 @@ def call(
             assert "Traceback (most recent call last):" not in line, "Traceback in " + repr(line)
             assert "Exception" not in line, "Exception in " + repr(line)
             assert "Error" not in line, "Error in " + repr(line)
-        if check_mypy and all(test not in line for test in ignore_mypy_errs_with):
-            assert "error:" not in line, "MyPy error in " + repr(line)
+        if check_type_errors and all(test not in line for test in ignore_type_errs_with):
+            assert "error:" not in line, "Type checker error in " + repr(line)
 
     if assert_output_only_at_end:
         last_line = ""
@@ -877,8 +884,8 @@ def get_coconut_cmd(args):
 def call_coconut(args, **kwargs):
     """Calls Coconut."""
     args = get_coconut_args(args)
-    if "--mypy" in args and "check_mypy" not in kwargs:
-        kwargs["check_mypy"] = True
+    if ("--mypy" in args or "--pyright" in args) and "check_type_errors" not in kwargs:
+        kwargs["check_type_errors"] = True
     if PY26:
         call(["coconut"] + args, **kwargs)
     else:
@@ -1097,6 +1104,8 @@ def comp_2(args=[], always_sys=False, **kwargs):
         pass
     else:
         args = args[:mypy_ind]
+    # and Pyright can't check Python 2 code
+    args = [arg for arg in args if arg != "--pyright"]
     comp(path="cocotest", folder="target_2", args=["--target", "2" if not always_sys else "sys"] + args, **kwargs)
 
 
@@ -1443,10 +1452,48 @@ class TestShell(unittest.TestCase):
     def test_code(self):
         call(["coconut", "-s", "-c", coconut_snip], assert_output=True)
 
+    def test_traceback_lines(self):
+        # tracebacks from code that's run without being written to a file should still show its lines (#314)
+        traceback_snip = "def f(x) =\n    1 / x\nf(0)"
+        # (an error in -c code should also make the exit code 1, as with python -c)
+        for expected in ('File "<coconut -c>"', "return 1 / x"):
+            call(
+                ["coconut", "-c", traceback_snip],
+                check_errors=False,
+                expect_retcode=1,
+                assert_output=expected,
+                assert_output_only_at_end=False,
+            )
+        temp_dir = tempfile.mkdtemp()
+        try:
+            temp_file = os.path.join(temp_dir, "traceback_test.coco")
+            with univ_open(temp_file, "w") as opened:
+                opened.write(traceback_snip + "\n")
+            for expected in ("traceback_test.coco>\", line ", "return 1 / x"):
+                call(
+                    ["coconut", temp_file, "--no-write", "--run"],
+                    check_errors=False,
+                    expect_retcode=1,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
+            assert "traceback_test.py" not in os.listdir(temp_dir)
+        finally:
+            shutil.rmtree(temp_dir)
+
     # (on Python 2, Coconut's pickle is cPickle, which can't find the substitute __main__ module)
     if not PY2:
         def test_pickle_main(self):
             call(["coconut", "-c", pickle_main_snip], assert_output=True)
+            # (as should code in a file run without writing it)
+            temp_dir = tempfile.mkdtemp()
+            try:
+                temp_file = os.path.join(temp_dir, "pickle_main_test.coco")
+                with univ_open(temp_file, "w") as opened:
+                    opened.write(pickle_main_snip)
+                call(["coconut", temp_file, "--no-write", "--run", "--quiet"], assert_output=True)
+            finally:
+                shutil.rmtree(temp_dir)
 
     if not PY2:
         def test_target_3_snip(self):
@@ -1458,7 +1505,7 @@ class TestShell(unittest.TestCase):
                 ["coconut", "-c", mypy_snip, "--mypy"],
                 assert_output=mypy_snip_err,
                 check_errors=False,
-                check_mypy=False,
+                check_type_errors=False,
             )
 
         def test_sys_mypy_snip(self):
@@ -1466,7 +1513,7 @@ class TestShell(unittest.TestCase):
                 ["coconut", "--target", "sys", "-c", mypy_snip, "--mypy"],
                 assert_output=mypy_snip_err,
                 check_errors=False,
-                check_mypy=False,
+                check_type_errors=False,
             )
 
         def test_no_wrap_mypy_snip(self):
@@ -1474,7 +1521,7 @@ class TestShell(unittest.TestCase):
                 ["coconut", "--target", "sys", "--no-wrap", "-c", mypy_snip, "--mypy"],
                 assert_output=mypy_snip_err,
                 check_errors=False,
-                check_mypy=False,
+                check_type_errors=False,
             )
 
         def test_mypy_source_lines(self):
@@ -1490,7 +1537,7 @@ class TestShell(unittest.TestCase):
                     assert_output=("mypy_lines_test.coco:3: error:",),
                     assert_output_only_at_end=False,
                     check_errors=False,
-                    check_mypy=False,
+                    check_type_errors=False,
                     expect_retcode=1,
                 )
             finally:
@@ -1960,6 +2007,24 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
+    def test_no_infer_variance(self):
+        # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --no-infer-variance
+        variance_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(variance_dir, "variance.coco")
+            dest_file = os.path.join(variance_dir, "variance.py")
+            with univ_open(src_file, "w") as f:
+                f.write("class Box[T]:\n    def get(self, x: T) -> T = x\nassert Box().get(1) == 1\n")
+            for extra_args, expect_infer in (([], True), (["--no-infer-variance"], False)):
+                call_coconut([src_file, "--target", "3.8", "--force"] + extra_args)
+                with univ_open(dest_file, "r") as f:
+                    compiled = f.read()
+                assert ('TypeVar("_coconut_typevar_T_0", infer_variance=True)' in compiled) is expect_infer, (extra_args, compiled)
+                if sys.version_info >= (3, 8):
+                    call_python([dest_file])
+        finally:
+            shutil.rmtree(variance_dir)
+
     def test_project_config(self):
         from coconut.project_config import parse_table, _fallback_parse_table, find_project_config
         toml_text = (
@@ -2087,6 +2152,11 @@ class TestShell(unittest.TestCase):
                         p.sendline("echo abc; print(1 |> (.+1))")
                         pexpect(p, "abc")
                         pexpect(p, "2")
+                        # Coconut code in @(...) Python substitutions (#883)
+                        p.sendline('echo @([1, 2] |> map$(str) |> list)')
+                        pexpect(p, "1 2")
+                        p.sendline('echo $(echo @("abc" |> .upper()))')
+                        pexpect(p, "ABC")
                     p.sendline('execx("10 |> print")')
                     pexpect(p, ["subprocess mode", "IndexError"])
                 p.sendline("xontrib unload coconut")
@@ -2131,6 +2201,65 @@ class TestShell(unittest.TestCase):
             for kernel in (icoconut_custom_kernel_name,) + icoconut_default_kernel_names:
                 assert kernel in kernels
 
+        def test_kernel_launch(self):
+            # every kernel should launch the same way, which keeps the notebook's directory off of sys.path
+            #  until Coconut has been imported, so that a coconut package there can't be imported instead
+            for kernel_dir in icoconut_default_kernel_dirs:
+                with univ_open(os.path.join(kernel_dir, "kernel.json"), "r") as kernel_file:
+                    argv = json.load(kernel_file)["argv"]
+                assert argv == get_kernel_argv(argv[0]), argv
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # kernels installed by older versions of Coconut should get updated
+                old_kernel_file = os.path.join(temp_dir, "kernel.json")
+                with univ_open(old_kernel_file, "w") as kernel_file:
+                    kernel_file.write(json.dumps({"argv": ["python3", "-m", "coconut.icoconut", "-f", "{connection_file}"], "display_name": "Old", "language": "coconut"}))
+                assert update_old_kernel_file(old_kernel_file)
+                with univ_open(old_kernel_file, "r") as kernel_file:
+                    updated_kernel = json.load(kernel_file)
+                assert updated_kernel == {"argv": get_kernel_argv("python3"), "display_name": "Old", "language": "coconut"}, updated_kernel
+                assert not update_old_kernel_file(old_kernel_file)
+
+                # start the kernel as Jupyter does, in the directory of a notebook with a coconut package next to it
+                if sys.version_info >= (3, 7) and not WINDOWS:
+                    from jupyter_client.manager import KernelManager
+                    from jupyter_client.kernelspec import KernelSpecManager
+                    kernel_dir = os.path.join(temp_dir, "kernels", "coconut_launch_test")
+                    os.makedirs(kernel_dir)
+                    with univ_open(os.path.join(kernel_dir, "kernel.json"), "w") as kernel_file:
+                        kernel_file.write(json.dumps({"argv": get_kernel_argv(sys.executable), "display_name": "Test", "language": "coconut"}))
+                    notebook_dir = os.path.join(temp_dir, "notebook")
+                    os.makedirs(os.path.join(notebook_dir, "coconut"))
+                    shadow_ran_file = os.path.join(temp_dir, "shadow_ran")
+                    with univ_open(os.path.join(notebook_dir, "coconut", "__init__.py"), "w") as shadow_file:
+                        shadow_file.write("open(" + repr(shadow_ran_file) + ", 'w').close()\n")
+                    with univ_open(os.path.join(notebook_dir, "notebook_module.py"), "w") as module_file:
+                        module_file.write("x = 'notebook module'\n")
+                    manager = KernelManager(
+                        kernel_name="coconut_launch_test",
+                        kernel_spec_manager=KernelSpecManager(kernel_dirs=[os.path.join(temp_dir, "kernels")]),
+                    )
+                    manager.start_kernel(cwd=notebook_dir)
+                    try:
+                        client = manager.client()
+                        client.start_channels()
+                        try:
+                            client.wait_for_ready(timeout=120)
+                            # (cells should still be able to import modules from the notebook's directory)
+                            reply = client.execute_interactive(
+                                "import notebook_module\nassert notebook_module.x |> .upper() == 'NOTEBOOK MODULE'",
+                                timeout=120,
+                                output_hook=lambda msg: None,
+                            )
+                            assert reply["content"]["status"] == "ok", reply["content"]
+                        finally:
+                            client.stop_channels()
+                    finally:
+                        manager.shutdown_kernel(now=True)
+                    assert not os.path.exists(shadow_ran_file)
+            finally:
+                shutil.rmtree(temp_dir)
+
         if not WINDOWS and not PYPY:
             def test_jupyter_console(self):
                 p = spawn_cmd("coconut --jupyter console")
@@ -2165,6 +2294,11 @@ class TestCompilation(unittest.TestCase):
 
     def test_normal(self):
         run()
+
+    # (Pyright can't parse some of the newest Python's syntax, e.g. Python 3.15's unpacking in comprehensions)
+    if PYRIGHT and sys.version_info[:2] < newest_python:
+        def test_pyright_sys(self):
+            run(["--pyright"], agnostic_target="sys", expect_retcode=None, check_errors=False)  # fails due to tutorial type errors
 
     if MYPY:
         def test_mypy_sys(self):

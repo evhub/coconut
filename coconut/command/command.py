@@ -28,6 +28,7 @@ import sysconfig
 import re
 import json
 import subprocess
+import tempfile
 from contextlib import contextmanager
 from subprocess import CalledProcessError
 
@@ -80,11 +81,14 @@ from coconut.constants import (
     coconut_sys_kwargs,
     interpreter_uses_incremental,
     pyright_config_file,
+    tabideal,
 )
 from coconut.util import (
     univ_open,
     ver_tuple_to_str,
     install_custom_kernel,
+    update_old_kernel_file,
+    python_module_argv,
     get_clock_time,
     ensure_dir,
     first_import_time,
@@ -115,6 +119,8 @@ from coconut.command.util import (
 )
 from coconut.compiler.util import (
     should_indent,
+    rem_comment,
+    paren_change,
     get_target_info_smart,
     extract_line_num_from_comment,
 )
@@ -275,7 +281,7 @@ class Command(object):
         logger.log("Using [tool.coconut] configuration from", config_file + ":", config)
         if args.target is None and "target" in config:
             args.target = config["target"]
-        for key in ("strict", "pure", "no_tco", "no_wrap_types"):
+        for key in ("strict", "pure", "no_tco", "no_wrap_types", "no_infer_variance"):
             if config.get(key):
                 setattr(args, key, True)
 
@@ -320,6 +326,10 @@ class Command(object):
                         default_settings["pure"] = True
                     if args.target is not None:
                         default_settings["target"] = args.target
+                    if args.pyright:
+                        default_settings["pyright"] = True
+                    if args.mypy is not None:
+                        default_settings["mypy"] = True
                     start_language_server(default_settings=default_settings)
                 else:
                     from coconut.lsp.mcp import serve_mcp
@@ -432,6 +442,8 @@ class Command(object):
                 no_tco=args.no_tco,
                 no_wrap=args.no_wrap_types,
                 pure=args.pure,
+                # MyPy doesn't support infer_variance in TypeVars
+                infer_variance=not (args.no_infer_variance or args.mypy is not None),
             )
             if not self.using_jobs:
                 self.comp.warm_up(
@@ -512,7 +524,7 @@ class Command(object):
 
             # handle extra cli tasks
             if args.code is not None:
-                self.execute(self.parse_block(args.code))
+                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True)
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
@@ -522,7 +534,7 @@ class Command(object):
                 logger.log("Reading piped input from stdin...")
                 read_stdin = sys.stdin.read()
                 if read_stdin:
-                    self.execute(self.parse_block(read_stdin))
+                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True)
                     got_stdin = True
             if args.interact or (
                 interact and not (
@@ -729,7 +741,9 @@ class Command(object):
                     logger.print(compiled)
                 if run:
                     if destpath is None:
-                        self.execute(compiled, path=codepath, allow_show=False)
+                        # run under a filename so that tracebacks show the compiled lines,
+                        #  just as they would if the compiled file had been written
+                        self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">")
                     else:
                         self.execute_file(destpath, argv_source_path=codepath)
                 if callback is not None:
@@ -950,13 +964,15 @@ class Command(object):
         )
         logger.show("(enter 'exit()' or press Ctrl-D to end)")
         self.start_running()
+        num_inputs = 0
         while self.running:
             try:
                 code = self.get_input()
                 if code:
                     compiled = self.handle_input(code)
                     if compiled:
-                        self.execute(compiled, use_eval=None)
+                        num_inputs += 1
+                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs))
             except KeyboardInterrupt:
                 logger.printerr("\nKeyboardInterrupt")
 
@@ -965,10 +981,28 @@ class Command(object):
         self.register_exit_code(exit_code)
         self.running = False
 
+    def should_indent(self, code):
+        """Determine whether the given interpreter input needs more lines."""
+        no_strs_code = self.comp.remove_strs(code)
+        # (the strings can't be removed if there's an unclosed string)
+        return no_strs_code is None or should_indent(no_strs_code)
+
+    def may_be_complete(self, code):
+        """Determine whether the given multi-line interpreter input might be a complete
+        statement that, as in Python's interpreter, doesn't need a blank line to end it
+        (i.e. it doesn't need more lines and doesn't open a block)."""
+        no_strs_code = self.comp.remove_strs(code)
+        if no_strs_code is None or should_indent(no_strs_code) or paren_change(no_strs_code) < 0:
+            return False
+        return not any(
+            rem_comment(line).rstrip().endswith((":", "="))
+            for line in no_strs_code.splitlines()
+        )
+
     def handle_input(self, code):
         """Compile Coconut interpreter input."""
         if not self.prompt.multiline:
-            if not should_indent(code):
+            if not self.should_indent(code):
                 try:
                     return self.parse_block(code)
                 except CoconutException:
@@ -979,6 +1013,12 @@ class Command(object):
                     return None
                 elif line:
                     code += "\n" + line
+                    # e.g. a line that closes a string or parenthesis can complete a statement
+                    if self.may_be_complete(code):
+                        try:
+                            return self.parse_block(code)
+                        except CoconutException:
+                            pass
                 else:
                     break
         try:
@@ -987,8 +1027,10 @@ class Command(object):
             logger.print_exc()
         return None
 
-    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True):
-        """Execute compiled code."""
+    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None, register_errors=False):
+        """Execute compiled code.
+
+        If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1."""
         self.check_runner()
         if compiled is not None:
 
@@ -1006,7 +1048,14 @@ class Command(object):
             else:  # header is included
                 compiled = rem_encoding(compiled)
 
-            self.runner.run(compiled, use_eval=use_eval, path=path, all_errors_exit=path is not None)
+            self.runner.run(
+                compiled,
+                use_eval=use_eval,
+                path=path,
+                all_errors_exit=path is not None,
+                filename=filename,
+                on_error=self.register_exit_code if register_errors else None,
+            )
 
             self.run_type_checking(code=self.runner.was_run_code())
 
@@ -1139,7 +1188,9 @@ class Command(object):
         if self.pyright:
             if code is not None:
                 logger.warn("--pyright only works on files, not code snippets or at the interpreter (use --mypy instead)")
-            if paths:
+            if paths and self.type_checking_version.startswith("2"):
+                logger.warn("Pyright can't type check Python 2 code; skipping --pyright for --target " + self.comp.target)
+            elif paths:
                 try:
                     from pyright import run as pyright_run
                 except ImportError:
@@ -1147,8 +1198,12 @@ class Command(object):
                         "coconut --pyright requires Pyright",
                         extra="run '{python} -m pip install coconut[pyright]' to fix".format(python=sys.executable),
                     )
-                args = ["--project", pyright_config_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
-                result = pyright_run(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                project_file = self.make_pyright_project_file(paths)
+                try:
+                    args = ["--project", project_file, "--pythonversion", self.type_checking_version, "--outputjson"] + list(paths)
+                    result = pyright_run(*args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                finally:
+                    os.remove(project_file)
                 logger.log("[Pyright:out]", result.stdout)
                 try:
                     diagnostics = json.loads(result.stdout)["generalDiagnostics"]
@@ -1173,6 +1228,31 @@ class Command(object):
                             self.register_exit_code(errmsg="Pyright error")
                         else:
                             logger.print(msg)
+
+    def make_pyright_project_file(self, paths):
+        """Write a Pyright configuration file for type checking the given paths.
+
+        Pyright resolves imports from the directory of its configuration file, so, as MyPy does,
+        this adds the root of the package that each path is in (or its directory, if it's not
+        in a package) to the extraPaths of the configuration in pyright_config_file."""
+        with univ_open(pyright_config_file, "r") as config_file:
+            config = json.load(config_file)
+        config_dir = os.path.dirname(pyright_config_file)
+        extra_paths = [os.path.join(config_dir, path) for path in config.get("extraPaths", [])]
+        for path in paths:
+            root = os.path.abspath(path)
+            if not os.path.isdir(root):
+                root = os.path.dirname(root)
+            while os.path.isfile(os.path.join(root, "__init__.py")) and os.path.dirname(root) != root:
+                root = os.path.dirname(root)
+            if root not in extra_paths:
+                extra_paths.append(root)
+        config["extraPaths"] = extra_paths
+        # (in the same directory, so that any other relative paths in the configuration still work)
+        fd, project_file = tempfile.mkstemp(prefix=".coconut_pyrightconfig_", suffix=".json", dir=config_dir)
+        with os.fdopen(fd, "w") as project:
+            json.dump(config, project, indent=tabideal)
+        return project_file
 
     def filter_unused_ignore_reports(self, reports, compiled_lines_cache):
         """Get the type checker reports of unused type: ignore comments that are worth showing.
@@ -1332,12 +1412,28 @@ class Command(object):
             return []
 
     def get_jupyter_kernels(self, jupyter):
-        """Get the currently installed Jupyter kernels."""
+        """Get the currently installed Jupyter kernels, updating any Coconut kernels that need it."""
         raw_kernel_list = run_cmd(jupyter + ["kernelspec", "list"], show_output=False, raise_errs=False)
 
         kernel_list = []
         for line in raw_kernel_list.splitlines():
-            kernel_list.append(line.split()[0])
+            name_and_dir = line.split(None, 1)
+            if not name_and_dir:
+                continue
+            name = name_and_dir[0]
+            kernel_list.append(name)
+            # kernels installed by older versions of Coconut launch the kernel with -m, which lets
+            #  a coconut package in a notebook's directory run instead, so update them in place
+            #  (wherever they are, since a kernel in the user's directory takes precedence)
+            if len(name_and_dir) == 2 and (name == icoconut_custom_kernel_name or name in icoconut_default_kernel_names):
+                kernel_file = os.path.join(name_and_dir[1].strip(), "kernel.json")
+                try:
+                    updated = update_old_kernel_file(kernel_file)
+                except (IOError, OSError):
+                    logger.warn("failed to update outdated Jupyter kernel {name!r} at {file!r}; reinstall it with 'coconut --jupyter install'".format(name=name, file=kernel_file))
+                else:
+                    if updated:
+                        logger.show_sig("Updated outdated Jupyter kernel {name!r}.".format(name=name))
         return kernel_list
 
     def get_jupyter_command(self):
@@ -1403,7 +1499,7 @@ class Command(object):
             else:
                 ver = "2" if PY2 else "3"
                 try:
-                    self.run_silent_cmd(["python" + ver, "-m", "coconut.main", "--version"])
+                    self.run_silent_cmd(python_module_argv("python" + ver, "coconut.main") + ["--version"])
                 except CalledProcessError:
                     kernel = "coconut_py"
                 else:

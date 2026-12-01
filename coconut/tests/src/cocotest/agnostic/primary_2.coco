@@ -136,15 +136,15 @@ def primary_test_2() -> bool:
     assert cartesian_product((1, 2), (3, 4), repeat=0) |> list == [()]
     assert (a=1, b=2)[1] == 2
     obj = object()
-    assert_raises((def -> obj.abc = 123), AttributeError)
+    assert_raises((def -> obj.abc = 123), AttributeError)  # pyright: ignore[reportAttributeAccessIssue]
     hardref = map((.+1), [1,2,3])
     assert weakref.ref(hardref)() |> list == [2, 3, 4]  # type: ignore
     match data tuple(1, 2) in (1, 2, 3):
         assert False
     data TestDefaultMatching(x="x default", y="y default")
-    TestDefaultMatching(got_x) = TestDefaultMatching(1)
+    TestDefaultMatching(got_x) = TestDefaultMatching(1)  # pyright: ignore[reportArgumentType]
     assert got_x == 1
-    TestDefaultMatching(y=got_y) = TestDefaultMatching(y=10)
+    TestDefaultMatching(y=got_y) = TestDefaultMatching(y=10)  # pyright: ignore[reportArgumentType]
     assert got_y == 10
     TestDefaultMatching() = TestDefaultMatching()
     data HasStar(x, y, *zs)
@@ -164,9 +164,9 @@ def primary_test_2() -> bool:
     HasStarAndDef(1, "y") = HasStarAndDef(1)
     HasStarAndDef(1) = HasStarAndDef(1)
     HasStarAndDef(x=1) = HasStarAndDef(1)
-    HasStarAndDef(1, 2, 3, zs=(3,)) = HasStarAndDef(1, 2, 3)
-    HasStarAndDef(1, y=2) = HasStarAndDef(1, 2)
-    match HasStarAndDef(x, y) in HasStarAndDef(1, 2, 3):
+    HasStarAndDef(1, 2, 3, zs=(3,)) = HasStarAndDef(1, 2, 3)  # pyright: ignore[reportArgumentType]
+    HasStarAndDef(1, y=2) = HasStarAndDef(1, 2)  # pyright: ignore[reportArgumentType]
+    match HasStarAndDef(x, y) in HasStarAndDef(1, 2, 3):  # pyright: ignore[reportArgumentType]
         assert False
 
     assert (.+1) <?| None is None
@@ -179,7 +179,7 @@ def primary_test_2() -> bool:
     optx = (.+1)
     optx <?|= 5
     assert optx == 6
-    assert (+) <*?| None is None
+    assert (+) <*?| None is None  # pyright: ignore[reportGeneralTypeIssues]
     assert (+) <*?| (3, 4) == 7
     assert (<*?|)((+), None) is None
     assert (<*?|)((+), (3, 4)) == 7
@@ -297,6 +297,11 @@ def primary_test_2() -> bool:
     assert {**{1: 0, 3: 0}, 2: 0}.keys() |> tuple == (1, 3, 2) == {**dict([(1, 1), (3, 2), (2, 3)])}.keys() |> tuple
     assert a_dict == {1: 1, 2: 3, 3: 2}
     assert {1: 1} |> str == "{1: 1}" == {1: 1} |> repr
+    return primary_test_2_part_2()
+
+
+def primary_test_2_part_2() -> bool:
+    """Basic no-dependency tests (2/2) (part 2 of 5)."""
     assert py_dict `issubclass` dict
     assert py_dict() `isinstance` dict
     assert {5:0, 3:0, **{2:0, 6:0}, 8:0}.keys() |> tuple == (5, 3, 2, 6, 8)
@@ -329,7 +334,7 @@ def primary_test_2() -> bool:
     n = [0]
     assert n[0] == 0
     assert_raises(-> m{{1:2,2:3}}, TypeError)
-    assert_raises((def -> from typing import blah), ImportError)  # NOQA
+    assert_raises((def -> from typing import blah), ImportError)  # NOQA  # pyright: ignore[reportAttributeAccessIssue]
     assert type(m{1, 2}) is multiset
     assert multiset(collections.Counter({1: 1, 2: 1})) `typed_eq` m{1, 2}
     assert +m{-1, 1} `typed_eq` m{-1, 1}
@@ -338,7 +343,7 @@ def primary_test_2() -> bool:
     assert m{1, 1, 2} | m{1, 3} `typed_eq` m{1, 1, 2, 3}
     assert m{1, 1, 2} & m{1, 3} `typed_eq` m{1}
     assert m{1, 1, 2} - m{1, 3} `typed_eq` m{1, 2}
-    assert (.+1) `and_then` (.*2) `and_then_await` (./3) |> repr == "<built-in function add>$(?, 1) `and_then` <built-in function mul>$(?, 2) `and_then_await` <built-in function truediv>$(?, 3)"
+    assert (.+1) `and_then` (.*2) `and_then_await` (./3) |> repr == repr((+)) + "$(?, 1) `and_then` " + repr((*)) + "$(?, 2) `and_then_await` " + repr((/)) + "$(?, 3)"
     assert 5.5⏨3 == 5.5 * 10**3
     assert (x => x)(5) == 5 == (def x => x)(5)
     assert (=> _)(5) == 5 == (def => _)(5)
@@ -372,6 +377,11 @@ def primary_test_2() -> bool:
             def g() = x where:
                 x = 5
     assert nested()()() == 5
+    def uses_outer_where() = a + b where:
+        a = 1
+        b = c where:
+            c = a + 1
+    assert uses_outer_where() == 3
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)
@@ -445,7 +455,7 @@ def primary_test_2() -> bool:
     assert_raises(-> "a" 10, TypeError)
     assert (,) ↤* (1, 2, 3) == (1, 2, 3)
     assert (,) ↤? None is None
-    assert (,) ↤*? None is None
+    assert (,) ↤*? None is None  # pyright: ignore[reportGeneralTypeIssues]
     assert '''\u2029'''!='''\n'''
     assert b"a" `isinstance` bytes
     assert b"a" `isinstance` py_bytes
@@ -512,7 +522,7 @@ def primary_test_2() -> bool:
         else:
             return (x, typed_memoized_func(1))
     assert typed_memoized_func(1.0) == (1.0, None)
-    assert typed_memoized_func(1.0)[0] |> type == float
+    assert typed_memoized_func(1.0)[0] |> type == float  # pyright: ignore[reportOptionalSubscript]
     @memoize(memoize.RECURSIVE, typed=True)
     def recursive_typed_memoized_func(x=None):
         if x is None:
@@ -530,6 +540,11 @@ def primary_test_2() -> bool:
         # repeat the same thing again now that my_match_err.str has been called
         assert process_map(ident, [my_match_err]) |> list |> str == str([my_match_err])
 
+    return primary_test_2_part_3()
+
+
+def primary_test_2_part_3() -> bool:
+    """Basic no-dependency tests (2/2) (part 3 of 5)."""
     # final variable tests - valid cases
     # 1. Simple final declaration
     final final_x = 1
@@ -765,6 +780,11 @@ def primary_test_2() -> bool:
     lazy from coconut_nonexistent_test_module4.submodule import missing as lazy_missing2
     assert_raises((def => lazy_missing2.attr = 1), ImportError)
     # lazy from-imports resolve to the real object at the reference site (#890)
+    return primary_test_2_part_4()
+
+
+def primary_test_2_part_4() -> bool:
+    """Basic no-dependency tests (2/2) (part 4 of 5)."""
     import math as eager_math, json as eager_json, pickle, collections as eager_collections
     lazy from math import pi as lazy_pi
     assert float(lazy_pi) == eager_math.pi
@@ -1013,7 +1033,7 @@ def primary_test_2() -> bool:
         def meth(self) = 1
     class OverrideChild(OverrideBase):
         @override
-        def meth(self) = 2
+        def meth(self) = 2  # pyright: ignore[reportIncompatibleMethodOverride]
     assert OverrideChild().meth() == 2
     assert getattr(OverrideChild.meth, "__override__", False)
 
@@ -1128,8 +1148,16 @@ def primary_test_2() -> bool:
     assert tee(plus_threes)[1] is plus_threes
     assert map((+), doubles, plus_threes) |> list == [1, 5, 10, 17]
 
+    return primary_test_2_part_5()
+
+
+def primary_test_2_part_5() -> bool:
+    """Basic no-dependency tests (2/2) (part 5 of 5)."""
+    # (local imports from earlier in primary_test_2)
+    import \pickle
+    from copy import \copy
     # unfold
-    digits = unfold$(n => None if n == 0 else (n % 10, n // 10))
+    digits = unfold$(n => None if n == 0 else (n % 10, n // 10))  # pyright: ignore[reportOperatorIssue]
     digits_1234 = digits(1234)
     assert digits_1234 |> list == [4, 3, 2, 1] == digits_1234 |> list
     assert digits_1234.seed == 1234 and digits_1234.func(12) == (2, 1)
@@ -1241,7 +1269,7 @@ cd' == b"abcd"
     nested_ls = [0]
     [nested_ls][0][0] = 5
     assert nested_ls == [5]
-    assert_raises((def -> "a".__class__ = AttrHolder), TypeError)
+    assert_raises((def -> "a".__class__ = AttrHolder), TypeError)  # pyright: ignore[reportAttributeAccessIssue]
     empty_gen = (i for i in [1, 2] if i > 2)
     [] = empty_gen
     assert_raises((def -> [] = (i for i in [1])), ValueError)
@@ -1254,9 +1282,87 @@ cd' == b"abcd"
     assert f"{1+2 = # a comment
     }" == "1+2 = \n    3"
     del_a = del_b = del_c = 1
-    del (del_a, [del_b]), del_c
+    del (del_a, [del_b]), del_c  # pyright: ignore[reportGeneralTypeIssues]
     assert "del_a" not in locals() and "del_c" not in locals()
     def args_and_kwargs(*args, **kwargs) = (args, kwargs)
     assert args_and_kwargs(1, b=2, *[3, 4], c=5) == ((1, 3, 4), {"b": 2, "c": 5})
+    # exception classes added in newer Pythons exist on every Python (#584)
+    try:
+        import coconut_test_module_that_does_not_exist  # NOQA
+    except ModuleNotFoundError:
+        missing_module_caught = True
+    else:
+        missing_module_caught = False
+    assert missing_module_caught
+    try:
+        open("coconut_test_file_that_does_not_exist.txt")
+    except FileNotFoundError:
+        missing_file_caught = True
+    else:
+        missing_file_caught = False
+    assert missing_file_caught
+    for os_error in (BlockingIOError, ChildProcessError, ConnectionError, FileExistsError, FileNotFoundError, InterruptedError, IsADirectoryError, NotADirectoryError, PermissionError, ProcessLookupError, TimeoutError):
+        assert issubclass(os_error, EnvironmentError), os_error
+    for connection_error in (BrokenPipeError, ConnectionAbortedError, ConnectionRefusedError, ConnectionResetError):
+        assert issubclass(connection_error, ConnectionError), connection_error
+    assert issubclass(RecursionError, RuntimeError)
+    assert issubclass(PythonFinalizationError, RuntimeError)
+    assert issubclass(StopAsyncIteration, Exception)
+    assert issubclass(ResourceWarning, Warning)
+    assert issubclass(EncodingWarning, Warning)
+    # operator definition syntax for Python operators defines their magic methods (#675)
+    data OpVec(x, y):
+        def self + other = OpVec(self.x + other.x, self.y + other.y)
+        def self - other = OpVec(self.x - other.x, self.y - other.y)
+        def -self = OpVec(-self.x, -self.y)
+        def +self = self
+        def ~self = OpVec(self.y, self.x)
+        def self * k:
+            return OpVec(self.x * k, self.y * k)
+        def self @ (other: OpVec) -> int = self.x * other.x + self.y * other.y
+        def self / k = OpVec(self.x / k, self.y / k)
+        def self // k = OpVec(self.x // k, self.y // k)
+        def self % k = OpVec(self.x % k, self.y % k)
+        def self << k = OpVec(self.x << k, self.y << k)
+        def self >> k = OpVec(self.x >> k, self.y >> k)
+        def self & other = OpVec(self.x & other.x, self.y & other.y)
+        def self | other = OpVec(self.x | other.x, self.y | other.y)
+        def self ^ other = OpVec(self.x ^ other.x, self.y ^ other.y)
+        def self < other = self @ self < other @ other
+        def self <= other = self @ self <= other @ other
+        def self > other = self @ self > other @ other
+        def self >= other = self @ self >= other @ other
+        match def self ** (int(n)) if n >= 0:
+            return OpVec(self.x ** n, self.y ** n)
+        addpattern def self ** (float()):
+            return "float power"
+    op_a, op_b = OpVec(1, 2), OpVec(3, 4)
+    assert op_a + op_b == OpVec(4, 6)
+    assert op_b - op_a == OpVec(2, 2)
+    assert -op_a == OpVec(-1, -2)
+    assert +op_a is op_a
+    assert ~op_a == OpVec(2, 1)
+    assert op_a * 3 == OpVec(3, 6)
+    assert op_a @ op_b == 11
+    assert op_b / 2 == OpVec(1.5, 2.0)
+    assert op_b // 2 == OpVec(1, 2)
+    assert op_b % 3 == OpVec(0, 1)
+    assert op_a << 1 == OpVec(2, 4)
+    assert op_b >> 1 == OpVec(1, 2)
+    assert op_a & op_b == OpVec(1, 0)
+    assert op_a | op_b == OpVec(3, 6)
+    assert op_a ^ op_b == OpVec(2, 6)
+    assert op_a < op_b and op_a <= op_b and op_b > op_a and op_b >= op_a
+    assert op_a ** 2 == OpVec(1, 4)
+    assert op_a ** 0.5 == "float power"
+    class OpBox:
+        def __init__(self, value):
+            self.value = value
+        def self == other = isinstance(other, OpBox) and self.value == other.value
+        def self != other = not (self == other)
+        __hash__ = None  # type: ignore
+    assert OpBox(1) == OpBox(1)
+    assert OpBox(1) != OpBox(2)
+    assert OpVec.__add__.__name__ == "__add__"
 
     return True

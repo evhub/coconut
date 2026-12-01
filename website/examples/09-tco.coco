@@ -1,0 +1,8 @@
+# title: Tail call optimization
+# blurb: Recursive functions don't run out of stack.
+def sum_to(n, total=0):
+    if n == 0:
+        return total
+    return sum_to(n - 1, total + n)
+
+sum_to(100_000) |> print

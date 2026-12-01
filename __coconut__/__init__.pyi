@@ -210,14 +210,7 @@ py_breakpoint = breakpoint
 py_min = _builtins.min
 py_max = _builtins.max
 
-# all py_ functions, but not py_ types, go here
-chr = _builtins.chr
-hex = _builtins.hex
-input = _builtins.input
-oct = _builtins.oct
-open = _builtins.open
-print = _builtins.print
-range = _builtins.range
+# the built-ins that the header reassigns on some Python 3 version (others aren't defined by the header at all)
 min = _builtins.min
 max = _builtins.max
 
@@ -1341,6 +1334,16 @@ def _coconut_lazy_annotate_namespace(
     closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
     string_annotations: bool = False,
 ) -> None: ...
+
+
+def _coconut_type_alias(
+    name: _t.Text,
+    source: _t.Text,
+    globals: _t.Dict[_t.Text, _t.Any],
+    classdict: _t.Optional[_t.Mapping[_t.Text, _t.Any]] = None,
+    closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
+    type_params: _t.Tuple[_t.Any, ...] = (),
+) -> _t.Any: ...
 
 
 class _coconut_complex_partial(_t.Generic[_T]):

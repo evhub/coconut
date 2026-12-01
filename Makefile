@@ -1,10 +1,11 @@
 # the main test command to use when developing rapidly
+#  (type checks with Pyright; use test-mypy to type check with MyPy instead, which CI also does)
 .PHONY: test
-test: test-mypy
+test: test-pyright
 
 # same as test, but for testing only changes to the tests
 .PHONY: test-tests
-test-tests: test-mypy-tests
+test-tests: test-pyright-tests
 
 .PHONY: dev
 dev: clean setup
@@ -131,6 +132,15 @@ test-pypy3: clean
 	pypy3 ./coconut/tests/dest/runner.py
 	pypy3 ./coconut/tests/dest/extras.py
 
+# compiles the tests with python and runs the compiled tests with GraalPy
+# (python should be the same Python version as graalpy, which also needs
+# pytest and the runtime backports: pytest typing_extensions tstr async_generator anyio)
+.PHONY: test-graalpy
+test-graalpy: export COCONUT_USE_COLOR=TRUE
+test-graalpy: clean
+	python ./coconut/tests --strict --keep-lines --force
+	graalpy ./coconut/tests/dest/runner.py
+
 # same as test-univ but reverses any ofs
 .PHONY: test-any-of
 test-any-of: export COCONUT_ADAPTIVE_ANY_OF=TRUE
@@ -166,6 +176,14 @@ test-mypy-tests: clean-no-tests
 test-pyright: export COCONUT_USE_COLOR=TRUE
 test-pyright: clean
 	python ./coconut/tests --strict --keep-lines --force --target sys --no-cache --pyright
+	python ./coconut/tests/dest/runner.py
+	python ./coconut/tests/dest/extras.py
+
+# same as test-pyright but doesn't use --force
+.PHONY: test-pyright-tests
+test-pyright-tests: export COCONUT_USE_COLOR=TRUE
+test-pyright-tests: clean-no-tests
+	python ./coconut/tests --strict --keep-lines --target sys --pyright
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py
 

@@ -45,6 +45,7 @@ DEFAULT_SETTINGS = {
     "strict": False,
     "pure": False,
     "lint": True,
+    "pyright": False,
     "mypy": False,
 }
 
@@ -78,7 +79,7 @@ def project_settings(settings, path, explicit=()):
     new = dict(settings)
     if "target" in config and "target" not in explicit:
         new["target"] = config["target"]
-    for key in ("strict", "pure"):
+    for key in ("strict", "pure", "no_infer_variance"):
         if config.get(key):
             new[key] = True
     return new, []
@@ -117,9 +118,10 @@ def _set_incremental(code):
 def _setup(settings):
     global _current_setup
     from coconut.api import setup
-    key = (str(settings.get("target") or "sys"), bool(settings.get("strict")), bool(settings.get("pure")))
+    # MyPy doesn't support infer_variance in TypeVars, so leave it out when type checking with MyPy
+    key = (str(settings.get("target") or "sys"), bool(settings.get("strict")), bool(settings.get("pure")), not (settings.get("mypy") or settings.get("no_infer_variance")))
     if key != _current_setup:
-        setup(target=key[0], strict=key[1], pure=key[2], line_numbers=True, keep_lines=False, no_wrap=True, minify=False)
+        setup(target=key[0], strict=key[1], pure=key[2], infer_variance=key[3], line_numbers=True, keep_lines=False, no_wrap=True, minify=False)
         _current_setup = key
 
 

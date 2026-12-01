@@ -101,6 +101,13 @@ def memoized_parse_block(code):
     return COMPILER.parse_block(code, keep_state=True)
 
 
+def should_indent_input(code):
+    """Determine whether the given input needs more lines (ignoring the contents of strings)."""
+    no_strs_code = COMPILER.remove_strs(code)
+    # (the strings can't be removed if there's an unclosed string)
+    return no_strs_code is None or should_indent(no_strs_code)
+
+
 def syntaxerr_memoized_parse_block(code):
     """Version of memoized_parse_block that raises SyntaxError without any __cause__."""
     syntax_err = None
@@ -202,7 +209,7 @@ if LOAD_MODULE:
                 Any other value means that it can."""
                 if replace_all(source, default_whitespace_chars, "").endswith("\n\n"):
                     return True
-                elif should_indent(source):
+                elif should_indent_input(source):
                     return None
                 elif "\n" in source.rstrip():
                     return None

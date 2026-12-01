@@ -1,8 +1,8 @@
 {
   "argv": [
     "python",
-    "-m",
-    "coconut.icoconut",
+    "-c",
+    "import sys; sys.path[:1] == [''] and sys.path.pop(0); import runpy; runpy.run_module('coconut.icoconut', run_name='__main__', alter_sys=True)",
     "-f",
     "{connection_file}"
   ],

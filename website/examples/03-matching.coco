@@ -1,0 +1,12 @@
+# title: Pattern matching
+# blurb: Python's <code>match</code> on every Python version, plus match expressions, destructuring assignment, and pattern-matching functions.
+def describe(point) = match point:
+    case (0, 0): "the origin"
+    case (x, 0): f"on the x-axis at {x}"
+    case (0, y): f"on the y-axis at {y}"
+    case (x, y): f"at ({x}, {y})"
+
+(3, 0) |> describe |> print
+
+[first] + rest = [1, 2, 3]
+print(first, rest)

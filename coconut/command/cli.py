@@ -208,6 +208,12 @@ arguments.add_argument(
 )
 
 arguments.add_argument(
+    "--no-infer-variance", "--noinfervariance",
+    action="store_true",
+    help="compile type parameters to TypeVars without infer_variance=True on targets below 3.12, for type checkers that don't support it (implied by --mypy)",
+)
+
+arguments.add_argument(
     "-c", "--code",
     metavar="code",
     type=str,

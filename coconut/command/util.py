@@ -26,6 +26,7 @@ import subprocess
 import shutil
 import threading
 import json
+import linecache
 from select import select
 from contextlib import contextmanager
 from functools import partial
@@ -221,17 +222,33 @@ def rem_encoding(code):
     return "\n".join(new_lines)
 
 
-def interpret(code, in_vars):
+def compile_with_filename(code, filename, mode="exec"):
+    """Compile the given Python code under the given filename, registering it
+    with linecache so that tracebacks can show its lines."""
+    # (on Python 2, compile needs the filename to be a native str)
+    if not isinstance(filename, py_str):
+        filename = filename.encode(sys.getfilesystemencoding() or "utf-8")
+    # (an mtime of None stops linecache.checkcache from clearing the entry)
+    linecache.cache[filename] = (len(code), None, code.splitlines(True), filename)
+    return compile(code, filename, mode)
+
+
+def interpret(code, in_vars, filename=None):
     """Try to evaluate the given code, otherwise execute it."""
+    # only a SyntaxError from compiling the code (not one raised by running it) means it isn't an expression
     try:
-        result = eval(code, in_vars)
+        if filename is None:
+            eval_code = compile(code, "<string>", "eval")
+        else:
+            eval_code = compile_with_filename(code, filename, "eval")
     except SyntaxError:
         pass  # exec code outside of exception context
     else:
+        result = eval(eval_code, in_vars)
         if result is not None:
             logger.print(ascii(result))
         return result  # don't also exec code
-    _coconut_exec(code, in_vars)
+    _coconut_exec(code if filename is None else compile_with_filename(code, filename), in_vars)
 
 
 @contextmanager
@@ -880,10 +897,10 @@ class Runner(object):
         return init_vars
 
     @contextmanager
-    def using_main_module(self):
-        """Install our __main__ module in sys.modules while running code in it."""
+    def using_main_module(self, main_module=None):
+        """Install our __main__ module (or the given one) in sys.modules while running code in it."""
         old_main = sys.modules.get("__main__")
-        sys.modules["__main__"] = self.main_module
+        sys.modules["__main__"] = self.main_module if main_module is None else main_module
         try:
             yield
         finally:
@@ -908,7 +925,7 @@ class Runner(object):
                     self.vars[var] = static_val
 
     @contextmanager
-    def handling_errors(self, all_errors_exit=False):
+    def handling_errors(self, all_errors_exit=False, on_error=None):
         """Handle execution errors."""
         try:
             yield
@@ -923,6 +940,8 @@ class Runner(object):
             logger.print_exception(etype, value, tb)
             if all_errors_exit:
                 self.exit(1)
+            elif on_error is not None:
+                on_error()
 
     def update_vars(self, global_vars, ignore_vars=None):
         """Add Coconut built-ins to given vars."""
@@ -934,25 +953,38 @@ class Runner(object):
             update_vars = self.vars
         global_vars.update(update_vars)
 
-    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True):
-        """Execute Python code."""
+    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None):
+        """Execute Python code.
+
+        If filename is given, the code is run under that filename (instead of <string>),
+        such that tracebacks show its lines. If on_error is given, it's called after
+        any error that doesn't exit."""
         if use_eval is None:
-            run_func = interpret
+            run_func = partial(interpret, filename=filename)
         elif use_eval:
             run_func = eval
         else:
             run_func = _coconut_exec
-        logger.log("Running {func}()...".format(func=getattr(run_func, "__name__", run_func)))
+        logger.log("Running {func}()...".format(func="interpret" if use_eval is None else getattr(run_func, "__name__", run_func)))
         start_time = get_clock_time()
         result = None
-        with self.handling_errors(all_errors_exit):
+        with self.handling_errors(all_errors_exit, on_error):
+            if filename is None or use_eval is None:
+                run_code = code
+            else:
+                run_code = compile_with_filename(code, filename, "eval" if use_eval else "exec")
             if path is None:
                 with self.using_main_module():
-                    result = run_func(code, self.vars)
+                    result = run_func(run_code, self.vars)
             else:
-                use_vars = self.build_vars(path)
+                # run the file in its own __main__ module, so that, as with code run in
+                #  ours, things defined in it can be pickled (e.g. for process_map)
+                path_module = types.ModuleType(py_str("__main__"))
+                use_vars = path_module.__dict__
+                use_vars.update(self.build_vars(path))
                 try:
-                    result = run_func(code, use_vars)
+                    with self.using_main_module(path_module):
+                        result = run_func(run_code, use_vars)
                 finally:
                     self.vars.update(use_vars)
             if store:

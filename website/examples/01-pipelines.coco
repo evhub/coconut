@@ -1,0 +1,11 @@
+# title: Pipelines
+# blurb: Write data transformations in the order they happen.
+"hello, world!" |> print
+
+(
+    range(10)
+    |> filter$(x => x % 2 == 0)
+    |> map$(.**2)
+    |> list
+    |> print
+)

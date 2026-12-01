@@ -32,6 +32,8 @@ import sys
 import threading
 import traceback
 
+from coconut.util import python_module_argv
+
 
 def worker_main():
     out = sys.stdout
@@ -116,7 +118,8 @@ class WorkerClient(object):
 
     def _start(self):
         self.proc = subprocess.Popen(
-            [self.python, "-u", "-m", "coconut.lsp.worker"],
+            # (not with -m, since the server's working directory, often the workspace, mustn't be on sys.path)
+            python_module_argv(self.python, "coconut.lsp.worker", ["-u"]),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=sys.stderr,
