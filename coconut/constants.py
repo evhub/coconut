@@ -1179,13 +1179,19 @@ all_reqs = {
     "jupytext": (
         ("jupytext", "py3"),
     ),
+    # (every requirement here has to be installable on every Python its marker allows, since otherwise
+    #  pip silently installs an old version of Coconut whose requirements it can install instead)
     "mypy": (
-        "mypy[python2]",
+        ("mypy[python2]", "py>=310"),
+        # (no version of MyPy runs on Python < 3.7)
+        ("mypy[python2]", "py==39"),
+        ("mypy[python2]", "py==38"),
+        ("mypy[python2]", "py==37"),
         "types-backports",
         ("typing", "py<35"),
     ),
     "pyright": (
-        "pyright",
+        ("pyright", "py37"),
         "types-backports",
         ("typing", "py<35"),
     ),
@@ -1252,7 +1258,7 @@ unpinned_min_versions = {
     "myst-parser": (5,),
     "sphinxcontrib_applehelp": (2,),
     "sphinxcontrib_htmlhelp": (2,),
-    "pyright": (1, 1),
+    ("pyright", "py37"): (1, 1),
     ("pyflakes", "py>=39"): (3, 2),
     ("jupyter-console", "py>=37"): (6, 6),
     ("typing", "py<35"): (3, 10),
@@ -1267,11 +1273,15 @@ unpinned_min_versions = {
     "py-spy": (0, 4),
     # whenever this is upgraded, it means we also need to add the new stuff to new_to_old_stdlib
     ("typing_extensions", "py>=39"): (4, 16),
-    # if this breaks, instead of making it version-specific, just change the MYPY flag above
-    "mypy[python2]": (2, 4),
+    # (Coconut's own MyPy tests only run where the MYPY flag above is set, which is only on Python 3.10+)
+    ("mypy[python2]", "py>=310"): (2, 4),
 }
 
 pinned_min_versions = {
+    # don't upgrade these; they're the last versions of MyPy that support these versions of Python
+    ("mypy[python2]", "py==39"): (1, 19),
+    ("mypy[python2]", "py==38"): (1, 14),
+    ("mypy[python2]", "py==37"): (1, 4),
     # don't upgrade this; it breaks myst-parser
     "sphinx": (8,),
     # don't upgrade this; some extensions implicitly require numpy<2
