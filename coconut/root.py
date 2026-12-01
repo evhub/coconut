@@ -23,7 +23,7 @@ import sys as _coconut_sys
 # VERSION:
 # -----------------------------------------------------------------------------------------------------------------------
 
-VERSION = "3.4.0"
+VERSION = "3.3.1"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
 DEVELOP = False
