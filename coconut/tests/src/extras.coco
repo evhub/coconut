@@ -968,11 +968,38 @@ line 6''')
     # case def exhaustiveness checks have to handle annotations the same way the case def's type signatures do
     case_def_35 = parse("case def f:\n    type(x: int, y: str) -> int\n    case(int(n), _) = n\n", "lenient")
     assert "match_must_handle_case_data" in case_def_35 and "add_code_before" not in case_def_35
-    assert_raises(-> parse("""async def agen():
-    yield from range(5)"""), CoconutSyntaxError, err_has="async generator")
+    # PEP 828 yield from in async generators uses the async_generator backport's yield_from_ on 3.5
+    assert "await _coconut.async_generator.yield_from_(range(5))" in parse("""async def agen():
+    yield from range(5)""")
+    assert "x = (await _coconut.async_generator.yield_from_(g()))" in parse("""async def agen(g):
+    x = yield from g()
+    return x""")
 
     setup(line_numbers=False, target="3.6")
     assert parse("def f(*, x=None) = x")
+    # PEP 828 yield from in async generators is a loop over _coconut_async_yield_from below 3.16,
+    #  and returning values needs _coconut_returning_async_gen
+    yield_from_agen = parse("""async def agen(g):
+    yield from g()""", "block")
+    assert "_coconut_async_yield_from(g())" in yield_from_agen
+    assert "yield from" not in yield_from_agen
+    assert "_coconut_returning_async_gen" not in yield_from_agen
+    returning_agen = parse("""async def agen(g):
+    x = yield from g()
+    if x: return x
+    yield x""", "block")
+    assert "@_coconut_returning_async_gen\nasync def agen(g):" in returning_agen
+    assert "x = _coconut_async_yield_from_0.result" in returning_agen
+    assert "yield _coconut_async_gen_return((x)); return" in returning_agen
+    # yield from only delegates asynchronously in the async generator itself
+    assert "yield from range(3)" in parse("""async def agen():
+    def gen():
+        yield from range(3)
+    yield gen""", "block")
+    assert "(yield from range(3))" in parse("""async def agen():
+    yield lambda: (yield from range(3))""", "block")
+    # (coroutines can already return values)
+    assert "_coconut_async_gen_return" not in parse("async def f():\n    return 1", "block")
     # below 3.8, None-aware operators on anything but a name are compiled to lambdas, which can't contain await or yield
     assert "lambda _coconut_x" in parse("x = f()?.y", "block")
     assert "lambda _coconut_x" not in parse("x = f?.y", "block")

@@ -9,6 +9,102 @@ def get_annotated_global() -> int:
     return annotated_global  # pyright: ignore[reportUnboundVariable]
 
 
+# PEP 828: yield from and returning values in async generators (backported below Python 3.16)
+pep828_log = []
+
+async def pep828_ints(xs):
+    for x in xs:
+        yield x
+
+async def pep828_inner():
+    sent = yield 1
+    assert sent is None
+    sent = yield 2
+    assert sent == "sent"
+    return "inner"
+
+async def pep828_outer():
+    result = yield from pep828_inner()
+    yield result
+    yield from pep828_ints([3, 4])
+    return "outer " + result
+
+async def pep828_catcher():
+    try:
+        yield 1
+    except ValueError as err:
+        return "caught " + str(err)
+    finally:
+        pep828_log.append("catcher finally")
+
+async def pep828_closer():
+    try:
+        yield 1
+        yield 2
+    finally:
+        pep828_log.append("closer closed")
+
+async def pep828_delegate_to(agen):
+    got = yield from agen
+    pep828_log.append("delegated")
+    return got
+
+async def pep828_finally_yields():
+    try:
+        return 10
+    finally:
+        yield "finally"
+
+async def pep828_expr_yield_from():
+    x = [(yield from pep828_ints([1])), (yield from pep828_delegate_to(pep828_catcher()))]
+    if x[1] is None: return x
+    else: return None
+
+match async def pep828_match([x, y]):
+    yield from pep828_ints([x])
+    return y
+
+async def pep828_collect(agen):
+    items = []
+    while True:
+        try:
+            items.append(await agen.__anext__())
+        except StopAsyncIteration as err:
+            return items, getattr(err, "value", None)
+
+async def pep828_test():
+    agen = pep828_outer()
+    assert await agen.__anext__() == 1
+    assert await agen.__anext__() == 2
+    assert await agen.asend("sent") == "inner"
+    assert await pep828_collect(agen) == ([3, 4], "outer inner")
+    # once a returning async generator is done, it's just done
+    assert await pep828_collect(agen) == ([], None)
+
+    agen = pep828_delegate_to(pep828_catcher())
+    assert await agen.__anext__() == 1
+    try:
+        await agen.athrow(ValueError("boom"))
+    except StopAsyncIteration as err:
+        assert getattr(err, "value", None) == "caught boom"
+    else:
+        assert False
+    assert pep828_log == ["catcher finally", "delegated"]
+
+    agen = pep828_delegate_to(pep828_closer())
+    assert await agen.__anext__() == 1
+    await agen.aclose()
+    assert pep828_log == ["catcher finally", "delegated", "closer closed"]
+
+    assert await pep828_collect(pep828_finally_yields()) == (["finally"], 10)
+    assert await pep828_collect(pep828_expr_yield_from()) == ([1, 1], [None, None])
+    assert await pep828_collect(pep828_match([1, 2])) == ([1], 2)
+    assert [x async for x in pep828_delegate_to(pep828_ints(range(3)))] == [0, 1, 2]
+    stmt_lambda = async def (xs) -> yield from pep828_ints(xs); return len(xs)
+    assert await pep828_collect(stmt_lambda([5, 6])) == ([5, 6], 2)
+    return True
+
+
 def py36_test() -> bool:
     """Performs Python-3.6-specific tests."""
     assert f"{[] |> len}" == "0"
@@ -83,6 +179,7 @@ def py36_test() -> bool:
             |> await
         ) == {0: 12, 2: 13}
     loop.run_until_complete(atest())
+    assert loop.run_until_complete(pep828_test())
 
     loop.close()
     assert get_annotated_global() == 10

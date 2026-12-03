@@ -913,7 +913,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.stmt_lambdef <<= handle_and_manage(
             cls.stmt_lambdef_ref,
             cls.method("stmt_lambdef_handle"),
-            cls.method("func_manage"),
+            cls.method("func_manage", is_stmt_lambda=True),
             include_in_packrat_context=False,
         )
         cls.decoratable_normal_funcdef_stmt <<= handle_and_manage(
@@ -925,8 +925,9 @@ class Compiler(Grammar, pickleable_obj):
         cls.decoratable_async_funcdef_stmt <<= handle_and_manage(
             cls.decoratable_async_funcdef_stmt_ref,
             cls.method("decoratable_funcdef_stmt_handle", is_async=True),
-            cls.method("func_manage"),
-            include_in_packrat_context=False,
+            cls.method("func_manage", is_async=True),
+            # yield from compiles differently in async functions
+            include_in_packrat_context=True,
         )
 
         # handle parsing_context for type aliases
@@ -1136,6 +1137,7 @@ class Compiler(Grammar, pickleable_obj):
             include_in_packrat_context=False,
         )
         cls.yield_from <<= attach(cls.yield_from_ref, cls.method("yield_from_handle"))
+        cls.yield_from_stmt <<= attach(cls.yield_from_stmt_ref, cls.method("yield_from_handle", is_stmt=True))
         cls.typedef <<= attach(cls.typedef_ref, cls.method("typedef_handle"))
         # handle parsing_context for type annotations (used to avoid lazy import reference resolution in them)
         cls.typedef_test <<= manage(
@@ -3058,7 +3060,11 @@ else:
                 func_until_level = level
 
             # search for yields if not in an inner function
-            if func_until_level is None and self.yield_regex.search(line):
+            if func_until_level is None and (
+                self.yield_regex.search(line)
+                # yield from in async generators on 3.5
+                or self.async_generator_yield_from_regex.search(line)
+            ):
                 return True
 
             level += ind_change(dedent)
@@ -3066,10 +3072,13 @@ else:
         return False
 
     def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False):
-        """Apply TCO, TRE, async, and generator return universalization to the given function."""
+        """Apply TCO, TRE, async, and generator return universalization to the given function.
+
+        Returns (func_code, whether TCO was done, whether TRE was done, whether an async generator returns a value)."""
         lines = []  # transformed lines
         tco = False  # whether tco was done
         tre = False  # whether tre was done
+        async_gen_returns_value = False  # whether an async generator returns a value
         level = 0  # indentation level
         disabled_until_level = None  # whether inside of a disabled block
         func_until_level = None  # whether inside of an inner function
@@ -3086,11 +3095,11 @@ else:
             and (not is_gen or self.target_info >= (3, 3))
             # don't transform async returns if they're supported
             and (not is_async or self.target_info >= (3, 5))
-            # don't transform async generators if they're supported
-            and (not (is_gen and is_async) or self.target_info >= (3, 6))
+            # don't transform async generators if they're supported (including returning values from them)
+            and (not (is_gen and is_async) or self.target_info >= (3, 16))
         ):
             func_code = "".join(raw_lines)
-            return func_code, tco, tre
+            return func_code, tco, tre, False
 
         # normalize_indent_markers is required for ..._until_level to work
         for line in normalize_indent_markers(raw_lines):
@@ -3126,22 +3135,20 @@ else:
             # attempt tco/tre/async universalization
             if disabled_until_level is None:
 
-                # disallow yield from in async generators
-                if is_async and is_gen and self.yield_from_regex.search(base):
-                    raise self.make_err(
-                        CoconutSyntaxError,
-                        "yield from not allowed in async generators",
-                        original,
-                        loc,
-                    )
-
                 # handle generator/async returns
                 if not normal_func and self.return_regex.match(base):
                     to_return = assert_remove_prefix(base, "return").strip()
                     if to_return:
                         to_return = "(" + to_return + ")"
+                    # returning values from async generators needs 3.16 (PEP 828), so below that
+                    #  (but above 3.5, where the async_generator backport supports it) yield the value
+                    #  to _coconut_returning_async_gen, which turns it into the StopAsyncIteration
+                    if is_async and is_gen and (3, 6) <= self.target_info < (3, 16) and to_return:
+                        line = indent + "yield _coconut_async_gen_return" + to_return + "; return" + comment + dedent
+                        async_gen_returns_value = True
+                        ret_err = None
                     # only use trollius Return when trollius is imported
-                    if is_async and self.target_info < (3, 4):
+                    elif is_async and self.target_info < (3, 4):
                         ret_err = "_coconut.asyncio_Return"
                     # for both coroutines and generators, use StopIteration if return isn't supported
                     #  (but bare returns are supported in generators on all versions, and raising
@@ -3202,7 +3209,7 @@ else:
             lines.append(line)
 
         func_code = "".join(lines)
-        return func_code, tco, tre
+        return func_code, tco, tre, async_gen_returns_value
 
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
@@ -3398,7 +3405,9 @@ else:
                 # raise StopIteration/Return will only work if we ensure it's a generator
                 force_gen = True
 
-            func_code, _, _ = self.transform_returns(original, loc, raw_lines, is_async=True, is_gen=is_gen)
+            func_code, _, _, async_gen_returns_value = self.transform_returns(original, loc, raw_lines, is_async=True, is_gen=is_gen)
+            if async_gen_returns_value:
+                decorators += "@_coconut_returning_async_gen\n"
             if force_gen:
                 func_code += "\n" + handle_indentation(
                     """
@@ -3427,7 +3436,7 @@ if False:
             else:
                 mock_var = func_store = tre_return_grammar = None
 
-            func_code, tco, tre = self.transform_returns(
+            func_code, tco, tre, _ = self.transform_returns(
                 original,
                 loc,
                 raw_lines,
@@ -4311,12 +4320,43 @@ else:
         self.docstring = self.reformat(moduledoc, ignore_errors=False) + "\n\n"
         return endline
 
-    def yield_from_handle(self, loc, tokens):
-        """Process Python 3.3 yield from."""
+    def yield_from_handle(self, original, loc, tokens, is_stmt=False):
+        """Process yield from, which needs a backport below Python 3.3 and,
+        in async generators (PEP 828), below Python 3.16."""
         expr, = tokens
-        if self.target_info < (3, 3):
-            ret_val_name = self.get_temp_var("yield_from_return", loc)
-            self.add_code_before[ret_val_name] = handle_indentation(
+
+        # PEP 828 yield from in async generators (which aren't supported at all below 3.5)
+        if self.in_async_func_body() and (3, 5) <= self.target_info < (3, 16):
+            if self.target_info < (3, 6):
+                # the async_generator backport supports yield from natively
+                out = "await _coconut.async_generator.yield_from_(" + expr + ")"
+                return out if is_stmt else "(" + out + ")"
+            delegator = self.get_temp_var("async_yield_from", loc)
+            loop = handle_indentation(
+                '''
+{delegator} = _coconut_async_yield_from({expr})
+{done}, {item} = await {delegator}.send(None)
+while not {done}:
+    try:
+        {sent} = yield {item}
+    except _coconut.BaseException as {err}:
+        {done}, {item} = await {delegator}.throw({err})
+    else:
+        {done}, {item} = await {delegator}.send({sent})
+                ''',
+            ).format(
+                expr=expr,
+                delegator=delegator,
+                done=self.get_temp_var("async_yield_from_done", loc),
+                item=self.get_temp_var("async_yield_from_item", loc),
+                sent=self.get_temp_var("async_yield_from_sent", loc),
+                err=self.get_temp_var("async_yield_from_err", loc),
+            )
+            result = delegator + ".result"
+
+        elif self.target_info < (3, 3):
+            result = self.get_temp_var("yield_from_return", loc)
+            loop = handle_indentation(
                 '''
 {yield_from_var} = _coconut.iter({expr})
 while True:
@@ -4330,11 +4370,16 @@ while True:
                 expr=expr,
                 yield_from_var=self.get_temp_var("yield_from", loc),
                 yield_err_var=self.get_temp_var("yield_err", loc),
-                ret_val_name=ret_val_name,
+                ret_val_name=result,
             )
-            return ret_val_name
+
         else:
             return "yield from " + expr
+
+        if is_stmt:
+            return loop
+        self.add_code_before[result] = loop
+        return result
 
     def endline_handle(self, original, loc, tokens):
         """Add line number information to end of line."""
@@ -7486,8 +7531,10 @@ else:
                 cls_stack.append(outer_class)
 
     @contextmanager
-    def func_manage(self, original, loc, item):
+    def func_manage(self, original, loc, item, is_async=False, is_stmt_lambda=False):
         """Manage the function parsing context."""
+        if is_stmt_lambda:
+            is_async = self.stmt_lambdef_async_regex.match(original, loc) is not None
         cls_context = self.current_parsing_context("class")
         # whether the function is defined directly in a class body, and inside of another function
         in_class_body = cls_context is not None and not cls_context["in_method"]
@@ -7503,6 +7550,7 @@ else:
                         "name": func_name_match.group(1) if func_name_match else None,
                         "in_class_body": in_class_body,
                         "in_function": in_function,
+                        "is_async": is_async,
                     },
                     "expr_scope": "function",
                 }):
@@ -7547,6 +7595,19 @@ else:
         else:
             with self.no_assignment_expr_manage(original, loc, item):
                 yield
+
+    def in_async_func_body(self):
+        """Determine whether the code being compiled is directly in the body of an async function
+        (and not in a lambda, comprehension, or class inside of it)."""
+        for scope in reversed(self.parsing_context["expr_scope"]):
+            if scope != "no_assignment_expr":
+                if scope != "function":
+                    return False
+                break
+        else:
+            return False
+        func_context = self.current_parsing_context("func")
+        return func_context is not None and func_context["is_async"]
 
     def can_use_assignment_expr(self):
         """Determine whether the code being compiled can contain an assignment expression here."""

@@ -269,6 +269,84 @@ class Comment(object):
 COMMENT = Comment()
 
 
+# helpers for yield from and returning values in async generators below Python 3.16 (PEP 828)
+async_gen_helpers = r'''class _coconut_async_yield_from:
+    """Delegates from an async generator to an async iterable, for yield from in async generators (PEP 828)."""
+    __slots__ = ("aiter", "result")
+    def __init__(self, aiterable):
+        self.aiter = _coconut_type(aiterable).__aiter__(aiterable)
+        self.result = None
+    def stopped(self, stop):
+        self.result = _coconut.getattr(stop, "value", stop.args[0] if stop.args else None)
+        return True, None
+    async def send(self, value):
+        try:
+            if value is None:
+                item = await _coconut_type(self.aiter).__anext__(self.aiter)
+            else:
+                item = await self.aiter.asend(value)
+        except _coconut.StopAsyncIteration as stop:
+            return self.stopped(stop)
+        return False, item
+    async def throw(self, err):
+        if _coconut.isinstance(err, _coconut.GeneratorExit):
+            aclose = _coconut.getattr(self.aiter, "aclose", None)
+            if aclose is not None:
+                await aclose()
+            raise err
+        athrow = _coconut.getattr(self.aiter, "athrow", None)
+        if athrow is None:
+            raise err
+        try:
+            item = await athrow(err)
+        except _coconut.StopAsyncIteration as stop:
+            return self.stopped(stop)
+        return False, item
+class _coconut_async_gen_return:
+    """A value returned from an async generator, which async generators can't natively do below Python 3.16 (PEP 828)."""
+    __slots__ = ("value",)
+    def __init__(self, value):
+        self.value = value
+class _coconut_returning_async_gen_wrapper:
+    """An async generator that can return a value (PEP 828)."""
+    __slots__ = ("agen", "returned")
+    def __init__(self, agen):
+        self.agen = agen
+        self.returned = None
+    def __aiter__(self):
+        return self
+    async def resume(self, method, *args):
+        try:
+            item = await method(*args)
+            while _coconut.isinstance(item, _coconut_async_gen_return):
+                self.returned = item
+                item = await self.agen.__anext__()
+        except _coconut.StopAsyncIteration:
+            returned, self.returned = self.returned, None
+            if returned is None:
+                raise
+            stop = _coconut.StopAsyncIteration(returned.value)
+            stop.value = returned.value
+            raise stop from None
+        return item
+    def __anext__(self):
+        return self.resume(self.agen.__anext__)
+    def asend(self, value):
+        return self.resume(self.agen.asend, value)
+    def athrow(self, *args):
+        return self.resume(self.agen.athrow, *args)
+    def aclose(self):
+        return self.agen.aclose()
+    def __getattr__(self, name):
+        return _coconut.getattr(self.agen, name)
+def _coconut_returning_async_gen(async_gen_func):
+    """Decorator that lets an async generator function return a value (PEP 828)."""
+    @_coconut.functools.wraps(async_gen_func)
+    def returning_async_gen_func(*args, **kwargs):
+        return _coconut_returning_async_gen_wrapper(async_gen_func(*args, **kwargs))
+    return returning_async_gen_func'''
+
+
 def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
     """Create the dictionary passed to str.format in the header."""
     target_info = get_target_info(target)
@@ -462,6 +540,17 @@ return _coconut.types.MethodType(self.func, obj)
             if set_name is not None:
                 set_name(cls, k)'''
         ),
+        def_async_gen_helpers=(
+            async_gen_helpers + "\n"
+            if target_info >= (3, 6) else
+            # files compiled for different targets can share a __coconut__.py, so these always have to be defined
+            #  on Pythons that support them (and they can't use any syntax that the target doesn't support)
+            r'''if _coconut_sys.version_info >= (3, 6):
+    _coconut_async_gen_ns = {"_coconut": _coconut, "_coconut_type": _coconut_type}
+    _coconut_exec(''' + repr(async_gen_helpers) + r''', _coconut_async_gen_ns)
+    _coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen = _coconut_async_gen_ns["_coconut_async_yield_from"], _coconut_async_gen_ns["_coconut_async_gen_return"], _coconut_async_gen_ns["_coconut_returning_async_gen"]
+'''
+        ),
         set_qualname_none=pycondition(
             (3, 7),
             if_ge=r'''
@@ -641,6 +730,7 @@ def __call__(self, *args, **kwargs):
         # used in the second round
         tco_comma="_coconut_tail_call, _coconut_tco, " if not no_tco else "",
         call_set_names_comma="_coconut_call_set_names, " if target_info < (3, 6) else "",
+        async_gen_comma="_coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen, " if target_info >= (3, 6) else "",
         handle_cls_args_comma="_coconut_handle_cls_kwargs, _coconut_handle_cls_stargs, " if not target.startswith("3") else "",
         async_def_anext=async_def(
             "__anext__",
@@ -677,7 +767,7 @@ for _coconut_varname in dir(MatchError):
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_reiterable, _coconut_self_match_types, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_reiterable, _coconut_self_match_types, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
         import_typing=pycondition(
             (3, 5),
             if_ge='''

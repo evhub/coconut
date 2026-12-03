@@ -1157,6 +1157,14 @@ class Grammar(object):
             yield_from
             | yield_classic
         )
+        # yield from as a whole statement, which can compile to multiple statements without hoisting them
+        yield_from_stmt = Forward()
+        yield_from_stmt_ref = keyword("yield").suppress() + keyword("from").suppress() + test
+        yield_stmt = (
+            # yield_from_stmt must come first
+            yield_from_stmt
+            | yield_classic
+        )
         normal_dict_comp_ref = test + colon.suppress() + test + comp_for
         match_dict_comp_ref = test + colon.suppress() + test + match_comp_for
         # PEP 798 dict unpacking in dict comprehensions
@@ -3032,7 +3040,7 @@ class Grammar(object):
             simple_raise_stmt,
             break_stmt,
             continue_stmt,
-            yield_expr,
+            yield_stmt,
             complex_raise_stmt,
         )
         keyword_stmt = any_of(
@@ -3155,7 +3163,8 @@ class Grammar(object):
         addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")
 
         yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio\.From)\b")
-        yield_from_regex = compile_regex(r"\byield\s+from\b")
+        async_generator_yield_from_regex = compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
+        stmt_lambdef_async_regex = compile_regex(r"\s*(?:(?:match|copyclosure)\s+)*async\b")
 
         tco_disable_regex = compile_regex(r"\b(try\b|(async\s+)?(with\b|for\b)|while\b)")
         return_regex = compile_regex(r"\breturn\b")

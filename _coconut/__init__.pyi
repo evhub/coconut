@@ -161,6 +161,7 @@ def match_unhandled(unhandled: object) -> None: ...
 Ellipsis = _builtins.Ellipsis
 NotImplemented = _builtins.NotImplemented
 NotImplementedError = _builtins.NotImplementedError
+BaseException = _builtins.BaseException
 Exception = _builtins.Exception
 AttributeError = _builtins.AttributeError
 ImportError = _builtins.ImportError
@@ -170,6 +171,8 @@ NameError = _builtins.NameError
 TypeError = _builtins.TypeError
 ValueError = _builtins.ValueError
 StopIteration = _builtins.StopIteration
+StopAsyncIteration = _builtins.StopAsyncIteration
+GeneratorExit = _builtins.GeneratorExit
 RuntimeError = _builtins.RuntimeError
 callable = _builtins.callable
 chr = _builtins.chr
