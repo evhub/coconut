@@ -1291,7 +1291,7 @@ def suite_test_part_4() -> bool:
     interval = UInterval(1, 3)
     assert interval._replace(hi=5) == UInterval(1, 5) and interval._replace(lo=2).width() == 1
     assert_raises(-> interval._replace(hi=0), MatchError)
-    assert_raises(-> interval._replace(lo="a"), MatchError)
+    assert_raises(-> interval._replace(lo="a"), MatchError)  # type: ignore
     assert_raises(-> interval._replace(foo=1), ValueError)  # type: ignore
     assert_raises(-> interval |> (.hi = 0), MatchError)
     assert_raises(-> interval |> (.[1] = 0), MatchError)
@@ -1300,9 +1300,9 @@ def suite_test_part_4() -> bool:
     assert interval |> (.hi = 10) |> (.lo = 5) == UInterval(5, 10)
     assert type(USubInterval(1, 3)._replace(hi=4)) is USubInterval
     assert UKwd(1, y=2)._replace(y=3) == UKwd(1, y=3) == UKwd(1) |> (.y = 3)
-    assert_raises(-> UKwd(1, y=2)._replace(y="a"), MatchError)
+    assert_raises(-> UKwd(1, y=2)._replace(y="a"), MatchError)  # type: ignore
     assert UStar(1, 2, 3)._replace(ys=(4,)) == UStar(1, 4)
-    assert_raises(-> UStar(1, 2)._replace(x="a"), MatchError)
+    assert_raises(-> UStar(1, 2)._replace(x="a"), MatchError)  # type: ignore
     assert UDubStar(1, a=2)._replace(kwargs={"b": 3}) == UDubStar(1, b=3)
     assert UAlias(1)._replace(b=2) == UAlias(2) == UAlias(1)._replace(a=2)
     assert UTwice(1, 1)._replace(x=2) == UTwice(2, 2)

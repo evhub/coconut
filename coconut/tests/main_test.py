@@ -593,6 +593,10 @@ data Vec(*pts: int):
     def __eq__(self, other: object) -> bool = isinstance(other, Vec) and self.pts == other.pts
     def __hash__(self) -> int = hash(self.pts)
 data Positive(n `isinstance` int if n > 0)
+match data MPoint(int(x), int(y))
+match data MRest(int(x), *rest)
+match data MLeaf(int(v))
+match data MTree(l `isinstance` MLeaf, v)
 
 case data Shape:
     case Circle(r: float)
@@ -669,6 +673,14 @@ a: float = area(Circle(1.0))
 h: int = Holder().method(1)
 j: str = json.dumps(1)
 pr: int = Pairs().pair((1, "a")) + Pairs.spair((2, "b")) + Pairs().first([3])
+mp: int = MPoint(1, 2).x + Positive(1).n
+mr: typing.Tuple[typing.Any, ...] = MRest(1, 2).rest
+ml: MLeaf = MTree(MLeaf(1), 2).l
+ops: int = (-)(10, 3) + (//)(7, 2) + (&)(6, 3)
+cmp: bool = (<)(1, 2) and (==)(1, 2)
+div: float = (/)(1, 2)
+wrong_field: str = MPoint(1, 2).x  # ERR
+wrong_div: int = (/)(1, 2)  # ERR
 wrong: str = Point(1, 2).x  # ERR
 unused: int = 1  # type: ignore  # ERR
 '''

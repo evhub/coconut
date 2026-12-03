@@ -91,7 +91,7 @@ copy = _copy
 functools = _functools
 types = _types
 itertools = _itertools
-operator = _operator
+from _coconut import operator as operator
 threading = _threading
 os = _os
 warnings = _warnings

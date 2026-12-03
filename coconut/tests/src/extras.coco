@@ -1018,8 +1018,13 @@ line 6''')
     # with --no-wrap, annotations are evaluated eagerly
     assert "_coconut_lazy_annotate" not in parse("def f(x: int) -> int = x", "block")
     assert "_coconut_lazy_annotate" not in parse("class C:\n    x: int = 1", "block")
+    # (and so pattern-matching data types only get field types from patterns on built-in types, which can't be forward references)
+    assert '_coconut.typing.NamedTuple("A", [("x", int), ("b", _coconut.typing.Any), ("rest", _coconut.typing.Any)])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
 
     setup(line_numbers=False, target="3.8")
+    # the fields of pattern-matching data types get the types that their patterns show
+    assert '_coconut.typing.NamedTuple("A", [("x", \'int\'), ("b", \'A\'), ("rest", \'_coconut.typing.Tuple[_coconut.typing.Any, ...]\')])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
+    assert '_coconut.collections.namedtuple("A", (\'x\', \'y\'))' in parse("match data A(x, (y, _) `isinstance` tuple or [y])", "lenient")
     # on 3.8+, None-aware operators use assignment expressions instead of lambdas, except where Python doesn't allow them
     assert "lambda _coconut_x" not in parse("x = f()?.y", "block")
     assert "lambda _coconut_x" not in parse("x = f() ?? g()", "block")

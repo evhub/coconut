@@ -157,7 +157,12 @@ from coconut.terminal import (
     complain,
     internal_assert,
 )
-from coconut.compiler.matching import Matcher, match_funcdef_setup_code, get_match_names
+from coconut.compiler.matching import (
+    Matcher,
+    match_funcdef_setup_code,
+    get_match_names,
+    get_match_class,
+)
 from coconut.compiler.grammar import (
     Grammar,
     lazy_list_handle,
@@ -4699,7 +4704,7 @@ def __new__({new_cls}, {match_func_paramdef}):
         )
         extra_stmts += self.match_data_replace_def(loc, matches, matcher.name_list)
 
-        namedtuple_call = self.make_namedtuple_call(name, matcher.name_list)
+        namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=self.match_data_field_types(loc, matches, matcher.name_list))
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, matcher.name_list)
 
     def match_data_replace_def(self, loc, matches, fields):
@@ -4762,6 +4767,36 @@ if not TYPE_CHECKING:
             fields_tuple=tuple_str_of(fields, add_quotes=True),
             call_args=", ".join(call_args),
         )
+
+    def match_data_field_types(self, loc, matches, fields):
+        """Get the types of the fields of a pattern-matching data type that its patterns show, as a dict from
+        field indices to types (for make_namedtuple_call), such that e.g. x is an int in data Point(int(x), int(y)).
+
+        A field has a type if it's bound to the whole argument by a pattern that only matches instances of
+        a built-in type or a data type (see get_match_class), or to the star or double star argument."""
+        pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(matches, loc)
+        field_types = {}
+
+        def add_types(match, typedef):
+            for name in get_match_names(match):
+                field_types.setdefault(name, []).append(typedef)
+
+        for match in [arg[0] if has_default(arg) else arg for arg in pos_only_args] + req_args + [match for match, default in default_args + kwd_only_args]:
+            add_types(match, get_match_class(match, () if self.no_wrap else self.data_type_names))
+        # (with --no-wrap, types aren't deferred, so data types might not be defined yet, and typing might be a stand-in)
+        if not self.no_wrap:
+            if star_arg is not None:
+                add_types(star_arg, "_coconut.typing.Tuple[_coconut.typing.Any, ...]")
+            if dubstar_arg is not None:
+                add_types(dubstar_arg, "_coconut.typing.Dict[str, _coconut.typing.Any]")
+
+        types = {}
+        for i, field in enumerate(fields):
+            typedefs = field_types.get(field, ())
+            # (fields bound in more than one argument are only bound if the arguments are equal, but might have different types)
+            if len(typedefs) == 1 and typedefs[0] is not None:
+                types[i] = typedefs[0]
+        return types
 
     def match_data_unchecked_replace_def(self, fields):
         """Get a _replace for a pattern-matching data type that substitutes in new values without checking them."""

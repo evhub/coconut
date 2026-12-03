@@ -113,6 +113,47 @@ def get_match_names(match):
     return names
 
 
+def get_match_class(match, data_type_names):
+    """Get the name of a class that everything the given match matches is an instance of, or None if there isn't one.
+
+    Only built-in types and the data types in data_type_names count, since a name used as a class in a pattern
+    might not be a class (it can be anything isinstance accepts, e.g. a tuple of classes)."""
+    internal_assert(not isinstance(match, str), "invalid match in get_match_class", match)
+
+    def known_class(cls_name):
+        return cls_name in self_match_types and not cls_name.startswith("py_") or cls_name in data_type_names
+
+    if "paren" in match or "as" in match:
+        return get_match_class(match[0], data_type_names)
+    if "isinstance_is" in match:
+        for cls_name in match[1:]:
+            if known_class(cls_name):
+                return cls_name
+        return get_match_class(match[0], data_type_names)
+    if "infix" in match:
+        for infix_tok in match[1:]:
+            if len(infix_tok) == 2 and infix_tok[0] in ("isinstance", "_coconut.isinstance") and known_class(infix_tok[1]):
+                return infix_tok[1]
+        return get_match_class(match[0], data_type_names)
+    if "and" in match:
+        for and_match in match:
+            if not isinstance(and_match, str):
+                cls_name = get_match_class(and_match, data_type_names)
+                if cls_name is not None:
+                    return cls_name
+        return None
+    if "or" in match:
+        cls_names = set(get_match_class(or_match, data_type_names) for or_match in match)
+        if len(cls_names) == 1:
+            return cls_names.pop()
+        return None
+    if "class" in match or "data" in match or "data_or_class" in match:
+        cls_name, _ = match
+        if known_class(cls_name):
+            return cls_name
+    return None
+
+
 def match_funcdef_setup_code(
     first_arg=match_first_arg_var,
     args=match_to_args_var,

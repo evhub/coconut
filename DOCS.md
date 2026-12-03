@@ -1955,6 +1955,8 @@ when iterated over will only give the single element `xs`.
 
 Third, the `._replace` method of pattern-matching data types (which [update sections](#update-sections) use) reruns the constructor's pattern-matching on the new values, raising the same `MatchError` the constructor would if they don't match, such that `._replace` can never produce a value the constructor wouldn't. This requires every argument's pattern to bind a field to the whole argument (as in `x`, `int() as x`, or ``x `isinstance` int``); for data types with arguments that are only destructured (e.g. `data Pair((x, y))`), there's no way to rebuild the constructor's arguments from the fields, so `._replace` can't check the new values.
 
+For type checkers, a field that an argument's pattern binds to the whole argument has the type that the pattern checks for, if it checks for a built-in type or a `data` type (e.g. `x` is an `int` in both `data Point(int(x), int(y))` and ``data Point(x `isinstance` int, y `isinstance` int)``), and star and double star arguments' fields are tuples and dicts. Other fields are `Any`.
+
 ##### Example
 
 **Coconut:**
