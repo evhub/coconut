@@ -136,6 +136,7 @@ config = {"db": {"port": 5432}}
 assert config.get("cache")?["port"] ?? 6379 == 6379 # ?[], ?., ?() short-circuit on None; a ?? b defaults
 port = None
 port ??= 8080                                       # assigns only if port is None
+db_port = config["db"].get("port") ?? (raise)(KeyError("no db port"))  # (raise) raises from inside an expression
 f = (.+1) ..> (.*2)                                 # forward composition: f(3) == 8
 g = (.*2) <.. (.+1)                                 # backward composition (also ..): g(3) == 8
 xs = [3, 1, 2]

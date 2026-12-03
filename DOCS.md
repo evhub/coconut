@@ -327,6 +327,8 @@ Similarly, exception classes added in later Python versions are available on eve
 
 For standard library compatibility, **Coconut automatically maps imports under Python 3 names to imports under Python 2 names**. Thus, Coconut will automatically take care of any standard library modules that were renamed from Python 2 to Python 3 if just the Python 3 name is used. For modules or packages that only exist in Python 3, however, Coconut has no way of maintaining compatibility.
 
+Coconut also supports newer Python syntax on older targets wherever it can, including Python 3.15's [unpacking in comprehensions](https://peps.python.org/pep-0798/): `[*xs for xs in xss]` flattens one level of nesting, `{*xs for xs in xss}` collects the items into a set, `(*xs for xs in xss)` lazily iterates over them, and `{**d for d in ds}` merges dictionaries (later keys winning). These compile to nested comprehensions on targets below `3.15` and to native syntax on `--target 3.15` and above.
+
 Finally, while Coconut will try to compile Python-3-specific syntax to its universal equivalent, the following constructs have no equivalent in Python 2, and require the specification of a target of at least `3` to be used:
 
 - the `nonlocal` keyword,
@@ -2378,6 +2380,12 @@ A very common thing to do in functional programming is to make use of function v
 
 For an operator function for function application, see [`call`](#call).
 
+Since `(raise)` and `(assert)` are functions, they let you raise an exception or make an assertion anywhere an expression can go. For example,
+```coconut
+port = config.port ?? (raise)(ConfigError("no port set"))
+```
+raises `ConfigError` if `config.port` is `None`, and since type checkers know that `(raise)` never returns, they see `port` as an `int`, not an `int | None`.
+
 Though no operator function is available for `await`, an equivalent syntax is available for [pipes](#pipes) in the form of `awaitable |> await`.
 
 ##### Example
@@ -4254,7 +4262,27 @@ def ident(x, *, side_effect=None):
     return x
 ```
 
-`ident` is primarily useful when writing in a point-free style (e.g. in combination with [`lift`](#lift-and-lift_apart)) or for debugging [pipes](#pipes) where `ident$(side_effect=print)` can let you see what is being piped.
+`ident` is primarily useful when writing in a point-free style (e.g. in combination with [`lift`](#lift-and-lift_apart)) or for debugging [pipes](#pipes), where `ident$(side_effect=print)` (what other languages call `tap`, `peek`, or `dbg`) lets you see what is being piped without changing it. To print each item of an iterator as it's consumed, rather than the iterator itself, map it over the iterator instead.
+
+##### Example
+
+**Coconut:**
+```coconut
+dbg = ident$(side_effect=print)
+total = [1, 2, 3] |> map$(x => x * 2) |> list |> dbg |> sum  # prints [2, 4, 6]
+labeled = range(3) |> map$(ident$(side_effect=print$("item:"))) |> list  # prints item: 0, item: 1, item: 2
+```
+
+**Python:**
+```coconut_python
+doubled = [x * 2 for x in [1, 2, 3]]
+print(doubled)
+total = sum(doubled)
+labeled = []
+for x in range(3):
+    print("item:", x)
+    labeled.append(x)
+```
 
 #### `const`
 
