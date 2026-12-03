@@ -1210,12 +1210,12 @@ could_be_none() ?? calculate_default_value()
 
 **Python:**
 ```coconut_python
-(lambda result: result if result is not None else calculate_default_value())(could_be_none())
+result if (result := could_be_none()) is not None else calculate_default_value()
 ```
 
 #### Coalescing Assignment Operator
 
-The in-place assignment operator is `??=`, which allows conditionally setting a variable if it is currently `None`.
+The in-place assignment operator is `??=`, which allows conditionally setting a variable if it is currently `None`. If the variable isn't `None`, nothing is assigned. Assigning to an attribute or item with `??=` evaluates the object (and the index) only once, so `get_obj().attr ??= x` calls `get_obj()` once.
 
 ```coconut
 foo = 1
@@ -1231,6 +1231,8 @@ baz = 0
 baz ??= expensive_task()  # right hand side isn't evaluated
 ```
 
+_Note: Python 3.16 is only adding `??`, not `??=`, which the Python Steering Council left out of [PEP 824](https://peps.python.org/pep-0824/)._
+
 #### Other None-Aware Operators
 
 Coconut also allows a single `?` before attribute access, function calling, partial application, and (iterator) indexing to short-circuit the rest of the evaluation if everything so far evaluates to `None`. This is sometimes known as a "safe navigation" operator.
@@ -1240,6 +1242,10 @@ When using a `None`-aware operator for member access, either for a method or an 
 The `None`-aware indexing operator is used identically to normal indexing, using `?[]` instead of `[]`. `seq?[index]` is equivalent to the expression `seq[index] if seq is not None else seq`. Using this operator will not prevent an `IndexError` if `index` is outside the bounds of `seq`.
 
 Coconut also supports None-aware [pipe operators](#pipes) and [function composition pipes](#function-composition).
+
+As in [PEP 823](https://peps.python.org/pep-0823/), an expression with a `None`-aware `?` in it can't be assigned to or deleted (so `obj?.attr = x` is a syntax error).
+
+Coconut evaluates everything before a `None`-aware operator only once. Where it can, it does this without a new scope: on `--target 3.8` and higher, using an assignment expression with a temporary variable, so the rest of the expression can use class-level names (e.g. in a class body) and contain `await`, `yield`, and `:=`, and type checkers see precise types. On lower targets, and in places Python doesn't allow assignment expressions (comprehension iterables, comprehensions directly in class bodies, and type annotations), a `None`-aware operator on anything other than a plain name is compiled to a lambda instead, so the rest of the expression can't use class-level names, and Coconut gives a syntax error if it contains `await`, `yield`, or `:=`.
 
 ##### Example
 
@@ -1256,12 +1262,12 @@ could_be_none()?.attr[index].method()
 **Python:**
 ```coconut_python
 import functools
-(lambda result: None if result is None else result.attr)(could_be_none())
-(lambda result: None if result is None else result(arg))(could_be_none())
-(lambda result: None if result is None else result.method())(could_be_none())
-(lambda result: None if result is None else functools.partial(result, arg))(could_be_none())
-(lambda result: None if result is None else result[0])(could_be_none())
-(lambda result: None if result is None else result.attr[index].method())(could_be_none())
+None if could_be_none is None else could_be_none.attr
+None if could_be_none is None else could_be_none(arg)
+None if could_be_none is None else could_be_none.method()
+None if could_be_none is None else functools.partial(could_be_none, arg)
+None if (result := could_be_none()) is None else result[0]
+None if (result := could_be_none()) is None else result.attr[index].method()
 ```
 
 

@@ -440,6 +440,44 @@ def primary_test_1() -> bool:
     assert timeout == 10
     global_timeout ??= 10
     assert global_timeout == 300
+    # ??= only evaluates its right side and assigns it when the target is None, evaluating the target's object and index once
+    class NoneHolder:
+        val: int? = None
+    holder = NoneHolder()
+    holder.val ??= 1
+    holder.val ??= 2
+    assert holder.val == 1
+    got_holder: list[int] = []
+    def get_holder() -> NoneHolder:
+        got_holder.append(1)
+        return holder
+    get_holder().val ??= 3
+    assert got_holder == [1] and holder.val == 1
+    maybe_ints: dict[str, int?] = {"k": None}
+    got_keys: list[int] = []
+    def get_key() -> str:
+        got_keys.append(1)
+        return "k"
+    maybe_ints[get_key()] ??= 5
+    maybe_ints[get_key()] ??= 6
+    assert maybe_ints == {"k": 5} and got_keys == [1, 1]
+    # None-aware operators on names don't need a new scope, so they can use class-level names
+    class NoneAwareClass:
+        sep = ","
+        default = "d"
+        some_str: str? = "a,b"
+        no_str: str? = None
+        parts = some_str?.split(sep)
+        no_parts = no_str?.split(sep)
+        val = no_str ?? default
+        piped = some_str |?> (.split(sep))
+    assert NoneAwareClass.parts == ["a", "b"] == NoneAwareClass.piped
+    assert NoneAwareClass.no_parts is None
+    assert NoneAwareClass.val == "d"
+    assert list((| maybe_ints.get("k")?.real, 2 |)) == [5, 2]
+    assert list(("ab".upper()?.lower() ?? "") :: "c") == ["a", "b", "c"]
+    assert [x for x in "ab".upper()?.lower() ?? ""] == ["a", "b"]
+    assert [*("ab".upper()?.lower() ?? "") for _ in range(2)] == ["a", "b", "a", "b"]
     assert (not (None ?? True)) is False
     assert 1 == (None ?? 1)
     assert 'foo' in (None ?? ['foo', 'bar'])

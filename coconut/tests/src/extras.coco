@@ -227,6 +227,10 @@ case def f[T]:
     assert_raises(-> parse_with_state("(<?*..)"), CoconutSyntaxError, err_has="'<*?..'")
     assert_raises(-> parse_with_state("(<?**..)"), CoconutSyntaxError, err_has="'<**?..'")
     assert_raises(-> parse_with_state("(.+1) .. x -> x * 2"), CoconutSyntaxError, err_has="<..")
+    # as in PEP 823, None-aware expressions can't be assigned to or deleted
+    assert_raises(-> parse_with_state("a = None\na?.b = 1"), CoconutSyntaxError, err_has="can't assign to or delete")
+    assert_raises(-> parse_with_state("a = None\na?[0] += 1"), CoconutSyntaxError, err_has="can't assign to or delete")
+    assert_raises(-> parse_with_state("a = None\ndel a?.b"), CoconutSyntaxError, err_has="can't assign to or delete")
     assert_raises(-> parse_with_state('f"Black holes {*all_black_holes} and revelations"'), CoconutSyntaxError, err_has="format string")
     assert_raises(-> parse("operator ++\noperator ++"), CoconutSyntaxError, err_has="custom operator already declared")
     # operator definition syntax for Python operators (#675)
@@ -787,7 +791,7 @@ line 6''')
         "p = f = 1\nq = p |> (.a = 1) |> f |> (.b = 2) |> (.c = 3)",
         "lenient",
     )
-    assert "(lambda _coconut_x: None if _coconut_x is None else _coconut_update(_coconut_x, ((\"b\",), \"=\", 2)))(_coconut_update(p, ((\"a\",), \"=\", 1)))" in parse(
+    assert "(None if (__coconut_none_coalesce_0__ := _coconut_update(p, ((\"a\",), \"=\", 1))) is None else _coconut_update(__coconut_none_coalesce_0__, ((\"b\",), \"=\", 2)))" in parse(
         "p = 1\nq = p |> (.a = 1) |?> (.b = 2)",
         "lenient",
     )
@@ -969,6 +973,11 @@ line 6''')
 
     setup(line_numbers=False, target="3.6")
     assert parse("def f(*, x=None) = x")
+    # below 3.8, None-aware operators on anything but a name are compiled to lambdas, which can't contain await or yield
+    assert "lambda _coconut_x" in parse("x = f()?.y", "block")
+    assert "lambda _coconut_x" not in parse("x = f?.y", "block")
+    assert_raises(-> parse("async def f(g, h):\n    return g()?.x(await h())"), CoconutSyntaxError, err_has="can't be used after a None-coalescing '?' here")
+    assert_raises(-> parse("def f(g):\n    yield g() ?? (yield)"), CoconutSyntaxError, err_has="can't be used with the None-coalescing operator here")
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
 
@@ -981,6 +990,26 @@ line 6''')
     assert "_coconut_lazy_annotate" not in parse("class C:\n    x: int = 1", "block")
 
     setup(line_numbers=False, target="3.8")
+    # on 3.8+, None-aware operators use assignment expressions instead of lambdas, except where Python doesn't allow them
+    assert "lambda _coconut_x" not in parse("x = f()?.y", "block")
+    assert "lambda _coconut_x" not in parse("x = f() ?? g()", "block")
+    assert "lambda _coconut_x" not in parse("x = f() |?> g", "block")
+    assert "lambda _coconut_x" not in parse("class A:\n    x = f()?.y", "block")
+    assert "lambda _coconut_x" not in parse("xs = [f()?.y for f in fs]", "block")
+    assert "lambda _coconut_x" not in parse("class A:\n    def g(self):\n        return [f()?.y for f in fs]", "block")
+    assert "lambda _coconut_x" not in parse("class A:\n    fs = [=> f()?.y for f in fs]", "block")
+    assert "lambda _coconut_x" in parse("xs = [x for x in f()?.y]", "block")
+    assert "lambda _coconut_x" in parse("xs = [x for x in z for y in f()?.y]", "block")
+    assert "lambda _coconut_x" in parse("xs = [*f()?.y for f in fs]", "block")
+    assert "lambda _coconut_x" in parse("class A:\n    xs = [f()?.y for f in fs]", "block")
+    assert "lambda _coconut_x" in parse("class A:\n    xs = [x for x in xs if f()?.y]", "block")
+    assert "lambda _coconut_x" not in parse("xs = (| f()?.y |)", "block")
+    assert "lambda _coconut_x" not in parse("xs = f()?.y :: ys", "block")
+    # ??= only assigns when the target is None, evaluating the target's object and index once
+    assert parse("a.b ??= c", "block") == "if a.b is None:\n    a.b = c\n"
+    assert parse("f().b ??= c", "block") == "_coconut_none_coalesce_obj_0 = f()\nif _coconut_none_coalesce_obj_0.b is None:\n    _coconut_none_coalesce_obj_0.b = c\n"
+    assert parse("a[g()] ??= c", "block") == "_coconut_none_coalesce_index_0 = g()\nif a[_coconut_none_coalesce_index_0] is None:\n    a[_coconut_none_coalesce_index_0] = c\n"
+    assert parse("a[1:2] ??= c", "block") == "if a[1:2] is None:\n    a[1:2] = c\n"
     # lazy annotations (the after-def install is hidden from type checkers, which treat decorated methods differently)
     assert "\nif not TYPE_CHECKING: _coconut_lazy_annotate_def(f)\n" in parse("def f(x: int) -> int = x", "block")
     assert "_coconut_lazy_annotate" not in parse("def f(x) = x", "block")

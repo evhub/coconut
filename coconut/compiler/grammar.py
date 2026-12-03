@@ -74,7 +74,6 @@ from coconut.constants import (
     pure_mutating_methods,
     const_vars,
     reserved_vars,
-    none_coalesce_var,
     func_var,
     untcoable_funcs,
     early_passthrough_wrapper,
@@ -87,6 +86,8 @@ from coconut.constants import (
 )
 from coconut.compiler.util import (
     combine,
+    has_assignment_expr,
+    has_none_aware_temp_var,
     attach,
     fixto,
     addspace,
@@ -104,7 +105,6 @@ from coconut.compiler.util import (
     split_leading_indent,
     collapse_indents,
     base_keyword,
-    match_in,
     disallow_keywords,
     regex_item,
     stores_loc_item,
@@ -342,40 +342,6 @@ class NoneCoalesceResult(str):
         return self
 
 
-def none_coalesce_handle(loc, tokens):
-    """Process the None-coalescing operator."""
-    return NoneCoalesceResult(none_coalesce_code(loc, tokens), loc)
-
-
-none_coalesce_handle.ignore_one_token = True
-
-
-def none_coalesce_code(loc, tokens):
-    """Compile the None-coalescing operator."""
-    if len(tokens) == 1:
-        return tokens[0]
-    elif tokens[0] == "None":
-        return none_coalesce_code(loc, tokens[1:])
-    elif match_in(Grammar.just_non_none_atom, tokens[0]):
-        return tokens[0]
-    elif tokens[0].isalnum():
-        return "({b} if {a} is None else {a})".format(
-            a=tokens[0],
-            b=none_coalesce_code(loc, tokens[1:]),
-        )
-    else:
-        else_expr = none_coalesce_code(loc, tokens[1:])
-        # := changes meaning inside lambdas, so we must disallow it when wrapping
-        #  user expressions in lambdas (and naive string analysis is safe here)
-        if ":=" in else_expr:
-            raise CoconutDeferredSyntaxError("illegal assignment expression with None-coalescing operator", loc)
-        return "(lambda {x}: {b} if {x} is None else {x})({a})".format(
-            x=none_coalesce_var,
-            a=tokens[0],
-            b=else_expr,
-        )
-
-
 def attrgetter_atom_handle(loc, tokens):
     """Process attrgetter literals."""
     name, args = attrgetter_atom_split(tokens)
@@ -420,9 +386,16 @@ def make_lazy_list(loc, tokens, eager_names=False):
             ) for tok in tokens
         )
         # := changes meaning inside lambdas, so we must disallow it when wrapping
-        #  user expressions in lambdas (and naive string analysis is safe here)
-        if ":=" in lambda_exprs:
+        #  user expressions in lambdas
+        if has_assignment_expr(lambda_exprs):
             raise CoconutDeferredSyntaxError("illegal assignment expression in lazy list or chain expression", loc)
+        # the None-aware operators' temporary variables are fine inside the lambdas, but not in a comprehension's iterable
+        if has_none_aware_temp_var(lambda_exprs):
+            return "_coconut_reiterable(_coconut.map(lambda {func_var}: {func_var}(), ({lambdas}{tuple_comma})))".format(
+                func_var=func_var,
+                lambdas=lambda_exprs,
+                tuple_comma="," if len(tokens) == 1 else "",
+            )
         return "_coconut_reiterable({func_var}() for {func_var} in ({lambdas}{tuple_comma}))".format(
             func_var=func_var,
             lambdas=lambda_exprs,
@@ -1187,7 +1160,9 @@ class Grammar(object):
         normal_dict_comp_ref = test + colon.suppress() + test + comp_for
         match_dict_comp_ref = test + colon.suppress() + test + match_comp_for
         # PEP 798 dict unpacking in dict comprehensions
-        unpack_dict_comp_ref = dubstar.suppress() + expr + comp_for
+        unpack_comp_item = Forward()
+        unpack_comp_item_ref = expr
+        unpack_dict_comp_ref = dubstar.suppress() + unpack_comp_item + comp_for
         dict_comp = lbrace.suppress() + (
             normal_dict_comp
             | match_dict_comp
@@ -1818,7 +1793,8 @@ class Grammar(object):
             | infix_item
         )
 
-        none_coalesce_expr = attach(tokenlist(infix_expr, dubquestion, allow_trailing=False), none_coalesce_handle)
+        none_coalesce_expr = Forward()
+        none_coalesce_expr_ref = tokenlist(infix_expr, dubquestion, allow_trailing=False)
 
         comp_pipe_op = any_of(
             comp_pipe,
@@ -2123,7 +2099,8 @@ class Grammar(object):
 
         async_comp_for = Forward()
         comp_iter = Forward()
-        comp_it_item = (
+        comp_it_item = Forward()
+        comp_it_item_ref = (
             invalid_syntax(maybeparens(lparen, namedexpr, rparen), "PEP 572 disallows assignment expressions in comprehension iterable expressions")
             | test_item
         )
@@ -2144,7 +2121,7 @@ class Grammar(object):
         normal_comp_expr_ref = namedexpr_test + comp_for
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
-        unpack_comp_expr_ref = star.suppress() + expr + comp_for
+        unpack_comp_expr_ref = star.suppress() + unpack_comp_item + comp_for
         comprehension_expr <<= (
             normal_comp_expr
             | match_comp_expr
@@ -3208,6 +3185,11 @@ class Grammar(object):
         )
 
         just_non_none_atom = StartOfStrGrammar(~keyword("None") + known_atom + end_marker)
+
+        # None-aware operator compilation
+        trailing_attr_regex = compile_regex(r"^(.+)\.\s*([A-Za-z_]\w*)$", options=re.S)
+        simple_index_regex = compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
+        await_yield_regex = compile_regex(r"(?<![\w.])(?:await|yield)\b")
 
         original_function_call_tokens = (
             lparen.suppress() + rparen.suppress()

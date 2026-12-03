@@ -175,6 +175,7 @@ from coconut.compiler.grammar import (
     collapse_non_syntactic_newlines_handle,
     comp_pipe_handle,
     NoneCoalesceResult,
+    plain_name_regex,
 )
 from coconut.compiler.util import (
     defined_before_use,
@@ -203,7 +204,10 @@ from coconut.compiler.util import (
     cached_does_parse,
     cached_parse_where,
     cached_match_in,
+    match_in,
     get_target_info_smart,
+    none_aware_temp_var,
+    has_assignment_expr,
     split_leading_comments,
     compile_regex,
     append_it,
@@ -408,6 +412,16 @@ def reconstitute_paramdef(pos_only_args, req_args, default_args, star_arg, kwd_o
     if dubstar_arg is not None:
         args_list.append("**" + dubstar_arg)
     return ", ".join(args_list)
+
+
+def has_top_level_char(code, chars):
+    """Determine if any of the given characters are in code outside of any brackets."""
+    level = 0
+    for c in code:
+        level += paren_change(c)
+        if level == 0 and c in chars:
+            return True
+    return False
 
 
 def assignable_namedexpr(item):
@@ -947,12 +961,12 @@ class Compiler(Grammar, pickleable_obj):
         #  (we need include_in_packrat_context here because some parses will be in an expr_setname context and some won't)
         cls.expr_lambdef <<= manage(
             cls.expr_lambdef_ref,
-            cls.method("has_expr_setname_manage"),
+            cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,
         )
         cls.lambdef_no_cond <<= manage(
             cls.lambdef_no_cond_ref,
-            cls.method("has_expr_setname_manage"),
+            cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,
         )
         cls.match_comp_expr <<= manage(
@@ -988,6 +1002,19 @@ class Compiler(Grammar, pickleable_obj):
             cls.unpack_comp_expr_ref,
             cls.method("unpack_comp_expr_handle"),
             cls.method("has_expr_setname_manage"),
+            include_in_packrat_context=True,
+        )
+
+        # handle parsing_context for where assignment expressions can't go
+        #  (so that None-aware operators know when they can't use them)
+        cls.comp_it_item <<= manage(
+            cls.comp_it_item_ref,
+            cls.method("no_assignment_expr_manage"),
+            include_in_packrat_context=True,
+        )
+        cls.unpack_comp_item <<= manage(
+            cls.unpack_comp_item_ref,
+            cls.method("unpack_comp_item_manage"),
             include_in_packrat_context=True,
         )
 
@@ -1039,6 +1066,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.endline <<= attach(cls.endline_ref, cls.method("endline_handle"))
         cls.normal_pipe_expr <<= attach(cls.normal_pipe_expr_tokens, cls.method("pipe_expr_handle"))
         cls.comp_pipe_item <<= attach(cls.comp_pipe_item_ref, cls.method("comp_pipe_item_handle"))
+        cls.none_coalesce_expr <<= attach(cls.none_coalesce_expr_ref, cls.method("none_coalesce_handle"))
         # (these just join their tokens, after checking them for unparenthesized ?? operands)
         cls.comparison <<= attach(cls.comparison_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.not_test <<= attach(cls.not_test_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
@@ -4028,16 +4056,14 @@ else:
                 return self.pipe_handle(original, loc, [item, "|" + ("?" if none_aware else "") + star_str + ">", inner_item])
 
             elif none_aware:
-                # for none_aware forward pipes, we wrap the normal forward pipe in a lambda
-                pipe_expr = self.pipe_handle(original, loc, [[none_coalesce_var], "|" + star_str + ">", item])
-                # := changes meaning inside lambdas, so we must disallow it when wrapping
-                #  user expressions in lambdas (and naive string analysis is safe here)
-                if ":=" in pipe_expr:
-                    raise CoconutDeferredSyntaxError("illegal assignment expression in a None-coalescing pipe", loc)
-                return "(lambda {x}: None if {x} is None else {pipe})({subexpr})".format(
-                    x=none_coalesce_var,
-                    pipe=pipe_expr,
-                    subexpr=self.pipe_handle(original, loc, tokens),
+                return self.none_aware_code(
+                    loc,
+                    self.pipe_handle(original, loc, tokens),
+                    lambda first_ref, ref: "(None if {first_ref} is None else {pipe})".format(
+                        first_ref=first_ref,
+                        pipe=self.pipe_handle(original, loc, [[ref], "|" + star_str + ">", item]),
+                    ),
+                    "in a None-coalescing pipe",
                 )
 
             elif direction == "forwards":
@@ -4121,6 +4147,9 @@ else:
 
     def simple_assign_handle(self, original, loc, tokens):
         """Process assignment targets, checking for mutation in --pure mode."""
+        for trailer in tokens[1:]:
+            if not isinstance(trailer, str) and len(trailer) == 1 and trailer[0] == "?":
+                raise CoconutDeferredSyntaxError("can't assign to or delete an expression with a None-coalescing '?' in it", loc)
         if self.pure and len(tokens) > 1:
             base, first_trailer = tokens[0], tokens[1]
             func_context = self.current_parsing_context("func")
@@ -4195,18 +4224,15 @@ else:
                     rest_of_trailers = tokens[i + 1:]
                     if len(rest_of_trailers) == 0:
                         raise CoconutDeferredSyntaxError("None-coalescing '?' must have something after it", loc)
-                    not_none_tokens = [none_coalesce_var]
-                    not_none_tokens.extend(rest_of_trailers)
-                    not_none_expr = self.item_handle(original, loc, not_none_tokens)
-                    # := changes meaning inside lambdas, so we must disallow it when wrapping
-                    #  user expressions in lambdas (and naive string analysis is safe here)
-                    if ":=" in not_none_expr:
-                        raise CoconutDeferredSyntaxError("illegal assignment expression after a None-coalescing '?'", loc)
-                    return "(lambda {x}: None if {x} is None else {rest})({inp})".format(
-                        x=none_coalesce_var,
-                        rest=not_none_expr,
-                        inp=out,
-                    )
+
+                    def make_code(first_ref, ref):
+                        not_none_tokens = [ref]
+                        not_none_tokens.extend(rest_of_trailers)
+                        return "(None if {first_ref} is None else {rest})".format(
+                            first_ref=first_ref,
+                            rest=self.item_handle(original, loc, not_none_tokens),
+                        )
+                    return self.none_aware_code(loc, out, make_code, "after a None-coalescing '?'")
                 else:
                     raise CoconutInternalException("invalid trailer symbol", trailer[0])
             elif len(trailer) == 2:
@@ -4362,7 +4388,7 @@ while True:
         elif op in in_place_op_funcs:
             return name + " = " + in_place_op_funcs[op] + "(" + name + ", (" + item + "))"
         elif op == "??=":
-            return name + " = " + item + " if " + name + " is None else " + name
+            return self.none_coalesce_augassign_code(loc, name, item)
         elif op.startswith("`"):  # custom operator
             op_name = assert_remove_suffix(assert_remove_prefix(op, "`"), "`=")
             return name + " = " + op_name + "(" + name + ", (" + item + "))"
@@ -4375,6 +4401,108 @@ while True:
             )
         else:
             return name + " " + op + " " + item
+
+    def none_coalesce_augassign_code(self, loc, name, item):
+        """Compile name ??= item, which only evaluates item and assigns it if name is None
+        (evaluating name's object, and its index if it's subscripted, only once)."""
+        setup = []
+        target = name
+        if not plain_name_regex.match(name):
+            # split the target into the object it's an attribute or item of and that attribute or item
+            attr_match = self.trailing_attr_regex.match(name)
+            if attr_match:
+                obj, attr = attr_match.groups()
+                trailer = "." + attr
+            else:
+                obj = trailer = None
+                if name.endswith("]"):
+                    level = 0
+                    for i in range(len(name) - 1, -1, -1):
+                        level += paren_change(name[i])
+                        if level == 0:
+                            if i > 0:
+                                obj, index = name[:i], name[i + 1:-1]
+                                if plain_name_regex.match(index) or self.simple_index_regex.match(index):
+                                    trailer = "[" + index + "]"
+                                elif not has_top_level_char(index, ":*"):
+                                    # (not a slice or starred index, so it can be put in a variable)
+                                    index_var = self.get_temp_var("none_coalesce_index", loc)
+                                    setup.append(index_var + " = " + index)
+                                    trailer = "[" + index_var + "]"
+                            break
+            if trailer is not None:
+                if plain_name_regex.match(obj):
+                    target = obj + trailer
+                else:
+                    obj_var = self.get_temp_var("none_coalesce_obj", loc)
+                    setup.insert(0, obj_var + " = " + obj)
+                    target = obj_var + trailer
+        return "".join(line + "\n" for line in setup) + handle_indentation("""
+if {target} is None:
+    {target} = {item}
+        """).format(target=target, item=item)
+
+    def none_aware_code(self, loc, value, make_code, where, none_result="None"):
+        """Compile a None-aware operation on value, which must be evaluated exactly once.
+
+        make_code(first_ref, ref) should return the compiled code given expressions that
+        refer to value, where first_ref is evaluated first (as what's compared to None)
+        and ref is used for any later references, and none_result should be the result
+        when value is None (if it's known without evaluating anything else). Lambdas are avoided where possible,
+        since they can't see class-level names or contain await or yield."""
+        if value == "None":
+            return make_code(value, value) if none_result is None else none_result
+        if plain_name_regex.match(value):
+            return make_code(value, value)
+        if self.can_use_assignment_expr():
+            temp_var = none_aware_temp_var(self.get_temp_var("none_coalesce"))
+            return make_code("(" + temp_var + " := " + value + ")", temp_var)
+        lambda_body = make_code(none_coalesce_var, none_coalesce_var)
+        # := changes meaning inside lambdas, and await and yield can't be in them
+        #  (naive string analysis is safe here since strings have been replaced with markers)
+        if has_assignment_expr(lambda_body):
+            disallowed = "assignment expressions"
+        else:
+            await_yield_match = self.await_yield_regex.search(lambda_body)
+            disallowed = None if await_yield_match is None else "'" + await_yield_match.group(0) + "'"
+        if disallowed is not None:
+            raise CoconutDeferredSyntaxError(
+                "{disallowed} can't be used {where} here, since that requires compiling it to an assignment expression, which needs"
+                " --target 3.8 or higher and isn't allowed in comprehension iterables, comprehensions directly in class bodies, or type annotations".format(
+                    disallowed=disallowed,
+                    where=where,
+                ),
+                loc,
+            )
+        return "(lambda {x}: {body})({value})".format(x=none_coalesce_var, body=lambda_body, value=value)
+
+    def none_coalesce_handle(self, original, loc, tokens):
+        """Process the None-coalescing operator."""
+        return NoneCoalesceResult(self.none_coalesce_code(loc, tokens), loc)
+
+    none_coalesce_handle.ignore_one_token = True
+
+    def none_coalesce_code(self, loc, tokens):
+        """Compile the None-coalescing operator."""
+        if len(tokens) == 1:
+            return tokens[0]
+        elif tokens[0] == "None":
+            return self.none_coalesce_code(loc, tokens[1:])
+        elif match_in(self.just_non_none_atom, tokens[0]):
+            return tokens[0]
+        else:
+            else_expr = self.none_coalesce_code(loc, tokens[1:])
+            return self.none_aware_code(
+                loc,
+                tokens[0],
+                lambda first_ref, ref: "({else_expr} if {first_ref} is None else {ref})".format(
+                    else_expr=else_expr,
+                    first_ref=first_ref,
+                    ref=ref,
+                ),
+                "with the None-coalescing operator",
+                none_result=else_expr,
+            )
 
     def classdef_handle(self, original, loc, tokens):
         """Process class definitions."""
@@ -7329,7 +7457,8 @@ else:
         try:
             # handles support for class type variables and opens a new scope
             with self.scope_manage():
-                yield
+                with self.add_to_parsing_context({"expr_scope": "class"}):
+                    yield
         finally:
             cls_stack.pop()
 
@@ -7375,6 +7504,7 @@ else:
                         "in_class_body": in_class_body,
                         "in_function": in_function,
                     },
+                    "expr_scope": "function",
                 }):
                     yield
         finally:
@@ -7390,17 +7520,51 @@ else:
             yield
 
     @contextmanager
-    def has_expr_setname_manage(self, original, loc, item):
-        """Handle parses that can assign expr_setname."""
-        with self.add_to_parsing_context(
-            {"expr_setnames": {
+    def has_expr_setname_manage(self, original, loc, item, is_lambda=False):
+        """Handle parses that can assign expr_setname (lambdas and comprehensions)."""
+        with self.add_to_parsing_context({
+            "expr_setnames": {
                 "parent": self.current_parsing_context("expr_setnames"),
                 "new_names": set(),
                 "callbacks": [],
                 "loc": loc,
-            }},
-        ):
+            },
+            "expr_scope": "lambda" if is_lambda else "comprehension",
+        }):
             yield
+
+    @contextmanager
+    def no_assignment_expr_manage(self, original, loc, item):
+        """Manage parses that can't contain assignment expressions (e.g. comprehension iterables)."""
+        with self.add_to_parsing_context({"expr_scope": "no_assignment_expr"}):
+            yield
+
+    @contextmanager
+    def unpack_comp_item_manage(self, original, loc, item):
+        """Manage the unpacked item of a PEP 798 comprehension, which becomes a comprehension iterable below 3.15."""
+        if self.target_info >= (3, 15):
+            yield
+        else:
+            with self.no_assignment_expr_manage(original, loc, item):
+                yield
+
+    def can_use_assignment_expr(self):
+        """Determine whether the code being compiled can contain an assignment expression here."""
+        if self.target_info < (3, 8) or self.current_parsing_context("typedef") is not None:
+            return False
+        scopes = self.parsing_context["expr_scope"]
+        if "no_assignment_expr" in scopes:
+            return False
+        # assignment expressions in comprehensions bind in the enclosing scope, which can't be a class body
+        in_comprehension = False
+        for scope in reversed(scopes):
+            if scope == "comprehension":
+                in_comprehension = True
+            elif scope == "class":
+                return not in_comprehension
+            else:
+                return True
+        return True
 
     def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
         """Handle the given base name."""

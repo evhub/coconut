@@ -2241,6 +2241,28 @@ def interleaved_join(first_list, second_list):
     return "".join(interleaved)
 
 
+def none_aware_temp_var(base_var):
+    """Make the name of a temporary variable for a None-aware operator from the given temporary variable.
+
+    It's a dunder name since it can end up in a class namespace, where e.g. Enum would make any other name a member."""
+    return "_" + base_var + "__"
+
+
+none_aware_temp_assign_regex = re.compile(r"\(_" + re.escape(reserved_prefix) + r"_\w+__ := ")
+
+
+def has_assignment_expr(code):
+    """Determine if the given compiled code contains an assignment expression,
+    ignoring those Coconut uses for None-aware operators (naive string analysis is safe
+    here since strings have been replaced with markers)."""
+    return ":=" in none_aware_temp_assign_regex.sub("", code)
+
+
+def has_none_aware_temp_var(code):
+    """Determine if the given compiled code assigns a temporary variable for a None-aware operator."""
+    return none_aware_temp_assign_regex.search(code) is not None
+
+
 def handle_indentation(inputstr, add_newline=False, extra_indent=0):
     """Replace tabideal indentation with openindent and closeindent.
     Ignores whitespace-only lines."""

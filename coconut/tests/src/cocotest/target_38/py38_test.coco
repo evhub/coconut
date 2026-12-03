@@ -34,4 +34,37 @@ def py38_test() -> bool:
     total = match u := 4, 5:
         case (d, e): d + e
     assert total == 9 and u == 4
+    # on 3.8+, None-aware operators on anything but a name use assignment expressions rather than lambdas,
+    #  so they can use class-level names and contain assignment expressions, await, and yield
+    def maybe(x=None) = x
+    class NoneAwareClass:
+        sep = ","
+        default = "d"
+        parts = maybe("a,b")?.split(sep)
+        val = maybe()?.lower() ?? default
+        piped = maybe("q") |?> .__add__(default)
+    assert NoneAwareClass.parts == ["a", "b"]
+    assert NoneAwareClass.val == "d"
+    assert NoneAwareClass.piped == "qd"
+    from enum import Enum
+    class Color(Enum):
+        RED = maybe("r")?.upper()
+        BLUE = maybe() ?? "b"
+    assert len(Color) == 2
+    assert maybe({"b": 1})?.get(key := "b") == 1 and key == "b"
+    def none_aware_gen():
+        got = maybe([10])?.__getitem__((yield))
+        yield got
+    gen = none_aware_gen()
+    next(gen)
+    assert gen.send(0) == 10
+    import asyncio
+    async def async_ident(x) = x
+    async def none_aware_await():
+        items: dict[str, list[int]] = {"a": [1, 2]}
+        assert items.get("a")?[await async_ident(1)] == 2
+        assert items.get("b")?[await async_ident(1)] is None
+        assert ((await async_ident(None)) ?? await async_ident(3)) == 3
+        return True
+    assert asyncio.run(none_aware_await())
     return True
