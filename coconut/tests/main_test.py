@@ -1752,14 +1752,22 @@ class TestShell(unittest.TestCase):
                 pyright_coco = os.path.join(pyright_dir, "match_funcs_test.coco")
                 with open(pyright_coco, "w") as pyright_file:
                     pyright_file.write(pyright_match_funcs_snip)
-                stdout, stderr, retcode = call_output(
-                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
-                    color=False,
-                )
-                output = "".join(stdout + stderr)
-                error_lines = set(int(ln) for ln in re.findall(r"match_funcs_test\.coco:([0-9]+): error:", output))
+
+                def get_error_lines(*extra_args):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", pyright_coco, "--force", "--no-cache", "--pyright"] + list(extra_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    return set(int(ln) for ln in re.findall(r"match_funcs_test\.coco:([0-9]+): error:", output)), output
+
                 expected_errors = set(i + 1 for i, line in enumerate(pyright_match_funcs_snip.splitlines()) if "# ERR" in line)
+                error_lines, output = get_error_lines("--target", "sys")
                 assert error_lines == expected_errors, (error_lines, expected_errors, output)
+                # (the universal target can't annotate the parameters, so Pyright can't tell what the functions
+                #  return there, but the patterns in the method still shouldn't get errors)
+                univ_error_lines, univ_output = get_error_lines()
+                assert univ_error_lines <= expected_errors, (univ_error_lines, expected_errors, univ_output)
             finally:
                 shutil.rmtree(pyright_dir)
 

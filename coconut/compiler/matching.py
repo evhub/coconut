@@ -116,16 +116,24 @@ def get_match_names(match):
 def match_funcdef_setup_code(
     first_arg=match_first_arg_var,
     args=match_to_args_var,
+    annotated=True,
 ):
-    """Get initial code to set up a match funcdef."""
+    """Get initial code to set up a match funcdef.
+
+    If the function's parameters aren't annotated as Any, type checkers are told that first_arg is,
+    since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef)."""
     # pop the FunctionMatchError from context
     # and fix args to include first_arg, which we have to do to make super work
     return handle_indentation("""
 {function_match_error_var} = _coconut_get_function_match_error()
-if {first_arg} is not _coconut_sentinel:
+{first_arg_is_any}if {first_arg} is not _coconut_sentinel:
     {args} = ({first_arg},) + {args}
     """).format(
         function_match_error_var=function_match_error_var,
+        first_arg_is_any="" if annotated else handle_indentation("""
+if TYPE_CHECKING:
+    {first_arg} = _coconut.typing.cast(_coconut.typing.Any, {first_arg})
+        """, add_newline=True).format(first_arg=first_arg),
         first_arg=first_arg,
         args=args,
     )
@@ -516,7 +524,7 @@ if {assign_to} is _coconut_sentinel:
     ):
         """Matches a pattern-matching function."""
         if include_setup:
-            self.add_def(match_funcdef_setup_code(first_arg, args))
+            self.add_def(match_funcdef_setup_code(first_arg, args, annotated=self.comp.match_func_params_annotated()))
 
         with self.down_a_level() if include_setup else noop_ctx():
 

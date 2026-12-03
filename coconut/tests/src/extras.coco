@@ -1166,6 +1166,8 @@ line 6''')
     assert "_coconut_match_check_0 = False  # type: _coconut.bool\n" in parse("case def f:\n    case(x) = x", "lenient")
     setup(line_numbers=False, target="3.4")
     assert "def f(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs):" in parse("match def f(x) = x", "lenient")
+    # (where they can't be, type checkers are told that the first one is Any instead)
+    assert "if TYPE_CHECKING:\n        _coconut_match_first_arg = _coconut.typing.cast(_coconut.typing.Any, _coconut_match_first_arg)\n" in parse("match def f(x) = x", "lenient")
     setup(line_numbers=False, target="3.8")
     # generated lines after a statement keep the right line numbers
     setup(line_numbers=True, target="3.8")

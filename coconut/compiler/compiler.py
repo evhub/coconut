@@ -5881,7 +5881,7 @@ def {name}({match_func_paramdef}):
                 check_var=check_var,
                 # (so that type checkers can tell the end of the function is unreachable when every case returns)
                 check_var_type=self.wrap_comment(" type: _coconut.bool"),
-                setup_code=match_funcdef_setup_code(),
+                setup_code=match_funcdef_setup_code(annotated=self.match_func_params_annotated()),
                 match_to_kwargs_var=match_to_kwargs_var,
             ),
             case_def_ln,
@@ -7663,13 +7663,18 @@ else:
                 return True
         return True
 
+    def match_func_params_annotated(self):
+        """Determine whether the parameters of pattern-matching functions are annotated as Any (see get_match_func_paramdef)."""
+        # (_coconut.typing.Any is only available at runtime from 3.5 on)
+        return self.target_info >= (3, 5)
+
     def get_match_func_paramdef(self):
         """Get the parameters of a pattern-matching function.
 
         Where the target allows it, they're annotated as Any, which keeps type checkers from treating the first one
         as self in methods (when it can be anything the patterns match) and lets them infer return types from the body
         (which they don't do from each call for a function this complex)."""
-        return typed_match_func_paramdef if self.target_info >= (3, 5) else match_func_paramdef
+        return typed_match_func_paramdef if self.match_func_params_annotated() else match_func_paramdef
 
     def assignment_exprs_bind_in_class_body(self):
         """Determine whether an assignment expression here would bind its name directly in a class body."""
