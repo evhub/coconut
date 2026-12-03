@@ -10,7 +10,7 @@ def get_annotated_global() -> int:
 
 
 # PEP 828: yield from and returning values in async generators (backported below Python 3.16)
-pep828_log = []
+pep828_log: list[str] = []
 
 async def pep828_ints(xs):
     for x in xs:

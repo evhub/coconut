@@ -13,6 +13,7 @@ from coconut.constants import (
     NUMPY,
     PY35,
     PY36,
+    PY38,
     PY310,
     PYPY,
     coconut_kernel_kwargs,
@@ -791,10 +792,12 @@ line 6''')
         "p = f = 1\nq = p |> (.a = 1) |> f |> (.b = 2) |> (.c = 3)",
         "lenient",
     )
-    assert "(None if (__coconut_none_coalesce_0__ := _coconut_update(p, ((\"a\",), \"=\", 1))) is None else _coconut_update(__coconut_none_coalesce_0__, ((\"b\",), \"=\", 2)))" in parse(
-        "p = 1\nq = p |> (.a = 1) |?> (.b = 2)",
-        "lenient",
-    )
+    none_pipe_updates = parse("p = 1\nq = p |> (.a = 1) |?> (.b = 2)", "lenient")
+    # (the sys target only has assignment expressions on Python 3.8 and up)
+    if PY38:
+        assert "(None if (__coconut_none_coalesce_0__ := _coconut_update(p, ((\"a\",), \"=\", 1))) is None else _coconut_update(__coconut_none_coalesce_0__, ((\"b\",), \"=\", 2)))" in none_pipe_updates, none_pipe_updates
+    else:
+        assert '(lambda _coconut_x: (None if _coconut_x is None else _coconut_update(_coconut_x, (("b",), "=", 2))))(_coconut_update(p, (("a",), "=", 1)))' in none_pipe_updates, none_pipe_updates
     assert 'q = _coconut_update(p, (("a",), "=", 1))' in parse("p = 1\nq = (.a = 1) <| p", "lenient")
     assert 'p = _coconut_update(p, (("a",), "|>=", f))' in parse("p = f = 1\np |>= (.a |>= f)", "lenient")
 
@@ -1022,6 +1025,9 @@ line 6''')
     assert "lambda _coconut_x" not in parse("x = f() ?? g()", "block")
     assert "lambda _coconut_x" not in parse("x = f() |?> g", "block")
     assert "lambda _coconut_x" not in parse("class A:\n    x = f()?.y", "block")
+    # (MyPy doesn't see names that assignment expressions bind directly in class bodies until the next statement, so they're declared for it first)
+    assert parse("class A:\n    x = f()?.y", "block") == "class A():\n    if TYPE_CHECKING:\n        __coconut_none_coalesce_0__ = _coconut_sentinel\n    x = (None if (__coconut_none_coalesce_0__ := f()) is None else __coconut_none_coalesce_0__.y)\n"
+    assert "TYPE_CHECKING" not in parse("class A:\n    def g(self) = f()?.y", "block")
     assert "lambda _coconut_x" not in parse("xs = [f()?.y for f in fs]", "block")
     assert "lambda _coconut_x" not in parse("class A:\n    def g(self):\n        return [f()?.y for f in fs]", "block")
     assert "lambda _coconut_x" not in parse("class A:\n    fs = [=> f()?.y for f in fs]", "block")

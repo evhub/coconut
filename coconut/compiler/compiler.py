@@ -4504,6 +4504,12 @@ if {target} is None:
             return make_code(value, value)
         if self.can_use_assignment_expr():
             temp_var = none_aware_temp_var(self.get_temp_var("none_coalesce"))
+            # MyPy doesn't see names that assignment expressions bind directly in a class body until the next statement
+            if self.assignment_exprs_bind_in_class_body():
+                self.add_code_before[temp_var] = handle_indentation("""
+if TYPE_CHECKING:
+    {temp_var} = _coconut_sentinel
+                """).format(temp_var=temp_var)
             return make_code("(" + temp_var + " := " + value + ")", temp_var)
         lambda_body = make_code(none_coalesce_var, none_coalesce_var)
         # := changes meaning inside lambdas, and await and yield can't be in them
@@ -7648,6 +7654,11 @@ else:
             else:
                 return True
         return True
+
+    def assignment_exprs_bind_in_class_body(self):
+        """Determine whether an assignment expression here would bind its name directly in a class body."""
+        scopes = self.parsing_context["expr_scope"]
+        return bool(scopes) and scopes[-1] == "class"
 
     def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
         """Handle the given base name."""
