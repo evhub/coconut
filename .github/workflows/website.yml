@@ -52,10 +52,18 @@ jobs:
           git checkout -B gh-pages
           git rm -rq --ignore-unmatch .
           # publish the built site, without the sources it's built from
+          # (website/.gitignore ignores the files the build generates, so it mustn't be copied over, or they'd be left out)
           rsync -a --exclude examples/ --exclude build.py --exclude index.template.html --exclude test_playground.js \
-            --exclude README.md --exclude __pycache__/ "$GITHUB_WORKSPACE/website/" .
+            --exclude README.md --exclude __pycache__/ --exclude __coconut_cache__/ --exclude .gitignore \
+            "$GITHUB_WORKSPACE/website/" .
           touch .nojekyll
           git add -A
+          for built in index.html stylesheets/pygments.css; do
+            if ! git ls-files --error-unmatch "$built" > /dev/null 2>&1; then
+              echo "::error::$built is missing from the site to be published"
+              exit 1
+            fi
+          done
           if git diff --cached --quiet; then
             echo "The website is already up to date."
           else
