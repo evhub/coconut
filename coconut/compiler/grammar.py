@@ -332,21 +332,39 @@ def comp_pipe_handle(loc, tokens):
     ) + ")"
 
 
+class NoneCoalesceResult(str):
+    """The compiled code of an (unparenthesized) None-coalescing expression, marked as such so that
+    the operators around it can warn that Python 3.16 (and Coconut v4) give ?? a lower precedence."""
+
+    def __new__(cls, code, loc):
+        self = super(NoneCoalesceResult, cls).__new__(cls, code)
+        self.loc = loc
+        return self
+
+
 def none_coalesce_handle(loc, tokens):
     """Process the None-coalescing operator."""
+    return NoneCoalesceResult(none_coalesce_code(loc, tokens), loc)
+
+
+none_coalesce_handle.ignore_one_token = True
+
+
+def none_coalesce_code(loc, tokens):
+    """Compile the None-coalescing operator."""
     if len(tokens) == 1:
         return tokens[0]
     elif tokens[0] == "None":
-        return none_coalesce_handle(loc, tokens[1:])
+        return none_coalesce_code(loc, tokens[1:])
     elif match_in(Grammar.just_non_none_atom, tokens[0]):
         return tokens[0]
     elif tokens[0].isalnum():
         return "({b} if {a} is None else {a})".format(
             a=tokens[0],
-            b=none_coalesce_handle(loc, tokens[1:]),
+            b=none_coalesce_code(loc, tokens[1:]),
         )
     else:
-        else_expr = none_coalesce_handle(loc, tokens[1:])
+        else_expr = none_coalesce_code(loc, tokens[1:])
         # := changes meaning inside lambdas, so we must disallow it when wrapping
         #  user expressions in lambdas (and naive string analysis is safe here)
         if ":=" in else_expr:
@@ -356,9 +374,6 @@ def none_coalesce_handle(loc, tokens):
             a=tokens[0],
             b=else_expr,
         )
-
-
-none_coalesce_handle.ignore_one_token = True
 
 
 def attrgetter_atom_handle(loc, tokens):
@@ -1820,12 +1835,12 @@ class Grammar(object):
             comp_back_none_pipe,
             use_adaptive=False,
         )
-        comp_pipe_item = attach(
+        comp_pipe_item = Forward()
+        comp_pipe_item_ref = (
             OneOrMore(none_coalesce_expr + comp_pipe_op) + (
                 # lambdef must come first
                 lambdef | none_coalesce_expr
-            ),
-            comp_pipe_handle,
+            )
         )
         comp_pipe_expr = (
             none_coalesce_expr + ~comp_pipe_op
@@ -1904,12 +1919,16 @@ class Grammar(object):
         star_expr <<= Group(star + expr)
         dubstar_expr <<= Group(dubstar + expr)
 
-        comparison = exprlist(expr, comp_op)
-        not_test = addspace(ZeroOrMore(keyword("not")) + comparison)
+        # (these all check for unparenthesized ?? operands, whose meaning changes in Coconut v4)
+        comparison = Forward()
+        comparison_ref = tokenlist(expr, comp_op, suppress=False, allow_trailing=False)
+        not_test = Forward()
+        not_test_ref = ZeroOrMore(keyword("not")) + comparison
         # we condense "and" and "or" into one, since Python handles the precedence, not Coconut
         # and_test = exprlist(not_test, keyword("and"))
         # test_item = exprlist(and_test, keyword("or"))
-        test_item = exprlist(not_test, keyword("and") | keyword("or"))
+        test_item = Forward()
+        test_item_ref = tokenlist(not_test, keyword("and") | keyword("or"), suppress=False, allow_trailing=False)
 
         simple_stmt_item = Forward()
         unsafe_simple_stmt_item = Forward()

@@ -115,6 +115,11 @@ def non_strict_test() -> bool:
     assert value == "aaa"
     assert """ """\
         == " "
+    # until Coconut v4 (which will follow Python 3.16's lower precedence), ?? binds tighter than comparisons, pipes, not, and, and or
+    assert 1 ?? 2 == 1
+    assert (None ?? False is False) is True
+    assert (not None ?? True) is False
+    assert None ?? [1] |> len == 1
     return True
 
 if __name__ == "__main__":

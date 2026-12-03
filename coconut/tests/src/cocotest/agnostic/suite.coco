@@ -479,7 +479,7 @@ def suite_test_part_2() -> bool:
     one_list = [0]
     with context_produces(1) as one_list[0]:
         assert one_list[0] == 1
-    assert 1 ?? raise_exc() == 1
+    assert (1 ?? raise_exc()) == 1
     try:
         assert None ?? raise_exc()
     except Exception as err:

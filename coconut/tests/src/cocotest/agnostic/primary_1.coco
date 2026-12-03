@@ -418,31 +418,31 @@ def primary_test_1() -> bool:
     assert (10,)[0] == 10
     x, x = 1, 2
     assert x == 2
-    assert 1 ?? 2 == 1 == (??)(1, 2)
-    assert None ?? 2 == 2 == (??)(None, 2)
+    assert (1 ?? 2) == 1 == (??)(1, 2)
+    assert (None ?? 2) == 2 == (??)(None, 2)
     one = 1
     two = 2
     none = None
-    assert one ?? two == one == (??)(one, two)
-    assert none ?? two == two == (??)(none, two)
+    assert (one ?? two) == one == (??)(one, two)
+    assert (none ?? two) == two == (??)(none, two)
     timeout: int? = None
     local_timeout: int? = 60
     global_timeout: int = 300
     def ret_timeout() -> int? = timeout
     def ret_local_timeout() -> int? = local_timeout
     def ret_global_timeout() -> int = global_timeout
-    assert timeout ?? local_timeout ?? global_timeout == 60
-    assert ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout() == 60
+    assert (timeout ?? local_timeout ?? global_timeout) == 60
+    assert (ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout()) == 60
     local_timeout = None
-    assert timeout ?? local_timeout ?? global_timeout == 300
-    assert ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout() == 300
+    assert (timeout ?? local_timeout ?? global_timeout) == 300
+    assert (ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout()) == 300
     timeout ??= 10
     assert timeout == 10
     global_timeout ??= 10
     assert global_timeout == 300
-    assert (not None ?? True) is False
-    assert 1 == None ?? 1
-    assert 'foo' in None ?? ['foo', 'bar']
+    assert (not (None ?? True)) is False
+    assert 1 == (None ?? 1)
+    assert 'foo' in (None ?? ['foo', 'bar'])
     assert 3 == 1 + (None ?? 2)
     requested_quantity: int? = 0
     default_quantity: int = 1
@@ -572,10 +572,10 @@ def primary_test_1_part_2() -> bool:
     assert true where: true = True
     assert a == 5 where:
         {"a": a} = {"a": 5}
-    assert (None ?? False is False) is True
+    assert ((None ?? False) is False) is True
     one = 1
     false = False
-    assert (one ?? false is false) is false
+    assert ((one ?? false) is false) is false
     assert ... is Ellipsis
     assert 1or 2
     two = None

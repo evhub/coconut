@@ -1392,8 +1392,8 @@ def on(b, u) = (,) ..> map$(u) ..*> b
 
 In Python, `None` is used everywhere to mean "nothing here," which leads to a lot of `x if x is not None else ...` checks. Coconut provides [`None`-aware operators](./DOCS.md#none-coalescing) to write those for you. The `??` operator evaluates to its left side unless that's `None`, in which case it evaluates to its right side (which it only evaluates if it needs to). Unlike `or`, it doesn't replace other falsy values like `0` or `""`:
 ```coconut
-None ?? "default" |> print  # default
-0 ?? "default" |> print  # 0
+(None ?? "default") |> print  # default
+(0 ?? "default") |> print  # 0
 ```
 
 Adding a `?` before attribute access, indexing, or a function call short-circuits the rest of the expression if what came before it is `None`, and the `|?>` pipe only calls the function if the value being piped into it isn't `None`:
@@ -1402,7 +1402,7 @@ import re
 
 re.match(r"\d+", "42 apples")?.group() |> print  # 42
 re.match(r"\d+", "no apples")?.group() |> print  # None
-{"a": [1, 2]}.get("b")?[0] ?? 0 |> print  # 0
+({"a": [1, 2]}.get("b")?[0] ?? 0) |> print  # 0
 "42" |?> int |> print  # 42
 None |?> int |> print  # None
 ```

@@ -396,6 +396,8 @@ The style issues which will cause `--strict` to throw an error are:
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
 - unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield` or `yield None` after a `return`, the standard way to make a function a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
+- `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement)
+- unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/))
 
 Note that many of the above style issues will still show a warning if `--strict` is not present.
 
@@ -734,6 +736,8 @@ x if c else y,         ternary (short-circuits)
 ```
 
 For example, since addition has a higher precedence than piping, expressions of the form `x |> y + z` are equivalent to `x |> (y + z)`.
+
+In Coconut v4, `??` will move down to just below `or`, as it is in Python 3.16; see [`None` coalescing](#none-coalescing).
 
 
 ### Lambdas
@@ -1194,6 +1198,8 @@ Coconut provides `??` as a `None`-coalescing operator, similar to the `??` null-
 Coconut's `??` operator evaluates to its left operand if that operand is not `None`, otherwise its right operand. The expression `foo ?? bar` evaluates to `foo` as long as it isn't `None`, and to `bar` if it is. The `None`-coalescing operator is short-circuiting, such that if the left operand is not `None`, the right operand won't be evaluated. This allows the right operand to be a potentially expensive operation without incurring any unnecessary cost.
 
 The `None`-coalescing operator has a precedence directly below [infix function calls](#infix-functions) and above [composition pipes](#function-composition) (see the [precedence table](#precedence)), and is left-associative.
+
+_Note: Python 3.16 is adding `??` ([PEP 824](https://peps.python.org/pep-0824/)) with a much lower precedence: below `or` (and above `x if c else y`). Coconut v4 will follow Python, so code that mixes an unparenthesized `??` with function composition pipes, pipes, comparisons, `not`, `and`, or `or` will group differently then (e.g. `a ?? b == c` will mean `a ?? (b == c)` rather than `(a ?? b) == c`). Coconut warns about such code (and `--strict` makes it an error), so that you can add parentheses, e.g. `(a ?? b) == c`, which mean the same thing either way._
 
 ##### Example
 

@@ -173,6 +173,8 @@ from coconut.compiler.grammar import (
     split_args_list,
     has_default,
     collapse_non_syntactic_newlines_handle,
+    comp_pipe_handle,
+    NoneCoalesceResult,
 )
 from coconut.compiler.util import (
     defined_before_use,
@@ -251,6 +253,9 @@ from coconut.compiler.util import (
 from coconut.compiler.exhaustiveness import (
     exhaustiveness_check,
     exhaustiveness_tree,
+    pattern_coverage,
+    is_any,
+    Unanalyzable,
 )
 from coconut.compiler.header import (
     minify_header,
@@ -1032,7 +1037,12 @@ class Compiler(Grammar, pickleable_obj):
         # abnormally named handlers
         cls.moduledoc_item <<= attach(cls.moduledoc, cls.method("set_moduledoc"))
         cls.endline <<= attach(cls.endline_ref, cls.method("endline_handle"))
-        cls.normal_pipe_expr <<= attach(cls.normal_pipe_expr_tokens, cls.method("pipe_handle"))
+        cls.normal_pipe_expr <<= attach(cls.normal_pipe_expr_tokens, cls.method("pipe_expr_handle"))
+        cls.comp_pipe_item <<= attach(cls.comp_pipe_item_ref, cls.method("comp_pipe_item_handle"))
+        # (these just join their tokens, after checking them for unparenthesized ?? operands)
+        cls.comparison <<= attach(cls.comparison_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.not_test <<= attach(cls.not_test_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.test_item <<= attach(cls.test_item_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("typedef_handle"))
         cls.power_in_impl_call <<= attach(cls.power, cls.method("power_in_impl_call_check"))
         cls.partial_op_item <<= attach(cls.partial_op_item_tokens, cls.method("partial_op_item_handle"))
@@ -3934,6 +3944,43 @@ else:
         else:
             raise CoconutInternalException("invalid pipe item tokens", tokens)
 
+    def check_none_coalesce_operands(self, original, tokens):
+        """Warn about any unparenthesized ?? expression in the given operands and operators of a lower-precedence operator,
+        since Coconut v4 will follow Python 3.16 (PEP 824) in giving ?? a lower precedence than or (i.e. than all such operators)."""
+        for i, tok in enumerate(tokens):
+            # (pipe operands are groups)
+            if isinstance(tok, ParseResults) and len(tok) == 1:
+                tok = tok[0]
+            if not isinstance(tok, NoneCoalesceResult):
+                continue
+            neighbor_ops = [
+                tokens[j] for j in (i - 1, i + 1)
+                if 0 <= j < len(tokens) and isinstance(tokens[j], str) and not isinstance(tokens[j], NoneCoalesceResult)
+            ]
+            self.strict_err_or_warn(
+                "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning)".format(
+                    op=neighbor_ops[0].strip() if neighbor_ops else "an operator",
+                ),
+                original,
+                tok.loc,
+                noqa_able=True,
+            )
+
+    def none_coalesce_neighbors_handle(self, original, loc, tokens):
+        """Process comparisons, not, and, and or (which just join their tokens), checking their operands for ?? expressions."""
+        self.check_none_coalesce_operands(original, tokens)
+        return " ".join(tokens)
+
+    def comp_pipe_item_handle(self, original, loc, tokens):
+        """Process function composition pipes, checking their operands for ?? expressions."""
+        self.check_none_coalesce_operands(original, tokens)
+        return comp_pipe_handle(loc, tokens)
+
+    def pipe_expr_handle(self, original, loc, tokens):
+        """Process pipes, checking their operands for ?? expressions."""
+        self.check_none_coalesce_operands(original, tokens)
+        return self.pipe_handle(original, loc, tokens)
+
     def pipe_handle(self, original, loc, tokens, **kwargs):
         """Process pipe calls."""
         self.internal_assert(set(kwargs) <= set(("top",)), original, loc, "unknown pipe_handle keyword arguments", kwargs)
@@ -6224,6 +6271,32 @@ __annotations__["{name}"] = {annotation}
                 break
         return "\n".join(lines)
 
+    def check_unreachable_cases(self, original, cases, default):
+        """Warn about cases (or an else) that come after a case that always matches, and so can never run
+        (which Python makes a syntax error)."""
+        for i, case in enumerate(cases):
+            is_last = i == len(cases) - 1
+            if is_last and default is None:
+                break
+            # cases with guards (which have four tokens) can always fail
+            if len(case) != 3:
+                continue
+            case_loc, matches, _ = case
+            try:
+                irrefutable = is_any(pattern_coverage(matches, self.data_type_names))
+            except Unanalyzable:
+                irrefutable = False
+            if irrefutable:
+                self.strict_err_or_warn(
+                    "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
+                        what="else" if is_last else "cases",
+                    ),
+                    original,
+                    int(case_loc),
+                    noqa_able=True,
+                )
+                break
+
     def match_exhaustiveness_check(self, original, loc, match_var, cases, default):
         """Get type-checker-only code checking the exhaustiveness of the given match cases.
         Returns (code, cases, default), with any assert_never in cases or default marked to not be type checked."""
@@ -6288,6 +6361,8 @@ __annotations__["{name}"] = {annotation}
         else:
             self.internal_assert(block_kwd == "match", original, loc, "invalid case statement keyword", block_kwd)
 
+        self.check_unreachable_cases(original, cases, default)
+
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
 
@@ -6327,6 +6402,7 @@ __annotations__["{name}"] = {annotation}
         else:
             raise CoconutInternalException("invalid match expression tokens", tokens)
         returns = set_result == "return "
+        self.check_unreachable_cases(original, cases, default)
 
         # the exhaustiveness check gets each body without set_result, so that it can recognize a bare assert_never
         bodies = [self.split_match_expr_body(case[-1]) for case in cases]
