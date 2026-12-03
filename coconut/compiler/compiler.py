@@ -85,6 +85,7 @@ from coconut.constants import (
     format_var,
     none_coalesce_var,
     is_data_var,
+    starred_data_var,
     case_data_base_prefix,
     data_fields_prefix,
     data_defaults_var,
@@ -747,6 +748,8 @@ class Compiler(Grammar, pickleable_obj):
         self.lazy_from_import_locs = {}
         # names of data types defined so far, which pattern-matching uses to tell type checkers how they'll be matched
         self.data_type_names = set()
+        # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
+        self.starred_data_type_names = set()
         # numbers of required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
         self.data_type_required_fields = {}
@@ -5190,6 +5193,8 @@ else:
         IMPORTANT: Any changes to assemble_data must be reflected in the
         definition of Expected in header.py_template.
         """
+        if match_args_differ:
+            self.starred_data_type_names.add(name)
         # create class
         out = []
         if paramdefs:
@@ -5222,14 +5227,19 @@ else:
             """
 __slots__ = ()
 {is_data_var} = True
-{match_args_prefix}__match_args__ = {match_args}
+{match_args_code}
             """,
             add_newline=True,
         ).format(
             is_data_var=is_data_var,
-            # (type checkers expect __match_args__ to list all the fields, including the starred one)
-            match_args_prefix="if not TYPE_CHECKING: " if match_args_differ else "",
-            match_args=tuple_str_of(match_args, add_quotes=True),
+            match_args_code=(
+                # (type checkers expect __match_args__ to list all the fields, including the starred one, and
+                #  the type-checker-only marker tells the code that only type checkers see to not use it)
+                "if TYPE_CHECKING:\n" + openindent + starred_data_var + " = True\n" + closeindent
+                + "else:\n" + openindent + "__match_args__ = " + tuple_str_of(match_args, add_quotes=True) + "\n" + closeindent
+            ) if match_args_differ else (
+                "__match_args__ = " + tuple_str_of(match_args, add_quotes=True)
+            ),
         )
         # (methods that the body defines itself are skipped, since type checkers don't allow redefining them,
         #  unless the body uses the default one first, as in addpattern def __add__, or defines a pattern-matching
@@ -5620,7 +5630,7 @@ raise {raise_from_var}
         )
         if check_var is None:
             return raise_stmt
-        return "if not " + check_var + ":" + ln_marker + "\n" + openindent + raise_stmt + closeindent
+        return "if " + check_var + " is False:" + ln_marker + "\n" + openindent + raise_stmt + closeindent
 
     def full_match_handle(self, original, loc, tokens, match_to_var=None, match_check_var=None):
         """Process match blocks."""
@@ -6414,14 +6424,17 @@ __annotations__["{name}"] = {annotation}
             matching.add_guard(cond)
         # the code that checks the case's pattern gets the case's line number (rather than the line number
         #  of the match/case line before it, which is what lines without line numbers would otherwise get)
+        # check_var is declared as a bool, and checked with is True and is False rather than for truthiness,
+        #  so that type checkers (e.g. Pyright) can tell that once one case matches, no later case runs, and
+        #  that the code after the cases can only be reached through a case or the exhaustiveness check
         return (
-            self.mark_lines_with_ln(matching.build(set_check_var=top) + "if " + check_var + ":\n", lineno(loc, original))
+            self.mark_lines_with_ln(matching.build(set_check_var=top, declare_check_var=top) + "if " + check_var + " is True:\n", lineno(loc, original))
             + openindent + "".join(stmts) + closeindent
         )
 
     def match_case_else_line(self, check_var, original, tokens):
         """Build the line that checks that no earlier case matched before the given case."""
-        return self.mark_lines_with_ln("if not " + check_var + ":\n", lineno(int(tokens[0]), original))
+        return self.mark_lines_with_ln("if " + check_var + " is False:\n", lineno(int(tokens[0]), original))
 
     def is_assert_never_code(self, code):
         """Whether the given compiled code is just a call to assert_never."""
@@ -6470,11 +6483,14 @@ __annotations__["{name}"] = {annotation}
                 )
                 break
 
-    def match_exhaustiveness_check(self, original, loc, match_var, cases, default):
+    def match_exhaustiveness_check(self, original, loc, match_var, check_var, cases, default):
         """Get type-checker-only code checking the exhaustiveness of the given match cases.
-        Returns (code, cases, default), with any assert_never in cases or default marked to not be type checked."""
+        Returns (code, cases, default, num_checked), with any assert_never in cases or default marked to not be type checked,
+        where the code goes after the first num_checked cases (before a final case _: assert_never(x), which never matches
+        anything the cases before it don't handle if the match is total, so the check has to see what gets to it)."""
         total = self.pure
         cases = list(cases)
+        num_checked = len(cases)
         case_patterns = []
         for i, case in enumerate(cases):
             if len(case) == 3:
@@ -6494,19 +6510,37 @@ __annotations__["{name}"] = {annotation}
             ):
                 total = True
                 cases[i] = [case_loc, matches, self.type_ignore_first_line(stmts)]
+                num_checked = i
                 continue
             case_patterns.append(None if cond else [matches])
         if default is not None:
             if not self.is_assert_never_code(default):
                 # the else handles everything
-                return "", cases, default
+                return "", cases, default, num_checked
             total = True
             default = self.type_ignore_first_line(default)
         # type: ignore on the match line ignores the type errors there, including exhaustiveness errors
         if self.has_type_ignore_comment(original, loc):
-            return "", cases, default
-        code = exhaustiveness_check([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, self.wrap_loc(original, loc))
-        return code or "", cases, default
+            return "", cases, default, num_checked
+        code = exhaustiveness_check([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, self.wrap_loc(original, loc), unmatched_check_var=check_var)
+        return code or "", cases, default, num_checked
+
+    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code, num_checked):
+        """Build the code for all the given cases, with the given exhaustiveness check code after the first num_checked of them."""
+        out = ""
+        for i, case in enumerate(cases):
+            if i == num_checked and exhaustiveness_code:
+                out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
+            if i == 0:
+                out += self.match_case_tokens(match_var, check_var, original, case, True)
+            else:
+                out += (
+                    self.match_case_else_line(check_var, original, case) + openindent
+                    + self.match_case_tokens(match_var, check_var, original, case, False) + closeindent
+                )
+        if num_checked == len(cases) and exhaustiveness_code:
+            out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
+        return out
 
     def cases_stmt_handle(self, original, loc, tokens):
         """Process case blocks."""
@@ -6539,19 +6573,13 @@ __annotations__["{name}"] = {annotation}
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
 
-        exhaustiveness_code, cases, default = self.match_exhaustiveness_check(original, loc, match_var, cases, default)
+        exhaustiveness_code, cases, default, num_checked = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, default)
         out = (
             match_var + " = " + assignable_namedexpr(item) + "\n"
-            + exhaustiveness_code
-            + self.match_case_tokens(match_var, check_var, original, cases[0], True)
+            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, num_checked)
         )
-        for case in cases[1:]:
-            out += (
-                self.match_case_else_line(check_var, original, case) + openindent
-                + self.match_case_tokens(match_var, check_var, original, case, False) + closeindent
-            )
         if default is not None:
-            out += "if not " + check_var + default
+            out += "if " + check_var + " is False" + default
         return out
 
     def split_match_expr_body(self, body):
@@ -6585,7 +6613,7 @@ __annotations__["{name}"] = {annotation}
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
-        exhaustiveness_code, raw_cases, raw_default = self.match_exhaustiveness_check(original, loc, match_var, raw_cases, raw_default)
+        exhaustiveness_code, raw_cases, raw_default, num_checked = self.match_exhaustiveness_check(original, loc, match_var, check_var, raw_cases, raw_default)
 
         def set_result_in(body, raw_body):
             """Add set_result to the given body, as possibly changed by the exhaustiveness check."""
@@ -6604,14 +6632,8 @@ __annotations__["{name}"] = {annotation}
         ]
         out = (
             match_var + " = " + assignable_namedexpr(item) + "\n"
-            + exhaustiveness_code
-            + self.match_case_tokens(match_var, check_var, original, cases[0], True)
+            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, num_checked)
         )
-        for case in cases[1:]:
-            out += (
-                self.match_case_else_line(check_var, original, case) + openindent
-                + self.match_case_tokens(match_var, check_var, original, case, False) + closeindent
-            )
 
         # every case that matches either returns or assigns, so if we
         #  return, we only get past the cases when nothing has matched
@@ -6620,7 +6642,7 @@ __annotations__["{name}"] = {annotation}
             if returns:
                 out += default_code
             else:
-                out += "if not " + check_var + ":\n" + openindent + default_code + closeindent
+                out += "if " + check_var + " is False:\n" + openindent + default_code + closeindent
         else:
             # (the error comes after the match expression, but should point to its first line)
             out += self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))

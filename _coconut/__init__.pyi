@@ -153,6 +153,33 @@ def case_data_leftover(unhandled: _T_variant) -> UnhandledCaseDataVariants[_T_va
 def case_data_leftover(unhandled: object) -> ExhaustiveMatch: ...
 def match_must_handle_case_data(leftover: ExhaustiveMatch) -> None:
     """Rejects any case data variants left unhandled by a match."""
+def match_already_handled() -> _t.NoReturn:
+    """Marks where no case matched something that a case handles as unreachable."""
+class _DataType(_t.Protocol):
+    """What data types look like to type checkers."""
+    _coconut_is_data: bool
+class _StarredDataType(_t.Protocol):
+    """What data types with a starred field look like to type checkers."""
+    _coconut_data_starred: bool
+_T_data = _t.TypeVar("_T_data", bound=_t.Type[_DataType])
+_T_cls = _t.TypeVar("_T_cls", bound=type)
+_P_cls = _t.ParamSpec("_P_cls")
+# match_class(cls, cls) gives the class to match against in the code that only type checkers see, which
+#  is Any when Python's class patterns would match differently than Coconut's or wouldn't work at all:
+#  for data types with a starred field (whose positional patterns match their elements instead), for
+#  unions of classes (which the ParamSpec rejects, since it can only match one signature), and for other
+#  subclasses of tuple than data types (since some type checkers, e.g. MyPy, see a list of several data
+#  types as a list of plain tuple types, which Python's class patterns match as themselves)
+@_t.overload
+def match_class(cls: _t.Type[_StarredDataType], cls_again: object) -> _t.Any: ...
+@_t.overload
+def match_class(cls: _T_data, cls_again: _t.Callable[_P_cls, object]) -> _T_data: ...
+@_t.overload
+def match_class(cls: _t.Type[_t.Tuple[_t.Any, ...]], cls_again: object) -> _t.Any: ...
+@_t.overload
+def match_class(cls: _T_cls, cls_again: _t.Callable[_P_cls, object]) -> _T_cls: ...
+@_t.overload
+def match_class(cls: object, cls_again: object) -> _t.Any: ...
 @_t.overload
 def match_unhandled(unhandled: _t.NoReturn) -> _t.NoReturn: ...
 @_t.overload

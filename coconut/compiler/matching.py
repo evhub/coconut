@@ -45,6 +45,8 @@ from coconut.constants import (
     match_first_arg_var,
     match_to_args_var,
     match_to_kwargs_var,
+    strwrapper,
+    unwrapper,
 )
 from coconut.util import (
     noop_ctx,
@@ -58,11 +60,21 @@ from coconut.compiler.util import (
     ordered,
     tuple_str_of,
     getline,
+    compile_regex,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
+
+_real_number_regex_str = r"(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)"
+_imag_number_regex_str = r"(?:(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ])"
+python_number_pattern_regex = compile_regex(
+    r"-?(?:{real}[+-]{imag}|{imag}|{real})$".format(real=_real_number_regex_str, imag=_imag_number_regex_str),
+)
+python_str_pattern_regex = compile_regex(r"([rRbBuU]{0,2})" + strwrapper + r"(\d+)" + unwrapper + "$")
+python_dotted_name_regex = compile_regex(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+python_name_regex = compile_regex(r"[A-Za-z_]\w*$")
 
 
 def get_match_names(match):
@@ -140,6 +152,8 @@ class Matcher(object):
         "old_rule_flags",
         "hidden_from_type_checkers",
         "is_child",
+        "top_level_matches",
+        "match_depth",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -194,6 +208,8 @@ class Matcher(object):
         self.old_rule_flags = []
         self.hidden_from_type_checkers = False
         self.is_child = False
+        self.top_level_matches = []
+        self.match_depth = 0
         self.increment()
 
     def make_child(self):
@@ -1349,11 +1365,14 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
 
         # refutable sub-patterns get checked outside of the block where item is known to be
         #  an instance of cls_name, so to let type checkers see that, give them a new name for it
-        #  (and do all the sub-pattern matching after that name has been defined)
+        #  (and do all the sub-pattern matching after that name has been defined); type checkers
+        #  see data types with a starred field as having just their fields, not their elements, so
+        #  for those, the elements get indexed through a name that they see as Any instead
         sub_matches = pos_matches + [match for match, _ in name_matches.values()] + ([star_match] if star_match is not None else [])
-        if any("var" not in match for match in sub_matches):
+        index_as_any = cls_name in self.comp.starred_data_type_names and (pos_matches or star_match is not None)
+        if index_as_any or any("var" not in match for match in sub_matches):
             narrowed_item = self.get_temp_var()
-            self.add_def(narrowed_item + " = " + item)
+            self.add_def(narrowed_item + " = " + item + (" " + self.comp.wrap_comment(" type: _coconut.typing.Any") if index_as_any else ""))
             item = narrowed_item
             sub_match_ctx = self.down_a_level()
         else:
@@ -1553,10 +1572,282 @@ except _coconut.Exception as _coconut_view_func_exc:
     def match(self, tokens, item):
         """Performs pattern-matching processing."""
         internal_assert(not isinstance(tokens, str), "invalid match tokens", tokens)
+        if not self.is_child and not self.match_depth:
+            self.top_level_matches.append((tokens, item))
         for flag, get_handler in self.matchers.items():
             if flag in tokens:
-                return get_handler(self)(tokens, item)
+                self.match_depth += 1
+                try:
+                    return get_handler(self)(tokens, item)
+                finally:
+                    self.match_depth -= 1
         raise CoconutInternalException("invalid pattern-matching tokens", tokens)
+
+    def python_literal_pattern(self, const):
+        """Get the Python literal or value pattern for the given match constant, or None if there isn't one."""
+        if const in ("None", "True", "False") or python_number_pattern_regex.match(const):
+            return const
+        if "." in const and python_dotted_name_regex.match(const):
+            return const
+        str_match = python_str_pattern_regex.match(const)
+        if str_match:
+            reftype, _ = self.comp.get_ref(None, str_match.group(2))
+            if reftype == "str":
+                return const
+        return None
+
+    def python_class_pattern(self, cls_name, class_vars):
+        """Get the start of a Python class pattern for the given class, or None if there isn't one.
+
+        Since a name used as a class in a Coconut pattern might not be a class (it can be anything
+        isinstance accepts, e.g. a tuple of classes) or might be a data type with a starred field
+        (whose positional patterns match differently), classes that aren't built-in or data types
+        defined in this file are matched through variables assigned to _coconut.match_class(cls, cls),
+        which type checkers see as Any in those cases. class_vars maps those classes to their variables."""
+        if not python_dotted_name_regex.match(cls_name) or cls_name in ("None", "True", "False"):
+            return None
+        if cls_name in self_match_types or cls_name in self.comp.data_type_names:
+            return cls_name + "("
+        if cls_name not in class_vars:
+            class_vars[cls_name] = self.get_temp_var()
+        return class_vars[cls_name] + "("
+
+    def python_pattern(self, tokens, bound, class_vars, suppress=()):
+        """Translate the given match tokens into a Python (PEP 634) pattern for type checkers to see.
+
+        The pattern must match everything the Coconut pattern matches (it can be more general) and
+        must bind each name it binds to the same value, so anything else becomes a wildcard. Names
+        in suppress also become wildcards, and the names the pattern binds get added to bound.
+        See python_class_pattern for class_vars. Returns (pattern, irrefutable)."""
+        if "var" in tokens:
+            varname, = tokens
+            if varname == wildcard or varname in bound or varname in suppress:
+                return wildcard, True
+            bound.append(varname)
+            return varname, True
+
+        if "paren" in tokens:
+            pattern, irrefutable = self.python_pattern(tokens[0], bound, class_vars, suppress)
+            return "(" + pattern + ")", irrefutable
+
+        if "isinstance_is" in tokens:
+            match, isinstance_checks = tokens[0], tokens[1:]
+            pattern, irrefutable = self.python_pattern(match, bound, class_vars, suppress)
+            # (x is cls can become cls() as x, but there's no way to check against more than one class)
+            if irrefutable and (pattern == wildcard or python_name_regex.match(pattern)):
+                cls_pattern_start = self.python_class_pattern(isinstance_checks[0], class_vars)
+                if cls_pattern_start is not None:
+                    if pattern == wildcard:
+                        return cls_pattern_start + ")", False
+                    return "(" + cls_pattern_start + ")) as " + pattern, False
+            return "(" + pattern + ")", irrefutable
+
+        if "as" in tokens:
+            match, as_names = tokens[0], tokens[1:]
+            # (Coconut binds the as names first, so they're the ones that get captured)
+            new_names = []
+            for varname in as_names:
+                if varname != wildcard and varname not in bound and varname not in suppress:
+                    bound.append(varname)
+                    new_names.append(varname)
+            pattern, irrefutable = self.python_pattern(match, bound, class_vars, suppress)
+            for varname in new_names:
+                pattern = "(" + pattern + ") as " + varname
+            return pattern, irrefutable
+
+        if "and" in tokens or "infix" in tokens:
+            if "infix" in tokens:
+                # x `isinstance` cls is the only infix pattern that a Python pattern can express
+                match, infix_toks = tokens[0], tokens[1:]
+                parts = [match]
+                for infix_tok in infix_toks:
+                    if len(infix_tok) == 2 and infix_tok[0] in ("isinstance", "_coconut.isinstance"):
+                        cls_pattern_start = self.python_class_pattern(infix_tok[1], class_vars)
+                        if cls_pattern_start is not None:
+                            parts.append(cls_pattern_start + ")")
+            else:
+                parts = list(tokens)
+            # Python patterns have no and, so capture the names in the plain
+            #  name patterns with as and keep only the first other pattern
+            main_pattern = None
+            irrefutable = True
+            as_names = []
+            for part in parts:
+                if isinstance(part, str):
+                    if main_pattern is None:
+                        main_pattern, irrefutable = part, False
+                elif "var" in part:
+                    varname, _ = self.python_pattern(part, bound, class_vars, suppress)
+                    if varname != wildcard:
+                        as_names.append(varname)
+                elif main_pattern is None:
+                    main_pattern, irrefutable = self.python_pattern(part, bound, class_vars, suppress)
+            if main_pattern is None:
+                main_pattern = wildcard
+            for varname in as_names:
+                if main_pattern == wildcard:
+                    main_pattern = varname
+                else:
+                    main_pattern = "(" + main_pattern + ") as " + varname
+            return main_pattern, irrefutable
+
+        if "or" in tokens:
+            # Python requires every alternative to bind the same names, which MyPy can think they
+            #  don't when an alternative can't match (and the top-level alternatives become separate
+            #  cases instead), so the names here become wildcards; Python also only allows an
+            #  irrefutable alternative as the last alternative
+            alternatives = []
+            new_suppress = set(suppress)
+            for match in tokens:
+                alt_bound = bound[:]
+                _, irrefutable = self.python_pattern(match, alt_bound, class_vars, suppress)
+                alternatives.append(match)
+                new_suppress.update(alt_bound[len(bound):])
+                if irrefutable:
+                    break
+            patterns = []
+            any_irrefutable = False
+            for match in alternatives:
+                pattern, irrefutable = self.python_pattern(match, bound, class_vars, new_suppress)
+                patterns.append("(" + pattern + ")")
+                any_irrefutable = any_irrefutable or irrefutable
+            return " | ".join(patterns), any_irrefutable
+
+        if "const" in tokens or "is" in tokens:
+            if len(tokens) != 1:
+                return wildcard, True
+            const, = tokens
+            if "is" in tokens and const not in ("None", "True", "False"):
+                return wildcard, True
+            literal = self.python_literal_pattern(const)
+            if literal is None:
+                return wildcard, True
+            return literal, False
+
+        if "sequence" in tokens:
+            # Python binds starred captures to lists, but Coconut binds them to slices, so they become wildcards
+            elems = []
+            num_captures = 0
+            for group in tokens:
+                if "capture" in group:
+                    num_captures += 1
+                    elems.append("*" + wildcard)
+                elif "literal" in group:
+                    for seq_literal in group:
+                        _, matches = seq_literal
+                        for match in matches:
+                            elems.append(self.python_pattern(match, bound, class_vars, suppress)[0])
+                else:
+                    return wildcard, True
+            if num_captures > 1:
+                return wildcard, True
+            return "[" + ", ".join(elems) + "]", False
+
+        if "dict" in tokens:
+            if len(tokens) == 1:
+                matches, rest = tokens[0], None
+            else:
+                matches, rest = tokens
+            items = []
+            for k, v in matches:
+                key = self.python_literal_pattern(k)
+                if key is not None:
+                    items.append(key + ": " + self.python_pattern(v, bound, class_vars, suppress)[0])
+            if rest is not None and rest not in (wildcard, "{}") and rest not in bound and rest not in suppress:
+                bound.append(rest)
+                items.append("**" + rest)
+            return "{" + ", ".join(items) + "}", False
+
+        if "class" in tokens or "data" in tokens or "data_or_class" in tokens:
+            cls_name, matches = tokens
+            cls_pattern_start = self.python_class_pattern(cls_name, class_vars)
+            if cls_pattern_start is None:
+                return wildcard, True
+            pos_matches, name_matches, _, _ = self.split_data_or_class_matches(matches)
+            if cls_name in self_match_types:
+                # Python only allows a built-in type a single positional pattern, which matches the whole
+                #  value, as in Coconut's class patterns, but Coconut's data patterns match their elements
+                if "data" in tokens or len(pos_matches) > 1 or name_matches:
+                    return cls_pattern_start + ")", False
+            elif "class" not in tokens and (cls_name in self.comp.starred_data_type_names or cls_name not in self.comp.data_type_names and "data" in tokens):
+                # data patterns match positional patterns to the data type's elements, which Python's
+                #  class patterns only do for data types without a starred field
+                pos_matches = []
+            args = [self.python_pattern(match, bound, class_vars, suppress)[0] for match in pos_matches]
+            for name, (match, _) in name_matches.items():
+                args.append(name + "=" + self.python_pattern(match, bound, class_vars, suppress)[0])
+            return cls_pattern_start + ", ".join(args) + ")", False
+
+        return wildcard, True
+
+    def python_cases(self, tokens, bound, class_vars):
+        """Translate the given match tokens into Python patterns like python_pattern, but splitting
+        top-level alternatives into separate cases. Returns a list of (pattern, names, irrefutable)."""
+        while "paren" in tokens:
+            tokens = tokens[0]
+        if "or" not in tokens:
+            num_bound = len(bound)
+            pattern, irrefutable = self.python_pattern(tokens, bound, class_vars)
+            return [(pattern, bound[num_bound:], irrefutable)]
+        cases = []
+        all_bound = bound[:]
+        for match in tokens:
+            alt_bound = bound[:]
+            pattern, irrefutable = self.python_pattern(match, alt_bound, class_vars)
+            alt_names = alt_bound[len(bound):]
+            cases.append((pattern, alt_names, irrefutable))
+            all_bound.extend(name for name in alt_names if name not in all_bound)
+            # (later alternatives can never match, and Python doesn't allow them)
+            if irrefutable:
+                break
+        bound[:] = all_bound
+        return cases
+
+    def type_checking_shadow(self):
+        """Get code that only type checkers see that matches the same patterns with Python's match statement.
+
+        Type checkers lose track of the types of the names bound by Coconut's pattern-matching code,
+        so this shows them a match statement that binds those names instead (and binds them to
+        Never if it doesn't match, so that it doesn't add anything to their types)."""
+        if self.comp.target_info < (3, 10):
+            return ""
+        bound = []
+        match_stmts = []
+        for tokens, item in self.top_level_matches:
+            if not python_name_regex.match(item):
+                continue
+            num_bound = len(bound)
+            class_vars = {}
+            try:
+                cases = self.python_cases(tokens, bound, class_vars)
+            except CoconutDeferredSyntaxError:
+                del bound[num_bound:]
+                continue
+            new_names = bound[num_bound:]
+            if not new_names:
+                continue
+
+            def bind_never(names):
+                """Bind the given names to Never in a case body.
+                (The pass keeps MyPy from calling the body unreachable when an earlier case always matches.)"""
+                code = "pass\n"
+                if names:
+                    code += " = ".join(names) + " = _coconut.typing.cast(_coconut.typing.NoReturn, None)\n"
+                return code
+            match_stmt = "match " + item + ":\n" + openindent
+            for pattern, case_names, irrefutable in cases:
+                match_stmt += "case " + pattern + ":\n" + openindent + bind_never([name for name in new_names if name not in case_names]) + closeindent
+                if irrefutable:
+                    break
+            else:
+                match_stmt += "case _:\n" + openindent + bind_never(new_names) + closeindent
+            match_stmt += closeindent
+            for cls_name, cls_var in class_vars.items():
+                match_stmt = cls_var + " = _coconut.match_class(" + cls_name + ", " + cls_name + ")\n" + match_stmt
+            match_stmts.append(match_stmt)
+        if not match_stmts:
+            return ""
+        return "if TYPE_CHECKING:\n" + openindent + "".join(match_stmts) + closeindent
 
     def out(self, old_rules_flag=None):
         """Return pattern-matching code assuming check_var starts False.
@@ -1679,6 +1970,10 @@ if {check_var}:
                 )
             )
 
+        # show type checkers more precise types for the names bound at the top level
+        if not self.is_child:
+            out.append(self.type_checking_shadow())
+
         # handle guards
         if self.guards:
             out.append(
@@ -1725,11 +2020,15 @@ if {check_var} and ({old_rule_flags}):
         old_rule_flags.append(child_flag)
         return child_flag
 
-    def build(self, stmts=None, set_check_var=True, invert=False):
+    def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False):
         """Construct code for performing the match then executing stmts."""
         out = []
         if set_check_var:
-            out.append(self.check_var + " = False\n")
+            out.append(
+                self.check_var + " = False"
+                + (self.comp.wrap_comment(" type: _coconut.bool") if declare_check_var else "")
+                + "\n"
+            )
         out.append(self.out())
         if stmts is not None:
             out.append("if " + ("not " if invert else "") + self.check_var + ":" + "\n" + openindent + "".join(stmts) + closeindent)

@@ -602,6 +602,43 @@ def area(shape: Shape) -> float = match shape:
     case Circle(r): 3 * r * r
     case Square(s): s * s
 
+# returning from every case of an exhaustive match shouldn't need a return after
+#  it, and the names that patterns capture should get the types they match
+def exhaustive(x: int | str) -> int:
+    match x:
+        case int(n):
+            return n
+        case str(s):
+            return len(s)
+def last_catch_all(x: int | str) -> int:
+    match x:
+        case int(n) if n > 0:
+            return n
+        case y:
+            return len(str(y))
+def captures(xs: typing.List[int], d: typing.Dict[str, float], pt: Point | None) -> float:
+    match [a, b] + _ in xs:
+        return a + b
+    match {"k": v, **rest} in d:
+        rest_d: typing.Dict[str, float] = rest
+        return v + len(rest_d)
+    match Point(x=px) or (px is int) in pt:
+        return px
+    return 0.0
+
+class Box:
+    __match_args__ = ("item",)
+    def __init__(self, item: int) -> None:
+        self.item = item
+def classes(b: Box, v: int | str, clss: typing.Tuple[typing.Type[int], typing.Type[str]], cls: typing.Type[int] | typing.Type[str]) -> int:
+    match Box(n) in b:
+        return n + 1
+    match m `isinstance` clss in v:
+        return len(str(m))
+    match k `isinstance` cls in v:
+        return len(str(k))
+    return 0
+
 match def fact(0, acc) = acc
 addpattern match def fact(n, acc) = fact(n - 1, acc * n)
 

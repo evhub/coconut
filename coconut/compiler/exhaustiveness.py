@@ -51,6 +51,9 @@ case_data_leftover_func = "_coconut.case_data_leftover"
 #  otherwise tell (e.g. Pyright) that the code after it is unreachable
 unhandled_func = "_coconut.match_unhandled"
 
+# never returns, marking the branches for things that a case handles as unreachable when no case matched
+handled_func = "_coconut.match_already_handled"
+
 # -----------------------------------------------------------------------------------------------------------------------
 # COVERAGE:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -188,11 +191,14 @@ def expand_ors(rows, col):
 class TreeBuilder(object):
     """Builds the decision tree for an exhaustiveness check."""
 
-    def __init__(self, check_func, data_type_names, get_temp_var, ln_marker=""):
+    def __init__(self, check_func, data_type_names, get_temp_var, ln_marker="", unmatched=False):
         self.check_func = check_func
         self.data_type_names = data_type_names
         self.get_temp_var = get_temp_var
         self.ln_marker = ln_marker
+        # whether the tree goes where no case matched, so that the branches for anything a case
+        #  handles are unreachable (which lets type checkers see when the code after a match is)
+        self.unmatched = unmatched
         self.num_branches = 0
 
     def line(self, code):
@@ -209,15 +215,25 @@ class TreeBuilder(object):
     def check(self, expr):
         """Check that nothing is left over in expr."""
         if self.check_func == case_data_check_func:
-            return self.line(self.check_func + "(" + case_data_leftover_func + "(" + expr + "))")
-        return self.line(self.check_func + "(" + expr + ")")
+            out = self.line(self.check_func + "(" + case_data_leftover_func + "(" + expr + "))")
+        else:
+            out = self.line(self.check_func + "(" + expr + ")")
+        if self.unmatched:
+            out += self.line(unhandled_func + "(" + expr + ")")
+        return out
+
+    def handled(self):
+        """A branch for things that some case handles."""
+        if self.unmatched:
+            return self.line(handled_func + "()")
+        return self.line("pass")
 
     def build(self, exprs, rows):
         """Build the decision tree for the given subject expressions and rows of coverages."""
         if not rows:
             return self.check(exprs[0])
         if all(is_any(cov) for cov in rows[0]):
-            return self.line("pass")
+            return self.handled()
 
         # split on the first column that the first row cares about
         col = next(i for i, cov in enumerate(rows[0]) if not is_any(cov))
@@ -274,7 +290,7 @@ class TreeBuilder(object):
                 new_exprs = exprs[:col] + exprs[col + 1:]
                 field_defs = ""
             if not new_exprs:
-                body = self.line("pass")
+                body = self.handled()
             elif new_rows and all(is_any(cov) for cov in new_rows[0]):
                 # (no need to name the fields if nothing is going to check them)
                 body = self.build(new_exprs, new_rows)
@@ -290,38 +306,46 @@ class TreeBuilder(object):
                 # if nothing can get here, then the other columns don't need checking here
                 default_body = self.line(unhandled_func + "(" + expr + ")") + self.build(default_exprs, default_rows)
             else:
-                default_body = self.line("pass")
+                default_body = self.handled()
         else:
             default_body = self.check(expr)
         out.append(self.block("else:", default_body) if keys else default_body)
         return "".join(out)
 
 
-def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker=""):
+def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker="", unmatched=False):
     """Get the decision tree code checking that the given cases handle everything they should.
 
     case_patterns is a list of lists of pattern tokens (one per subject expression), or None for
     a case that handles nothing (e.g. one with a guard). If total, anything left over is an error;
     otherwise, only case data variants left over are an error. Returns None if no check is needed
-    (the cases are trivially exhaustive) or the check can't be done."""
+    (the cases are trivially exhaustive) or the check can't be done. If unmatched, the tree is for
+    where no case matched, so the branches for what the cases handle never return."""
     try:
         rows = []
         for patterns in case_patterns:
             if patterns is None:
                 continue
             rows.append(tuple(pattern_coverage(pattern, data_type_names) for pattern in patterns))
-        # trivially exhaustive matches don't need checking
+        builder = TreeBuilder(total_check_func if total else case_data_check_func, data_type_names, get_temp_var, ln_marker, unmatched)
+        # trivially exhaustive matches don't need checking (though where no case
+        #  matched, type checkers still need to be told that that can't happen)
         if any(all(is_any(cov) for cov in row) for row in rows):
-            return None
-        builder = TreeBuilder(total_check_func if total else case_data_check_func, data_type_names, get_temp_var, ln_marker)
+            return builder.handled() if unmatched else None
         return builder.build(tuple(subject_exprs), rows)
     except Unanalyzable:
         return None
 
 
-def exhaustiveness_check(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker=""):
-    """Same as exhaustiveness_tree, but wrapped in "if TYPE_CHECKING:" so that it never runs."""
-    tree = exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker)
+def exhaustiveness_check(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker="", unmatched_check_var=None):
+    """Same as exhaustiveness_tree, but wrapped in "if TYPE_CHECKING:" so that it never runs.
+
+    If unmatched_check_var is given, the check goes after the cases, where unmatched_check_var
+    is False when no case matched."""
+    tree = exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker, unmatched=unmatched_check_var is not None)
     if tree is None:
         return None
-    return "if TYPE_CHECKING:" + ln_marker + "\n" + openindent + tree + closeindent
+    out = "if TYPE_CHECKING:" + ln_marker + "\n" + openindent + tree + closeindent
+    if unmatched_check_var is not None:
+        out = "if " + unmatched_check_var + " is False:" + ln_marker + "\n" + openindent + out + closeindent
+    return out
