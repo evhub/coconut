@@ -278,6 +278,11 @@ match_func_paramdef = "{match_first_arg_var}=_coconut_sentinel, *{match_to_args_
     match_to_args_var=match_to_args_var,
     match_to_kwargs_var=match_to_kwargs_var,
 )
+typed_match_func_paramdef = "{match_first_arg_var}: _coconut.typing.Any = _coconut_sentinel, *{match_to_args_var}: _coconut.typing.Any, **{match_to_kwargs_var}: _coconut.typing.Any".format(
+    match_first_arg_var=match_first_arg_var,
+    match_to_args_var=match_to_args_var,
+    match_to_kwargs_var=match_to_kwargs_var,
+)
 
 
 comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
@@ -3552,10 +3557,6 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
             if tco:
                 decorators += "@_coconut_tco\n"  # binds most tightly (aside from below)
 
-        # add attribute to mark pattern-matching functions
-        if is_match_func:
-            decorators += "@_coconut_mark_as_match\n"  # binds most tightly
-
         # backport Python 3.14's lazy annotations once the function is defined (and decorated)
         #  (functions defined directly in class bodies get them from _coconut_lazy_annotate_namespace in classdef_handle;
         #  this has to be after decorating and not a decorator itself, since type checkers treat decorated methods differently)
@@ -3605,6 +3606,11 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 method_kind_decorators = "".join("@" + kind + "\n" for kind in self.method_kind_decorator_regex.findall(decorators))
                 check_defs = [method_kind_decorators + check_def for check_def in check_defs]
             type_code = self.deferred_code_proc(type_param_code) + "\n".join(type_def_lines + check_defs)
+
+        # add attribute to mark pattern-matching functions
+        #  (after the typed case def's signatures get the other decorators, since type checkers see what it returns as taking anything)
+        if is_match_func:
+            decorators += "@_coconut_mark_as_match\n"  # binds most tightly
 
         # handle dotted function definition
         dotted_assign_comment = ""
@@ -4685,7 +4691,7 @@ def __new__({new_cls}, {match_func_paramdef}):
             add_newline=True,
         ).format(
             new_cls=new_cls,
-            match_func_paramdef=match_func_paramdef,
+            match_func_paramdef=self.get_match_func_paramdef(),
             check_var=check_var,
             matching=matching,
             pattern_error=pattern_error,
@@ -5700,7 +5706,7 @@ raise {raise_from_var}
         if cond is not None:
             matcher.add_guard(cond)
 
-        before_colon = "def " + func + "(" + match_func_paramdef + ")"
+        before_colon = "def " + func + "(" + self.get_match_func_paramdef() + ")"
         after_docstring = (
             openindent
             + check_var + " = False\n"
@@ -5861,7 +5867,7 @@ def {name}(*_coconut_args, **_coconut_kwargs):
         before_cases, after_cases = handle_indentation("""
 def {name}({match_func_paramdef}):
     {docstring}
-    {check_var} = False
+    {check_var} = False{check_var_type}
     {setup_code}
     {match_to_kwargs_var}_store = {match_to_kwargs_var}
     {all_case_code}
@@ -5870,9 +5876,11 @@ def {name}({match_func_paramdef}):
         before_cases = self.mark_lines_with_ln(
             before_cases.format(
                 name=name,
-                match_func_paramdef=match_func_paramdef,
+                match_func_paramdef=self.get_match_func_paramdef(),
                 docstring=docstring if docstring is not None else "",
                 check_var=check_var,
+                # (so that type checkers can tell the end of the function is unreachable when every case returns)
+                check_var_type=self.wrap_comment(" type: _coconut.bool"),
                 setup_code=match_funcdef_setup_code(),
                 match_to_kwargs_var=match_to_kwargs_var,
             ),
@@ -7654,6 +7662,14 @@ else:
             else:
                 return True
         return True
+
+    def get_match_func_paramdef(self):
+        """Get the parameters of a pattern-matching function.
+
+        Where the target allows it, they're annotated as Any, which keeps type checkers from treating the first one
+        as self in methods (when it can be anything the patterns match) and lets them infer return types from the body
+        (which they don't do from each call for a function this complex)."""
+        return typed_match_func_paramdef if self.target_info >= (3, 5) else match_func_paramdef
 
     def assignment_exprs_bind_in_class_body(self):
         """Determine whether an assignment expression here would bind its name directly in a class body."""

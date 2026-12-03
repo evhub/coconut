@@ -646,6 +646,12 @@ class Holder:
     method: typing.ClassVar[typing.Callable[[Holder, int], int]]
 def Holder.method(self, x: int) -> int = x
 def Holder.undeclared(self) -> int = 1  # type: ignore
+
+class Pairs:
+    def pair(self, (int(i), str(s))) = i + len(s)
+    match def first(self, [x] + _) = x
+    @staticmethod
+    def spair((int(i), str(s))) = i + len(s)
 lazy import json
 
 p: Point = Point(1, 2)
@@ -662,9 +668,20 @@ pos: Positive = Positive(1)._replace(n=2)
 a: float = area(Circle(1.0))
 h: int = Holder().method(1)
 j: str = json.dumps(1)
+pr: int = Pairs().pair((1, "a")) + Pairs.spair((2, "b")) + Pairs().first([3])
 wrong: str = Point(1, 2).x  # ERR
 unused: int = 1  # type: ignore  # ERR
 '''
+# (Pyright should see the types that the patterns in pattern-matching functions match, and so what they return)
+pyright_match_funcs_snip = '''
+def pair((int(i), str(s))) = i + len(s)
+class C:
+    def pair(self, (int(i), str(s))) = i + len(s)
+a: str = pair((1, "a"))  # ERR
+b: str = C().pair((1, "a"))  # ERR
+c: int = pair((1, "a")) + C().pair((1, "a"))
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -1726,6 +1743,23 @@ class TestShell(unittest.TestCase):
                     check_errors=False,
                     expect_retcode=1,
                 )
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_match_funcs(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "match_funcs_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_match_funcs_snip)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                error_lines = set(int(ln) for ln in re.findall(r"match_funcs_test\.coco:([0-9]+): error:", output))
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_match_funcs_snip.splitlines()) if "# ERR" in line)
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(pyright_dir)
 

@@ -1159,10 +1159,18 @@ line 6''')
     assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
     assert "if TYPE_CHECKING:\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
+    # pattern-matching functions' parameters are annotated as Any where the target allows it (so type checkers don't treat the first one as self)
+    setup(line_numbers=False, target="3.5")
+    assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse("match def f(x) = x", "lenient")
+    # (and case defs declare their check variable as a bool, so type checkers know when every case returns)
+    assert "_coconut_match_check_0 = False  # type: _coconut.bool\n" in parse("case def f:\n    case(x) = x", "lenient")
+    setup(line_numbers=False, target="3.4")
+    assert "def f(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs):" in parse("match def f(x) = x", "lenient")
+    setup(line_numbers=False, target="3.8")
     # generated lines after a statement keep the right line numbers
     setup(line_numbers=True, target="3.8")
     line_numbers_out = parse("def f(x) = match x:\n    case [y]: y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
-    assert "**_coconut_match_kwargs):  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    assert "**_coconut_match_kwargs: _coconut.typing.Any):  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "H.m = _coconut_dotted_m_0  #7 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "z = 2  #8 (line in Coconut source)" in line_numbers_out, line_numbers_out
     # the code that checks each case of a case block gets the line number of that case

@@ -1318,7 +1318,9 @@ def prepattern(
     ...
 
 
-def _coconut_mark_as_match(func: _Tfunc) -> _Tfunc:
+# (pattern-matching functions take anything, and MyPy doesn't let methods be called on instances when their
+#  first parameter is optional, as it is in pattern-matching functions, so they're typed by just what they return)
+def _coconut_mark_as_match(func: _t.Callable[..., _T]) -> _t.Callable[..., _T]:
     return func
 
 

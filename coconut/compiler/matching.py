@@ -75,6 +75,8 @@ python_number_pattern_regex = compile_regex(
 python_str_pattern_regex = compile_regex(r"([rRbBuU]{0,2})" + strwrapper + r"(\d+)" + unwrapper + "$")
 python_dotted_name_regex = compile_regex(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 python_name_regex = compile_regex(r"[A-Za-z_]\w*$")
+# names, and the integer indices and slices of names that pattern-matching functions match their arguments against
+shadow_subject_regex = compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
 
 
 def get_match_names(match):
@@ -1814,7 +1816,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         bound = []
         match_stmts = []
         for tokens, item in self.top_level_matches:
-            if not python_name_regex.match(item):
+            if not shadow_subject_regex.match(item):
                 continue
             num_bound = len(bound)
             class_vars = {}
