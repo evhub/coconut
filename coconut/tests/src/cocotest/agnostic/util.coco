@@ -634,7 +634,7 @@ def factorial3(value):
     match 0 in value:
         return 1
     match int() as n in value if n > 0:
-        return n * factorial3(n-1)  # pyright: ignore[reportOperatorIssue, reportCallIssue]
+        return n * factorial3(n-1)  # pyright: ignore[reportOperatorIssue]
     match [] in value:
         return []
     match [head] + tail in value:
@@ -1983,7 +1983,7 @@ addpattern def twin_primes() =
 
 case def twin_primes_:
     case(_ :: [p, (.-2) -> p] :: ps) =
-        [(p, p+2)] :: twin_primes_([p + 2] :: ps)  # pyright: ignore[reportArgumentType]
+        [(p, p+2)] :: twin_primes_([p + 2] :: ps)
     case() =
         twin_primes_(primes())
 
@@ -2219,7 +2219,7 @@ def leftmost(t: BinTree[int]) -> int:
         case BinLeaf(v):
             return v
         case BinNode(BinLeaf(v), _):
-            return v  # pyright: ignore[reportReturnType]
+            return v
         case BinNode(BinNode(l, _), _):
             return leftmost(l)  # pyright: ignore[reportArgumentType]
     raise TypeError(t)

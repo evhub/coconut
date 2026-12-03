@@ -58,7 +58,7 @@ def asyncio_test() -> bool:
         case([func] + iters) = map(func, *iters)
     async def async_map_test() =
         for async_map_ in (async_map_0, async_map_1, async_map_2, async_map_3, async_map_4, async_map_5, async_map_6):
-            assert (await ((pow$(2), range(5)) |> async_map_)) |> tuple == (1, 2, 4, 8, 16)  # pyright: ignore[reportArgumentType]
+            assert (await ((pow$(2), range(5)) |> async_map_)) |> tuple == (1, 2, 4, 8, 16)
         True
 
     async def aplus(x) = y -> x + y

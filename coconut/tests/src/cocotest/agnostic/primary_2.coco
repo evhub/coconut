@@ -179,7 +179,7 @@ def primary_test_2() -> bool:
     optx = (.+1)
     optx <?|= 5
     assert optx == 6
-    assert (+) <*?| None is None  # pyright: ignore[reportGeneralTypeIssues]
+    assert (+) <*?| None is None
     assert (+) <*?| (3, 4) == 7
     assert (<*?|)((+), None) is None
     assert (<*?|)((+), (3, 4)) == 7
@@ -455,7 +455,7 @@ def primary_test_2_part_2() -> bool:
     assert_raises(-> "a" 10, TypeError)
     assert (,) ↤* (1, 2, 3) == (1, 2, 3)
     assert (,) ↤? None is None
-    assert (,) ↤*? None is None  # pyright: ignore[reportGeneralTypeIssues]
+    assert (,) ↤*? None is None
     assert '''\u2029'''!='''\n'''
     assert b"a" `isinstance` bytes
     assert b"a" `isinstance` py_bytes
