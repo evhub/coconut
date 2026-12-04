@@ -28,13 +28,20 @@ import json
 import subprocess
 import sys
 
-from coconut.constants import pyright_config_file, extra_pyright_args
+from coconut.constants import (
+    pyright_config_file,
+    extra_pyright_args,
+    installed_stub_dir,
+    base_stub_dir,
+    stub_dir_names,
+)
 from coconut.util import python_module_argv
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.sourcemap import CompiledDocument
 
 MYPY_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?:(?P<col>\d+):)? (?P<sev>error|note|warning): (?P<msg>.*?)(?:  \[(?P<code>[\w-]+)\])?$")
 _running = set()
+_stubs_dir = []
 
 
 def kill_running():
@@ -126,6 +133,32 @@ def run_checker(name, args, cwd, timeout, env=None):
     return out, err, proc.returncode
 
 
+def stubs_installed():
+    """Whether installed_stub_dir has Coconut's type stubs for this version of Coconut."""
+    return all(
+        os.path.realpath(os.path.join(installed_stub_dir, stub_name)) == os.path.realpath(os.path.join(base_stub_dir, stub_name))
+        for stub_name in stub_dir_names
+    )
+
+
+def coconut_stubs_dir():
+    """Get the directory with Coconut's type stubs (the __coconut__ stub package that compiled code's header imports from,
+    which type checkers can't find in editable installs), installing them there as coconut --pyright and --mypy do
+    if they aren't there yet; None if they couldn't be installed."""
+    if not _stubs_dir:
+        stubs_dir = None
+        try:
+            if not stubs_installed():
+                # hide imports to avoid circular dependencies
+                from coconut.command.util import install_stubs
+                install_stubs()
+            stubs_dir = installed_stub_dir
+        except Exception as err:
+            sys.stderr.write("couldn't install Coconut's type stubs in {d}: {e}\n".format(d=installed_stub_dir, e=err))
+        _stubs_dir.append(stubs_dir)
+    return _stubs_dir[0]
+
+
 def pyright_config(extra_paths):
     """Get the settings that coconut --pyright uses (from pyright_config_file), plus the given extraPaths."""
     config = dict(extra_pyright_args)
@@ -137,6 +170,9 @@ def pyright_config(extra_paths):
             pass
     config_dir = os.path.dirname(pyright_config_file)
     config["extraPaths"] = list(extra_paths) + [os.path.join(config_dir, path) for path in config.get("extraPaths", [])]
+    stubs_dir = coconut_stubs_dir()
+    if stubs_dir is not None and os.path.normcase(os.path.abspath(stubs_dir)) not in [os.path.normcase(os.path.abspath(path)) for path in config["extraPaths"]]:
+        config["extraPaths"].append(stubs_dir)
     return config
 
 
@@ -215,7 +251,9 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
         args += ["--config-file", config]
     args += list(extra_args) + [target]
     env = dict(os.environ)
-    env["MYPYPATH"] = mirror_root + (os.pathsep + root)
+    # (Coconut's stubs go first, as with coconut --mypy, so that a compiled __coconut__.py in the workspace
+    #  doesn't stand in for the __coconut__ stub package that the compiled code's header imports from)
+    env["MYPYPATH"] = os.pathsep.join(path for path in (coconut_stubs_dir(), mirror_root, root) if path is not None)
     result = run_checker("mypy", args, cwd=mirror_root, timeout=timeout, env=env)
     if result is None:
         return []

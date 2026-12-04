@@ -57,10 +57,11 @@ else:
 
 class LspClient(object):
 
-    def __init__(self, root, init_options=None, cmd=None, cwd=None):
+    def __init__(self, root, init_options=None, cmd=None, cwd=None, env=None):
         self.proc = subprocess.Popen(
             cmd or SERVER_CMD,
             cwd=cwd,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -546,6 +547,44 @@ def test_pyright_type_checking(project, setting):
         )["diagnostics"]
         pyright = sorted((d["range"]["start"]["line"], d["range"]["start"]["character"], d["code"]) for d in diags if d.get("source") == "pyright")
         assert pyright == [(1, 23, "reportReturnType"), (2, 9, "reportAssignmentType")], diags
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_type_checking_finds_coconut_stubs(tmp_path, checker):
+    # the type checkers find Coconut's stubs even if coconut --pyright or --mypy has never installed them,
+    #  and even if the workspace has a compiled __coconut__.py, so that e.g. the TYPE_CHECKING that
+    #  pattern matching uses is defined
+    pytest.importorskip(checker)
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "__coconut__.py").write_text("compiled_header = True\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ)
+    env["COCONUT_HOME"] = str(home)
+    client = LspClient(str(project), init_options={"pyright": checker == "pyright", "mypy": checker == "mypy"}, env=env)
+    try:
+        text = textwrap.dedent("""
+            case def classify:
+                case(0) = "zero"
+                case(int(n)) = "int"
+                case(_) = "other"
+            def f(int(x)) = x + 1
+            match [a, b] in [1, 2]:
+                print(classify(a), f(b))
+            def g() -> int = 1
+            w: str = g()
+        """)
+        uri = client.open(str(project / "typed.coco"), text)
+        diags = client.wait_notification(
+            "textDocument/publishDiagnostics",
+            lambda p: p["uri"] == uri and any(d.get("source") == checker for d in p["diagnostics"]),
+            timeout=330,
+        )["diagnostics"]
+        found = sorted((d["range"]["start"]["line"], d["code"]) for d in diags if d.get("source") == checker)
+        assert found == [(9, "reportAssignmentType" if checker == "pyright" else "assignment")], diags
     finally:
         client.close()
 
