@@ -448,6 +448,8 @@ def primary_test_1() -> bool:
     holder.val ??= 2
     assert holder.val == 1
     got_holder: list[int] = []
+    # (as in Python, annotating a function's variables doesn't evaluate or store the annotations)
+    assert "__annotations__" not in locals()
     def get_holder() -> NoneHolder:
         got_holder.append(1)
         return holder

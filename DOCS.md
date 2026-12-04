@@ -636,11 +636,21 @@ Coconut code also works inside the `@(<code>)` Python substitutions of subproces
 user@computer ~ @ ls @(Path(".").glob("*.py") |> map$(.name) |> sorted)
 ```
 
-By default, Coconut only compiles the commands you enter at the prompt—it doesn't touch your `.xonshrc` or any other `.xsh` files, and `execx` only runs Python code. To use Coconut in those too, set `$COCONUT_XONSH_EXEC` to `True`. Then Coconut also compiles `.xsh` scripts, files run with `source`, rc files run after Coconut's xontrib is loaded, and code run with `execx`. Set it in your `xonshrc` (after `xontrib load coconut`), or, for scripts (which some versions of `xonsh` run without loading rc files), in the environment that runs them:
+By default, Coconut only compiles the commands you enter at the prompt—it doesn't touch your `.xonshrc` or any other `.xsh` files, and `execx` only runs Python code. To use Coconut in those too, set `$COCONUT_XONSH_EXEC` to `True`. Then Coconut also compiles `.xsh` scripts, files run with `source`, rc files run after Coconut's xontrib is loaded, and code run with `execx`.
+
+`xonsh` compiles each file in full before running any of it, so Coconut only compiles a file if, when the file starts running, Coconut's xontrib is already loaded and `$COCONUT_XONSH_EXEC` is already set. That means the file that loads Coconut and sets `$COCONUT_XONSH_EXEC` can't use Coconut itself, and neither can rc files that run before it. (`xonsh` only loads xontribs automatically after all the rc files have run.) So to use Coconut in your rc files, load Coconut and set `$COCONUT_XONSH_EXEC` in your main rc file (e.g. `~/.config/xonsh/rc.xsh`):
+```
+xontrib load coconut
+$COCONUT_XONSH_EXEC = True
+```
+and put your Coconut code in another file that runs after it: either a file in your rc directory (e.g. `~/.config/xonsh/rc.d/coconut.xsh`), since those run after the main rc files, or a file that you `source` at the end of your main rc file.
+
+For scripts (which some versions of `xonsh` run without loading rc files), you can instead set `COCONUT_XONSH_EXEC` in the environment of the command that runs `xonsh`:
 ```
 COCONUT_XONSH_EXEC=1 xonsh script.xsh
 ```
-Those files then go through Coconut's compiler before `xonsh` runs them, but `xonsh` caches compiled scripts and rc files (unless `$XONSH_CACHE_SCRIPTS` is off), so each one is only compiled again when it changes. Code run with `execx` or `source` isn't cached, though. (`evalx` still only works with Python code.)
+
+Those files then go through Coconut's compiler before `xonsh` runs them, but `xonsh` caches compiled scripts and rc files (unless `$XONSH_CACHE_SCRIPTS` is off), so each one is only compiled again when it changes, or when you change `$COCONUT_XONSH_EXEC` or upgrade Coconut. Code run with `execx` or `source` isn't cached, though. (`evalx` still only works with Python code.)
 
 #### Language Server
 

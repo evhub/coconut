@@ -99,6 +99,7 @@ class CoconutXontribLoader(object):
     runner = None
     xsh = None
     timing_info = []
+    orig_get_cache_filename = None
 
     def exec_enabled(self):
         """Whether code that xonsh runs in exec mode (.xsh files, execx, ...) should be compiled
@@ -218,6 +219,11 @@ class CoconutXontribLoader(object):
                 new_inp_lines = []
                 last_ln = 1
                 for compiled_line in compiled.splitlines():
+                    if not compiled_line.strip():
+                        # Coconut adds blank lines (e.g. after function definitions) that don't come from any line in
+                        #  the original code, and these shouldn't use up the line that the next compiled line is from
+                        new_inp_lines.append("")
+                        continue
                     ln = extract_line_num_from_comment(compiled_line, default=last_ln + 1)
                     try:
                         line, _, _ = get_logical_line(original_lines, ln - 1)
@@ -256,6 +262,45 @@ class CoconutXontribLoader(object):
 
         return ctxtransformer.__class__.ctxvisit(ctxtransformer, node, inp, ctx, mode, *args, **kwargs)
 
+    def cache_tag(self):
+        """Tag for the names of xonsh's caches of code that Coconut compiles."""
+        tag = "coconut-" + VERSION
+        if self.exec_enabled():
+            tag += "-exec"
+        return tag
+
+    def new_get_cache_filename(self, fname, code=True, *args, **kwargs):
+        """Version of xonsh's get_cache_filename that gives the code Coconut compiles its own cache.
+
+        xonsh caches compiled scripts (rc files, .xsh files, ...) until they change, so without this, a script
+        that was run once without Coconut compiling it (e.g. before $COCONUT_XONSH_EXEC was set) would keep
+        running without Coconut compiling it (and a script run with an older version of Coconut would keep
+        running the code that version compiled)."""
+        cachefname = self.orig_get_cache_filename(fname, code, *args, **kwargs)
+        # scripts (code=False) are run in exec mode; code=True is used for single mode too, which is always compiled
+        if self.loaded and (code or self.compiles_mode("exec")):
+            cachefname += "." + self.cache_tag()
+        return cachefname
+
+    def patch_get_cache_filename(self):
+        """Patch xonsh's get_cache_filename with new_get_cache_filename."""
+        import sys
+        try:
+            from xonsh import codecache
+        except ImportError:
+            return
+        orig_get_cache_filename = getattr(codecache, "get_cache_filename", None)
+        if orig_get_cache_filename is None or getattr(orig_get_cache_filename, "__self__", None) is self:
+            return
+        self.orig_get_cache_filename = orig_get_cache_filename
+        new_get_cache_filename = self.new_get_cache_filename
+        codecache.get_cache_filename = new_get_cache_filename
+        # modules that have already imported get_cache_filename have their own reference to it
+        for mod_name in ("xonsh.imphooks", "xonsh.shells.base_shell", "xonsh.base_shell"):
+            mod = sys.modules.get(mod_name)
+            if getattr(mod, "get_cache_filename", None) is orig_get_cache_filename:
+                mod.get_cache_filename = new_get_cache_filename
+
     def __call__(self, xsh, **kwargs):
         # hide imports to avoid circular dependencies
         from coconut.util import get_clock_time
@@ -286,6 +331,8 @@ class CoconutXontribLoader(object):
 
         ctx_parser = ctxtransformer.parser
         ctx_parser.parse = MethodType(self.new_parse, ctx_parser)
+
+        self.patch_get_cache_filename()
 
         self.timing_info.append(("load", get_clock_time() - start_time))
         self.loaded = True

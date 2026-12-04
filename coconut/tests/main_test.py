@@ -262,10 +262,14 @@ coconut_snip = "msg = '<success>'; pmsg = print$(msg); `pmsg`"
 #  and the echo at the end of the for block is followed by a dedent)
 xonsh_script_snip = """
 def double(x) = x * 2
+echo @(1 |> double |> str)
 for i in range(2):
     echo @(i |> double |> str)
 echo done
 [1, 2] |> map$(double) |> list |> print
+match data Point(int(x), int(y))
+def norm(Point(x, y)) = abs(x) + abs(y)
+Point(3, -4) |> norm |> print
 """
 pickle_main_snip = """
 import pickle
@@ -2289,7 +2293,29 @@ class TestShell(unittest.TestCase):
                         with univ_open(script_file, "w") as opened:
                             opened.write(xonsh_script_snip)
                         with using_env_vars({"COCONUT_XONSH_EXEC": "True"}):
-                            call(["xonsh", "--rc", rc_file, "--", script_file], assert_output="0\n2\ndone\n[2, 4]\n")
+                            call(["xonsh", "--rc", rc_file, "--", script_file], assert_output="2\n0\n2\ndone\n[2, 4]\n7\n")
+
+                        # (use a fresh cache, so that xonsh's caches from earlier runs don't matter)
+                        with using_env_vars({"XONSH_DATA_DIR": os.path.join(temp_dir, "data")}):
+                            # a script that xonsh ran (and cached) without Coconut compiling it
+                            #  has to be compiled again once $COCONUT_XONSH_EXEC is set (#920)
+                            stale_file = os.path.join(temp_dir, "stale.xsh")
+                            with univ_open(stale_file, "w") as opened:
+                                opened.write("3 |> print\n")
+                            with using_env_vars({"COCONUT_XONSH_EXEC": "False"}):
+                                call(["xonsh", "--rc", rc_file, "--", stale_file], ignore_output=True, check_errors=False, expect_retcode=None)
+                            with using_env_vars({"COCONUT_XONSH_EXEC": "True"}):
+                                call(["xonsh", "--rc", rc_file, "--", stale_file], assert_output="3\n")
+
+                            # rc files run after the one that loads Coconut and sets $COCONUT_XONSH_EXEC can use Coconut (#920)
+                            #  (-i, since older xonshes don't run rc files for -c commands otherwise)
+                            exec_rc_file = os.path.join(temp_dir, "exec_rc.xsh")
+                            with univ_open(exec_rc_file, "w") as opened:
+                                opened.write("xontrib load coconut\n$COCONUT_XONSH_EXEC = True\n")
+                            coconut_rc_file = os.path.join(temp_dir, "coconut_rc.xsh")
+                            with univ_open(coconut_rc_file, "w") as opened:
+                                opened.write("def triple(x) = x * 3\n2 |> triple |> print\n")
+                            call(["xonsh", "-i", "--rc", exec_rc_file, coconut_rc_file, "-c", "echo done"], assert_output="6\ndone\n")
                     finally:
                         shutil.rmtree(temp_dir)
 

@@ -6382,21 +6382,25 @@ def {builder_name}({expr_setnames_str}):
         else:
             if name.startswith("(") and name.endswith(")"):
                 name = name[1:-1]
-            out = handle_indentation(
-                '''
-{name} = {value}{comment}
-if "__annotations__" not in _coconut.locals():
-    __annotations__ = {{}}
-__annotations__["{name}"] = {annotation}
-                ''',
-            ).format(
+            out = "{name} = {value}{comment}".format(
                 name=name,
                 value=(
                     value if value is not None else self.any_type_ellipsis()
                 ),
                 comment=self.wrap_type_comment(typedef),
-                annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
             )
+            # (functions don't evaluate or store the annotations of their variables)
+            if stores_annotation and self.annotation_scope_kind() != "function":
+                out += "\n" + handle_indentation(
+                    '''
+if "__annotations__" not in _coconut.locals():
+    __annotations__ = {{}}
+__annotations__["{name}"] = {annotation}
+                    ''',
+                ).format(
+                    name=name,
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
+                )
 
         # backport Python 3.14's lazy annotations for classes and modules
         #  (functions don't store the annotations of their variables)
@@ -8369,8 +8373,11 @@ else:
         """Parse xonsh code: an interactive command, or, with exec_mode, a whole file
         (which isn't stripped, so that its line numbers stay the same)."""
         if exec_mode:
-            return self.parse(inputstring, self.xonsh_exec_parser, {}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
-        return self.parse(inputstring, self.xonsh_parser, {"strip": True}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
+            compiled = self.parse(inputstring, self.xonsh_exec_parser, {}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
+        else:
+            compiled = self.parse(inputstring, self.xonsh_parser, {"strip": True}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
+        # xonsh's parser can't parse an annotated **kwargs after *args (and type checkers don't check xonsh code)
+        return compiled.replace(typed_match_func_paramdef, match_func_paramdef)
 
     def warm_up(self, streamline=False, enable_incremental_mode=False, set_debug_names=False):
         """Warm up the compiler by streamlining the file_parser."""
