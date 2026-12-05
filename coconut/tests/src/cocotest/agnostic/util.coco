@@ -1047,7 +1047,7 @@ def x_or_y(x and y) = (x, y)
 @recursive_generator
 def fibs() =
     fibs_calls[0] += 1
-    (1, 1) :: map((+), fibs(), fibs()$[1:])  # pyright: ignore[reportArgumentType]
+    (1, 1) :: map((+), fibs(), fibs()$[1:])
 
 fibs_calls = [0]
 
@@ -1388,7 +1388,7 @@ def fib(n if n < 2) = n
 addpattern def fib(n) = fib(n-1) + fib(n-2)
 
 @recursive_generator
-def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])  # pyright: ignore[reportArgumentType]
+def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])
 
 fib_ = reiterable(Fibs())$[]
 
@@ -1730,7 +1730,7 @@ matching_parens_4 = (
 )
 
 # point-free
-odd_digits_to_chars = (  # pyright: ignore[reportOperatorIssue, reportArgumentType]
+odd_digits_to_chars = (
     groupsof$(2)
     ..> starmap$(
         (c, x=None) ->

@@ -1176,7 +1176,7 @@ def primary_test_2_part_5() -> bool:
     import \pickle
     from copy import \copy
     # unfold
-    digits = unfold$(n => None if n == 0 else (n % 10, n // 10))  # pyright: ignore[reportOperatorIssue]
+    digits = unfold$(n => None if n == 0 else (n % 10, n // 10))
     digits_1234 = digits(1234)
     assert digits_1234 |> list == [4, 3, 2, 1] == digits_1234 |> list
     assert digits_1234.seed == 1234 and digits_1234.func(12) == (2, 1)
