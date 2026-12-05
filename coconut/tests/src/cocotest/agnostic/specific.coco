@@ -167,7 +167,7 @@ def py36_spec_test(tco: bool) -> bool:
             else:
                 return newf(n - 1, f(x, *args, **kwargs), *args, **kwargs)
         return newf
-    assert mk_repeat(+)(3, 1, 2) == 7  # pyright: ignore[reportArgumentType]
+    assert mk_repeat(+)(3, 1, 2) == 7  # type: ignore  # (MyPy can't pass an object with an overloaded __call__ as a Concatenate[T, P])
 
     return True
 
