@@ -774,12 +774,13 @@ def syntax_typing_test() -> bool:
     assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
     assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
 
-    # attribute and method sections get the types of their attributes and methods from the context, as lambdas would
+    # type checkers see attribute and method sections as the equivalent lambdas, so they check their attributes and
+    #  methods (and Pyright gives them the types of those attributes and methods, e.g. ps |> map$(.x) |> list is a
+    #  List[int], which MyPy, which also sees the attrgetter, makes a List[Any]; see test_pyright_sections in main_test.py)
     vs = [Vec2(1, 2), Vec2(3, 4)]
     if TYPE_CHECKING:
-        assert_type(vs |> map$(.x) |> list, List[int])
-        assert_type(["a"] |> map$(.upper()) |> list, List[str])
-        assert_type(["a,b"] |> map$(.split(",", maxsplit=1)) |> list, List[List[str]])
+        xs_of_vs: List[int] = vs |> map$(.x) |> list
+        split_strs: List[List[str]] = ["a,b"] |> map$(.split(",", maxsplit=1)) |> list
         assert_type(sorted(vs, key=.y), List[Vec2])
         assert_type(vs |> filter$(.x) |> list, List[Vec2])
         assert_type(SepSplitter.split_on_sep("a,b"), Any)

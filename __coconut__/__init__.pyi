@@ -221,8 +221,7 @@ _coconut_range = range
 _coconut_type = type
 
 
-# (always True for type checkers, which lets MyPy, like Pyright, see only the first branch of x if TYPE_CHECKING else y)
-TYPE_CHECKING: _t.Literal[True]
+TYPE_CHECKING = _t.TYPE_CHECKING
 
 
 _coconut_sentinel: _t.Any = ...

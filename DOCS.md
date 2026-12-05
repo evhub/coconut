@@ -2472,7 +2472,7 @@ based on Coconut's [infix notation](#infix-functions) where `<name>` is the name
 
 Note that only a single method call can come at the end of an attribute access implicit partial, so chaining method calls as in `.lower().strip()` isn't allowed; use `.lower() ..> .strip()` instead.
 
-Type checkers see an attribute access implicit partial as the equivalent lambda (so long as any method arguments are literals, e.g. `.split(",")`), so it gets its type from where it's used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has, and a misspelled attribute is an error. At runtime, it's still an `operator.attrgetter` or `operator.methodcaller`, which, unlike a lambda, can be pickled (e.g. to send it to another process with [`process_map`](#process_map-and-thread_map)).
+Type checkers see an attribute access implicit partial as the equivalent lambda (so long as any method arguments are literals, e.g. `.split(",")`), so a misspelled attribute is an error, and [Pyright](#type-checking) gives it its type from where it's used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has (MyPy, which also sees the `attrgetter`, makes it a list of `Any`). At runtime, it's still an `operator.attrgetter` or `operator.methodcaller`, which, unlike a lambda, can be pickled (e.g. to send it to another process with [`process_map`](#process_map-and-thread_map)).
 
 _Deprecated: Coconut also supports `obj.` as an implicit partial for `getattr$(obj)`, but its usage is deprecated and will show a warning to switch to `getattr$(obj)` instead._
 

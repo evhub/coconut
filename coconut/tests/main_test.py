@@ -704,6 +704,29 @@ b: str = C().pair((1, "a"))  # ERR
 c: int = pair((1, "a")) + C().pair((1, "a"))
 '''
 
+pyright_sections_snip = '''
+from typing import List, NamedTuple
+class P(NamedTuple):
+    x: int
+    name: str
+ps = [P(1, "a")]
+a: List[int] = ps |> map$(.x) |> list
+b: List[str] = ps |> map$(.x) |> list  # ERR
+c: List[List[str]] = ["a,b"] |> map$(.split(",")) |> list
+d: List[str] = ["a,b"] |> map$(.split(",")) |> list  # ERR
+e: List[str] = ps |> map$(.name.upper()) |> list
+f: P = max(ps, key=.x)
+g = ps |> map$(.y) |> list  # ERR
+h = map$(.name) ..> list
+i = map$(x => x + 1) ..> list
+j = sorted$(key=x => x.real)
+k = collectby$(.name, value_func=.x)
+l = map$(.split() ..*> (def (a, *_) => a))
+class C:
+    sep = ","
+    split_on_sep = (.split(sep))
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -1793,6 +1816,25 @@ class TestShell(unittest.TestCase):
                 #  return there, but the patterns in the method still shouldn't get errors)
                 univ_error_lines, univ_output = get_error_lines()
                 assert univ_error_lines <= expected_errors, (univ_error_lines, expected_errors, univ_output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_sections(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "sections_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_sections_snip)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                # attribute and method sections get the types of their attributes and methods from where they're used,
+                #  and lambdas (and sections) in partials don't get errors from the function's unsolved type variables
+                error_lines = set(int(ln) for ln in re.findall(r"sections_test\.coco:([0-9]+): error:", output))
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_sections_snip.splitlines()) if "# ERR" in line)
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(pyright_dir)
 

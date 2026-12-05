@@ -783,7 +783,7 @@ line 6''')
     assert parse("f = map$(.x.y[0] = 1)", "lenient") == 'f = _coconut_partial(map, _coconut_updater((("x", "y", [0]), "=", 1)))'
     assert parse("f = (.[1, 2] += 1)", "lenient") == 'f = (_coconut_updater((([(1, 2)],), "+=", 1)))'
     # and comparisons with implicit partials still work
-    assert parse("f = (.x == 1)", "lenient") == 'f = (_coconut.operator.attrgetter("x") == 1)'
+    assert parse("f = (.x == 1)", "lenient") == 'f = (((lambda _coconut_obj: _coconut_obj.x) if TYPE_CHECKING else _coconut.operator.attrgetter("x")) == 1)'
     # in pipes, consecutive update sections on the same object are inlined and merged into a single update
     pipe_updates = parse("p = 1\nq = p |> (.pos.x += 1) |> (.hp -= 10)", "lenient")
     assert 'q = _coconut_update(p, (("pos", "x"), "+=", 1), (("hp",), "-=", 10))' in pipe_updates, pipe_updates
