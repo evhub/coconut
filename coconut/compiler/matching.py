@@ -1825,7 +1825,15 @@ except _coconut.Exception as _coconut_view_func_exc:
                 #  class patterns only do for data types without a starred field
                 pos_matches = []
             args = [self.python_pattern(match, bound, class_vars, suppress)[0] for match in pos_matches]
-            for name, (match, _) in name_matches.items():
+            name_items = list(name_matches.items())
+            if args and name_items and name_items[0][0] == "_":
+                # Python versions without the fix for gh-163121 parse _ right after a positional pattern as a
+                #  wildcard, so they can't parse a keyword pattern for _ there; so put it after another keyword
+                #  pattern or, if there isn't one, leave it out (such that its names keep their types from Coconut's matching code)
+                underscore_item = name_items.pop(0)
+                if name_items:
+                    name_items.append(underscore_item)
+            for name, (match, _) in name_items:
                 args.append(name + "=" + self.python_pattern(match, bound, class_vars, suppress)[0])
             return cls_pattern_start + ", ".join(args) + ")", False
 

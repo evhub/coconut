@@ -834,6 +834,24 @@ def primary_test_2_part_4() -> bool:
     else:
         assert False
 
+    # a keyword pattern for the attribute _ right after a positional pattern (gh-163121)
+    class UnderscoreAttrC:
+        __match_args__ = ("a",)
+        def __init__(self):
+            self.a, self._, self.b = 1, 2, 3
+    match UnderscoreAttrC():
+        case UnderscoreAttrC(uac_p, _=uac_x, b=uac_y):
+            assert (uac_p, uac_x, uac_y) == (1, 2, 3)
+        case _:
+            assert False
+    match UnderscoreAttrC():
+        case UnderscoreAttrC(1, _=3):
+            assert False
+        case UnderscoreAttrC(1, _=uac_x):
+            assert uac_x == 2
+        case _:
+            assert False
+
     # informative assert messages
     def assert_msg_of(f):
         try:
