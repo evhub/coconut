@@ -1392,6 +1392,16 @@ _OpF = _t.TypeVar(
 _OpB_co = _t.TypeVar("_OpB_co", covariant=True)
 
 
+# the exponents of power sections (e.g. (.**2)) that make an int's power an int (or, if negative, a float), as for
+#  int.__pow__ in typeshed (since a section's operand type loses its literal type, e.g. (.**2) would be (.**int))
+_coconut_positive_int_literal = _t.Literal[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+_coconut_negative_int_literal = _t.Literal[-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17, -18, -19, -20]
+class _coconut_positive_int(int):
+    """The type of the operand of a power section with a positive literal integer exponent, e.g. (.**2)."""
+class _coconut_negative_int(int):
+    """The type of the operand of a power section with a negative literal integer exponent, e.g. (.**-1)."""
+
+
 class _coconut_complex_partial(_t.Generic[_T]):
     func: _t.Callable[..., _T] = ...
     args: _Tuple = ...
@@ -1399,6 +1409,22 @@ class _coconut_complex_partial(_t.Generic[_T]):
     keywords: _t.Dict[_t.Text, _t.Any] = ...
     # a right operator section (e.g. (.+1)) of one of Coconut's operator functions compiles to
     #  _coconut_complex_partial(<operator function>, {1: <operand>}, 2, ())
+    @_t.overload
+    def __new__(
+        cls,
+        _coconut_func: __coconut.operator._coconut_pow_func,
+        _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_positive_int_literal],
+        _coconut_arglen: _t.Literal[2],
+        _coconut_pos_kwargs: _t.Tuple[()],
+        ) -> _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_positive_int]: ...
+    @_t.overload
+    def __new__(
+        cls,
+        _coconut_func: __coconut.operator._coconut_pow_func,
+        _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_negative_int_literal],
+        _coconut_arglen: _t.Literal[2],
+        _coconut_pos_kwargs: _t.Tuple[()],
+        ) -> _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_negative_int]: ...
     @_t.overload
     def __new__(
         cls,
@@ -1444,6 +1470,10 @@ class _coconut_operator_section(_coconut_complex_partial[_t.Any], _t.Generic[_Op
     def __call__(self: _coconut_operator_section[__coconut.operator._coconut_floordiv_func, _U], a: __coconut.operator._SupportsFloordiv[_U, _V], /) -> _V: ...
     @_t.overload
     def __call__(self: _coconut_operator_section[__coconut.operator._coconut_floordiv_func, __coconut.operator._SupportsRFloordiv[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_positive_int], a: int, /) -> int: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_negative_int], a: int, /) -> float: ...
     @_t.overload
     def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _U], a: __coconut.operator._SupportsPow[_U, _V], /) -> _V: ...
     @_t.overload
