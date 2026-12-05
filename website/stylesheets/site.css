@@ -53,6 +53,13 @@ a:hover { text-decoration: underline; }
 
 code, kbd, pre, textarea { font-family: var(--mono); font-size: 0.88em; }
 
+/* show code exactly as it's typed, without the programming ligatures of some monospace fonts (e.g. Cascadia Code),
+   which would draw operators like |> and -> as single symbols that aren't valid Coconut */
+code, kbd, pre, textarea, .CodeMirror {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
 code {
   padding: 0.1em 0.35em;
   border-radius: 4px;

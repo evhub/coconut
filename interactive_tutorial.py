@@ -174,6 +174,8 @@ main h2 {{ border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-t
 code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: var(--code-bg); padding: 1px 4px; border-radius: 4px; }}
 pre {{ background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }}
 pre code {{ background: none; padding: 0; }}
+/* (show code exactly as it's typed, without the programming ligatures of fonts like Cascadia Code, which would draw e.g. |> as a triangle) */
+code, pre, textarea, .CodeMirror {{ font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }}
 .example {{ border: 1px solid var(--border); border-radius: 8px; margin: 16px 0; overflow: hidden; background: var(--code-bg); }}
 .example .CodeMirror {{ height: auto; background: var(--code-bg); color: var(--fg); font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
 .example .CodeMirror-gutters {{ background: var(--code-bg); border-right: none; }}

@@ -62,6 +62,10 @@ html_theme = "pydata_sphinx_theme"
 html_theme_options = {
 }
 
+# (turns off programming ligatures in code, so that e.g. |> isn't drawn as a triangle)
+html_static_path = ["docs_static"]
+html_css_files = ["coconut.css"]
+
 master_doc = "index"
 
 source_suffix = [".rst", ".md"]
