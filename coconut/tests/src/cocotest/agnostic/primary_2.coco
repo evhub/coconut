@@ -834,7 +834,8 @@ def primary_test_2_part_4() -> bool:
     else:
         assert False
 
-    # a keyword pattern for the attribute _ right after a positional pattern (gh-163121)
+    # a keyword pattern for the attribute _ (right after a positional pattern, which needs the fix for gh-163121, and
+    #  anywhere, which MyPy 2.4's parser rejects, in the match statements that type checkers see)
     class UnderscoreAttrC:
         __match_args__ = ("a",)
         def __init__(self):
