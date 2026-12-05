@@ -94,6 +94,7 @@ from coconut.constants import (
     funcwrapper,
     non_syntactic_newline,
     lazy_get_func,
+    anon_namedtuple_typevar_prefix,
     reserved_vars,
     generated_file_comment,
     generated_file_from_source_comment,
@@ -232,6 +233,10 @@ from coconut.compiler.util import (
     strip_comments_and_join_lines,
     handle_indentation,
     tuple_str_of,
+    anon_namedtuple_type_name,
+    anon_namedtuple_type_regex,
+    anon_namedtuple_fields_of,
+    identifier_regex,
     join_args,
     get_highest_parse_loc,
     literal_eval,
@@ -3877,6 +3882,9 @@ else:
         main_header = self.getheader(header, polish=False)
         if self.minify:
             main_header = minify_header(main_header)
+        # (the classes type checkers see anonymous namedtuples as are only needed for type checking whole files)
+        if header != "none":
+            inputstring = self.anon_namedtuple_types_code(inputstring) + inputstring
         out = pre_header + self.docstring + main_header + inputstring
         if self.future_annotations:
             out = out.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
@@ -5583,7 +5591,49 @@ __slots__ = ()
             names.append(name)
             items.append(item)
 
-        return self.make_namedtuple_call(None, names, types, of_args=items)
+        out = self.make_namedtuple_call(None, names, types, of_args=items)
+
+        # type checkers see an instance of a generic NamedTuple class with these fields (defined at the top of the file;
+        #  see anon_namedtuple_types_code), whose type parameters the stub for _coconut_mk_anon_namedtuple gets from
+        #  of_args, such that the fields have the types of their values (that class needs class variable annotations)
+        if self.target_info >= (3, 6) and all(identifier_regex.match(name) and not name.startswith("_") for name in names):
+            internal_assert(out.endswith(")"), "invalid anonymous namedtuple call", out)
+            out = out[:-1] + ", _coconut_type=(" + anon_namedtuple_type_name(names) + " if TYPE_CHECKING else None))"
+        return out
+
+    def anon_namedtuple_types_code(self, code):
+        """Get the definitions of the classes that type checkers see the anonymous namedtuples in code as."""
+        if self.target_info < (3, 6):
+            return ""
+        all_fields = []
+        seen = set()
+        for match in anon_namedtuple_type_regex.finditer(code):
+            encoded_fields = match.group(1)
+            if encoded_fields not in seen:
+                seen.add(encoded_fields)
+                fields = anon_namedtuple_fields_of(encoded_fields)
+                if fields is not None:
+                    all_fields.append(fields)
+        if not all_fields:
+            return ""
+        # (namedtuples are immutable, so their type parameters can be covariant)
+        typevars = [anon_namedtuple_typevar_prefix + str(i) for i in range(max(len(fields) for fields in all_fields))]
+        lines = ["if TYPE_CHECKING:"]
+        for typevar in typevars:
+            lines.append('    {typevar} = _coconut.typing.TypeVar("{typevar}", covariant=True)'.format(typevar=typevar))
+        for fields in all_fields:
+            lines.append("    class {name}(_coconut.typing.NamedTuple, _coconut.typing.Generic[{typevars}]):".format(
+                name=anon_namedtuple_type_name(fields),
+                typevars=", ".join(typevars[:len(fields)]),
+            ))
+            for field, typevar in zip(fields, typevars):
+                lines.append("        {field}: {typevar}{type_ignore}".format(
+                    field=field,
+                    typevar=typevar,
+                    # (fields can have the names of tuple's methods, which type checkers say they can't override)
+                    type_ignore="  # type: ignore" if field in ("count", "index") else "",
+                ))
+        return "\n".join(lines) + "\n"
 
     def ensure_module_or_create_fake(self, mod_name, type_ignore=True):
         """Create a fake module if it does not already exist."""

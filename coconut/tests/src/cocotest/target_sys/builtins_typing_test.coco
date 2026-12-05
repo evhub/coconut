@@ -13,6 +13,8 @@ stubs say. Note that the type checks come before the runtime checks, since asser
 things like `x == 1` narrows the type of x.
 """
 
+import collections
+
 # (these are used in annotations, which aren't wrapped in strings with --no-wrap, so they have to exist at runtime)
 from typing import (
     Any,
@@ -802,6 +804,51 @@ def syntax_typing_test() -> bool:
     assert unit |> (.pos.x += 1) |> (.hp -= dmg) == Unit(Vec2(2, 2), 7, "a", None)
     assert unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs) == Unit(Vec2(1, 2), 10, "b", 5)
     assert [unit] |> map$(.hp -= dmg) |> list == [Unit(Vec2(1, 2), 7, "a", None)] and unit |> (.hp += 10) |> .hp == 20
+
+    # type checkers see implicit lambdas that use _ as taking one argument, whose type comes from where they're used,
+    #  and implicit lambdas that don't use _ as taking any arguments
+    if TYPE_CHECKING:
+        assert_type([1, 2] |> map$(=> _ + 1) |> list, List[int])
+        assert_type([1, 2] |> filter$(=> _ > 1) |> list, List[int])
+        assert_type(["a", "b"] |> map$(=> 0) |> list, List[int])
+        counts: DefaultDict[str, int] = collections.defaultdict(=> 0)
+        assert_type((=> "a")(), str)
+        assert_type((=> "a")(1, 2), str)
+        bad_implicit = [1, 2] |> map$(=> _ + "a") |> list  # type: ignore[operator]
+    assert [1, 2] |> map$(=> _ + 1) |> list == [2, 3] and [1, 2] |> filter$(=> _ > 1) |> list == [2]
+    assert ["a", "b"] |> map$(=> 0) |> list == [0, 0] and (=> "a")() == "a" == (=> "a")(1) and (=> [_])(1) == [1]
+    counts_at_runtime: DefaultDict[str, int] = collections.defaultdict(=> 0)
+    counts_at_runtime["a"] += 1
+    assert counts_at_runtime == {"a": 1}
+
+    # type checkers see the fields of anonymous namedtuples, with the types of their values
+    point = (x=1, label="a")
+    if TYPE_CHECKING:
+        assert_type(point.x, int)
+        assert_type(point.label, str)
+        assert_type(point[1], str)
+        assert_type(point |> (.x += 1) |> .label, str)
+        assert_type(point._replace(label="b").label, str)
+        assert_type((outer=point, ys=[1.5]).outer.x, int)
+        assert_type((outer=point, ys=[1.5]).ys, List[float])
+        point_as_tuple: Tuple[int, str] = point
+        points = [(x=n, label=str(n)) for n in range(3)]
+        assert_type(points[0].x, int)
+        assert_type((index=1, count="a").count, str)
+        missing_field = point.y  # type: ignore[attr-defined]
+        bad_replace = point._replace(x="b")  # type: ignore[arg-type]
+    assert point.x == 1 and point.label == "a" and point[1] == "a" and point |> (.x += 1) |> .label == "a"
+    assert point._replace(label="b").label == "b" and (outer=point, ys=[1.5]).outer.x == 1
+    assert [(x=n, label=str(n)) for n in range(3)][2].label == "2" and (index=1, count="a").count == "a"
+
+    # a partial of ident with a side effect that takes anything, e.g. for debugging, keeps the type of its argument
+    dbg = ident$(side_effect=(x) => None)
+    if TYPE_CHECKING:
+        assert_type(ident$(side_effect=print)(1), int)
+        assert_type(ident(1, side_effect=print), int)
+        assert_type(ident("a", side_effect=.upper()), str)
+        debugged: List[int] = [1, 2] |> ident$(side_effect=print) |> map$(.+1) |> list
+    assert dbg(1) == 1 and ident("a", side_effect=.upper()) == "a"
 
     # implicit itemgetter partials get the types of indexing with their index (for tuples, the types of their items, if
     #  the index is 0, 1, 2, 3, or -1, and otherwise Any)

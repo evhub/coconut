@@ -1661,6 +1661,13 @@ def _coconut_update(
 ) -> _T:
     """Return a copy of obj with each update applied in turn, without mutating obj."""
     ...
+# implicit lambdas, (=> <body>), compile to _coconut_implicit_lambda(lambda _=None: <body>), which type checkers see as
+#  taking any arguments, rather than giving its parameter a type from where it's used (which MyPy can't do for a lambda
+#  with an optional parameter where a required one is expected, as for map); except when the body uses _, where type
+#  checkers instead see a lambda that takes exactly one argument (see implicit_lambdef_handle in the compiler)
+def _coconut_implicit_lambda(func: _t.Callable[..., _T], /) -> _t.Callable[..., _T]: ...
+
+
 class _coconut_update_target_t(_t.Generic[_V]):
     def __call__(self, new: _V, /) -> None: ...
 def _coconut_update_target(old: _V, /) -> _coconut_update_target_t[_V]:
@@ -2492,7 +2499,9 @@ def flip(func: _t.Callable[..., _T], nargs: _t.Optional[_SupportsIndex] = None) 
     ...
 
 
-def ident(x: _T, *, side_effect: _t.Optional[_t.Callable[[_T], _t.Any]] = None) -> _T:
+# (side_effect isn't Callable[[_T], Any], since then a partial like ident$(side_effect=print) would have
+#  type checkers solve _T as what print takes, object, rather than staying generic)
+def ident(x: _T, *, side_effect: _t.Optional[_t.Callable[[_t.Any], _t.Any]] = None) -> _T:
     """The identity function. Generally equivalent to x -> x. Useful in point-free programming.
     Accepts one keyword-only argument, side_effect, which specifies a function to call on the argument before it is returned."""
     ...
@@ -2923,6 +2932,10 @@ def async_map(
     ...
 
 
+# the compiler passes the class that type checkers should see an anonymous namedtuple as (a generic NamedTuple class
+#  with its fields; see anon_namedtuple_types_code in the compiler) as _coconut_type, which gets its type parameters
+#  from the types of the values of the fields
+_coconut_anon_namedtuple_ts = _TypeVarTuple("_coconut_anon_namedtuple_ts")
 @_t.overload
 def _coconut_mk_anon_namedtuple(
     fields: _t.Tuple[_t.Text],
@@ -2963,6 +2976,14 @@ def _coconut_mk_anon_namedtuple(
     fields: _t.Tuple[_t.Text, ...],
     types: _t.Optional[_t.Tuple[_t.Any, ...]] = None,
 ) -> _t.Callable[..., _t.Tuple[_t.Any, ...]]: ...
+@_t.overload
+def _coconut_mk_anon_namedtuple(
+    fields: _t.Tuple[_t.Text, ...],
+    types: _t.Optional[_t.Tuple[_t.Any, ...]] = None,
+    *,
+    of_args: _t.Tuple[_Unpack[_coconut_anon_namedtuple_ts]],
+    _coconut_type: _t.Optional[_t.Callable[[_Unpack[_coconut_anon_namedtuple_ts]], _T]],
+) -> _T: ...
 @_t.overload
 def _coconut_mk_anon_namedtuple(
     fields: _t.Tuple[_t.Text, ...],

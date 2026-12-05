@@ -2516,6 +2516,9 @@ def _coconut_dict_merge(*dicts, **kwargs):
                 raise _coconut.TypeError("multiple values for the same keyword argument")
             prevlen = _coconut.len(newdict)
     return newdict
+def _coconut_implicit_lambda(func):
+    """Return the given implicit lambda, (_=None) => <body>, which type checkers see as taking any arguments."""
+    return func
 def ident(x, **kwargs):
     """The identity function. Generally equivalent to x => x. Useful in point-free programming.
     Accepts one keyword-only argument, side_effect, which specifies a function to call on the argument before it is returned."""
@@ -2841,7 +2844,10 @@ collectby.using_threads = _coconut_partial(_coconut_parallel_mapreduce, collectb
 def _namedtuple_of(**kwargs):
     """Construct an anonymous namedtuple of the given keyword arguments."""
 {namedtuple_of_implementation}
-def _coconut_mk_anon_namedtuple(fields, types=None, of_kwargs={empty_dict}, of_args=()):
+def _coconut_mk_anon_namedtuple(fields, types=None, of_kwargs={empty_dict}, of_args=(), _coconut_type=None):
+    """Make an anonymous namedtuple, with the given fields, of the given arguments.
+
+    _coconut_type is only there for type checkers, and is ignored."""
     if types is None:
         NT = _coconut.collections.namedtuple("_namedtuple_of", fields)
     else:

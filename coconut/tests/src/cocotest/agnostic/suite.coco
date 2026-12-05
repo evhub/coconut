@@ -1213,7 +1213,7 @@ def suite_test_part_4() -> bool:
     assert UHead(1, 2) |> (.[1] = 5) |> (.[0] += 1) == UHead(2, 5)
     assert UHead(1, 2, 3) |> (.rest = ()) |> (.[-1] = 0) == UHead(0)
     assert UFromVec(1, 2) |> (.[1] = 5) |> (.[0] += 1) == UFromVec(2, 5)  # type: ignore
-    assert (a=1, b=2) |> (.b *= 3) |> (.[0] -= 1) == (a=0, b=6)  # type: ignore
+    assert (a=1, b=2) |> (.b *= 3) |> (.[0] -= 1) == (a=0, b=6)
     assert_raises(-> player |> (.[1:] = (1, 2)), TypeError)
     assert_raises(-> player |> (.[5] = 0), IndexError)  # type: ignore
     # tuples, lists, and dicts

@@ -226,6 +226,11 @@ non_syntactic_newline = "\f"  # must be a single character
 
 lazy_get_func = "_coconut_lazy_get"
 
+# type checkers see anonymous namedtuples as instances of generic NamedTuple classes named with this prefix and their
+#  field names (see anon_namedtuple_type_name), using type variables named with the other prefix and their index
+anon_namedtuple_type_prefix = "_coconut_anon_namedtuple"
+anon_namedtuple_typevar_prefix = "_coconut_anon_T"
+
 # how many times to try to terminate child processes on exit (they can get respawned),
 #  and how long to wait for them to exit each time before killing them
 kill_children_max_rounds = 5

@@ -809,6 +809,8 @@ get_random_number = (=> random.random())
 
 Since an implicit lambda's `_` is its parameter, it shadows any `_` from an enclosing scope: `(=> _)` always refers to its own argument (or `None`), never to an outer `_`. To write a lambda that takes no arguments and uses an outer `_`, use an explicit empty parameter list, as in `(() => _)`.
 
+Type checkers see an implicit lambda that uses `_` as taking exactly one argument, so `_` gets its type from where the lambda is used (e.g. in `[1, 2] |> map$(=> _ + 1)`, `_` is an `int`), and an implicit lambda that doesn't use `_` as taking any arguments. To call an implicit lambda that uses `_` without an argument in type-checked code, give it its parameter explicitly, as in `((_=None) => _)`.
+
 _Note: Nesting implicit lambdas can lead to problems with the scope of the `_` parameter to each lambda. It is recommended that nesting implicit lambdas be avoided._
 
 
@@ -2955,6 +2957,8 @@ The syntax for anonymous namedtuple literals is:
 (<name> [: <type>] = <value>, ...)
 ```
 where, if `<type>` is given for any field, [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) is used instead of `collections.namedtuple`.
+
+When compiling for Python 3.6 and higher (e.g. with `--target sys`), type checkers see the fields of anonymous `namedtuple`s, with the types of their values, so `(a=1, b="x").b` is a `str` (and `(a=1).c` is an error); on lower targets, type checkers see a plain `tuple`.
 
 Anonymous `namedtuple`s also support [keyword argument name elision](#keyword-argument-name-elision).
 

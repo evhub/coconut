@@ -98,6 +98,7 @@ from coconut.terminal import (
 )
 from coconut.constants import (
     CPYTHON,
+    anon_namedtuple_type_prefix,
     open_chars,
     close_chars,
     openindent,
@@ -2026,6 +2027,37 @@ def tuple_str_of(items, add_quotes=False, add_parens=True):
     if add_parens:
         out = "(" + out + ")"
     return out
+
+
+def anon_namedtuple_type_name(fields):
+    """Get the name of the class that type checkers see anonymous namedtuples with the given fields as.
+
+    Each field is written as _<length><name>, such that anon_namedtuple_fields_of can get the fields back."""
+    return anon_namedtuple_type_prefix + "".join("_" + str(len(field)) + field for field in fields)
+
+
+anon_namedtuple_type_regex = re.compile(r"\b" + anon_namedtuple_type_prefix + r"(_\w+)", re.U)
+
+
+def anon_namedtuple_fields_of(encoded_fields):
+    """Get the fields from what follows the prefix of a name made by anon_namedtuple_type_name, or None if it isn't one."""
+    fields = []
+    i = 0
+    while i < len(encoded_fields):
+        if encoded_fields[i] != "_":
+            return None
+        start = j = i + 1
+        while j < len(encoded_fields) and encoded_fields[j].isdigit():
+            j += 1
+        if j == start:
+            return None
+        end = j + int(encoded_fields[start:j])
+        field = encoded_fields[j:end]
+        if end > len(encoded_fields) or not identifier_regex.match(field) or field.startswith("_"):
+            return None
+        fields.append(field)
+        i = end
+    return fields or None
 
 
 def tuple_str_of_str(argstr, add_parens=True):

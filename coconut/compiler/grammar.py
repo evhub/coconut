@@ -508,6 +508,26 @@ def lambdef_handle(tokens):
         raise CoconutInternalException("invalid lambda tokens", tokens)
 
 
+# whether the body of an implicit lambda (=> <body>) uses its parameter, _
+#  (naive string analysis is safe here since strings have been replaced with markers)
+implicit_lambda_param_regex = compile_regex(r"(?<![\w.])_(?!\w)")
+
+
+def implicit_lambdef_handle(tokens):
+    """Process implicit lambdas (=> <body>), which are (_=None) => <body>.
+
+    MyPy only gives a lambda's parameters types from where it's used when the lambda's parameters are of the same kinds as
+    what's expected there (e.g. a required positional parameter for map), so the lambda is passed to _coconut_implicit_lambda,
+    which returns it at runtime but whose stub gives it type (...) -> <body type> (such that it can be called with or
+    without an argument); if the body uses _, though, type checkers instead see a lambda that takes exactly one argument,
+    which they give a type from where it's used (e.g. making xs |> map$(=> _ + 1) |> list a list of what _ + 1 gives)."""
+    body, = tokens
+    runtime = "_coconut_implicit_lambda(lambda _=None: " + body + ")"
+    if implicit_lambda_param_regex.search(body):
+        return "((lambda _: " + body + ") if TYPE_CHECKING else " + runtime + ")"
+    return runtime
+
+
 def typedef_callable_handle(loc, tokens):
     """Process -> to Callable inside type annotations."""
     if len(tokens) == 2:
@@ -2012,10 +2032,8 @@ class Grammar(object):
         keyword_lambdef = Forward()
         keyword_lambdef_ref = addspace(keyword("lambda") + condense(keyword_lambdef_params + colon))
         arrow_lambdef = attach(arrow_lambdef_params + lambda_arrow.suppress(), lambdef_handle)
-        implicit_lambdef = fixto(lambda_arrow, "lambda _=None:")
         lambdef_base = any_of(
             arrow_lambdef,
-            implicit_lambdef,
             keyword_lambdef,
         )
 
@@ -2065,9 +2083,16 @@ class Grammar(object):
             | fixto(always_match, "")
         )
 
-        expr_lambdef_ref = addspace(lambdef_base + test)
+        # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
+        expr_lambdef_ref = (
+            attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
+            | addspace(lambdef_base + test)
+        )
         lambdef_no_cond = Forward()
-        lambdef_no_cond_ref = addspace(lambdef_base + test_no_cond)
+        lambdef_no_cond_ref = (
+            attach(lambda_arrow.suppress() + test_no_cond, implicit_lambdef_handle)
+            | addspace(lambdef_base + test_no_cond)
+        )
 
         typedef_callable_arg = Group(
             test("arg")

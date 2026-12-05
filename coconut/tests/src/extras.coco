@@ -807,6 +807,17 @@ line 6''')
     assert 'q = _coconut_update(p, (("a",), "=", 1))' in parse("p = 1\nq = (.a = 1) <| p", "lenient") |> without_update_checks
     assert 'p = _coconut_update(p, (("a",), "|>=", f))' in parse("p = f = 1\np |>= (.a |>= f)", "lenient") |> without_update_checks
 
+    # type checkers see anonymous namedtuples as instances of generic NamedTuple classes defined at the top of the file
+    setup(line_numbers=False, target="sys")
+    anon_namedtuple_code = parse("x = (a=1, bc=2)", "sys")
+    assert "class _coconut_anon_namedtuple_1a_2bc(_coconut.typing.NamedTuple, _coconut.typing.Generic[_coconut_anon_T0, _coconut_anon_T1]):" in anon_namedtuple_code, anon_namedtuple_code
+    assert "x = (_coconut_mk_anon_namedtuple(('a', 'bc'), of_args=(1, 2), _coconut_type=(_coconut_anon_namedtuple_1a_2bc if TYPE_CHECKING else None)))" in anon_namedtuple_code, anon_namedtuple_code
+    # (only when compiling whole files, which is when type checkers need them)
+    assert "class _coconut_anon_namedtuple" not in parse("x = (a=1, bc=2)", "lenient")
+    # (which need class variable annotations)
+    setup(line_numbers=False, target="3.5")
+    assert "_coconut_anon_namedtuple_1a" not in parse("x = (a=1, bc=2)", "sys")
+
     # pure tests
     setup(line_numbers=False, strict=True, pure=True, target="sys")
     # under --pure, multi-case matches and case defs must be total, but one-line matches don't have to be
