@@ -519,6 +519,7 @@ line 6''')
     assert parse_with_state("def f(x):\n    if x:\n        return 1\n    else:\n        raise ValueError()\n    return_value = 2\n")
     assert parse_with_state("def f():\n    return x where:\n        x = 1\ndef g():\n    return 2\n")
     assert_raises(-> parse_with_state("f = (.%2==0)"), CoconutStyleError, err_has="ambiguous operator partial")
+    assert_raises(-> parse_with_state("f = filter(.x == 1, [])"), CoconutStyleError, err_has="comparison with implicit partial '.x'")
     assert_raises(-> parse_with_state("def f():\n    try:\n        pass\n    finally:\n        return 1\n"), CoconutStyleError, err_has="PEP 765")
     assert_raises(-> parse_with_state("def f(a.b) = True"), CoconutStyleError, err_has="\n        ^")
     assert_raises(-> parse_with_state("match def kwd_only_x_is_int_def_0(*, x is int = 0) = x"), CoconutStyleError, err_has=(
@@ -782,8 +783,8 @@ line 6''')
     # (but the parentheses of a call with only the update section count)
     assert parse("f = map$(.x.y[0] = 1)", "lenient") == 'f = _coconut_partial(map, _coconut_updater((("x", "y", [0]), "=", 1)))'
     assert parse("f = (.[1, 2] += 1)", "lenient") == 'f = (_coconut_updater((([(1, 2)],), "+=", 1)))'
-    # and comparisons with implicit partials still work
-    assert parse("f = (.x == 1)", "lenient") == 'f = (((lambda _coconut_obj: _coconut_obj.x) if TYPE_CHECKING else _coconut.operator.attrgetter("x")) == 1)'
+    # and comparisons with implicit partials still compile as written (though they get a warning, or an error with --strict)
+    assert parse("f = (.x == 1)  # NOQA", "lenient").startswith('f = (((lambda _coconut_obj: _coconut_obj.x) if TYPE_CHECKING else _coconut.operator.attrgetter("x")) == 1)')
     # in pipes, consecutive update sections on the same object are inlined and merged into a single update
     pipe_updates = parse("p = 1\nq = p |> (.pos.x += 1) |> (.hp -= 10)", "lenient")
     assert 'q = _coconut_update(p, (("pos", "x"), "+=", 1), (("hp",), "-=", 10))' in pipe_updates, pipe_updates
@@ -1392,6 +1393,46 @@ def f[T](x):
         "f = (.%2==0)  # NOQA",
     ):
         assert not partial_warnings(unambiguous), unambiguous
+
+    # comparisons with attribute access and indexing implicit partials, which compare the function rather than what it returns
+    def section_comparison_warnings(code) =
+        with collect_warnings() as collected:
+            parse(code)
+        [warn.bare_message for warn in collected if "comparison with implicit partial" in warn.bare_message]
+    filter_warnings = section_comparison_warnings("f = filter(.x == 1, [])")
+    assert len(filter_warnings) == 1 and filter_warnings[0].startswith(
+        "comparison with implicit partial '.x' compares the function itself, not what it returns (this will be a syntax error in Coconut v4); to compare what it returns, use a lambda ('x => x.x == ...') or function composition ('(.x) ..> (. == ...)')",
+    ), filter_warnings
+    assert "use a lambda ('x => ... in x[...]') or function composition ('(.[...]) ..> (... in .)')" in section_comparison_warnings("f = 1 in .[0]")[0]
+    assert "implicit partial '.a.split(...)'" in section_comparison_warnings("f = .a.split(',') is None")[0]
+    for comparing in (
+        "f = (.x == 1)",
+        "f = 1 == .x",
+        "f = (.x in [])",
+        "f = .a.b() is None",
+        "f = .x.y is not None",
+        "f = .[0] != 2",
+        "f = .x[0] < 2",
+        "f = .[0][1] >= 2",
+        "f = .$[0] == 1",
+        "f = .split() not in []",
+        "f = 1 < .x < 2",
+        "f = 1 < 2 <= .x",
+    ):
+        assert len(section_comparison_warnings(comparing)) == 1, comparing
+    for not_comparing in (
+        "f = (.x) == 1",
+        "o = 1\nf = (.x)(o) == 1",
+        "o = 1\nf = o |> .x == 1",
+        "f = (. == 1)",
+        "f = (.x) ..> (. == 1)",
+        "f = .x ..> (. == 1)",
+        "f = [.x] == []",
+        "f = map$(.x) == 1",
+        "f = (.x = 1)",
+        "f = (.x == 1)  # NOQA",
+    ):
+        assert not section_comparison_warnings(not_comparing), not_comparing
 
     setup()
     return True

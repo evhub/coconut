@@ -342,6 +342,16 @@ class NoneCoalesceResult(str):
         return self
 
 
+class ImplicitPartialResult(str):
+    """The compiled code of an attribute access or indexing implicit partial (e.g. .x or .[0]), marked as such
+    (along with how to show it in messages) so that comparisons with one (e.g. .x == 1) can be caught."""
+
+    def __new__(cls, code, display=None):
+        self = super(ImplicitPartialResult, cls).__new__(cls, code)
+        self.display = display
+        return self
+
+
 lambda_keyword_regex = re.compile(r"\blambda\b")
 
 
@@ -564,19 +574,21 @@ def itemgetter_handle(tokens):
         ops_and_args, = tokens
     else:
         attr, ops_and_args = tokens
+    display = "." + (attr or "") + "".join(op + "...]" for op, _ in ops_and_args)
     if attr is None and len(ops_and_args) == 1:
         (op, args), = ops_and_args
         if op == "[":
-            return "_coconut.operator.itemgetter((" + args + "))"
+            code = "_coconut.operator.itemgetter((" + args + "))"
         elif op == "$[":
-            return "_coconut_partial(_coconut_iter_getitem, index=(" + args + "))"
+            code = "_coconut_partial(_coconut_iter_getitem, index=(" + args + "))"
         else:
             raise CoconutInternalException("invalid implicit itemgetter type", op)
     else:
-        return "_coconut_attritemgetter({attr}, {is_iter_and_items})".format(
+        code = "_coconut_attritemgetter({attr}, {is_iter_and_items})".format(
             attr=repr(attr),
             is_iter_and_items=", ".join("({is_iter}, ({item}))".format(is_iter=op == "$[", item=args) for op, args in ops_and_args),
         )
+    return ImplicitPartialResult(code, display)
 
 
 def class_suite_handle(tokens):

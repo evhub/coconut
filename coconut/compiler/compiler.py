@@ -184,6 +184,7 @@ from coconut.compiler.grammar import (
     collapse_non_syntactic_newlines_handle,
     comp_pipe_handle,
     NoneCoalesceResult,
+    ImplicitPartialResult,
     plain_name_regex,
 )
 from coconut.compiler.util import (
@@ -1086,7 +1087,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.comp_pipe_item <<= attach(cls.comp_pipe_item_ref, cls.method("comp_pipe_item_handle"))
         cls.none_coalesce_expr <<= attach(cls.none_coalesce_expr_ref, cls.method("none_coalesce_handle"))
         # (these just join their tokens, after checking them for unparenthesized ?? operands)
-        cls.comparison <<= attach(cls.comparison_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.comparison <<= attach(cls.comparison_ref, cls.method("comparison_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.not_test <<= attach(cls.not_test_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.test_item <<= attach(cls.test_item_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("typedef_handle"))
@@ -4027,6 +4028,28 @@ else:
                 noqa_able=True,
             )
 
+    def comparison_handle(self, original, loc, tokens):
+        """Process comparisons, checking for comparisons with attribute access and indexing implicit partials."""
+        for i in range(0, len(tokens), 2):
+            operand = tokens[i]
+            if isinstance(operand, ImplicitPartialResult) and operand.display is not None:
+                partial = operand.display
+                is_left = i + 1 < len(tokens)
+                op = tokens[i + 1] if is_left else tokens[i - 1]
+                applied = "x" + (partial[1:] if partial[1] in "[$" else partial)
+                self.strict_err_or_warn(
+                    "comparison with implicit partial '{partial}' compares the function itself, not what it returns (this will be a syntax error in Coconut v4); to compare what it returns, use a lambda ('x => {lambda_body}') or function composition ('({partial}) ..> ({section})')".format(
+                        partial=partial,
+                        lambda_body=applied + " " + op + " ..." if is_left else "... " + op + " " + applied,
+                        section=". " + op + " ..." if is_left else "... " + op + " .",
+                    ),
+                    original,
+                    loc,
+                    noqa_able=True,
+                )
+                break
+        return self.none_coalesce_neighbors_handle(original, loc, tokens)
+
     def none_coalesce_neighbors_handle(self, original, loc, tokens):
         """Process comparisons, not, and, and or (which just join their tokens), checking their operands for ?? expressions."""
         self.check_none_coalesce_operands(original, tokens)
@@ -4284,12 +4307,14 @@ else:
             )
             and (not args or self.is_literal_methodcaller_args(args))
         ):
-            return "((lambda _coconut_obj: _coconut_obj.{name}{call}) if TYPE_CHECKING else {runtime})".format(
+            code = "((lambda _coconut_obj: _coconut_obj.{name}{call}) if TYPE_CHECKING else {runtime})".format(
                 name=name,
                 call="" if args is None else "(" + args + ")",
                 runtime=runtime,
             )
-        return runtime
+        else:
+            code = runtime
+        return ImplicitPartialResult(code, "." + name + ("" if args is None else "()" if not args else "(...)"))
 
     def item_handle(self, original, loc, tokens):
         """Process trailers."""
