@@ -1959,6 +1959,27 @@ def paren_change(inputstr, opens=open_chars, closes=close_chars):
     return count
 
 
+def strip_enclosing_parens(inputstr):
+    """Strip any parentheses that enclose the whole of inputstr."""
+    inputstr = inputstr.strip()
+    while inputstr.startswith("(") and inputstr.endswith(")"):
+        depth = 0
+        for i, c in enumerate(inputstr):
+            if c in open_chars:
+                depth += 1
+            elif c in close_chars:
+                depth -= 1
+            if depth == 0 and i < len(inputstr) - 1:
+                return inputstr
+        inputstr = inputstr[1:-1].strip()
+    return inputstr
+
+
+def is_lambda_expr(inputstr):
+    """Determine whether the given compiled expression is a (possibly parenthesized) lambda."""
+    return re.match(r"lambda\b", strip_enclosing_parens(inputstr)) is not None
+
+
 def close_char_for(open_char):
     """Get the close char for the given open char."""
     return close_chars[open_chars.index(open_char)]

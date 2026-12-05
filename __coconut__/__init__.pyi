@@ -1420,30 +1420,10 @@ class _coconut_updater:
 
 
 # function composition (f ..> g, g <.. f, etc.) compiles directly to _coconut_base_compose,
-#  where each func_info is (func, number of stars, whether none-aware); the single-argument
-#  overloads come first since matching an overloaded function against a ParamSpec can pick
-#  an overload with required keyword-only arguments
-@_t.overload
-def _coconut_base_compose(  # type: ignore[overload-overlap]
-    func: _t.Callable[[_S], _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[[_S], _U]: ...
-@_t.overload
-def _coconut_base_compose(  # type: ignore[overload-overlap]
-    func: _t.Callable[[_S], _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[[_S], _V]: ...
-@_t.overload
-def _coconut_base_compose(  # type: ignore[overload-overlap]
-    func: _t.Callable[[_S], _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    func_info3: _t.Tuple[_t.Callable[[_V], _W], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[[_S], _W]: ...
+#  where each func_info is (func, number of stars, whether none-aware); the ParamSpec overloads
+#  come first so that type checkers don't give the parameters of a lambda as the first function
+#  the type of an unsolved type variable, and the single-argument overloads after them still
+#  cover overloaded functions that MyPy can't match against a ParamSpec
 @_t.overload
 def _coconut_base_compose(
     func: _t.Callable[_P, _T],
@@ -1465,6 +1445,27 @@ def _coconut_base_compose(
     func_info3: _t.Tuple[_t.Callable[[_V], _W], _t.Literal[0], _t.Literal[False]],
     /,
 ) -> _t.Callable[_P, _W]: ...
+@_t.overload
+def _coconut_base_compose(  # type: ignore[overload-overlap]
+    func: _t.Callable[[_S], _T],
+    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
+    /,
+) -> _t.Callable[[_S], _U]: ...
+@_t.overload
+def _coconut_base_compose(  # type: ignore[overload-overlap]
+    func: _t.Callable[[_S], _T],
+    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
+    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
+    /,
+) -> _t.Callable[[_S], _V]: ...
+@_t.overload
+def _coconut_base_compose(  # type: ignore[overload-overlap]
+    func: _t.Callable[[_S], _T],
+    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
+    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
+    func_info3: _t.Tuple[_t.Callable[[_V], _W], _t.Literal[0], _t.Literal[False]],
+    /,
+) -> _t.Callable[[_S], _W]: ...
 @_t.overload
 def _coconut_base_compose(
     func: _t.Callable[_P, _t.Optional[_T]],

@@ -576,6 +576,12 @@ def outer() -> None:
 def incompat(0) -> int = 0
 addpattern def incompat(str(s)) -> str = s  # MYPY
 
+def typed_normal(n: int, acc: int = 1) -> int:
+    if n <= 1:
+        return acc
+    return typed_normal(n - 1, acc * n)
+addpattern def typed_normal(0, acc=1) = acc
+
 # (this used to crash MyPy's overload merging)
 def redefined(0) = 0
 addpattern def redefined(n) = n
@@ -1690,13 +1696,16 @@ class TestShell(unittest.TestCase):
                     assert mypy_error_lines == expected_mypy_errors, (target_args, mypy_error_lines, expected_mypy_errors, mypy_output)
                     assert not re.search(r"addpattern_test\.py:[0-9]+: error:", mypy_output), (target_args, mypy_output)
 
-                # (Pyright reports other issues with the compiled pattern-matching code, so only look at the relevant errors)
-                pyright_output = get_output("--target", "sys", "--pyright")
-                pyright_redef_lines = set(int(ln) for ln in re.findall(
-                    r"addpattern_test\.coco:([0-9]+): error: (?:[^\n]*obscured by a declaration of the same name|Cannot assign to attribute)",
-                    pyright_output,
-                ))
-                assert not pyright_redef_lines, (pyright_redef_lines, pyright_output)
+                # (Pyright reports other issues with the compiled pattern-matching code, so only look at the relevant errors;
+                #  on the universal target, the type comments split typed function definitions over multiple lines)
+                for target_args in ([], ["--target", "sys"]):
+                    pyright_output = get_output(*(target_args + ["--pyright"]))
+                    pyright_redef_lines = set(int(ln) for ln in re.findall(
+                        r"addpattern_test\.coco:([0-9]+): error: (?:[^\n]*obscured by a declaration of the same name|Cannot assign to attribute)",
+                        pyright_output,
+                    ))
+                    assert not pyright_redef_lines, (target_args, pyright_redef_lines, pyright_output)
+                # (the universal target can't annotate the parameters of pattern-matching functions, so only check types on sys)
                 pyright_type_error_lines = set(int(ln) for ln in re.findall(
                     r"addpattern_test\.coco:([0-9]+): error: Type \"int\" is not assignable to declared type \"str\"",
                     pyright_output,

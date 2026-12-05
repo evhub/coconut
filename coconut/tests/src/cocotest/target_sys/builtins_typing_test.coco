@@ -716,10 +716,21 @@ def syntax_typing_test() -> bool:
         assert_type((..?>)(inc, show)(1), Optional[str])
         composed: Callable[[int], str] = inc ..> show
         (inc ..> show)("1")  # type: ignore[arg-type]
+        # lambdas' parameters get their types from what's star piped into them, and a lambda
+        #  as the first function in a composition doesn't get the type of an unsolved type variable
+        star_piped: str = (1, "a") |*> ((a, b) => str(a) + b)
+        dubstar_piped: int = dict(x=1) |**> (x => x + 1)
+        lambda_composed = (x => x * 2) ..> str
+        lambda_composed_str: str = lambda_composed(4)
+        back_lambda_composed = show <.. (x => x * 2)
+        back_lambda_composed_str: str = back_lambda_composed(4)
     assert 1 |> inc |> show == "2"
     assert (inc ..> show)(1) == "2"
     assert (show <.. inc)(1) == "2"
     assert (1, 2) |*> add == 3
+    assert (1, "a") |*> ((a, b) => str(a) + b) == "1a" == (1, "a") |*> (a, b) => str(a) + b
+    assert dict(x=1) |**> (x => x + 1) == 2 == (x => x + 1) <**| dict(x=1)
+    assert ((x => x * 2) ..> str)(4) == "8" == (show <.. (x => x * 2))(4)
 
     # iterator slicing, lazy lists, iterator chaining, and multiset literals
     xs = (| 1, 2, 3 |)

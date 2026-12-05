@@ -196,6 +196,7 @@ from coconut.compiler.util import (
     addskip,
     count_end,
     paren_change,
+    is_lambda_expr,
     ind_change,
     rem_comment,
     split_comment,
@@ -1492,6 +1493,11 @@ class Compiler(Grammar, pickleable_obj):
     def add_comment_to_first_line(self, code, text):
         """Add a wrapped comment with the given text to the end of the first line of code."""
         first_line, newline, rest = code.partition("\n")
+        # (a function definition with type comments for its parameters is split into multiple lines
+        #  at each non_syntactic_newline, so the comment goes before the first one to be on the first line)
+        if non_syntactic_newline in first_line:
+            first_part, nsn, rest_of_line = first_line.partition(non_syntactic_newline)
+            return first_part + " " + self.wrap_comment(text) + nsn + rest_of_line + newline + rest
         # (comments have to come before any line number marker)
         code_part, sep, ln_part = first_line.partition(lnwrapper)
         return code_part + " " + self.wrap_comment(text) + sep + ln_part + newline + rest
@@ -4111,6 +4117,15 @@ else:
 
                 if name == "expr":
                     func, = split_item
+                    # Pyright types the parameters of a lambda that's called directly as if its arguments
+                    #  weren't unpacked, so pass star piped lambdas to the star pipe functions instead,
+                    #  whose overloads give the lambda's parameters their types
+                    if stars and is_lambda_expr(func):
+                        return "{pipe}({x}, {f})".format(
+                            pipe="_coconut_star_pipe" if stars == 1 else "_coconut_dubstar_pipe",
+                            x=subexpr,
+                            f=func,
+                        )
                     return "({f})({stars}{x})".format(f=func, stars=star_str, x=subexpr)
                 elif name == "partial":
                     func, partial_args, partial_kwargs = split_item
