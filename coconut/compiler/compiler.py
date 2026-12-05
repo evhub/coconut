@@ -174,7 +174,9 @@ from coconut.compiler.grammar import (
     attrgetter_atom_split,
     attrgetter_atom_runtime,
     partial_func_for,
-    itemgetter_handle,
+    itemgetter_split,
+    itemgetter_runtime,
+    itemgetter_display,
     partial_op_item_handle,
     partial_arr_concat_handle,
     update_section_item,
@@ -1109,6 +1111,7 @@ class Compiler(Grammar, pickleable_obj):
 
         # handle all string atoms with string_atom_handle
         cls.attrgetter_atom <<= attach(cls.attrgetter_atom_tokens, cls.method("attrgetter_atom_handle"))
+        cls.itemgetter_atom <<= attach(cls.itemgetter_atom_tokens, cls.method("itemgetter_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
         cls.f_string_atom <<= attach(cls.f_string_atom_ref, cls.method("string_atom_handle"))
 
@@ -4085,7 +4088,7 @@ else:
             elif name == "attrgetter":
                 return self.attrgetter_atom_handle(loc, item)
             elif name == "itemgetter":
-                return itemgetter_handle(item)
+                return self.itemgetter_handle(item)
             elif name == "right op partial":
                 return partial_op_item_handle(item)
             elif name == "right arr concat partial":
@@ -4266,6 +4269,7 @@ else:
         r"\s*(?:[A-Za-z_]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
     )
     str_ref_regex = compile_regex(strwrapper + r"(\d+)" + unwrapper)
+    literal_slice_regex = compile_regex(r"_coconut\.slice\(([^()]*)\)")
     # names that can't be attributes in some Python version's syntax (exec and print are keywords on Python 2)
     unsafe_attr_names = frozenset(keyword_vars + const_vars + ("exec", "print"))
 
@@ -4288,6 +4292,47 @@ else:
                 return False
         return True
 
+    def is_lambda_safe_attr_path(self, name):
+        """Determine whether the given dotted attribute path can be accessed the same way in a lambda as with attrgetter."""
+        return all(
+            plain_name_regex.match(part)
+            and part not in self.unsafe_attr_names
+            # (private names would be mangled in a lambda in a class body, but not in attrgetter/methodcaller)
+            and not (part.startswith("__") and not part.endswith("__"))
+            for part in name.split(".")
+        )
+
+    def is_literal_index_args(self, args):
+        """Determine whether the given indexing implicit partial arguments are all literals (as in is_literal_methodcaller_args),
+        including slices with literal bounds."""
+        return self.is_literal_methodcaller_args(self.literal_slice_regex.sub(r"\1", args))
+
+    def itemgetter_handle(self, tokens):
+        """Process implicit itemgetter partials."""
+        attr, ops_and_args = itemgetter_split(tokens)
+        runtime = itemgetter_runtime(attr, ops_and_args)
+        # as with attribute access implicit partials (see attrgetter_atom_handle), type checkers see the equivalent lambda
+        #  when the indices are literals, except for a single plain index (e.g. .[0]), which is left as operator.itemgetter,
+        #  since its stub already gives it the type of indexing with its index, including when it's called directly
+        #  (where pyright gives a lambda assigned in a ternary no argument types) and in mypy (which unions both branches)
+        if (
+            (attr is not None or len(ops_and_args) > 1 or ops_and_args[0][0] != "[")
+            and (attr is None or self.is_lambda_safe_attr_path(attr))
+            and all(self.is_literal_index_args(args) for _, args in ops_and_args)
+        ):
+            body = "_coconut_obj" + ("" if attr is None else "." + attr)
+            for op, args in ops_and_args:
+                if op == "[":
+                    body += "[" + args + "]"
+                elif op == "$[":
+                    body = "_coconut_iter_getitem(" + body + ", (" + args + "))"
+                else:
+                    raise CoconutInternalException("invalid implicit itemgetter type", op)
+            code = "((lambda _coconut_obj: {body}) if TYPE_CHECKING else {runtime})".format(body=body, runtime=runtime)
+        else:
+            code = runtime
+        return ImplicitPartialResult(code, itemgetter_display(attr, ops_and_args))
+
     def attrgetter_atom_handle(self, loc, tokens):
         """Process attrgetter literals."""
         name, args = attrgetter_atom_split(tokens)
@@ -4297,16 +4342,7 @@ else:
         #  lambdas) can be pickled, as with process_map; a method's arguments are only put in the lambda when they're literals,
         #  since in a class body a lambda can't see the class's names (and it can't contain e.g. await or a walrus)
         #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
-        if (
-            all(
-                plain_name_regex.match(part)
-                and part not in self.unsafe_attr_names
-                # (private names would be mangled in a lambda in a class body, but not in attrgetter/methodcaller)
-                and not (part.startswith("__") and not part.endswith("__"))
-                for part in name.split(".")
-            )
-            and (not args or self.is_literal_methodcaller_args(args))
-        ):
+        if self.is_lambda_safe_attr_path(name) and (not args or self.is_literal_methodcaller_args(args)):
             code = "((lambda _coconut_obj: _coconut_obj.{name}{call}) if TYPE_CHECKING else {runtime})".format(
                 name=name,
                 call="" if args is None else "(" + args + ")",

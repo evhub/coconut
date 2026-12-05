@@ -567,28 +567,36 @@ def subscriptgroup_handle(tokens):
         return "_coconut.slice(" + ", ".join(args) + ")"
 
 
-def itemgetter_handle(tokens):
-    """Process implicit itemgetter partials."""
+def itemgetter_split(tokens):
+    """Split implicit itemgetter partial tokens into the attribute (or None) and the indexing operators and their arguments."""
     if len(tokens) == 1:
         attr = None
         ops_and_args, = tokens
     else:
         attr, ops_and_args = tokens
-    display = "." + (attr or "") + "".join(op + "...]" for op, _ in ops_and_args)
+    return attr, ops_and_args
+
+
+def itemgetter_runtime(attr, ops_and_args):
+    """Get the code for the object that implements an implicit itemgetter partial at runtime."""
     if attr is None and len(ops_and_args) == 1:
         (op, args), = ops_and_args
         if op == "[":
-            code = "_coconut.operator.itemgetter((" + args + "))"
+            return "_coconut.operator.itemgetter((" + args + "))"
         elif op == "$[":
-            code = "_coconut_partial(_coconut_iter_getitem, index=(" + args + "))"
+            return "_coconut_partial(_coconut_iter_getitem, index=(" + args + "))"
         else:
             raise CoconutInternalException("invalid implicit itemgetter type", op)
     else:
-        code = "_coconut_attritemgetter({attr}, {is_iter_and_items})".format(
+        return "_coconut_attritemgetter({attr}, {is_iter_and_items})".format(
             attr=repr(attr),
             is_iter_and_items=", ".join("({is_iter}, ({item}))".format(is_iter=op == "$[", item=args) for op, args in ops_and_args),
         )
-    return ImplicitPartialResult(code, display)
+
+
+def itemgetter_display(attr, ops_and_args):
+    """Get how to show an implicit itemgetter partial in messages."""
+    return "." + (attr or "") + "".join(op + "...]" for op, _ in ops_and_args)
 
 
 def class_suite_handle(tokens):
@@ -1607,7 +1615,7 @@ class Grammar(object):
                 + rbrack.suppress()
             )))
         )
-        itemgetter_atom = attach(itemgetter_atom_tokens, itemgetter_handle)
+        itemgetter_atom = Forward()
 
         implicit_partial_atom = (
             # itemgetter must come before attrgetter

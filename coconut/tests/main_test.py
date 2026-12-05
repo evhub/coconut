@@ -725,6 +725,14 @@ l = map$(.split() ..*> (def (a, *_) => a))
 class C:
     sep = ","
     split_on_sep = (.split(sep))
+class Q(NamedTuple):
+    ps: List[P]
+qs = [Q([P(1, "a")])]
+m: List[P] = qs |> map$(.ps[0]) |> list
+n: List[int] = qs |> map$(.ps[0]) |> list  # ERR
+o: List[List[P]] = qs |> map$(.ps[1:]) |> list
+r: List[str] = [[1, 2]] |> map$(.$[0]) |> list  # ERR
+s: List[P] = qs |> map$(.ps$[0]) |> list
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''

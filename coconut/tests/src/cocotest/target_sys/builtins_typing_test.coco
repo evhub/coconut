@@ -773,6 +773,15 @@ def syntax_typing_test() -> bool:
         (.[0])(1)  # type: ignore[call-overload]
     assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
     assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
+    # (and ones with an attribute, multiple indices, or iterator indexing are seen as the equivalent lambdas)
+    nested = [[[1, 2]], [[3]]]
+    if TYPE_CHECKING:
+        firsts_of_firsts: List[int] = nested |> map$(.[0][0]) |> list
+        tails_of_firsts: List[List[int]] = nested |> map$(.[0][1:]) |> list
+        iter_firsts: List[List[int]] = nested |> map$(.$[0]) |> list
+        assert_type(sorted(nested, key=.[0][0]), List[List[List[int]]])
+    assert nested |> map$(.[0][0]) |> list == [1, 3] and nested |> map$(.$[0]) |> list == [[1, 2], [3]]
+    assert nested |> map$(.[0][1:]) |> list == [[2], []]
 
     # type checkers see attribute and method sections as the equivalent lambdas, so they check their attributes and
     #  methods (and Pyright gives them the types of those attributes and methods, e.g. ps |> map$(.x) |> list is a
