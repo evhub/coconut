@@ -739,6 +739,15 @@ v: List[str] = ["a"] |> enumerate |> map$(.[1]) |> list
 w: List[int] = ["a"] |> enumerate |> map$(.[1]) |> list  # ERR
 x: List[int] = [1, 2] |> filter$(1 < .) |> list
 y: List[str] = [1, 2] |> filter$(1 < .) |> list  # ERR
+z: List[P] = ps |> map$(.x -= 1) |> list
+aa = ps |> map$(.x = "a") |> list  # ERR
+ab: P = ps[0] |> (.name = "b") |> (.x += 1)
+ac = ps[0] |> (.nope = 1)  # ERR
+ad = ps[0] |> (.name = "b") |> (.x *= 2.5)  # ERR
+class D:
+    amt = 1
+    ae = ps |> map$(.x -= amt) |> list
+    af = ps[0] |> (.x -= amt)
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''

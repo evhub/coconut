@@ -1212,10 +1212,10 @@ def suite_test_part_4() -> bool:
     assert UVec(1, 2, 3) |> (.pts = (4,)) == UVec(4)
     assert UHead(1, 2) |> (.[1] = 5) |> (.[0] += 1) == UHead(2, 5)
     assert UHead(1, 2, 3) |> (.rest = ()) |> (.[-1] = 0) == UHead(0)
-    assert UFromVec(1, 2) |> (.[1] = 5) |> (.[0] += 1) == UFromVec(2, 5)
-    assert (a=1, b=2) |> (.b *= 3) |> (.[0] -= 1) == (a=0, b=6)
+    assert UFromVec(1, 2) |> (.[1] = 5) |> (.[0] += 1) == UFromVec(2, 5)  # type: ignore
+    assert (a=1, b=2) |> (.b *= 3) |> (.[0] -= 1) == (a=0, b=6)  # type: ignore
     assert_raises(-> player |> (.[1:] = (1, 2)), TypeError)
-    assert_raises(-> player |> (.[5] = 0), IndexError)
+    assert_raises(-> player |> (.[5] = 0), IndexError)  # type: ignore
     # tuples, lists, and dicts
     assert (1, 2, 3) |> (.[0] += 10) == (11, 2, 3)
     assert (1, 2, 3, 4) |> (.[1:3] = (0,)) |> (.[-1] *= 2) == (1, 0, 8)
@@ -1238,7 +1238,7 @@ def suite_test_part_4() -> bool:
     assert UPoint(7, 0) |> (.x += 2) |> .x == 9
     assert UPoint(7, 0) |> (.x -= 2) |> .x == 5
     assert UPoint(7, 0) |> (.x *= 2) |> .x == 14
-    assert UPoint(7, 0) |> (.x /= 2) |> .x == 3.5
+    assert UPoint(7, 0) |> (.x /= 2) |> .x == 3.5  # type: ignore
     assert UPoint(7, 0) |> (.x //= 2) |> .x == 3
     assert UPoint(7, 0) |> (.x %= 2) |> .x == 1
     assert UPoint(7, 0) |> (.x **= 2) |> .x == 49
@@ -1247,15 +1247,15 @@ def suite_test_part_4() -> bool:
     assert UPoint(6, 0) |> (.x ^= 3) |> .x == 5
     assert UPoint(1, 0) |> (.x <<= 3) |> .x == 8
     assert UPoint(8, 0) |> (.x >>= 3) |> .x == 1
-    assert {"a": None} |> (.["a"] ??= 1) == {"a": 1} == {"a": 1} |> (.["a"] ??= 2)
+    assert {"a": None} |> (.["a"] ??= 1) == {"a": 1} == {"a": 1} |> (.["a"] ??= 2)  # type: ignore
     chained = {"a": [1]} |> (.["a"] ::= [2])
     assert list(chained["a"]) == [1, 2] == list(chained["a"])
     assert {"a": 3} |> (.["a"] |>= (.+1)) == {"a": 4}
-    assert {"a": (1, 2)} |> (.["a"] |*>= (+)) == {"a": 3}
+    assert {"a": (1, 2)} |> (.["a"] |*>= (+)) == {"a": 3}  # type: ignore
     assert {"a": {"x": 1}} |> (.["a"] |**>= (x) => x) == {"a": 1}
-    assert {"a": (.+1)} |> (.["a"] <|= 1) == {"a": 2}
-    assert {"a": (+)} |> (.["a"] <*|= (1, 2)) == {"a": 3}
-    assert {"a": (x=0) => x} |> (.["a"] <**|= {"x": 5}) == {"a": 5}
+    assert {"a": (.+1)} |> (.["a"] <|= 1) == {"a": 2}  # type: ignore
+    assert {"a": (+)} |> (.["a"] <*|= (1, 2)) == {"a": 3}  # type: ignore
+    assert {"a": (x=0) => x} |> (.["a"] <**|= {"x": 5}) == {"a": 5}  # type: ignore
     assert {"a": None} |> (.["a"] |?>= (.+1)) == {"a": None}
     assert ({"a": (.+1)} |> (.["a"] ..>= (.*2)))["a"](3) == 8
     assert ({"a": (.+1)} |> (.["a"] ..= (.*2)))["a"](3) == 7
@@ -1311,7 +1311,7 @@ def suite_test_part_4() -> bool:
     mutable = UMutable(1)
     new_mutable = mutable |> (.a = 2)
     assert mutable.a == 1 and new_mutable.a == 2 and type(new_mutable) is UMutable and new_mutable is not mutable
-    assert (mutable |> (.a += 1) |> (.b = [3]) |> (.b[0] *= 2)).__dict__ == {"a": 2, "b": [6]}
+    assert (mutable |> (.a += 1) |> (.b = [3]) |> (.b[0] *= 2)).__dict__ == {"a": 2, "b": [6]}  # type: ignore
     assert mutable.__dict__ == {"a": 1}
     class_attr_obj = UClassAttr()
     assert class_attr_obj |> (.x = 2) |> .x == 2 and class_attr_obj.x == 1 == UClassAttr.x
@@ -1335,19 +1335,19 @@ def suite_test_part_4() -> bool:
             separately = update(separately)
         assert reduce((..>), mutable_updates)(mutable).__dict__ == separately.__dict__  # type: ignore
     ordered = collections.OrderedDict([("a", 1)])
-    assert ordered |> (.["b"] = 2) == collections.OrderedDict([("a", 1), ("b", 2)]) and ordered == collections.OrderedDict([("a", 1)])
+    assert ordered |> (.["b"] = 2) == collections.OrderedDict([("a", 1), ("b", 2)]) and ordered == collections.OrderedDict([("a", 1)])  # type: ignore
     assert type(ordered |> (.["a"] = 0)) is collections.OrderedDict
     assert deque([1, 2]) |> (.[0] = 0) == deque([0, 2])
     # objects that copy.copy doesn't copy can't be updated without mutating them
     def no_copy_func() = None
-    assert_raises(-> no_copy_func |> (.x = 1), TypeError, err_has="'function' object without mutating it")
+    assert_raises(-> no_copy_func |> (.x = 1), TypeError, err_has="'function' object without mutating it")  # type: ignore
     assert not hasattr(no_copy_func, "x")
     assert_raises(-> "abc" |> (.[0] = "x"), TypeError, err_has="cannot update item 0 of")  # (the type is 'unicode' on Python 2)
-    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")
-    assert_raises(-> player |> (.["hp"] = 0), TypeError)
+    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")  # type: ignore
+    assert_raises(-> player |> (.["hp"] = 0), TypeError)  # type: ignore
     replaceable = UReplaceable(1, 2) |> (.a += 1) |> (.b = 5)
     assert (replaceable.a, replaceable.b) == (2, 5)
-    assert_raises(-> UReplaceable(1, 2) |> (.[0] = 1), TypeError)
+    assert_raises(-> UReplaceable(1, 2) |> (.[0] = 1), TypeError)  # type: ignore
 
     # must come at end
     assert fibs_calls[0] == 1

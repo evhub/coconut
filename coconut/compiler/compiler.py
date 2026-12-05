@@ -109,6 +109,7 @@ from coconut.constants import (
     pure_mutation_ok_methods,
     unshadow_checked_builtins,
     in_place_op_funcs,
+    update_check_formats,
     match_first_arg_var,
     import_existing,
     use_adaptive_any_of,
@@ -1114,6 +1115,7 @@ class Compiler(Grammar, pickleable_obj):
         # handle all string atoms with string_atom_handle
         cls.attrgetter_atom <<= attach(cls.attrgetter_atom_tokens, cls.method("attrgetter_atom_handle"))
         cls.itemgetter_atom <<= attach(cls.itemgetter_atom_tokens, cls.method("itemgetter_handle"))
+        cls.update_section_arg <<= attach(cls.update_section_tokens, cls.method("update_section_arg_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
         cls.f_string_atom <<= attach(cls.f_string_atom_ref, cls.method("string_atom_handle"))
 
@@ -3981,7 +3983,8 @@ else:
             else:
                 raise CoconutInternalException("invalid op partial tokens in pipe_item", inner_toks)
         elif "update" in tokens:
-            return "update", (update_section_item(tokens),)
+            path, op, value = tokens
+            return "update", (update_section_item(tokens), (path, op, value))
         elif "arr concat partial" in tokens:
             inner_toks, = tokens
             if "left arr concat partial" in inner_toks:
@@ -4137,7 +4140,7 @@ else:
 
                 # merge consecutive update sections on the same object into a single update
                 if name == "update" and not stars:
-                    updates = [split_item[0]]
+                    updates = [split_item]
                     # (stop at the first item, since that's the object being updated)
                     while (
                         len(tokens) >= 3
@@ -4146,7 +4149,7 @@ else:
                         and pipe_info(tokens[-2]) == ("forwards", 0, False)
                     ):
                         prev_item, _ = tokens.pop(), tokens.pop()
-                        updates.append(self.pipe_item_split(original, loc, prev_item)[1][0])
+                        updates.append(self.pipe_item_split(original, loc, prev_item)[1])
                     updates.reverse()
 
                 subexpr = self.pipe_handle(original, loc, tokens)
@@ -4201,7 +4204,13 @@ else:
                 elif name == "update":
                     if stars:
                         raise CoconutDeferredSyntaxError("cannot star pipe into update section", loc)
-                    return "_coconut_update(" + subexpr + ", " + ", ".join(updates) + ")"
+                    check = self.update_check_lambda([update_toks for _, update_toks in updates])
+                    return "_coconut_update({obj}, {updates}{check})".format(
+                        obj=subexpr,
+                        updates=", ".join(update for update, _ in updates),
+                        # (_coconut_update ignores _coconut_check, which only type checkers see; see update_check_lambda)
+                        check="" if check is None else ", _coconut_check=((" + check + ") if TYPE_CHECKING else None)",
+                    )
                 elif name == "right arr concat partial":
                     if stars:
                         raise CoconutDeferredSyntaxError("cannot star pipe into array concatenation operator partial", loc)
@@ -4338,6 +4347,83 @@ else:
         else:
             code = runtime
         return ImplicitPartialResult(code, itemgetter_display(attr, ops_and_args))
+
+    def is_lambda_safe_expr(self, expr):
+        """Determine whether the given compiled expression means the same thing inside a lambda here as outside of one."""
+        if self.is_literal_methodcaller_args(expr):
+            return True
+        return (
+            # in a class body, a lambda can't see the class's names
+            not self.assignment_exprs_bind_in_class_body()
+            # := changes meaning inside lambdas, and await and yield can't be in them
+            #  (naive string analysis is safe here since strings have been replaced with markers)
+            and not has_assignment_expr(expr)
+            and self.await_yield_regex.search(expr) is None
+        )
+
+    def update_check(self, path, op, value, update_var):
+        """Get the expression that type checkers check the given update section's (path, op, value) tokens with, given the
+        name of the object being updated (_coconut_upd_obj) and of the update's (path, op, value) tuple, which are the
+        parameters of the lambda that update_check_lambda makes, or None if it can't be checked."""
+        old = "_coconut_upd_obj"
+        # updating a slice (e.g. of a tuple) can change the length, so only the path is checked
+        check_new = True
+        for step in path:
+            if isinstance(step, str):  # .attr
+                if not self.is_lambda_safe_attr_path(step):
+                    return None
+                old += "." + step
+            else:  # [index] or [index, ...] (as in update_section_item)
+                indices = [index for index in step if index != ","]
+                index = indices[0] if len(indices) == 1 and len(step) == 1 else tuple_str_of(indices)
+                if not self.is_lambda_safe_expr(index):
+                    return None
+                if "_coconut.slice(" in index:
+                    check_new = False
+                old += "[" + index + "]"
+        new_format = update_check_formats.get(op)
+        if not check_new or new_format is None or op == "@=" and self.target_info < (3, 5):
+            return old  # (just checks that the path exists)
+        new = new_format.format(
+            old=old,
+            # a literal's own type is more precise than its type as an item of the update's tuple (e.g. for Literal types)
+            value=value if self.is_literal_methodcaller_args(value) else update_var + "[2]",
+        )
+        return "_coconut_update_target(" + old + ")(" + new + ")"
+
+    def update_check_lambda(self, updates):
+        """Get the lambda that type checkers check the given update sections' (path, op, value) tokens with, or None if none
+        of them can be checked. The lambda is passed (as _coconut_check) to the _coconut_update call that applies the updates,
+        whose stub calls it with the object being updated and each update's (path, op, value) tuple, such that it checks that
+        each path exists on the object and that each new value has the type of what it replaces (as the result of an update
+        has the same type as the object updated), without repeating the object or putting the updates' values in the lambda
+        (which, since in a class body a lambda can't see the class's names, would mean something different there)."""
+        params = ["_coconut_upd_" + str(i) for i in range(len(updates))]
+        checks = []
+        for update_var, (path, op, value) in zip(params, updates):
+            check = self.update_check(path, op, value, update_var)
+            if check is not None:
+                checks.append(check)
+        if not checks:
+            return None
+        return "lambda _coconut_upd_obj, " + ", ".join(params) + ": (" + ", ".join(checks) + ",)"
+
+    def update_section_arg_handle(self, tokens):
+        """Process update sections that are the only argument to a function call (e.g. map$(.hp -= 1))."""
+        runtime = update_section_handle(tokens)
+        path, op, value = tokens
+        check = self.update_check_lambda([(path, op, value)])
+        # as with attribute access implicit partials (see attrgetter_atom_handle), type checkers see a lambda, which gets its
+        #  argument's type from the call, such that they can check the update against it, rather than _coconut_updater,
+        #  whose __call__ is generic; that's only done here, since without a context (e.g. heal = (.hp += 10)) the lambda's
+        #  argument and result would have no type, whereas _coconut_updater's result has the type of its argument
+        if check is None or not self.is_lambda_safe_expr(value):
+            return runtime
+        return "((lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})) if TYPE_CHECKING else {runtime})".format(
+            update=update_section_item(tokens),
+            check=check,
+            runtime=runtime,
+        )
 
     def attrgetter_atom_handle(self, loc, tokens):
         """Process attrgetter literals."""

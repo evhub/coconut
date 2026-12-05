@@ -427,6 +427,32 @@ update_op_funcs = {
 }
 update_op_funcs.update(in_place_op_funcs)
 
+# for type checking update sections, maps each operator to the expression that type checkers see as the new value
+#  given the old value and the update's value (other operators only get their path checked)
+update_check_formats = {
+    "=": "{value}",
+    "+=": "({old}) + ({value})",
+    "-=": "({old}) - ({value})",
+    "*=": "({old}) * ({value})",
+    "/=": "({old}) / ({value})",
+    "//=": "({old}) // ({value})",
+    "%=": "({old}) % ({value})",
+    "**=": "({old}) ** ({value})",
+    "@=": "({old}) @ ({value})",
+    "&=": "({old}) & ({value})",
+    "|=": "({old}) | ({value})",
+    "^=": "({old}) ^ ({value})",
+    "<<=": "({old}) << ({value})",
+    ">>=": "({old}) >> ({value})",
+    "??=": "({old} if {old} is not None else {value})",
+    "|>=": "({value})({old})",
+    "|*>=": "({value})(*{old})",
+    "|**>=": "({value})(**{old})",
+    "<|=": "({old})({value})",
+    "<*|=": "({old})(*{value})",
+    "<**|=": "({old})(**{value})",
+}
+
 # the flags allowed in a "# coconut: <flags>" directive at the top of a file, mapped to
 #  the compiler attribute and value that they set while compiling that file
 file_directive_flags = {

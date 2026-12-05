@@ -118,6 +118,7 @@ from typing_extensions import Self as _Self
 from typing_extensions import deprecated as _deprecated
 from typing_extensions import TypeGuard as _TypeGuard
 from typing_extensions import TypeIs as _TypeIs
+from typing_extensions import TypeVarTuple as _TypeVarTuple, Unpack as _Unpack
 
 import _coconut as __coconut  # we mock _coconut as a package since mypy doesn't handle namespace classes very well
 _coconut = __coconut
@@ -1649,8 +1650,21 @@ def _coconut_attritemgetter(
 # update sections, (.<path> <op> <value>), where each update is (path, op, value)
 #  and each step of a path is either an attribute name or a one-element list of an index
 _coconut_update_t = _t.Tuple[_t.Tuple[_t.Any, ...], _t.Text, _t.Any]
-def _coconut_update(obj: _T, *updates: _coconut_update_t) -> _T:
+_coconut_update_ts = _TypeVarTuple("_coconut_update_ts")
+# _coconut_check is a lambda that only type checkers see, which checks that each update's path exists on obj and that its
+#  new value has the type of what it replaces (as _coconut_update's result has the type of obj), given obj and each update
+#  (see Compiler.update_check_lambda), by passing the new value to _coconut_update_target(<old value>)
+def _coconut_update(
+    obj: _T,
+    *updates: _Unpack[_coconut_update_ts],
+    _coconut_check: _t.Optional[_t.Callable[[_T, _Unpack[_coconut_update_ts]], object]] = None,
+) -> _T:
     """Return a copy of obj with each update applied in turn, without mutating obj."""
+    ...
+class _coconut_update_target_t(_t.Generic[_V]):
+    def __call__(self, new: _V, /) -> None: ...
+def _coconut_update_target(old: _V, /) -> _coconut_update_target_t[_V]:
+    """Get a function that only type checkers see, which takes a value of the type of what an update replaces."""
     ...
 class _coconut_updater:
     """Update section (.<path> <op> <value>). Calling it on an object returns an updated copy without mutating the original."""

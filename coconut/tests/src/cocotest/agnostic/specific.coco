@@ -217,7 +217,7 @@ def py37_spec_test() -> bool:
     assert_raises(-> inv |> (.count -= 1) |> (.count += 2), ValueError)
     assert inv |> (.count += 2) |> (.count -= 1) == Inventory("me", [Item("a")], 1)
     assert [Item("a"), Item("b")] |> map$(.name *= 2) |> list == [Item("aa"), Item("bb")]
-    assert_raises(-> inv |> (.[0] = "you"), TypeError)
+    assert_raises(-> inv |> (.[0] = "you"), TypeError)  # type: ignore
     return True
 
 

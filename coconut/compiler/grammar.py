@@ -1342,6 +1342,16 @@ class Grammar(object):
             | typedef_op_item
             | base_op_item
         )
+        # (the same, but for an operator function that's the only argument to a function call, e.g. map$(.hp -= 1),
+        #  where update sections are compiled such that type checkers can give them their argument's type from the call)
+        update_section_arg = Forward()
+        call_op_item = (
+            # must stay in exactly this order
+            partial_op_item
+            | update_section_arg
+            | typedef_op_item
+            | base_op_item
+        )
 
         partial_op_atom_tokens = lparen.suppress() + partial_op_item_tokens + rparen.suppress()
         update_section_atom_tokens = lparen.suppress() + update_section_tokens + rparen.suppress()
@@ -1447,7 +1457,7 @@ class Grammar(object):
             rparen.suppress()
             | tokenlist(Group(call_item), comma) + rparen.suppress()
             | Group(attach(comprehension_expr, add_parens_handle)) + rparen.suppress()
-            | Group(op_item) + rparen.suppress()
+            | Group(call_op_item) + rparen.suppress()
         )
         function_call = Forward()
         questionmark_call_tokens = Group(

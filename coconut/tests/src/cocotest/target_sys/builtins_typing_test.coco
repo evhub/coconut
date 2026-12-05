@@ -68,6 +68,7 @@ if TYPE_CHECKING:
     async def aadd(x: int, y: int) -> int = x + y
 
 data Vec2(x: int, y: int)
+data Unit(pos: Vec2, hp: int, name: str, shield: Optional[int])
 
 class Box[T]:
     def __init__(self, item: T) -> None:
@@ -781,6 +782,26 @@ def syntax_typing_test() -> bool:
     assert (1 < .)(2) and (10 - .)(3) == 7 and (1 / .)(2) == 0.5 and [1, 2] |> map$(10 - .) |> list == [9, 8]
     assert [1, 2] |> filter$(1 < .) |> list == [2] and (1 < .) `isinstance` functools.partial
     assert pickle.loads(pickle.dumps((10 - .)))(3) == 7
+
+    # update sections give their results the types of what they update, and type checkers check that each path exists
+    #  and that each new value has the type of what it replaces (for update sections that are the only argument to
+    #  a call, e.g. map$(.hp -= 1), when its value can be put in a lambda, as with methods' arguments in method sections)
+    unit = Unit(Vec2(1, 2), 10, "a", None)
+    dmg = 3
+    if TYPE_CHECKING:
+        assert_type(unit |> (.pos.x += 1) |> (.hp -= dmg), Unit)
+        assert_type(unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs), Unit)
+        damaged: List[Unit] = [unit] |> map$(.hp -= dmg) |> list
+        heal = (.hp += 10)
+        assert_type(unit |> heal, Unit)
+        bad_hp = unit |> (.hp = "a")  # type: ignore[arg-type]
+        bad_attr = unit |> (.nope = 1)  # type: ignore[attr-defined]
+        bad_mul = unit |> (.pos.x *= 2.5)  # type: ignore[arg-type]
+        bad_name = unit |> (.pos.x += 1) |> (.name = 2)  # type: ignore[arg-type]
+        bad_map = [unit] |> map$(.hp -= "a") |> list  # type: ignore[operator]
+    assert unit |> (.pos.x += 1) |> (.hp -= dmg) == Unit(Vec2(2, 2), 7, "a", None)
+    assert unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs) == Unit(Vec2(1, 2), 10, "b", 5)
+    assert [unit] |> map$(.hp -= dmg) |> list == [Unit(Vec2(1, 2), 7, "a", None)] and unit |> (.hp += 10) |> .hp == 20
 
     # implicit itemgetter partials get the types of indexing with their index (for tuples, the types of their items, if
     #  the index is 0, 1, 2, 3, or -1, and otherwise Any)

@@ -781,26 +781,31 @@ line 6''')
     assert_raises(-> parse("y = (.x() = 1)"), CoconutParseError)
     assert_raises(-> parse("y = [] |*> (.x = 1)"), CoconutSyntaxError, err_has="cannot star pipe into update section")
     # (but the parentheses of a call with only the update section count)
-    assert parse("f = map$(.x.y[0] = 1)", "lenient") == 'f = _coconut_partial(map, _coconut_updater((("x", "y", [0]), "=", 1)))'
+    #  (where type checkers see it applied in a lambda, so they can check it against the type of what it updates)
+    assert parse("f = map$(.x.y[0] = 1)", "lenient") == 'f = _coconut_lambda_partial(map, ((lambda _coconut_obj: _coconut_update(_coconut_obj, (("x", "y", [0]), "=", 1), _coconut_check=lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.x.y[0])(1),))) if TYPE_CHECKING else _coconut_updater((("x", "y", [0]), "=", 1))))'
     assert parse("f = (.[1, 2] += 1)", "lenient") == 'f = (_coconut_updater((([(1, 2)],), "+=", 1)))'
     # and comparisons with implicit partials still compile as written (though they get a warning, or an error with --strict)
     assert parse("f = (.x == 1)  # NOQA", "lenient").startswith('f = (((lambda _coconut_obj: _coconut_obj.x) if TYPE_CHECKING else _coconut.operator.attrgetter("x")) == 1)')
     # in pipes, consecutive update sections on the same object are inlined and merged into a single update
-    pipe_updates = parse("p = 1\nq = p |> (.pos.x += 1) |> (.hp -= 10)", "lenient")
+    #  (which type checkers see checked by a lambda passed as _coconut_check, which _coconut_update ignores)
+    def without_update_checks(code) = re.sub(r", _coconut_check=\(\(lambda .*? if TYPE_CHECKING else None\)", "", code)
+    raw_pipe_updates = parse("p = 1\nq = p |> (.pos.x += 1) |> (.hp -= 10)", "lenient")
+    assert ", _coconut_check=((lambda _coconut_upd_obj, _coconut_upd_0, _coconut_upd_1: (_coconut_update_target(_coconut_upd_obj.pos.x)((_coconut_upd_obj.pos.x) + (1)), _coconut_update_target(_coconut_upd_obj.hp)((_coconut_upd_obj.hp) - (10)),)) if TYPE_CHECKING else None)" in raw_pipe_updates, raw_pipe_updates
+    pipe_updates = raw_pipe_updates |> without_update_checks
     assert 'q = _coconut_update(p, (("pos", "x"), "+=", 1), (("hp",), "-=", 10))' in pipe_updates, pipe_updates
     assert "_coconut_updater" not in pipe_updates
     assert 'q = _coconut_update((f)(_coconut_update(p, (("a",), "=", 1))), (("b",), "=", 2), (("c",), "=", 3))' in parse(
         "p = f = 1\nq = p |> (.a = 1) |> f |> (.b = 2) |> (.c = 3)",
         "lenient",
-    )
-    none_pipe_updates = parse("p = 1\nq = p |> (.a = 1) |?> (.b = 2)", "lenient")
+    ) |> without_update_checks
+    none_pipe_updates = parse("p = 1\nq = p |> (.a = 1) |?> (.b = 2)", "lenient") |> without_update_checks
     # (the sys target only has assignment expressions on Python 3.8 and up)
     if PY38:
         assert "(None if (__coconut_none_coalesce_0__ := _coconut_update(p, ((\"a\",), \"=\", 1))) is None else _coconut_update(__coconut_none_coalesce_0__, ((\"b\",), \"=\", 2)))" in none_pipe_updates, none_pipe_updates
     else:
         assert '(lambda _coconut_x: (None if _coconut_x is None else _coconut_update(_coconut_x, (("b",), "=", 2))))(_coconut_update(p, (("a",), "=", 1)))' in none_pipe_updates, none_pipe_updates
-    assert 'q = _coconut_update(p, (("a",), "=", 1))' in parse("p = 1\nq = (.a = 1) <| p", "lenient")
-    assert 'p = _coconut_update(p, (("a",), "|>=", f))' in parse("p = f = 1\np |>= (.a |>= f)", "lenient")
+    assert 'q = _coconut_update(p, (("a",), "=", 1))' in parse("p = 1\nq = (.a = 1) <| p", "lenient") |> without_update_checks
+    assert 'p = _coconut_update(p, (("a",), "|>=", f))' in parse("p = f = 1\np |>= (.a |>= f)", "lenient") |> without_update_checks
 
     # pure tests
     setup(line_numbers=False, strict=True, pure=True, target="sys")
