@@ -483,6 +483,10 @@ class filter(_builtins.filter[_T]):
     iter: _t.Iterable[_t.Any]
     @_t.overload
     def __new__(cls, function: None, iterable: _t.Iterable[_t.Optional[_T]]) -> filter[_T]: ...
+    # (operator sections, e.g. (. > 0), are never type guards, but their generic __call__ overloads could match
+    #  the TypeGuard overloads, which made pyright give e.g. xs |> filter$(. > 0) elements of type Any)
+    @_t.overload
+    def __new__(cls, function: _coconut_operator_section[_t.Any, _t.Any], iterable: _t.Iterable[_T]) -> filter[_T]: ...
     @_t.overload
     def __new__(cls, function: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> filter[_T]: ...
     @_t.overload

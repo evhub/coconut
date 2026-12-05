@@ -733,6 +733,8 @@ n: List[int] = qs |> map$(.ps[0]) |> list  # ERR
 o: List[List[P]] = qs |> map$(.ps[1:]) |> list
 r: List[str] = [[1, 2]] |> map$(.$[0]) |> list  # ERR
 s: List[P] = qs |> map$(.ps$[0]) |> list
+t: List[int] = [1, 2] |> filter$(. > 1) |> list
+u: List[str] = [1, 2] |> filter$(. > 1) |> list  # ERR
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
