@@ -737,6 +737,8 @@ t: List[int] = [1, 2] |> filter$(. > 1) |> list
 u: List[str] = [1, 2] |> filter$(. > 1) |> list  # ERR
 v: List[str] = ["a"] |> enumerate |> map$(.[1]) |> list
 w: List[int] = ["a"] |> enumerate |> map$(.[1]) |> list  # ERR
+x: List[int] = [1, 2] |> filter$(1 < .) |> list
+y: List[str] = [1, 2] |> filter$(1 < .) |> list  # ERR
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''

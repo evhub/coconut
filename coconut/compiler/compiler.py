@@ -178,6 +178,8 @@ from coconut.compiler.grammar import (
     itemgetter_runtime,
     itemgetter_display,
     partial_op_item_handle,
+    left_section_func_for,
+    left_section_ops,
     partial_arr_concat_handle,
     update_section_item,
     update_section_handle,
@@ -4084,6 +4086,10 @@ else:
                 return expr
             elif name == "partial":
                 self.internal_assert(len(split_item) == 3, original, loc)
+                func, pos_args, kwd_args = split_item
+                # (a left operator section, e.g. (1+.), since other partials' functions are never bare operator functions)
+                if not kwd_args and func in left_section_ops:
+                    return left_section_func_for(func, pos_args) + "(" + join_args(split_item) + ")"
                 return partial_func_for(join_args(split_item[1:])) + "(" + join_args(split_item) + ")"
             elif name == "attrgetter":
                 return self.attrgetter_atom_handle(loc, item)

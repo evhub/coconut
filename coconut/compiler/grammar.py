@@ -365,6 +365,41 @@ def partial_func_for(args):
     return "_coconut_lambda_partial" if lambda_keyword_regex.search(args) else "_coconut_partial"
 
 
+# the compiled operator functions whose left operator sections (e.g. (1+.)) compile to _coconut_left_section, which is
+#  _coconut_partial at runtime but which type checkers give the types the operators give (as for right operator
+#  sections), where they'd otherwise check them as partials (which pyright types well but mypy doesn't, and whose
+#  __call__ could match TypeGuard overloads, e.g. making xs |> filter$(0 < .) a filter of Any in pyright)
+left_section_ops = (
+    "_coconut.operator.add",
+    "_coconut_minus",
+    "_coconut.operator.mul",
+    "_coconut.operator.mod",
+    "_coconut.operator.truediv",
+    "_coconut.operator.floordiv",
+    "_coconut.operator.pow",
+    "_coconut.operator.and_",
+    "_coconut.operator.or_",
+    "_coconut.operator.xor",
+    "_coconut.operator.lshift",
+    "_coconut.operator.rshift",
+    "_coconut.operator.lt",
+    "_coconut.operator.le",
+    "_coconut.operator.gt",
+    "_coconut.operator.ge",
+    "_coconut.operator.eq",
+    "_coconut.operator.ne",
+)
+
+
+def left_section_func_for(op, arg):
+    """Get the name of the partial function for the left operator section of the given compiled operator function
+    and argument (e.g. _coconut.operator.add and 1 for (1+.))."""
+    partial_func = partial_func_for(arg)
+    if partial_func == "_coconut_partial" and op in left_section_ops:
+        return "_coconut_left_section"
+    return partial_func
+
+
 def attrgetter_atom_runtime(name, args):
     """Get the attrgetter or methodcaller (or composition thereof) that an attrgetter literal is at runtime."""
     if args is None:
@@ -673,7 +708,7 @@ def partial_op_item_handle(tokens):
     tok_grp, = tokens
     if "left partial" in tok_grp:
         _, arg, _, op, _ = tok_grp
-        return partial_func_for(arg) + "(" + op + ", " + arg + ")"
+        return left_section_func_for(op, arg) + "(" + op + ", " + arg + ")"
     elif "right partial" in tok_grp:
         _, op, _, arg, _ = tok_grp
         return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
