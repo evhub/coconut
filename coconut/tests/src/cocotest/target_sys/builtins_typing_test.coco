@@ -757,6 +757,18 @@ def syntax_typing_test() -> bool:
     assert (.*2.5)(2) == 5.0 and (.+"b")("a") == "ab"
     assert (-)(3, 1) == 2 == flip((-))(1, 3) and (-)(3) == -3 and map((-), [1, 2]) |> list == [-1, -2]
 
+    # implicit itemgetter partials get the types of indexing with their index (except for tuples, which give Any)
+    if TYPE_CHECKING:
+        assert_type((.[0])([1, 2]), int)
+        assert_type((.["a"])({"a": 1.5}), float)
+        assert_type((.[1:])([1, 2]), List[int])
+        assert_type([[1], [2]] |> map$(.[0]) |> list, List[int])
+        assert_type((.[1])((1, "a")), Any)
+        assert_type(enumerate(["a"]) |> map$(.[1]) |> list, List[Any])
+        (.[0])(1)  # type: ignore[call-overload]
+    assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
+    assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
+
     # iterator slicing, lazy lists, iterator chaining, and multiset literals
     xs = (| 1, 2, 3 |)
     chained = (1, 2) :: int_gen(2)
