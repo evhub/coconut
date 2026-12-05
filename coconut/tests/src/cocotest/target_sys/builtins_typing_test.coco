@@ -771,17 +771,26 @@ def syntax_typing_test() -> bool:
     assert [1, 2] |> filter$((. > 1)) |> list == [2] and filter((. == "a"), ["a", "b"]) |> list == ["a"]
     assert (.**2)(3) == 9 and (.**2)(1.5) == 2.25 and (.**-1)(2) == 0.5 and range(3) |> map$(.**2) |> list == [0, 1, 4]
 
-    # implicit itemgetter partials get the types of indexing with their index (except for tuples, which give Any)
+    # implicit itemgetter partials get the types of indexing with their index (for tuples, the types of their items, if
+    #  the index is 0, 1, 2, 3, or -1, and otherwise Any)
     if TYPE_CHECKING:
         assert_type((.[0])([1, 2]), int)
         assert_type((.["a"])({"a": 1.5}), float)
         assert_type((.[1:])([1, 2]), List[int])
         assert_type([[1], [2]] |> map$(.[0]) |> list, List[int])
-        assert_type((.[1])((1, "a")), Any)
-        assert_type(enumerate(["a"]) |> map$(.[1]) |> list, List[Any])
+        assert_type((.[1])((1, "a")), str)
+        assert_type((.[-1])((1, "a", 2.5)), float)
+        assert_type(enumerate(["a"]) |> map$(.[1]) |> list, List[str])
+        assert_type({"a": 1}.items() |> map$(.[0]) |> list, List[str])
+        assert_type(sorted([(1, "b"), (2, "a")], key=.[1]), List[Tuple[int, str]])
+        assert_type((.[4])((1, 2, 3, 4, "a")), Any)
+        homogeneous: Tuple[int, ...] = (1, 2)
+        assert_type((.[0])(homogeneous), int)
         (.[0])(1)  # type: ignore[call-overload]
     assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
     assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
+    assert (.[-1])((1, "a", 2.5)) == 2.5 and enumerate(["a"]) |> map$(.[1]) |> list == ["a"]
+    assert {"a": 1}.items() |> map$(.[0]) |> list == ["a"] and sorted([(1, "b"), (2, "a")], key=.[1]) == [(2, "a"), (1, "b")]
     # (and ones with an attribute, multiple indices, or iterator indexing are seen as the equivalent lambdas)
     nested = [[[1, 2]], [[3]]]
     if TYPE_CHECKING:

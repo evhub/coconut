@@ -171,20 +171,67 @@ class _SupportsGetItem(_t.Protocol[_T_contra, _T_co]):
 # ITEMGETTER:
 # -----------------------------------------------------------------------------------------------------------------------
 
+from typing_extensions import TypeVarTuple as _TypeVarTuple, Unpack as _Unpack
+
 _K = _t.TypeVar("_K")
 _V = _t.TypeVar("_V")
+_Ts = _TypeVarTuple("_Ts")
 
 # Coconut's implicit itemgetter partials (e.g. (.[0])) compile to itemgetter(<index>), so calling one returns whatever
-#  indexing its argument with that index returns; except for tuples, since type checkers only know the type of
-#  each item of a tuple when indexing it with a literal, and would otherwise give e.g. (.[1])((1, "a")) the type int | str
-class itemgetter(_t.Generic[_K]):
-    def __new__(cls, item: _K, /) -> itemgetter[_K]: ...
+#  indexing its argument with that index returns. For a tuple, type checkers only know the type of each of its items
+#  when indexing it with a literal, but the index's type would lose its literal type (e.g. itemgetter(1) would be an
+#  itemgetter[int]), so itemgetters with the indices 0, 1, 2, 3, and -1 get their own types, which give the type of a
+#  tuple's item at that index, while ones with other indices give Any for tuples (rather than, e.g., int | str for
+#  (.[4])((1, 2, 3, 4, "a"))). (Only Coconut's compiled code uses this module, which is why itemgetter can be a function,
+#  and the literal overloads are meant to take precedence over the last one, despite their different return types.)
+@_t.overload
+def itemgetter(item: _t.Literal[0], /) -> _coconut_itemgetter_0: ...  # type: ignore[overload-overlap]
+@_t.overload
+def itemgetter(item: _t.Literal[1], /) -> _coconut_itemgetter_1: ...  # type: ignore[overload-overlap]
+@_t.overload
+def itemgetter(item: _t.Literal[2], /) -> _coconut_itemgetter_2: ...  # type: ignore[overload-overlap]
+@_t.overload
+def itemgetter(item: _t.Literal[3], /) -> _coconut_itemgetter_3: ...  # type: ignore[overload-overlap]
+@_t.overload
+def itemgetter(item: _t.Literal[-1], /) -> _coconut_itemgetter_neg_1: ...  # type: ignore[overload-overlap]
+@_t.overload
+def itemgetter(item: _K, /) -> _coconut_itemgetter[_K]: ...
+
+class _coconut_itemgetter(_t.Generic[_K]):
     @_t.overload
     def __call__(self, obj: _t.Tuple[_t.Any, ...], /) -> _t.Any: ...
     @_t.overload
     def __call__(self, obj: _SupportsGetItem[_K, _V], /) -> _V: ...
     @_t.overload
     def __call__(self, obj: _SupportsGetItem[_t.Any, _t.Any], /) -> _t.Any: ...
+
+# (these don't fall back to Any, since Pyright would otherwise use that fallback to make, e.g.,
+#  xs: List[int] = pairs |> map$(.[1]) |> list check even when the pairs' second items aren't ints)
+class _coconut_itemgetter_0:
+    @_t.overload
+    def __call__(self, obj: _t.Tuple[_V, _Unpack[_Ts]], /) -> _V: ...
+    @_t.overload
+    def __call__(self, obj: _SupportsGetItem[_t.Any, _V], /) -> _V: ...
+class _coconut_itemgetter_1:
+    @_t.overload
+    def __call__(self, obj: _t.Tuple[_t.Any, _V, _Unpack[_Ts]], /) -> _V: ...
+    @_t.overload
+    def __call__(self, obj: _SupportsGetItem[_t.Any, _V], /) -> _V: ...
+class _coconut_itemgetter_2:
+    @_t.overload
+    def __call__(self, obj: _t.Tuple[_t.Any, _t.Any, _V, _Unpack[_Ts]], /) -> _V: ...
+    @_t.overload
+    def __call__(self, obj: _SupportsGetItem[_t.Any, _V], /) -> _V: ...
+class _coconut_itemgetter_3:
+    @_t.overload
+    def __call__(self, obj: _t.Tuple[_t.Any, _t.Any, _t.Any, _V, _Unpack[_Ts]], /) -> _V: ...
+    @_t.overload
+    def __call__(self, obj: _SupportsGetItem[_t.Any, _V], /) -> _V: ...
+class _coconut_itemgetter_neg_1:
+    @_t.overload
+    def __call__(self, obj: _t.Tuple[_Unpack[_Ts], _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self, obj: _SupportsGetItem[_t.Any, _V], /) -> _V: ...
 
 # -----------------------------------------------------------------------------------------------------------------------
 # OPERATOR FUNCTIONS:
