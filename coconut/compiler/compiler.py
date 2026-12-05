@@ -59,6 +59,8 @@ from coconut._pyparsing import (
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
     PY35,
+    keyword_vars,
+    const_vars,
     python_op_magic_methods,
     file_directive_flags,
     specific_targets,
@@ -170,7 +172,7 @@ from coconut.compiler.grammar import (
     op_funcdef_handle,
     pipe_info,
     attrgetter_atom_split,
-    attrgetter_atom_handle,
+    attrgetter_atom_runtime,
     itemgetter_handle,
     partial_op_item_handle,
     partial_arr_concat_handle,
@@ -1104,6 +1106,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.expr_star_assign_item <<= attach(cls.expr_star_assign_item_ref, cls.method("star_assign_item_check"))
 
         # handle all string atoms with string_atom_handle
+        cls.attrgetter_atom <<= attach(cls.attrgetter_atom_tokens, cls.method("attrgetter_atom_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
         cls.f_string_atom <<= attach(cls.f_string_atom_ref, cls.method("string_atom_handle"))
 
@@ -4056,7 +4059,7 @@ else:
                 self.internal_assert(len(split_item) == 3, original, loc)
                 return "_coconut_partial(" + join_args(split_item) + ")"
             elif name == "attrgetter":
-                return attrgetter_atom_handle(loc, item)
+                return self.attrgetter_atom_handle(loc, item)
             elif name == "itemgetter":
                 return itemgetter_handle(item)
             elif name == "right op partial":
@@ -4234,6 +4237,58 @@ else:
                     noqa_able=True,
                 )
         return stmt
+
+    methodcaller_literal_arg_regex = compile_regex(
+        r"\s*(?:[A-Za-z_]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
+    )
+    str_ref_regex = compile_regex(strwrapper + r"(\d+)" + unwrapper)
+    # names that can't be attributes in some Python version's syntax (exec and print are keywords on Python 2)
+    unsafe_attr_names = frozenset(keyword_vars + const_vars + ("exec", "print"))
+
+    def is_literal_methodcaller_args(self, args):
+        """Determine whether the given methodcaller arguments are all literals (plain strings, numbers, None, True, and False),
+        optionally passed by keyword."""
+        parts = args.split(",")
+        if not parts[-1].strip():  # trailing comma
+            parts.pop()
+        for part in parts:
+            match = self.methodcaller_literal_arg_regex.match(part)
+            if not match:
+                return False
+            strs = match.group("strs")
+            # f-strings can contain arbitrary expressions
+            if strs is not None and any(
+                self.get_ref(None, index)[0] != "str"
+                for index in self.str_ref_regex.findall(strs)
+            ):
+                return False
+        return True
+
+    def attrgetter_atom_handle(self, loc, tokens):
+        """Process attrgetter literals."""
+        name, args = attrgetter_atom_split(tokens)
+        runtime = attrgetter_atom_runtime(name, args)
+        # type checkers see the equivalent lambda, which gets its argument's type from the context (e.g. in xs |> map$(.x)),
+        #  rather than attrgetter/methodcaller, which return Any; but the runtime keeps attrgetter/methodcaller, which (unlike
+        #  lambdas) can be pickled, as with process_map; a method's arguments are only put in the lambda when they're literals,
+        #  since in a class body a lambda can't see the class's names (and it can't contain e.g. await or a walrus)
+        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        if (
+            all(
+                plain_name_regex.match(part)
+                and part not in self.unsafe_attr_names
+                # (private names would be mangled in a lambda in a class body, but not in attrgetter/methodcaller)
+                and not (part.startswith("__") and not part.endswith("__"))
+                for part in name.split(".")
+            )
+            and (not args or self.is_literal_methodcaller_args(args))
+        ):
+            return "((lambda _coconut_obj: _coconut_obj.{name}{call}) if TYPE_CHECKING else {runtime})".format(
+                name=name,
+                call="" if args is None else "(" + args + ")",
+                runtime=runtime,
+            )
+        return runtime
 
     def item_handle(self, original, loc, tokens):
         """Process trailers."""

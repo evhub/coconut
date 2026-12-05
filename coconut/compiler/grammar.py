@@ -342,16 +342,15 @@ class NoneCoalesceResult(str):
         return self
 
 
-def attrgetter_atom_handle(loc, tokens):
-    """Process attrgetter literals."""
-    name, args = attrgetter_atom_split(tokens)
+def attrgetter_atom_runtime(name, args):
+    """Get the attrgetter or methodcaller (or composition thereof) that an attrgetter literal is at runtime."""
     if args is None:
         return '_coconut.operator.attrgetter("' + name + '")'
     elif "." in name:
         attr, method = name.rsplit(".", 1)
         return '_coconut_forward_compose(_coconut.operator.attrgetter("{attr}"), {methodcaller})'.format(
             attr=attr,
-            methodcaller=attrgetter_atom_handle(loc, [method, "(", args]),
+            methodcaller=attrgetter_atom_runtime(method, args),
         )
     elif args == "":
         return '_coconut.operator.methodcaller("' + name + '")'
@@ -1572,7 +1571,7 @@ class Grammar(object):
         attrgetter_atom_tokens = dot.suppress() + unsafe_dotted_name + Optional(
             lparen + Optional(methodcaller_args) + rparen.suppress()
         )
-        attrgetter_atom = attach(attrgetter_atom_tokens, attrgetter_atom_handle)
+        attrgetter_atom = Forward()
 
         itemgetter_atom_tokens = (
             dot.suppress()

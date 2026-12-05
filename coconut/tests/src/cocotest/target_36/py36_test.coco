@@ -107,6 +107,13 @@ async def pep828_test():
     return True
 
 
+async def methodcaller_await_test():
+    async def comma() -> str = ","
+    # (a lambda can't contain await, so type checkers don't see this section as one)
+    assert ["a,b"] |> map$(.split(await comma())) |> list == [["a", "b"]]
+    assert ["a,b"] |> map$(.split(f"{await comma()}")) |> list == [["a", "b"]]
+    return True
+
 def py36_test() -> bool:
     """Performs Python-3.6-specific tests."""
     assert f"{[] |> len}" == "0"
@@ -182,6 +189,7 @@ def py36_test() -> bool:
         ) == {0: 12, 2: 13}
     loop.run_until_complete(atest())
     assert loop.run_until_complete(pep828_test())
+    assert loop.run_until_complete(methodcaller_await_test())
 
     loop.close()
     assert get_annotated_global() == 10

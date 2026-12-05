@@ -83,6 +83,11 @@ class MemoClass:
     @memoize
     def meth(self, x: int) -> str = str(x)
 
+class SepSplitter:
+    sep = ","
+    # (a lambda in a class body can't see the class's names, so type checkers don't see this section as one)
+    split_on_sep = (.split(sep))
+
 
 def enhanced_builtins_typing_test() -> bool:
     """Coconut's enhanced map, zip, zip_longest, filter, enumerate, reversed, and starmap."""
@@ -768,6 +773,23 @@ def syntax_typing_test() -> bool:
         (.[0])(1)  # type: ignore[call-overload]
     assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
     assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
+
+    # attribute and method sections get the types of their attributes and methods from the context, as lambdas would
+    vs = [Vec2(1, 2), Vec2(3, 4)]
+    if TYPE_CHECKING:
+        assert_type(vs |> map$(.x) |> list, List[int])
+        assert_type(["a"] |> map$(.upper()) |> list, List[str])
+        assert_type(["a,b"] |> map$(.split(",", maxsplit=1)) |> list, List[List[str]])
+        assert_type(sorted(vs, key=.y), List[Vec2])
+        assert_type(vs |> filter$(.x) |> list, List[Vec2])
+        assert_type(SepSplitter.split_on_sep("a,b"), Any)
+        vs |> map$(.z) |> list  # type: ignore[attr-defined]
+    assert vs |> map$(.x) |> list == [1, 3] and sorted(vs, key=.y)[0] == Vec2(1, 2)
+    assert ["a,b"] |> map$(.split(",", maxsplit=1)) |> list == [["a", "b"]] == [SepSplitter.split_on_sep("a,b")]
+    # (they're still attrgetters and methodcallers at runtime, so they can be pickled)
+    import pickle
+    assert pickle.loads(pickle.dumps((.split(","))))("a,b") == ["a", "b"]
+    assert pickle.loads(pickle.dumps((.real)))(1) == 1
 
     # iterator slicing, lazy lists, iterator chaining, and multiset literals
     xs = (| 1, 2, 3 |)
