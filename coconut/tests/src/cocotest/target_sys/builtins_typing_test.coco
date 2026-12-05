@@ -906,6 +906,19 @@ def syntax_typing_test() -> bool:
     import pickle
     assert pickle.loads(pickle.dumps((.split(","))))("a,b") == ["a", "b"]
     assert pickle.loads(pickle.dumps((.real)))(1) == 1
+    # parenthesized attribute, method, and item sections are applied directly when piped into, like unparenthesized
+    #  ones (rather than being called, since type checkers don't give the parameters of lambdas called directly types)
+    v = Vec2(1, 2)
+    maybe_v = Vec2(3, 4) if v.x > 0 else None
+    if TYPE_CHECKING:
+        assert_type(v |> (.x), int)
+        assert_type(v |> (.x) |> (.bit_length()), int)
+        assert_type(nested |> (.[0][0]), List[int])
+        assert_type((.y) <| v, int)
+        assert_type(maybe_v |?> (.y), Optional[int])
+        v |> (.z)  # type: ignore[attr-defined]
+    assert v |> (.x) |> (.bit_length()) == 1 and nested |> (.[0][0]) == [1, 2] and (.y) <| v == 2
+    assert maybe_v |?> (.y) == 4 and [v] |*> (.x) == 1
 
     # iterator slicing, lazy lists, iterator chaining, and multiset literals
     xs = (| 1, 2, 3 |)

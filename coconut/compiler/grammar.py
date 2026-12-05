@@ -1682,6 +1682,10 @@ class Grammar(object):
         )
         itemgetter_atom = Forward()
 
+        # (in pipes, these are applied directly, like unparenthesized ones; see pipe_handle)
+        paren_attrgetter_atom_tokens = lparen.suppress() + attrgetter_atom_tokens + rparen.suppress()
+        paren_itemgetter_atom_tokens = lparen.suppress() + itemgetter_atom_tokens + rparen.suppress()
+
         implicit_partial_atom = (
             # itemgetter must come before attrgetter
             itemgetter_atom
@@ -1953,6 +1957,8 @@ class Grammar(object):
             # itemgetter must come before attrgetter
             | labeled_group(itemgetter_atom_tokens, "itemgetter") + pipe_op
             | labeled_group(attrgetter_atom_tokens, "attrgetter") + pipe_op
+            | labeled_group(paren_itemgetter_atom_tokens, "paren itemgetter") + pipe_op
+            | labeled_group(paren_attrgetter_atom_tokens, "paren attrgetter") + pipe_op
             | labeled_group(partial_op_atom_tokens, "op partial") + pipe_op
             | labeled_group(update_section_atom_tokens, "update") + pipe_op
             | labeled_group(partial_arr_concat_tokens, "arr concat partial") + pipe_op
@@ -1966,6 +1972,8 @@ class Grammar(object):
             | labeled_group(partial_atom_tokens, "partial") + end_simple_stmt_item
             | labeled_group(itemgetter_atom_tokens, "itemgetter") + end_simple_stmt_item
             | labeled_group(attrgetter_atom_tokens, "attrgetter") + end_simple_stmt_item
+            | labeled_group(paren_itemgetter_atom_tokens, "paren itemgetter") + end_simple_stmt_item
+            | labeled_group(paren_attrgetter_atom_tokens, "paren attrgetter") + end_simple_stmt_item
             | labeled_group(partial_op_atom_tokens, "op partial") + end_simple_stmt_item
             | labeled_group(update_section_atom_tokens, "update") + end_simple_stmt_item
             | labeled_group(partial_arr_concat_tokens, "arr concat partial") + end_simple_stmt_item
@@ -1979,6 +1987,9 @@ class Grammar(object):
                 partial_atom_tokens("partial"),
                 itemgetter_atom_tokens("itemgetter"),
                 attrgetter_atom_tokens("attrgetter"),
+                # (these must come before expr, which they're the same length as)
+                paren_itemgetter_atom_tokens("paren itemgetter"),
+                paren_attrgetter_atom_tokens("paren attrgetter"),
                 partial_op_atom_tokens("op partial"),
                 update_section_atom_tokens("update"),
                 partial_arr_concat_tokens("arr concat partial"),

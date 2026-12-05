@@ -786,6 +786,10 @@ line 6''')
     assert parse("f = (.[1, 2] += 1)", "lenient") == 'f = (_coconut_updater((([(1, 2)],), "+=", 1)))'
     # and comparisons with implicit partials still compile as written (though they get a warning, or an error with --strict)
     assert parse("f = (.x == 1)  # NOQA", "lenient").startswith('f = (((lambda _coconut_obj: _coconut_obj.x) if TYPE_CHECKING else _coconut.operator.attrgetter("x")) == 1)')
+    # in pipes, parenthesized attribute and item sections are applied directly, like unparenthesized ones
+    assert parse("q = p |> (.x) |> (.m(1)) |> (.[0][1])  # NOQA", "lenient") == "q = (((p).x).m(1))[0][1]  # NOQA"
+    #  (except when star piped into, where they're called)
+    assert parse("q = p |*> (.x)  # NOQA", "lenient") == 'q = (((lambda _coconut_obj: _coconut_obj.x) if TYPE_CHECKING else _coconut.operator.attrgetter("x")))(*p)  # NOQA'
     # in pipes, consecutive update sections on the same object are inlined and merged into a single update
     #  (which type checkers see checked by a lambda passed as _coconut_check, which _coconut_update ignores)
     def without_update_checks(code) = re.sub(r", _coconut_check=\(\(lambda .*? if TYPE_CHECKING else None\)", "", code)

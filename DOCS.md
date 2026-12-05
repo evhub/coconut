@@ -917,7 +917,7 @@ func(args, obj.attribute.method(args))[index]
 ```
 where `func` has to go at the beginning.
 
-If Coconut compiled each of the partials in the pipe syntax as an actual partial application object, it would make the Coconut-style syntax significantly slower than the Python-style syntax. Thus, Coconut does not do that. If any of the above styles of partials or implicit partials are used in pipes, they will whenever possible be compiled to the Python-style syntax, producing no intermediate partial application objects.
+If Coconut compiled each of the partials in the pipe syntax as an actual partial application object, it would make the Coconut-style syntax significantly slower than the Python-style syntax. Thus, Coconut does not do that. If any of the above styles of partials or implicit partials are used in pipes (including parenthesized implicit partials, such that `obj |> (.attribute)` is the same as `obj |> .attribute`), they will whenever possible be compiled to the Python-style syntax, producing no intermediate partial application objects (and letting type checkers see exactly what each step returns).
 
 The same is true of [update sections](#update-sections), and consecutive update sections in a pipe are additionally merged into a single update, such that `obj |> (.a.x = 1) |> (.b += 1)` copies `obj` only once.
 

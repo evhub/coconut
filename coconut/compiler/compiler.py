@@ -3969,16 +3969,16 @@ else:
             func, args = tokens
             pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, args)
             return "partial", (func, join_args(pos_args, star_args), join_args(kwd_args, dubstar_args))
-        elif "attrgetter" in tokens:
+        elif "attrgetter" in tokens or "paren attrgetter" in tokens:
             name, args = attrgetter_atom_split(tokens)
-            return "attrgetter", (name, args)
-        elif "itemgetter" in tokens:
+            return "attrgetter" if "attrgetter" in tokens else "paren attrgetter", (name, args)
+        elif "itemgetter" in tokens or "paren itemgetter" in tokens:
             if len(tokens) == 1:
                 attr = None
                 ops_and_args, = tokens
             else:
                 attr, ops_and_args = tokens
-            return "itemgetter", (attr, ops_and_args)
+            return "itemgetter" if "itemgetter" in tokens else "paren itemgetter", (attr, ops_and_args)
         elif "op partial" in tokens:
             inner_toks, = tokens
             self.check_partial_op_precedence(original, loc, inner_toks)
@@ -4102,9 +4102,9 @@ else:
                 if not kwd_args and func in left_section_ops:
                     return left_section_func_for(func, pos_args) + "(" + join_args(split_item) + ")"
                 return partial_func_for(join_args(split_item[1:])) + "(" + join_args(split_item) + ")"
-            elif name == "attrgetter":
+            elif name in ("attrgetter", "paren attrgetter"):
                 return self.attrgetter_atom_handle(loc, item)
-            elif name == "itemgetter":
+            elif name in ("itemgetter", "paren itemgetter"):
                 return self.itemgetter_handle(item)
             elif name == "right op partial":
                 return partial_op_item_handle(item)
@@ -4145,6 +4145,17 @@ else:
             elif direction == "forwards":
                 # if this is an implicit partial, we have something to apply it to, so optimize it
                 name, split_item = self.pipe_item_split(original, loc, item)
+
+                # parenthesized attribute and item sections, e.g. (.x), are applied like unparenthesized ones, e.g. .x,
+                #  rather than called (since type checkers don't give the parameters of lambdas that are called directly
+                #  types, and those sections are lambdas to type checkers), except when star piped into
+                if name.startswith("paren "):
+                    if not stars:
+                        name = name[len("paren "):]
+                    elif name == "paren attrgetter":
+                        name, split_item = "expr", (self.attrgetter_atom_handle(loc, item),)
+                    else:
+                        name, split_item = "expr", (self.itemgetter_handle(item),)
 
                 # merge consecutive update sections on the same object into a single update
                 if name == "update" and not stars:
