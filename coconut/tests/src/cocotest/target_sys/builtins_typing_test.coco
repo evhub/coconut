@@ -786,6 +786,15 @@ def syntax_typing_test() -> bool:
         vs |> map$(.z) |> list  # type: ignore[attr-defined]
     assert vs |> map$(.x) |> list == [1, 3] and sorted(vs, key=.y)[0] == Vec2(1, 2)
     assert ["a,b"] |> map$(.split(",", maxsplit=1)) |> list == [["a", "b"]] == [SepSplitter.split_on_sep("a,b")]
+    # partials with lambdas (or sections) in their arguments don't give the lambdas' parameters the function's
+    #  type variables before anything has solved them (which would make e.g. x + 1 an error)
+    inc_all = map$(x => x + 1) ..> list
+    xs_of = map$(.x) ..> list
+    first_words = map$(.split() ..*> (def (a, *_) => a)) ..> list
+    if TYPE_CHECKING:
+        sort_by_real = sorted$(key=x => x.real)
+        group_by_y = collectby$(.y, value_func=.x)
+    assert inc_all([1, 2]) == [2, 3] and xs_of(vs) == [1, 3] and first_words(["a b"]) == ["a"]
     # (they're still attrgetters and methodcallers at runtime, so they can be pickled)
     import pickle
     assert pickle.loads(pickle.dumps((.split(","))))("a,b") == ["a", "b"]

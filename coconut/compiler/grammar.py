@@ -342,6 +342,19 @@ class NoneCoalesceResult(str):
         return self
 
 
+lambda_keyword_regex = re.compile(r"\blambda\b")
+
+
+def partial_func_for(args):
+    """Get the name of the partial function for partially applying a function to the given compiled arguments.
+
+    Type checkers check functools.partial's arguments against the function's parameters, which gives the parameters
+    of a lambda in them the function's type variables before anything has solved them (making e.g. x + 1 in
+    map$(x => x + 1) an error), so a partial with a lambda in its arguments uses _coconut_lambda_partial, which is
+    _coconut_partial at runtime but whose arguments type checkers don't check against the function's parameters."""
+    return "_coconut_lambda_partial" if lambda_keyword_regex.search(args) else "_coconut_partial"
+
+
 def attrgetter_atom_runtime(name, args):
     """Get the attrgetter or methodcaller (or composition thereof) that an attrgetter literal is at runtime."""
     if args is None:
@@ -640,7 +653,7 @@ def partial_op_item_handle(tokens):
     tok_grp, = tokens
     if "left partial" in tok_grp:
         _, arg, _, op, _ = tok_grp
-        return "_coconut_partial(" + op + ", " + arg + ")"
+        return partial_func_for(arg) + "(" + op + ", " + arg + ")"
     elif "right partial" in tok_grp:
         _, op, _, arg, _ = tok_grp
         return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
@@ -677,7 +690,7 @@ def partial_arr_concat_handle(tokens):
     if "left arr concat partial" in tok_grp:
         arg, op = tok_grp
         internal_assert(op.lstrip(";") == "", "invalid arr concat op", op)
-        return "_coconut_partial(_coconut_arr_concat_op, " + str(len(op)) + ", " + arg + ")"
+        return partial_func_for(arg) + "(_coconut_arr_concat_op, " + str(len(op)) + ", " + arg + ")"
     elif "right arr concat partial" in tok_grp:
         op, arg = tok_grp
         internal_assert(op.lstrip(";") == "", "invalid arr concat op", op)

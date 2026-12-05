@@ -221,7 +221,8 @@ _coconut_range = range
 _coconut_type = type
 
 
-TYPE_CHECKING = _t.TYPE_CHECKING
+# (always True for type checkers, which lets MyPy, like Pyright, see only the first branch of x if TYPE_CHECKING else y)
+TYPE_CHECKING: _t.Literal[True]
 
 
 _coconut_sentinel: _t.Any = ...
@@ -1497,6 +1498,13 @@ class _coconut_operator_section(_coconut_complex_partial[_t.Any], _t.Generic[_Op
 
 
 _coconut_partial = _coconut.functools.partial
+
+
+def _coconut_lambda_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
+    """The functools.partial used for a partial with a lambda in its arguments (e.g. map$(x => x + 1)), whose arguments
+    type checkers don't check against func's parameters, since that would give the lambda's parameters func's type
+    variables, which nothing has solved yet (making e.g. x + 1 an error)."""
+    ...
 
 
 @_t.overload

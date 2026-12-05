@@ -173,6 +173,7 @@ from coconut.compiler.grammar import (
     pipe_info,
     attrgetter_atom_split,
     attrgetter_atom_runtime,
+    partial_func_for,
     itemgetter_handle,
     partial_op_item_handle,
     partial_arr_concat_handle,
@@ -4057,7 +4058,7 @@ else:
                 return expr
             elif name == "partial":
                 self.internal_assert(len(split_item) == 3, original, loc)
-                return "_coconut_partial(" + join_args(split_item) + ")"
+                return partial_func_for(join_args(split_item[1:])) + "(" + join_args(split_item) + ")"
             elif name == "attrgetter":
                 return self.attrgetter_atom_handle(loc, item)
             elif name == "itemgetter":
@@ -4335,7 +4336,7 @@ else:
                     args = trailer[1][1:-1]
                     if not args:
                         raise CoconutDeferredSyntaxError("a partial application argument is required", loc)
-                    out = "_coconut_partial(" + out + ", " + args + ")"
+                    out = partial_func_for(args) + "(" + out + ", " + args + ")"
                 elif trailer[0] == "$[":
                     out = "_coconut_iter_getitem(" + out + ", " + trailer[1] + ")"
                 elif trailer[0] == "$(?":
@@ -4382,13 +4383,8 @@ else:
                         else:
                             raise CoconutDeferredSyntaxError("a non-? partial application argument is required", loc)
                     else:
-                        out = (
-                            "_coconut_partial("
-                            + out
-                            + ", "
-                            + join_args([arg for arg in pos_args if arg != "?"], star_args, kwd_args, dubstar_args)
-                            + ")"
-                        )
+                        args = join_args([arg for arg in pos_args if arg != "?"], star_args, kwd_args, dubstar_args)
+                        out = partial_func_for(args) + "(" + out + ", " + args + ")"
 
                 else:
                     raise CoconutInternalException("invalid special trailer", trailer[0])
