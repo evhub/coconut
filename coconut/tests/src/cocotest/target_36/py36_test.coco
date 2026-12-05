@@ -1,4 +1,5 @@
 import asyncio
+import typing
 
 
 annotated_global = 10
@@ -10,7 +11,8 @@ def get_annotated_global() -> int:
 
 
 # PEP 828: yield from and returning values in async generators (backported below Python 3.16)
-pep828_log: list[str] = []
+# (typing.List rather than list[str], which --no-wrap evaluates, and Python 3.8 can't)
+pep828_log: typing.List[str] = []
 
 async def pep828_ints(xs):
     for x in xs:
