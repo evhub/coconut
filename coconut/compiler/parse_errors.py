@@ -133,14 +133,16 @@ named_funcdef_start_re = re.compile(
     re.U,
 )
 
+# what comes after a function definition's parameters when it uses '=>' instead of '=' (with an optional return type)
+arrow_after_params_re = re.compile(r"[ \t\x0c]*(?:->[^=]*)?=>")
+
 # binary operators that can come after the '.' of an operator implicit partial (as in .+1)
 section_op_re = r"(?:\*\*|//|<<|>>|<=|>=|==|!=|[-+*/%@&|^<>]|`|(?:and|or|in|is|not)\b)"
-# where an expression (so an operator implicit partial) can start
-expr_start_re = r"(?:^|[=(\[{,:]|(?:^|[^\w])(?:return|yield|in|else|if))[ \t\x0c]*"
-section_dot_re = re.compile(expr_start_re + r"\.\Z", re.U)
-section_op_start_re = re.compile(section_op_re, re.U)
-# an operator implicit partial that isn't the only thing in its parentheses (as in map$(.+1, xs))
-section_arg_re = re.compile(expr_start_re + r"(\." + section_op_re + r"[^,()\[\]{}]*)\Z", re.U)
+# an operator implicit partial, where an expression can start
+section_start_re = re.compile(
+    r"(?:^|[=(\[{,:]|(?:^|[^\w])(?:return|yield|in|else|if))[ \t\x0c]*(\.)[ \t\x0c]*" + section_op_re,
+    re.U,
+)
 max_quoted_section_len = 20
 
 name_or_close_re = r"([^\W\d]\w*|[)\]])"
@@ -270,6 +272,26 @@ def lambda_params_message(stripped_before, stripped_after):
     return "a lambda that pattern-matches its arguments has to be a statement lambda (" + shown + ")"
 
 
+def unparenthesized_section(line_text):
+    """Get the first operator implicit partial (as in .+1) in line_text that doesn't have its own parentheses, if any."""
+    for match in section_start_re.finditer(line_text):
+        dot = match.start(1)
+        # (the section is everything up to the first ',' or unmatched closing bracket)
+        close_index = closing_bracket(line_text, dot, len(line_text))
+        in_brackets = line_text[dot:len(line_text) if close_index is None else close_index]
+        section = split_top_level(in_brackets, ",")[0]
+        # (it's fine as the only thing in its parentheses, as in (.+1) or map$(.+1))
+        if (
+            line_text[:dot].rstrip(" \t\x0c").endswith("(")
+            and close_index is not None
+            and line_text[close_index] == ")"
+            and section == in_brackets
+        ):
+            continue
+        return section
+    return None
+
+
 def quoted_section(section):
     """Show how to write the operator implicit partial section with parentheses."""
     section = section.strip()
@@ -365,18 +387,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use 'elif' instead of 'else if'", False)
     if stripped_after.startswith(("->", "=>")) and re.search(r"\blambda\b(?!.*:)", line_before):
         return ("use either 'lambda x: ...' or 'x -> ...' (or 'x => ...'), not both", False)
-    funcdef_match = named_funcdef_start_re.match(line_before)
-    if stripped_after.startswith("=>") and funcdef_match:
-        return ("use '=' instead of '=>' in an assignment function ('def " + funcdef_match.group(1) + "(...) = ...')", False)
-    if section_dot_re.search(stripped_before) and section_op_start_re.match(stripped_after):
-        # (the section is everything up to the end of the line or the first ',' or unmatched closing bracket)
-        rest = re.split(r"[\n#]", stripped_after, 1)[0]
-        close_index = closing_bracket(rest, 0, len(rest))
-        section = "." + split_top_level(rest if close_index is None else rest[:close_index], ",")[0]
+    # (looking at the whole line, since where in it the parser stops can vary)
+    line_text = strip_line(full_line)
+    funcdef_match = named_funcdef_start_re.match(line_text)
+    if funcdef_match:
+        params_close = closing_bracket(line_text, funcdef_match.end(), len(line_text))
+        if params_close is not None and arrow_after_params_re.match(line_text, params_close + 1):
+            return ("use '=' instead of '=>' in an assignment function ('def " + funcdef_match.group(1) + "(...) = ...')", False)
+    section = unparenthesized_section(strip_comment(line_text))
+    if section is not None:
         return ("an operator implicit partial needs its own parentheses (" + quoted_section(section) + ")", False)
-    section_match = section_arg_re.search(line_before)
-    if section_match and stripped_after.startswith(","):
-        return ("an operator implicit partial needs its own parentheses (" + quoted_section(section_match.group(1)) + ")", False)
     if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
         return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False)
     message = lambda_params_message(stripped_before, stripped_after)
