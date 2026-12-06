@@ -122,6 +122,11 @@ implicit_string_arg_re = re.compile(name_or_close_re + r"[ \t]+\Z", re.U)
 incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
 first_word_re = re.compile(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
 
+# a lambda parameter that a normal lambda can have (a name with an optional default, *args, **kwargs, *, or /)
+lambda_param_re = re.compile(r"[ \t\x0c]*(?:(?:\*\*?)?[^\W\d]\w*(?:[ \t\x0c]*=(?!=).*)?|\*|/)?[ \t\x0c]*\Z", re.U | re.S)
+annotated_param_re = re.compile(r"[ \t\x0c]*(?:\*\*?)?[^\W\d]\w*[ \t\x0c]*:(?!=)", re.U)
+max_quoted_params_len = 40
+
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -167,6 +172,76 @@ def block_keyword_of(line):
     """Get the keyword a processed line's block starts with, if any."""
     match = block_keyword_re.match(strip_line(line))
     return match.group(1) if match else None
+
+
+def opening_bracket(text, close_index):
+    """Get the index of the bracket that the closing bracket at close_index in text closes, or None."""
+    depth = 0
+    for i in range(close_index, -1, -1):
+        if text[i] in ")]}":
+            depth += 1
+        elif text[i] in "([{":
+            depth -= 1
+            if depth == 0:
+                return i
+    return None
+
+
+def closing_bracket(text, start, end):
+    """Get the index of the first bracket in text[start:end] that closes a bracket opened before start, or None."""
+    depth = 0
+    for i in range(start, end):
+        if text[i] in "([{":
+            depth += 1
+        elif text[i] in ")]}":
+            if depth == 0:
+                return i
+            depth -= 1
+    return None
+
+
+def split_top_level(text, sep):
+    """Split text on sep where it isn't inside brackets."""
+    parts = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == sep and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
+def lambda_params_message(stripped_before, stripped_after):
+    """If stripped_before ends with the parameters of a lambda that needs to be a statement lambda, say so."""
+    if not stripped_after.startswith(("=>", "->")) or not stripped_before.endswith(")"):
+        return None
+    open_index = opening_bracket(stripped_before, len(stripped_before) - 1)
+    if open_index is None or stripped_before[open_index] != "(":
+        return None
+    before_params = stripped_before[:open_index].rstrip(" \t\x0c")
+    # (not if the parentheses are a call, as in f(x) -> ..., or the parameters of a def, as in def (x) => ...)
+    word_match = re.search(r"\w+\Z", before_params, re.U)
+    if word_match and (word_match.group(0) not in hard_keywords or word_match.group(0) == "def"):
+        return None
+    if before_params.endswith((")", "]", "}", ".")):
+        return None
+    params = stripped_before[open_index + 1:-1]
+    param_list = split_top_level(params, ",")
+    if all(lambda_param_re.match(param) for param in param_list):
+        return None
+    if len(params) <= max_quoted_params_len and not any(c in params for c in indent_chars + strwrapper + unwrapper + "\n"):
+        shown = "'def (" + params.strip() + ") => ...'"
+    else:
+        shown = "'def (...) => ...'"
+    if any(annotated_param_re.match(param) for param in param_list):
+        return "a lambda with type annotations has to be a statement lambda (" + shown + ")"
+    return "a lambda that pattern-matches its arguments has to be a statement lambda (" + shown + ")"
 
 
 def missing_operand_message(text):
@@ -229,7 +304,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     before_word = before[:len(before) - len(word_before)]
     if word_after and word in non_expr_keywords and name_position_re.search(before_word):
         if re.search(r"(?:->|=>)[ \t]*\Z", before_word) and word not in ("if", "in", "is", "and", "or", "else", "for", "as"):
-            return ("'" + word + "' starts a statement, so it needs a statement lambda ('def (args) -> ...')", False)
+            return ("'" + word + "' starts a statement, so it needs a statement lambda ('def (args) => ...')", False)
         return ("'" + word + "' is a keyword, so it can't be used as a name", False)
     kwd_match = hard_keyword_at_end_re.search(stripped_before)
     if kwd_match and re.match(r"[ \t]*=(?!=)", after):
@@ -258,6 +333,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use either 'lambda x: ...' or 'x -> ...' (or 'x => ...'), not both", False)
     if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
         return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False)
+    message = lambda_params_message(stripped_before, stripped_after)
+    if message is None:
+        # (the parser can also stop inside the parameters, as in '(a: int) => a')
+        close_index = closing_bracket(original, endpoint, line_end)
+        if close_index is not None:
+            message = lambda_params_message(original[:close_index + 1], original[close_index + 1:].lstrip(" \t\x0c"))
+    if message is not None:
+        return message, False
 
     # misspelled keywords at the start of the line
     first_word_match = first_word_re.match(strip_line(full_line))

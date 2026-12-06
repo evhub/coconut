@@ -351,6 +351,9 @@ duplicate type parameter 'T' (line 1)
         ("class = 1", "'class' is a keyword, so it can't be used as a name"),
         ("x = 1 + def", "'def' is a keyword, so it can't be used as a name"),
         ("f(x -> assert x)", "'assert' starts a statement, so it needs a statement lambda"),
+        ("xs |> map$(((i, x)) => i * x)", "a lambda that pattern-matches its arguments has to be a statement lambda ('def ((i, x)) => ...')"),
+        ("f = ([a, b] | (a, b)) -> a", "a lambda that pattern-matches its arguments has to be a statement lambda ('def ([a, b] | (a, b)) => ...')"),
+        ("f = (x, y: int) => x + y", "a lambda with type annotations has to be a statement lambda ('def (x, y: int) => ...')"),
         ("asert \"a\" in x", "did you mean 'assert'?"),
         ("clas A:\n    pass", "did you mean 'class'"),
     ):
