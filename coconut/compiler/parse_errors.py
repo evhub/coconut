@@ -117,6 +117,32 @@ follow_block_needs = {
 }
 follow_block_re = re.compile(r"(" + "|".join(follow_block_needs) + r")\b")
 
+# operators that can't start an expression, so a line that starts with one is continuing the expression before it
+continuation_ops = tuple(
+    op for op in operand_ops
+    if not op.endswith("=") and (("|" in op and op != "|") or ".." in op or op in ("??", "::"))
+)
+continuation_start_re = re.compile(
+    r"(" + "|".join(re.escape(op) for op in continuation_ops) + r"|\.(?=[ \t]*[^\W\d])|(?:and|or)\b)",
+    re.U,
+)
+
+# the start of a named function definition (for 'def f(x) => ...')
+named_funcdef_start_re = re.compile(
+    r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
+    re.U,
+)
+
+# binary operators that can come after the '.' of an operator implicit partial (as in .+1)
+section_op_re = r"(?:\*\*|//|<<|>>|<=|>=|==|!=|[-+*/%@&|^<>]|`|(?:and|or|in|is|not)\b)"
+# where an expression (so an operator implicit partial) can start
+expr_start_re = r"(?:^|[=(\[{,:]|(?:^|[^\w])(?:return|yield|in|else|if))[ \t\x0c]*"
+section_dot_re = re.compile(expr_start_re + r"\.\Z", re.U)
+section_op_start_re = re.compile(section_op_re, re.U)
+# an operator implicit partial that isn't the only thing in its parentheses (as in map$(.+1, xs))
+section_arg_re = re.compile(expr_start_re + r"(\." + section_op_re + r"[^,()\[\]{}]*)\Z", re.U)
+max_quoted_section_len = 20
+
 name_or_close_re = r"([^\W\d]\w*|[)\]])"
 implicit_string_arg_re = re.compile(name_or_close_re + r"[ \t]+\Z", re.U)
 incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
@@ -244,6 +270,14 @@ def lambda_params_message(stripped_before, stripped_after):
     return "a lambda that pattern-matches its arguments has to be a statement lambda (" + shown + ")"
 
 
+def quoted_section(section):
+    """Show how to write the operator implicit partial section with parentheses."""
+    section = section.strip()
+    if len(section) <= max_quoted_section_len and not any(c in section for c in indent_chars + strwrapper + unwrapper):
+        return "'(" + section + ")'"
+    return "as in '(.+1)'"
+
+
 def missing_operand_message(text):
     """If text ends with an operator or keyword that needs an expression after it, say so."""
     for op in operand_ops:
@@ -331,6 +365,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use 'elif' instead of 'else if'", False)
     if stripped_after.startswith(("->", "=>")) and re.search(r"\blambda\b(?!.*:)", line_before):
         return ("use either 'lambda x: ...' or 'x -> ...' (or 'x => ...'), not both", False)
+    funcdef_match = named_funcdef_start_re.match(line_before)
+    if stripped_after.startswith("=>") and funcdef_match:
+        return ("use '=' instead of '=>' in an assignment function ('def " + funcdef_match.group(1) + "(...) = ...')", False)
+    if section_dot_re.search(stripped_before) and section_op_start_re.match(stripped_after):
+        # (the section is everything up to the end of the line or the first ',' or unmatched closing bracket)
+        rest = re.split(r"[\n#]", stripped_after, 1)[0]
+        close_index = closing_bracket(rest, 0, len(rest))
+        section = "." + split_top_level(rest if close_index is None else rest[:close_index], ",")[0]
+        return ("an operator implicit partial needs its own parentheses (" + quoted_section(section) + ")", False)
+    section_match = section_arg_re.search(line_before)
+    if section_match and stripped_after.startswith(","):
+        return ("an operator implicit partial needs its own parentheses (" + quoted_section(section_match.group(1)) + ")", False)
     if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
         return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False)
     message = lambda_params_message(stripped_before, stripped_after)
@@ -407,6 +453,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             prev_kwd = block_keyword_of(prev_line)
             opens_block = prev_stripped.endswith(":") or (prev_kwd == "def" and prev_stripped.endswith("="))
             line_indent = full_line[:len(full_line) - len(full_line.lstrip(indent_chars + " \t"))]
+            continuation_match = continuation_start_re.match(rest_of_line)
+            if continuation_match and not opens_block:
+                return (
+                    "a line can't start with '" + continuation_match.group(1) + "'; to continue the expression from the line before, put parentheses around the whole expression",
+                    True,
+                )
             if opens_block and openindent not in line_indent:
                 if re.search(r"\bwhere[ \t]*:\Z", prev_stripped):
                     prev_kwd = "where"

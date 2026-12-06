@@ -1126,6 +1126,9 @@ class Compiler(Grammar, pickleable_obj):
         cls.none_coalesce_expr <<= attach(cls.none_coalesce_expr_ref, cls.method("none_coalesce_handle"))
         # (these just join their tokens, after checking them for unparenthesized ?? operands)
         cls.comparison <<= attach(cls.comparison_ref, cls.method("comparison_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.and_expr <<= attach(cls.and_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.xor_expr <<= attach(cls.xor_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.bar_expr <<= attach(cls.bar_expr_ref, cls.method("binary_op_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.not_test <<= attach(cls.not_test_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.test_item <<= attach(cls.test_item_ref, cls.method("none_coalesce_neighbors_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.return_typedef <<= attach(cls.return_typedef_ref, cls.method("typedef_handle"))
@@ -4097,18 +4100,26 @@ else:
                 noqa_able=True,
             )
 
-    def comparison_handle(self, original, loc, tokens):
-        """Process comparisons, checking for comparisons with attribute access and indexing implicit partials."""
+    def check_implicit_partial_operands(self, original, loc, tokens, is_comparison=False):
+        """Warn about any attribute access or indexing implicit partial (e.g. .x) that's an operand of the operators
+        in tokens (alternating operands and operators), since the operator then gets the function itself, not what
+        it returns: a comparison compares the function, and any other operator raises a TypeError."""
         for i in range(0, len(tokens), 2):
             operand = tokens[i]
             if isinstance(operand, ImplicitPartialResult) and operand.display is not None:
                 partial = operand.display
                 is_left = i + 1 < len(tokens)
-                op = tokens[i + 1] if is_left else tokens[i - 1]
+                op = (tokens[i + 1] if is_left else tokens[i - 1]).strip()
                 applied = "x" + (partial[1:] if partial[1] in "[$" else partial)
                 self.strict_err_or_warn(
-                    "comparison with implicit partial '{partial}' compares the function itself, not what it returns (this will be a syntax error in Coconut v4); to compare what it returns, use a lambda ('x => {lambda_body}') or function composition ('({partial}) ..> ({section})')".format(
+                    "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {fix} what it returns, use a lambda ('x => {lambda_body}') or function composition ('({partial}) ..> ({section})')".format(
+                        what="comparison with" if is_comparison else "'" + op + "' with",
                         partial=partial,
+                        does=(
+                            "compares the function itself, not what it returns" if is_comparison
+                            else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError"
+                        ),
+                        fix="compare" if is_comparison else "apply '" + op + "' to",
                         lambda_body=applied + " " + op + " ..." if is_left else "... " + op + " " + applied,
                         section=". " + op + " ..." if is_left else "... " + op + " .",
                     ),
@@ -4117,7 +4128,16 @@ else:
                     noqa_able=True,
                 )
                 break
+
+    def comparison_handle(self, original, loc, tokens):
+        """Process comparisons, checking for comparisons with attribute access and indexing implicit partials."""
+        self.check_implicit_partial_operands(original, loc, tokens, is_comparison=True)
         return self.none_coalesce_neighbors_handle(original, loc, tokens)
+
+    def binary_op_handle(self, original, loc, tokens):
+        """Process +, -, <<, >>, &, ^, and | expressions, checking for attribute access and indexing implicit partials."""
+        self.check_implicit_partial_operands(original, loc, tokens)
+        return " ".join(tokens)
 
     def none_coalesce_neighbors_handle(self, original, loc, tokens):
         """Process comparisons, not, and, and or (which just join their tokens), checking their operands for ?? expressions."""
@@ -7833,8 +7853,9 @@ async with {iter_item} as {temp_var}:
         else:
             return "_coconut.typing.Unpack[" + typedef + "]"
 
-    def term_handle(self, tokens):
+    def term_handle(self, original, loc, tokens):
         """Handle terms seperated by mul-like operators."""
+        self.check_implicit_partial_operands(original, loc, tokens)
         out = [tokens[0]]
         for i in range(1, len(tokens), 2):
             op, term = tokens[i:i + 2]

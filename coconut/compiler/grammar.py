@@ -1879,14 +1879,19 @@ class Grammar(object):
             shift,
             amp,
         )
-        and_expr = exprlist(term, term_op)
+        # (and_expr, xor_expr, and bar_expr just join their tokens, after checking them for implicit partials like .x)
+        and_expr = Forward()
+        and_expr_ref = tokenlist(term, term_op, suppress=False, allow_trailing=False)
 
         protocol_intersect_expr = Forward()
         protocol_intersect_expr_ref = tokenlist(and_expr, amp_colon, allow_trailing=False)
 
-        xor_expr = exprlist(protocol_intersect_expr, caret)
+        xor_expr = Forward()
+        xor_expr_ref = tokenlist(protocol_intersect_expr, caret, suppress=False, allow_trailing=False)
 
-        or_expr = typedef_or_expr | exprlist(xor_expr, bar)
+        bar_expr = Forward()
+        bar_expr_ref = tokenlist(xor_expr, bar, suppress=False, allow_trailing=False)
+        or_expr = typedef_or_expr | bar_expr
 
         chain_expr = attach(tokenlist(or_expr, dubcolon, allow_trailing=False), chain_handle)
 

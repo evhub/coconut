@@ -356,6 +356,16 @@ duplicate type parameter 'T' (line 1)
         ("f = (x, y: int) => x + y", "a lambda with type annotations has to be a statement lambda ('def (x, y: int) => ...')"),
         ("asert \"a\" in x", "did you mean 'assert'?"),
         ("clas A:\n    pass", "did you mean 'class'"),
+        ("ys = xs\n    |> map$(str)", "a line can't start with '|>'; to continue the expression from the line before, put parentheses around the whole expression"),
+        ("ys = xs\n|> map$(str)", "a line can't start with '|>'"),
+        ("def f(x) = x\n    |> g", "a line can't start with '|>'"),
+        ("x = a\n    ..> g", "a line can't start with '..>'"),
+        ("x = a\nand b", "a line can't start with 'and'"),
+        ("def f(x) => x", "use '=' instead of '=>' in an assignment function ('def f(...) = ...')"),
+        ("match def f(0) => 1", "use '=' instead of '=>' in an assignment function ('def f(...) = ...')"),
+        ("f = .+1", "an operator implicit partial needs its own parentheses ('(.+1)')"),
+        ("xs |> map$(.*2, ?)", "an operator implicit partial needs its own parentheses ('(.*2)')"),
+        ("f(a, .+g(x))", "an operator implicit partial needs its own parentheses ('(.+g(x))')"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # errors about a line point at that line
@@ -587,6 +597,10 @@ line 6''')
     assert parse_with_state("def f():\n    return x where:\n        x = 1\ndef g():\n    return 2\n")
     assert_raises(-> parse_with_state("f = (.%2==0)"), CoconutStyleError, err_has="ambiguous operator partial")
     assert_raises(-> parse_with_state("f = filter(.x == 1, [])"), CoconutStyleError, err_has="comparison with implicit partial '.x'")
+    assert_raises(-> parse_with_state("f = map(.x + 1, [])"), CoconutStyleError, err_has="'+' with implicit partial '.x' applies '+' to the function itself, not what it returns, which raises a TypeError")
+    assert_raises(-> parse_with_state("f = (2 * .[0])"), CoconutStyleError, err_has="use a lambda ('x => ... * x[...]')")
+    assert_raises(-> parse_with_state("f = (.x | 1)"), CoconutStyleError, err_has="'|' with implicit partial '.x'")
+    assert parse_with_state("f = (.x) ..> (. + 1)") and parse_with_state("f = (.+1) ..> (.x)")
     assert_raises(-> parse_with_state("def f():\n    try:\n        pass\n    finally:\n        return 1\n"), CoconutStyleError, err_has="PEP 765")
     assert_raises(-> parse_with_state("def f(a.b) = True"), CoconutStyleError, err_has="\n        ^")
     assert_raises(-> parse_with_state("match def kwd_only_x_is_int_def_0(*, x is int = 0) = x"), CoconutStyleError, err_has=(
