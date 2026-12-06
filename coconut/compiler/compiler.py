@@ -6474,6 +6474,7 @@ def {name}({match_func_paramdef}):
     # the end of what a call's ( could come right after
     callee_end_regex = compile_regex(r"([^\W\d]\w*|[)\]$])[ \t\x0c]*\Z")
     yield_or_await_regex = compile_regex(r"\b(?:yield|await)\b")
+    super_or_class_cell_regex = compile_regex(r"\b(?:super|__class__)\b")
     # a parameter that a lambda can have (a name with an optional default, *args, **kwargs, *, or /)
     plain_lambda_param_regex = compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
     python_name_regex = compile_regex(r"[A-Za-z_]\w*\Z")
@@ -6530,8 +6531,13 @@ def {name}({match_func_paramdef}):
         """Get the lambda that type checkers should see for a statement lambda with the given parameters
         that just returns body, or None if there isn't one."""
         # a lambda can't contain yield or await, the code for nested statement lambdas and such gets added before the line
-        #  that uses them, and a walrus can't assign to a comprehension's variables
-        if self.yield_or_await_regex.search(body) or any(code_name in body for code_name in self.add_code_before):
+        #  that uses them, a walrus can't assign to a comprehension's variables, and, while super() works in a lambda
+        #  in a class body at runtime, type checkers only allow it in a def
+        if (
+            self.yield_or_await_regex.search(body)
+            or self.super_or_class_cell_regex.search(body)
+            or any(code_name in body for code_name in self.add_code_before)
+        ):
             return None
         if isinstance(params, str):
             # (a lambda can't have type annotations, but then the def already has types)
