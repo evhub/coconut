@@ -868,7 +868,7 @@ class Grammar(object):
         rbrack = Literal("]")
         lbrace = Literal("{")
         rbrace = Literal("}")
-        lbanana = disambiguate_literal("(|", ["(|)", "(|>", "(|*", "(|?"])
+        lbanana = disambiguate_literal("(|", ["(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?"])
         rbanana = Literal("|)")
         lparen = ~lbanana + Literal("(")
         rparen = Literal(")")

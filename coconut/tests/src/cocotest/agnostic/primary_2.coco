@@ -991,6 +991,8 @@ def primary_test_2_part_4() -> bool:
     assert lsp_b == ["y", "z"]
     (| *lsp_init, lsp_last |) = (x for x in range(4))
     assert lsp_init == [0, 1, 2]
+    (|*lsp_init2, lsp_last2|) = (x for x in range(4))
+    assert lsp_init2 == [0, 1, 2] and lsp_last2 == 3
     assert lsp_last == 3
     match (| 1, *lsp_mid, 4 |) in map(int, "1234"):
         assert lsp_mid == [2, 3]
