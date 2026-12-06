@@ -325,6 +325,7 @@ duplicate type parameter 'T' (line 1)
         ("x = [i for i in]", "expected an expression after 'in'"),
         ("if x and: pass", "expected an expression after 'and'"),
         ("x = (1 +\n)", "expected an expression after '+'"),
+        ("ys = xs |>\n    map$(str)", "expected an expression after '|>' (to continue the expression on the next line, put parentheses around the whole expression)"),
         ("x = [1, 2,, 3]", "expected an expression between ',' and ','"),
         ("from x import", "expected something to import after 'import'"),
         ("def f(x)\n    return x", "expected ':'"),

@@ -117,6 +117,9 @@ follow_block_needs = {
 }
 follow_block_re = re.compile(r"(" + "|".join(follow_block_needs) + r")\b")
 
+# the end of a line followed by a more indented line, as when an expression is meant to continue on the next line
+continued_on_next_line_re = re.compile(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n(?:[ \t]*\n)*" + openindent)
+
 # operators that can't start an expression, so a line that starts with one is continuing the expression before it
 continuation_ops = tuple(
     op for op in operand_ops
@@ -441,6 +444,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             return ("expected a decorator after '@'", False)
         message = missing_operand_message(stripped_before)
         if message is not None:
+            if continued_on_next_line_re.match(after):
+                message += " (to continue the expression on the next line, put parentheses around the whole expression)"
             return message, False
 
     # an operator right before a ':', which the parser can get past (as in 'if x and:' or 'x[1+:]')
