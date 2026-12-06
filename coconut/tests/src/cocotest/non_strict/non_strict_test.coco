@@ -120,6 +120,12 @@ def non_strict_test() -> bool:
     assert (None ?? False is False) is True
     assert (not None ?? True) is False
     assert None ?? [1] |> len == 1
+    # deprecated, since f{k: v} is a frozendict, but f{} is still an empty frozenset for now
+    assert f{} == frozenset() and type(f{}) is frozenset
+    match f{} in frozenset((1,)):
+        pass
+    else:
+        assert False
     return True
 
 if __name__ == "__main__":

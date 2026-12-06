@@ -1,0 +1,122 @@
+"""Tests for frozendict and the d{}, fd{}, fs{} collection literals."""
+
+import sys
+import copy
+import pickle
+from collections.abc import Mapping, Hashable
+
+from .util import assert_raises
+
+
+class SubFrozenDict(frozendict):
+    pass
+
+
+def total(counts: frozendict[str, int]) -> int:
+    return sum(counts.values())
+
+
+def frozendict_test() -> bool:
+    # literals
+    assert d{} == {} and type(d{}) is dict
+    assert d{1: 2, **{3: 4}} == {1: 2, 3: 4} and type(d{1: 2}) is dict
+    assert d{k: k * 2 for k in range(3)} == {0: 0, 1: 2, 2: 4}
+    assert D{"a": 1} == {"a": 1}
+    empty: frozendict[str, int] = fd{}
+    assert empty == {} and type(empty) is frozendict and len(empty) == 0 and not empty
+    assert fd{"a": 1} == df{"a": 1} == f{"a": 1} == FD{"a": 1} == Df{"a": 1} == frozendict(a=1)
+    assert type(f{"a": 1}) is frozendict and type(df{"a": 1}) is frozendict
+    assert fd{k: k * 2 for k in range(3)} == {0: 0, 1: 2, 2: 4}
+    assert type(fd{k: k for k in range(3)}) is frozendict
+    assert f{**{1: 2}, 3: 4} == {1: 2, 3: 4} and type(f{**{1: 2}}) is frozendict
+    assert fs{} == frozenset() == sf{} and type(fs{}) is frozenset
+    assert fs{1, 2} == frozenset((1, 2)) == SF{*[1, 2]}
+    assert f{1, 2} == frozenset((1, 2)) and type(f{1}) is frozenset
+    key = "k"
+    assert fd{key: [1]} == {"k": [1]}
+
+    # the built-in on Python 3.15+
+    if sys.version_info >= (3, 15):
+        import builtins
+        # (with getattr, since otherwise type checkers would narrow frozendict, as it isn't typeshed's frozendict in Coconut's stubs)
+        assert getattr(builtins, "frozendict") is frozendict
+
+    # construction
+    a = frozendict({"a": 1}, b=2)
+    assert a == {"a": 1, "b": 2} == frozendict([("a", 1), ("b", 2)]) == frozendict(a=1, b=2)
+    assert frozendict(a) is a and frozendict() == {} and frozendict([["k", "v"]]) == {"k": "v"}  # type: ignore
+    assert_raises(-> frozendict({}, {}), TypeError)  # type: ignore
+    assert_raises(-> frozendict(1), TypeError)  # type: ignore
+    assert frozendict.fromkeys("ab", 0) == {"a": 0, "b": 0} and type(frozendict.fromkeys("a")) is frozendict
+
+    # the mapping interface
+    assert a["a"] == 1 and a.get("b") == 2 and a.get("z") is None and a.get("z", 3) == 3
+    assert "a" in a and "z" not in a and len(a) == 2
+    assert list(a) == ["a", "b"] and list(a.keys()) == ["a", "b"] and list(a.values()) == [1, 2]
+    assert list(a.items()) == [("a", 1), ("b", 2)] and list(reversed(a)) == ["b", "a"]
+    assert_raises(-> a["z"], KeyError)
+    assert isinstance(a, Mapping) and isinstance(a, Hashable) and not isinstance(a, dict)
+    assert total(fd{"x": 1, "y": 2}) == 3
+    match {"a": x, **rest} in a:
+        assert x == 1 and rest == {"b": 2}
+    else:
+        assert False
+
+    # immutability
+    def set_item():
+        a["c"] = 3  # type: ignore
+    assert_raises(set_item, TypeError)
+    def set_attr():
+        a.c = 3  # type: ignore
+    assert_raises(set_attr, AttributeError)
+    assert not hasattr(a, "update") and not hasattr(a, "pop") and not hasattr(a, "__setitem__")
+
+    # equality and hashing don't depend on order (but iteration does)
+    b = frozendict(b=2, a=1)
+    assert a == b and b == a and {"b": 2, "a": 1} == a and a == {"b": 2, "a": 1}
+    assert not (a != b) and a != {"a": 1} and a != fd{} and a != [("a", 1), ("b", 2)]
+    assert list(b) == ["b", "a"]
+    assert hash(a) == hash(b) == hash(frozenset(a.items()))
+    assert {a: "x"}[b] == "x" and len({a, b, fd{}}) == 2
+    assert_raises(-> hash(fd{"a": []}), TypeError)
+    assert_raises(-> a < b, TypeError)  # type: ignore
+
+    # | makes a new frozendict (or dict when the dict comes first)
+    assert a | {"c": 3} == {"a": 1, "b": 2, "c": 3} and type(a | {"c": 3}) is frozendict
+    assert a | fd{"a": 0} == {"a": 0, "b": 2} and type(a | fd{}) is frozendict
+    assert type({"c": 3} | a) is dict and {"a": 0, "c": 3} | a == {"a": 1, "c": 3, "b": 2}
+    assert_raises(-> a | [("c", 3)], TypeError)  # type: ignore
+    c = a
+    c |= {"c": 3}
+    assert c == {"a": 1, "b": 2, "c": 3} and a == {"a": 1, "b": 2} and type(c) is frozendict
+
+    # copying and pickling
+    assert a.copy() is a and copy.copy(a) is a
+    deep = copy.deepcopy(fd{"l": [1]})
+    assert deep == {"l": [1]} and type(deep) is frozendict
+    # (the built-in frozendict only supports pickle protocols 2+)
+    for protocol in range(2, pickle.HIGHEST_PROTOCOL + 1):
+        unpickled = pickle.loads(pickle.dumps(a, protocol))
+        assert unpickled == a and type(unpickled) is frozendict and list(unpickled) == ["a", "b"]
+
+    # repr
+    assert repr(fd{}) == "frozendict()" and repr(fd{1: 2}) == "frozendict({1: 2})"
+
+    # fmap and makedata keep frozendicts frozen
+    assert fmap(kv -> (kv[0], kv[1] * 10), a) == {"a": 10, "b": 20}
+    assert type(fmap(ident, a)) is frozendict
+    assert fmap((k, v) -> (k + k, v), a, starmap_over_mappings=True) == {"aa": 1, "bb": 2}
+    assert makedata(frozendict, ("k", 1)) == {"k": 1}
+
+    # subclasses
+    sub = SubFrozenDict(a=1)
+    assert repr(sub) == "SubFrozenDict({'a': 1})" and repr(SubFrozenDict()) == "SubFrozenDict()"
+    assert sub == fd{"a": 1} and hash(sub) == hash(fd{"a": 1}) and SubFrozenDict(a) is not a
+    assert type(sub | {}) is frozendict and type(sub.copy()) is frozendict and type(frozendict(sub)) is frozendict
+    assert type(SubFrozenDict.fromkeys("a")) is SubFrozenDict
+    assert type(pickle.loads(pickle.dumps(sub))) is SubFrozenDict and type(copy.copy(sub)) is SubFrozenDict
+
+    # generic in annotations
+    assert frozendict[str, int] is not None
+
+    return True

@@ -2518,6 +2518,7 @@ class multiset(_coconut.collections.Counter{comma_object}):
         return self.__class__(_coconut.dict((func(obj), num) for obj, num in self.items()))
 {def_multiset_ops}
 {def_total_and_comparisons}{def_py2_multiset_methods}_coconut.abc.MutableSet.register(multiset)
+{def_frozendict}_coconut.fmappables = _coconut.fmappables + (frozendict,)
 def _coconut_base_makedata(data_type, args, from_fmap=False, fallback_to_init=False):
     if _coconut.hasattr(data_type, "_make") and _coconut.issubclass(data_type, _coconut.tuple):
         return data_type._make(args)
@@ -3230,4 +3231,4 @@ class dropwhile(_coconut.itertools.dropwhile{comma_object}):
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}
-TYPE_CHECKING, _coconut_Expected, _coconut_MatchError, _coconut_cartesian_product, _coconut_count, _coconut_cycle, _coconut_enumerate, _coconut_flatten, _coconut_fmap, _coconut_filter, _coconut_groupsof, _coconut_ident, _coconut_lift, _coconut_map, _coconut_mapreduce, _coconut_multiset, _coconut_range, _coconut_reiterable, _coconut_reversed, _coconut_scan, _coconut_starmap, _coconut_tee, _coconut_windowsof, _coconut_zip, _coconut_zip_longest, _coconut_lambda_partial, _coconut_left_section, _coconut_update_target = False, Expected, MatchError, cartesian_product, count, cycle, enumerate, flatten, fmap, filter, groupsof, ident, lift, map, mapreduce, multiset, range, reiterable, reversed, scan, starmap, tee, windowsof, zip, zip_longest, _coconut_partial, _coconut_partial, ident{COMMENT.anything_added_here_should_be_copied_to_stub_file}
+TYPE_CHECKING, _coconut_Expected, _coconut_MatchError, _coconut_cartesian_product, _coconut_count, _coconut_cycle, _coconut_enumerate, _coconut_flatten, _coconut_fmap, _coconut_filter, _coconut_groupsof, _coconut_ident, _coconut_lift, _coconut_map, _coconut_mapreduce, _coconut_multiset, _coconut_frozendict, _coconut_range, _coconut_reiterable, _coconut_reversed, _coconut_scan, _coconut_starmap, _coconut_tee, _coconut_windowsof, _coconut_zip, _coconut_zip_longest, _coconut_lambda_partial, _coconut_left_section, _coconut_update_target = False, Expected, MatchError, cartesian_product, count, cycle, enumerate, flatten, fmap, filter, groupsof, ident, lift, map, mapreduce, multiset, frozendict, range, reiterable, reversed, scan, starmap, tee, windowsof, zip, zip_longest, _coconut_partial, _coconut_partial, ident{COMMENT.anything_added_here_should_be_copied_to_stub_file}

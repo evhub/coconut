@@ -948,6 +948,7 @@ coconut_specific_builtins = (
     "multi_enumerate",
     "cartesian_product",
     "multiset",
+    "frozendict",
     "cycle",
     "iterate",
     "unfold",

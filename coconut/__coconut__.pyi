@@ -70,6 +70,7 @@ from __coconut__ import (
     _coconut_py_str as _coconut_py_str,
     _coconut_flatten as _coconut_flatten,
     _coconut_multiset as _coconut_multiset,
+    _coconut_frozendict as _coconut_frozendict,
     _coconut_back_none_pipe as _coconut_back_none_pipe,
     _coconut_back_none_star_pipe as _coconut_back_none_star_pipe,
     _coconut_back_none_dubstar_pipe as _coconut_back_none_dubstar_pipe,

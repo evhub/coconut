@@ -511,6 +511,18 @@ line 6''')
     assert_raises(-> parse_with_state("x matches A() as y"), CoconutParseError)
     assert_raises(-> parse_with_state("x matches"), CoconutParseError)
     assert_raises(-> parse_with_state("x matches A() == True"), CoconutParseError)
+    # f{} as an empty frozenset is deprecated, since f{k: v} is a frozendict
+    assert_raises(-> parse_with_state("f{}"), CoconutStyleError, err_has="use 'fs{}' instead")
+    assert_raises(-> parse_with_state("match f{} in x: pass"), CoconutStyleError, err_has="use 'fs{}' instead")
+    assert parse_with_state("f{}  # NOQA") and parse_with_state("match f{*_} in x: pass")
+    assert "_coconut.frozenset()" in parse_with_state("fs{}") and "_coconut.frozenset()" in parse_with_state("SF{}")
+    assert "_coconut_frozendict()" in parse_with_state("fd{}") and "_coconut_frozendict(_coconut.dict(((1, 2),)))" in parse_with_state("f{1: 2}")
+    assert parse_with_state("f{1}", "lenient").startswith("_coconut.frozenset(")
+    assert parse_with_state("x = d{}", "lenient") == parse_with_state("x = {}", "lenient")
+    assert parse_with_state("d{1: 2}", "lenient") == parse_with_state("{1: 2}", "lenient")
+    # letters for the wrong kind of collection (or that don't go together) aren't allowed
+    for bad_collection in ("ds{}", "sd{1}", "d{1}", "fd{1}", "s{1: 2}", "m{1: 2}", "dm{}", "fsd{}", "d {}"):
+        assert_raises(-> parse_with_state(bad_collection), CoconutParseError)
     for v4_unambiguous in ("(a ?? b) == c", "a ?? (b == c)", "x = a ?? b", "f(a ?? b)", "a ?? b if c else d", "a + b ?? c ?? d", "(a ?? b) |> f"):
         assert parse_with_state(v4_unambiguous)
     assert_raises(-> parse_with_state("abc "), CoconutStyleError, err_has="\n     ^")

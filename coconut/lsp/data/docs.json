@@ -462,6 +462,13 @@
     "title": "fmap",
     "url": "https://coconut.readthedocs.io/en/latest/DOCS.html#fmap"
   },
+  "frozendict": {
+    "category": "Built-Ins",
+    "description": "**frozendict**(_mapping_=`()`, /, **kwargs)\n\nCoconut provides Python 3.15's built-in [`frozendict`](https://docs.python.org/3.15/library/stdtypes.html#frozendict) ([PEP 814](https://peps.python.org/pep-0814/)) on all Python versions. On Python 3.15+, `frozendict` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way: a `frozendict` is an immutable mapping that's hashable (if its values are), and that keeps insertion order, but whose equality and hash don't depend on that order. Like `frozenset` for `set`, `frozendict` isn't a subclass of `dict` (though it equals a `dict` with the same items), and it doesn't support any of `dict`'s methods that would change it. `frozendict | mapping` makes a new `frozendict` (while `dict | frozendict` makes a new `dict`), and `fd |= mapping` rebinds `fd` to a new `frozendict`. [`fmap`](https://coconut.readthedocs.io/en/latest/DOCS.html#fmap) of a `frozendict` is also a `frozendict`.\n\nFor easily constructing frozendicts, Coconut also provides [frozendict literals](https://coconut.readthedocs.io/en/latest/DOCS.html#dict-literals).\n\nSince immutable values can be shared between threads without any synchronization, `frozendict` is especially useful for passing data between threads (e.g. with [`thread_map`](https://coconut.readthedocs.io/en/latest/DOCS.html#process_map-and-thread_map)), particularly on [free-threaded Python](https://coconut.readthedocs.io/en/latest/DOCS.html#thread-safety-and-free-threaded-python).",
+    "example": "defaults = fd{\"color\": \"red\", \"size\": 1}\nsettings = defaults | {\"size\": 2}\nassert settings == {\"color\": \"red\", \"size\": 2} and defaults[\"size\"] == 1\ncache = {settings: \"cached\"}  # frozendicts can be dict keys",
+    "title": "frozendict",
+    "url": "https://coconut.readthedocs.io/en/latest/DOCS.html#frozendict"
+  },
   "groupsof": {
     "category": "Built-Ins",
     "description": "**groupsof**(_n_, _iterable_, _fillvalue_=`...`)\n\nCoconut provides the `groupsof` built-in to split an iterable into groups of a specific length. Specifically, `groupsof(n, iterable)` will split `iterable` into tuples of length `n`, with only the last tuple potentially of size `< n` if the length of `iterable` is not divisible by `n`. If that is not the desired behavior, _fillvalue_ can be passed and will be used to pad the end of the last tuple to length `n`.\n\nAdditionally, `groupsof` supports `len` when `iterable` supports `len`.",

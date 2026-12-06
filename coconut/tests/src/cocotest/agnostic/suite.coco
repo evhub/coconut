@@ -138,7 +138,7 @@ def suite_test() -> bool:
     assert classify({"a":1}) == "dict"
     assert classify({0}) == "set of 0" == classify(f{0})
     assert classify({0,1}) == "set" == classify(f{1})
-    assert classify(s{}) == "empty set" == classify(f{})
+    assert classify(s{}) == "empty set" == classify(fs{}) == classify(sf{})
     assert classify_sequence(()) == "empty"
     assert classify_sequence((1,)) == "singleton"
     assert classify_sequence((1, 1)) == "duplicate pair of 1"

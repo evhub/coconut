@@ -1590,10 +1590,18 @@ class Grammar(object):
 
         set_literal = Forward()
         set_letter_literal = Forward()
+        dict_letter_literal = Forward()
         set_s = caseless_literal("s")
         set_f = caseless_literal("f")
         set_m = caseless_literal("m")
-        set_letter = set_s | set_f | set_m
+        # fs{} is an explicit frozenset, since f{k: v} is a frozendict
+        set_fs = fixto(caseless_literal("fs") | caseless_literal("sf"), "fs")
+        # (fs must come before s and f)
+        set_letter = set_fs | set_s | set_f | set_m
+        dict_d = caseless_literal("d")
+        dict_fd = fixto(caseless_literal("fd") | caseless_literal("df"), "fd")
+        # (fd must come before d and f)
+        dict_letter = dict_fd | dict_d | set_f
         setmaker = Group(
             (new_namedexpr_test + FollowedBy(rbrace))("test")
             | (new_namedexpr_testlist_has_comma + FollowedBy(rbrace))("list")
@@ -1602,6 +1610,8 @@ class Grammar(object):
         )
         set_literal_ref = lbrace.suppress() + setmaker + rbrace.suppress()
         set_letter_literal_ref = combine(set_letter + lbrace.suppress()) + Optional(setmaker) + rbrace.suppress()
+        # (the letter has to come right before the {, since otherwise it's implicit function application)
+        dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
         lazy_items = Optional(tokenlist(test, comma))
         lazy_list = attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
@@ -1622,7 +1632,9 @@ class Grammar(object):
             | dict_literal
             | dict_comp
             | set_literal
+            # set_letter_literal must come before dict_letter_literal, since f{} is still a frozenset
             | set_letter_literal
+            | dict_letter_literal
             | lazy_list
         )
         atom = (

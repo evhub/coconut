@@ -767,7 +767,7 @@ for _coconut_varname in dir(MatchError):
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_reiterable, _coconut_self_match_types, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_reiterable, _coconut_self_match_types, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
         import_typing=pycondition(
             (3, 5),
             if_ge='''
@@ -997,6 +997,100 @@ def __neg__(self):
     return {_coconut_}multiset() - self
             '''.format(**format_dict),
             indent=1,
+        ),
+        def_frozendict=pycondition(
+            (3, 15),
+            if_lt='''
+class frozendict(_coconut.object):
+    """frozendict(mapping=(), /, **kwargs) is an immutable, hashable mapping (backported from Python 3.15).
+    Like dict, it keeps insertion order, but equality and hashing don't depend on it."""
+    __slots__ = ("_coconut_dict", "_coconut_hash")
+    def __new__(cls, *args, **kwargs):
+        if _coconut.len(args) > 1:
+            raise _coconut.TypeError("frozendict expected at most 1 argument, got %s" % (_coconut.len(args),))
+        if cls is {_coconut_}frozendict and args and not kwargs and args[0].__class__ is {_coconut_}frozendict:
+            return args[0]
+        self = _coconut.object.__new__(cls)
+        self._coconut_dict = _coconut.dict(*args, **kwargs)
+        self._coconut_hash = None
+        return self
+    @_coconut.classmethod
+    def _coconut_from_dict(cls, new_dict):
+        self = _coconut.object.__new__(cls)
+        self._coconut_dict = new_dict
+        self._coconut_hash = None
+        return self
+    def __getitem__(self, key):
+        return self._coconut_dict[key]
+    def get(self, key, default=None):
+        return self._coconut_dict.get(key, default)
+    def __contains__(self, key):
+        return key in self._coconut_dict
+    def __iter__(self):
+        return _coconut.iter(self._coconut_dict)
+    def __reversed__(self):
+        return _coconut.reversed(self._coconut_dict if _coconut_sys.version_info >= (3, 8) else _coconut.tuple(self._coconut_dict))
+    def __len__(self):
+        return _coconut.len(self._coconut_dict)
+    def keys(self):
+        return self._coconut_dict.keys()
+    def values(self):
+        return self._coconut_dict.values()
+    def items(self):
+        return self._coconut_dict.items()
+    def copy(self):
+        if self.__class__ is {_coconut_}frozendict:
+            return self
+        return {_coconut_}frozendict._coconut_from_dict(_coconut.dict(self._coconut_dict))
+    @_coconut.classmethod
+    def fromkeys(cls, iterable, value=None):
+        return cls(_coconut.dict.fromkeys(iterable, value))
+    def __eq__(self, other):
+        if _coconut.isinstance(other, {_coconut_}frozendict):
+            return self._coconut_dict == other._coconut_dict
+        if _coconut.isinstance(other, _coconut.dict):
+            return self._coconut_dict == other
+        return _coconut.NotImplemented
+    def __ne__(self, other):
+        result = self.__eq__(other)
+        return result if result is _coconut.NotImplemented else not result
+    def __hash__(self):
+        # (if two threads compute the hash at once, they just both store the same value)
+        result = self._coconut_hash
+        if result is None:
+            result = self._coconut_hash = _coconut.hash(_coconut.frozenset(self._coconut_dict.items()))
+        return result
+    def __or__(self, other):
+        if not _coconut.isinstance(other, _coconut.abc.Mapping):
+            return _coconut.NotImplemented
+        new_dict = _coconut.dict(self._coconut_dict)
+        new_dict.update(other)
+        return {_coconut_}frozendict._coconut_from_dict(new_dict)
+    def __ror__(self, other):
+        if not _coconut.isinstance(other, _coconut.dict):
+            return _coconut.NotImplemented
+        new_dict = other.copy()
+        new_dict.update(self._coconut_dict)
+        return new_dict
+    def __repr__(self):
+        return self.__class__.__name__ + ("(" + _coconut.repr(self._coconut_dict) + ")" if self._coconut_dict else "()")
+    def __reduce__(self):
+        return (self.__class__, (_coconut.dict(self._coconut_dict),), _coconut.getattr(self, "__dict__", None))
+    def __copy__(self):
+        if self.__class__ is {_coconut_}frozendict:
+            return self
+        new_self = self.__class__(self._coconut_dict)
+        state = _coconut.getattr(self, "__dict__", None)
+        if state:
+            new_self.__dict__.update(state)
+        return new_self
+    @_coconut.classmethod
+    def __class_getitem__(cls, item):
+        GenericAlias = _coconut.getattr(_coconut.types, "GenericAlias", None)
+        return cls if GenericAlias is None else GenericAlias(cls, item)
+_coconut.abc.Mapping.register(frozendict)
+            '''.format(**format_dict),
+            newline=True,
         ),
         def_async_map=async_def(
             "async_map",

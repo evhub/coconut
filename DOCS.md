@@ -3052,18 +3052,45 @@ users = [
 
 Coconut allows an optional `s` to be prepended in front of Python set literals. While in most cases this does nothing, in the case of the empty set it lets Coconut know that it is an empty set and not an empty dictionary. Set literals also support unpacking syntax (e.g. `s{*xs}`).
 
-Additionally, Coconut also supports replacing the `s` with an `f` to generate a `frozenset` or an `m` to generate a Coconut [`multiset`](#multiset).
+Additionally, Coconut also supports replacing the `s` with `fs` (or `sf`) to generate a `frozenset` or an `m` to generate a Coconut [`multiset`](#multiset). Just `f` also generates a `frozenset` when given set items (e.g. `f{1, 2}`), but since `f{k: v}` is a [`frozendict`](#dict-literals), `f{}` as an empty `frozenset` is deprecated (Coconut warns about it, or, with [`--strict`](#strict-mode), disallows it), so use `fs{}` instead. Like the other letters in Coconut's collection literals, these letters aren't case-sensitive, and they must come right before the `{`.
+
+The same letters also work in [set patterns](#match), e.g. `fs{1, *_}` to match a `frozenset` that contains `1`.
 
 ##### Example
 
 **Coconut:**
 ```coconut
-empty_frozen_set = f{}
+empty_frozen_set = fs{}
 ```
 
 **Python:**
 ```coconut_python
 empty_frozen_set = frozenset()
+```
+
+### Dict Literals
+
+Mirroring [set literals](#set-literals), Coconut allows an optional `d` to be prepended in front of Python dictionary literals and dictionary comprehensions (e.g. `d{}` or `d{k: v for k, v in items}`), which just makes it explicit that they're dictionaries.
+
+Replacing the `d` with `fd` (or `df`) instead generates a [`frozendict`](#frozendict), which Coconut provides on all Python versions, e.g. `fd{"a": 1}` or `fd{}`. Since a set literal can't contain `k: v` items, just `f` also generates a `frozendict` when given dictionary items (e.g. `f{"a": 1, **rest}`), though `f{}` is still an empty `frozenset` (for now; see [set literals](#set-literals)).
+
+Combining letters for different kinds of collections (e.g. `ds{}`) is a syntax error.
+
+##### Example
+
+**Coconut:**
+```coconut
+config = fd{"debug": False, "level": 1}
+by_name = fd{p.name: p for p in people}
+empty = fd{}
+```
+
+**Python:**
+```coconut_python
+# (on Python 3.15+)
+config = frozendict({"debug": False, "level": 1})
+by_name = frozendict({p.name: p for p in people})
+empty = frozendict()
 ```
 
 
@@ -4105,6 +4132,35 @@ my_counter[2] -= 1
 if my_counter[2] <= 0:
     del my_counter[2]
 print(my_counter)
+```
+
+#### `frozendict`
+
+**frozendict**(_mapping_=`()`, /, **kwargs)
+
+Coconut provides Python 3.15's built-in [`frozendict`](https://docs.python.org/3.15/library/stdtypes.html#frozendict) ([PEP 814](https://peps.python.org/pep-0814/)) on all Python versions. On Python 3.15+, `frozendict` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way: a `frozendict` is an immutable mapping that's hashable (if its values are), and that keeps insertion order, but whose equality and hash don't depend on that order. Like `frozenset` for `set`, `frozendict` isn't a subclass of `dict` (though it equals a `dict` with the same items), and it doesn't support any of `dict`'s methods that would change it. `frozendict | mapping` makes a new `frozendict` (while `dict | frozendict` makes a new `dict`), and `fd |= mapping` rebinds `fd` to a new `frozendict`. [`fmap`](#fmap) of a `frozendict` is also a `frozendict`.
+
+For easily constructing frozendicts, Coconut also provides [frozendict literals](#dict-literals).
+
+Since immutable values can be shared between threads without any synchronization, `frozendict` is especially useful for passing data between threads (e.g. with [`thread_map`](#process_map-and-thread_map)), particularly on [free-threaded Python](#thread-safety-and-free-threaded-python).
+
+##### Example
+
+**Coconut:**
+```coconut
+defaults = fd{"color": "red", "size": 1}
+settings = defaults | {"size": 2}
+assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
+cache = {settings: "cached"}  # frozendicts can be dict keys
+```
+
+**Python:**
+```coconut_python
+from types import MappingProxyType
+defaults = MappingProxyType({"color": "red", "size": 1})
+settings = MappingProxyType({**defaults, "size": 2})
+assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
+cache = {tuple(settings.items()): "cached"}  # MappingProxyType isn't hashable
 ```
 
 #### `Expected`
@@ -5360,7 +5416,7 @@ Coconut supports [free-threaded Python](https://docs.python.org/3/howto/free-thr
 
 As in Python, though, a plain iterator (e.g. a generator, or a [`map`](#map) object over a generator) can't be iterated over from multiple threads at once, nor can the iterators that [`tee`](#tee) returns. To share an iterator between threads, wrap it in [`reiterable`](#reiterable) first.
 
-Code that doesn't mutate shared state is the easiest to make thread-safe. [`data` types](#data) are immutable, and [`--pure`](#pure-mode) disallows variable reassignments, so both help with that. Then, to run such code in parallel, use [`thread_map`](#process_map-and-thread_map), which, on free-threaded Python, runs CPU-bound code in parallel without needing to pickle anything.
+Code that doesn't mutate shared state is the easiest to make thread-safe. [`data` types](#data) and [`frozendict`s](#frozendict) (as well as tuples and `frozenset`s) are immutable, and [`--pure`](#pure-mode) disallows variable reassignments, so both help with that. Then, to run such code in parallel, use [`thread_map`](#process_map-and-thread_map), which, on free-threaded Python, runs CPU-bound code in parallel without needing to pickle anything.
 
 On free-threaded Python, Python re-enables the GIL when it imports a C extension that doesn't declare that it can run without the GIL. The Coconut compiler uses [cPyparsing](https://github.com/evhub/cpyparsing), which must be a version built for free-threaded Python to keep the GIL disabled when the compiler is imported (e.g. by `coconut-run`, `coconut.api`, or `coconut.__coconut__`). Compiled Coconut code that doesn't import the compiler is unaffected.
 

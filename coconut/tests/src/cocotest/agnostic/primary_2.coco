@@ -228,7 +228,7 @@ def primary_test_2() -> bool:
     s{*()} = s{}  # type: ignore
     s{*[]} = s{}  # type: ignore
     s{*s{}} = s{}  # type: ignore
-    s{*f{}} = s{}  # type: ignore
+    s{*fs{}} = s{}  # type: ignore
     s{*m{}} = s{}  # type: ignore
     match s{*()} in s{1, 2}:
         assert False
@@ -236,7 +236,11 @@ def primary_test_2() -> bool:
     f{1} = f{1, 2}
     f{1, *_} = f{1, 2}
     f{1, 2, *()} = f{1, 2}
-    match f{} in s{}:  # type: ignore
+    match fs{} in s{}:  # type: ignore
+        assert False
+    fs{} = fs{1, 2}
+    sf{1} = FS{1, 2}
+    match fs{1} in s{1}:  # type: ignore
         assert False
     s{} = m{1, 1}
     s{1} = m{1}

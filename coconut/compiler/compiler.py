@@ -1159,6 +1159,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.term <<= attach(cls.term_ref, cls.method("term_handle"))
         cls.set_literal <<= attach(cls.set_literal_ref, cls.method("set_literal_handle"))
         cls.set_letter_literal <<= attach(cls.set_letter_literal_ref, cls.method("set_letter_literal_handle"))
+        cls.dict_letter_literal <<= attach(cls.dict_letter_literal_ref, cls.method("dict_letter_literal_handle"))
         cls.import_stmt <<= attach(cls.import_stmt_ref, cls.method("import_handle"))
         cls.complex_raise_stmt <<= attach(cls.complex_raise_stmt_ref, cls.method("complex_raise_stmt_handle"))
         cls.augassign_stmt <<= attach(cls.augassign_stmt_ref, cls.method("augassign_stmt_handle"))
@@ -6298,13 +6299,15 @@ def {name}({match_func_paramdef}):
         else:
             return "{" + contents[0] + "}"
 
-    def set_letter_literal_handle(self, tokens):
+    def set_letter_literal_handle(self, original, loc, tokens):
         """Process set literals with set letters."""
         if len(tokens) == 1:
             set_type = tokens[0]
             if set_type == "s":
                 return "_coconut.set()"
-            elif set_type == "f":
+            elif set_type in ("f", "fs"):
+                if set_type == "f":
+                    self.strict_err_or_warn("'f{}' as an empty frozenset is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead)", original, loc, noqa_able=True)
                 return "_coconut.frozenset()"
             elif set_type == "m":
                 return "_coconut_multiset()"
@@ -6315,7 +6318,7 @@ def {name}({match_func_paramdef}):
             internal_assert(len(set_items) == 1, "invalid set literal item", tokens[0])
             if set_type == "s":
                 return self.set_literal_handle([set_items])
-            elif set_type == "f":
+            elif set_type in ("f", "fs"):
                 return "_coconut.frozenset(" + set_to_iterable(set_items) + ")"
             elif set_type == "m":
                 return "_coconut_multiset(" + set_to_iterable(set_items) + ")"
@@ -6323,6 +6326,18 @@ def {name}({match_func_paramdef}):
                 raise CoconutInternalException("invalid set type", set_type)
         else:
             raise CoconutInternalException("invalid set literal tokens", tokens)
+
+    def dict_letter_literal_handle(self, tokens):
+        """Process dict literals with dict letters."""
+        dict_type, dict_code = tokens
+        if dict_type == "d":
+            return dict_code
+        elif dict_type in ("f", "fd"):
+            if dict_code in ("{}", "_coconut.dict()"):
+                return "_coconut_frozendict()"
+            return "_coconut_frozendict(" + dict_code + ")"
+        else:
+            raise CoconutInternalException("invalid dict type", dict_type)
 
     def stmt_lambdef_handle(self, original, loc, tokens):
         """Process multi-line lambdef statements."""
