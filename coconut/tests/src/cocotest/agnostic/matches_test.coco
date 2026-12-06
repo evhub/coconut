@@ -45,7 +45,8 @@ def matches_test() -> bool:
     assert {"a": 1} matches {"a": _} and {"b": 1} not matches {"a": _}
     assert Circle(1) matches Circle(_) and Square(1) not matches Circle(_)
     assert p matches Point(x=1, y=0) and p not matches Point(x=2, y=0)
-    assert 5 matches (int() as n) and 5 matches (int() and _ `isinstance` object)
+    # (not `isinstance` object, since object in Coconut code on Python 2 is Coconut's subclass of it)
+    assert 5 matches (int() as n) and 5 matches (int() and _ `isinstance` (int, float))
     assert 5 matches (1 or 5) and 6 not matches (1 or 5)
     assert None matches None and 0 not matches None
     assert [1] matches (| 1 |) and 1 matches _ `isinstance` int

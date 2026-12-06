@@ -351,13 +351,20 @@ def max(*args, **kwargs):
         return _coconut_py_max(*args, **kwargs)
 '''
 
+# (like the built-in dict's on Python 3.9+, copy and | give a dict, not a subclass, and | only takes dicts)
 _finish_dict_def = '''
+    def copy(self):
+        return _coconut_backport_dict(self)
     def __or__(self, other):
-        out = self.copy()
+        if not _coconut.isinstance(other, _coconut_py_dict):
+            return _coconut.NotImplemented
+        out = _coconut_backport_dict(self)
         out.update(other)
         return out
     def __ror__(self, other):
-        out = self.__class__(other)
+        if not _coconut.isinstance(other, _coconut_py_dict):
+            return _coconut.NotImplemented
+        out = _coconut_backport_dict(other)
         out.update(self)
         return out
     def __ior__(self, other):
@@ -368,7 +375,7 @@ class _coconut_dict_meta(type):
         return _coconut.isinstance(inst, _coconut_py_dict)
     def __subclasscheck__(cls, subcls):
         return _coconut.issubclass(subcls, _coconut_py_dict)
-dict = _coconut_dict_meta(py_str("dict"), _coconut_dict_base.__bases__, _coconut_dict_base.__dict__.copy())
+dict = _coconut_backport_dict = _coconut_dict_meta(py_str("dict"), _coconut_dict_base.__bases__, _coconut_dict_base.__dict__.copy())
 '''
 
 _below_py37_extras = '''from collections import OrderedDict as _coconut_OrderedDict
