@@ -100,6 +100,8 @@ def thread_safety_test() -> bool:
     @memoize(memoize.RECURSIVE)
     def rec_fib(n):
         calls()
+        # (without the cache, rec_fib(100) would never finish)
+        assert calls.count < 100000, "memoize(memoize.RECURSIVE) isn't caching"
         time.sleep(0)
         return n if n < 2 else rec_fib(n - 1) + rec_fib(n - 2)
     assert run_in_threads(ind => rec_fib(100 + ind)) == [rec_fib(100 + ind) for ind in range(NUM_THREADS)]

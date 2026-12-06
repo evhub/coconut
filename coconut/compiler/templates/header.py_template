@@ -2612,7 +2612,7 @@ def _coconut_memoize_helper(maxsize=None, typed=False):
                     key = (_coconut.tuple((x, _coconut_type(x)) for x in args), _coconut.tuple((k, _coconut_type(k), v, _coconut_type(v)) for k, v in kwargs.items()))
                 else:
                     key = (args, _coconut.tuple(kwargs.items()))
-                cache = local.__dict__.get("cache")
+                cache = _coconut.getattr(local, "cache", None)
                 if cache is not None:
                     got = cache.get(key, _coconut_sentinel)
                     if got is not _coconut_sentinel:

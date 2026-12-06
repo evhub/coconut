@@ -91,4 +91,10 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: make install
-      - run: make test-graalpy
+      # (running the tests normally takes about a minute, so if they're still running after ten, GraalPy prints
+      #  where every thread is and exits, rather than leaving the job to time out with no information)
+      - name: Run make test-graalpy
+        run: |
+          mkdir -p "$RUNNER_TEMP/graalpy_site"
+          printf '%s\n' 'import sys' 'if sys.implementation.name == "graalpy":' '    import faulthandler' '    faulthandler.dump_traceback_later(600, exit=True)' > "$RUNNER_TEMP/graalpy_site/sitecustomize.py"
+          PYTHONPATH="$RUNNER_TEMP/graalpy_site" make test-graalpy
