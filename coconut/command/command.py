@@ -1281,10 +1281,17 @@ class Command(object):
                         if unused_type_ignore_regex.search(diagnostic.get("message", ""))
                     ]
                     shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
+                    # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
+                    #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
+                    #  messages are only shown once)
+                    shown_msgs = set()
                     for diagnostic in diagnostics:
                         if unused_type_ignore_regex.search(diagnostic.get("message", "")) and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
                             continue
                         msg = self.format_type_checking_diagnostic(diagnostic, compiled_lines_cache)
+                        if msg in shown_msgs:
+                            continue
+                        shown_msgs.add(msg)
                         if diagnostic.get("severity") == "error":
                             logger.printerr(msg)
                             self.register_exit_code(errmsg="Pyright error")

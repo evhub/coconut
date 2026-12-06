@@ -772,6 +772,7 @@ al: List[P] = sorted(ps, key=(def (p) => p.x))
 am = ps |> map$(def (p) => p.y) |> list  # ERR
 an = def (x) => x + 1
 ao: int = an(1)
+ap = [1] |> map$(def (x) => x + undefined_name) |> list  # ERR  # NOQA
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
@@ -1916,6 +1917,9 @@ class TestShell(unittest.TestCase):
                 error_lines = set(int(ln) for ln in re.findall(r"sections_test\.coco:([0-9]+): error:", output))
                 expected_errors = set(i + 1 for i, line in enumerate(pyright_sections_snip.splitlines()) if "# ERR" in line)
                 assert error_lines == expected_errors, (error_lines, expected_errors, output)
+                # an error in a statement lambda's body is in both the lambda that type checkers see and the def, but it's only shown once
+                error_msgs = re.findall(r"sections_test\.coco:[0-9]+: error:.*", output)
+                assert len(error_msgs) == len(set(error_msgs)), output
             finally:
                 shutil.rmtree(pyright_dir)
 
