@@ -36,6 +36,7 @@ from coconut.constants import (
     stub_dir_names,
 )
 from coconut.util import python_module_argv
+from coconut.typecheck_messages import clean_message, mentions_internals
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.sourcemap import CompiledDocument
 
@@ -210,8 +211,9 @@ def parse_pyright_output(data, target, source, compiled):
     for pyright_diag in data.get("generalDiagnostics", []):
         if _canonical(pyright_diag.get("file", "")) != target_norm:
             continue
-        message = pyright_diag.get("message", "")
-        if "_coconut" in message or "__coconut__" in message:
+        # (messages about Coconut's internals that can't be put in terms of the Coconut code are left out)
+        message = clean_message(pyright_diag.get("message", ""))
+        if mentions_internals(message):
             continue
         start = pyright_diag.get("range", {}).get("start", {})
         mapped = doc.compiled_to_source(start.get("line", 0), start.get("character"))
@@ -290,8 +292,8 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
             path = os.path.join(cwd, path)
         if _canonical(path) != target_norm:
             continue
-        message = m.group("msg")
-        if "_coconut" in message or "__coconut__" in message:
+        message = clean_message(m.group("msg"))
+        if mentions_internals(message):
             continue
         cline = int(m.group("line")) - 1
         col = int(m.group("col")) - 1 if m.group("col") else None

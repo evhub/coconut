@@ -1132,7 +1132,8 @@ coconut tree.coco --pyright
 ```
 and Pyright will tell you exactly what's missing:
 ```
-tree.coco:7: error: Argument of type "UnhandledCaseDataVariants[Node]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"
+tree.coco:7: error: not every case data variant is handled (unhandled: Node) [reportArgumentType]
+    case def depth:
 ```
 (MyPy works too: install `coconut[mypy]` and pass `--mypy` instead.)
 That is, `depth` doesn't handle `Node`. Add the missing case,

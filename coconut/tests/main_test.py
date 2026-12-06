@@ -704,6 +704,21 @@ b: str = C().pair((1, "a"))  # ERR
 c: int = pair((1, "a")) + C().pair((1, "a"))
 '''
 
+# (type checkers' errors about these should be in terms of the Coconut code)
+type_checker_messages_snip = '''
+case data Shape:
+    case Circle(r: float)
+    case Square(s: float)
+
+def add(x: int, y: int) -> int = x + y
+case def area:
+    type(shape: Shape) -> float
+    case(Circle(r)) = r
+a: int = (.+1)
+b: int = (a=1, b="x")
+c: int = add$(?, 1)
+'''
+
 pyright_sections_snip = '''
 from typing import List, NamedTuple
 class P(NamedTuple):
@@ -1686,7 +1701,7 @@ class TestShell(unittest.TestCase):
                     if pyright:
                         type_checking_args = ["--pyright"]
                         # (Pyright reports other issues with the compiled pattern-matching code, so only look at ours)
-                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error: [^\n]*match_must"
+                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error: not every (?:case data variant|possible value) is handled"
                     else:
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         type_checking_args = ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")]
@@ -1710,6 +1725,9 @@ class TestShell(unittest.TestCase):
                 assert pure_error_lines == expected_pure_errors, (pure_error_lines, expected_pure_errors, pure_output)
                 pyright_error_lines, pyright_output = get_error_lines(pyright=True)
                 assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+                # the errors say what's unhandled, rather than talking about the checks Coconut generates
+                for checker_output in (output, pure_output, pyright_output):
+                    assert "(unhandled: " in checker_output and "match_must" not in checker_output and "Unhandled" not in checker_output, checker_output
             finally:
                 shutil.rmtree(exhaustiveness_dir)
 
@@ -1816,6 +1834,36 @@ class TestShell(unittest.TestCase):
                 )
             finally:
                 shutil.rmtree(pyright_dir)
+
+        def test_type_checker_messages(self):
+            messages_dir = tempfile.mkdtemp()
+            try:
+                messages_coco = os.path.join(messages_dir, "messages_test.coco")
+                with open(messages_coco, "w") as messages_file:
+                    messages_file.write(type_checker_messages_snip)
+                for type_checking_args in (
+                    ["--pyright"],
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    ["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")],
+                ):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", messages_coco, "--force", "--no-cache", "--target", "sys"] + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    # type checkers' errors talk about the Coconut code, not what it compiles to
+                    #  (and MyPy shows the Coconut source line, not the compiled line)
+                    for expected in (
+                        "messages_test.coco:7: error: not every case data variant is handled (unhandled: Square)",
+                        "(. + int)",
+                        "(a: int, b: str)",
+                        "partial[int]",
+                        "    a: int = (.+1)",
+                    ):
+                        assert expected in output, (type_checking_args, expected, output)
+                    assert "_coconut" not in output, (type_checking_args, output)
+            finally:
+                shutil.rmtree(messages_dir)
 
         def test_pyright_match_funcs(self):
             pyright_dir = tempfile.mkdtemp()

@@ -1861,6 +1861,52 @@ def test_parse_in_threads() -> bool:
     return True
 
 
+def test_typecheck_messages() -> bool:
+    from coconut.typecheck_messages import clean_message, mentions_internals
+    # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
+    for message, cleaned in (
+        ('Type "_coconut_complex_partial[int]" is not assignable to declared type "int"', 'Type "partial[int]" is not assignable to declared type "int"'),
+        (
+            'Type "_coconut_operator_section[_coconut_add_func, int]" is not assignable to declared type "int"\n  "_coconut_operator_section[_coconut_add_func, int]" is not assignable to "int"',
+            'Type "(. + int)" is not assignable to declared type "int"\n  "(. + int)" is not assignable to "int"',
+        ),
+        ('"_coconut_left_section[_coconut_lt_func, list[int]]"', '"(list[int] < .)"'),
+        ('"_coconut_operator_section[_coconut_contains_func, int]"', '"_coconut_operator_section[_coconut_contains_func, int]"'),
+        ('Type "(_coconut_obj: Unknown) -> Unknown"', 'Type "(obj: Unknown) -> Unknown"'),
+        ('"_coconut_itemgetter_0" and "_coconut_itemgetter_neg_1" and "_coconut_itemgetter[str]"', '"(.[0])" and "(.[-1])" and "itemgetter[str]"'),
+        ('Type "_coconut_mul_func" and "_coconut.operator._coconut_minus_func"', 'Type "(*)" and "(-)"'),
+        ('"Overload[(_x: _T@_coconut_comma_op) -> Tuple[_T@_coconut_comma_op]]"', '"Overload[(_x: _T) -> Tuple[_T]]"'),
+        ('"_coconut_anon_namedtuple_1a_4b_c2[int, list[str]]" and "_coconut_anon_namedtuple_1x"', '"(a: int, b_c2: list[str])" and "(x)"'),
+        ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
+        ('Argument 1 to "_coconut_base_compose" has incompatible type', "Argument 1 to function composition has incompatible type"),
+        ('Property "x" defined in "Point@base1" is read-only  [misc]', 'Property "x" defined in "Point" is read-only  [misc]'),
+        # (the exhaustiveness checks are rewritten entirely, including the explanation after the first line)
+        (
+            'Argument of type "UnhandledCaseDataVariants[Square | Rect]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"\n  "UnhandledCaseDataVariants[Square | Rect]" is not assignable to "ExhaustiveMatch"',
+            "not every case data variant is handled (unhandled: Square | Rect)",
+        ),
+        (
+            'Argument 1 to "match_must_handle_case_data" has incompatible type "UnhandledCaseDataVariants[Leaf[int]]"; expected "ExhaustiveMatch" [arg-type]',
+            "not every case data variant is handled (unhandled: Leaf[int])  [arg-type]",
+        ),
+        (
+            'Argument of type "str" cannot be assigned to parameter "unhandled" of type "NoReturn" in function "match_must_be_total"\n  Type "str" is not assignable to type "NoReturn"',
+            "not every possible value is handled, but this match must be total (unhandled: str)",
+        ),
+        (
+            'Argument 1 to "match_must_be_total" has incompatible type\n"int | str"; expected "Never"',
+            "not every possible value is handled, but this match must be total (unhandled: int | str)",
+        ),
+        # (anything else is left alone)
+        ('Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"', 'Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"'),
+        ('"is_coconut_file" is not defined', '"is_coconut_file" is not defined'),
+    ):
+        assert clean_message(message) == cleaned, (message, clean_message(message), cleaned)
+    assert mentions_internals('"_coconut_case_def_exhaustiveness_check_0"') and mentions_internals('Import "__coconut__" could not be resolved')
+    assert not mentions_internals('"is_coconut_file" is not defined') and not mentions_internals(clean_message('"_coconut_partial[int]"'))
+    return True
+
+
 def test_extras() -> bool:
     if NUMPY:
         assert test_numpy() is True
@@ -1877,6 +1923,7 @@ def test_extras() -> bool:
     assert test_doctest() is True
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True
+    assert test_typecheck_messages() is True
     # everything after here uses incremental parsing, so it must come last
     print(".", end="")
     assert test_incremental() is True  # .....

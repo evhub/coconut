@@ -1,0 +1,302 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Evan Hubinger, Claude
+License: Apache 2.0
+Description: Rewrites type checkers' messages about compiled Coconut code so that they
+talk about what the Coconut code says rather than the internals it compiles to (e.g.
+"(. + int)" rather than "_coconut_operator_section[_coconut_add_func, int]"). Other than
+coconut.root, it uses only the standard library, so that other tools (e.g. editor plugins) can copy it.
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import re
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# the operators of the operator function classes in Coconut's stubs (_coconut_<name>_func)
+op_func_symbols = {
+    "add": "+",
+    "minus": "-",
+    "sub": "-",
+    "mul": "*",
+    "truediv": "/",
+    "floordiv": "//",
+    "mod": "%",
+    "pow": "**",
+    "matmul": "@",
+    "and": "&",
+    "or": "|",
+    "xor": "^",
+    "lshift": "<<",
+    "rshift": ">>",
+    "lt": "<",
+    "gt": ">",
+    "le": "<=",
+    "ge": ">=",
+    "eq": "==",
+    "ne": "!=",
+}
+
+# Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
+builtin_names = (
+    "map",
+    "zip",
+    "zip_longest",
+    "filter",
+    "reversed",
+    "enumerate",
+    "count",
+    "range",
+    "cycle",
+    "flatten",
+    "reiterable",
+    "scan",
+    "starmap",
+    "multiset",
+    "groupsof",
+    "windowsof",
+    "tee",
+    "cartesian_product",
+    "lift",
+    "ident",
+    "fmap",
+    "super",
+    "type",
+    "py_str",
+    "frozendict",
+    "mapreduce",
+    "collectby",
+    "Expected",
+    "MatchError",
+    "CoconutWarning",
+)
+
+# other names that compiled code and Coconut's stubs use, and what to call them instead
+renamed_names = {
+    "_coconut_partial": "partial",
+    "_coconut_complex_partial": "partial",
+    "_coconut_comma_op": "(,)",
+    "_coconut_updater": "update section",
+    "_coconut_lru_cache_wrapper": "_lru_cache_wrapper",
+    "_coconut_base_compose": "compose",
+    "_coconut_map_using_processes": "process_map",
+    "_coconut_map_using_threads": "thread_map",
+    "_coconut_itemgetter": "itemgetter",
+    # (the argument of attribute and method sections like (.attr) and (.method()))
+    "_coconut_obj": "obj",
+}
+
+# matches anything that refers to Coconut's internals
+internal_name_regex = re.compile(r"(?<![\w.])_{1,2}coconut")
+
+# the module prefixes of internal names, e.g. _coconut.operator.add or __coconut__._coconut_partial
+internal_module_regex = re.compile(r"(?<![\w.])(?:__coconut__|__coconut|_coconut)\.(?:(?:typing|operator|collections|abc|itertools|functools|builtins)\.)*")
+
+# Pyright's names for type variables include the scope they're from (e.g. _T@_coconut_comma_op),
+#  and MyPy's names for the NamedTuple bases of data types include their position (e.g. Point@base1)
+internal_scope_regex = re.compile(r"(?<![\w.])(\w+)@(?:_coconut\w*|base\d+)\b")
+
+section_regex = re.compile(r"(?<![\w.])_coconut_(operator|left)_section\[")
+itemgetter_regex = re.compile(r"(?<![\w.])_coconut_itemgetter_(neg_)?(\d+)\b")
+op_func_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_func\b")
+anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\w+?)+)(?=\W|$)(\[)?")
+builtin_regex = re.compile(r"(?<![\w.])_coconut_(" + "|".join(builtin_names) + r"|Supports\w+)\b")
+renamed_regex = re.compile(r"(?<![\w.])(" + "|".join(sorted(renamed_names, key=len, reverse=True)) + r")\b")
+quoted_compose_regex = re.compile(r'"_coconut_base_compose"')
+
+# the checks that Coconut generates for type checkers to make sure that pattern-matching
+#  handles everything it has to (see coconut/compiler/exhaustiveness.py), as Pyright and MyPy report them
+case_data_check_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "UnhandledCaseDataVariants\[(?P<unhandled>.*?)\]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"'),
+    # MyPy
+    re.compile(r'^Argument 1 to "match_must_handle_case_data" has incompatible type\s+"UnhandledCaseDataVariants\[(?P<unhandled>.*?)\]";\s+expected\s+"ExhaustiveMatch"'),
+)
+case_data_check_message = "not every case data variant is handled (unhandled: {unhandled})"
+total_check_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "(?P<unhandled>.*?)" cannot be assigned to parameter "unhandled" of type "(?:NoReturn|Never)" in function "match_must_be_total"'),
+    # MyPy
+    re.compile(r'^Argument 1 to "match_must_be_total" has incompatible type\s+"(?P<unhandled>.*?)";\s+expected\s+"(?:NoReturn|Never)"'),
+)
+total_check_message = "not every possible value is handled, but this match must be total (unhandled: {unhandled})"
+
+# what MyPy messages end with after the message itself (e.g. "  [arg-type]")
+mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
+
+# -----------------------------------------------------------------------------------------------------------------------
+# UTILITIES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def mentions_internals(message):
+    """Whether a type checker's message still refers to Coconut's internals."""
+    return internal_name_regex.search(message) is not None
+
+
+def split_bracketed(text, start):
+    """Split the comma-separated contents of the brackets that open right before text[start]
+    into their top-level items, returning (items, index after the closing bracket), or (None, start)."""
+    items = []
+    depth = 0
+    item_start = start
+    i = start
+    while i < len(text):
+        c = text[i]
+        if c in "[(":
+            depth += 1
+        elif c in "])":
+            if depth == 0:
+                if c != "]":
+                    return None, start
+                items.append(text[item_start:i].strip())
+                return items, i + 1
+            depth -= 1
+        elif c == "," and depth == 0:
+            items.append(text[item_start:i].strip())
+            item_start = i + 1
+        elif c == "\n":
+            return None, start
+        i += 1
+    return None, start
+
+
+def decode_anon_namedtuple_fields(encoded_fields):
+    """Get the fields of an anonymous namedtuple from the end of its type's name, written as
+    _<length><name> for each field (see anon_namedtuple_type_name in coconut/compiler/util.py), or None."""
+    fields = []
+    i = 0
+    while i < len(encoded_fields):
+        if encoded_fields[i] != "_":
+            return None
+        start = j = i + 1
+        while j < len(encoded_fields) and encoded_fields[j].isdigit():
+            j += 1
+        if j == start:
+            return None
+        end = j + int(encoded_fields[start:j])
+        if end > len(encoded_fields):
+            return None
+        fields.append(encoded_fields[j:end])
+        i = end
+    return fields
+
+
+def rewrite_generics(message, regex, render):
+    """Rewrite each match of regex (which ends with an open bracket) and the bracketed type arguments
+    after it with render(match, type arguments), unless render returns None."""
+    pieces = []
+    last = 0
+    for match in regex.finditer(message):
+        if match.start() < last:
+            continue
+        type_args, end = split_bracketed(message, match.end())
+        if type_args is None:
+            continue
+        rendered = render(match, type_args)
+        if rendered is None:
+            continue
+        pieces.append(message[last:match.start()])
+        pieces.append(rendered)
+        last = end
+    pieces.append(message[last:])
+    return "".join(pieces)
+
+
+def render_section(match, type_args):
+    """Render an operator section type like _coconut_operator_section[_coconut_add_func, int] as (. + int)."""
+    if len(type_args) != 2:
+        return None
+    func, operand = type_args
+    op_match = op_func_regex.match(func)
+    if not op_match or op_match.end() != len(func) or op_match.group(1) not in op_func_symbols:
+        return None
+    op = op_func_symbols[op_match.group(1)]
+    if match.group(1) == "left":
+        return "(" + operand + " " + op + " .)"
+    else:
+        return "(. " + op + " " + operand + ")"
+
+
+def rewrite_anon_namedtuples(message):
+    """Rewrite anonymous namedtuple types into what they'd look like in Coconut."""
+    pieces = []
+    last = 0
+    for match in anon_namedtuple_regex.finditer(message):
+        if match.start() < last:
+            continue
+        fields = decode_anon_namedtuple_fields(match.group(1))
+        if fields is None:
+            continue
+        end = match.end()
+        if match.group(2):
+            type_args, end = split_bracketed(message, match.end())
+            if type_args is None or len(type_args) != len(fields):
+                continue
+            rendered = "(" + ", ".join(field + ": " + type_arg for field, type_arg in zip(fields, type_args)) + ")"
+        else:
+            rendered = "(" + ", ".join(fields) + ")"
+        pieces.append(message[last:match.start()])
+        pieces.append(rendered)
+        last = end
+    pieces.append(message[last:])
+    return "".join(pieces)
+
+
+def rewrite_check_message(message):
+    """Rewrite the messages of the type-checker-only exhaustiveness checks that Coconut generates, or return None."""
+    first_line, newline, rest = message.partition("\n")
+    for regexes, new_message in (
+        (case_data_check_regexes, case_data_check_message),
+        (total_check_regexes, total_check_message),
+    ):
+        for regex in regexes:
+            # (MyPy wraps its messages with --pretty, so this also looks past the first line)
+            match = regex.match(first_line) or regex.match(message)
+            if match:
+                code_match = mypy_error_code_regex.search(message)
+                return new_message.format(unhandled=match.group("unhandled")) + ("  " + code_match.group(0).strip() if code_match else "")
+    return None
+
+# -----------------------------------------------------------------------------------------------------------------------
+# MAIN:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def clean_message(message):
+    """Rewrite a Pyright or MyPy message about compiled Coconut code to not refer to Coconut's internals where possible.
+
+    Pyright messages can have more lines that explain the first; a rewritten exhaustiveness check
+    replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
+    if not mentions_internals(message) and "@base" not in message and "match_must_" not in message:
+        return message
+
+    check_message = rewrite_check_message(message)
+    if check_message is not None:
+        return check_message
+
+    message = internal_module_regex.sub("", message)
+    message = internal_scope_regex.sub(r"\1", message)
+    message = rewrite_generics(message, section_regex, render_section)
+    message = rewrite_anon_namedtuples(message)
+    message = itemgetter_regex.sub(lambda m: "(.[" + ("-" if m.group(1) else "") + m.group(2) + "])", message)
+    message = op_func_regex.sub(lambda m: "(" + op_func_symbols[m.group(1)] + ")" if m.group(1) in op_func_symbols else m.group(0), message)
+    message = quoted_compose_regex.sub("function composition", message)
+    message = builtin_regex.sub(r"\1", message)
+    message = renamed_regex.sub(lambda m: renamed_names[m.group(1)], message)
+    return message

@@ -127,12 +127,16 @@ from coconut.compiler.util import (
 from coconut.compiler.header import gethash
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
+from coconut.typecheck_messages import clean_message
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
 
 # matches ANSI color codes
 ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
+
+# matches where the message starts in a MyPy error line (after the location and severity)
+mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
 
 # matches type checkers' reports of unused type: ignore comments
 unused_type_ignore_regex = re.compile(r'(?:Unused|Unnecessary)\s+"(?:#\s+)?type:\s+ignore(?:\[[^\]]*\])?"\s+comment')
@@ -1164,6 +1168,8 @@ class Command(object):
                         unused_ignore_reports.append((location.group("path"), int(location.group("ln")) - 1, line))
                         continue
                     line = self.map_mypy_line(line, compiled_lines_cache)
+                else:  # interpreter
+                    line = "\n".join(self.clean_mypy_message(line.split("\n")))
                 logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                 if line.startswith(mypy_silent_err_prefixes):
                     if code is None:  # file
@@ -1300,30 +1306,65 @@ class Command(object):
             return None, None
         return source_path, coconut_ln
 
+    def mypy_message_end(self, msg_lines):
+        """Get the index of the last line of the message in the lines of a MyPy output line, before any code snippet."""
+        # (with --pretty, the message is wrapped, and followed by an indented snippet of the offending code)
+        end_of_msg_ind = 0
+        while end_of_msg_ind + 1 < len(msg_lines) and not ansii_escape_regex.sub("", msg_lines[end_of_msg_ind + 1])[:1].isspace():
+            end_of_msg_ind += 1
+        return end_of_msg_ind
+
+    def clean_mypy_message(self, msg_lines):
+        """Rewrite the message in the lines of a MyPy output line so that it doesn't refer to Coconut's internals."""
+        end_of_msg_ind = self.mypy_message_end(msg_lines)
+        # (unwrapped, since a rewritten message can't keep MyPy's wrapping, or colors)
+        msg = " ".join(ansii_escape_regex.sub("", msg_line).strip() for msg_line in msg_lines[:end_of_msg_ind + 1])
+        start_match = mypy_message_start_regex.search(msg)
+        if not start_match:
+            return msg_lines
+        new_msg = clean_message(msg[start_match.end():])
+        if new_msg == msg[start_match.end():]:
+            return msg_lines
+        return [msg[:start_match.end()] + new_msg] + msg_lines[end_of_msg_ind + 1:]
+
+    def source_lines_for(self, source_path, compiled_lines_cache):
+        """Get the lines of the given Coconut source file (cached in compiled_lines_cache)."""
+        key = ("source", source_path)
+        if key not in compiled_lines_cache:
+            try:
+                with univ_open(source_path, "r") as source_file:
+                    compiled_lines_cache[key] = source_file.read().splitlines()
+            except IOError:
+                compiled_lines_cache[key] = []
+        return compiled_lines_cache[key]
+
     def map_mypy_line(self, line, compiled_lines_cache):
-        """Rewrite the location at the start of a MyPy output line to point to the Coconut source if possible."""
+        """Rewrite a MyPy output line to point to the Coconut source if possible, and to not refer to Coconut's internals."""
         # MyPy messages can span multiple lines (with --pretty, the message is wrapped
         #  and followed by an indented snippet of the offending code), but the
         #  location is always at the start of the first line
-        msg_lines = line.split("\n")
+        msg_lines = self.clean_mypy_message(line.split("\n"))
         match = mypy_location_regex.match(msg_lines[0])
         if not match:
-            return line
+            return "\n".join(msg_lines)
         compiled_path, ln = match.group("path"), int(match.group("ln"))
         source_path, coconut_ln = self.coconut_location_for(compiled_path, ln - 1, compiled_lines_cache)
         if coconut_ln is None:
-            return line
+            return "\n".join(msg_lines)
         msg_lines[0] = "{color}{source}:{coconut_ln}{rest}".format(
             color=match.group("color"),
             source=showpath(source_path),
             coconut_ln=coconut_ln,
             rest=match.group("rest"),
         )
-        # put the compiled location at the end of the message, before any code snippet
-        end_of_msg_ind = 0
-        while end_of_msg_ind + 1 < len(msg_lines) and not ansii_escape_regex.sub("", msg_lines[end_of_msg_ind + 1])[:1].isspace():
-            end_of_msg_ind += 1
+        # put the compiled location at the end of the message, and show the Coconut source
+        #  line rather than the snippet of compiled code
+        end_of_msg_ind = self.mypy_message_end(msg_lines)
         msg_lines[end_of_msg_ind] += " (compiled: {compiled}:{ln})".format(compiled=compiled_path, ln=ln)
+        if end_of_msg_ind + 1 < len(msg_lines):
+            source_lines = self.source_lines_for(source_path, compiled_lines_cache)
+            if 1 <= coconut_ln <= len(source_lines):
+                msg_lines[end_of_msg_ind + 1:] = ["    " + source_lines[coconut_ln - 1].strip()]
         return "\n".join(msg_lines)
 
     def format_type_checking_diagnostic(self, diagnostic, compiled_lines_cache):
@@ -1333,7 +1374,7 @@ class Command(object):
         line_ind = start.get("line", 0)
         col_ind = start.get("character", 0)
         severity = diagnostic.get("severity", "error")
-        message = diagnostic.get("message", "").rstrip()
+        message = clean_message(diagnostic.get("message", "").rstrip())
         rule = diagnostic.get("rule")
         if rule:
             message += " [" + rule + "]"
@@ -1353,11 +1394,7 @@ class Command(object):
             severity=severity,
             message=message,
         )
-        try:
-            with univ_open(source_path, "r") as source_file:
-                source_lines = source_file.read().splitlines()
-        except IOError:
-            source_lines = []
+        source_lines = self.source_lines_for(source_path, compiled_lines_cache)
         if 1 <= coconut_ln <= len(source_lines):
             msg += "\n    " + source_lines[coconut_ln - 1].strip()
         return msg

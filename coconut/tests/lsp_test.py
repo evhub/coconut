@@ -853,6 +853,16 @@ def test_cli_check_pyright(tmp_path):
     assert code == 1 and ':1:24: error: Type "int" is not assignable to return type "str"' in out, out + err
 
 
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_internals(tmp_path, checker):
+    # errors that mention Coconut's internals are put in terms of the Coconut code, rather than left out
+    pytest.importorskip(checker)
+    path = tmp_path / "sections.coco"
+    path.write_text("x: int = (.+1)\n")
+    code, out, err = run_cli("check", str(path), "--" + checker)
+    assert code == 1 and ":1:" in out and "(. + int)" in out and "_coconut" not in out, out + err
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # UNIT TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
