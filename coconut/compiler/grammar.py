@@ -3447,8 +3447,6 @@ class Grammar(object):
 
         just_a_string = StartOfStrGrammar(string_atom + end_marker)
 
-        end_of_line = end_marker | Literal("\n") | pound
-
         unsafe_equals = Literal("=")
 
         parse_err_msg = StartOfStrGrammar(
@@ -3464,7 +3462,6 @@ class Grammar(object):
             )
             | fixto(Optional(keyword("if") + skip_to_in_line(unsafe_equals)) + equals, "misplaced assignment (maybe should be '==')")
             | fixto(keyword("def"), "invalid function definition")
-            | fixto(end_of_line, "misplaced newline (maybe missing ':')")
         )
 
         start_f_str_regex = compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")

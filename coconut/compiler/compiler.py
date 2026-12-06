@@ -193,6 +193,10 @@ from coconut.compiler.grammar import (
     ImplicitPartialResult,
     plain_name_regex,
 )
+from coconut.compiler.parse_errors import (
+    diagnose_parse_error,
+    get_ln_func,
+)
 from coconut.compiler.util import (
     defined_before_use,
     anchor_col,
@@ -1674,6 +1678,7 @@ class Compiler(Grammar, pickleable_obj):
         """Generate an error of the specified type."""
         logger.log_loc("raw_loc", original, loc)
         logger.log_loc("raw_endpoint", original, endpoint)
+        raw_loc = loc
 
         # move loc back to end of most recent actual text
         loc = move_loc_to_non_whitespace(original, loc)
@@ -1681,6 +1686,7 @@ class Compiler(Grammar, pickleable_obj):
 
         # get endpoint
         startpoint = None
+        highest_parse_loc = None
         if endpoint is None:
             endpoint = reformat
         if endpoint is False:
@@ -1694,6 +1700,7 @@ class Compiler(Grammar, pickleable_obj):
                     raw_endpoint = get_highest_parse_loc(self.remaining_original)
                     endpoint = startpoint + raw_endpoint
                 logger.log_loc("highest_parse_loc", original, endpoint)
+                highest_parse_loc = endpoint
             endpoint = clip(
                 move_endpt_to_non_whitespace(original, endpoint, backwards=True),
                 min=loc,
@@ -1705,7 +1712,18 @@ class Compiler(Grammar, pickleable_obj):
             startpoint = move_loc_to_non_whitespace(original, startpoint)
             logger.log_loc("startpoint", original, startpoint)
 
-        # determine possible causes
+        # explain the error if we can, or else determine possible causes
+        if include_causes and message is None and highest_parse_loc is not None:
+            diagnosis = self.diagnose_parse_err(original, max(raw_loc, highest_parse_loc))
+            if diagnosis is not None:
+                message, diagnosis_loc = diagnosis
+                include_causes = False
+                # point at the line the error is about
+                if diagnosis_loc is not None:
+                    loc = endpoint = diagnosis_loc
+                    startpoint = None
+                    if ln is not None and self.outer_ln is None:
+                        ln = self.adjust(lineno(loc, original))
         if include_causes:
             self.internal_assert(extra is None, original, loc, "make_err cannot include causes with extra")
             causes = dictset()
@@ -1819,6 +1837,15 @@ class Compiler(Grammar, pickleable_obj):
         """Make a CoconutSyntaxError from a CoconutDeferredSyntaxError."""
         msg, loc = err.args
         return self.make_err(CoconutSyntaxError, msg, original, loc, endpoint=not after_parsing)
+
+    def diagnose_parse_err(self, original, endpoint):
+        """Say what's likely wrong when parsing original got no further than endpoint, or return None."""
+        try:
+            return diagnose_parse_error(original, clip(endpoint, max=len(original)), get_ln_func(self.adjust, original))
+        except Exception:
+            # (a bug here shouldn't hide the actual parse error)
+            logger.log_exc()
+            return None
 
     def make_parse_err(self, err, msg=None, include_ln=True, **kwargs):
         """Make a CoconutParseError from a ParseBaseException."""

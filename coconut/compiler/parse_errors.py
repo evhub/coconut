@@ -1,0 +1,371 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Evan Hubinger, Claude
+License: Apache 2.0
+Description: Explains why parsing failed, for the messages of CoconutParseErrors.
+
+The compiler parses in one pass, without an error-recovering parser, so when parsing fails, all it
+knows is the furthest point that the parser reached. diagnose_parse_error looks at the processed
+source around that point (where strings and comments have been replaced with holds and indentation
+with markers) for the common mistakes that end up there, such as a missing ':', a missing
+indented block, a binary operator with nothing after it, or an operator from another language.
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from coconut.root import *  # NOQA
+
+import re
+import difflib
+
+from coconut.constants import (
+    openindent,
+    closeindent,
+    strwrapper,
+    unwrapper,
+)
+from coconut.compiler.util import lineno
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+indent_chars = openindent + closeindent
+
+# a comment hold at the end of a line
+comment_hold_re = re.compile(r"[ \t]*#\d+" + unwrapper + r"[ \t]*\Z")
+
+# operators that need an expression after them (longest first, so the longest match wins)
+operand_ops = tuple(sorted((
+    "|>", "|*>", "|**>", "<|", "<*|", "<**|", "|?>", "|?*>", "|?**>", "<?|", "<*?|", "<**?|",
+    "..", "..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..",
+    "->", "=>", "::", "??", "&:", ":=",
+    "+", "-", "*", "/", "//", "%", "@", "**", "<<", ">>", "&", "|", "^", "~",
+    "<", ">", "<=", ">=", "==", "!=",
+    "=", "+=", "-=", "*=", "/=", "//=", "%=", "@=", "**=", "<<=", ">>=", "&=", "|=", "^=", "??=", "|>=", "::=", "..=",
+), key=len, reverse=True))
+
+# keywords that need an expression after them
+operand_keywords = (
+    "and", "or", "not", "in", "is", "if", "else", "lambda", "await", "assert", "del", "matches",
+    "elif", "while", "for", "with", "from", "import", "as",
+)
+operand_keyword_at_end_re = re.compile(r"(?:^|[^\w.])(" + "|".join(operand_keywords) + r")\Z", re.U)
+operand_keyword_before_colon_re = re.compile(
+    r"(?:^|[^\w.])(" + "|".join(k for k in operand_keywords if k not in ("else", "lambda")) + r")\Z",
+    re.U,
+)
+
+# what can't start an expression (so an operator right before it is missing its operand)
+no_operand_re = re.compile(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
+
+# keywords that start statements, for suggesting fixes to misspelled ones (most common first, to break ties)
+statement_keywords = (
+    "def", "class", "return", "import", "from", "assert", "if", "elif", "else", "for", "while", "with", "try",
+    "except", "finally", "raise", "match", "case", "data", "yield", "lambda", "pass", "break", "continue", "del",
+    "global", "nonlocal", "async", "await", "where", "operator",
+)
+min_keyword_similarity = 0.75
+
+# keywords that can never be names
+hard_keywords = (
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except",
+    "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass",
+    "raise", "return", "try", "while", "with", "yield",
+)
+hard_keyword_at_end_re = re.compile(r"(?:^|[(,]|[^\w.])(" + "|".join(hard_keywords) + r")[ \t]*\Z", re.U)
+hard_keyword_assign_re = re.compile(r"(" + "|".join(hard_keywords) + r")[ \t]*=(?!=)")
+
+# keywords that can't start an expression (unlike not, lambda, await, and yield)
+non_expr_keywords = tuple(k for k in hard_keywords if k not in ("not", "lambda", "await", "yield", "async"))
+
+# where a name (or an expression) has to go
+name_position_re = re.compile(
+    r"(?:[=(\[{,.:]|(?:^|[^\w])(?:import|def|class|as|global|nonlocal|del|return)|"
+    + "|".join(re.escape(op) for op in operand_ops)
+    + r")[ \t\x0c]*\Z",
+    re.U,
+)
+
+# where a prefix operator (like not) can go
+prefix_position_re = re.compile(r"(?:[=(\[{,:]|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert))[ \t]*\Z", re.U)
+
+# the keywords that start blocks
+block_keywords = (
+    "if", "elif", "else", "while", "for", "def", "class", "with", "try", "except", "finally",
+    "match", "case", "cases", "data", "where", "addpattern", "copyclosure", "yield",
+)
+block_keyword_re = re.compile(r"(?:async[ \t]+)?(" + "|".join(block_keywords) + r")\b")
+
+# block keywords that can start a line that doesn't end in ':' (e.g. data Point(x, y), case def f(0) = 1)
+colonless_block_keywords = ("data", "match", "case", "yield", "addpattern", "copyclosure")
+
+# what each block that has to come right after another block needs to come after
+follow_block_needs = {
+    "else": "an 'if', 'for', 'while', 'try', or 'match' block",
+    "elif": "an 'if' block",
+    "except": "a 'try' block",
+    "finally": "a 'try' block",
+}
+follow_block_re = re.compile(r"(" + "|".join(follow_block_needs) + r")\b")
+
+name_or_close_re = r"([^\W\d]\w*|[)\]])"
+implicit_string_arg_re = re.compile(name_or_close_re + r"[ \t]+\Z", re.U)
+incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
+first_word_re = re.compile(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
+
+# -----------------------------------------------------------------------------------------------------------------------
+# UTILITIES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def strip_line(line):
+    """Strip indentation markers and leading whitespace from a processed line."""
+    return line.lstrip(indent_chars + " \t")
+
+
+def strip_comment(line):
+    """Strip a trailing comment hold and whitespace from a processed line."""
+    return comment_hold_re.sub("", line).rstrip()
+
+
+def line_bounds(original, loc):
+    """Get the start and end indices of the line containing loc."""
+    start = original.rfind("\n", 0, loc) + 1
+    end = original.find("\n", loc)
+    if end == -1:
+        end = len(original)
+    return start, end
+
+
+def indentation_of(line):
+    """Get the width of a processed line's indentation."""
+    line = line.lstrip(indent_chars)
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def previous_lines(original, loc):
+    """Yield (start index, line) for each non-blank line before the line containing loc, last first."""
+    start, _ = line_bounds(original, loc)
+    while start > 0:
+        prev_start = original.rfind("\n", 0, start - 1) + 1
+        line = original[prev_start:start - 1]
+        if strip_comment(strip_line(line)):
+            yield prev_start, line
+        start = prev_start
+
+
+def block_keyword_of(line):
+    """Get the keyword a processed line's block starts with, if any."""
+    match = block_keyword_re.match(strip_line(line))
+    return match.group(1) if match else None
+
+
+def missing_operand_message(text):
+    """If text ends with an operator or keyword that needs an expression after it, say so."""
+    for op in operand_ops:
+        # (| starts a lazy list, so it isn't the | operator)
+        if text.endswith(op) and not (op == "|" and text.endswith("(|")):
+            return "expected an expression after '" + op + "'"
+    kwd_match = operand_keyword_at_end_re.search(text)
+    if kwd_match:
+        kwd = kwd_match.group(1)
+        if kwd == "import":
+            return "expected something to import after 'import'"
+        if kwd == "from":
+            return "expected a module after 'from'"
+        if kwd == "as":
+            return "expected a name after 'as'"
+        return "expected an expression after '" + kwd + "'"
+    return None
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# DIAGNOSIS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def diagnose_parse_error(original, endpoint, get_ln):
+    """Say what's likely wrong when parsing the processed source original got no further than endpoint.
+
+    Returns (message, loc), where loc is where the error should point (or None to keep pointing
+    where the parser failed), or None if nothing in particular looks wrong. get_ln converts an
+    index into original into a line number for messages.
+    """
+    line_start, line_end = line_bounds(original, endpoint)
+    full_line = original[line_start:line_end]
+    line_text_start = line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t"))
+    # point at the start of the line for errors about the line as a whole (if it has anything on it)
+    line_loc = line_text_start if line_text_start < line_end else None
+    message = diagnose_parse_error_message(original, endpoint, get_ln)
+    if message is None:
+        return None
+    message, about_line = message
+    return message, line_loc if about_line else None
+
+
+def diagnose_parse_error_message(original, endpoint, get_ln):
+    """Get (message, whether the message is about the line as a whole) for diagnose_parse_error, or None."""
+    before = original[:endpoint]
+    after = original[endpoint:]
+    line_start, line_end = line_bounds(original, endpoint)
+    full_line = original[line_start:line_end]
+    line_before = strip_line(original[line_start:endpoint])
+    stripped_before = before.rstrip(" \t\x0c")
+    stripped_after = after.lstrip(" \t\x0c")
+
+    # keywords used as names
+    word_before = re.search(r"\w*\Z", before, re.U).group(0)
+    word_after = re.match(r"\w*", after, re.U).group(0)
+    word = word_before + word_after
+    before_word = before[:len(before) - len(word_before)]
+    if word_after and word in non_expr_keywords and name_position_re.search(before_word):
+        if re.search(r"(?:->|=>)[ \t]*\Z", before_word) and word not in ("if", "in", "is", "and", "or", "else", "for", "as"):
+            return ("'" + word + "' starts a statement, so it needs a statement lambda ('def (args) -> ...')", False)
+        return ("'" + word + "' is a keyword, so it can't be used as a name", False)
+    kwd_match = hard_keyword_at_end_re.search(stripped_before)
+    if kwd_match and re.match(r"[ \t]*=(?!=)", after):
+        return ("'" + kwd_match.group(1) + "' is a keyword, so it can't be used as a name", False)
+    kwd_match = hard_keyword_assign_re.match(line_before)
+    if kwd_match:
+        return ("'" + kwd_match.group(1) + "' is a keyword, so it can't be used as a name", False)
+
+    # operators from other languages
+    if stripped_before.endswith("&") and after.startswith("&"):
+        return ("use 'and' instead of '&&'", False)
+    if stripped_before.endswith("|") and after.startswith("|"):
+        return ("use 'or' instead of '||'", False)
+    if re.match(r"![\w(]", stripped_after, re.U) and (not line_before.strip() or prefix_position_re.search(stripped_before)):
+        return ("use 'not' instead of '!'", False)
+    if stripped_before.endswith("==") and after.startswith("="):
+        return ("use '==' (or 'is') instead of '==='", False)
+    incdec_match = incdec_re.search(stripped_before)
+    if incdec_match and no_operand_re.match(after):
+        target = incdec_match.group(1) if incdec_match.group(1)[0] not in ")]" else "x"
+        op = incdec_match.group(2)[0]
+        return ("use '" + target + " " + op + "= 1' instead of '" + target + op + op + "'", False)
+    if re.search(r"(?:^|[^\w])else[ \t]+\Z", line_before, re.U) and re.match(r"if\b", stripped_after):
+        return ("use 'elif' instead of 'else if'", False)
+    if stripped_after.startswith(("->", "=>")) and re.search(r"\blambda\b(?!.*:)", line_before):
+        return ("use either 'lambda x: ...' or 'x -> ...' (or 'x => ...'), not both", False)
+
+    # misspelled keywords at the start of the line
+    first_word_match = first_word_re.match(strip_line(full_line))
+    if first_word_match:
+        first_word = first_word_match.group(1)
+        if first_word not in hard_keywords and first_word not in statement_keywords:
+            scored = sorted(
+                (
+                    (difflib.SequenceMatcher(None, first_word, kwd).ratio(), -i, kwd)
+                    for i, kwd in enumerate(statement_keywords)
+                ),
+                reverse=True,
+            )
+            close = [kwd for ratio, _, kwd in scored if ratio >= min_keyword_similarity][:2]
+            if close:
+                return ("did you mean " + " or ".join("'" + kwd + "'" for kwd in close) + "?", False)
+
+    # strings in implicit function application
+    if stripped_after.startswith(strwrapper):
+        func_match = implicit_string_arg_re.search(before)
+        if func_match:
+            func = func_match.group(1)
+            if func[0] in ")]":
+                return ("strings can't be arguments in implicit function application (call the function with parentheses instead)", False)
+            return ("strings can't be arguments in implicit function application (use '" + func + "(...)' instead)", False)
+
+    # missing operands
+    if no_operand_re.match(after):
+        if stripped_before.endswith(",") and stripped_after.startswith(","):
+            return ("expected an expression between ',' and ','", False)
+        if line_before.rstrip(" \t") == "@":
+            return ("expected a decorator after '@'", False)
+        message = missing_operand_message(stripped_before)
+        if message is not None:
+            return message, False
+
+    # an operator right before a ':', which the parser can get past (as in 'if x and:' or 'x[1+:]')
+    if stripped_before.endswith(":") and not stripped_before.endswith("::"):
+        pre_colon = stripped_before[:-1].rstrip(" \t\x0c")
+        for op in operand_ops:
+            if pre_colon.endswith(op) and not pre_colon.endswith(":" + op):
+                return ("expected an expression after '" + op + "'", False)
+        kwd_match = operand_keyword_before_colon_re.search(pre_colon)
+        if kwd_match:
+            return ("expected an expression after '" + kwd_match.group(1) + "'", False)
+
+    # the end of a line that needs something more
+    if re.match(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*(?:\n|\Z)", after):
+        stripped_line = strip_comment(strip_line(full_line))
+        block_kwd = block_keyword_of(full_line)
+        if block_kwd is not None and not stripped_line.endswith(":"):
+            if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
+                return ("expected ':'", False)
+        if block_kwd not in ("if", "elif", "while") and re.search(r"(?:^|[^\w])if\b(?!.*\belse\b)", stripped_line, re.U):
+            return ("expected 'else' in conditional expression ('a if cond else b')", False)
+
+    # indentation
+    if not line_before or not full_line[:endpoint - line_start].strip(indent_chars + " \t"):
+        rest_of_line = strip_line(original[endpoint:line_end] if line_before else full_line)
+        prev = next(previous_lines(original, endpoint), None)
+        if prev is not None:
+            prev_start, prev_line = prev
+            prev_stripped = strip_comment(strip_line(prev_line))
+            prev_kwd = block_keyword_of(prev_line)
+            opens_block = prev_stripped.endswith(":") or (prev_kwd == "def" and prev_stripped.endswith("="))
+            line_indent = full_line[:len(full_line) - len(full_line.lstrip(indent_chars + " \t"))]
+            if opens_block and openindent not in line_indent:
+                if re.search(r"\bwhere[ \t]*:\Z", prev_stripped):
+                    prev_kwd = "where"
+                return (
+                    "expected {an_expr}an indented block after {what}line {ln}".format(
+                        an_expr="" if prev_stripped.endswith(":") else "an expression or ",
+                        what="'" + prev_kwd + "' on " if prev_kwd else "",
+                        ln=get_ln(prev_start),
+                    ),
+                    True,
+                )
+            if not opens_block and openindent in line_indent:
+                return ("unexpected indent", True)
+
+        # blocks that have to come right after another block
+        follow_match = follow_block_re.match(rest_of_line)
+        if follow_match:
+            kwd = follow_match.group(1)
+            return ("'" + kwd + "' must come right after " + follow_block_needs[kwd] + " at the same indentation", True)
+
+        # blocks that need another block after them
+        if closeindent in full_line[:endpoint - line_start] or before.rstrip(" \t\n").endswith(closeindent):
+            line_indent_width = indentation_of(full_line)
+            for header_start, header_line in previous_lines(original, endpoint):
+                if indentation_of(header_line) <= line_indent_width:
+                    if block_keyword_of(header_line) == "try" and not re.match(r"(?:except|finally)\b", rest_of_line):
+                        return ("expected 'except' or 'finally' after the 'try' block on line " + str(get_ln(header_start)), True)
+                    break
+
+    # an assignment function's block that doesn't end in an expression
+    if re.match(r"[ \t\n\x0c]*" + closeindent, after):
+        lines = previous_lines(original, endpoint)
+        last = next(lines, None)
+        if last is not None:
+            last_indent_width = indentation_of(last[1])
+            for header_start, header_line in lines:
+                if indentation_of(header_line) < last_indent_width:
+                    if block_keyword_of(header_line) == "def" and strip_comment(strip_line(header_line)).endswith("="):
+                        return ("the last line of an assignment function ('def f(...) =') must be an expression", False)
+                    break
+
+    return None
+
+
+def get_ln_func(adjust, original):
+    """Make a get_ln for diagnose_parse_error from the compiler's line number adjustment."""
+    return lambda index: adjust(lineno(index, original))

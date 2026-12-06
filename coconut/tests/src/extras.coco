@@ -316,7 +316,45 @@ duplicate type parameter 'T' (line 1)
     assert_raises(-> parse_with_state('''f"""{
 }"""'''), CoconutSyntaxError, err_has="parsing failed for format string expression")
     assert_raises(-> parse_with_state("if a = b: pass"), CoconutParseError, err_has="misplaced assignment")
-    assert_raises(-> parse_with_state("while a == b"), CoconutParseError, err_has="misplaced newline")
+    assert_raises(-> parse_with_state("while a == b"), CoconutParseError, err_has="expected ':'")
+    # parse errors say what's likely wrong
+    for bad_code, expected_msg in (
+        ("x = 1 +", "expected an expression after '+'"),
+        ("x = [1, 2] |> map$(-> ) |> list", "expected an expression after '->'"),
+        ("print(1 |> )", "expected an expression after '|>'"),
+        ("x = [i for i in]", "expected an expression after 'in'"),
+        ("if x and: pass", "expected an expression after 'and'"),
+        ("x = (1 +\n)", "expected an expression after '+'"),
+        ("x = [1, 2,, 3]", "expected an expression between ',' and ','"),
+        ("from x import", "expected something to import after 'import'"),
+        ("def f(x)\n    return x", "expected ':'"),
+        ("match x:\n    case 1\n        pass", "expected ':'"),
+        ("x = 1 if y", "expected 'else' in conditional expression"),
+        ("def f(x):\nreturn x", "expected an indented block after 'def' on line 1"),
+        ("class A:\n    def f(self):\n    return 1", "expected an indented block after 'def' on line 2"),
+        ("def f(x) = x where:", "expected an indented block after 'where' on line 1"),
+        ("def f(x) =", "expected an expression or an indented block after 'def' on line 1"),
+        ("def f(x) =\n    y = 1", "the last line of an assignment function ('def f(...) =') must be an expression"),
+        ("x = 1\n    y = 2", "unexpected indent"),
+        ("try:\n    pass\ny = 1", "expected 'except' or 'finally' after the 'try' block on line 1"),
+        ("x = 1\nelse:\n    pass", "'else' must come right after"),
+        ("x && y", "use 'and' instead of '&&'"),
+        ("x || y", "use 'or' instead of '||'"),
+        ("if !x: pass", "use 'not' instead of '!'"),
+        ("x === y", "use '==' (or 'is') instead of '==='"),
+        ("x++", "use 'x += 1' instead of 'x++'"),
+        ("if x:\n    pass\nelse if y:\n    pass", "use 'elif' instead of 'else if'"),
+        ("x = lambda x -> x", "not both"),
+        ("print 'hello'", "use 'print(...)' instead"),
+        ("class = 1", "'class' is a keyword, so it can't be used as a name"),
+        ("x = 1 + def", "'def' is a keyword, so it can't be used as a name"),
+        ("f(x -> assert x)", "'assert' starts a statement, so it needs a statement lambda"),
+        ("asert \"a\" in x", "did you mean 'assert'?"),
+        ("clas A:\n    pass", "did you mean 'class'"),
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
+    # errors about a line point at that line
+    assert_raises(-> parse_with_state("x = 1\nif x:\npass"), CoconutParseError, err_has="(line 3)")
     # implicit coefficient followed by subscript in list should be a parse error, not internal error
     assert_raises(-> parse_with_state("[(0)foo[0] for _ in [0]]"), CoconutParseError)
 
