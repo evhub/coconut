@@ -1931,6 +1931,9 @@ def test_formatter() -> bool:
         ("operator !\nx = !1 ! 2\ny = 0!\n", "operator !\nx = !1 ! 2\ny = 0!\n"),
         ("def f():\n    :async def g(x)=x\n    yield :await g(1)\n", "def f():\n    :async def g(x) = x\n    yield :await g(1)\n"),
         ("\\\\def f(\n        x):\n    return x\n", "\\\\def f(\n        x):\n    return x\n"),
+        # (passthroughs to non-Python code, like Cython, compile to something that isn't Python)
+        ("\\\\cdef f( x ):\n  return x|>g\n", "\\\\cdef f( x ):\n    return x |> g\n"),
+        ("\\\\ $not ?? python(\n  )\nz=1\n", "\\\\ $not ?? python(\n  )\nz = 1\n"),
         ("x = [1, 2 ;; 3, 4]\ny = [a ; b]\n", "x = [1, 2 ;; 3, 4]\ny = [a; b]\n"),
         ("x=1\r\ny=2\r\n", "x = 1\r\ny = 2\r\n"),
     ):

@@ -28,8 +28,10 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import re
+import io
 import ast
 import sys
+import tokenize as py_tokenize
 import warnings
 import threading
 from collections import OrderedDict
@@ -1075,21 +1077,39 @@ class Verifier(object):
                 strings = [ref for ref in comp.refs if ref[0] in ("str", "f_str")]
                 comments = [data.rstrip() for reftype, data in comp.refs if reftype == "comment"]
                 compiled = comp.parse_block(code)
-            with warnings.catch_warnings():
-                # (e.g. invalid escape sequences in strings, which the compiler already warns about)
-                warnings.simplefilter("ignore")
-                tree = ast.parse(compiled)
-            for node in ast.walk(tree):
-                if sys.version_info >= (3, 8):
-                    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                        node.value = any_whitespace_regex.sub("", node.value)
-                elif isinstance(node, ast.Str):
-                    node.s = any_whitespace_regex.sub("", node.s)
-            summary = (strings, comments, ast.dump(tree))
+            summary = (strings, comments, self.summarize_compiled(compiled))
             self.cache[code] = summary
             while len(self.cache) > self.cache_size:
                 self.cache.popitem(last=False)
             return summary
+
+    @staticmethod
+    def summarize_compiled(compiled):
+        """Get a summary of what compiled code does that doesn't depend on its layout."""
+        try:
+            with warnings.catch_warnings():
+                # (e.g. invalid escape sequences in strings, which the compiler already warns about)
+                warnings.simplefilter("ignore")
+                tree = ast.parse(compiled)
+        except SyntaxError:
+            # code with passthroughs (e.g. to Cython) can compile to something that isn't Python,
+            #  in which case its tokens (with indentation as INDENT/DEDENT tokens) are compared instead
+            try:
+                return [
+                    (tok[0], "" if tok[0] in (py_tokenize.NEWLINE, py_tokenize.INDENT, py_tokenize.DEDENT) else any_whitespace_regex.sub("", tok[1]))
+                    for tok in py_tokenize.generate_tokens(io.StringIO(compiled).readline)
+                    if tok[0] != py_tokenize.NL
+                ]
+            except (SyntaxError, py_tokenize.TokenError):
+                # if it can't even be tokenized, any change to the compiled code counts
+                return compiled
+        for node in ast.walk(tree):
+            if sys.version_info >= (3, 8):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    node.value = any_whitespace_regex.sub("", node.value)
+            elif isinstance(node, ast.Str):
+                node.s = any_whitespace_regex.sub("", node.s)
+        return ast.dump(tree)
 
     def same(self, original, formatted):
         """Whether formatted code does the same thing as the original code."""
