@@ -295,46 +295,176 @@ class _coconut_has_iter(_coconut_baseclass):
         return self
     def get_new_iter(self):
         """Tee the underlying iterator."""
-        self.iter = {_coconut_}reiterable(self.iter)
-        return self.iter
+        return _coconut_reiterable_attr(self, "iter")
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
 class reiterable(_coconut_has_iter):
-    """Allow an iterator to be iterated over multiple times with the same results."""
-    __slots__ = ()
+    """Allow an iterator to be iterated over multiple times with the same results.
+
+    reiterable objects are thread-safe: they can be iterated over and indexed into from multiple threads at once,
+    and the underlying iterator is only ever advanced by one thread at a time."""
+    __slots__ = ("lock", "cache", "source")
     def __new__(cls, iterable):
         if _coconut.isinstance(iterable, _coconut.reiterables):
             return iterable
-        return _coconut.super({_coconut_}reiterable, cls).__new__(cls, iterable)
+        self = _coconut.super({_coconut_}reiterable, cls).__new__(cls, iterable)
+        self.lock = _coconut.threading.RLock()
+        # (objects that look like they can be copied are copied instead of cached; tee objects can be copied, but their copies aren't thread-safe)
+        if not _coconut.isinstance(iterable, _coconut.tee_type) and (_coconut.getattr(iterable, "__getitem__", None) is not None or _coconut.isinstance(iterable, (_coconut.abc.Sized, _coconut.abc.Container))):
+            self.source = None
+            self.cache = None
+        else:
+            self.source = _coconut.iter(iterable)
+            self.cache = []
+        return self
+    def _get_copy(self):
+        """Copy the underlying iterable, or return _coconut_sentinel if its items are cached instead."""
+        if self.cache is None:
+            try:
+                return _coconut.copy.copy(self.iter)
+            except _coconut.TypeError:
+                with self.lock:
+                    if self.cache is None:
+                        self.source = _coconut.iter(self.iter)
+                        self.cache = []
+        return _coconut_sentinel
+    def _cache_to(self, num_items):
+        """Make sure the first num_items items are cached, returning whether there are that many."""
+        cache = self.cache
+        if _coconut.len(cache) >= num_items:
+            return True
+        with self.lock:
+            while _coconut.len(cache) < num_items:
+                source = self.source
+                if source is None:
+                    return False
+                try:
+                    item = _coconut.next(source)
+                except _coconut.StopIteration:
+                    self.source = None
+                    return False
+                cache.append(item)
+        return True
+    def _iter_cache(self):
+        """Iterate over the cached items, caching more as needed."""
+        cache = self.cache
+        lock = self.lock
+        ind = 0
+        while True:
+            if ind < _coconut.len(cache):
+                yield cache[ind]
+                ind += 1
+                continue
+            with lock:
+                if ind < _coconut.len(cache):
+                    continue
+                source = self.source
+                if source is None:
+                    return
+                item = _coconut.next(source, _coconut_sentinel)
+                if item is _coconut_sentinel:
+                    self.source = None
+                    return
+                cache.append(item)
+            yield item
+            ind += 1
     def get_new_iter(self):
-        """Tee the underlying iterator."""
-        self.iter, new_iter = {_coconut_}tee(self.iter)
+        """Get a new iterator over the underlying iterable, starting from the beginning."""
+        new_iter = self._get_copy()
+        if new_iter is _coconut_sentinel:
+            return self._iter_cache()
         return new_iter
     def __iter__(self):
+        if self.cache is not None and self.source is None:
+            return _coconut.iter(self.cache)
         return _coconut.iter(self.get_new_iter())
     def __repr__(self):
-        return "reiterable(%s)" % (_coconut.repr(self.get_new_iter()),)
+        return "reiterable(%s)" % (_coconut.repr(self.iter),)
     def __reduce__(self):
         return (self.__class__, (self.iter,))
+    def __reduce_ex__(self, _):
+        if self.cache is None:
+            return self.__reduce__()
+        with self.lock:
+            return (self.__class__, (self.iter,), {lbrace}"cache": _coconut.list(self.cache), "source": self.source{rbrace})
+    def __setstate__(self, setvars):
+        with self.lock:
+            _coconut_has_iter.__setstate__(self, setvars)
     def __copy__(self):
-        return self.__class__(self.get_new_iter())
+        return self
     def __getitem__(self, index):
+        if self.cache is not None and not _coconut.isinstance(index, _coconut.slice):
+            index = _coconut.operator.index(index)
+            if index >= 0:
+                if not self._cache_to(index + 1):
+                    raise _coconut.IndexError(".$[] index out of range")
+                return self.cache[index]
         return _coconut_iter_getitem(self.get_new_iter(), index)
     def __reversed__(self):
-        return {_coconut_}reversed(self.get_new_iter())
+        new_iter = self._get_copy()
+        if new_iter is not _coconut_sentinel:
+            return {_coconut_}reversed(new_iter)
+        with self.lock:
+            source = self.source
+            if source is not None:
+                for item in source:
+                    self.cache.append(item)
+                self.source = None
+        return {_coconut_}reversed(self.cache)
     def __len__(self):
-        if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        if self.cache is not None or not _coconut.isinstance(self.iter, _coconut.abc.Sized):
             return _coconut.NotImplemented
-        return _coconut.len(self.get_new_iter())
+        return _coconut.len(self.iter)
     def __contains__(self, elem):
         return elem in self.get_new_iter()
     def count(self, elem):
         """Count the number of times elem appears in the iterable."""
-        return self.get_new_iter().count(elem)
+        new_iter = self.get_new_iter()
+        count_method = _coconut.getattr(new_iter, "count", None)
+        if count_method is not None:
+            return count_method(elem)
+        return _coconut.sum(1 for item in new_iter if item is elem or item == elem)
     def index(self, elem):
         """Find the index of elem in the iterable."""
-        return self.get_new_iter().index(elem)
+        new_iter = self.get_new_iter()
+        index_method = _coconut.getattr(new_iter, "index", None)
+        if index_method is not None:
+            return index_method(elem)
+        for ind, item in _coconut.enumerate(new_iter):
+            if item is elem or item == elem:
+                return ind
+        raise _coconut.ValueError("%r is not in %r" % (elem, self))
 _coconut.reiterables = (reiterable,) + _coconut.reiterables
+_coconut_reiterable_lock = _coconut.threading.RLock()
+def _coconut_reiterable_attr(obj, attr):
+    """Replace the iterable in the given attribute of obj with a reiterable of it, returning that reiterable.
+
+    Thread-safe, such that two threads can never wrap the same iterator in two different reiterables."""
+    with _coconut_reiterable_lock:
+        new_iter = {_coconut_}reiterable(_coconut.getattr(obj, attr))
+        _coconut.setattr(obj, attr, new_iter)
+    return new_iter
+def _coconut_reiterable_attrs(obj, attr):
+    """Replace the iterables in the given attribute of obj with reiterables of them, returning those reiterables.
+
+    Thread-safe, such that two threads can never wrap the same iterator in two different reiterables."""
+    with _coconut_reiterable_lock:
+        new_iters = _coconut.tuple({_coconut_}reiterable(it) for it in _coconut.getattr(obj, attr))
+        _coconut.setattr(obj, attr, new_iters)
+    return new_iters
+def _coconut_caching_reiterable(iterable):
+    """Make iterable reiterable by caching its items, even if it could be copied instead."""
+    reit = {_coconut_}reiterable(iterable)
+    if reit is not iterable and reit.cache is None:
+        # (no other thread can have this new reiterable yet)
+        reit.source = _coconut.iter(iterable)
+        reit.cache = []
+    return reit
+def _coconut_deep_reiterable(iterable, levels):
+    """Make iterable, and its items down to the given number of levels, reiterable."""
+    if levels:
+        iterable = (_coconut_deep_reiterable(it, levels - 1) for it in iterable)
+    return {_coconut_}reiterable(iterable)
 def _coconut_iter_getitem_special_case(iterable, start, stop, step):
     iterable = _coconut.itertools.islice(iterable, start, None)
     cache = _coconut.collections.deque(_coconut.itertools.islice(iterable, -stop), maxlen=-stop)
@@ -942,12 +1072,11 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
     def get_new_iter(self):
         """Tee the underlying iterator."""
         if not self._made_reit:
-            for i in _coconut.reversed(_coconut.range(0 if self.levels is None else self.levels + 1)):
-                mapper = {_coconut_}reiterable
-                for _ in _coconut.range(i):
-                    mapper = _coconut_partial({_coconut_}map, mapper)
-                self.iter = mapper(self.iter)
-            self._made_reit = True
+            with _coconut_reiterable_lock:
+                if not self._made_reit:
+                    if self.levels is not None:
+                        self.iter = _coconut_deep_reiterable(self.iter, self.levels)
+                    self._made_reit = True
         return self.iter
     def __iter__(self):
         if self.levels is None:
@@ -1043,8 +1172,8 @@ Additionally supports Cartesian products of numpy arrays."""
     def __reduce__(self):
         return (self.__class__, self.iters, {lbrace}"repeat": self.repeat{rbrace})
     def __copy__(self):
-        self.iters = _coconut.tuple({_coconut_}reiterable(it) for it in self.iters)
-        return self.__class__(*self.iters, repeat=self.repeat)
+        iters = _coconut_reiterable_attrs(self, "iters")
+        return self.__class__(*iters, repeat=self.repeat)
     @property
     def all_iters(self):
         return _coconut.itertools.chain.from_iterable(_coconut.itertools.repeat(self.iters, self.repeat))
@@ -1100,8 +1229,8 @@ class map(_coconut_baseclass, _coconut.map):
     def __reduce__(self):
         return (self.__class__, (self.func,) + self.iters)
     def __copy__(self):
-        self.iters = _coconut.tuple({_coconut_}reiterable(it) for it in self.iters)
-        return self.__class__(self.func, *self.iters)
+        iters = _coconut_reiterable_attrs(self, "iters")
+        return self.__class__(self.func, *iters)
     def __iter__(self):
         return _coconut.map(self.func, *self.iters)
     def __fmap__(self, func):
@@ -1129,12 +1258,13 @@ class _coconut_parallel_map_func_wrapper(_coconut_baseclass):
         finally:
             assert self.map_cls._get_pool_stack().pop() is None, "internal process_map/thread_map error {report_this_text}"
 class _coconut_base_parallel_map(map):
-    __slots__ = ("result", "chunksize", "strict", "stream", "ordered")
+    __slots__ = ("result", "chunksize", "strict", "stream", "ordered", "lock")
     @classmethod
     def _get_pool_stack(cls):
         return cls._threadlocal_ns.__dict__.setdefault("pool_stack", [None])
     def __new__(cls, function, *iterables, **kwargs):
         self = _coconut.super(_coconut_base_parallel_map, cls).__new__(cls, function, *iterables)
+        self.lock = _coconut.threading.RLock()
         self.result = None
         self.chunksize = kwargs.pop("chunksize", 1)
         self.strict = kwargs.pop("strict", False)
@@ -1146,7 +1276,8 @@ class _coconut_base_parallel_map(map):
             return self.to_tuple()
         return self
     def __reduce__(self):
-        return (self.__class__, (self.func,) + self.iters, {lbrace}"chunksize": self.chunksize, "strict": self.strict, "stream": self.stream, "ordered": self.ordered{rbrace})
+        with self.lock:
+            return (self.__class__, (self.func,) + self.iters, {lbrace}"chunksize": self.chunksize, "strict": self.strict, "stream": self.stream, "ordered": self.ordered{rbrace})
     @classmethod
     @_coconut.contextlib.contextmanager
     def multiple_sequential_calls(cls, max_workers=None):
@@ -1177,12 +1308,18 @@ class _coconut_base_parallel_map(map):
             return map_func(_coconut_parallel_map_func_wrapper(self.__class__, self.func, True), _coconut.zip(*self.iters), self.chunksize)
     def to_tuple(self):
         """Execute the map operation and return the results as a tuple."""
-        if self.result is None:
-            with self.multiple_sequential_calls():
-                self.result = _coconut.tuple(self._execute_map())
-            self.func = {_coconut_}ident
-            self.iters = (self.result,)
-        return self.result
+        result = self.result
+        if result is not None:
+            return result
+        # (the lock makes sure the map is only ever executed once, even if multiple threads iterate over it at once)
+        with self.lock:
+            if self.result is None:
+                with self.multiple_sequential_calls():
+                    result = _coconut.tuple(self._execute_map())
+                self.func = {_coconut_}ident
+                self.iters = (result,)
+                self.result = result
+            return self.result
     def to_stream(self):
         """Stream the map operation, yielding results one at a time."""
         if self._get_pool_stack()[-1] is None:
@@ -1193,6 +1330,22 @@ class _coconut_base_parallel_map(map):
             return self.to_stream()
         else:
             return _coconut.iter(self.to_tuple()){COMMENT.have_to_to_tuple_so_finishes_before_return_else_cant_manage_context}
+    # (these all read both func and iters, which to_tuple changes, so they need the lock)
+    def __getitem__(self, index):
+        with self.lock:
+            return _coconut.super(_coconut_base_parallel_map, self).__getitem__(index)
+    def __reversed__(self):
+        with self.lock:
+            return _coconut.super(_coconut_base_parallel_map, self).__reversed__()
+    def __repr__(self):
+        with self.lock:
+            return _coconut.super(_coconut_base_parallel_map, self).__repr__()
+    def __copy__(self):
+        with self.lock:
+            return _coconut.super(_coconut_base_parallel_map, self).__copy__()
+    def __fmap__(self, func):
+        with self.lock:
+            return _coconut.super(_coconut_base_parallel_map, self).__fmap__(func)
 class process_map(_coconut_base_parallel_map):
     """Multi-process implementation of map. Requires arguments to be pickleable.
 
@@ -1272,8 +1425,8 @@ class zip(_coconut_baseclass, _coconut.zip):
     def __reduce__(self):
         return (self.__class__, self.iters, {lbrace}"strict": self.strict{rbrace})
     def __copy__(self):
-        self.iters = _coconut.tuple({_coconut_}reiterable(it) for it in self.iters)
-        return self.__class__(*self.iters, strict=self.strict)
+        iters = _coconut_reiterable_attrs(self, "iters")
+        return self.__class__(*iters, strict=self.strict)
     def __iter__(self):
 {zip_iter}
     def __fmap__(self, func):
@@ -1328,8 +1481,8 @@ class zip_longest(zip):
     def __reduce__(self):
         return (self.__class__, self.iters, {lbrace}"fillvalue": self.fillvalue{rbrace})
     def __copy__(self):
-        self.iters = _coconut.tuple({_coconut_}reiterable(it) for it in self.iters)
-        return self.__class__(*self.iters, fillvalue=self.fillvalue)
+        iters = _coconut_reiterable_attrs(self, "iters")
+        return self.__class__(*iters, fillvalue=self.fillvalue)
     def __iter__(self):
         return _coconut.iter(_coconut.zip_longest(*self.iters, fillvalue=self.fillvalue))
 class filter(_coconut_baseclass, _coconut.filter):
@@ -1347,8 +1500,7 @@ class filter(_coconut_baseclass, _coconut.filter):
     def __reduce__(self):
         return (self.__class__, (self.func, self.iter))
     def __copy__(self):
-        self.iter = {_coconut_}reiterable(self.iter)
-        return self.__class__(self.func, self.iter)
+        return self.__class__(self.func, _coconut_reiterable_attr(self, "iter"))
     def __iter__(self):
         return _coconut.iter(_coconut.filter(self.func, self.iter))
     def __fmap__(self, func):
@@ -1369,8 +1521,7 @@ class enumerate(_coconut_baseclass, _coconut.enumerate):
     def __reduce__(self):
         return (self.__class__, (self.iter, self.start))
     def __copy__(self):
-        self.iter = {_coconut_}reiterable(self.iter)
-        return self.__class__(self.iter, self.start)
+        return self.__class__(_coconut_reiterable_attr(self, "iter"), self.start)
     def __iter__(self):
         return _coconut.iter(_coconut.enumerate(self.iter, self.start))
     def __getitem__(self, index):
@@ -1839,8 +1990,8 @@ class recursive_generator(_coconut_base_callable):
                 raise _coconut.TypeError("recursive_generator() requires function arguments to be hashable or pickleable"){from_None}
         reit = self.reit_store.get(key)
         if reit is None:
-            reit = {_coconut_}reiterable(self.func(*args, **kwargs))
-            self.reit_store[key] = reit
+            # (setdefault makes sure all threads get the same reiterable)
+            reit = self.reit_store.setdefault(key, _coconut_caching_reiterable(self.func(*args, **kwargs)))
         return reit
     def __repr__(self):
         return "recursive_generator(%r)" % (self.func,)
@@ -1943,10 +2094,12 @@ class _coconut_lazy_annotations(_coconut_py_dict):
     Each annotation starts out as its source string (as with from __future__ import annotations) and is evaluated,
     in the scope it was defined in, when the annotations are first accessed; any annotation that can't be evaluated yet
     (e.g. because it refers to a name that hasn't been defined yet) stays a string until they're accessed again."""
-    __slots__ = ("_coconut_pending", "_coconut_globals", "_coconut_classdict", "_coconut_closure")
+    __slots__ = ("_coconut_pending", "_coconut_globals", "_coconut_classdict", "_coconut_closure", "_coconut_lock", "_coconut_evaluating")
     def __init__(self, annotations, globals, classdict=None, closure=None):
         _coconut_py_dict.__init__(self)
         self._coconut_pending = _coconut.set()
+        self._coconut_lock = _coconut.threading.RLock()
+        self._coconut_evaluating = False
         self._coconut_globals = globals
         self._coconut_classdict = classdict
         self._coconut_closure = {{}} if closure is None else _coconut.dict(closure)
@@ -1955,19 +2108,28 @@ class _coconut_lazy_annotations(_coconut_py_dict):
     def _coconut_evaluate(self):
         if not self._coconut_pending:
             return
-        # (clearing pending first keeps annotations that access these annotations from recursing)
-        pending, self._coconut_pending = self._coconut_pending, _coconut.set()
-        scope = _coconut_annotation_scope(self._coconut_classdict, self._coconut_closure)
-        for name in pending:
-            source = _coconut_py_dict.get(self, name)
-            if not _coconut.isinstance(source, (_coconut.str, _coconut_py_str)):
-                continue
+        # (the lock makes other threads wait until the annotations are evaluated)
+        with self._coconut_lock:
+            # (annotations that access these annotations while they're being evaluated just see them as they are)
+            if self._coconut_evaluating or not self._coconut_pending:
+                return
+            self._coconut_evaluating = True
             try:
-                value = _coconut.eval(source, self._coconut_globals, scope)
-            except _coconut.Exception:
-                self._coconut_pending.add(name)
-            else:
-                _coconut_py_dict.__setitem__(self, name, value)
+                scope = _coconut_annotation_scope(self._coconut_classdict, self._coconut_closure)
+                for name in _coconut.tuple(self._coconut_pending):
+                    source = _coconut_py_dict.get(self, name)
+                    if not _coconut.isinstance(source, (_coconut.str, _coconut_py_str)):
+                        self._coconut_pending.discard(name)
+                        continue
+                    try:
+                        value = _coconut.eval(source, self._coconut_globals, scope)
+                    except _coconut.Exception:
+                        pass
+                    else:
+                        _coconut_py_dict.__setitem__(self, name, value)
+                        self._coconut_pending.discard(name)
+            finally:
+                self._coconut_evaluating = False
     def __setitem__(self, name, value):
         _coconut_py_dict.__setitem__(self, name, value)
         if _coconut.isinstance(value, (_coconut.str, _coconut_py_str)):
@@ -2303,8 +2465,7 @@ If map_using is passed, instead returns map_using(args => function(*args), itera
     def __reduce__(self):
         return (self.__class__, (self.func, self.iter))
     def __copy__(self):
-        self.iter = {_coconut_}reiterable(self.iter)
-        return self.__class__(self.func, self.iter)
+        return self.__class__(self.func, _coconut_reiterable_attr(self, "iter"))
     def __iter__(self):
         return _coconut.iter(_coconut.itertools.starmap(self.func, self.iter))
     def __fmap__(self, func):
@@ -2442,26 +2603,27 @@ def _coconut_memoize_helper(maxsize=None, typed=False):
     if maxsize is _coconut_memoize_recursive:
         def memoizer(func):
             """memoize(...)"""
-            inside = [False]
-            cache = {empty_dict}
+            # (each thread gets its own cache, which only lasts until that thread's outermost call returns)
+            local = _coconut.threading.local()
             @_coconut_wraps(func)
             def memoized_func(*args, **kwargs):
                 if typed:
                     key = (_coconut.tuple((x, _coconut_type(x)) for x in args), _coconut.tuple((k, _coconut_type(k), v, _coconut_type(v)) for k, v in kwargs.items()))
                 else:
                     key = (args, _coconut.tuple(kwargs.items()))
-                got = cache.get(key, _coconut_sentinel)
-                if got is not _coconut_sentinel:
-                    return got
-                outer_inside, inside[0] = inside[0], True
-                try:
+                cache = local.__dict__.get("cache")
+                if cache is not None:
+                    got = cache.get(key, _coconut_sentinel)
+                    if got is not _coconut_sentinel:
+                        return got
                     got = func(*args, **kwargs)
                     cache[key] = got
                     return got
+                local.cache = {empty_dict}
+                try:
+                    return func(*args, **kwargs)
                 finally:
-                    inside[0] = outer_inside
-                    if not inside[0]:
-                        cache.clear()
+                    local.cache = None
             memoized_func.__module__ = _coconut.getattr(func, "__module__", None)
             memoized_func.__name__ = _coconut.getattr(func, "__name__", None)
             memoized_func.__qualname__ = _coconut.getattr(func, "__qualname__", None)

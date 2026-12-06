@@ -278,7 +278,11 @@ class reiterable(_coconut_has_iter[_Tco]):
     """Allow an iterator to be iterated over multiple times with the same results.
 
     Note that, if the given iterable is already reiterable (a Sequence, Mapping,
-    Set, reiterable, or iterate/unfold object), reiterable just returns it unchanged."""
+    Set, reiterable, or iterate/unfold object), reiterable just returns it unchanged.
+
+    reiterable objects are thread-safe: they can be iterated over and indexed into
+    from multiple threads at once, and the underlying iterator is only ever advanced
+    by one thread at a time."""
     @_t.overload
     def __new__(cls, iterable: _Treiterable) -> _Treiterable: ...  # type: ignore[misc]
     @_t.overload

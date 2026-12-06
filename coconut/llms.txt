@@ -356,10 +356,10 @@ assert m{"a", "a", "b"}["a"] == 2 and all_equal([1, 1, 1])                      
 @memoize                                                             # functools.lru_cache(maxsize=None)
 def fib(n) = n if n < 2 else fib(n - 1) + fib(n - 2)
 assert fib(100) == 354224848179261915075
-assert range(4) |> process_map$(pow$(?, 2)) |> list == [0, 1, 4, 9]  # parallel map over processes (args must pickle); thread_map for I/O
+assert range(4) |> process_map$(pow$(?, 2)) |> list == [0, 1, 4, 9]  # parallel map over processes (args must pickle); thread_map for I/O or free-threaded Python
 ```
 
-Also built in: `takewhile`, `dropwhile`, `count` (infinite and sliceable), `cycle`, `zip_longest`, `starmap`, `multi_enumerate`, `consume`, `override` (decorator: error if the method doesn't override anything), `and_then`/`and_then_await` (compose `async` functions), and `async_map`. `collectby` and `mapreduce` have parallel `.using_processes`/`.using_threads` versions, and `with process_map.multiple_sequential_calls():` reuses one pool across calls. Coconut's `map`, `zip`, and `enumerate` support `len` and indexing when their inputs do, and `map` and `zip` take `strict=True`.
+Also built in: `takewhile`, `dropwhile`, `count` (infinite and sliceable), `cycle`, `zip_longest`, `starmap`, `multi_enumerate`, `consume`, `override` (decorator: error if the method doesn't override anything), `and_then`/`and_then_await` (compose `async` functions), and `async_map`. `collectby` and `mapreduce` have parallel `.using_processes`/`.using_threads` versions, and `with process_map.multiple_sequential_calls():` reuses one pool across calls. Coconut's `map`, `zip`, and `enumerate` support `len` and indexing when their inputs do, and `map` and `zip` take `strict=True`. Coconut's built-ins are thread-safe and compiled code doesn't need the GIL, so on free-threaded Python (`python3.14t`) `thread_map` runs CPU-bound code in parallel; to share an iterator between threads, wrap it in `reiterable` (plain iterators and `tee` copies can't be iterated from multiple threads at once).
 
 ## Other features
 

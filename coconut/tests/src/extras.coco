@@ -1777,6 +1777,28 @@ def test_interpreter_input() -> bool:
     return True
 
 
+def test_parse_in_threads() -> bool:
+    import threading
+    setup(line_numbers=False, target="sys")
+    sources = ["def f%d(x) = x |> (+)$(%d) |> str\nmatch [a, b] in [%d, 2]:\n    pass\n" % (i, i, i) for i in range(16)]
+    expected = [parse(src, "lenient") for src in sources]
+    results: list = [None] * len(sources)
+    errors: list = []
+    def parse_source(i):
+        try:
+            results[i] = parse(sources[i], "lenient")
+        except BaseException as err:
+            errors.append(err)
+    threads = [threading.Thread(target=parse_source, args=(i,)) for i in range(len(sources))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors, errors
+    assert results == expected
+    return True
+
+
 def test_extras() -> bool:
     if NUMPY:
         assert test_numpy() is True
@@ -1792,6 +1814,7 @@ def test_extras() -> bool:
     assert test_api() is True  # ....
     assert test_doctest() is True
     assert test_interpreter_input() is True
+    assert test_parse_in_threads() is True
     # everything after here uses incremental parsing, so it must come last
     print(".", end="")
     assert test_incremental() is True  # .....

@@ -3856,7 +3856,7 @@ _Note: Passing `--strict` disables deprecated features._
 
 Coconut provides `functools.lru_cache` as a built-in under the name `memoize` with the modification that the _maxsize_ parameter is set to `None` by default. `memoize` makes the use case of optimizing recursive functions easier, as a _maxsize_ of `None` is usually what is desired in that case.
 
-`memoize` also supports a special `maxsize=memoize.RECURSIVE` argument, which will allow the cache to grow without bound within a single call to the top-level function, but clear the cache after the top-level call returns.
+`memoize` also supports a special `maxsize=memoize.RECURSIVE` argument, which will allow the cache to grow without bound within a single call to the top-level function, but clear the cache after the top-level call returns. Each thread gets its own `memoize.RECURSIVE` cache, so top-level calls made from different threads at the same time never see or clear each other's caches. (Normal `memoize` caches, which come from `functools.lru_cache`, are shared between threads, and are thread-safe.)
 
 Use of `memoize` requires `functools.lru_cache`, which exists in the Python 3 standard library, but under Python 2 will require `pip install backports.functools_lru_cache` to function. Additionally, if on Python 2 and `backports.functools_lru_cache` is present, Coconut will patch `functools` such that `functools.lru_cache = backports.functools_lru_cache.lru_cache`.
 
@@ -3966,7 +3966,7 @@ _Can't be done without a long decorator definition. The full definition of the d
 
 **recursive\_generator**(_func_)
 
-Coconut provides a `recursive_generator` decorator that memoizes and makes [`reiterable`](#reiterable) any generator or other stateless function that returns an iterator. To use `recursive_generator` on a function, it must meet the following criteria:
+Coconut provides a `recursive_generator` decorator that memoizes and makes [`reiterable`](#reiterable) any generator or other stateless function that returns an iterator. The `reiterable`s that `recursive_generator` returns always cache their items, so each item is only computed once, and, like all `reiterable`s, they're thread-safe. To use `recursive_generator` on a function, it must meet the following criteria:
 
 1. your function either always `return`s an iterator or generates an iterator using `yield`,
 2. when called multiple times with arguments that are equal, your function produces the same iterator (your function is stateless), and
@@ -4600,7 +4600,11 @@ print(product(range(1, 10)))
 
 **reiterable**(_iterable_)
 
-`reiterable` wraps the given iterable to ensure that every time the `reiterable` is iterated over, it produces the same results. Note that the result need not be a `reiterable` object if the given iterable is already reiterable. `reiterable` uses [`tee`](#tee) under the hood and `tee` can be used in its place, though `reiterable` is generally recommended over `tee`.
+`reiterable` wraps the given iterable to ensure that every time the `reiterable` is iterated over, it produces the same results. Note that the result need not be a `reiterable` object if the given iterable is already reiterable.
+
+`reiterable` caches the items of the given iterator as they're computed, so each item is only computed once. (If the given iterable can be copied, though, as Coconut's lazy built-ins like [`map`](#map) can, `reiterable` iterates over copies of it instead.) `reiterable` objects also support indexing, such that `reiterable(it)[n]` only computes the first `n + 1` items of `it`, and only the first time, as well as `in`, `reversed`, `.count`, `.index`, and `len` (when the given iterable supports it).
+
+`reiterable` objects are thread-safe: they can be iterated over and indexed into from multiple threads at once, and the underlying iterator is only ever advanced by one thread at a time. That makes `reiterable` the way to share an iterator between threads, and it's also why [lazy lists](#lazy-lists) and [`recursive_generator`](#recursive_generator) iterators, which are `reiterable`, are thread-safe. [`tee`](#tee) can be used in place of `reiterable` when the iterator is only used from one thread, though `reiterable` is generally recommended over `tee`.
 
 ##### Example
 
@@ -5213,7 +5217,7 @@ all_equal([1, 1, 2])
 
 Coconut provides an optimized version of `itertools.tee` as a built-in under the name `tee`.
 
-Though `tee` is not deprecated, [`reiterable`](#reiterable) is generally recommended over `tee`.
+Though `tee` is not deprecated, [`reiterable`](#reiterable) is generally recommended over `tee`. In particular, just like those of `itertools.tee`, the iterators that `tee` returns can't be used from multiple threads at once, whereas `reiterable` objects can.
 
 Custom `tee`/`reiterable` implementations for custom [Containers/Collections](https://docs.python.org/3/library/collections.abc.html) should be put in the `__copy__` method. Note that all [Sequences/Mappings/Sets](https://docs.python.org/3/library/collections.abc.html), as well as [`iterate`](#iterate) and [`unfold`](#unfold) objects, are always assumed to be reiterable even without calling `__copy__`.
 
@@ -5286,6 +5290,21 @@ collections.deque(map(print, map(lambda x: x**2, range(10))), maxlen=0)
 
 ### Built-Ins for Parallelization
 
+#### Thread Safety and Free-Threaded Python
+
+Coconut supports [free-threaded Python](https://docs.python.org/3/howto/free-threading-python.html) (e.g. `python3.14t`), on which multiple threads can run Python code at the same time. Compiled Coconut code doesn't need the Global Interpreter Lock (GIL), and Coconut's built-ins are thread-safe, such that:
+- [`reiterable`](#reiterable) objects, [lazy lists](#lazy-lists), and [`recursive_generator`](#recursive_generator) iterators can be iterated over and indexed into from multiple threads at once, and each of their items is still only computed once,
+- copying Coconut's lazy built-ins (e.g. `copy(map(f, it))`, which makes `it` reiterable) is safe to do from multiple threads at once,
+- [`memoize.RECURSIVE`](#memoize) caches are per-thread, while normal [`memoize`](#memoize) caches are shared between threads,
+- [`process_map` and `thread_map`](#process_map-and-thread_map) objects are only ever computed once, even if multiple threads iterate over them at once, and
+- [lazily-evaluated annotations](#enhanced-type-annotation) are only ever evaluated by one thread.
+
+As in Python, though, a plain iterator (e.g. a generator, or a [`map`](#map) object over a generator) can't be iterated over from multiple threads at once, nor can the iterators that [`tee`](#tee) returns. To share an iterator between threads, wrap it in [`reiterable`](#reiterable) first.
+
+Code that doesn't mutate shared state is the easiest to make thread-safe. [`data` types](#data) are immutable, and [`--pure`](#pure-mode) disallows variable reassignments, so both help with that. Then, to run such code in parallel, use [`thread_map`](#process_map-and-thread_map), which, on free-threaded Python, runs CPU-bound code in parallel without needing to pickle anything.
+
+On free-threaded Python, Python re-enables the GIL when it imports a C extension that doesn't declare that it can run without the GIL. The Coconut compiler uses [cPyparsing](https://github.com/evhub/cpyparsing), which must be a version built for free-threaded Python to keep the GIL disabled when the compiler is imported (e.g. by `coconut-run`, `coconut.api`, or `coconut.__coconut__`). Compiled Coconut code that doesn't import the compiler is unaffected.
+
 #### `process_map` and `thread_map`
 
 ##### **process\_map**(_function_, *_iterables_, *, _chunksize_=`1`, _strict_=`False`, _stream_=`False`, _ordered_=`True`)
@@ -5312,7 +5331,9 @@ If multiple sequential calls to `process_map` need to be made, it is highly reco
 
 ##### **thread\_map\.multiple\_sequential\_calls**(_max\_workers_=`None`)
 
-Coconut provides a `multithreading`-based version of [`process_map`](#process_map-and-thread_map) under the name `thread_map`. `thread_map` and `thread_map.multiple_sequential_calls` behave identically to `process_map` except that they use multithreading instead of multiprocessing, and are therefore primarily useful only for IO-bound tasks due to CPython's Global Interpreter Lock.
+Coconut provides a `multithreading`-based version of [`process_map`](#process_map-and-thread_map) under the name `thread_map`. `thread_map` and `thread_map.multiple_sequential_calls` behave identically to `process_map` except that they use multithreading instead of multiprocessing. As a result, on [free-threaded Python](#thread-safety-and-free-threaded-python), `thread_map` is the best way to parallelize CPU-bound tasks, since, unlike `process_map`, it doesn't need to pickle its arguments or start new processes. With the Global Interpreter Lock, however, only one thread can run Python code at a time, so there `thread_map` is primarily useful only for IO-bound tasks.
+
+`process_map` and `thread_map` objects are thread-safe: if multiple threads iterate over the same one at once, the map is still only computed once.
 
 _Deprecated: `concurrent_map` is available as a deprecated alias for `thread_map`. Note that deprecated features are disabled in `--strict` mode._
 

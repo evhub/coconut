@@ -147,6 +147,9 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
     from .shadowed_builtins_test import shadowed_builtins_test
     assert shadowed_builtins_test() is True
 
+    from .thread_safety_test import thread_safety_test
+    assert thread_safety_test() is True
+
     print_dot()  # .........
     from .non_strict_test import non_strict_test
     assert non_strict_test() is True
