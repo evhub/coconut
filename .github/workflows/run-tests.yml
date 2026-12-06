@@ -66,7 +66,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.14t'
-      - run: python -m pip install -e .
+      - run: python -m pip install -e .[tests]
       - run: python -c "import sys, coconut.api; assert not sys._is_gil_enabled(), 'the GIL is enabled'"
       - run: make test-univ
   graalpy:
