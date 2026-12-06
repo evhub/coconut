@@ -1940,6 +1940,16 @@ def test_formatter() -> bool:
         assert format_code(code) == formatted, (code, format_code(code), formatted)
         assert format_code(formatted) == formatted, (formatted, format_code(formatted))
     assert_raises(-> format_code("x = (\n"), CoconutSyntaxError)
+    # code using syntax that can't be compiled for the running Python's target (like := on Python 3.7) can still be formatted
+    from coconut.formatter import Verifier
+    for target, code, formatted, changed in (
+        ("2", "def f(a = 1, *, b:int=2) = a\n", "def f(a=1, *, b: int = 2) = a\n", "def f(a=1, *, b: int = 2) = 'a  b'\n"),
+        ("3.7", "print(y:='a b')\n", "print(y := 'a b')\n", "print(y := 'ab')\n"),
+        ("3.7", "def f(a,/,b)=a\n", "def f(a, /, b) = a\n", "def f(a, /, b) = a\ndef g() = 1\n"),
+    ):
+        target_verifier = Verifier(target)
+        assert target_verifier.same(code, formatted), (target, code, formatted)
+        assert not target_verifier.same(code, changed), (target, code, changed)
     return True
 
 

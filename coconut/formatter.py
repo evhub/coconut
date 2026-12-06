@@ -40,10 +40,12 @@ from coconut.terminal import logger
 from coconut.constants import (
     reserved_vars,
     allow_explicit_keyword_vars,
+    specific_targets,
 )
 from coconut.exceptions import (
     CoconutException,
     CoconutSyntaxError,
+    CoconutTargetError,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1042,15 +1044,17 @@ class Verifier(object):
     """Checks that formatted code does the same thing as the original."""
     cache_size = 8
 
-    def __init__(self):
+    def __init__(self, target="sys"):
         self.lock = threading.RLock()
-        self.comp = None
+        self.target = target
+        self.comps = {}
         self.cache = OrderedDict()
 
-    def get_comp(self):
-        if self.comp is None:
+    def get_comp(self, target):
+        comp = self.comps.get(target)
+        if comp is None:
             from coconut.compiler import Compiler
-            comp = Compiler(target="sys", line_numbers=False)
+            comp = Compiler(target=target, line_numbers=False)
 
             # --strict and --pure only add errors, which shouldn't stop formatting (e.g. "found trailing whitespace")
             def get_file_directives(inputstring, codepath=None):
@@ -1059,8 +1063,8 @@ class Verifier(object):
                 directives.pop("pure", None)
                 return directives
             comp.get_file_directives = get_file_directives
-            self.comp = comp
-        return self.comp
+            self.comps[target] = comp
+        return comp
 
     def summarize(self, code):
         """Get a summary of what code does: the strings and comments in it and the Python it compiles to
@@ -1070,18 +1074,28 @@ class Verifier(object):
                 summary = self.cache.pop(code)
                 self.cache[code] = summary
                 return summary
-            comp = self.get_comp()
-            with logger.collect_warnings():
-                comp.reset()
-                comp.str_proc(comp.prepare(code))
-                strings = [ref for ref in comp.refs if ref[0] in ("str", "f_str")]
-                comments = [data.rstrip() for reftype, data in comp.refs if reftype == "comment"]
-                compiled = comp.parse_block(code)
-            summary = (strings, comments, self.summarize_compiled(compiled))
+            try:
+                summary = self.summarize_for(self.target, code)
+            except CoconutTargetError:
+                # code that uses syntax the target doesn't support (e.g. := when running on Python 3.7) can still be
+                #  formatted, since whether code compiles for a target doesn't depend on its whitespace, so it's
+                #  compiled for the newest target instead (and the summary says which target it's for)
+                summary = self.summarize_for(specific_targets[-1], code)
             self.cache[code] = summary
             while len(self.cache) > self.cache_size:
                 self.cache.popitem(last=False)
             return summary
+
+    def summarize_for(self, target, code):
+        """Summarize code by compiling it for the given target."""
+        comp = self.get_comp(target)
+        with logger.collect_warnings():
+            comp.reset()
+            comp.str_proc(comp.prepare(code))
+            strings = [ref for ref in comp.refs if ref[0] in ("str", "f_str")]
+            comments = [data.rstrip() for reftype, data in comp.refs if reftype == "comment"]
+            compiled = comp.parse_block(code)
+        return (target, strings, comments, self.summarize_compiled(compiled))
 
     @staticmethod
     def summarize_compiled(compiled):

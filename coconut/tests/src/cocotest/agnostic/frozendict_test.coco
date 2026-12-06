@@ -72,7 +72,8 @@ def frozendict_test() -> bool:
     assert not hasattr(a, "update") and not hasattr(a, "pop") and not hasattr(a, "__setitem__")
 
     # equality and hashing don't depend on order (but iteration does)
-    b = frozendict(b=2, a=1)
+    # (not frozendict(b=2, a=1), since Python 2 doesn't keep keyword arguments in order)
+    b = frozendict([("b", 2), ("a", 1)])
     assert a == b and b == a and {"b": 2, "a": 1} == a and a == {"b": 2, "a": 1}
     assert not (a != b) and a != {"a": 1} and a != fd{} and a != [("a", 1), ("b", 2)]
     assert list(b) == ["b", "a"]
