@@ -763,6 +763,15 @@ class D:
     amt = 1
     ae = ps |> map$(.x -= amt) |> list
     af = ps[0] |> (.x -= amt)
+ag: List[int] = ["a"] |> enumerate |> map$(def ((i, s)) => i) |> list
+ah: List[str] = ["a"] |> enumerate |> map$(def ((i, s)) => i) |> list  # ERR
+ai: List[str] = {"a": 1}.items() |> map$(def ([k, _]) => k) |> list
+aj: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+ak: List[str] = [1, 2] |> map$(def (x) => x + 1) |> list  # ERR
+al: List[P] = sorted(ps, key=(def (p) => p.x))
+am = ps |> map$(def (p) => p.y) |> list  # ERR
+an = def (x) => x + 1
+ao: int = an(1)
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
@@ -1901,8 +1910,9 @@ class TestShell(unittest.TestCase):
                     color=False,
                 )
                 output = "".join(stdout + stderr)
-                # attribute and method sections get the types of their attributes and methods from where they're used,
-                #  and lambdas (and sections) in partials don't get errors from the function's unsolved type variables
+                # attribute and method sections (and statement lambdas passed to calls) get the types of their attributes
+                #  and methods (and parameters) from where they're used, and lambdas (and sections) in partials don't get
+                #  errors from the function's unsolved type variables
                 error_lines = set(int(ln) for ln in re.findall(r"sections_test\.coco:([0-9]+): error:", output))
                 expected_errors = set(i + 1 for i, line in enumerate(pyright_sections_snip.splitlines()) if "# ERR" in line)
                 assert error_lines == expected_errors, (error_lines, expected_errors, output)

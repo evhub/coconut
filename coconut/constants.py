@@ -380,6 +380,12 @@ default_max_err_msg_lines = 10
 # for pattern-matching
 default_matcher_style = "python warn"
 wildcard = "_"
+# what wildcards in patterns become in the assignment targets that type checkers see for them
+match_wildcard_target = "_coconut_wildcard"
+
+# how far back to look for the name before a call's ( or a keyword argument's =, and for the ( of the call that an argument is in
+max_name_lookbehind = 200
+max_call_arg_lookbehind = 10000
 
 in_place_op_funcs = {
     "|?>=": "_coconut_none_pipe",

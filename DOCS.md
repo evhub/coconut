@@ -2385,6 +2385,8 @@ Additionally, statement lambdas have slightly different scoping rules than norma
 
 Note that statement lambdas have a lower precedence than normal lambdas and thus capture things like trailing commas. To avoid confusion, statement lambdas should always be wrapped in their own set of parentheses.
 
+Since a statement lambda is compiled to a function definition, type checkers can't give its parameters types from where it's used, as they can for a normal lambda. So when a statement lambda is passed to a call and just returns an expression, type checkers see the equivalent lambda instead, so long as its parameters are plain names (with no type annotations) or [patterns](#pattern-matching-functions) that just destructure sequences into names (like `(i, x)` or `[a, *_]`, but not `[a, *rest]`). Thus, with [Pyright](#type-checking), `pairs |> map$(def ((i, x)) => i * x)` gets `i` and `x` the types of the items in `pairs`, just like `pairs |> starmap$((i, x) => i * x)` does.
+
 _Deprecated: Statement lambdas also support `->` instead of `=>`. Note that when using `->`, any lambdas in the body of the statement lambda must also use `->` rather than `=>`._
 
 ##### Example

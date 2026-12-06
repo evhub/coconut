@@ -821,6 +821,16 @@ def syntax_typing_test() -> bool:
     counts_at_runtime["a"] += 1
     assert counts_at_runtime == {"a": 1}
 
+    # type checkers see statement lambdas passed to calls as the equivalent lambdas (when there is one), so their
+    #  parameters get types from where they're used (in Pyright; see test_pyright_sections in main_test.py)
+    pairs = ["a", "b"] |> enumerate |> list
+    if TYPE_CHECKING:
+        idxs: List[int] = pairs |> map$(def ((i, _)) => i) |> list
+        incs: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+        firsts: List[int] = [(1, 2, 3)] |> map$(def ([a, *_]) => a) |> list
+    assert pairs |> map$(def ((i, _)) => i) |> list == [0, 1] and [1, 2] |> map$(def (x) => x + 1) |> list == [2, 3]
+    assert [(1, 2, 3)] |> map$(def ([a, *_]) => a) |> list == [1] and sorted([3, 1, 2], key=(def (x) => -x)) == [3, 2, 1]
+
     # type checkers see the fields of anonymous namedtuples, with the types of their values
     point = (x=1, label="a")
     if TYPE_CHECKING:

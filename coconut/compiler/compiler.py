@@ -124,6 +124,9 @@ from coconut.constants import (
     use_line_by_line_parser,
     coconut_cache_dir,
     wildcard,
+    match_wildcard_target,
+    max_name_lookbehind,
+    max_call_arg_lookbehind,
 )
 from coconut.util import (
     pickle,
@@ -230,6 +233,7 @@ from coconut.compiler.util import (
     none_aware_temp_var,
     has_assignment_expr,
     split_leading_comments,
+    split_at_top_level,
     compile_regex,
     append_it,
     interleaved_join,
@@ -454,6 +458,13 @@ def reconstitute_paramdef(pos_only_args, req_args, default_args, star_arg, kwd_o
     if dubstar_arg is not None:
         args_list.append("**" + dubstar_arg)
     return ", ".join(args_list)
+
+
+def unparen_match_tokens(tokens):
+    """Get the pattern inside any parentheses around the given pattern-matching tokens."""
+    while "paren" in tokens:
+        tokens = tokens[0]
+    return tokens
 
 
 def has_top_level_char(code, chars):
@@ -6370,14 +6381,14 @@ def {name}({match_func_paramdef}):
         """Process multi-line lambdef statements."""
         name = self.get_temp_var("lambda", loc)
 
+        if len(tokens) == 4:
+            got_kwds, params, stmts_toks, followed_by = tokens
+            typedef = None
+        else:
+            got_kwds, params, typedef, stmts_toks, followed_by = tokens
+
         # avoid regenerating the code if we already built it on a previous call
         if name not in self.add_code_before:
-            if len(tokens) == 4:
-                got_kwds, params, stmts_toks, followed_by = tokens
-                typedef = None
-            else:
-                got_kwds, params, typedef, stmts_toks, followed_by = tokens
-
             if followed_by == ",":
                 self.strict_err_or_warn("found statement lambda followed by comma; this isn't recommended as it can be unclear whether the comma is inside or outside the lambda (just wrap the lambda in parentheses)", original, loc)
             else:
@@ -6429,7 +6440,162 @@ def {name}({match_func_paramdef}):
 
             self.add_code_before[name] = self.decoratable_funcdef_stmt_handle(original, loc, [decorators, funcdef], is_async, is_stmt_lambda=True)
 
-        return self.handle_expr_scope_closure(name, loc)
+        runtime = self.handle_expr_scope_closure(name, loc)
+        # since a statement lambda is a def, type checkers can't give its parameters types from where it's passed, as they
+        #  can for a lambda (e.g. in xs |> map$(def ((i, x)) => i * x)), so when it's passed to a call, they see the
+        #  equivalent lambda instead, if there is one (not when it's assigned, since pyright infers what calling an
+        #  unannotated def returns from the arguments of each call, but not for a lambda assigned in a ternary)
+        if typedef is None and "async" not in got_kwds and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0] and self.is_call_arg_position(original, loc):
+            type_checking_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1])
+            if type_checking_lambda is not None:
+                return "(" + type_checking_lambda + " if TYPE_CHECKING else " + runtime + ")"
+        return runtime
+
+    # a name before an = that could make what comes after it a keyword argument
+    kwarg_before_regex = compile_regex(r"(?:^|[^\w.])([^\W\d]\w*)[ \t\x0c]*=\Z")
+    # the end of what a call's ( could come right after
+    callee_end_regex = compile_regex(r"([^\W\d]\w*|[)\]$])[ \t\x0c]*\Z")
+    yield_or_await_regex = compile_regex(r"\b(?:yield|await)\b")
+    # a parameter that a lambda can have (a name with an optional default, *args, **kwargs, *, or /)
+    plain_lambda_param_regex = compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
+    python_name_regex = compile_regex(r"[A-Za-z_]\w*\Z")
+
+    def is_call_arg_position(self, original, loc):
+        """Determine whether the expression at loc in original is an argument to a call (possibly in parentheses)."""
+        i = self.last_non_space_before(original, loc)
+        while i >= 0 and original[i] == "(":
+            if self.is_call_paren(original, i):
+                return True
+            # (parentheses around the expression)
+            i = self.last_non_space_before(original, i)
+        if i < 0:
+            return False
+        if original[i] == "=":
+            kwarg_match = self.kwarg_before_regex.search(original, max(0, i - max_name_lookbehind), i + 1)
+            if kwarg_match is None:
+                return False
+            i = kwarg_match.start(1)
+        elif original[i] == ",":
+            pass
+        else:
+            return False
+        # find the bracket that the argument list is in (which, since indentation markers are only ever outside of
+        #  brackets, has to come after any indentation markers)
+        depth = 0
+        stop = max(-1, i - max_call_arg_lookbehind)
+        for j in range(i - 1, stop, -1):
+            c = original[j]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{":
+                if depth == 0:
+                    return c == "(" and self.is_call_paren(original, j)
+                depth -= 1
+            elif c in (openindent, closeindent):
+                return False
+        return False
+
+    @staticmethod
+    def last_non_space_before(text, loc):
+        """Get the index of the last character before loc in text that isn't a space or tab, or -1."""
+        i = loc - 1
+        while i >= 0 and text[i] in " \t\x0c":
+            i -= 1
+        return i
+
+    def is_call_paren(self, text, paren_index):
+        """Determine whether the ( at paren_index in text starts the arguments of a call."""
+        callee_match = self.callee_end_regex.search(text, max(0, paren_index - max_name_lookbehind), paren_index)
+        return callee_match is not None and callee_match.group(1) not in keyword_vars
+
+    def stmt_lambdef_type_checking_lambda(self, params, body):
+        """Get the lambda that type checkers should see for a statement lambda with the given parameters
+        that just returns body, or None if there isn't one."""
+        # a lambda can't contain yield or await, the code for nested statement lambdas and such gets added before the line
+        #  that uses them, and a walrus can't assign to a comprehension's variables
+        if self.yield_or_await_regex.search(body) or any(code_name in body for code_name in self.add_code_before):
+            return None
+        if isinstance(params, str):
+            # (a lambda can't have type annotations, but then the def already has types)
+            internal_assert(params.startswith("(") and params.endswith(")"), "invalid statement lambda params", params)
+            param_str = params[1:-1]
+            if not all(self.plain_lambda_param_regex.match(param) for param in split_at_top_level(param_str, ",")[0]):
+                return None
+            return "(lambda " + param_str + ": (" + body + "))"
+        # pattern-matching statement lambdas: just positional arguments that are names or sequences of names, which a
+        #  comprehension can bind, as in (lambda _coconut_lambda_arg_0: [i * x for [i, x] in (_coconut_lambda_arg_0,)][0])
+        matches = params[0]
+        try:
+            pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(matches, None)
+        except CoconutDeferredSyntaxError:
+            return None
+        if pos_only_args or default_args or star_arg is not None or kwd_only_args or dubstar_arg is not None:
+            return None
+        lambda_params = []
+        for_clauses = []
+        bound_names = []
+        for i, arg in enumerate(req_args):
+            arg = unparen_match_tokens(arg)
+            if "var" in arg and arg[0] != wildcard:
+                lambda_params.append(arg[0])
+                bound_names.append(arg[0])
+                continue
+            arg_name = "_coconut_lambda_arg_" + str(i)
+            lambda_params.append(arg_name)
+            if "var" not in arg:
+                clauses = self.match_tokens_to_clauses(arg, arg_name, bound_names)
+                if clauses is None:
+                    return None
+                for_clauses += clauses
+        if len(set(bound_names)) != len(bound_names):
+            return None
+        if for_clauses:
+            if ":=" in body:
+                return None
+            body = "[(" + body + ") " + " ".join(for_clauses) + "][0]"
+        return "(lambda " + ", ".join(lambda_params) + ": (" + body + "))"
+
+    def match_tokens_to_clauses(self, tokens, value, bound_names):
+        """Get comprehension for clauses that bind the names that the given sequence pattern, which must just destructure
+        sequences into names, binds when matching value (to the same values), or None (adding the names it binds to bound_names)."""
+        if "sequence" not in tokens and "star" not in tokens:
+            return None
+        elems = []
+        nested_clauses = []
+        for group in tokens:
+            if "capture" in group:
+                # (a starred name in a pattern is bound to a slice of the sequence, while a starred target always gets a list)
+                if len(group) != 1 or "var" not in group[0] or group[0][0] != wildcard:
+                    return None
+                elems.append("*" + match_wildcard_target)
+                continue
+            if "literal" in group:
+                matches = []
+                for _, seq_matches in group:
+                    matches.extend(seq_matches)
+            elif "elem" in group:
+                matches = group
+            else:
+                return None
+            for match in matches:
+                match = unparen_match_tokens(match)
+                if "var" in match:
+                    varname, = match
+                    if varname == wildcard:
+                        elems.append(match_wildcard_target)
+                    else:
+                        bound_names.append(varname)
+                        elems.append(varname)
+                else:
+                    # (nested patterns get their own clauses, so that they're destructured the same way)
+                    elem_name = value + "_" + str(len(elems))
+                    elems.append(elem_name)
+                    clauses = self.match_tokens_to_clauses(match, elem_name, bound_names)
+                    if clauses is None:
+                        return None
+                    nested_clauses += clauses
+        # (only when value is iterable, so that it just doesn't match when nothing gives it a type, as when it's an object)
+        return ["for [" + ", ".join(elems) + "] in ((" + value + ",) if _coconut.isinstance(" + value + ", _coconut.abc.Iterable) else ())"] + nested_clauses
 
     def simple_assert_stmt_handle(self, tokens):
         """Add a more informative error message to asserts of simple comparisons.
