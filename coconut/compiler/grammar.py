@@ -1416,6 +1416,7 @@ class Grammar(object):
 
         match = Forward()
         many_match = Forward()
+        matches_pattern = Forward()
 
         args_list = (
             ~just_op
@@ -2014,8 +2015,11 @@ class Grammar(object):
         # (these all check for unparenthesized ?? operands, whose meaning changes in Coconut v4)
         comparison = Forward()
         comparison_ref = tokenlist(expr, comp_op, suppress=False, allow_trailing=False)
+        # x [not] matches <pattern> has the same precedence as x [not] in y, but doesn't chain
+        matches_test = Forward()
+        matches_test_ref = expr + addspace(Optional(keyword("not")) + keyword("matches")) - matches_pattern
         not_test = Forward()
-        not_test_ref = ZeroOrMore(keyword("not")) + comparison
+        not_test_ref = ZeroOrMore(keyword("not")) + (matches_test | comparison)
         # we condense "and" and "or" into one, since Python handles the precedence, not Coconut
         # and_test = exprlist(not_test, keyword("and"))
         # test_item = exprlist(and_test, keyword("or"))
@@ -2419,9 +2423,9 @@ class Grammar(object):
         )("star")
         lazy_star_match = (lbanana.suppress() + matchlist_star + rbanana.suppress())("lazy_star")
 
-        base_match = Group(
-            (negable_atom_item + arrow.suppress() + match)("view")
-            | match_string
+        # (view patterns come first, since <expr> -> <pattern> starts with what looks like other patterns)
+        base_match_no_view = (
+            match_string
             | match_const("const")
             | (keyword_atom | keyword("is").suppress() + negable_atom_item)("is")
             | (keyword("in").suppress() + negable_atom_item)("in")
@@ -2445,8 +2449,9 @@ class Grammar(object):
             | (keyword("class").suppress() + dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("class")
             | (dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("data_or_class")
             | (lparen.suppress() + matchlist_anon_named_tuple + rparen.suppress())("anon_named_tuple")
-            | Optional(keyword("as").suppress()) + setname("var"),
+            | Optional(keyword("as").suppress()) + setname("var")
         )
+        base_match = Group((negable_atom_item + arrow.suppress() + match)("view") | base_match_no_view)
 
         matchlist_isinstance = base_match + OneOrMore(keyword("is").suppress() + negable_atom_item)
         isinstance_match = (
@@ -2464,6 +2469,23 @@ class Grammar(object):
         infix_match = (
             labeled_group(matchlist_infix, "infix")
             | bar_or_match
+        )
+
+        # the pattern in x matches <pattern> can't have and, or, or as at the top level (including after
+        #  the -> of a view pattern), since x matches A() and y should mean (x matches A()) and y,
+        #  so those patterns need parentheses (otherwise, these are the same as the patterns above)
+        matches_base_match = Group((negable_atom_item + arrow.suppress() + matches_pattern)("view") | base_match_no_view)
+        matches_isinstance_match = (
+            labeled_group(matches_base_match + OneOrMore(keyword("is").suppress() + negable_atom_item), "isinstance_is")
+            | matches_base_match
+        )
+        matches_bar_or_match = (
+            labeled_group(matches_isinstance_match + OneOrMore(bar.suppress() + matches_isinstance_match), "or")
+            | matches_isinstance_match
+        )
+        matches_pattern <<= (
+            labeled_group(matches_bar_or_match + OneOrMore(Group(infix_op + Optional(negable_atom_item))), "infix")
+            | matches_bar_or_match
         )
 
         matchlist_as = infix_match + OneOrMore(keyword("as").suppress() + setname)

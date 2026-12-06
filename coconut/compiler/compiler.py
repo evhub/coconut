@@ -307,6 +307,8 @@ typed_match_func_paramdef = "{match_first_arg_var}: _coconut.typing.Any = _cocon
 
 comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
 type_ignore_comment_regex = re.compile(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
+# (finds everything that might be a name, including in strings, so it can find too many but never too few)
+name_regex = re.compile(r"[^\W\d]\w*", re.U)
 
 
 def set_to_iterable(tokens):
@@ -769,6 +771,7 @@ class Compiler(Grammar, pickleable_obj):
             self.temp_var_counts = defaultdict(int)
         # but always overwrite temp_vars_by_key since they store locs that will be invalidated
         self.temp_vars_by_key = {}
+        self.matches_setnames = defaultdict(set)
         self.name_info = defaultdict(lambda: {"imported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
         self.lazy_from_import_locs = {}
         # names of data types defined so far, which pattern-matching uses to tell type checkers how they'll be matched
@@ -1215,6 +1218,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.async_stmt <<= attach(cls.async_stmt_ref, cls.method("async_stmt_check"))
         cls.async_comp_for <<= attach(cls.async_comp_for_ref, cls.method("async_comp_check"))
         cls.match_comp_for <<= attach(cls.match_comp_for_ref, cls.method("match_comp_for_handle"))
+        cls.matches_test <<= attach(cls.matches_test_ref, cls.method("matches_test_handle"))
         cls.simple_assert_stmt <<= attach(cls.simple_assert_stmt_ref, cls.method("simple_assert_stmt_handle"))
         cls.namedexpr <<= attach(cls.namedexpr_ref, cls.method("namedexpr_check"))
         cls.new_namedexpr <<= attach(cls.new_namedexpr_ref, cls.method("new_namedexpr_check"))
@@ -6468,6 +6472,122 @@ def {func_name}({item_var}):
         if rest:
             out += " " + rest
         return out
+
+    def matches_test_handle(self, original, loc, tokens):
+        """Process <item> [not] matches <pattern> boolean pattern tests (#253).
+
+        Compiles <item> matches <pattern> into
+            <match func>(<item>)
+        where <match func> is defined before the statement as
+            def <match func>(<match to>):
+                <match code>
+                return <match check>
+        such that the names bound by the pattern stay local to <match func>.
+        If the pattern uses any lambda parameters or comprehension variables,
+        <match func> is instead built by a function that takes them as arguments."""
+        item, matches_kwd, pattern = tokens
+        if matches_kwd == "matches":
+            negate = False
+        elif matches_kwd == "not matches":
+            negate = True
+        else:
+            raise CoconutInternalException("invalid matches keyword", matches_kwd)
+        self.check_none_coalesce_operands(original, [item])
+
+        # a test with a pattern that always matches is always True, which is almost certainly a mistake
+        try:
+            irrefutable = is_any(pattern_coverage(pattern, self.data_type_names))
+        except Unanalyzable:
+            irrefutable = False
+        if irrefutable:
+            result = "False" if negate else "True"
+            if "var" in pattern and pattern[0] != wildcard:
+                msg = (
+                    "'{matches_kwd} {name}' is always {result}, since a bare name in a pattern matches anything (and assigns to it);"
+                    " to check for equality with {name}, use '{matches_kwd} =={name}', or to check that the value is an instance of {name}, use '{matches_kwd} {name}()'"
+                ).format(matches_kwd=matches_kwd, name=pattern[0], result=result)
+            else:
+                msg = "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result)
+            self.strict_err_or_warn(msg, original, loc, noqa_able=True)
+
+        func_name = self.get_temp_var("matches", loc)
+        match_to_var = self.get_temp_var("match_to", loc)
+        check_var = self.get_temp_var("match_check", loc)
+
+        matcher = self.get_matcher(original, loc, check_var)
+        matcher.match(pattern, match_to_var)
+        funcdef = handle_indentation(
+            """
+def {func_name}({match_to_var}):
+    {match_code}
+    return {check_var}
+            """,
+            add_newline=True,
+        ).format(
+            func_name=func_name,
+            match_to_var=match_to_var,
+            match_code=matcher.build(),
+            check_var=check_var,
+        )
+        func_code = self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
+
+        # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
+        #  the function globally (and look it up via globals() since type checkers don't understand that)
+        cls_context = self.current_parsing_context("class")
+        bind_globally = cls_context is not None and not self.in_method
+
+        def set_func_code(code, ref):
+            """Define the match function with the given code, and refer to it with the given ref."""
+            if bind_globally:
+                ref_name = ref.split("(", 1)[0]
+                code = "global " + ref_name + "\n" + code
+                ref = "_coconut.globals()[" + repr(ref_name) + "]" + ref[len(ref_name):]
+            self.add_code_before[func_name] = code
+            if ref != func_name:
+                self.add_code_before_replacements[func_name] = ref
+            else:
+                self.add_code_before_replacements.pop(func_name, None)
+
+        set_func_code(func_code, func_name)
+
+        # if the pattern uses names bound by any enclosing lambdas or comprehensions, the match function
+        #  has to be built inside of them; we only know all of their names once they're done being parsed
+        expr_setnames_context = self.current_parsing_context("expr_setnames")
+        if expr_setnames_context is not None:
+            setnames_contexts = []
+            while expr_setnames_context is not None:
+                setnames_contexts.append(expr_setnames_context)
+                expr_setnames_context = expr_setnames_context["parent"]
+
+            def use_builder_if_needed():
+                # names can be missing from the contexts when parts of the enclosing lambdas or comprehensions
+                #  are cached from an earlier parse attempt (which also binds them in the contexts it parsed them in),
+                #  so we use the names bound by all the enclosing contexts that any attempt at parsing this has seen
+                all_setnames = self.matches_setnames[func_name]
+                for setnames_context in setnames_contexts:
+                    all_setnames |= setnames_context["new_names"]
+                used_setnames = all_setnames & set(name_regex.findall(funcdef))
+                if used_setnames:
+                    builder_name = self.get_temp_var("matches_builder", loc)
+                    builder_params = ", ".join(sorted(used_setnames))
+                    builder_code = handle_indentation(
+                        """
+def {builder_name}({builder_params}):
+    {func_code}
+    return {func_name}
+                        """,
+                        add_newline=True,
+                    ).format(
+                        builder_name=builder_name,
+                        builder_params=builder_params,
+                        func_code=func_code.rstrip("\n"),
+                        func_name=func_name,
+                    )
+                    set_func_code(builder_code, builder_name + "(" + builder_params + ")")
+
+            setnames_contexts[-1]["callbacks"].append(use_builder_if_needed)
+
+        return ("not " if negate else "") + func_name + "(" + item + ")"
 
     def get_parent_expr_setnames(self):
         """Get all expr_setnames in parent contexts, but not the current context."""

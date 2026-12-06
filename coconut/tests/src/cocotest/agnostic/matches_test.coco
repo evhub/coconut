@@ -1,0 +1,110 @@
+"""Tests for x matches <pattern> boolean pattern tests."""
+
+from .util import assert_raises
+
+
+data Point(x, y)
+
+case data Shape:
+    case Circle(r)
+    case Square(side)
+
+
+class ClassLevel:
+    is_int = 1 matches int()
+    strs = [v for v in [1, "a", 2, "b"] if v matches str()]
+    def is_point(self, v) = v matches Point(_, _)
+
+
+def matches_test() -> bool:
+    p = Point(1, 0)
+
+    # basic patterns, with and without not
+    assert p matches Point(_, 0)
+    assert p not matches Point(_, 1)
+    assert not p matches Point(_, 1)
+    assert (p matches Point(_, 0)) is True and (p matches Point(_, 1)) is False
+    assert (p not matches Point(_, 0)) is False
+    assert 1 matches int() and "a" matches str() and 1 not matches str()
+    assert 1 matches 1 | 2 and 3 not matches 1 | 2
+    assert [1, 2] matches [1, _] and [1, 2] not matches [_]
+    assert (1, 2) matches (_, _) and [1, 2, 3] matches [1, *_]
+    assert "abc" matches "a" + _ and "abc" not matches "b" + _
+    assert {"a": 1} matches {"a": _} and {"b": 1} not matches {"a": _}
+    assert Circle(1) matches Circle(_) and Square(1) not matches Circle(_)
+    assert p matches Point(x=1, y=0) and p not matches Point(x=2, y=0)
+    assert 5 matches (int() as n) and 5 matches (int() and _ `isinstance` object)
+    assert 5 matches (1 or 5) and 6 not matches (1 or 5)
+    assert None matches None and 0 not matches None
+    assert [1] matches (| 1 |) and 1 matches _ `isinstance` int
+    assert 3 matches (.+1) -> 4 and 3 not matches (.+1) -> 3
+
+    # repeated names have to be equal
+    assert (1, 1) matches (a, a) and (1, 2) not matches (a, a)
+
+    # names bound by the pattern stay inside it
+    assert [1, 2] matches [bound_in_pattern, _]
+    assert "bound_in_pattern" not in locals() and "bound_in_pattern" not in globals()
+    a = "outer"
+    assert (1, 1) matches (a, a) and a == "outer"
+
+    # precedence is the same as in, so these all group as (x matches <pattern>) <op> <rest>
+    x = 5
+    assert x matches int() and x > 3
+    assert (x matches str() or x == 5) is True
+    assert (x matches 1 or 5) == 5  # (x matches 1) or 5
+    assert (x matches int() if x else False) is True
+    assert 2 + 3 matches 5 and 5 |> str matches "5"
+    assert [x matches int(), x matches str()] == [True, False]
+
+    # values in patterns can come from the enclosing scope
+    target = 1
+    assert p matches Point(==target, _)
+    def check_x(want, pt) = pt matches Point(==want, _)
+    assert check_x(1, p) and not check_x(2, p)
+
+    # ... including from lambdas and comprehensions
+    pts = [Point(1, 0), Point(2, 1), Point(3, 0)]
+    assert [q for q in pts if q matches Point(_, 0)] == [Point(1, 0), Point(3, 0)]
+    assert pts |> filter$(q => q matches Point(_, 0)) |> list == [Point(1, 0), Point(3, 0)]
+    assert [q matches Point(==want, _) for q, want in zip(pts, [1, 5, 3])] == [True, False, True]
+    assert [(q => q matches Point(==want, _))(q) for q, want in zip(pts, [1, 5, 3])] == [True, False, True]
+    has_x = want => q => q matches Point(==want, _)
+    assert has_x(1)(p) and not has_x(2)(p)
+    assert [[q matches Point(==want, _) for q in pts[:2]] for want in [1, 2]] == [[True, False], [False, True]]
+    assert [[q matches Point(==want, _) for want in [1, 2]] for q in pts[:2]] == [[True, False], [False, True]]
+    has_y = def (want, q) => q matches Point(_, ==want)
+    assert has_y(0, p) and not has_y(1, p)
+
+    # in class bodies
+    assert ClassLevel.is_int is True
+    assert ClassLevel.strs == ["a", "b"]
+    assert ClassLevel().is_point(p) and not ClassLevel().is_point(1)
+
+    # in generators, where clauses, and pattern-matching functions
+    def zeros(points):
+        for pt in points:
+            if pt matches Point(_, 0):
+                yield pt
+    assert zeros(pts) |> list == [Point(1, 0), Point(3, 0)]
+    def is_small_int(n):
+        return result where:
+            result = n matches int() and n < 10
+    assert is_small_int(1) and not is_small_int(10) and not is_small_int("1")
+    match def starts_with_one(xs if xs matches [1, *_]) = True
+    addpattern def starts_with_one(_) = False
+    assert starts_with_one([1, 2]) and not starts_with_one([2, 1])
+
+    # patterns are only checked when the test runs
+    def fail(_):
+        raise ValueError()
+    def raises_if_checked(x) = x matches fail -> 1
+    assert_raises(-> raises_if_checked(1), ValueError)
+
+    # matches is still a normal name everywhere else
+    matches = [1, 2]
+    assert len(matches) == 2 and 1 in matches and matches[0] matches 1
+    def takes_matches(matches) = matches
+    assert takes_matches(matches=3) == 3
+
+    return True

@@ -1411,7 +1411,7 @@ depth: 1
 
 Coconut provides fully-featured, functional pattern-matching through its `match` statements. Coconut `match` syntax is a strict superset of [Python's `match` syntax](https://peps.python.org/pep-0636/).
 
-_Note: In describing Coconut's pattern-matching syntax, this section focuses on `match` statements, but Coconut's pattern-matching can also be used in many other places, such as [pattern-matching function definition](#pattern-matching-functions), [`case` statements](#case), [destructuring assignment](#destructuring-assignment), [`match data`](#match-data), [`match for`](#match-for), and [match comprehensions](#match-comprehensions)._
+_Note: In describing Coconut's pattern-matching syntax, this section focuses on `match` statements, but Coconut's pattern-matching can also be used in many other places, such as [pattern-matching function definition](#pattern-matching-functions), [`case` statements](#case), [destructuring assignment](#destructuring-assignment), [`match data`](#match-data), [`match for`](#match-for), [match comprehensions](#match-comprehensions), and [`matches` tests](#matches) (`x matches <pattern>`, which just checks whether `x` matches the pattern)._
 
 ##### Overview
 
@@ -1661,7 +1661,7 @@ match <value>:
 ```
 where `<pattern>` is any `match` pattern, `<value>` is the item to match against, `<cond>` is an optional additional check, and `<body>` is simply code that is executed if the header above it succeeds. Note the absence of an `in` in the `match` statements: that's because the `<value>` in `case <value>` is taking its place. If no `else` is present and no match succeeds, then the `case` statement is simply skipped over as with [`match` statements](#match) (though unlike [destructuring assignments](#destructuring-assignment) and [`match` expressions](#match-expressions)).
 
-To compute a value by pattern-matching (e.g. to assign or return it), use a [`match` expression](#match-expressions) instead.
+To compute a value by pattern-matching (e.g. to assign or return it), use a [`match` expression](#match-expressions) instead. To just check whether a value matches a pattern, use [`matches`](#matches).
 
 _Deprecated: Additionally, `cases` or `case` can be used as the top-level keyword instead of `match`, and in such a block `match` is used for each case rather than `case`._
 
@@ -1822,6 +1822,62 @@ def describe(x):
         case _:
             return "something else"
     raise MatchError(x)
+```
+
+
+### `matches`
+
+Coconut's `matches` operator checks whether a value matches a [pattern](#match), evaluating to `True` or `False`. The syntax is
+```coconut
+<value> matches <pattern>
+<value> not matches <pattern>
+```
+where `<value>` is the item to match against and `<pattern>` is any [`match` pattern](#match), and `<value> not matches <pattern>` is the same as `not (<value> matches <pattern>)`.
+
+`matches` only tests the pattern: any names the pattern binds stay inside the test, so they can't be used afterwards (and don't overwrite variables with the same names). To use the values a pattern binds, use a [`match` statement](#match), [`case` statement](#case), or [`match` expression](#match-expressions) instead. A pattern can still use any variables in scope, e.g. in `==<expr>` checks, including the parameters of enclosing lambdas and the variables of enclosing comprehensions.
+
+`matches` has the same precedence as `in`: everything to its left is the value, and the test as a whole goes inside `not`, `and`, `or`, and conditional expressions. Thus, `x matches A() and y` means `(x matches A()) and y`, so patterns using `and`, `or`, or `as` need parentheses, as in `x matches (A() as a)` (including after the `->` of a view pattern). Unlike `in`, `matches` doesn't chain with other comparisons, so `x matches 1 == y` is a syntax error. `matches` is a [soft keyword](#handling-keywordvariable-name-overlap), so it can still be used as a variable name everywhere except right after a value (where `\matches` gives the variable).
+
+Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant.
+
+`matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, and that the test can be used anywhere an expression can, except inside of an f-string. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
+
+##### Example
+
+**Coconut:**
+```coconut
+case data Shape:
+    case Circle(r: float)
+    case Rect(w: float, h: float)
+
+shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
+squares = [s for s in shapes if s matches Rect(w, w)]
+assert squares == [Rect(4, 4)]
+
+def is_command(words: list[str]) -> bool = words matches ["say", *_] | ["quit"]
+assert is_command(["say", "hi"]) and not is_command(["hello"])
+```
+
+**Python:**
+```coconut_python
+# (with Circle and Rect defined as classes)
+
+def is_square(s):
+    match s:
+        case Rect(w, h) if w == h:
+            return True
+    return False
+
+shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
+squares = [s for s in shapes if is_square(s)]
+assert squares == [Rect(4, 4)]
+
+def is_command(words: list[str]) -> bool:
+    match words:
+        case ["say", *_] | ["quit"]:
+            return True
+    return False
+assert is_command(["say", "hi"]) and not is_command(["hello"])
 ```
 
 
@@ -2239,6 +2295,7 @@ In Coconut, the following keywords are also valid variable names:
 - `cases`
 - `addpattern`
 - `where`
+- `matches`
 - `operator`
 - `then`
 - `λ` (a [Unicode alternative](#unicode-alternatives) for `lambda`)

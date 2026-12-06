@@ -29,7 +29,7 @@ DOCS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "do
 
 # Coconut keywords beyond Python's (soft keywords are only keywords in certain positions)
 COCONUT_KEYWORDS = (
-    "data", "match", "case", "cases", "where", "addpattern", "copyclosure", "operator", "then",
+    "data", "match", "matches", "case", "cases", "where", "addpattern", "copyclosure", "operator", "then",
     "async", "await", "type", "λ",
 )
 

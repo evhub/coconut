@@ -543,6 +543,7 @@ reserved_vars = (
     "type",
     "copyclosure",
     "lazy",
+    "matches",
     "\u03bb",  # lambda
 )
 
@@ -564,6 +565,8 @@ untcoable_funcs = (
     r"sys\.[a-zA-Z0-9_.]+",
     r"traceback\.[a-zA-Z0-9_.]+",
     r"typing\.[a-zA-Z0-9_.]+",
+    # x matches <pattern> just calls a match function, which doesn't need tco
+    r"_coconut_matches(_builder)?_[0-9]+",
 )
 
 new_to_old_stdlib = {

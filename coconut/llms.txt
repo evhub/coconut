@@ -295,6 +295,8 @@ else:
 
 pairs = [Point(1, 2), Point(3, 4)]
 xs = [x for Point(x, y) in pairs if y > 2]   # match comprehensions (raise MatchError on non-matches)
+big = [p for p in pairs if p matches Point(_, 4)]  # matches: True/False test (binds nothing, like `in`)
+assert pairs[0] not matches Point(3, _) and big == [Point(3, 4)]
 for Point(x, y) in pairs:                    # match for loops
     assert x < y
 
@@ -419,8 +421,9 @@ final MAX_SIZE = 10                          # final: reassigning it is a compil
 - An assignment function's block body must end in an expression: `def f(x) =` followed by a `match` statement or `if` statement on its own lines is an error. To compute a value by pattern matching, use a match expression (`def f(x) = match x:` with `case <pattern>: <value>` lines; see "Pattern matching"), or else a normal `def` with `return`. Match expressions only go after `=`, after `return`, or as a whole function body, never inside a larger expression (`1 + match x:` is an error).
 - As in Python, sequence patterns (`[x, y]`, `[x, *rest]`, `case x, y:`) are meant to match only non-string sequences. Coconut still lets them match strings (and lets star and unparenthesized tuple patterns match any iterable), but that's deprecated: such matches emit a `CoconutWarning` and will fail in Coconut v4. To match any iterable, use `(| x, *rest |)` or `[x] :: rest`; to match strings, use string patterns like `"prefix_" + rest`.
 - Sequence patterns also match `data` types (which are tuples), so put data type patterns before general sequence patterns in a `match`.
+- `x matches <pattern>` only tests the pattern: names it binds aren't available afterwards (use `match`/`case` to bind them). It has the precedence of `in`, so `x matches A() and y` is `(x matches A()) and y`; parenthesize patterns using `and`/`or`/`as`. A bare name always matches (`x matches Point` is always True; write `Point()` or `==name`).
 - A data pattern matches the data type's fields, so `Const()` only matches a `Const` with no fields (Coconut warns when it never can): to check only the type, use `class Const()` or `Const(*_)`.
-- Coconut keywords like `data`, `match`, `case`, `where`, and `addpattern` can still be used as names, but writing `match[a, b] = x` is a subscript assignment to a variable named `match`. Since normal assignment takes precedence over destructuring assignment, use patterns that aren't valid Python assignment targets (e.g. `[first] + rest = xs`) when you need destructuring.
+- Coconut keywords like `data`, `match`, `case`, `where`, `matches`, and `addpattern` can still be used as names, but writing `match[a, b] = x` is a subscript assignment to a variable named `match`. Since normal assignment takes precedence over destructuring assignment, use patterns that aren't valid Python assignment targets (e.g. `[first] + rest = xs`) when you need destructuring.
 - To use a name that conflicts with a Coconut keyword or would be flagged by `--strict`, escape it with a backslash: `\data`, `\match`.
 - `f x` is a function call (implicit application) and `2 x` is `2 * x` (implicit coefficients), so a missing comma doesn't cause an error: `foo(1, a b)` is `foo(1, a(b))`. When code compiles but behaves oddly, check argument lists for missing commas.
 - Precedence: pipes bind more loosely than arithmetic but more tightly than comparisons, so `x |> f == y` is `(x |> f) == y`. A lambda in a pipe extends to the end of the pipe, so `xs |> x => x + 1 |> print` is `xs |> (x => x + 1 |> print)`; parenthesize lambdas in pipes.
