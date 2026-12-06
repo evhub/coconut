@@ -1,9 +1,10 @@
 """Tests that Coconut's built-ins can be used from multiple threads at once.
 
 Each test has many threads use the same object at the same time. The generators involved call
-time.sleep(0) between items so that, even with a GIL, threads switch in the middle of computing
+switch_threads() between items so that, even with a GIL, threads switch in the middle of computing
 items; on free-threaded Python, the threads really do run at the same time."""
 
+import platform
 import threading
 import time
 from copy import copy
@@ -12,6 +13,15 @@ from .util import assert_raises
 
 
 NUM_THREADS = 8
+
+# (GraalPy 25.1 deadlocks when threads are waiting for a lock and the thread holding it calls time.sleep(0),
+#  so there it sleeps for a moment instead; any lock, any number of threads, with or without Coconut)
+SWITCH_SLEEP = 1e-6 if platform.python_implementation() == "GraalVM" else 0
+
+
+def switch_threads():
+    """Let other threads run."""
+    time.sleep(SWITCH_SLEEP)
 
 
 def run_in_threads(func, num_threads=NUM_THREADS):
@@ -50,7 +60,7 @@ def slow_range(n, counter=None):
     for i in range(n):
         if counter is not None:
             counter()
-        time.sleep(0)
+        switch_threads()
         yield i
 
 
@@ -79,7 +89,7 @@ def thread_safety_test() -> bool:
 
     # lazy lists are reiterable, so they're thread-safe too
     def nats(n=0):
-        time.sleep(0)
+        switch_threads()
         return (| n |) :: nats(n + 1)
     for _ in range(5):
         lazy_nats = nats()
@@ -102,7 +112,7 @@ def thread_safety_test() -> bool:
         calls()
         # (without the cache, rec_fib(100) would never finish)
         assert calls.count < 100000, "memoize(memoize.RECURSIVE) isn't caching"
-        time.sleep(0)
+        switch_threads()
         return n if n < 2 else rec_fib(n - 1) + rec_fib(n - 2)
     assert run_in_threads(ind => rec_fib(100 + ind)) == [rec_fib(100 + ind) for ind in range(NUM_THREADS)]
     calls.count = 0
