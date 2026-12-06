@@ -10,6 +10,18 @@ case data Shape:
     case Square(side)
 
 
+def side_of(shape: Shape) -> int:
+    # type checkers know that shape is a Square here, so they let us get its side
+    return shape.side if shape matches Square(_) else 0
+
+
+def plus_one(x: int | str) -> int:
+    # (and here that x is an int)
+    if x matches int() | bool():
+        return x + 1
+    return 0
+
+
 class ClassLevel:
     is_int = 1 matches int()
     strs = [v for v in [1, "a", 2, "b"] if v matches str()]
@@ -75,6 +87,12 @@ def matches_test() -> bool:
     assert [[q matches Point(==want, _) for want in [1, 2]] for q in pts[:2]] == [[True, False], [False, True]]
     has_y = def (want, q) => q matches Point(_, ==want)
     assert has_y(0, p) and not has_y(1, p)
+
+    # type checkers can narrow types with matches
+    assert side_of(Square(2)) == 2 and side_of(Circle(1)) == 0
+    assert plus_one(1) == 2 and plus_one("1") == 0
+    shapes = [Circle(1), Square(2), Square(3)]
+    assert [s.side for s in shapes if s matches Square(_)] == [2, 3]
 
     # in class bodies
     assert ClassLevel.is_int is True

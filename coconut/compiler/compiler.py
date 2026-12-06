@@ -311,6 +311,16 @@ type_ignore_comment_regex = re.compile(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
 name_regex = re.compile(r"[^\W\d]\w*", re.U)
 
 
+def iter_strings(tokens):
+    """Iterate over all the strings in the given (possibly nested) tokens."""
+    if isinstance(tokens, str):
+        yield tokens
+    else:
+        for tok in tokens:
+            for string in iter_strings(tok):
+                yield string
+
+
 def set_to_iterable(tokens):
     """Converts set literal tokens to an iterable of their items.
 
@@ -6516,9 +6526,25 @@ def {func_name}({item_var}):
 
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match(pattern, match_to_var)
+
+        # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
+        #  the function globally (and look it up via globals() since type checkers don't understand that)
+        cls_context = self.current_parsing_context("class")
+        bind_globally = cls_context is not None and not self.in_method
+
+        # if everything the pattern matches is an instance of some class, tell type checkers
+        #  that the value is one if the test is True (in a type comment, so it's never evaluated)
+        #  (but not in class bodies, where type checkers see the function as a method)
+        match_cls = None if bind_globally else self.get_match_class_or_union(pattern)
+        if match_cls is None:
+            return_type = "_coconut.bool"
+        else:
+            return_type = "_coconut.TypeGuard[" + match_cls + "]"
+        type_comment = self.wrap_comment(" type: (_coconut.typing.Any) -> " + return_type)
+
         funcdef = handle_indentation(
             """
-def {func_name}({match_to_var}):
+def {func_name}({match_to_var}):{type_comment}
     {match_code}
     return {check_var}
             """,
@@ -6526,15 +6552,11 @@ def {func_name}({match_to_var}):
         ).format(
             func_name=func_name,
             match_to_var=match_to_var,
+            type_comment=type_comment,
             match_code=matcher.build(),
             check_var=check_var,
         )
         func_code = self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
-
-        # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
-        #  the function globally (and look it up via globals() since type checkers don't understand that)
-        cls_context = self.current_parsing_context("class")
-        bind_globally = cls_context is not None and not self.in_method
 
         def set_func_code(code, ref):
             """Define the match function with the given code, and refer to it with the given ref."""
@@ -6554,6 +6576,8 @@ def {func_name}({match_to_var}):
         #  has to be built inside of them; we only know all of their names once they're done being parsed
         expr_setnames_context = self.current_parsing_context("expr_setnames")
         if expr_setnames_context is not None:
+            # (the pattern's tokens include the compiled code for any expressions in it)
+            pattern_names = set(name_regex.findall(" ".join(iter_strings(pattern))))
             setnames_contexts = []
             while expr_setnames_context is not None:
                 setnames_contexts.append(expr_setnames_context)
@@ -6566,7 +6590,7 @@ def {func_name}({match_to_var}):
                 all_setnames = self.matches_setnames[func_name]
                 for setnames_context in setnames_contexts:
                     all_setnames |= setnames_context["new_names"]
-                used_setnames = all_setnames & set(name_regex.findall(funcdef))
+                used_setnames = all_setnames & pattern_names
                 if used_setnames:
                     builder_name = self.get_temp_var("matches_builder", loc)
                     builder_params = ", ".join(sorted(used_setnames))
@@ -6588,6 +6612,22 @@ def {builder_name}({builder_params}):
             setnames_contexts[-1]["callbacks"].append(use_builder_if_needed)
 
         return ("not " if negate else "") + func_name + "(" + item + ")"
+
+    def get_match_class_or_union(self, pattern):
+        """Get a type that everything the given pattern matches is an instance of (see get_match_class),
+        including a Union for or patterns of different classes, or None if there isn't one."""
+        if "paren" in pattern:
+            return self.get_match_class_or_union(pattern[0])
+        if "or" in pattern:
+            cls_names = []
+            for or_pattern in pattern:
+                cls_name = self.get_match_class_or_union(or_pattern)
+                if cls_name is None:
+                    return None
+                if cls_name not in cls_names:
+                    cls_names.append(cls_name)
+            return cls_names[0] if len(cls_names) == 1 else "_coconut.typing.Union[" + ", ".join(cls_names) + "]"
+        return get_match_class(pattern, self.data_type_names)
 
     def get_parent_expr_setnames(self):
         """Get all expr_setnames in parent contexts, but not the current context."""

@@ -119,6 +119,9 @@ abc.Sequence.register(collections.deque)
 
 numpy = _numpy
 npt = _npt  # Fake, like typing
+
+# only used in type comments in compiled code (which are never evaluated), so these don't exist at runtime
+from typing_extensions import TypeGuard as TypeGuard
 zip_longest = _zip_longest
 
 numpy_modules: _t.Any = ...
