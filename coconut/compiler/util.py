@@ -2181,10 +2181,22 @@ def split_trailing_indent(inputstr, max_indents=None, handle_comments=True):
             max_indents -= 1
         indents_from_end.append(got_ind)
     if handle_comments:
-        inputstr, comment = split_trailing_comment(inputstr)
-        inputstr, inner_indent = split_trailing_indent(inputstr, max_indents, handle_comments=False)
-        inputstr = inputstr + comment
-        indents_from_end.append(inner_indent)
+        # move the trailing comment to before the indentation in front of it, and keep doing that
+        #  for comments on lines with only indentation before them (since, e.g., each blank line
+        #  after a block has its own line number marker, all of which can come after its dedents)
+        comments = []
+        while True:
+            rest, comment = split_trailing_comment(inputstr)
+            if not comment:
+                break
+            if comments and rest.rsplit("\n", 1)[-1].strip("".join(indchars) + " \t"):
+                break
+            inputstr, inner_indent = split_trailing_indent(rest, max_indents, handle_comments=False)
+            if max_indents is not None:
+                max_indents -= inner_indent.count(openindent) + inner_indent.count(closeindent)
+            comments.append(comment)
+            indents_from_end.append(inner_indent)
+        inputstr += "".join(reversed(comments))
     return inputstr, "".join(reversed(indents_from_end))
 
 

@@ -450,6 +450,7 @@ def suite_test_part_2() -> bool:
     assert myreduce((+), (1, 2, 3)) == 6
     assert recurse_n_times(10000)
     assert recurse_n_times_(10000)
+    assert recurse_then_fall_through(10000) is None
     assert fake_recurse_n_times(10000)
     a = clsA()
     assert ((not)..a.true)() is False

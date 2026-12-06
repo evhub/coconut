@@ -415,6 +415,13 @@ case def recurse_n_times_:
     case(0) = True
     case(n) = recurse_n_times_(n-1)
 
+# (the two blank lines after this function are part of the test: they used to make the
+#  function loop forever once it reached the end of its body)
+def recurse_then_fall_through(n):
+    if n > 0:
+        return recurse_then_fall_through(n - 1)
+
+
 def is_even(n) =
     if not n:
         return True
