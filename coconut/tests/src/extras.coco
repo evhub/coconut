@@ -1192,6 +1192,7 @@ line 6''')
     assert "Opt = _coconut_case_data_Opt" in case_data_out
     assert "Shape = Circle | Square" in parse("case data Shape:\n    case Circle(r)\n    case Square(s)\n", "lenient")
     assert_raises(-> parse("case data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="at least one case")
+    assert_raises(-> parse("case data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has="written as 'case <name>(<fields>)', not 'data <name>(<fields>)'")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"
     assert "_coconut.match_must_handle_case_data(_coconut.case_data_leftover(" in parse(two_cases, "lenient")

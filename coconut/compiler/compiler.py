@@ -5105,6 +5105,8 @@ if not TYPE_CHECKING:
             fields_tuple=tuple_str_of(fields, add_quotes=True),
         )
 
+    data_stmt_start_regex = compile_regex(r"\s*(data)\s+\w+\s*[(\[]")
+
     def case_datadef_handle(self, original, loc, tokens):
         """Process case data blocks, which define a sum type whose variants are data types.
 
@@ -5142,6 +5144,14 @@ if not TYPE_CHECKING:
             else:
                 raise CoconutInternalException("invalid case data body item", item)
         if not variants:
+            # (writing the variants as data statements is an easy mistake to make, so point it out)
+            for item_loc, _ in body:
+                data_stmt_match = self.data_stmt_start_regex.match(original, int(item_loc))
+                if data_stmt_match:
+                    raise CoconutDeferredSyntaxError(
+                        "the cases of a case data are written as 'case <name>(<fields>)', not 'data <name>(<fields>)'",
+                        data_stmt_match.start(1),
+                    )
             raise CoconutDeferredSyntaxError("case data must have at least one case", loc)
         base_bases = ["_coconut.case_data"]
         if inherit:
