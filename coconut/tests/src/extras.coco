@@ -602,6 +602,9 @@ line 6''')
     assert_raises(-> parse_with_state("f = (2 * .[0])"), CoconutStyleError, err_has="use a lambda ('x => ... * x[...]')")
     assert_raises(-> parse_with_state("f = (.x | 1)"), CoconutStyleError, err_has="'|' with implicit partial '.x'")
     assert parse_with_state("f = (.x) ..> (. + 1)") and parse_with_state("f = (.+1) ..> (.x)")
+    assert_raises(-> parse_with_state("f = map(-.x, [])"), CoconutStyleError, err_has="'-' with implicit partial '.x' applies '-' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4); to apply '-' to what it returns, use a lambda ('x => -x.x') or function composition ('(.x) ..> (-)')")
+    assert_raises(-> parse_with_state("f = map(.x ** 2, [])"), CoconutStyleError, err_has="use a lambda ('x => x.x ** ...') or function composition ('(.x) ..> (. ** ...)')")
+    assert parse_with_state("f = (.x) ..> (-)") and parse_with_state("f = (.**2) ..> (.x)")
     assert_raises(-> parse_with_state("def f():\n    try:\n        pass\n    finally:\n        return 1\n"), CoconutStyleError, err_has="PEP 765")
     assert_raises(-> parse_with_state("def f(a.b) = True"), CoconutStyleError, err_has="\n        ^")
     assert_raises(-> parse_with_state("match def kwd_only_x_is_int_def_0(*, x is int = 0) = x"), CoconutStyleError, err_has=(
@@ -1536,6 +1539,49 @@ def f[T](x):
         "f = (.x == 1)  # NOQA",
     ):
         assert not section_comparison_warnings(not_comparing), not_comparing
+
+    # likewise, other operators applied to such implicit partials, which raise a TypeError
+    def section_operator_warnings(code) =
+        with collect_warnings() as collected:
+            parse(code)
+        [warn.bare_message for warn in collected if "with implicit partial" in warn.bare_message]
+    for operating, op, lambda_body in (
+        ("f = .x + 1", "+", "x.x + ..."),
+        ("f = 1 - .[0]", "-", "... - x[...]"),
+        ("f = .m(1) @ 2", "@", "x.m(...) @ ..."),
+        ("f = .x << 1", "<<", "x.x << ..."),
+        ("f = .x & 1", "&", "x.x & ..."),
+        ("f = 1 ^ .x", "^", "... ^ x.x"),
+        ("f = -.x", "-", "-x.x"),
+        ("f = +.x", "+", "+x.x"),
+        ("f = ~.$[0]", "~", "~x$[...]"),
+        ("f = .x ** 2", "**", "x.x ** ..."),
+        ("f = .x \u2191 2", "**", "x.x ** ..."),
+        ("f = 2 ** .x", "**", "... ** x.x"),
+        ("f = 2 ** -.x", "-", "-x.x"),
+        ("f = -.x ** 2", "**", "x.x ** ..."),
+        ("f = 2 ** .x ** 3", "**", "x.x ** ..."),
+        ("f = 1 + -.x", "-", "-x.x"),
+    ):
+        operator_warnings = section_operator_warnings(operating)
+        assert len(operator_warnings) == 1, (operating, operator_warnings)
+        assert operator_warnings[0].startswith("'" + op + "' with implicit partial"), (operating, operator_warnings)
+        assert "use a lambda ('x => " + lambda_body + "')" in operator_warnings[0], (operating, operator_warnings)
+    for not_operating in (
+        "f = .x",
+        "f = (.x) + 1",
+        "f = -(.x)",
+        "f = (.x) ** 2",
+        "f = (.**2)",
+        "f = (2**.)",
+        "f = (-)",
+        "x = 1\nf = -x ** 2",
+        "f = (.x) ..> (-)",
+        "f = .x ..> (. ** 2)",
+        "f = (.x + 1)  # NOQA",
+        "f = -.x  # NOQA",
+    ):
+        assert not section_operator_warnings(not_operating), not_operating
 
     setup()
     return True

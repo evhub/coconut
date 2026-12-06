@@ -1828,8 +1828,9 @@ class Grammar(object):
         unary = neg_minus | plus | tilde
 
         # (like Python, the right side of ** can itself use **, as in a**b**c)
+        # (power and factor just join their tokens, after checking them for implicit partials like .x)
         power = Forward()
-        power <<= condense(exp_dubstar + ZeroOrMore(unary) + await_item + Optional(power))
+        power_ref = exp_dubstar + ZeroOrMore(unary) + await_item + Optional(power)
         power_in_impl_call = Forward()
 
         impl_call_arg = condense((
@@ -1850,7 +1851,7 @@ class Grammar(object):
             impl_call_item + OneOrMore(impl_call_arg)
         )
 
-        factor <<= condense(
+        factor_ref = (
             ZeroOrMore(unary) + (
                 impl_call
                 | await_item + Optional(power)

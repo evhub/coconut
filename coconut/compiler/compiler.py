@@ -1175,6 +1175,8 @@ class Compiler(Grammar, pickleable_obj):
 
         # standard handlers of the form name <<= attach(name_ref, method("name_handle"))
         cls.term <<= attach(cls.term_ref, cls.method("term_handle"))
+        cls.factor <<= attach(cls.factor_ref, cls.method("unary_and_power_handle"), ignore_no_tokens=True, ignore_one_token=True)
+        cls.power <<= attach(cls.power_ref, cls.method("unary_and_power_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.set_literal <<= attach(cls.set_literal_ref, cls.method("set_literal_handle"))
         cls.set_letter_literal <<= attach(cls.set_letter_literal_ref, cls.method("set_letter_literal_handle"))
         cls.dict_letter_literal <<= attach(cls.dict_letter_literal_ref, cls.method("dict_letter_literal_handle"))
@@ -4100,34 +4102,59 @@ else:
                 noqa_able=True,
             )
 
+    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False):
+        """Warn that the given attribute access or indexing implicit partial (e.g. .x) is an operand of op, which then gets the
+        function itself, not what it returns: a comparison compares the function, and any other operator raises a TypeError."""
+        applied = "x" + (partial[1:] if partial[1] in "[$" else partial)
+        if is_unary:
+            lambda_body = op + applied
+            # ((+) isn't unary, so there's no operator function to compose with for unary +)
+            composition = " or function composition ('(" + partial + ") ..> (" + op + ")')" if op in ("-", "~") else ""
+        else:
+            lambda_body = applied + " " + op + " ..." if is_left else "... " + op + " " + applied
+            composition = " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')"
+        self.strict_err_or_warn(
+            "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {fix} what it returns, use a lambda ('x => {lambda_body}'){composition}".format(
+                what="comparison with" if is_comparison else "'" + op + "' with",
+                partial=partial,
+                does=(
+                    "compares the function itself, not what it returns" if is_comparison
+                    else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError"
+                ),
+                fix="compare" if is_comparison else "apply '" + op + "' to",
+                lambda_body=lambda_body,
+                composition=composition,
+            ),
+            original,
+            loc,
+            noqa_able=True,
+        )
+
     def check_implicit_partial_operands(self, original, loc, tokens, is_comparison=False):
         """Warn about any attribute access or indexing implicit partial (e.g. .x) that's an operand of the operators
-        in tokens (alternating operands and operators), since the operator then gets the function itself, not what
-        it returns: a comparison compares the function, and any other operator raises a TypeError."""
+        in tokens (alternating operands and operators)."""
         for i in range(0, len(tokens), 2):
             operand = tokens[i]
             if isinstance(operand, ImplicitPartialResult) and operand.display is not None:
-                partial = operand.display
                 is_left = i + 1 < len(tokens)
                 op = (tokens[i + 1] if is_left else tokens[i - 1]).strip()
-                applied = "x" + (partial[1:] if partial[1] in "[$" else partial)
-                self.strict_err_or_warn(
-                    "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {fix} what it returns, use a lambda ('x => {lambda_body}') or function composition ('({partial}) ..> ({section})')".format(
-                        what="comparison with" if is_comparison else "'" + op + "' with",
-                        partial=partial,
-                        does=(
-                            "compares the function itself, not what it returns" if is_comparison
-                            else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError"
-                        ),
-                        fix="compare" if is_comparison else "apply '" + op + "' to",
-                        lambda_body=applied + " " + op + " ..." if is_left else "... " + op + " " + applied,
-                        section=". " + op + " ..." if is_left else "... " + op + " .",
-                    ),
-                    original,
-                    loc,
-                    noqa_able=True,
-                )
+                self.warn_implicit_partial_operand(original, loc, operand.display, op, is_left=is_left, is_comparison=is_comparison)
                 break
+
+    def unary_and_power_handle(self, original, loc, tokens):
+        """Process factors (unary operators applied to a power) and the right sides of ** (which can also start with unary
+        operators), checking for attribute access and indexing implicit partials."""
+        for i, tok in enumerate(tokens):
+            if isinstance(tok, ImplicitPartialResult) and tok.display is not None:
+                # (** binds tighter than the unary operators before it, as in -.x**2, so check it first)
+                if i + 1 < len(tokens):
+                    self.warn_implicit_partial_operand(original, loc, tok.display, "**")
+                elif i > 0 and tokens[i - 1] != "**":
+                    self.warn_implicit_partial_operand(original, loc, tok.display, tokens[i - 1], is_unary=True)
+                elif i > 0:
+                    self.warn_implicit_partial_operand(original, loc, tok.display, "**", is_left=False)
+                break
+        return "".join(tokens)
 
     def comparison_handle(self, original, loc, tokens):
         """Process comparisons, checking for comparisons with attribute access and indexing implicit partials."""
