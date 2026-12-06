@@ -83,6 +83,8 @@ jobs:
         with:
           python-version: graalpy-25.1
       - run: graalpy -m pip install pytest typing_extensions tstr async_generator anyio
+      # (temporary: find which locking pattern hangs on GraalPy)
+      - run: graalpy .github/graalpy_lock_experiment.py
       # set up CPython last so that it's the python on the PATH (graalpy stays available);
       # it has to be the same Python version that GraalPy implements
       - name: Setup python
