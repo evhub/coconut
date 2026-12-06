@@ -6387,6 +6387,20 @@ def {name}({match_func_paramdef}):
         else:
             got_kwds, params, typedef, stmts_toks, followed_by = tokens
 
+        # since a statement lambda is a def, type checkers can't give its parameters types from where it's passed, as they
+        #  can for a lambda (e.g. in xs |> map$(def ((i, x)) => i * x)), and they treat its first parameter as self when it's
+        #  defined directly in a class body, which a lambda's isn't; so when it's passed to a call or is directly in a class
+        #  body, they see the equivalent lambda instead, if there is one (not when it's assigned elsewhere, since pyright
+        #  infers what calling an unannotated def returns from the arguments of each call, but not for an assigned lambda)
+        type_checking_lambda = None
+        is_call_arg = False
+        if typedef is None and "async" not in got_kwds and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0]:
+            # (statement lambdas are parsed in their own function parsing context; see func_manage)
+            in_class_body = self.current_parsing_context("func", {}).get("in_class_body", False)
+            is_call_arg = self.is_call_arg_position(original, loc)
+            if is_call_arg or in_class_body:
+                type_checking_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1])
+
         # avoid regenerating the code if we already built it on a previous call
         if name not in self.add_code_before:
             if followed_by == ",":
@@ -6438,17 +6452,21 @@ def {name}({match_func_paramdef}):
             decorators = ""
             funcdef = " ".join(add_kwds + [funcdef])
 
-            self.add_code_before[name] = self.decoratable_funcdef_stmt_handle(original, loc, [decorators, funcdef], is_async, is_stmt_lambda=True)
+            funcdef_code = self.decoratable_funcdef_stmt_handle(original, loc, [decorators, funcdef], is_async, is_stmt_lambda=True)
+            if type_checking_lambda is not None:
+                # (type checkers never see the def, so they don't check its body twice or as a method's)
+                funcdef_code = (
+                    "if TYPE_CHECKING:\n"
+                    + openindent + name + " = " + type_checking_lambda + "\n" + closeindent
+                    + "else:\n"
+                    + openindent + funcdef_code + closeindent
+                )
+            self.add_code_before[name] = funcdef_code
 
         runtime = self.handle_expr_scope_closure(name, loc)
-        # since a statement lambda is a def, type checkers can't give its parameters types from where it's passed, as they
-        #  can for a lambda (e.g. in xs |> map$(def ((i, x)) => i * x)), so when it's passed to a call, they see the
-        #  equivalent lambda instead, if there is one (not when it's assigned, since pyright infers what calling an
-        #  unannotated def returns from the arguments of each call, but not for a lambda assigned in a ternary)
-        if typedef is None and "async" not in got_kwds and len(stmts_toks) == 2 and "tests" in stmts_toks and not stmts_toks[0] and self.is_call_arg_position(original, loc):
-            type_checking_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1])
-            if type_checking_lambda is not None:
-                return "(" + type_checking_lambda + " if TYPE_CHECKING else " + runtime + ")"
+        # (in a call, the lambda has to be right there for type checkers to give its parameters types from the call)
+        if type_checking_lambda is not None and is_call_arg:
+            return "(" + type_checking_lambda + " if TYPE_CHECKING else " + runtime + ")"
         return runtime
 
     # a name before an = that could make what comes after it a keyword argument

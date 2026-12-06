@@ -2387,6 +2387,8 @@ Note that statement lambdas have a lower precedence than normal lambdas and thus
 
 Since a statement lambda is compiled to a function definition, type checkers can't give its parameters types from where it's used, as they can for a normal lambda. So when a statement lambda is passed to a call and just returns an expression, type checkers see the equivalent lambda instead, so long as its parameters are plain names (with no type annotations) or [patterns](#pattern-matching-functions) that just destructure sequences into names (like `(i, x)` or `[a, *_]`, but not `[a, *rest]`). Thus, with [Pyright](#type-checking), `pairs |> map$(def ((i, x)) => i * x)` gets `i` and `x` the types of the items in `pairs`, just like `pairs |> starmap$((i, x) => i * x)` does.
 
+Type checkers also see the equivalent lambda, when there is one, for a statement lambda directly in a class body, which would otherwise be a method to them (making its first parameter `self`), whereas, at runtime, a statement lambda in a class body behaves just like a lambda in a class body would: `f = def (x) => x * 2` in a class `C` can be called as `C.f(2)`.
+
 _Deprecated: Statement lambdas also support `->` instead of `=>`. Note that when using `->`, any lambdas in the body of the statement lambda must also use `->` rather than `=>`._
 
 ##### Example

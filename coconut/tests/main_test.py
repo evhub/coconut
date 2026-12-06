@@ -773,6 +773,14 @@ am = ps |> map$(def (p) => p.y) |> list  # ERR
 an = def (x) => x + 1
 ao: int = an(1)
 ap = [1] |> map$(def (x) => x + undefined_name) |> list  # ERR  # NOQA
+class E:
+    f = def (x) => x * 2
+    swap = def ((a, b)) => (b, a)
+    __repr__ = def (self) => "E()"
+    ys: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+aq = E.f(1)
+ar: str = repr(E())
+as_ = E().f(1)  # ERR
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
@@ -1917,7 +1925,7 @@ class TestShell(unittest.TestCase):
                 error_lines = set(int(ln) for ln in re.findall(r"sections_test\.coco:([0-9]+): error:", output))
                 expected_errors = set(i + 1 for i, line in enumerate(pyright_sections_snip.splitlines()) if "# ERR" in line)
                 assert error_lines == expected_errors, (error_lines, expected_errors, output)
-                # an error in a statement lambda's body is in both the lambda that type checkers see and the def, but it's only shown once
+                # an error in a statement lambda's body is only shown once (type checkers see the lambda, not the def)
                 error_msgs = re.findall(r"sections_test\.coco:[0-9]+: error:.*", output)
                 assert len(error_msgs) == len(set(error_msgs)), output
             finally:

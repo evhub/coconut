@@ -830,6 +830,14 @@ def syntax_typing_test() -> bool:
         firsts: List[int] = [(1, 2, 3)] |> map$(def ([a, *_]) => a) |> list
     assert pairs |> map$(def ((i, _)) => i) |> list == [0, 1] and [1, 2] |> map$(def (x) => x + 1) |> list == [2, 3]
     assert [(1, 2, 3)] |> map$(def ([a, *_]) => a) |> list == [1] and sorted([3, 1, 2], key=(def (x) => -x)) == [3, 2, 1]
+    # ... and statement lambdas directly in class bodies as the equivalent lambdas, rather than methods
+    class HasStmtLambdas:
+        double = def (x) => x * 2
+        swap = def ((a, b)) => (b, a)
+        __repr__ = def (self) => "HasStmtLambdas()"
+        incs: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+    assert HasStmtLambdas.double(2) == 4 and HasStmtLambdas.swap((1, 2)) == (2, 1)
+    assert repr(HasStmtLambdas()) == "HasStmtLambdas()" and HasStmtLambdas.incs == [2, 3]
 
     # type checkers see the fields of anonymous namedtuples, with the types of their values
     point = (x=1, label="a")
