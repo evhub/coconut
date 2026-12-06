@@ -111,8 +111,8 @@ def frozendict_test() -> bool:
 
     # subclasses
     sub = SubFrozenDict(a=1)
-    # (with repr({"a": 1}), since on Python 2 that's {u'a': 1})
-    assert repr(sub) == "SubFrozenDict(" + repr({"a": 1}) + ")" and repr(SubFrozenDict()) == "SubFrozenDict()"
+    # (with repr(dict(a=1)), since on Python 2 that's {'a': 1}, but repr({"a": 1}) is {u'a': 1})
+    assert repr(sub) == "SubFrozenDict(" + repr(dict(a=1)) + ")" and repr(SubFrozenDict()) == "SubFrozenDict()"
     assert sub == fd{"a": 1} and hash(sub) == hash(fd{"a": 1}) and SubFrozenDict(a) is not a
     assert type(sub | {}) is frozendict and type(sub.copy()) is frozendict and type(frozendict(sub)) is frozendict
     assert type(SubFrozenDict.fromkeys("a")) is SubFrozenDict

@@ -126,6 +126,8 @@ class object(object):
             if not _coconut.isinstance(got, _coconut.bool):
                 raise _coconut.TypeError("__bool__ should return bool, returned " + _coconut_type(got).__name__)
             return got
+        if _coconut.hasattr(_coconut_type(self), "__len__"):
+            return _coconut.len(self) != 0
         return True
 class int(_coconut_py_int):
     __slots__ = ()

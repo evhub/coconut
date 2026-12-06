@@ -323,6 +323,12 @@ def primary_test_2_part_2() -> bool:
     assert a_dict == {"a": 10, "b": 2, "c": 20} == {"a": 1, "b": 2} | {"a": 10, "c": 20}
     assert type({"a": 1} | {"b": 2}) is dict and type(a_dict.copy()) is dict and type(a_dict) is dict
     assert_raises(-> {"a": 1} | [("b", 2)], TypeError)  # type: ignore
+    # (on Python 2 too, where classes in Coconut code inherit from Coconut's object, a class with just __len__ is falsy when empty)
+    class Sized:
+        def __init__(self, n):
+            self.n = n
+        def __len__(self) = self.n
+    assert not Sized(0) and Sized(2) and bool(Sized(1)) is True
     assert ["abc" ; "def"] == ['abc', 'def'] == [;] <*| ("abc", "def")
     assert ["abc" ;; "def"] == [['abc'], ['def']] == [;;] <*| ("abc", "def")
     assert {"a":0, "b":1}$[0] == "a"
