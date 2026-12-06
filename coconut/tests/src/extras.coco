@@ -345,6 +345,8 @@ duplicate type parameter 'T' (line 1)
         ("x++", "use 'x += 1' instead of 'x++'"),
         ("if x:\n    pass\nelse if y:\n    pass", "use 'elif' instead of 'else if'"),
         ("x = lambda x -> x", "not both"),
+        ("def f(s) = match s:\n    case (r,) => r\n    case _ => 0", "use ':' instead of '=>' after a case pattern"),
+        ("match x:\n    case 1 => print(1)", "use ':' instead of '=>' after a case pattern"),
         ("print 'hello'", "use 'print(...)' instead"),
         ("class = 1", "'class' is a keyword, so it can't be used as a name"),
         ("x = 1 + def", "'def' is a keyword, so it can't be used as a name"),

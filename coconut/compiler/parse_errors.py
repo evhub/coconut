@@ -256,6 +256,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use 'elif' instead of 'else if'", False)
     if stripped_after.startswith(("->", "=>")) and re.search(r"\blambda\b(?!.*:)", line_before):
         return ("use either 'lambda x: ...' or 'x -> ...' (or 'x => ...'), not both", False)
+    if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
+        return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False)
 
     # misspelled keywords at the start of the line
     first_word_match = first_word_re.match(strip_line(full_line))
