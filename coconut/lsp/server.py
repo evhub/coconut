@@ -50,6 +50,7 @@ ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
 CHANGE_DEBOUNCE = 0.35
 MAX_REPAIRS = 3
 FIRST_COMPILE_WAIT = 5.0
+FORMAT_TIMEOUT = 120.0
 REPAIR_TIME_BUDGET = 4.0
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
@@ -150,6 +151,7 @@ class CoconutLanguageServer(object):
             "textDocument/prepareRename": self.on_prepare_rename,
             "textDocument/rename": self.on_rename,
             "textDocument/codeAction": self.on_code_action,
+            "textDocument/formatting": self.on_formatting,
             "coconut/compiled": self.on_compiled,
             "coconut/info": self.on_info,
         }
@@ -240,6 +242,7 @@ class CoconutLanguageServer(object):
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
                 "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+                "documentFormattingProvider": True,
                 "workspace": {"workspaceFolders": {"supported": True, "changeNotifications": True}},
             },
             "serverInfo": {"name": "coconut-lsp", "version": VERSION_STR},
@@ -807,6 +810,25 @@ class CoconutLanguageServer(object):
                         "edit": {"changes": {doc.uri: [{"range": make_range(line, end, line, end), "newText": "  # NOQA"}]}},
                     })
         return actions
+
+    def on_formatting(self, params):
+        """Format the whole document with Coconut's formatter (coconut --format)."""
+        doc = self.get_doc(params)
+        with self.cond:
+            text = doc.text
+        try:
+            result = self.compiler.call("format", {"code": text}, timeout=FORMAT_TIMEOUT)
+        except CompileTimeout:
+            raise ResponseError(REQUEST_FAILED, "Coconut: formatting took too long")
+        if "error" in result:
+            raise ResponseError(REQUEST_FAILED, "Coconut: can't format this file: " + result["error"])
+        for warning in result.get("warnings", ()):
+            log("formatting warning:", warning)
+        formatted = result["formatted"]
+        if formatted == text:
+            return []
+        lines = text.split("\n")
+        return [{"range": make_range(0, 0, len(lines) - 1, len(lines[-1])), "newText": formatted}]
 
     # ------------------------------------------------------------------ custom requests
 

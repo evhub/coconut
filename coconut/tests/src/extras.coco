@@ -1909,6 +1909,37 @@ def test_typecheck_messages() -> bool:
     return True
 
 
+def test_formatter() -> bool:
+    from coconut.formatter import format_code
+    for code, formatted in (
+        ("x=1+2*3\n", "x = 1 + 2 * 3\n"),
+        ("f( a ,b )[ 1 ]\n", "f(a, b)[1]\n"),
+        ("def f(a = 1, *, b:int=2) = a\n", "def f(a=1, *, b: int = 2) = a\n"),
+        ("y = - x ** 2 + x**-1 + (x+1) ** 2\n", "y = -x**2 + x**-1 + (x + 1) ** 2\n"),
+        ("a[1 :2]; b[x+1 :]; c[::2]\n", "a[1:2]; b[x + 1 :]; c[::2]\n"),
+        ("xs|>map$(.+1)|>list\n", "xs |> map$(.+1) |> list\n"),
+        ("f = (x)->x\ng = x=>x\n", "f = (x) -> x\ng = x => x\n"),
+        ("match [a,b] in x:\n  pass\n", "match [a, b] in x:\n    pass\n"),
+        ("match x:\n    case -1:\n        pass\n    case ==y:\n        pass\n", "match x:\n    case -1:\n        pass\n    case ==y:\n        pass\n"),
+        ("assert p matches Point(==want, _)\n", "assert p matches Point(==want, _)\n"),
+        ("x=1#comment\ns='a  =  b'\n", "x = 1  #comment\ns = 'a  =  b'\n"),
+        ("import os\ndef f():\n    pass\nx = 1\n\n\n\n\ny = 2\n", "import os\n\n\ndef f():\n    pass\n\n\nx = 1\n\n\ny = 2\n"),
+        ("def f(x) = x\ndef g(x) = x\n", "def f(x) = x\ndef g(x) = x\n"),
+        ("if True:\n  x = [\n      1,\n  ]\n", "if True:\n    x = [\n        1,\n    ]\n"),
+        ("if x:\n\ty = 1   \n", "if x:\n    y = 1\n"),
+        ("from * import *\nfrom . import (a,\n    b)\n", "from * import *\nfrom . import (a,\n    b)\n"),
+        ("operator !\nx = !1 ! 2\ny = 0!\n", "operator !\nx = !1 ! 2\ny = 0!\n"),
+        ("def f():\n    :async def g(x)=x\n    yield :await g(1)\n", "def f():\n    :async def g(x) = x\n    yield :await g(1)\n"),
+        ("\\\\def f(\n        x):\n    return x\n", "\\\\def f(\n        x):\n    return x\n"),
+        ("x = [1, 2 ;; 3, 4]\ny = [a ; b]\n", "x = [1, 2 ;; 3, 4]\ny = [a; b]\n"),
+        ("x=1\r\ny=2\r\n", "x = 1\r\ny = 2\r\n"),
+    ):
+        assert format_code(code) == formatted, (code, format_code(code), formatted)
+        assert format_code(formatted) == formatted, (formatted, format_code(formatted))
+    assert_raises(-> format_code("x = (\n"), CoconutSyntaxError)
+    return True
+
+
 def test_extras() -> bool:
     if NUMPY:
         assert test_numpy() is True
@@ -1926,6 +1957,7 @@ def test_extras() -> bool:
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True
     assert test_typecheck_messages() is True
+    assert test_formatter() is True
     # everything after here uses incremental parsing, so it must come last
     print(".", end="")
     assert test_incremental() is True  # .....

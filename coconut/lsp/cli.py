@@ -38,6 +38,7 @@ examples:
     python -m coconut.lsp references a.coco 12 5
     python -m coconut.lsp symbols a.coco         # outline of a file
     python -m coconut.lsp docs "|>"              # Coconut documentation for a built-in/keyword/operator
+    python -m coconut.lsp format src/ a.coco     # format files in place (--check: just list what would change)
     coconut --mcp                                # run as an MCP server (for AI agents)
 
 Lines and columns on the command line are 1-based; JSON output (--json) uses 1-based lines and
@@ -61,6 +62,29 @@ def collect_files(paths):
         else:
             files.append(path)
     return files
+
+
+def format_files(paths, check=False):
+    """Format the Coconut files in paths in place (or, if check, only work out which would change).
+
+    Returns a list of (path, status, info), where status is "formatted", "unchanged", or "error", and info is
+    the formatter's warnings, or the error message."""
+    from coconut.lsp.compiler import format_document
+    results = []
+    for path in collect_files(paths):
+        with io.open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        result = format_document(text)
+        if "error" in result:
+            results.append((path, "error", result["error"]))
+        elif result["formatted"] == text:
+            results.append((path, "unchanged", result["warnings"]))
+        else:
+            if not check:
+                with io.open(path, "w", encoding="utf-8", newline="") as f:
+                    f.write(result["formatted"])
+            results.append((path, "formatted", result["warnings"]))
+    return results
 
 
 class Engine(object):
@@ -210,6 +234,9 @@ def make_parser():
     p = sub.add_parser("symbols", help="list the symbols defined in a file")
     p.add_argument("file")
     common(p)
+    p = sub.add_parser("format", help="format Coconut files in place (only changing whitespace, without changing what the code does)")
+    p.add_argument("paths", nargs="+", help="Coconut files or directories")
+    p.add_argument("--check", action="store_true", help="don't write anything; list the files that would change, exiting with code 1 if any would")
     p = sub.add_parser("docs", help="look up Coconut documentation for a built-in, keyword, or operator")
     p.add_argument("query", nargs="?", default=None)
     p.add_argument("--list", action="store_true", help="list all documented names")
@@ -259,6 +286,8 @@ def main(argv=None):
         return 0 if info.get("coconut_version") else 1
     if command == "docs":
         return docs_command(args)
+    if command == "format":
+        return format_command(args)
 
     engine = Engine(settings_from(args))
     try:
@@ -283,6 +312,22 @@ def main(argv=None):
     except RuntimeError as err:
         print(str(err), file=sys.stderr)
         return 2
+
+
+def format_command(args):
+    exit_code = 0
+    for path, status, info in format_files(args.paths, check=args.check):
+        if status == "error":
+            print("{p}: error: {m}".format(p=path, m=info), file=sys.stderr)
+            exit_code = 1
+            continue
+        for warning in info:
+            print("{p}: warning: {m}".format(p=path, m=warning), file=sys.stderr)
+        if status == "formatted":
+            print(("would reformat " if args.check else "formatted ") + path)
+            if args.check:
+                exit_code = 1
+    return exit_code
 
 
 def format_diag(path, diag):

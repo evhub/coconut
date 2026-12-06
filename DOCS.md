@@ -126,7 +126,8 @@ coconut [-h] [--and source [dest ...]] [-v] [-t version] [-i] [-p] [-a] [-l]
         [--no-line-numbers] [-k] [-w] [-r] [-m module] [-n] [-d] [-q] [-s]
         [--silence-warnings regex] [--pure] [--no-tco]
         [--no-wrap-types] [--no-infer-variance] [-c code] [-j processes] [-f] [--minify] [--jupyter ...]
-        [--mypy ...] [--pyright] [--argv ...] [--tutorial] [--docs] [--lsp] [--mcp] [--ai-docs] [--style name] [--vi-mode]
+        [--mypy ...] [--pyright] [--argv ...] [--tutorial] [--docs] [--lsp] [--mcp] [--format] [--format-check] [--ai-docs]
+        [--style name] [--vi-mode]
         [--recursion-limit limit] [--stack-size kbs] [--fail-fast] [--no-cache]
         [--site-install] [--site-uninstall] [--verbose] [--trace] [--profile]
         [source] [dest]
@@ -205,6 +206,11 @@ dest                destination directory for compiled files (defaults to
 --mcp                 start a Model Context Protocol server with tools for AI coding assistants to
                       check and compile Coconut code and look up its documentation (communicates over
                       stdio)
+--format              format the Coconut files in the given source file/folder in place instead of
+                      compiling them (only changing whitespace, and only in ways that don't change
+                      what the code does)
+--format-check        check that the Coconut files in the given source file/folder are formatted,
+                      showing what --format would change and exiting with an error if anything would
 --ai-docs             print a condensed guide to writing idiomatic Coconut (intended for AI coding
                       assistants)
 --style name          set Pygments syntax highlighting style (or 'list' to list styles) (defaults
@@ -654,15 +660,30 @@ COCONUT_XONSH_EXEC=1 xonsh script.xsh
 
 Those files then go through Coconut's compiler before `xonsh` runs them, but `xonsh` caches compiled scripts and rc files (unless `$XONSH_CACHE_SCRIPTS` is off), so each one is only compiled again when it changes, or when you change `$COCONUT_XONSH_EXEC` or upgrade Coconut. Code run with `execx` or `source` isn't cached, though. (`evalx` still only works with Python code.)
 
+#### Formatting
+
+`coconut --format <source>` formats the Coconut files in `<source>` (a file, or a folder and its subfolders) in place, and `coconut --format-check <source>` shows the changes `--format` would make as a diff, without changing anything, exiting with an error if any file would be reformatted (for CI or pre-commit hooks).
+
+The formatter only changes whitespace, following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+- indentation is four spaces per level (lines that continue a statement keep their indentation relative to the line the statement starts on);
+- spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets, with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), equality patterns (`case ==x:`), and [custom operators](#custom-operators) keeps its usual spacing;
+- trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks; and
+- multi-line definitions get two blank lines around them at the top level and one inside blocks (single-line definitions, like `def f(x) = x + 1` or `data Point(x, y)`, can stay grouped together).
+
+The formatter doesn't wrap or join lines, and it leaves the contents of strings, comments, and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+
+The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and it's also available from Python as [`coconut.api.format_code`](#format_code).
+
 #### Language Server
 
 Coconut includes a [language server](https://microsoft.github.io/language-server-protocol/) that provides editor support for Coconut code, including:
-- live error and warning diagnostics as you type (using the actual Coconut compiler), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and optional type checking with [MyPy](#mypy-integration), all mapped back to the Coconut source;
+- live error and warning diagnostics as you type (using the actual Coconut compiler), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and type checking with [Pyright](#pyright-integration) (or [MyPy](#mypy-integration)), all mapped back to the Coconut source;
 - hover information (types, signatures, and docstrings, plus Coconut's own documentation for built-ins, keywords, and operators like `fmap`, `match`, and `|>`);
 - completions (including while the line being typed doesn't compile yet) and signature help;
 - go to definition (including into other Coconut files, even ones that haven't been compiled), go to type definition, find references, highlighting of other uses of the name under the cursor, and rename;
-- document outlines and workspace symbol search; and
-- quick fixes for removing unused imports and suppressing warnings with `# NOQA`.
+- document outlines and workspace symbol search;
+- quick fixes for removing unused imports and suppressing warnings with `# NOQA`; and
+- [formatting](#formatting).
 
 To use it, install `coconut[lsp]` (the server itself runs on Python 3.8+; the extra installs [`jedi`](https://github.com/davidhalter/jedi) and `pyflakes` on Python 3.9+), then configure your editor to run `coconut --lsp` (or `python -m coconut.lsp`) as the language server for `.coco` files; the server communicates over stdio. The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut) and [Sublime Text package](https://packagecontrol.io/packages/Coconut) use it automatically. In Neovim:
 ```coconut_python
@@ -674,7 +695,7 @@ The server also applies each file's [project configuration](#project-configurati
 
 Hover, completions, go to definition, and the other code intelligence features work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
 
-The same analysis is also available from the command line, for scripts, CI, and AI agents: `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check), `python -m coconut.lsp compile <file>` prints the compiled Python, `hover`, `definition`, `references`, and `symbols` query code intelligence at a (1-based) position, and `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator. Add `--json` for machine-readable output, and run `python -m coconut.lsp --help` for details. `coconut --mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io) for AI coding assistants (see [below](#ai-coding-assistant-support)).
+The same analysis is also available from the command line, for scripts, CI, and AI agents: `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check), `python -m coconut.lsp compile <file>` prints the compiled Python, `hover`, `definition`, `references`, and `symbols` query code intelligence at a (1-based) position, `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator. Add `--json` for machine-readable output, and run `python -m coconut.lsp --help` for details. `coconut --mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io) for AI coding assistants (see [below](#ai-coding-assistant-support)).
 
 #### AI Coding Assistant Support
 
@@ -688,7 +709,7 @@ AI coding assistants can also use Coconut's [language server](#language-server) 
 ```
 /plugin install coconut --marketplace evhub/coconut
 ```
-in Claude Code (or, before Claude Code 2.1.275, `/plugin marketplace add evhub/coconut` and then `/plugin install coconut@coconut`). The plugin's language server and the `coconut_check` tool also type check with [Pyright](#pyright-integration) whenever it's installed. For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, and `coconut_symbols`.
+in Claude Code (or, before Claude Code 2.1.275, `/plugin marketplace add evhub/coconut` and then `/plugin install coconut@coconut`). The plugin's language server and the `coconut_check` tool also type check with [Pyright](#pyright-integration) whenever it's installed. For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_format`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, and `coconut_symbols`.
 
 #### `pytest` Support
 
@@ -5865,6 +5886,16 @@ with collect_warnings() as warnings:
     parse("x = y")
 for warning in warnings:
     print(warning.line, warning.col, warning.bare_message)
+```
+
+#### `format_code`
+
+**coconut.api.format_code**(_code_)
+
+Returns _code_ [formatted](#formatting) as `coconut --format` would format it, raising a `CoconutSyntaxError` if _code_ doesn't compile. For example:
+```coconut_python
+from coconut.api import format_code
+assert format_code("xs|>map$(x=>x+1)") == "xs |> map$(x => x + 1)\n"
 ```
 
 #### `cmd`

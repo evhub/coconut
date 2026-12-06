@@ -39,7 +39,7 @@ def worker_main():
     out = sys.stdout
     sys.stdout = sys.stderr  # anything Coconut prints must not corrupt the protocol
     from coconut.lsp import compiler
-    from coconut.lsp.compiler import compile_coconut, coconut_info
+    from coconut.lsp.compiler import compile_coconut, coconut_info, format_document
     compiler.USE_INCREMENTAL = True
     for line in sys.stdin:
         line = line.strip()
@@ -52,6 +52,8 @@ def worker_main():
             params = msg.get("params") or {}
             if method == "compile":
                 response["result"] = compile_coconut(params.get("code", ""), params.get("settings"))
+            elif method == "format":
+                response["result"] = format_document(params.get("code", ""))
             elif method == "info":
                 response["result"] = coconut_info()
             elif method == "warm_up":
@@ -202,10 +204,12 @@ class InProcessCompiler(object):
     """Same interface as WorkerClient, but compiles in the current process (used by the CLI)."""
 
     def call(self, method, params=None, timeout=None):
-        from coconut.lsp.compiler import compile_coconut, coconut_info
+        from coconut.lsp.compiler import compile_coconut, coconut_info, format_document
         params = params or {}
         if method == "compile":
             return compile_coconut(params.get("code", ""), params.get("settings"))
+        if method == "format":
+            return format_document(params.get("code", ""))
         if method == "info":
             return coconut_info()
         if method == "warm_up":

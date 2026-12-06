@@ -657,6 +657,26 @@ def test_no_diagnostics_after_close(client, project):
         assert not (msg["method"] == "textDocument/publishDiagnostics" and msg["params"]["uri"] == uri), msg
 
 
+UNFORMATTED = "def f( x ) = x+1\nclass A:\n\n    y=[1,2]\nprint(f(1) , A.y)\n"
+FORMATTED = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n\n\nprint(f(1), A.y)\n"
+
+
+def test_formatting(client, project):
+    assert client.init_result["capabilities"]["documentFormattingProvider"]
+    options = {"tabSize": 4, "insertSpaces": True}
+    uri = client.open(os.path.join(project, "unformatted.coco"), UNFORMATTED)
+    edits = client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
+    assert edits == [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 5, "character": 0}}, "newText": FORMATTED}]
+    # formatted code doesn't change
+    uri = client.open(os.path.join(project, "formatted.coco"), FORMATTED)
+    assert client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120) == []
+    # code that doesn't compile can't be formatted
+    uri = client.open(os.path.join(project, "unformattable.coco"), "x = (\n")
+    with pytest.raises(LspError) as err:
+        client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
+    assert "can't format" in str(err.value)
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # CLI AND MCP TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -724,8 +744,25 @@ def tool(mcp, name, **args):
 
 def test_mcp_tools_list(mcp):
     names = [t["name"] for t in mcp("tools/list")["result"]["tools"]]
-    assert names == ["coconut_check", "coconut_compile", "coconut_docs", "coconut_hover",
+    assert names == ["coconut_check", "coconut_compile", "coconut_format", "coconut_docs", "coconut_hover",
                      "coconut_definition", "coconut_references", "coconut_symbols"]
+
+
+def test_mcp_format(mcp, tmp_path):
+    text, err = tool(mcp, "coconut_format", code=UNFORMATTED)
+    assert not err
+    assert text == FORMATTED
+    text, err = tool(mcp, "coconut_format", code="x = (\n")
+    assert err
+    path = tmp_path / "messy.coco"
+    path.write_text(UNFORMATTED)
+    text, err = tool(mcp, "coconut_format", path=str(tmp_path), check=True)
+    assert not err
+    assert text.startswith("Would reformat 1 of 1 file.") and "messy.coco" in text, text
+    assert path.read_text() == UNFORMATTED
+    text, err = tool(mcp, "coconut_format", path=str(path))
+    assert text.startswith("Reformatted 1 of 1 file."), text
+    assert path.read_text() == FORMATTED
 
 
 def test_mcp_check(mcp, coco_file):
@@ -828,6 +865,26 @@ def test_cli_position_commands(coco_file):
     assert code == 0 and "def scale(p, k):" in out
     code, out, err = run_cli("docs", "fmap")
     assert code == 0 and "fmap" in out
+
+
+def test_cli_format(tmp_path):
+    messy = tmp_path / "messy.coco"
+    messy.write_bytes(UNFORMATTED.replace("\n", "\r\n").encode("utf-8"))
+    clean = tmp_path / "clean.coco"
+    clean.write_text(FORMATTED)
+    code, out, err = run_cli("format", "--check", str(tmp_path))
+    assert code == 1
+    assert "would reformat" in out and "messy.coco" in out and "clean.coco" not in out, out
+    assert messy.read_bytes() == UNFORMATTED.replace("\n", "\r\n").encode("utf-8")
+    code, out, err = run_cli("format", str(tmp_path))
+    assert code == 0, err
+    # (the file's line endings are kept)
+    assert messy.read_bytes() == FORMATTED.replace("\n", "\r\n").encode("utf-8")
+    assert run_cli("format", "--check", str(tmp_path))[0] == 0
+    broken = tmp_path / "broken.coco"
+    broken.write_text("x = (\n")
+    code, out, err = run_cli("format", str(broken))
+    assert code == 1 and "error" in err
 
 
 def test_cli_accepts_stdio_flag():

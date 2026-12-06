@@ -82,6 +82,20 @@ TOOLS = [
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
     {
+        "name": "coconut_format",
+        "description": (
+            "Format Coconut code, like 'coconut --format': only whitespace changes, and only in ways that are checked "
+            "not to change what the code does. Pass 'code' to get the formatted code back, or a file or directory "
+            "'path' to format its Coconut files in place (with 'check' set, only report which files would change)."
+        ),
+        "inputSchema": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "Path to a Coconut file or directory to format in place"},
+            "code": {"type": "string", "description": "Coconut source code to format (instead of path)"},
+            "check": {"type": "boolean", "description": "Don't write anything; only report which files would change"},
+        }, "additionalProperties": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    },
+    {
         "name": "coconut_docs",
         "description": (
             "Look up Coconut's documentation for a built-in function (e.g. 'fmap', 'reduce', 'addpattern'), "
@@ -287,6 +301,31 @@ class McpServer(object):
         if not args.get("include_header"):
             lines = lines[good.body_start:]
         return "\n".join(strip_line_comment(ln) for ln in lines).strip("\n") + "\n"
+
+    def tool_format(self, args):
+        from coconut.lsp.cli import format_files
+        from coconut.lsp.compiler import format_document
+        path, code = self._source(args)
+        if code is not None:
+            result = format_document(code)
+            if "error" in result:
+                raise ToolError(result["error"])
+            notes = ["(warning: " + warning + ")" for warning in result["warnings"]]
+            return "\n".join(notes + [result["formatted"]])
+        check = bool(args.get("check"))
+        results = format_files([path], check=check)
+        changed = [p for p, status, _ in results if status == "formatted"]
+        out = ["{verb} {n} of {t} file{s}.".format(
+            verb="Would reformat" if check else "Reformatted", n=len(changed), t=len(results), s="" if len(results) == 1 else "s",
+        )]
+        for p, status, info in results:
+            if status == "error":
+                out.append("{p}: error: {m}".format(p=_display_path(p), m=info))
+            else:
+                if status == "formatted":
+                    out.append(("would reformat " if check else "reformatted ") + _display_path(p))
+                out.extend("{p}: warning: {m}".format(p=_display_path(p), m=warning) for warning in info)
+        return "\n".join(out)
 
     def tool_docs(self, args):
         query = (args.get("query") or "").strip()

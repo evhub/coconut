@@ -168,6 +168,12 @@ def parse(code="", mode="sys", state=False, keep_internal_state=None):
     return PARSERS[mode](command.comp)(code, keep_state=keep_internal_state)
 
 
+def format_code(code):
+    """Format Coconut code (as with coconut --format), raising CoconutSyntaxError if it doesn't compile."""
+    from coconut.formatter import format_code as _format_code
+    return _format_code(code)
+
+
 def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, state=False, **kwargs):
     """Compile and evaluate Coconut code."""
     command = get_state(state)

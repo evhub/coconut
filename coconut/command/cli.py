@@ -291,6 +291,19 @@ arguments.add_argument(
 )
 
 arguments.add_argument(
+    "--format",
+    action="store_true",
+    help="format the Coconut files in the given source file/folder in place instead of compiling them"
+    + " (only changing whitespace, and only in ways that don't change what the code does)",
+)
+
+arguments.add_argument(
+    "--format-check",
+    action="store_true",
+    help="check that the Coconut files in the given source file/folder are formatted, showing what --format would change and exiting with an error if anything would",
+)
+
+arguments.add_argument(
     "--ai-docs",
     action="store_true",
     help="print a condensed guide to writing idiomatic Coconut (intended for AI coding assistants)",

@@ -1,0 +1,1162 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Evan Hubinger, Claude
+License: Apache 2.0
+Description: The Coconut code formatter (coconut --format).
+
+The formatter only ever changes whitespace: it re-indents blocks with four spaces, normalizes
+the spacing around operators, commas, brackets, and comments, removes trailing whitespace,
+and normalizes blank lines (as in PEP 8 and Black). It doesn't wrap or join lines.
+
+Every result is checked by compiling both the original and the formatted code and comparing
+the Python they compile to (and the strings and comments in them), so formatting never changes
+what code does. If a change to the spacing of a line would, that line's spacing is left as it was.
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import re
+import ast
+import sys
+import warnings
+import threading
+from collections import OrderedDict
+
+from coconut.terminal import logger
+from coconut.constants import (
+    reserved_vars,
+    allow_explicit_keyword_vars,
+)
+from coconut.exceptions import (
+    CoconutException,
+    CoconutSyntaxError,
+)
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+indent_unit = " " * 4
+
+# soft keywords that come before patterns
+pattern_soft_keywords = frozenset(("match", "case", "cases"))
+
+# keywords that can be written with a colon before them to force them to be keywords (e.g. :match)
+explicit_prefix_keywords = frozenset(reserved_vars + allow_explicit_keyword_vars)
+
+# token kinds
+NAME = "name"
+CUSTOM_OP = "custom op"
+KEYWORD = "keyword"
+NUMBER = "number"
+STRING = "string"
+PASSTHROUGH = "passthrough"
+LINE_PASSTHROUGH = "line passthrough"
+OP = "op"
+OPEN = "open"
+CLOSE = "close"
+COMMA = "comma"
+SEMI = "semicolon"
+COLON = "colon"
+DOT = "dot"
+COMMENT = "comment"
+BACKSLASH = "backslash"
+NEWLINE = "newline"
+
+# the spacing between two tokens when it should stay as it was (collapsed to a single space)
+PRESERVE = None
+
+# keywords that are always keywords (soft keywords like match, case, and data are names here,
+#  so that the spacing around them is left as it is)
+hard_keywords = frozenset((
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
+    "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
+    "or", "pass", "raise", "return", "try", "while", "with", "yield", "\u03bb",
+))
+lambda_keywords = ("lambda", "\u03bb")
+
+# operators that can be unary as well as binary
+maybe_unary_ops = frozenset(("-", "+", "*", "**", "@"))
+# operators that are only ever unary
+unary_only_ops = frozenset(("~", "\u207b", "\xac"))
+# operators that are atoms (Ellipsis)
+atom_ops = frozenset(("...", "\u2026"))
+# operators that don't get spaces around them in operator sections with simple operands, as in (.+1)
+section_ops = frozenset((
+    "+", "-", "*", "/", "//", "%", "**", "@", "&", "|", "^", "<<", ">>", "<", ">", "<=", ">=", "==", "!=",
+    "\xd7", "\u2191", "\xf7", "\xf7/", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265", "\u2287",
+    "\u228a", "\u228b", "\u2229", "\u222a", "\xab", "\xbb",
+))
+unary_signs = ("-", "+", "~", "\u207b")
+
+_pipes = ("|>", "|*>", "|**>", "<|", "<*|", "<**|", "|?>", "|?*>", "|?**>", "<?|", "<*?|", "<**?|")
+_compositions = ("..", "..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..")
+_augmentable = _pipes + _compositions + ("**", "//", "<<", ">>", "??", "::", "+", "-", "*", "/", "%", "@", "&", "|", "^")
+_unicode_ops = (
+    "\u21d2", "\u2192", "\xd7", "\u2191", "\xf7/", "\xf7", "\u207b", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265",
+    "\u2287", "\u228a", "\u228b", "\u2229", "\u222a", "\xab", "\xbb", "\u2026", "\u21a6", "\u21a4", "*\u21a6",
+    "\u21a4*", "**\u21a6", "\u21a4**", "?\u21a6", "\u21a4?", "?*\u21a6", "\u21a4*?", "?**\u21a6", "\u21a4**?",
+    "\u2218", "\u2218>", "<\u2218", "\u2218*>", "<*\u2218", "\u2218**>", "<**\u2218", "\u2218?>", "<?\u2218",
+    "\u2218?*>", "<*?\u2218", "\u2218?**>", "<**?\u2218",
+)
+builtin_ops = frozenset(
+    _pipes + _compositions + _unicode_ops
+    + tuple(op + "=" for op in _augmentable)
+    + ("...", "==", "!=", "<=", ">=", "->", "=>", ":=", "??", "?.", "&:", "::", "**", "//", "<<", ">>", "<>")
+)
+
+name_regex = re.compile(r"\\?[^\W\d]\w*", re.U)
+number_regex = re.compile(
+    r"0[xX](?:_?[0-9a-fA-F])+[lL]?"
+    r"|0[oO](?:_?[0-7])+[lL]?"
+    r"|0[bB](?:_?[01])+[lL]?"
+    r"|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE\u23e8][+-]?\d(?:_?\d)*)?[jJ]?",
+    re.U,
+)
+whitespace_regex = re.compile(r"[ \t\x0c]+")
+# string prefixes (including Coconut's d for dedented strings)
+string_prefix_regex = re.compile(r"[rRbBuUfFtTdD]{1,4}\Z")
+string_prefix_before_regex = re.compile(r"(?<!\w)[rRbBuUfFtTdD]{1,4}\Z", re.U)
+custom_op_regex = re.compile(r"(?:^|[^\w.])operator[ \t]+(\S+)", re.U)
+
+# what statements that define functions and classes start with
+def_keywords = frozenset(("def", "class", "data"))
+def_modifiers = frozenset(("async", "match", "addpattern", "case", "copyclosure", "yield"))
+
+# the most blank lines allowed in a row at the top level and in indented blocks
+max_top_level_blank_lines = 2
+max_nested_blank_lines = 1
+
+# the most times to compile partially formatted code while looking for the lines whose spacing can't be changed
+max_fallback_attempts = 16
+
+any_whitespace_regex = re.compile(r"\s+", re.U)
+
+# -----------------------------------------------------------------------------------------------------------------------
+# TOKENIZATION:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class CoconutFormatError(CoconutException):
+    """Code the formatter couldn't make sense of."""
+
+
+class Token(object):
+    """A token of Coconut code, with the whitespace that came before it in the original code."""
+    __slots__ = ("kind", "text", "ws", "role", "sep", "line")
+
+    def __init__(self, kind, text, ws=""):
+        self.kind = kind
+        self.text = text
+        self.ws = ws
+        # what the token does, which determines the spacing around it (set by Formatter.assign_roles)
+        self.role = None
+        # the new whitespace before the token (set by Formatter.assign_roles)
+        self.sep = None
+        # the index of the physical line the token starts on
+        self.line = None
+
+    def __repr__(self):
+        return "Token(" + repr(self.kind) + ", " + repr(self.text) + ")"
+
+
+def scan_string(code, i, prefix):
+    """Get the end of the string literal whose quote starts at code[i] (with the given prefix), or None."""
+    quote = code[i]
+    delim = quote * 3 if code.startswith(quote * 3, i) else quote
+    has_fields = "f" in prefix.lower() or "t" in prefix.lower()
+    j = i + len(delim)
+    while j < len(code):
+        c = code[j]
+        if c == "\\":
+            j += 2
+        elif code.startswith(delim, j):
+            return j + len(delim)
+        elif c == "\n" and len(delim) == 1:
+            return None
+        elif has_fields and c == "{":
+            if code.startswith("{{", j):
+                j += 2
+            else:
+                j = scan_replacement_field(code, j + 1)
+                if j is None:
+                    return None
+        else:
+            j += 1
+    return None
+
+
+def scan_replacement_field(code, j):
+    """Get the end of the f-string replacement field whose contents start at code[j], or None."""
+    depth = 0
+    while j < len(code):
+        c = code[j]
+        if c in "'\"":
+            prefix_match = string_prefix_before_regex.search(code, max(0, j - 4), j)
+            j = scan_string(code, j, prefix_match.group(0) if prefix_match else "")
+            if j is None:
+                return None
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return j + 1 if c == "}" else None
+            depth -= 1
+        elif c == ":" and depth == 0:
+            return scan_format_spec(code, j + 1)
+        j += 1
+    return None
+
+
+def scan_format_spec(code, j):
+    """Get the end of the f-string replacement field whose format spec starts at code[j], or None."""
+    while j < len(code):
+        c = code[j]
+        if c == "{":
+            j = scan_replacement_field(code, j + 1)
+            if j is None:
+                return None
+            continue
+        if c == "}":
+            return j + 1
+        j += 1
+    return None
+
+
+def scan_passthrough(code, i, line=False):
+    """Get the end of the passthrough that starts at code[i], or None.
+
+    Like the compiler, only counts parentheses (outside of strings and comments): a '\\(' passthrough ends at its
+    matching ')', and a '\\\\' line passthrough ends at the first newline where all its parentheses are closed."""
+    depth = 0
+    j = i + 2 if line else i + 1
+    while j < len(code):
+        c = code[j]
+        if c in "'\"":
+            prefix_match = string_prefix_before_regex.search(code, max(0, j - 4), j)
+            j = scan_string(code, j, prefix_match.group(0) if prefix_match else "")
+            if j is None:
+                return None
+            continue
+        if c == "#":
+            end = code.find("\n", j)
+            j = len(code) if end == -1 else end
+            continue
+        if c == "\n" and line and depth <= 0:
+            return j
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0 and not line:
+                return j + 1
+        j += 1
+    return len(code) if line else None
+
+
+def custom_operators(code):
+    """Get the custom operators that code declares or imports (with 'operator <op>')."""
+    ops = set()
+    for match in custom_op_regex.finditer(code):
+        op = match.group(1)
+        if op.endswith(","):
+            op = op[:-1]
+        if op:
+            ops.add(op)
+    return ops
+
+
+def tokenize(code):
+    """Split Coconut code (with only \\n newlines) into tokens."""
+    custom_ops = custom_operators(code) - builtin_ops
+    ops = builtin_ops | custom_ops
+    max_op_len = max(len(op) for op in ops)
+    tokens = []
+    open_brackets = []
+    ws = ""
+    i = 0
+    while i < len(code):
+        c = code[i]
+        start = i
+        kind = None
+
+        if c in " \t\x0c":
+            ws_match = whitespace_regex.match(code, i)
+            ws += ws_match.group(0)
+            i = ws_match.end()
+            continue
+
+        elif c == "\n":
+            kind = NEWLINE
+            i += 1
+
+        elif c == "#":
+            end = code.find("\n", i)
+            i = len(code) if end == -1 else end
+            kind = COMMENT
+
+        elif c in "'\"":
+            end = scan_string(code, i, "")
+            if end is None:
+                raise CoconutFormatError("unclosed string")
+            i = end
+            kind = STRING
+
+        elif c == "\\":
+            next_c = code[i + 1:i + 2]
+            if next_c == "\n":
+                i += 1
+                kind = BACKSLASH
+            elif next_c == "(":
+                end = scan_passthrough(code, i)
+                if end is None:
+                    raise CoconutFormatError("unclosed passthrough")
+                i = end
+                kind = PASSTHROUGH
+            elif next_c == "\\":
+                end = scan_passthrough(code, i, line=True)
+                if end is None:
+                    raise CoconutFormatError("unclosed string in passthrough")
+                i = end
+                kind = LINE_PASSTHROUGH
+            else:
+                name_match = name_regex.match(code, i)
+                if name_match is None:
+                    raise CoconutFormatError("unexpected backslash")
+                i = name_match.end()
+                kind = NAME
+
+        elif c == "`":
+            end = code.find("`", i + 1)
+            if end == -1 or "\n" in code[i:end]:
+                raise CoconutFormatError("unclosed backtick")
+            i = end + 1
+            kind = OP
+
+        elif c.isdigit() or c == "." and code[i + 1:i + 2].isdigit():
+            number_match = number_regex.match(code, i)
+            i = number_match.end() if number_match is not None else i + 1
+            kind = NUMBER
+
+        elif c == "(" and code[i + 1:i + 2] == "|" and not code.startswith(("(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?", "(|="), i):
+            i += 2
+            kind = OPEN
+
+        elif c == "|" and code[i + 1:i + 2] == ")" and open_brackets and open_brackets[-1] == "(|":
+            i += 2
+            kind = CLOSE
+
+        elif c in "([{":
+            i += 1
+            kind = OPEN
+
+        elif c in ")]}":
+            i += 1
+            kind = CLOSE
+
+        elif c == ",":
+            i += 1
+            kind = COMMA
+
+        elif c == ";":
+            while i < len(code) and code[i] == ";":
+                i += 1
+            kind = SEMI
+
+        elif c == ":" and not code.startswith((":=", "::"), i):
+            i += 1
+            kind = COLON
+
+        elif c == "." and not code.startswith("..", i):
+            i += 1
+            kind = DOT
+
+        else:
+            name_match = name_regex.match(code, i)
+            if name_match is not None:
+                i = name_match.end()
+                # string prefixes
+                if code[i:i + 1] in ("'", '"') and string_prefix_regex.match(name_match.group(0)):
+                    end = scan_string(code, i, name_match.group(0))
+                    if end is None:
+                        raise CoconutFormatError("unclosed string")
+                    i = end
+                    kind = STRING
+                else:
+                    kind = KEYWORD if name_match.group(0) in hard_keywords else NAME
+            else:
+                kind = OP
+                for length in range(max_op_len, 0, -1):
+                    if code[i:i + length] in ops:
+                        if code[i:i + length] in custom_ops:
+                            kind = CUSTOM_OP
+                            # in-place custom operators (x <op>= y)
+                            if code[i + length:i + length + 1] == "=" and code[i + length + 1:i + length + 2] != "=":
+                                length += 1
+                        i += length
+                        break
+                else:
+                    i += 1
+
+        text = code[start:i]
+        if kind == OPEN:
+            open_brackets.append(text)
+        elif kind == CLOSE and open_brackets:
+            open_brackets.pop()
+        if kind == NEWLINE:
+            # (trailing whitespace is dropped)
+            tokens.append(Token(NEWLINE, text))
+        else:
+            tokens.append(Token(kind, text, ws))
+        ws = ""
+    return tokens
+
+# -----------------------------------------------------------------------------------------------------------------------
+# FORMATTING:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class Frame(object):
+    """The tokens inside a pair of brackets (or a statement) seen so far."""
+    __slots__ = ("kind", "items", "in_lambda_params", "complex_slice")
+
+    def __init__(self, kind, complex_slice=False):
+        self.kind = kind
+        # whether the brackets are a subscript with slices whose parts are more than names and numbers
+        self.complex_slice = complex_slice
+        # the tokens since the bracket or the last comma
+        self.items = []
+        # whether the tokens since the bracket or the last comma are a lambda's parameters
+        self.in_lambda_params = False
+
+
+class PhysicalLine(object):
+    """A line of the code being formatted (which can span several lines of text, if it has a multi-line string)."""
+    __slots__ = ("tokens", "lineno", "indent", "starts_statement", "depth", "new_indent", "blank_before", "start")
+
+    def __init__(self, tokens, lineno):
+        self.tokens = tokens
+        # the line number in the original code the line starts on
+        self.lineno = lineno
+        # the original indentation
+        self.indent = tokens[0].ws if tokens else ""
+        # whether the line starts a statement (or is a comment between statements), rather than continuing one
+        self.starts_statement = True
+        # the indentation level of the statement
+        self.depth = None
+        self.new_indent = None
+        self.blank_before = 0
+        # the line the statement this line is part of starts on
+        self.start = None
+
+    @property
+    def is_comment(self):
+        return bool(self.tokens) and self.tokens[0].kind == COMMENT
+
+    def render(self, use_spacing=True):
+        """Render the line, with the new spacing between its tokens if use_spacing."""
+        if not self.tokens:
+            return ""
+        parts = [self.new_indent]
+        for i, tok in enumerate(self.tokens):
+            if i:
+                if use_spacing:
+                    sep = tok.sep
+                else:
+                    sep = tok.ws
+                parts.append(sep)
+            parts.append(tok.text.rstrip() if tok.kind == COMMENT else tok.text)
+        return "".join(parts)
+
+
+def is_atom_end(tok):
+    """Whether tok can end an operand, making an operator after it binary."""
+    if tok is None:
+        return False
+    return (
+        tok.kind in (NAME, NUMBER, STRING, PASSTHROUGH, CLOSE)
+        or tok.role in ("atom", "postfix", "placeholder")
+    )
+
+
+class Formatter(object):
+    """Formats one piece of Coconut code."""
+
+    def __init__(self, code):
+        self.tokens = tokenize(code)
+        self.lines = []
+        line = []
+        lineno = line_start = 1
+        for tok in self.tokens:
+            if tok.kind == NEWLINE:
+                self.lines.append(PhysicalLine(line, line_start))
+                line = []
+                lineno += 1
+                line_start = lineno
+            else:
+                tok.line = len(self.lines)
+                line.append(tok)
+                lineno += tok.text.count("\n")
+        if line:
+            self.lines.append(PhysicalLine(line, line_start))
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # STRUCTURE:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    def find_statements(self):
+        """Work out which lines start statements, and how deep each statement is indented."""
+        depth = 0
+        continued = False
+        indents = [""]
+        pending_comments = []
+        last_statement = None
+        blank_lines = 0
+        for line in self.lines:
+            if not line.tokens:
+                if depth or continued:
+                    line.starts_statement = False
+                    line.start = last_statement
+                else:
+                    blank_lines += 1
+                continue
+            if depth or continued:
+                line.starts_statement = False
+                line.start = last_statement
+            else:
+                line.blank_before = blank_lines
+                blank_lines = 0
+                line.start = last_statement = line
+                if line.is_comment:
+                    pending_comments.append((line, indents[:]))
+                else:
+                    if line.indent == indents[-1]:
+                        pass
+                    elif line.indent.startswith(indents[-1]):
+                        indents.append(line.indent)
+                    elif line.indent in indents:
+                        while indents[-1] != line.indent:
+                            indents.pop()
+                    else:
+                        raise CoconutFormatError("inconsistent indentation")
+                    line.depth = len(indents) - 1
+                    for comment_line, indents_before in pending_comments:
+                        comment_line.depth = self.comment_depth(comment_line.indent, indents_before, indents)
+                    pending_comments = []
+            for tok in line.tokens:
+                if tok.kind == OPEN:
+                    depth += 1
+                elif tok.kind == CLOSE and depth:
+                    depth -= 1
+            continued = line.tokens[-1].kind == BACKSLASH
+        for comment_line, indents_before in pending_comments:
+            comment_line.depth = self.comment_depth(comment_line.indent, indents_before, indents_before)
+
+    @staticmethod
+    def comment_depth(indent, indents_before, indents_after):
+        """Get the indentation level of a comment between statements from the levels of the statements around it."""
+        best = 0
+        for indents in (indents_before, indents_after):
+            for level, level_indent in enumerate(indents):
+                if indent.startswith(level_indent) and level > best:
+                    best = level
+        return best
+
+    def set_indentation(self):
+        """Set the new indentation of every line."""
+        for line in self.lines:
+            if not line.tokens:
+                line.new_indent = ""
+            elif line.starts_statement:
+                line.new_indent = indent_unit * line.depth
+            else:
+                # continuation lines keep their indentation relative to the line their statement starts on
+                first = line.start
+                if first is not None and line.indent.startswith(first.indent):
+                    extra = line.indent[len(first.indent):]
+                    line.new_indent = first.new_indent + extra.replace("\t", indent_unit)
+                else:
+                    line.new_indent = line.indent.replace("\t", indent_unit)
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # SPACING:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    def assign_roles(self):
+        """Work out what each token does and so what spacing should come before it."""
+        statement_tokens = []
+        for line in self.lines:
+            if line.starts_statement and line.tokens:
+                if statement_tokens:
+                    self.assign_statement_roles(statement_tokens)
+                statement_tokens = []
+            statement_tokens.extend(line.tokens)
+        if statement_tokens:
+            self.assign_statement_roles(statement_tokens)
+
+    def assign_statement_roles(self, tokens):
+        """Assign the roles and spacing of the tokens of one statement."""
+        frames = [Frame("statement")]
+        in_from_import = bool(tokens) and tokens[0].text == "from"
+        closes = self.matching_closes(tokens)
+        if self.starts_with_soft_keyword(tokens, closes):
+            tokens[0].kind = KEYWORD
+        # the next token that isn't a comment or backslash after each token
+        nexts = [None] * len(tokens)
+        nxt = None
+        for i in range(len(tokens) - 1, -1, -1):
+            nexts[i] = nxt
+            if tokens[i].kind not in (COMMENT, BACKSLASH):
+                nxt = tokens[i]
+        prev = prev_prev = None  # the previous tokens that aren't comments or backslashes
+        for i, tok in enumerate(tokens):
+            if tok.kind in (COMMENT, BACKSLASH):
+                tok.role = tok.kind
+                tok.sep = "  " if tok.kind == COMMENT else " "
+                continue
+            nxt = nexts[i]
+            frame = frames[-1]
+            tok.role = self.role_of(tok, prev, nxt, frame, in_from_import, tokens, i)
+            tok.sep = self.spacing(prev, tok)
+
+            # update the brackets
+            if tok.kind == OPEN:
+                frame.items.append(tok)
+                kind = self.bracket_kind(tok, prev, prev_prev)
+                frames.append(Frame(kind, kind == "subscript" and i in closes and self.is_complex_subscript(tokens, i, closes[i])))
+            elif tok.kind == CLOSE:
+                if len(frames) > 1:
+                    frames.pop()
+                frames[-1].items.append(tok)
+            elif tok.kind == COMMA:
+                frame.items = []
+            elif tok.kind == COLON:
+                frame.in_lambda_params = False
+                frame.items.append(tok)
+            else:
+                if tok.text in lambda_keywords:
+                    frame.in_lambda_params = True
+                elif tok.text == "import":
+                    in_from_import = False
+                frame.items.append(tok)
+            prev_prev, prev = prev, tok
+
+    @staticmethod
+    def starts_with_soft_keyword(tokens, closes):
+        """Whether the statement starts with a soft keyword followed by a pattern that starts with an operator,
+        as in case -1: or match +1 in x:, where the operator is unary rather than binary."""
+        if len(tokens) < 2 or tokens[0].kind != NAME or tokens[0].text not in pattern_soft_keywords:
+            return False
+        if tokens[1].text not in maybe_unary_ops and tokens[1].text not in unary_only_ops and tokens[1].text != "==":
+            return False
+        # (the statement has to open a block, since otherwise it could be an expression like case - 1)
+        i = 1
+        while i < len(tokens):
+            if tokens[i].kind == COLON:
+                return True
+            i = closes[i] + 1 if i in closes else i + 1
+        return False
+
+    @staticmethod
+    def matching_closes(tokens):
+        """Get a dictionary from the indices of opening brackets to the indices of their closing brackets."""
+        closes = {}
+        opens = []
+        for i, tok in enumerate(tokens):
+            if tok.kind == OPEN:
+                opens.append(i)
+            elif tok.kind == CLOSE and opens:
+                closes[opens.pop()] = i
+        return closes
+
+    @staticmethod
+    def is_complex_subscript(tokens, start, end):
+        """Whether the subscript between tokens[start] and tokens[end] has slices whose parts are more than
+        names and numbers, which, as in Black, get spaces around their colons."""
+        has_slice = False
+        depth = 0
+        prev = tokens[start]
+        is_complex = False
+        for tok in tokens[start + 1:end]:
+            if tok.kind in (COMMENT, BACKSLASH):
+                continue
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            if depth == 0 and (tok.kind == COLON or tok.text == "::"):
+                has_slice = True
+            elif tok.kind in (DOT, OPEN, KEYWORD) or tok.text in ("$", ":="):
+                is_complex = True
+            elif tok.kind == CUSTOM_OP or tok.kind == OP and not (tok.text in unary_signs and not is_atom_end(prev) and prev.text != "?"):
+                is_complex = True
+            prev = tok
+        return has_slice and is_complex
+
+    @staticmethod
+    def bracket_kind(tok, prev, prev_prev):
+        """Get what kind of brackets an opening bracket starts."""
+        if tok.text == "[":
+            if prev is not None and prev.kind == NAME and prev_prev is not None and prev_prev.text in ("def", "class", "data", "type"):
+                return "type params"
+            if is_atom_end(prev) or prev is not None and (prev.text in ("$", "?") or prev.role == "partial"):
+                return "subscript"
+            return "list"
+        elif tok.text == "{":
+            return "braces"
+        elif tok.text == "(|":
+            return "lazy list"
+        else:
+            return "parens"
+
+    def role_of(self, tok, prev, nxt, frame, in_from_import, tokens, i):
+        """Get the role of a token."""
+        kind, text = tok.kind, tok.text
+        if kind == KEYWORD:
+            if text == "except" and nxt is not None and nxt.text == "*":
+                return "except"
+            return "keyword"
+        if kind in (NAME, NUMBER, STRING, PASSTHROUGH, LINE_PASSTHROUGH):
+            return "atom"
+        if kind in (OPEN, CLOSE, COMMA, SEMI, CUSTOM_OP):
+            return kind
+        if kind == COLON:
+            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords:
+                return "keyword prefix"
+            if frame.kind == "subscript" and not frame.in_lambda_params:
+                return "complex slice" if frame.complex_slice else "slice"
+            return "colon"
+        if kind == DOT:
+            if in_from_import:
+                return "from"
+            if nxt is not None and nxt.kind == NAME and is_atom_end(prev):
+                return "attr"
+            if nxt is not None and (nxt.kind == NAME or nxt.text in ("[", "(", "$")):
+                return "partial"
+            return "placeholder"
+        # operators
+        if in_from_import and text in ("..", "..."):
+            return "from"
+        if in_from_import and text == "*":
+            return "atom"
+        if text in atom_ops:
+            return "atom"
+        if text == "$":
+            return "dollar"
+        if text == "?.":
+            return "none-aware"
+        if text == "?":
+            if is_atom_end(prev):
+                return "postfix"
+            return "atom"
+        if text == "::" and frame.kind == "subscript":
+            return "complex slice" if frame.complex_slice else "slice"
+        if text == "=":
+            if frame.in_lambda_params:
+                return "keyword arg"
+            if frame.kind == "parens" and frame.items and frame.items[0].kind == NAME and (
+                len(frame.items) == 1
+            ):
+                return "keyword arg"
+            return "binary"
+        if text in unary_only_ops:
+            return "unary"
+        if text == "==" and self.is_equality_pattern(tokens, i, prev):
+            return "unary"
+        if text in maybe_unary_ops:
+            if prev is None:
+                return "unary"
+            if prev.role == "except":
+                return "except star"
+            if not is_atom_end(prev):
+                return "unary"
+        if text in section_ops and self.is_simple_section(tokens, i, prev, nxt):
+            return "section"
+        if text == "**" and self.simple_power_operands(tokens, i):
+            return "power"
+        return "binary"
+
+    @staticmethod
+    def is_equality_pattern(tokens, i, prev):
+        """Whether the == at tokens[i] starts an equality check pattern, like case ==x or Point(==x, _)."""
+        if not is_atom_end(prev):
+            return True
+        if prev.kind == NAME and prev.text == "matches":
+            return i >= 2 and is_atom_end(tokens[i - 2])
+        return prev.kind == NAME and prev.text == "case" and i == 1
+
+    @staticmethod
+    def simple_operand_end(tokens, j):
+        """If a simple operand (a name, number, string, or attribute access, possibly with a sign) starts at tokens[j],
+        get the index after it, otherwise None."""
+        if j < len(tokens) and tokens[j].text in unary_signs:
+            j += 1
+        if j >= len(tokens):
+            return None
+        if tokens[j].kind in (NUMBER, STRING):
+            return j + 1
+        if tokens[j].kind == NAME:
+            j += 1
+            while j + 1 < len(tokens) and tokens[j].kind == DOT and tokens[j + 1].kind == NAME:
+                j += 2
+            return j
+        return None
+
+    def is_simple_section(self, tokens, i, prev, nxt):
+        """Whether the operator at tokens[i] is in an operator section with a simple operand, like (.+1) or (1<.)."""
+        if prev is not None and prev.role == "placeholder" and i >= 2 and tokens[i - 1] is prev and tokens[i - 2].kind == OPEN:
+            end = self.simple_operand_end(tokens, i + 1)
+            return end is not None and end < len(tokens) and tokens[end].kind == CLOSE
+        if nxt is not None and nxt.kind == DOT and i + 2 < len(tokens) and tokens[i + 1] is nxt and tokens[i + 2].kind == CLOSE:
+            for start in range(i - 1, -1, -1):
+                if tokens[start].kind == OPEN:
+                    return self.simple_operand_end(tokens, start + 1) == i
+                if tokens[start].kind not in (NAME, NUMBER, STRING, DOT) and tokens[start].text not in unary_signs:
+                    return False
+        return False
+
+    @staticmethod
+    def simple_power_operands(tokens, i):
+        """Whether both operands of the ** at tokens[i] are simple (names, numbers, and attribute accesses),
+        which, as in Black, don't get spaces around the **."""
+        # the operand before
+        j = i - 1
+        if tokens[j].role == "placeholder" or tokens[j].kind == NUMBER:
+            j -= 1
+        elif tokens[j].kind == NAME:
+            j -= 1
+            while j >= 1 and tokens[j].role == "attr" and tokens[j - 1].kind == NAME:
+                j -= 2
+            if j >= 0 and tokens[j].role == "attr":
+                return False
+        else:
+            return False
+        # the operand after
+        j = i + 1
+        if j < len(tokens) and tokens[j].text in ("-", "+", "~"):
+            j += 1
+        if j >= len(tokens):
+            return False
+        if tokens[j].kind == NUMBER:
+            j += 1
+        elif tokens[j].kind == NAME:
+            j += 1
+            while j + 1 < len(tokens) and tokens[j].kind == DOT and tokens[j + 1].kind == NAME:
+                j += 2
+        elif tokens[j].kind == DOT and (j + 1 >= len(tokens) or tokens[j + 1].kind in (CLOSE, COMMA)):
+            j += 1
+        else:
+            return False
+        return j >= len(tokens) or tokens[j].kind not in (OPEN, DOT) and tokens[j].text not in ("$", "?", "?.")
+
+    @staticmethod
+    def spacing(a, b):
+        """Get the whitespace that goes between tokens a and b (PRESERVE to keep what was there)."""
+        if a is None:
+            return ""
+        if b.kind == COMMENT:
+            return "  "
+        if b.kind == BACKSLASH:
+            return " "
+        if a.kind == CUSTOM_OP or b.kind == CUSTOM_OP:
+            # (custom operators can be prefix, postfix, or infix, which their spacing can decide)
+            return PRESERVE
+        if a.role == "keyword prefix":
+            return ""
+        if b.role == "keyword prefix":
+            return PRESERVE
+        if a.kind == OPEN:
+            return ""
+        if b.kind == CLOSE:
+            return ""
+        if b.kind == SEMI and len(b.text) > 1:
+            return PRESERVE
+        if b.kind in (COMMA, SEMI):
+            return ""
+        if a.kind in (COMMA, SEMI):
+            return " "
+        if a.role == "slice" or b.role == "slice":
+            return ""
+        if b.role == "complex slice":
+            return "" if a.role == "complex slice" else " "
+        if a.role == "complex slice":
+            return " "
+        if b.kind == COLON:
+            return ""
+        if a.kind == COLON:
+            return " "
+        if a.role in ("keyword arg", "power", "section") or b.role in ("keyword arg", "power", "section"):
+            return ""
+        if b.role == "attr":
+            return PRESERVE if a.kind == NUMBER else ""
+        if a.role in ("attr", "partial"):
+            return ""
+        if a.role == "from":
+            return " " if b.kind == KEYWORD else ""
+        if b.role == "from":
+            return " " if a.kind == KEYWORD else ""
+        if b.role in ("dollar", "none-aware", "postfix") and (is_atom_end(a) or a.kind == DOT):
+            return ""
+        if a.role == "dollar" and b.kind == OPEN:
+            return ""
+        if a.role == "none-aware":
+            return ""
+        if a.role == "postfix" and b.text == "[":
+            return ""
+        if a.role == "except star":
+            return " "
+        if b.role == "except star":
+            return ""
+        if a.role == "unary":
+            return ""
+        if a.role == "binary" or b.role == "binary":
+            return " "
+        if a.kind == KEYWORD or b.kind == KEYWORD:
+            return " "
+        return PRESERVE
+
+    def resolve_spacing(self):
+        """Fill in the spacing that should stay as it was."""
+        for line in self.lines:
+            for i, tok in enumerate(line.tokens):
+                if i == 0:
+                    tok.sep = ""
+                elif tok.sep is PRESERVE:
+                    tok.sep = " " if tok.ws else ""
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # BLANK LINES:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def is_def(line):
+        """Whether a line starts a function or class definition."""
+        tokens = line.tokens
+        i = 0
+        while i < len(tokens) and tokens[i].text in def_modifiers:
+            i += 1
+        return i + 1 < len(tokens) and tokens[i].text in def_keywords and tokens[i + 1].kind == NAME
+
+    def set_blank_lines(self):
+        """Work out how many blank lines go before each statement."""
+        statements = [line for line in self.lines if line.starts_statement and line.tokens]
+        opens_block = {}
+        for i, line in enumerate(statements):
+            following_code = None
+            for later in statements[i + 1:]:
+                if not later.is_comment:
+                    following_code = later
+                    break
+            opens_block[i] = not line.is_comment and following_code is not None and following_code.depth > line.depth
+
+        def is_decorator(line):
+            return line.tokens[0].text == "@" and line.tokens[0].role == "unary"
+
+        # which statements start a definition's group (its decorators and the comments right before it)
+        group_start = set()
+        for i, line in enumerate(statements):
+            if self.is_def(line) and opens_block[i]:
+                start = i
+                while start > 0:
+                    before = statements[start - 1]
+                    if before.depth == line.depth and statements[start].blank_before == 0 and (before.is_comment or is_decorator(before)):
+                        start -= 1
+                    else:
+                        break
+                group_start.add(start)
+
+        last_at_depth = {}
+        for i, line in enumerate(statements):
+            depth = line.depth
+            blank = line.blank_before
+            if i == 0:
+                blank = 0
+            blank = min(blank, max_top_level_blank_lines if depth == 0 else max_nested_blank_lines)
+            wanted = max_top_level_blank_lines if depth == 0 else max_nested_blank_lines
+            if i > 0:
+                prev = statements[i - 1]
+                if opens_block.get(i - 1) and depth > prev.depth or is_decorator(prev) and not line.is_comment:
+                    blank = 0
+                else:
+                    # blank lines after a definition
+                    last = last_at_depth.get(depth)
+                    if last is not None and self.is_def(statements[last]) and opens_block[last] and last != i - 1:
+                        blank = wanted
+                    # blank lines before a definition
+                    if i in group_start and prev.depth >= depth:
+                        blank = wanted
+            line.blank_before = blank
+            last_at_depth[depth] = i
+            for deeper in [d for d in last_at_depth if d > depth]:
+                del last_at_depth[deeper]
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # RENDERING:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    def prepare(self):
+        """Work out all the formatting."""
+        self.find_statements()
+        self.set_indentation()
+        self.assign_roles()
+        self.resolve_spacing()
+        self.set_blank_lines()
+
+    def render(self, spacing_lines=None):
+        """Render the formatted code, using the new spacing within lines only for the lines in spacing_lines (all lines if None)."""
+        out = []
+        for i, line in enumerate(self.lines):
+            if line.starts_statement and not line.tokens:
+                # blank lines between statements are added back below
+                continue
+            if line.starts_statement and out:
+                out.extend([""] * line.blank_before)
+            out.append(line.render(spacing_lines is None or i in spacing_lines))
+        return "\n".join(out) + "\n" if out else ""
+
+    def respaced_lines(self):
+        """Get the indices of the lines whose spacing within the line changes."""
+        return [i for i, line in enumerate(self.lines) if line.render(True) != line.render(False)]
+
+# -----------------------------------------------------------------------------------------------------------------------
+# VERIFICATION:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class Verifier(object):
+    """Checks that formatted code does the same thing as the original."""
+    cache_size = 8
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.comp = None
+        self.cache = OrderedDict()
+
+    def get_comp(self):
+        if self.comp is None:
+            from coconut.compiler import Compiler
+            comp = Compiler(target="sys", line_numbers=False)
+
+            # --strict and --pure only add errors, which shouldn't stop formatting (e.g. "found trailing whitespace")
+            def get_file_directives(inputstring, codepath=None):
+                directives = Compiler.get_file_directives(comp, inputstring, codepath)
+                directives.pop("strict", None)
+                directives.pop("pure", None)
+                return directives
+            comp.get_file_directives = get_file_directives
+            self.comp = comp
+        return self.comp
+
+    def summarize(self, code):
+        """Get a summary of what code does: the strings and comments in it and the Python it compiles to
+        (ignoring whitespace in the strings that compiled code uses to show Coconut code in error messages)."""
+        with self.lock:
+            if code in self.cache:
+                summary = self.cache.pop(code)
+                self.cache[code] = summary
+                return summary
+            comp = self.get_comp()
+            with logger.collect_warnings():
+                comp.reset()
+                comp.str_proc(comp.prepare(code))
+                strings = [ref for ref in comp.refs if ref[0] in ("str", "f_str")]
+                comments = [data.rstrip() for reftype, data in comp.refs if reftype == "comment"]
+                compiled = comp.parse_block(code)
+            with warnings.catch_warnings():
+                # (e.g. invalid escape sequences in strings, which the compiler already warns about)
+                warnings.simplefilter("ignore")
+                tree = ast.parse(compiled)
+            for node in ast.walk(tree):
+                if sys.version_info >= (3, 8):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        node.value = any_whitespace_regex.sub("", node.value)
+                elif isinstance(node, ast.Str):
+                    node.s = any_whitespace_regex.sub("", node.s)
+            summary = (strings, comments, ast.dump(tree))
+            self.cache[code] = summary
+            while len(self.cache) > self.cache_size:
+                self.cache.popitem(last=False)
+            return summary
+
+    def same(self, original, formatted):
+        """Whether formatted code does the same thing as the original code."""
+        if any_whitespace_regex.sub("", original) != any_whitespace_regex.sub("", formatted):
+            return False
+        try:
+            return self.summarize(formatted) == self.summarize(original)
+        except CoconutSyntaxError:
+            return False
+
+
+verifier = Verifier()
+
+# -----------------------------------------------------------------------------------------------------------------------
+# MAIN:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def format_code(code, verify=True):
+    """Format Coconut code. Only whitespace changes, and only in ways that don't change what the code does.
+
+    Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
+    newline = "\r\n" if "\r\n" in code.split("\n", 1)[0] + "\n" else "\n"
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
+    if verify:
+        # (raises CoconutSyntaxError for code that doesn't compile)
+        verifier.summarize(code)
+    formatter = Formatter(code)
+    formatter.prepare()
+    formatted = formatter.render()
+    if verify and not verifier.same(code, formatted):
+        formatted = fallback_format(code, formatter)
+    return formatted.replace("\n", newline) if newline != "\n" else formatted
+
+
+def fallback_format(code, formatter):
+    """Format code when changing the spacing within some of its lines would change what it does,
+    leaving the spacing of those lines as it was."""
+    respaced = formatter.respaced_lines()
+    layout_only = formatter.render(spacing_lines=set())
+    if not verifier.same(code, layout_only):
+        raise CoconutException(
+            "formatting this code would change what it does",
+            extra="this is a bug in the formatter; please report it at https://github.com/evhub/coconut/issues/new",
+        )
+    attempts = [0]
+
+    def keep(candidates, kept):
+        """Get the lines among candidates whose new spacing can be used along with the lines in kept."""
+        if not candidates or attempts[0] >= max_fallback_attempts:
+            return []
+        attempts[0] += 1
+        if verifier.same(code, formatter.render(spacing_lines=kept | set(candidates))):
+            return list(candidates)
+        if len(candidates) == 1:
+            return []
+        half = len(candidates) // 2
+        kept_first = keep(candidates[:half], kept)
+        kept_second = keep(candidates[half:], kept | set(kept_first))
+        return kept_first + kept_second
+
+    kept = set(keep(respaced, set()))
+    skipped = [formatter.lines[i].lineno for i in respaced if i not in kept]
+    if skipped:
+        logger.warn(
+            "left the spacing of some lines as it was, since changing it would change what the code does",
+            extra="on line" + ("s " if len(skipped) > 1 else " ") + ", ".join(str(ln) for ln in skipped)
+            + "; this is a bug in the formatter, so please report it at https://github.com/evhub/coconut/issues/new",
+        )
+    return formatter.render(spacing_lines=kept)

@@ -20,6 +20,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import sys
+import difflib
 import os
 import time
 import shutil
@@ -419,6 +420,16 @@ class Command(object):
             if args.site_install:
                 self.site_install()
 
+            # format source files instead of compiling them
+            if args.format or args.format_check:
+                if args.source is None:
+                    raise CoconutException("a source file/folder must be specified with --format or --format-check")
+                and_args = getattr(args, "and") or []
+                if args.dest is not None or any(len(pair) > 1 for pair in and_args):
+                    raise CoconutException("--format and --format-check format files in place, so they don't take a destination")
+                self.format_paths([args.source] + [pair[0] for pair in and_args], check=args.format_check)
+                return []
+
             # for -m/--module, compile the module's package (python -m looks in the current directory, then the rest of sys.path)
             if args.module is not None:
                 args.source = find_module_source(args.module, [os.getcwd()] + [path or os.getcwd() for path in sys.path[1:]])
@@ -668,6 +679,51 @@ class Command(object):
                         logger.show_tabulated("Skipped directory", name, "(explicitly pass as source to override).")
                     dirnames.remove(name)  # directories removed from dirnames won't appear in further os.walk iterations
         return filepaths
+
+    def coconut_files_in(self, source):
+        """Get the paths of the Coconut files in the given file or folder (skipping hidden folders, as compile_folder does)."""
+        source = fixpath(source)
+        if os.path.isfile(source):
+            return [source]
+        if not os.path.isdir(source):
+            raise CoconutException("could not find source path", source)
+        paths = []
+        for dirpath, dirnames, filenames in os.walk(source):
+            for filename in sorted(filenames):
+                if os.path.splitext(filename)[1] in code_exts:
+                    paths.append(os.path.join(dirpath, filename))
+            dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
+        return paths
+
+    def format_paths(self, sources, check=False):
+        """Format the Coconut files in the given files/folders in place (--format),
+        or show what formatting them would change (--format-check)."""
+        from coconut.formatter import format_code
+        unformatted = 0
+        for source in sources:
+            for path in self.coconut_files_in(source):
+                with self.handling_exceptions():
+                    # (newline="" keeps \r\n line endings, which format_code keeps too)
+                    with univ_open(path, "r", newline="") as opened:
+                        code = opened.read()
+                    formatted = format_code(code)
+                    if formatted == code:
+                        if logger.verbose:
+                            logger.show_tabulated("Left unchanged", showpath(path), "(already formatted).")
+                    elif check:
+                        unformatted += 1
+                        logger.print("".join(difflib.unified_diff(
+                            code.splitlines(True),
+                            formatted.splitlines(True),
+                            fromfile=showpath(path),
+                            tofile=showpath(path) + " (formatted)",
+                        )).rstrip("\n"))
+                    else:
+                        with univ_open(path, "w", newline="") as opened:
+                            opened.write(formatted)
+                        logger.show_tabulated("Formatted", showpath(path), ".")
+        if unformatted:
+            self.register_exit_code(errmsg="{n} file{s} would be reformatted".format(n=unformatted, s="s" if unformatted > 1 else ""))
 
     def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
         """Compile a file and return the compiled file's path."""

@@ -285,6 +285,23 @@ def compile_coconut(code, settings=None):
     return {"compiled": compiled, "diagnostics": diagnostics}
 
 
+def format_document(code):
+    """Format code with Coconut's formatter; returns {"formatted": str} or {"error": message}."""
+    try:
+        from coconut.formatter import format_code
+    except ImportError:
+        return {"error": "this version of Coconut doesn't have a formatter (upgrade Coconut to format Coconut code)"}
+    from coconut.api import collect_warnings
+    from coconut.exceptions import CoconutException
+    with _coconut_lock, collect_warnings() as warnings:
+        try:
+            formatted = format_code(code)
+        except CoconutException as err:
+            message = str(err).split("\n", 1)[0]
+            return {"error": message}
+    return {"formatted": formatted, "warnings": [str(warning).split("\n", 1)[0] for warning in warnings]}
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # PYFLAKES LINTING OF COMPILED CODE
 # -----------------------------------------------------------------------------------------------------------------------

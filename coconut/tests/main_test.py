@@ -2251,6 +2251,37 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(variance_dir)
 
+    def test_format(self):
+        format_dir = tempfile.mkdtemp()
+        try:
+            messy_file = os.path.join(format_dir, "messy.coco")
+            clean_file = os.path.join(format_dir, "clean.coco")
+            messy = "def f( x ) = x+1\r\nclass A:\r\n\r\n    y=[1,2]\r\n"
+            clean = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n"
+            with univ_open(messy_file, "w", newline="") as f:
+                f.write(messy)
+            with univ_open(clean_file, "w", newline="") as f:
+                f.write(clean)
+            call_coconut(
+                [format_dir, "--format-check"],
+                assert_output="-def f( x ) = x+1",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+            with univ_open(messy_file, "r", newline="") as f:
+                assert f.read() == messy
+            call_coconut([format_dir, "--format"])
+            # (the file's line endings are kept)
+            with univ_open(messy_file, "r", newline="") as f:
+                assert f.read() == clean.replace("\n", "\r\n")
+            with univ_open(clean_file, "r", newline="") as f:
+                assert f.read() == clean
+            call_coconut([format_dir, "--format-check"])
+            assert not os.path.exists(os.path.join(format_dir, "messy.py"))
+        finally:
+            shutil.rmtree(format_dir)
+
     def test_project_config(self):
         from coconut.project_config import parse_table, _fallback_parse_table, find_project_config
         toml_text = (
