@@ -2275,6 +2275,7 @@ class TestShell(unittest.TestCase):
 
     def test_format(self):
         format_dir = tempfile.mkdtemp()
+        dest_dir = tempfile.mkdtemp()
         try:
             messy_file = os.path.join(format_dir, "messy.coco")
             clean_file = os.path.join(format_dir, "clean.coco")
@@ -2284,8 +2285,9 @@ class TestShell(unittest.TestCase):
                 f.write(messy)
             with univ_open(clean_file, "w", newline="") as f:
                 f.write(clean)
+            # --format-check shows what --format would change, and still compiles
             call_coconut(
-                [format_dir, "--format-check"],
+                [format_dir, "--format-check", "--force"],
                 assert_output="-def f( x ) = x+1",
                 assert_output_only_at_end=False,
                 check_errors=False,
@@ -2293,18 +2295,29 @@ class TestShell(unittest.TestCase):
             )
             with univ_open(messy_file, "r", newline="") as f:
                 assert f.read() == messy
-            # (as pre-commit passes files)
-            call_coconut(["--format", clean_file, messy_file])
+            assert os.path.exists(os.path.join(format_dir, "messy.py"))
+            # with --no-write, any number of files can be given (as the pre-commit hooks pass them)
+            call_coconut(
+                ["--no-write", "--format-check", clean_file, messy_file],
+                assert_output="-def f( x ) = x+1",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+            call_coconut(["--no-write", "--format", clean_file])
+            # --format formats, and then compiles
+            call_coconut([format_dir, dest_dir, "--format", "--force"])
             # (the file's line endings are kept)
             with univ_open(messy_file, "r", newline="") as f:
                 assert f.read() == clean.replace("\n", "\r\n")
             with univ_open(clean_file, "r", newline="") as f:
                 assert f.read() == clean
-            call_coconut([format_dir, "--format-check"])
-            call_coconut(["--format-check", messy_file, clean_file, messy_file])
-            assert not os.path.exists(os.path.join(format_dir, "messy.py"))
+            assert os.path.exists(os.path.join(dest_dir, "messy.py"))
+            call_coconut([format_dir, "--format-check", "--no-write"])
+            call_coconut(["--no-write", "--format-check", messy_file, clean_file, format_dir])
         finally:
             shutil.rmtree(format_dir)
+            shutil.rmtree(dest_dir)
 
     def test_project_config(self):
         from coconut.project_config import parse_table, _fallback_parse_table, find_project_config

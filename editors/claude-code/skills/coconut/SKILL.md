@@ -14,5 +14,5 @@ To check your work:
 - The Coconut language server reports errors and warnings, including `--strict` style warnings, after each edit to a `.coco` file.
 - Use the `coconut_check` MCP tool with `strict` set, or run `python -m coconut.lsp check --strict <files or dirs>`, to check files or a whole project (add `pure`/`--pure` if the project uses it, and `pyright`/`--pyright` to type check, if Pyright is installed, or `mypy`/`--mypy` for MyPy).
 - Use `coconut_compile` (or `python -m coconut.lsp compile <file>`) to see the Python a construct compiles to, and `coconut_docs` (or `python -m coconut.lsp docs <name>`) to look up a built-in, keyword, or operator such as `fmap`, `match`, or `|>`.
-- To format Coconut files, use `coconut_format` (or `coconut --format <files or dirs>`); never run Python formatters like Black on `.coco` files. Only format files the user wants formatted, e.g. ones you wrote, or when the project's other files are already formatted.
+- To format Coconut files, use `coconut_format` (or `coconut --no-write --format <files or dirs>`); never run Python formatters like Black on `.coco` files. Only format files the user wants formatted, e.g. ones you wrote, or when the project's other files are already formatted.
 - Always edit `.coco` source files, never the `.py` files compiled from them.

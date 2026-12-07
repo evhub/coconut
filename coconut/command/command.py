@@ -43,6 +43,7 @@ from coconut._pyparsing import (
 from coconut.compiler import Compiler
 from coconut.exceptions import (
     CoconutException,
+    CoconutSyntaxError,
     CoconutInternalException,
 )
 from coconut.terminal import (
@@ -225,13 +226,13 @@ class Command(object):
         result = None
         with self.handling_exceptions(exit_on_error=True):
             parsed_args, extra_args = arguments.parse_known_args(args)
-            # --format and --format-check take any number of files (as pre-commit passes them)
-            if extra_args and (parsed_args.format or parsed_args.format_check) and not any(arg.startswith("-") for arg in extra_args):
-                parsed_args.extra_sources = extra_args
-            elif extra_args:
+            if extra_args and (not parsed_args.no_write or any(arg.startswith("-") for arg in extra_args)):
                 arguments.error("unrecognized arguments: " + " ".join(extra_args))
-            else:
-                parsed_args.extra_sources = []
+            # with --no-write, there's no destination, so every positional argument is a source
+            #  (as in 'coconut --no-write --format a.coco b.coco', which the pre-commit hooks use)
+            if parsed_args.no_write and parsed_args.dest is not None:
+                setattr(parsed_args, "and", [[path] for path in [parsed_args.dest] + extra_args] + (getattr(parsed_args, "and") or []))
+                parsed_args.dest = None
             if argv is not None:
                 if parsed_args.argv is not None:
                     raise CoconutException("cannot pass --argv/--args when using coconut-run (coconut-run interprets any arguments after the source file or -m module as --argv/--args)")
@@ -424,17 +425,13 @@ class Command(object):
             if args.site_install:
                 self.site_install()
 
-            # format source files instead of compiling them
+            # format the source files (in place) before compiling them
             if args.format or args.format_check:
                 if args.source is None:
                     raise CoconutException("a source file/folder must be specified with --format or --format-check")
                 and_args = getattr(args, "and") or []
-                if any(len(pair) > 1 for pair in and_args):
-                    raise CoconutException("--format and --format-check format files in place, so they don't take a destination")
-                # (they format files in place, so anything in dest's position is another source)
-                sources = [args.source] + ([args.dest] if args.dest is not None else []) + getattr(args, "extra_sources", [])
-                self.format_paths(sources + [pair[0] for pair in and_args], check=args.format_check)
-                return []
+                # (files that don't compile get their errors from compiling them below)
+                self.format_paths([args.source] + [pair[0] for pair in and_args], check=args.format_check, skip_syntax_errors=True)
 
             # for -m/--module, compile the module's package (python -m looks in the current directory, then the rest of sys.path)
             if args.module is not None:
@@ -701,7 +698,7 @@ class Command(object):
             dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
         return paths
 
-    def format_paths(self, sources, check=False):
+    def format_paths(self, sources, check=False, skip_syntax_errors=False):
         """Format the Coconut files in the given files/folders in place (--format),
         or show what formatting them would change (--format-check)."""
         from coconut.formatter import format_code
@@ -712,7 +709,14 @@ class Command(object):
                     # (newline="" keeps \r\n line endings, which format_code keeps too)
                     with univ_open(path, "r", newline="") as opened:
                         code = opened.read()
-                    formatted = format_code(code)
+                    try:
+                        formatted = format_code(code)
+                    except CoconutSyntaxError:
+                        if not skip_syntax_errors:
+                            raise
+                        if logger.verbose:
+                            logger.show_tabulated("Skipped formatting", showpath(path), "(doesn't compile).")
+                        continue
                     if formatted == code:
                         if logger.verbose:
                             logger.show_tabulated("Left unchanged", showpath(path), "(already formatted).")
