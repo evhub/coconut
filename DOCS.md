@@ -676,7 +676,7 @@ repos:
     -   id: coconut-format
 ```
 
-Other than replacing deprecated syntax (see below), the formatter only changes whitespace (and adds parentheses around the pipelines it splits onto several lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+Other than replacing deprecated syntax (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
 - indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
 - spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets, with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), equality patterns (`case ==x:`), and [custom operators](#custom-operators) keeps its usual spacing, and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
 - trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
@@ -690,9 +690,26 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
       |> list
   )
   ```
-  (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those).
+  (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those); and
+- lines longer than 88 characters (not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma), and the value of an assignment, `return`, `yield`, or `assert` and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
+  ```coconut
+  def process(
+      first_argument, second_argument, third_argument, fourth_argument, fifth_argument
+  ):
+      if (
+          first_argument in some_collection
+          and second_argument is not None
+          or third_argument
+      ):
+          result = some_function(
+              first_argument,
+              some_other_function(second_argument, third_argument),
+              fourth_argument=fourth_argument,
+          )
+  ```
+  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching).
 
-The formatter doesn't otherwise wrap or join lines, and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
 The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), and `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses. It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
 

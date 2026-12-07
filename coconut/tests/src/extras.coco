@@ -2070,6 +2070,36 @@ def test_formatter() -> bool:
         assert format_code(code) == formatted, (code, format_code(code), formatted)
         assert format_code(formatted) == formatted, (formatted, format_code(formatted))
     assert_raises(-> format_code("x = (\n"), CoconutSyntaxError)
+    # (long lines are split as in Black, shown here with a shorter line length)
+    for code, formatted in (
+        ("y = f(first, second, third, fourth_arg_x1)\n", "y = f(\n    first, second, third, fourth_arg_x1\n)\n"),
+        ("y = f(first, second, third, fourth, fifth_one)\n", "y = f(\n    first,\n    second,\n    third,\n    fourth,\n    fifth_one,\n)\n"),
+        ("if first_cond and second_cond or third_c:\n    pass\n", "if (\n    first_cond\n    and second_cond\n    or third_c\n):\n    pass\n"),
+        ("total = first_value + second_value * third\n", "total = (\n    first_value + second_value * third\n)\n"),
+        ("value = some_value if some_condition else other\n", "value = (\n    some_value\n    if some_condition\n    else other\n)\n"),
+        ("def g(first, second: int, third=None) -> int:\n    return first\n", "def g(\n    first, second: int, third=None\n) -> int:\n    return first\n"),
+        ("def f(x) = some_function(first_arg, second_arg)\n", "def f(x) = some_function(\n    first_arg, second_arg\n)\n"),
+        ("from some.module import first, second, third\n", "from some.module import (\n    first,\n    second,\n    third,\n)\n"),
+        ("ys = [f(x) for x in some_iterable if pred(x)]\n", "ys = [\n    f(x)\n    for x in some_iterable\n    if pred(x)\n]\n"),
+        ("z = obj.method(first_arg).other(second_arg).third()\n", "z = (\n    obj.method(first_arg)\n    .other(second_arg)\n    .third()\n)\n"),
+        ("y = f(*args, first_argument, **keyword_args)\n", "y = f(\n    *args,\n    first_argument,\n    **keyword_args\n)\n"),
+        ("result = (|first_item, second_item, third_item|)\n", "result = (|\n    first_item, second_item, third_item\n|)\n"),
+        # (lines inside brackets are split at their commas, or, if they're all that's in the brackets, their loosest operators)
+        ("x = [\n    first_item, call(argument_one, argument_two),\n]\n", "x = [\n    first_item,\n    call(argument_one, argument_two),\n]\n"),
+        ("xs = some_function(\n    first_argument_value + second_argument_value\n)\n", "xs = some_function(\n    first_argument_value\n    + second_argument_value\n)\n"),
+        # (a comment at the end of a line doesn't count, and goes on the last line)
+        ("y = f(first, second, third)  # a comment\n", "y = f(first, second, third)  # a comment\n"),
+        ("y = f(first, second, third, fourth_arg_x1)  # note\n", "y = f(\n    first, second, third, fourth_arg_x1\n)  # note\n"),
+        # (lines with nothing to split them at, pattern matching, and the parameters of lambdas aren't split)
+        ("some_long_name_that_wont_fit_anywhere_at_all\n", "some_long_name_that_wont_fit_anywhere_at_all\n"),
+        ("match [first, second] in some_long_value_x:\n    pass\n", "match [first, second] in some_long_value_x:\n    pass\n"),
+        ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),
+        ("y = f(first, second, third, fourth_arg_x1)  # type: ignore\n", "y = f(first, second, third, fourth_arg_x1)  # type: ignore\n"),
+    ):
+        assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
+        assert format_code(formatted, line_length=40) == formatted, (formatted, format_code(formatted, line_length=40))
+    long_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
+    assert format_code(long_call) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
     # code using syntax that can't be compiled for the running Python's target (like := on Python 3.7) can still be formatted
     from coconut.formatter import Verifier
     for target, code, formatted, changed in (
