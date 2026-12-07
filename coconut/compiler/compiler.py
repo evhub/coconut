@@ -7772,7 +7772,9 @@ __annotations__["{name}"] = {annotation}
         """Handles new starred expressions that only started being allowed
         outside of parentheses in Python 3.9."""
         item, = tokens
-        if (3, 5) <= self.target_info <= (3, 8):
+        # (only tuples need the parentheses, since a starred expression on its own isn't allowed anyway,
+        #  and adding them otherwise would stop TCO from seeing through parentheses that are already there)
+        if (3, 5) <= self.target_info <= (3, 8) and len(split_at_top_level(item, ",")[0]) > 1:
             return "(" + item + ")"
         else:
             return item

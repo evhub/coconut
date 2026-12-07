@@ -1118,7 +1118,7 @@ line 6''')
     yield x""", "block")
     assert "@_coconut_returning_async_gen\nasync def agen(g):" in returning_agen
     assert "x = _coconut_async_yield_from_0.result" in returning_agen
-    assert "yield _coconut_async_gen_return((x)); return" in returning_agen
+    assert "yield _coconut_async_gen_return(x); return" in returning_agen
     # yield from only delegates asynchronously in the async generator itself
     assert "yield from range(3)" in parse("""async def agen():
     def gen():
@@ -1147,6 +1147,10 @@ line 6''')
     assert '_coconut.typing.NamedTuple("A", [("x", int), ("b", _coconut.typing.Any), ("rest", _coconut.typing.Any)])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
 
     setup(line_numbers=False, target="3.8")
+    # below 3.9, starred returns get parentheses, but other returns don't, so that TCO still sees through parentheses
+    assert "return (*a, *b)" in parse("def f(a, b):\n    return *a, *b", "block")
+    assert "_coconut_tail_call(g, x)" in parse("def f(x) = (g(x))", "block")
+    assert "_coconut_tail_call((list), (map)(f, xs))" in parse("def h(xs) = (xs |> map$(f) |> list)", "block")
     # the fields of pattern-matching data types get the types that their patterns show
     assert '_coconut.typing.NamedTuple("A", [("x", \'int\'), ("b", \'A\'), ("rest", \'_coconut.typing.Tuple[_coconut.typing.Any, ...]\')])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
     assert '_coconut.collections.namedtuple("A", (\'x\', \'y\'))' in parse("match data A(x, (y, _) `isinstance` tuple or [y])", "lenient")
