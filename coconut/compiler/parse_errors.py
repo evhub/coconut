@@ -75,6 +75,9 @@ statement_keywords = (
 )
 min_keyword_similarity = 0.75
 
+# the 'for ... in ... if' of a comprehension, up to the end of its 'if' clause
+comprehension_if_re = re.compile(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b[\s\S]*[^\w.]if\b(?![\s\S]*[^\w.](?:else|for)\b)", re.U)
+
 # keywords that can never be names
 hard_keywords = (
     "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except",
@@ -228,6 +231,62 @@ def closing_bracket(text, start, end):
             if depth == 0:
                 return i
             depth -= 1
+    return None
+
+
+def unclosed_bracket(text, end):
+    """Get the index of the innermost bracket in text[:end] that isn't closed before end, or None."""
+    depth = 0
+    for i in range(end - 1, -1, -1):
+        if text[i] in ")]}":
+            depth += 1
+        elif text[i] in "([{":
+            if depth == 0:
+                return i
+            depth -= 1
+    return None
+
+
+def top_level_text(text):
+    """Blank out what's inside brackets in text (keeping its length)."""
+    chars = []
+    depth = 0
+    for c in text:
+        if c in ")]}":
+            depth -= 1
+        chars.append(c if depth <= 0 else " ")
+        if c in "([{":
+            depth += 1
+    return "".join(chars)
+
+
+def is_dict_item(item):
+    """Whether an item in a {...} literal is a dict item ('k: v' or '**d') rather than a set item."""
+    # (:: and := aren't the ':' of a dict item)
+    return item.startswith("**") or len(split_top_level(item.replace("::", "  ").replace(":=", "  "), ":")) > 1
+
+
+def mixed_braces_message(original, endpoint, stripped_after):
+    """If the parser stopped in a {...} literal that mixes 'k: v' items and plain items, say so."""
+    stripped_before = original[:endpoint].rstrip(" \t\x0c")
+    # (the parser can stop right before or right after the ':' of a dict item)
+    at_colon = stripped_after.startswith(":") or stripped_before.endswith(":") and not stripped_before.endswith("::")
+    if at_colon and not stripped_after.startswith(":"):
+        endpoint = len(stripped_before) - 1
+    elif not stripped_after.startswith((",", "}", ":")):
+        return None
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is None or original[open_index] != "{":
+        return None
+    items = [item.strip(" \t\x0c\n") for item in split_top_level(original[open_index + 1:endpoint], ",")]
+    # (lambdas' colons aren't the ':' of a dict item)
+    if any(re.search(r"(?:^|[^\w.])lambda\b", item, re.U) for item in items):
+        return None
+    kinds = set(is_dict_item(item) for item in items[:-1] if item)
+    if items[-1]:
+        kinds.add(at_colon or is_dict_item(items[-1]))
+    if len(kinds) > 1:
+        return "a '{...}' literal can't mix 'key: value' items and plain items (a dict needs 'key: value' for every item, and a set can't have any)"
     return None
 
 
@@ -408,6 +467,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         close_index = closing_bracket(original, endpoint, line_end)
         if close_index is not None:
             message = lambda_params_message(original[:close_index + 1], original[close_index + 1:].lstrip(" \t\x0c"))
+    if message is not None:
+        return message, False
+
+    # an 'else' after a comprehension's 'if'
+    if re.match(r"else\b", stripped_after):
+        open_index = unclosed_bracket(original, endpoint)
+        if open_index is not None and comprehension_if_re.search(top_level_text(original[open_index + 1:endpoint])):
+            return ("a comprehension's 'if' can't have an 'else' (to choose between two values for each item, put 'a if cond else b' before the 'for')", False)
+
+    # dict and set literals with both kinds of items
+    message = mixed_braces_message(original, endpoint, stripped_after)
     if message is not None:
         return message, False
 

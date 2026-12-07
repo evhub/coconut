@@ -367,6 +367,12 @@ duplicate type parameter 'T' (line 1)
         ("f = .+1", "an operator implicit partial needs its own parentheses ('(.+1)')"),
         ("xs |> map$(.*2, ?)", "an operator implicit partial needs its own parentheses ('(.*2)')"),
         ("f(a, .+g(x))", "an operator implicit partial needs its own parentheses ('(.+g(x))')"),
+        ("x = [i for i in range(10) if i else 0]", "a comprehension's 'if' can't have an 'else' (to choose between two values for each item, put 'a if cond else b' before the 'for')"),
+        ("x = {k: v for k, v in d.items() if f(a if b else c) else 0}", "a comprehension's 'if' can't have an 'else'"),
+        ("x = {1: 2, 3}", "a '{...}' literal can't mix 'key: value' items and plain items (a dict needs 'key: value' for every item, and a set can't have any)"),
+        ("x = {1, 2: 3}", "a '{...}' literal can't mix 'key: value' items and plain items"),
+        ("x = {**a,\n    3}", "a '{...}' literal can't mix 'key: value' items and plain items"),
+        ("x = {*a, 3: 4}", "a '{...}' literal can't mix 'key: value' items and plain items"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # errors about a line point at that line
