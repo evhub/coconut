@@ -1055,8 +1055,14 @@ class Grammar(object):
             oct_num,
             use_adaptive=False,
         )
+        # (Python 3 doesn't allow integers like 0777, though it allows floats like 0777.5, 0777e1, and 0777j)
+        leading_zero_int = invalid_syntax(
+            regex_item(r"0[0_]*[1-9][0-9_]*(?![0-9_.eEjJi\u23e8])"),
+            "leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')",
+        )
         number = (
             non_decimal_num
+            | leading_zero_int
             # must come last
             | maybe_imag_num
         )

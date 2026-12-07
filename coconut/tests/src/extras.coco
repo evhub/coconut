@@ -317,6 +317,11 @@ duplicate type parameter 'T' (line 1)
 }"""'''), CoconutSyntaxError, err_has="parsing failed for format string expression")
     assert_raises(-> parse_with_state("if a = b: pass"), CoconutParseError, err_has="misplaced assignment")
     assert_raises(-> parse_with_state("while a == b"), CoconutParseError, err_has="expected ':'")
+    # (Python 3 doesn't allow integers like 0777, but does allow 00 and floats like 0777.5)
+    assert_raises(-> parse_with_state("x = 0777"), CoconutSyntaxError, err_has="leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')")
+    assert_raises(-> parse_with_state("x = 0_7"), CoconutSyntaxError, err_has="leading zeros aren't allowed in integers")
+    for ok_num in ("00", "0_0", "0777.5", "0777e1", "0777j", "0o777", "0x0F", "1e07", "0.07"):
+        assert parse_with_state("x = " + ok_num)
     # parse errors say what's likely wrong
     for bad_code, expected_msg in (
         ("x = 1 +", "expected an expression after '+'"),
