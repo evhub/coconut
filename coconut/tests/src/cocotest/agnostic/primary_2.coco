@@ -886,6 +886,14 @@ def primary_test_2_part_4() -> bool:
         assert assert_msg_of(def -> assert am_x is None) == "assert am_x is None failed (am_x = 1)"
         assert assert_msg_of(def -> assert am_xs[am_x] == 3) == "assert am_xs[am_x] == 3 failed (am_xs[am_x] = 2)"
         assert assert_msg_of(def -> assert am_x == am_x + 1) == ""  # not simple
+        # (in parentheses too, as the formatter writes long asserts)
+        assert assert_msg_of(def -> assert (am_x == 2)) == "assert am_x == 2 failed (am_x = 1)"
+        def assert_wrapped():
+            assert (
+                amc.attr
+                < am_xs[0]
+            )
+        assert assert_msg_of(assert_wrapped) == "assert amc.attr < am_xs[0] failed (amc.attr = 3, am_xs[0] = 1)"
         assert assert_msg_of(def -> assert am_x == 2, "custom") == "custom"
         assert assert_msg_of(def -> assert am_x == 1) is None
         am_y: int? = 1

@@ -2610,9 +2610,11 @@ class Grammar(object):
         simple_assert_stmt = Forward()
         simple_assert_stmt_ref = (
             keyword("assert").suppress()
-            + assert_simple_operand
-            + comp_op
-            + assert_simple_operand
+            + (
+                assert_simple_operand + comp_op + assert_simple_operand
+                # (as the formatter writes long asserts)
+                | lparen.suppress() + assert_simple_operand + comp_op + assert_simple_operand + rparen.suppress()
+            )
             + end_simple_stmt_item
         )
         assert_stmt = (
