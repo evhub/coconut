@@ -10,9 +10,10 @@ Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: The Coconut code formatter (coconut --format).
 
-The formatter only ever changes whitespace: it re-indents blocks with four spaces, normalizes
-the spacing around operators, commas, brackets, and comments, removes trailing whitespace,
-and normalizes blank lines (as in PEP 8 and Black). The only lines it splits are pipelines
+The formatter only ever changes whitespace: it re-indents blocks with four spaces (and the
+contents of brackets that end their lines), normalizes the spacing around operators, commas,
+brackets, and comments, removes trailing whitespace, and normalizes blank lines (as in PEP 8
+and Black). The only lines it splits are pipelines
 with two or more pipes, which get each step on their own line, in parentheses; otherwise,
 it doesn't wrap or join lines.
 
@@ -169,6 +170,8 @@ lower_than_pipe_words = frozenset((
 ))
 # words that start pattern matching, which shows the line it's on in its errors (soft keywords included, to be safe)
 pattern_matching_words = frozenset(("match", "matches", "case", "cases", "addpattern"))
+# characters that, right after the # that starts a comment, mean it doesn't get a space after the # (as in Black)
+comment_exclusion_chars = " \t!:#'"
 # comments that apply to the line they're on, so the line can't be split without moving them
 line_comment_regex = re.compile(r"noqa|type\s*:|pyright\s*:|mypy\s*:|pragma|coconut\s*:", re.I)
 
@@ -509,8 +512,24 @@ class PhysicalLine(object):
                 else:
                     sep = tok.ws
                 parts.append(sep)
-            parts.append(tok.text.rstrip() if tok.kind == COMMENT else tok.text)
+            if tok.kind == COMMENT:
+                parts.append(normalize_comment(tok.text) if use_spacing else tok.text.rstrip())
+            else:
+                parts.append(tok.text)
         return "".join(parts)
+
+
+def normalize_comment(comment):
+    """Put a space after the # that starts a comment, as in Black (except in comments like #!, #:, and ##)."""
+    comment = comment.rstrip()
+    if len(comment) > 1 and comment[1] not in comment_exclusion_chars:
+        return "# " + comment[1:]
+    return comment
+
+
+def indent_width(indent):
+    """Get the width of some indentation (with tabs as one level of indentation)."""
+    return len(indent.replace("\t", indent_unit))
 
 
 def is_atom_end(tok):
@@ -608,19 +627,102 @@ class Formatter(object):
 
     def set_indentation(self):
         """Set the new indentation of every line."""
+        closers = self.matching_closers()
+        block_openers = self.block_openers()
+        # the brackets open at the start of the current line, innermost last, as (whether the bracket ends the line
+        #  it's on, the line it's on, how many levels its contents are indented past that line, and the old and new
+        #  columns of the bracket and of what comes after it)
+        open_brackets = []
         for line in self.lines:
             if not line.tokens:
                 line.new_indent = ""
-            elif line.starts_statement:
+                continue
+            if line.starts_statement:
                 line.new_indent = indent_unit * line.depth
             else:
-                # continuation lines keep their indentation relative to the line their statement starts on
-                first = line.start
-                if first is not None and line.indent.startswith(first.indent):
-                    extra = line.indent[len(first.indent):]
-                    line.new_indent = first.new_indent + extra.replace("\t", indent_unit)
+                line.new_indent = self.continuation_indent(line, open_brackets)
+            old_col, new_col = indent_width(line.indent), len(line.new_indent)
+            for i, tok in enumerate(line.tokens):
+                if i:
+                    old_col += len(tok.ws)
+                    new_col += len(tok.sep)
+                if tok.kind == OPEN:
+                    ends_line = all(after.kind == COMMENT for after in line.tokens[i + 1:])
+                    levels = 1
+                    # (as in PEP 8, the contents of a bracket in a line that opens a block, like a def's parameters,
+                    #  are indented two levels, to set them apart from the block, unless the closing bracket is on a
+                    #  line of its own)
+                    if ends_line and id(line.start) in block_openers:
+                        close = closers.get(id(tok))
+                        if close is None or self.lines[close.line].tokens[0] is not close:
+                            levels = 2
+                    columns = None
+                    if not ends_line:
+                        after = line.tokens[i + 1]
+                        columns = (
+                            old_col,
+                            new_col,
+                            old_col + len(tok.text) + len(after.ws),
+                            new_col + len(tok.text) + len(after.sep),
+                        )
+                    open_brackets.append((ends_line, line, levels, columns))
+                elif tok.kind == CLOSE and open_brackets:
+                    open_brackets.pop()
+                if "\n" in tok.text:
+                    # (after a multi-line string, the rest of the line is where it was)
+                    old_col = new_col = len(tok.text.rsplit("\n", 1)[1])
                 else:
-                    line.new_indent = line.indent.replace("\t", indent_unit)
+                    old_col += len(tok.text)
+                    new_col += len(tok.text)
+
+    def matching_closers(self):
+        """Get a dict from the id of each opening bracket to its closing bracket."""
+        closers = {}
+        stack = []
+        for line in self.lines:
+            for tok in line.tokens:
+                if tok.kind == OPEN:
+                    stack.append(tok)
+                elif tok.kind == CLOSE and stack:
+                    closers[id(stack.pop())] = tok
+        return closers
+
+    def block_openers(self):
+        """Get the ids of the lines that start statements that open blocks (that end in a colon)."""
+        last_tokens = {}
+        for line in self.lines:
+            for tok in line.tokens:
+                if tok.kind != COMMENT and line.start is not None:
+                    last_tokens[id(line.start)] = tok
+        return set(start_id for start_id, tok in last_tokens.items() if tok.kind == COLON)
+
+    @staticmethod
+    def continuation_indent(line, open_brackets):
+        """Get the new indentation of a line that continues a statement, given the brackets open at its start."""
+        if open_brackets:
+            ends_line, opener, levels, columns = open_brackets[-1]
+            # the contents of a bracket that ends its line are indented past that line (as in Black),
+            #  with the closing bracket back at that line's indentation
+            if ends_line:
+                if line.tokens[0].kind == CLOSE:
+                    return opener.new_indent
+                return opener.new_indent + indent_unit * levels
+            # lines lined up with what comes after the bracket (or with the bracket) stay lined up with it
+            old_bracket_col, new_bracket_col, old_after_col, new_after_col = columns
+            width = indent_width(line.indent)
+            if width == old_after_col:
+                return " " * new_after_col
+            if width == old_bracket_col:
+                return " " * new_bracket_col
+            base = opener
+        else:
+            base = line.start
+        # other continuation lines (like ones lined up with the contents of an earlier line's bracket) keep their
+        #  position relative to the line the innermost open bracket is on (or the line the statement starts on)
+        if base is None:
+            return line.indent.replace("\t", indent_unit)
+        width = indent_width(line.indent) + indent_width(base.new_indent) - indent_width(base.indent)
+        return " " * max(width, len(base.new_indent))
 
     # -------------------------------------------------------------------------------------------------------------------
     # SPACING:
@@ -1041,9 +1143,10 @@ class Formatter(object):
     def prepare(self):
         """Work out all the formatting."""
         self.find_statements()
-        self.set_indentation()
         self.assign_roles()
         self.resolve_spacing()
+        # (after the spacing, since lines lined up with something in an earlier line move along with it)
+        self.set_indentation()
         self.set_blank_lines()
 
     def render(self, spacing_lines=None):
@@ -1345,7 +1448,8 @@ class Verifier(object):
             comp.reset()
             comp.str_proc(comp.prepare(code))
             strings = [ref for ref in comp.refs if ref[0] in ("str", "f_str")]
-            comments = [data.rstrip() for reftype, data in comp.refs if reftype == "comment"]
+            # (with the whitespace around them stripped, since the formatter puts a space after the # that starts a comment)
+            comments = [data.strip() for reftype, data in comp.refs if reftype == "comment"]
             compiled = comp.parse_block(code)
         return (target, strings, comments, self.summarize_compiled(compiled))
 

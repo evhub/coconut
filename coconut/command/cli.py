@@ -293,7 +293,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--format",
     action="store_true",
-    help="format the Coconut files in the given source file/folder in place instead of compiling them"
+    help="format the Coconut files in the given source file/folder (or any number of them) in place instead of compiling them"
     + " (only changing whitespace, and only in ways that don't change what the code does)",
 )
 

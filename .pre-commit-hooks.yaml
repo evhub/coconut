@@ -1,0 +1,13 @@
+# pre-commit hooks for Coconut's formatter (see "Formatting" in DOCS.md)
+-   id: coconut-format
+    name: coconut --format
+    description: Format Coconut files with Coconut's formatter.
+    entry: coconut --format
+    language: python
+    files: \.(coco|coc|coconut)$
+-   id: coconut-format-check
+    name: coconut --format-check
+    description: Check that Coconut files are formatted, showing what coconut --format would change, without changing anything.
+    entry: coconut --format-check
+    language: python
+    files: \.(coco|coc|coconut)$

@@ -2293,13 +2293,15 @@ class TestShell(unittest.TestCase):
             )
             with univ_open(messy_file, "r", newline="") as f:
                 assert f.read() == messy
-            call_coconut([format_dir, "--format"])
+            # (as pre-commit passes files)
+            call_coconut(["--format", clean_file, messy_file])
             # (the file's line endings are kept)
             with univ_open(messy_file, "r", newline="") as f:
                 assert f.read() == clean.replace("\n", "\r\n")
             with univ_open(clean_file, "r", newline="") as f:
                 assert f.read() == clean
             call_coconut([format_dir, "--format-check"])
+            call_coconut(["--format-check", messy_file, clean_file, messy_file])
             assert not os.path.exists(os.path.join(format_dir, "messy.py"))
         finally:
             shutil.rmtree(format_dir)

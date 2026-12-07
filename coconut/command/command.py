@@ -224,10 +224,14 @@ class Command(object):
         """Process command-line arguments."""
         result = None
         with self.handling_exceptions(exit_on_error=True):
-            if args is None:
-                parsed_args = arguments.parse_args()
+            parsed_args, extra_args = arguments.parse_known_args(args)
+            # --format and --format-check take any number of files (as pre-commit passes them)
+            if extra_args and (parsed_args.format or parsed_args.format_check) and not any(arg.startswith("-") for arg in extra_args):
+                parsed_args.extra_sources = extra_args
+            elif extra_args:
+                arguments.error("unrecognized arguments: " + " ".join(extra_args))
             else:
-                parsed_args = arguments.parse_args(args)
+                parsed_args.extra_sources = []
             if argv is not None:
                 if parsed_args.argv is not None:
                     raise CoconutException("cannot pass --argv/--args when using coconut-run (coconut-run interprets any arguments after the source file or -m module as --argv/--args)")
@@ -425,9 +429,11 @@ class Command(object):
                 if args.source is None:
                     raise CoconutException("a source file/folder must be specified with --format or --format-check")
                 and_args = getattr(args, "and") or []
-                if args.dest is not None or any(len(pair) > 1 for pair in and_args):
+                if any(len(pair) > 1 for pair in and_args):
                     raise CoconutException("--format and --format-check format files in place, so they don't take a destination")
-                self.format_paths([args.source] + [pair[0] for pair in and_args], check=args.format_check)
+                # (they format files in place, so anything in dest's position is another source)
+                sources = [args.source] + ([args.dest] if args.dest is not None else []) + getattr(args, "extra_sources", [])
+                self.format_paths(sources + [pair[0] for pair in and_args], check=args.format_check)
                 return []
 
             # for -m/--module, compile the module's package (python -m looks in the current directory, then the rest of sys.path)

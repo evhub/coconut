@@ -206,9 +206,9 @@ dest                destination directory for compiled files (defaults to
 --mcp                 start a Model Context Protocol server with tools for AI coding assistants to
                       check and compile Coconut code and look up its documentation (communicates over
                       stdio)
---format              format the Coconut files in the given source file/folder in place instead of
-                      compiling them (only changing whitespace, and only in ways that don't change
-                      what the code does)
+--format              format the Coconut files in the given source file/folder (or any number of
+                      them) in place instead of compiling them (only changing whitespace, and only
+                      in ways that don't change what the code does)
 --format-check        check that the Coconut files in the given source file/folder are formatted,
                       showing what --format would change and exiting with an error if anything would
 --ai-docs             print a condensed guide to writing idiomatic Coconut (intended for AI coding
@@ -662,11 +662,20 @@ Those files then go through Coconut's compiler before `xonsh` runs them, but `xo
 
 #### Formatting
 
-`coconut --format <source>` formats the Coconut files in `<source>` (a file, or a folder and its subfolders) in place, and `coconut --format-check <source>` shows the changes `--format` would make as a diff, without changing anything, exiting with an error if any file would be reformatted (for CI or pre-commit hooks).
+`coconut --format <source>` formats the Coconut files in `<source>` (a file, or a folder and its subfolders) in place, and `coconut --format-check <source>` shows the changes `--format` would make as a diff, without changing anything, exiting with an error if any file would be reformatted (for CI). Both take any number of files and folders (`coconut --format a.coco b.coco src`).
+
+To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to a release of Coconut newer than v3.3.1, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook instead to have pre-commit only show what needs formatting:
+```yaml
+repos:
+-   repo: https://github.com/evhub/coconut
+    rev: vX.Y.Z  # the version of Coconut to use
+    hooks:
+    -   id: coconut-format
+```
 
 The formatter only changes whitespace (and adds parentheses around the pipelines it splits onto several lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
-- indentation is four spaces per level (lines that continue a statement keep their indentation relative to the line the statement starts on);
-- spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets, with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), equality patterns (`case ==x:`), and [custom operators](#custom-operators) keeps its usual spacing;
+- indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
+- spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets, with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), equality patterns (`case ==x:`), and [custom operators](#custom-operators) keeps its usual spacing, and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
 - trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
 - multi-line definitions get two blank lines around them at the top level and one inside blocks (single-line definitions, like `def f(x) = x + 1` or `data Point(x, y)`, can stay grouped together); and
 - a [pipeline](#pipes) with two or more pipes gets each step on its own line, in parentheses, if it's on a line of its own and is a whole statement, the value of an assignment or an [assignment function](#assignment-functions), what's returned, yielded, or asserted, or the only argument of a call, as in:
@@ -680,7 +689,7 @@ The formatter only changes whitespace (and adds parentheses around the pipelines
   ```
   (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those).
 
-The formatter doesn't otherwise wrap or join lines, and it leaves the contents of strings, comments, and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+The formatter doesn't otherwise wrap or join lines, and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
 The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and it's also available from Python as [`coconut.api.format_code`](#format_code).
 
