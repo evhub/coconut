@@ -75,6 +75,12 @@ statement_keywords = (
 )
 min_keyword_similarity = 0.75
 
+# the 'for ... in ...' of a comprehension
+comprehension_for_re = re.compile(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b", re.U)
+
+# block keywords that always need a ':' on the same line
+colon_block_keywords = ("if", "elif", "else", "for", "while", "with", "class", "try", "except", "finally")
+
 # the 'for ... in ... if' of a comprehension, up to the end of its 'if' clause
 comprehension_if_re = re.compile(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b[\s\S]*[^\w.]if\b(?![\s\S]*[^\w.](?:else|for)\b)", re.U)
 
@@ -260,6 +266,24 @@ def top_level_text(text):
     return "".join(chars)
 
 
+def unparenthesized_generator_message(original, endpoint, stripped_after):
+    """If the parser stopped at a generator expression that's one of several arguments of a call, say so."""
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is None or original[open_index] != "(":
+        return None
+    # (only in calls, as in f(...), not in tuples)
+    if not re.search(r"[\w)\]}][ \t\x0c]*\Z", original[:open_index], re.U):
+        return None
+    args_before = top_level_text(original[open_index + 1:endpoint])
+    if stripped_after.startswith(",") and comprehension_for_re.search(split_top_level(args_before, ",")[-1]):
+        pass
+    elif re.match(r"for\b", stripped_after) and "," in args_before:
+        pass
+    else:
+        return None
+    return "a generator expression has to be in its own parentheses unless it's a call's only argument (as in 'f((x for x in xs), y)')"
+
+
 def is_dict_item(item):
     """Whether an item in a {...} literal is a dict item ('k: v' or '**d') rather than a set item."""
     # (:: and := aren't the ':' of a dict item)
@@ -440,6 +464,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use 'not' instead of '!'", False)
     if stripped_before.endswith("==") and after.startswith("="):
         return ("use '==' (or 'is') instead of '==='", False)
+    if before.endswith("<") and after.startswith(">") and not before.endswith("<<"):
+        return ("use '!=' instead of '<>'", False)
     incdec_match = incdec_re.search(stripped_before)
     if incdec_match and no_operand_re.match(after):
         target = incdec_match.group(1) if incdec_match.group(1)[0] not in ")]" else "x"
@@ -480,6 +506,25 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     message = mixed_braces_message(original, endpoint, stripped_after)
     if message is not None:
         return message, False
+
+    # generator expressions that aren't a call's only argument
+    message = unparenthesized_generator_message(original, endpoint, stripped_after)
+    if message is not None:
+        return message, False
+
+    # Python 2's 'raise E, msg'
+    raise_match = re.match(r"raise[ \t]+([\w.]+)[ \t]*\Z", line_before, re.U)
+    if raise_match and stripped_after.startswith(","):
+        return ("to raise an exception with a message, call the exception ('raise " + raise_match.group(1) + "(...)')", False)
+
+    # 'where' without its ':' and block
+    if (
+        re.search(r"[^\w.]where[ \t]*\Z", before, re.U)
+        and not re.search(r"(?:^|[^\w.])(?:def|class|import|from|as|global|nonlocal|del)[ \t]+where[ \t]*\Z", line_before, re.U)
+        and line_before.strip() != "where"
+        and not stripped_after.startswith(":")
+    ):
+        return ("'where' needs a ':' and then an indented block of statements after it", False)
 
     # misspelled keywords at the start of the line
     first_word_match = first_word_re.match(strip_line(full_line))
@@ -537,6 +582,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected ':'", False)
         if block_kwd not in ("if", "elif", "while") and re.search(r"(?:^|[^\w])if\b(?!.*\belse\b)", stripped_line, re.U):
             return ("expected 'else' in conditional expression ('a if cond else b')", False)
+
+    # a block's first line without its ':' (as in 'for x in xs print(x)')
+    block_kwd = block_keyword_of(full_line)
+    if (
+        block_kwd in colon_block_keywords
+        and re.match(r"(?:async[ \t]+)?\w+[ \t\x0c]*\S", line_before, re.U)
+        and ":" not in top_level_text(strip_comment(line_text)).replace("::", "").replace(":=", "")
+        # (not if the line continues on the next one, where its ':' could be)
+        and unclosed_bracket(line_text, len(line_text)) is None
+    ):
+        return ("expected ':'", False)
 
     # indentation
     if not line_before or not full_line[:endpoint - line_start].strip(indent_chars + " \t"):

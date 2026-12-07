@@ -373,6 +373,14 @@ duplicate type parameter 'T' (line 1)
         ("x = {1, 2: 3}", "a '{...}' literal can't mix 'key: value' items and plain items"),
         ("x = {**a,\n    3}", "a '{...}' literal can't mix 'key: value' items and plain items"),
         ("x = {*a, 3: 4}", "a '{...}' literal can't mix 'key: value' items and plain items"),
+        ("for i in range(10) print(i)", "expected ':'"),
+        ("class A(object) pass", "expected ':'"),
+        ("with open(f) as g print(g)", "expected ':'"),
+        ("print(x for x in xs, 1)", "a generator expression has to be in its own parentheses unless it's a call's only argument (as in 'f((x for x in xs), y)')"),
+        ("f(1, x for x in xs)", "a generator expression has to be in its own parentheses"),
+        ("x <> y", "use '!=' instead of '<>'"),
+        ("raise ValueError, 'x'", "to raise an exception with a message, call the exception ('raise ValueError(...)')"),
+        ("def f(x) = x where y = 1", "'where' needs a ':' and then an indented block of statements after it"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # errors about a line point at that line
