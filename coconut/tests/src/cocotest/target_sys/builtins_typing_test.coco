@@ -611,7 +611,7 @@ def function_builtins_typing_test() -> bool:
         assert_type(flip(three, 2)("a", 1, c=1.0), Tuple[int, str, float])
         assert_type(flip(three, 1)(1, "a", 1.0), Tuple[int, str, float])
         flipped_swap: Callable[[str, int], Tuple[str, int]] = flip(swap)
-        flip(swap)(1, "a")  # type: ignore[arg-type]
+        flip(swap)(1, "a")  # type: ignore[call-overload]
         flip(three, 2)(1, "a", 1.0)  # type: ignore[arg-type]
     assert flip(swap)("a", 1) == ("a", 1)
     assert flip(three)(1.0, "a", 1) == (1, "a", 1.0)
