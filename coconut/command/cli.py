@@ -294,7 +294,7 @@ arguments.add_argument(
     "--format",
     action="store_true",
     help="format the Coconut files in the given source file/folder in place before compiling them"
-    + " (only changing whitespace, and only in ways that don't change what the code does)",
+    + " (only changing layout and deprecated syntax, and only in ways that don't change what the code does)",
 )
 
 arguments.add_argument(

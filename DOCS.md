@@ -207,8 +207,8 @@ dest                destination directory for compiled files (defaults to
                       check and compile Coconut code and look up its documentation (communicates over
                       stdio)
 --format              format the Coconut files in the given source file/folder in place before
-                      compiling them (only changing whitespace, and only in ways that don't change
-                      what the code does)
+                      compiling them (only changing layout and deprecated syntax, and only in ways
+                      that don't change what the code does)
 --format-check        check that the Coconut files in the given source file/folder are formatted
                       before compiling them, showing what --format would change and exiting with an
                       error if anything would
@@ -676,7 +676,7 @@ repos:
     -   id: coconut-format
 ```
 
-The formatter only changes whitespace (and adds parentheses around the pipelines it splits onto several lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+Other than replacing deprecated syntax (see below), the formatter only changes whitespace (and adds parentheses around the pipelines it splits onto several lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
 - indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
 - spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets, with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), equality patterns (`case ==x:`), and [custom operators](#custom-operators) keeps its usual spacing, and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
 - trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
@@ -693,6 +693,8 @@ The formatter only changes whitespace (and adds parentheses around the pipelines
   (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those).
 
 The formatter doesn't otherwise wrap or join lines, and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+
+The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), and `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses. It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
 
 The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and it's also available from Python as [`coconut.api.format_code`](#format_code).
 

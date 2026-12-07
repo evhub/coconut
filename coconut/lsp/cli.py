@@ -234,7 +234,7 @@ def make_parser():
     p = sub.add_parser("symbols", help="list the symbols defined in a file")
     p.add_argument("file")
     common(p)
-    p = sub.add_parser("format", help="format Coconut files in place (only changing whitespace, without changing what the code does)")
+    p = sub.add_parser("format", help="format Coconut files in place (only changing layout and deprecated syntax, without changing what the code does)")
     p.add_argument("paths", nargs="+", help="Coconut files or directories")
     p.add_argument("--check", action="store_true", help="don't write anything; list the files that would change, exiting with code 1 if any would")
     p = sub.add_parser("docs", help="look up Coconut documentation for a built-in, keyword, or operator")

@@ -1391,6 +1391,196 @@ class PipelineSplitter(object):
 
 
 # -----------------------------------------------------------------------------------------------------------------------
+# DEPRECATED SYNTAX:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def logical_lines(tokens):
+    """Get (indentation, index of first token, index of last token that isn't a comment) for each logical line of tokens
+    that has something other than comments on it."""
+    lines = []
+    depth = 0
+    start = None
+    last = None
+    for i, tok in enumerate(tokens):
+        if tok.kind == NEWLINE:
+            if depth == 0 and (last is None or tokens[last].kind != BACKSLASH):
+                if start is not None:
+                    lines.append((tokens[start].ws, start, last))
+                start = last = None
+            continue
+        if tok.kind == COMMENT:
+            continue
+        if start is None:
+            start = i
+        last = i
+        if tok.kind == OPEN:
+            depth += 1
+        elif tok.kind == CLOSE:
+            depth = max(depth - 1, 0)
+    if start is not None:
+        lines.append((tokens[start].ws, start, last))
+    return lines
+
+
+def deprecated_syntax_fixes(tokens):
+    """Find the deprecated syntax in tokens that has a direct replacement. Each fix is a list of
+    (token index, new whitespace before the token or None to keep it, new text)."""
+    fixes = []
+    meaningful = [i for i, tok in enumerate(tokens) if tok.kind not in (NEWLINE, COMMENT)]
+    for n, i in enumerate(meaningful):
+        tok = tokens[i]
+        prev = tokens[meaningful[n - 1]] if n > 0 else None
+        nxt = tokens[meaningful[n + 1]] if n + 1 < len(meaningful) else None
+        nxt2 = tokens[meaningful[n + 2]] if n + 2 < len(meaningful) else None
+
+        # f{} as an empty frozenset -> fs{}
+        if (
+            tok.kind == NAME and tok.text == "f"
+            and nxt is not None and nxt.kind == OPEN and nxt.text == "{" and not nxt.ws
+            and nxt2 is not None and nxt2.kind == CLOSE and nxt2.text == "}"
+            and (prev is None or prev.kind != DOT)
+        ):
+            fixes.append([(i, None, "fs")])
+
+        # ...=name -> name= (in calls and class patterns)
+        elif (
+            tok.kind == OP and tok.text == "..."
+            and prev is not None and (prev.kind == COMMA or prev.kind == OPEN and prev.text == "(")
+            and nxt is not None and nxt.kind == OP and nxt.text == "="
+            and nxt2 is not None and nxt2.kind == NAME
+        ):
+            fixes.append([(i, None, nxt2.text), (meaningful[n + 1], "", "="), (meaningful[n + 2], "", "")])
+
+        # =x as an equality pattern -> ==x
+        elif (
+            tok.kind == OP and tok.text == "="
+            and prev is not None and (
+                prev.kind in (OPEN, COMMA, COLON)
+                or prev.kind == NAME and prev.text in pattern_soft_keywords
+                or prev.kind == KEYWORD and prev.text in ("and", "or")
+                or prev.kind == OP and prev.text == "|"
+            )
+        ):
+            fixes.append([(i, None, "==")])
+
+    # type parameters: T <= bound -> T <: bound, and T: bound -> T <: bound (':' is for constraints, which are tuples)
+    for n, i in enumerate(meaningful):
+        tok = tokens[i]
+        if not (
+            (tok.kind == KEYWORD and tok.text in ("def", "class") or tok.kind == NAME and tok.text in ("data", "type"))
+            and n + 2 < len(meaningful)
+            and tokens[meaningful[n + 1]].kind == NAME
+            and tokens[meaningful[n + 2]].kind == OPEN and tokens[meaningful[n + 2]].text == "["
+        ):
+            continue
+        depth = 0
+        m = n + 2
+        while m < len(meaningful):
+            j = meaningful[m]
+            inner = tokens[j]
+            if inner.kind == OPEN:
+                depth += 1
+            elif inner.kind == CLOSE:
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1 and m + 1 < len(meaningful):
+                after = tokens[meaningful[m + 1]]
+                if inner.kind == OP and inner.text == "<=":
+                    fixes.append([(j, None, "<:")])
+                elif (
+                    inner.kind == COLON
+                    and tokens[meaningful[m - 1]].kind == NAME
+                    and not (after.kind == OPEN and after.text == "(")
+                ):
+                    fixes.append([(j, " ", "<:")])
+            m += 1
+
+    # case x: match pattern: ... (and cases x: ...) -> match x: case pattern: ...
+    lines = logical_lines(tokens)
+    for k, (indent, first, last) in enumerate(lines):
+        tok = tokens[first]
+        if not (tok.kind == NAME and tok.text in ("case", "cases") and tokens[last].kind == COLON and last > first + 1):
+            continue
+        # (a case that's a clause of a match statement isn't deprecated)
+        parent = None
+        for parent_indent, parent_first, parent_last in reversed(lines[:k]):
+            if len(parent_indent) < len(indent):
+                parent = (parent_first, parent_last)
+                break
+        if parent is not None and tokens[parent[0]].text == "match" and tokens[parent[1]].kind == COLON:
+            continue
+        clauses = []
+        child_indent = None
+        for child_indent_k, child_first, child_last in lines[k + 1:]:
+            if len(child_indent_k) <= len(indent):
+                break
+            if child_indent is None:
+                child_indent = child_indent_k
+            if child_indent_k == child_indent:
+                clauses.append(child_first)
+        if clauses and all(tokens[c].kind == NAME and tokens[c].text == "match" for c in clauses):
+            fixes.append([(first, None, "match")] + [(c, None, "case") for c in clauses])
+
+    return fixes
+
+
+def render_fixes(tokens, fixes):
+    """Render tokens with the given fixes applied."""
+    changes = {}
+    for fix in fixes:
+        for i, ws, text in fix:
+            changes[i] = (ws, text)
+    out = []
+    for i, tok in enumerate(tokens):
+        ws, text = tok.ws, tok.text
+        if i in changes:
+            new_ws, text = changes[i]
+            if new_ws is not None:
+                ws = new_ws
+        out.append(ws + text)
+    return "".join(out)
+
+
+def fix_deprecated_syntax(code):
+    """Replace the deprecated syntax in code that has a direct replacement (like fs{} for f{}), as long as
+    the result compiles to the same Python (except for messages that show the changed lines)."""
+    tokens = tokenize(code)
+    fixes = deprecated_syntax_fixes(tokens)
+    if not fixes:
+        return code
+    original_lines = code.split("\n")
+    attempts = [0]
+
+    def works(candidate_fixes):
+        fixed = render_fixes(tokens, candidate_fixes)
+        changed = set()
+        for old_line, new_line in zip(original_lines, fixed.split("\n")):
+            if old_line.rstrip() != new_line.rstrip():
+                changed.update((old_line, new_line))
+        return verifier.same_fixed(code, fixed, changed)
+
+    def keep(candidates):
+        """Get the fixes among candidates that work (along with each other)."""
+        if not candidates or attempts[0] >= max_fallback_attempts:
+            return []
+        attempts[0] += 1
+        if works(candidates):
+            return list(candidates)
+        if len(candidates) == 1:
+            return []
+        half = len(candidates) // 2
+        return keep(candidates[:half]) + keep(candidates[half:])
+
+    kept = keep(fixes)
+    # (in case fixes that each work don't work together)
+    while kept and not works(kept):
+        kept.pop()
+    return render_fixes(tokens, kept) if kept else code
+
+
+# -----------------------------------------------------------------------------------------------------------------------
 # VERIFICATION:
 # -----------------------------------------------------------------------------------------------------------------------
 
@@ -1421,27 +1611,29 @@ class Verifier(object):
             self.comps[target] = comp
         return comp
 
-    def summarize(self, code):
+    def summarize(self, code, masked=frozenset()):
         """Get a summary of what code does: the strings and comments in it and the Python it compiles to
-        (ignoring whitespace in the strings that compiled code uses to show Coconut code in error messages)."""
+        (ignoring whitespace in the strings that compiled code uses to show Coconut code in error messages,
+        and leaving out the strings in the compiled code that contain any of masked)."""
+        key = (code, masked)
         with self.lock:
-            if code in self.cache:
-                summary = self.cache.pop(code)
-                self.cache[code] = summary
+            if key in self.cache:
+                summary = self.cache.pop(key)
+                self.cache[key] = summary
                 return summary
             try:
-                summary = self.summarize_for(self.target, code)
+                summary = self.summarize_for(self.target, code, masked)
             except CoconutTargetError:
                 # code that uses syntax the target doesn't support (e.g. := when running on Python 3.7) can still be
                 #  formatted, since whether code compiles for a target doesn't depend on its whitespace, so it's
                 #  compiled for the newest target instead (and the summary says which target it's for)
-                summary = self.summarize_for(specific_targets[-1], code)
-            self.cache[code] = summary
+                summary = self.summarize_for(specific_targets[-1], code, masked)
+            self.cache[key] = summary
             while len(self.cache) > self.cache_size:
                 self.cache.popitem(last=False)
             return summary
 
-    def summarize_for(self, target, code):
+    def summarize_for(self, target, code, masked=frozenset()):
         """Summarize code by compiling it for the given target."""
         comp = self.get_comp(target)
         with logger.collect_warnings():
@@ -1451,11 +1643,12 @@ class Verifier(object):
             # (with the whitespace around them stripped, since the formatter puts a space after the # that starts a comment)
             comments = [data.strip() for reftype, data in comp.refs if reftype == "comment"]
             compiled = comp.parse_block(code)
-        return (target, strings, comments, self.summarize_compiled(compiled))
+        return (target, strings, comments, self.summarize_compiled(compiled, masked))
 
     @staticmethod
-    def summarize_compiled(compiled):
-        """Get a summary of what compiled code does that doesn't depend on its layout."""
+    def summarize_compiled(compiled, masked=frozenset()):
+        """Get a summary of what compiled code does that doesn't depend on its layout
+        (with strings in it that contain any of masked, ignoring whitespace, left out)."""
         try:
             with warnings.catch_warnings():
                 # (e.g. invalid escape sequences in strings, which the compiler already warns about)
@@ -1473,12 +1666,15 @@ class Verifier(object):
             except (SyntaxError, py_tokenize.TokenError):
                 # if it can't even be tokenized, any change to the compiled code counts
                 return compiled
+        def summarize_str(value):
+            value = any_whitespace_regex.sub("", value)
+            return "<masked>" if any(text in value for text in masked) else value
         for node in ast.walk(tree):
             if sys.version_info >= (3, 8):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    node.value = any_whitespace_regex.sub("", node.value)
+                    node.value = summarize_str(node.value)
             elif isinstance(node, ast.Str):
-                node.s = any_whitespace_regex.sub("", node.s)
+                node.s = summarize_str(node.s)
         return ast.dump(tree)
 
     def same(self, original, formatted, added_parens=False):
@@ -1492,6 +1688,15 @@ class Verifier(object):
         except CoconutSyntaxError:
             return False
 
+    def same_fixed(self, original, fixed, changed_lines):
+        """Whether fixed (original with deprecated syntax replaced) does the same thing as the original code,
+        ignoring the strings that compiled code uses to show the given changed lines in messages."""
+        masked = frozenset(any_whitespace_regex.sub("", line) for line in changed_lines if line.strip())
+        try:
+            return self.summarize(fixed, masked) == self.summarize(original, masked)
+        except CoconutSyntaxError:
+            return False
+
 
 verifier = Verifier()
 
@@ -1502,7 +1707,7 @@ verifier = Verifier()
 
 def format_code(code, verify=True):
     """Format Coconut code. Only whitespace changes (along with parentheses around pipelines that get split onto
-    several lines), and only in ways that don't change what the code does.
+    several lines, and deprecated syntax that has a direct replacement), and only in ways that don't change what the code does.
 
     Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
     newline = "\r\n" if "\r\n" in code.split("\n", 1)[0] + "\n" else "\n"
@@ -1510,6 +1715,8 @@ def format_code(code, verify=True):
     if verify:
         # (raises CoconutSyntaxError for code that doesn't compile)
         verifier.summarize(code)
+        # (only when verifying, since the fixes are only kept if they don't change what the code does)
+        code = fix_deprecated_syntax(code)
     formatter = Formatter(code)
     formatter.prepare()
     formatted = formatter.render()
@@ -1597,7 +1804,7 @@ def main(args=None):
     from coconut.command import Command
     parser = argparse.ArgumentParser(
         prog="python -m coconut.formatter",
-        description="Format Coconut files in place with Coconut's formatter, which only changes whitespace, "
+        description="Format Coconut files in place with Coconut's formatter, which only changes layout and deprecated syntax, "
         + "and only in ways that don't change what the code does (see 'coconut --format' to format and then compile).",
     )
     parser.add_argument(

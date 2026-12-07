@@ -2058,6 +2058,14 @@ def test_formatter() -> bool:
         ("\\\\ $not ?? python(\n  )\nz=1\n", "\\\\ $not ?? python(\n  )\nz = 1\n"),
         ("x = [1, 2 ;; 3, 4]\ny = [a ; b]\n", "x = [1, 2 ;; 3, 4]\ny = [a; b]\n"),
         ("x=1\r\ny=2\r\n", "x = 1\r\ny = 2\r\n"),
+        # (deprecated syntax with a direct replacement is replaced, when that doesn't change what the code does)
+        ("x = f{}\ny = f{1}\n", "x = fs{}\ny = f{1}\n"),
+        ("f(a, ... = x)\n", "f(a, x=)\n"),
+        ("match [=x, 1] in y: pass\n", "match [==x, 1] in y: pass\n"),
+        ("def f[T <= int, U: str, V: (int, str)](x: T) = x\n", "def f[T <: int, U <: str, V: (int, str)](x: T) = x\n"),
+        ("case x:\n    match 1:\n        y = 1\nelse:\n    y = 3\n", "match x:\n    case 1:\n        y = 1\nelse:\n    y = 3\n"),
+        ("match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n", "match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n"),
+        ("match x is int in y: pass\n", "match x is int in y: pass\n"),
     ):
         assert format_code(code) == formatted, (code, format_code(code), formatted)
         assert format_code(formatted) == formatted, (formatted, format_code(formatted))
