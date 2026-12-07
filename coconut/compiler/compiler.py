@@ -59,6 +59,8 @@ from coconut._pyparsing import (
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
     PY35,
+    indchars,
+    default_whitespace_chars,
     keyword_vars,
     const_vars,
     python_op_magic_methods,
@@ -1869,7 +1871,12 @@ class Compiler(Grammar, pickleable_obj):
         loc = err.loc
         # the error can be in trailing indentation markers past the end of the
         #  actual source, so get the line number of the closest actual text
-        ln = self.adjust(lineno(move_loc_to_non_whitespace(original, loc), original)) if include_ln else None
+        #  (which, past the end of the text, is the end of the last line with text on it)
+        if include_ln:
+            text_end = len(original.rstrip(default_whitespace_chars + "".join(indchars)))
+            ln = self.adjust(lineno(min(move_loc_to_non_whitespace(original, loc), text_end), original))
+        else:
+            ln = None
 
         return self.make_err(CoconutParseError, msg, original, loc, ln, include_causes=True, use_startpoint=None, **kwargs)
 

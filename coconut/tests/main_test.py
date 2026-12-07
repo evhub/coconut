@@ -2296,15 +2296,25 @@ class TestShell(unittest.TestCase):
             with univ_open(messy_file, "r", newline="") as f:
                 assert f.read() == messy
             assert os.path.exists(os.path.join(format_dir, "messy.py"))
-            # with --no-write, any number of files can be given (as the pre-commit hooks pass them)
-            call_coconut(
-                ["--no-write", "--format-check", clean_file, messy_file],
+            # python -m coconut.formatter takes any number of files (as the pre-commit hooks pass them)
+            call_python(
+                ["-m", "coconut.formatter", "--check", clean_file, messy_file],
                 assert_output="-def f( x ) = x+1",
                 assert_output_only_at_end=False,
                 check_errors=False,
                 expect_retcode=1,
             )
-            call_coconut(["--no-write", "--format", clean_file])
+            with univ_open(messy_file, "r", newline="") as f:
+                assert f.read() == messy
+            call_python(["-m", "coconut.formatter", clean_file])
+            # (with --no-write, more sources are given with --and)
+            call_coconut(
+                [clean_file, "--no-write", "--format-check", "--and", messy_file],
+                assert_output="-def f( x ) = x+1",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
             # --format formats, and then compiles
             call_coconut([format_dir, dest_dir, "--format", "--force"])
             # (the file's line endings are kept)
@@ -2314,7 +2324,18 @@ class TestShell(unittest.TestCase):
                 assert f.read() == clean
             assert os.path.exists(os.path.join(dest_dir, "messy.py"))
             call_coconut([format_dir, "--format-check", "--no-write"])
-            call_coconut(["--no-write", "--format-check", messy_file, clean_file, format_dir])
+            call_python(["-m", "coconut.formatter", "--check", messy_file, clean_file, format_dir])
+            # files that don't compile can't be formatted
+            broken_file = os.path.join(format_dir, "broken.coco")
+            with univ_open(broken_file, "w") as f:
+                f.write("def f( x ) =\n")
+            call_python(
+                ["-m", "coconut.formatter", broken_file, messy_file],
+                assert_output="Couldn't format",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
         finally:
             shutil.rmtree(format_dir)
             shutil.rmtree(dest_dir)

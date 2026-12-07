@@ -8,7 +8,7 @@
 """
 Authors: Evan Hubinger, Claude
 License: Apache 2.0
-Description: The Coconut code formatter (coconut --format).
+Description: The Coconut code formatter (coconut --format, python -m coconut.formatter).
 
 The formatter only ever changes whitespace: it re-indents blocks with four spaces (and the
 contents of brackets that end their lines), normalizes the spacing around operators, commas,
@@ -1587,3 +1587,36 @@ def fallback_format(code, formatter):
             + "; this is a bug in the formatter, so please report it at https://github.com/evhub/coconut/issues/new",
         )
     return formatter.render(spacing_lines=kept)
+
+
+def main(args=None):
+    """Format the Coconut files in the given files/folders in place, or with --check, show what formatting them would change.
+    Run as 'python -m coconut.formatter [--check] <files or folders>' (which Coconut's pre-commit hooks use)."""
+    import argparse
+    # (imported here, since coconut.command imports the compiler)
+    from coconut.command import Command
+    parser = argparse.ArgumentParser(
+        prog="python -m coconut.formatter",
+        description="Format Coconut files in place with Coconut's formatter, which only changes whitespace, "
+        + "and only in ways that don't change what the code does (see 'coconut --format' to format and then compile).",
+    )
+    parser.add_argument(
+        "paths",
+        metavar="path",
+        nargs="+",
+        help="Coconut files to format, or folders to format the Coconut files in (including in subfolders)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="instead of formatting the files, show what formatting them would change, exiting with an error if anything would",
+    )
+    parsed_args = parser.parse_args(args)
+    command = Command()
+    with command.handling_exceptions():
+        command.format_paths(parsed_args.paths, check=parsed_args.check)
+    command.exit_on_error()
+
+
+if __name__ == "__main__":
+    main()

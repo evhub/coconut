@@ -1441,6 +1441,9 @@ def f[T](x):
         trailing_err = error_of("def f(x) =\n    match x:\n        case 1: 1\n")
     assert "(line 3)" in str(trailing_err), str(trailing_err)
     assert trailing_err.line == 2, trailing_err.location
+    # (including at the end of a block that's missing)
+    assert "(line 1)" in str(error_of("def f():\n")), str(error_of("def f():\n"))
+    assert "(line 2)" in str(error_of("y = 2\ndef f(x) =\n")), str(error_of("y = 2\ndef f(x) =\n"))
     assert CoconutSyntaxError("derp").location is None
     assert CoconutSyntaxError("derp").line is None
 

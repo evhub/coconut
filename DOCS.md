@@ -168,8 +168,7 @@ dest                destination directory for compiled files (defaults to
 -m, --module module   compile the given module (found like an import) along with the rest of its
                       package, then run it with 'python -m' (pass arguments to it with --argv)
 -n, --no-write, --nowrite
-                      disable writing compiled Python (any number of source files/folders can then
-                      be given)
+                      disable writing compiled Python
 -d, --display         print compiled Python
 -q, --quiet           suppress all informational output (combine with --display to write runnable
                       code to stdout)
@@ -666,9 +665,9 @@ Those files then go through Coconut's compiler before `xonsh` runs them, but `xo
 
 Passing `--format` when compiling formats the Coconut files in place before compiling them: `coconut src dest --format` formats the files in `src` (a file, or a folder and its subfolders) and then compiles them into `dest` as usual. `--format-check` instead shows the changes `--format` would make as a diff, without changing anything, and then compiles the files as usual, exiting with an error at the end if any file would be reformatted (for CI).
 
-To just format files, add `--no-write`: `coconut --no-write --format <files or folders>` formats them and checks that they compile, without writing anything else (with `--no-write`, any number of source files and folders can be given).
+To just format files, run `python -m coconut.formatter <files or folders>`, which formats any number of files and folders in place, without writing any compiled Python. Add `--check` to only show what it would change, as a diff, exiting with an error if it would change anything.
 
-To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to a release of Coconut newer than v3.3.1, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook instead to have pre-commit only show what needs formatting:
+To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to a release of Coconut newer than v3.3.1, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook (`python -m coconut.formatter --check`) instead to have pre-commit only show what needs formatting:
 ```yaml
 repos:
 -   repo: https://github.com/evhub/coconut

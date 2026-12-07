@@ -160,7 +160,7 @@ arguments.add_argument(
 arguments.add_argument(
     "-n", "--no-write", "--nowrite",
     action="store_true",
-    help="disable writing compiled Python (any number of source files/folders can then be given)",
+    help="disable writing compiled Python",
 )
 
 arguments.add_argument(

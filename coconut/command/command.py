@@ -225,14 +225,10 @@ class Command(object):
         """Process command-line arguments."""
         result = None
         with self.handling_exceptions(exit_on_error=True):
-            parsed_args, extra_args = arguments.parse_known_args(args)
-            if extra_args and (not parsed_args.no_write or any(arg.startswith("-") for arg in extra_args)):
-                arguments.error("unrecognized arguments: " + " ".join(extra_args))
-            # with --no-write, there's no destination, so every positional argument is a source
-            #  (as in 'coconut --no-write --format a.coco b.coco', which the pre-commit hooks use)
-            if parsed_args.no_write and parsed_args.dest is not None:
-                setattr(parsed_args, "and", [[path] for path in [parsed_args.dest] + extra_args] + (getattr(parsed_args, "and") or []))
-                parsed_args.dest = None
+            if args is None:
+                parsed_args = arguments.parse_args()
+            else:
+                parsed_args = arguments.parse_args(args)
             if argv is not None:
                 if parsed_args.argv is not None:
                     raise CoconutException("cannot pass --argv/--args when using coconut-run (coconut-run interprets any arguments after the source file or -m module as --argv/--args)")
@@ -713,6 +709,7 @@ class Command(object):
                         formatted = format_code(code)
                     except CoconutSyntaxError:
                         if not skip_syntax_errors:
+                            logger.show_tabulated("Couldn't format", showpath(path), "(doesn't compile):")
                             raise
                         if logger.verbose:
                             logger.show_tabulated("Skipped formatting", showpath(path), "(doesn't compile).")
