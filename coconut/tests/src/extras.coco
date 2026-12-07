@@ -599,11 +599,11 @@ line 6''')
     assert_raises(-> parse_with_state("f = (.%2==0)"), CoconutStyleError, err_has="ambiguous operator partial")
     assert_raises(-> parse_with_state("f = filter(.x == 1, [])"), CoconutStyleError, err_has="comparison with implicit partial '.x'")
     assert_raises(-> parse_with_state("f = map(.x + 1, [])"), CoconutStyleError, err_has="'+' with implicit partial '.x' applies '+' to the function itself, not what it returns, which raises a TypeError")
-    assert_raises(-> parse_with_state("f = (2 * .[0])"), CoconutStyleError, err_has="use a lambda ('x => ... * x[...]')")
+    assert_raises(-> parse_with_state("f = (2 * .[0])"), CoconutStyleError, err_has="use an implicit lambda ('(=> ... * _[...])')")
     assert_raises(-> parse_with_state("f = (.x | 1)"), CoconutStyleError, err_has="'|' with implicit partial '.x'")
     assert parse_with_state("f = (.x) ..> (. + 1)") and parse_with_state("f = (.+1) ..> (.x)")
-    assert_raises(-> parse_with_state("f = map(-.x, [])"), CoconutStyleError, err_has="'-' with implicit partial '.x' applies '-' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4); to apply '-' to what it returns, use a lambda ('x => -x.x') or function composition ('(.x) ..> (-)')")
-    assert_raises(-> parse_with_state("f = map(.x ** 2, [])"), CoconutStyleError, err_has="use a lambda ('x => x.x ** ...') or function composition ('(.x) ..> (. ** ...)')")
+    assert_raises(-> parse_with_state("f = map(-.x, [])"), CoconutStyleError, err_has="'-' with implicit partial '.x' applies '-' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4); to apply '-' to what it returns, use an implicit lambda ('(=> -_.x)') or function composition ('(.x) ..> (-)')")
+    assert_raises(-> parse_with_state("f = map(.x ** 2, [])"), CoconutStyleError, err_has="use an implicit lambda ('(=> _.x ** ...)') or function composition ('(.x) ..> (. ** ...)')")
     assert parse_with_state("f = (.x) ..> (-)") and parse_with_state("f = (.**2) ..> (.x)")
     assert_raises(-> parse_with_state("def f():\n    try:\n        pass\n    finally:\n        return 1\n"), CoconutStyleError, err_has="PEP 765")
     assert_raises(-> parse_with_state("def f(a.b) = True"), CoconutStyleError, err_has="\n        ^")
@@ -1507,9 +1507,9 @@ def f[T](x):
         [warn.bare_message for warn in collected if "comparison with implicit partial" in warn.bare_message]
     filter_warnings = section_comparison_warnings("f = filter(.x == 1, [])")
     assert len(filter_warnings) == 1 and filter_warnings[0].startswith(
-        "comparison with implicit partial '.x' compares the function itself, not what it returns (this will be a syntax error in Coconut v4); to compare what it returns, use a lambda ('x => x.x == ...') or function composition ('(.x) ..> (. == ...)')",
+        "comparison with implicit partial '.x' compares the function itself, not what it returns (this will be a syntax error in Coconut v4); to compare what it returns, use an implicit lambda ('(=> _.x == ...)') or function composition ('(.x) ..> (. == ...)')",
     ), filter_warnings
-    assert "use a lambda ('x => ... in x[...]') or function composition ('(.[...]) ..> (... in .)')" in section_comparison_warnings("f = 1 in .[0]")[0]
+    assert "use an implicit lambda ('(=> ... in _[...])') or function composition ('(.[...]) ..> (... in .)')" in section_comparison_warnings("f = 1 in .[0]")[0]
     assert "implicit partial '.a.split(...)'" in section_comparison_warnings("f = .a.split(',') is None")[0]
     for comparing in (
         "f = (.x == 1)",
@@ -1546,27 +1546,27 @@ def f[T](x):
             parse(code)
         [warn.bare_message for warn in collected if "with implicit partial" in warn.bare_message]
     for operating, op, lambda_body in (
-        ("f = .x + 1", "+", "x.x + ..."),
-        ("f = 1 - .[0]", "-", "... - x[...]"),
-        ("f = .m(1) @ 2", "@", "x.m(...) @ ..."),
-        ("f = .x << 1", "<<", "x.x << ..."),
-        ("f = .x & 1", "&", "x.x & ..."),
-        ("f = 1 ^ .x", "^", "... ^ x.x"),
-        ("f = -.x", "-", "-x.x"),
-        ("f = +.x", "+", "+x.x"),
-        ("f = ~.$[0]", "~", "~x$[...]"),
-        ("f = .x ** 2", "**", "x.x ** ..."),
-        ("f = .x \u2191 2", "**", "x.x ** ..."),
-        ("f = 2 ** .x", "**", "... ** x.x"),
-        ("f = 2 ** -.x", "-", "-x.x"),
-        ("f = -.x ** 2", "**", "x.x ** ..."),
-        ("f = 2 ** .x ** 3", "**", "x.x ** ..."),
-        ("f = 1 + -.x", "-", "-x.x"),
+        ("f = .x + 1", "+", "_.x + ..."),
+        ("f = 1 - .[0]", "-", "... - _[...]"),
+        ("f = .m(1) @ 2", "@", "_.m(...) @ ..."),
+        ("f = .x << 1", "<<", "_.x << ..."),
+        ("f = .x & 1", "&", "_.x & ..."),
+        ("f = 1 ^ .x", "^", "... ^ _.x"),
+        ("f = -.x", "-", "-_.x"),
+        ("f = +.x", "+", "+_.x"),
+        ("f = ~.$[0]", "~", "~_$[...]"),
+        ("f = .x ** 2", "**", "_.x ** ..."),
+        ("f = .x \u2191 2", "**", "_.x ** ..."),
+        ("f = 2 ** .x", "**", "... ** _.x"),
+        ("f = 2 ** -.x", "-", "-_.x"),
+        ("f = -.x ** 2", "**", "_.x ** ..."),
+        ("f = 2 ** .x ** 3", "**", "_.x ** ..."),
+        ("f = 1 + -.x", "-", "-_.x"),
     ):
         operator_warnings = section_operator_warnings(operating)
         assert len(operator_warnings) == 1, (operating, operator_warnings)
         assert operator_warnings[0].startswith("'" + op + "' with implicit partial"), (operating, operator_warnings)
-        assert "use a lambda ('x => " + lambda_body + "')" in operator_warnings[0], (operating, operator_warnings)
+        assert "use an implicit lambda ('(=> " + lambda_body + ")')" in operator_warnings[0], (operating, operator_warnings)
     for not_operating in (
         "f = .x",
         "f = (.x) + 1",

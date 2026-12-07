@@ -4105,7 +4105,7 @@ else:
     def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False):
         """Warn that the given attribute access or indexing implicit partial (e.g. .x) is an operand of op, which then gets the
         function itself, not what it returns: a comparison compares the function, and any other operator raises a TypeError."""
-        applied = "x" + (partial[1:] if partial[1] in "[$" else partial)
+        applied = "_" + (partial[1:] if partial[1] in "[$" else partial)
         if is_unary:
             lambda_body = op + applied
             # ((+) isn't unary, so there's no operator function to compose with for unary +)
@@ -4114,7 +4114,7 @@ else:
             lambda_body = applied + " " + op + " ..." if is_left else "... " + op + " " + applied
             composition = " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')"
         self.strict_err_or_warn(
-            "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {fix} what it returns, use a lambda ('x => {lambda_body}'){composition}".format(
+            "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {fix} what it returns, use an implicit lambda ('(=> {lambda_body})'){composition}".format(
                 what="comparison with" if is_comparison else "'" + op + "' with",
                 partial=partial,
                 does=(
