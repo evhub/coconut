@@ -1106,6 +1106,9 @@ class PipelineSplitter(object):
         """Get the index of the first token of the expression that makes up the statement in tokens
         (which are all at the top level of the statement), or None if it isn't one that gets split."""
         first = tokens[0]
+        if first.kind == OP and first.text == "@":
+            # (decorators)
+            return None
         if first.text in ("return", "yield", "assert"):
             if first.text == "yield" and len(tokens) > 1 and tokens[1].text == "from":
                 return 2

@@ -1999,6 +1999,7 @@ def test_formatter() -> bool:
         ("y = xs |> x => x |> h\n", "y = xs |> x => x |> h\n"),
         ("f(xs |> g |> h, 1)\n", "f(xs |> g |> h, 1)\n"),
         ("if c: y = xs |> g |> h\n", "if c: y = xs |> g |> h\n"),
+        ("@xs |> g |> h\ndef f() = 1\n", "@xs |> g |> h\ndef f() = 1\n"),
         ("ys = xs |> map$(\n    f) |> list\n", "ys = xs |> map$(\n    f) |> list\n"),
         ("y = xs |> g |> h  # NOQA\n", "y = xs |> g |> h  # NOQA\n"),
         ("def f([x] + xs) = xs |> g |> h\n", "def f([x] + xs) = xs |> g |> h\n"),
