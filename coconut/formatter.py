@@ -2265,26 +2265,33 @@ def format_code(code, verify=True, line_length=default_line_length):
         code = fix_deprecated_syntax(code)
     formatter = Formatter(code)
     formatter.prepare()
-    formatted = formatter.render()
-    splitter = PipelineSplitter(formatted)
-    if splitter.candidates:
-        # (checking the result with the pipelines split first, since it usually does the same thing as the original,
-        #  so that it only has to be compiled once)
-        split = splitter.render()
-        if not verify or verifier.same(code, split, added_parens=True):
-            formatted = split
-            splitter = None
-    if splitter is not None and verify:
-        if not verifier.same(code, formatted):
-            formatted = fallback_format(code, formatter)
-            splitter = PipelineSplitter(formatted)
-        formatted = apply_verified(code, splitter)
-    wrapper = LineWrapper(formatted, line_length)
+    unsplit = formatter.render()
+    splitter = PipelineSplitter(unsplit)
+    split = splitter.render() if splitter.candidates else unsplit
+    wrapper = LineWrapper(split, line_length)
+    # (checking the result with every pipeline and long line split first, since it usually does the same thing as the
+    #  original, so that it only has to be compiled once)
     if wrapper.candidates:
-        wrapped = wrapper.render()
-        if not verify or verifier.same(code, wrapped, added_parens=True):
-            formatted = wrapped
+        formatted = wrapper.render()
+    else:
+        formatted = split
+    if verify and not verifier.same(code, formatted, added_parens=bool(splitter.candidates or wrapper.candidates)):
+        if splitter.candidates and verifier.same(code, split, added_parens=True):
+            formatted = split
         else:
+            formatted = unsplit
+            if not verifier.same(code, formatted):
+                formatted = fallback_format(code, formatter)
+                splitter = PipelineSplitter(formatted)
+            formatted = apply_verified(code, splitter)
+            if formatted != split:
+                wrapper = LineWrapper(formatted, line_length)
+                if wrapper.candidates:
+                    wrapped = wrapper.render()
+                    if verifier.same(code, wrapped, added_parens=True):
+                        wrapper = None
+                        formatted = wrapped
+        if wrapper is not None and wrapper.candidates:
             formatted = apply_verified(code, wrapper)
     return formatted.replace("\n", newline) if newline != "\n" else formatted
 
