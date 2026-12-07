@@ -664,13 +664,23 @@ Those files then go through Coconut's compiler before `xonsh` runs them, but `xo
 
 `coconut --format <source>` formats the Coconut files in `<source>` (a file, or a folder and its subfolders) in place, and `coconut --format-check <source>` shows the changes `--format` would make as a diff, without changing anything, exiting with an error if any file would be reformatted (for CI or pre-commit hooks).
 
-The formatter only changes whitespace, following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+The formatter only changes whitespace (and adds parentheses around the pipelines it splits onto several lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
 - indentation is four spaces per level (lines that continue a statement keep their indentation relative to the line the statement starts on);
 - spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets, with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), equality patterns (`case ==x:`), and [custom operators](#custom-operators) keeps its usual spacing;
-- trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks; and
-- multi-line definitions get two blank lines around them at the top level and one inside blocks (single-line definitions, like `def f(x) = x + 1` or `data Point(x, y)`, can stay grouped together).
+- trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
+- multi-line definitions get two blank lines around them at the top level and one inside blocks (single-line definitions, like `def f(x) = x + 1` or `data Point(x, y)`, can stay grouped together); and
+- a [pipeline](#pipes) with two or more pipes gets each step on its own line, in parentheses, if it's on a line of its own and is a whole statement, the value of an assignment or an [assignment function](#assignment-functions), what's returned, yielded, or asserted, or the only argument of a call, as in:
+  ```coconut
+  ys = (
+      xs
+      |> map$(x => x + 1)
+      |> filter$(.>0)
+      |> list
+  )
+  ```
+  (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those).
 
-The formatter doesn't wrap or join lines, and it leaves the contents of strings, comments, and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+The formatter doesn't otherwise wrap or join lines, and it leaves the contents of strings, comments, and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
 The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and it's also available from Python as [`coconut.api.format_code`](#format_code).
 

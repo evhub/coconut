@@ -84,8 +84,9 @@ TOOLS = [
     {
         "name": "coconut_format",
         "description": (
-            "Format Coconut code, like 'coconut --format': only whitespace changes, and only in ways that are checked "
-            "not to change what the code does. Pass 'code' to get the formatted code back, or a file or directory "
+            "Format Coconut code, like 'coconut --format': only whitespace changes (except that pipelines with two or "
+            "more pipes get each step on its own line, in parentheses), and only in ways that are checked not to change "
+            "what the code does. Pass 'code' to get the formatted code back, or a file or directory "
             "'path' to format its Coconut files in place (with 'check' set, only report which files would change)."
         ),
         "inputSchema": {"type": "object", "properties": {

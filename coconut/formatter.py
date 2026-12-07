@@ -12,11 +12,14 @@ Description: The Coconut code formatter (coconut --format).
 
 The formatter only ever changes whitespace: it re-indents blocks with four spaces, normalizes
 the spacing around operators, commas, brackets, and comments, removes trailing whitespace,
-and normalizes blank lines (as in PEP 8 and Black). It doesn't wrap or join lines.
+and normalizes blank lines (as in PEP 8 and Black). The only lines it splits are pipelines
+with two or more pipes, which get each step on their own line, in parentheses; otherwise,
+it doesn't wrap or join lines.
 
 Every result is checked by compiling both the original and the formatted code and comparing
 the Python they compile to (and the strings and comments in them), so formatting never changes
-what code does. If a change to the spacing of a line would, that line's spacing is left as it was.
+what code does. If a change to the spacing of a line would, that line's spacing is left as it was
+(and likewise for splitting a pipeline).
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -146,7 +149,31 @@ max_nested_blank_lines = 1
 # the most times to compile partially formatted code while looking for the lines whose spacing can't be changed
 max_fallback_attempts = 16
 
+# pipelines with at least this many pipes get each step on its own line
+min_pipes_to_split = 2
+pipe_ops = frozenset(_pipes + (
+    "\u21a6", "\u21a4", "*\u21a6", "\u21a4*", "**\u21a6", "\u21a4**",
+    "?\u21a6", "\u21a4?", "?*\u21a6", "\u21a4*?", "?**\u21a6", "\u21a4**?",
+))
+# operators that bind less tightly than pipes (or end an expression), so a pipeline next to one isn't the whole expression
+lower_than_pipe_ops = frozenset((
+    "==", "!=", "<", ">", "<=", ">=", "\u2260", "\xac=", "\u2264", "\u2265", "\u2286", "\u2287", "\u228a", "\u228b",
+    "=>", "\u21d2", "->", "\u2192", ":=",
+))
+# words that bind less tightly than pipes or start something a pipeline can't simply be split out of
+#  (soft keywords included, even though they could also be names, to be safe)
+lower_than_pipe_words = frozenset((
+    "if", "else", "then", "not", "and", "or", "in", "is", "lambda", "\u03bb", "for", "async", "def", "where",
+    "yield", "return", "match", "matches", "case", "cases", "import", "from", "del", "global", "nonlocal",
+    "raise", "pass", "break", "continue", "class", "data", "with", "while", "try", "except", "finally",
+))
+# words that start pattern matching, which shows the line it's on in its errors (soft keywords included, to be safe)
+pattern_matching_words = frozenset(("match", "matches", "case", "cases", "addpattern"))
+# comments that apply to the line they're on, so the line can't be split without moving them
+line_comment_regex = re.compile(r"noqa|type\s*:|pyright\s*:|mypy\s*:|pragma|coconut\s*:", re.I)
+
 any_whitespace_regex = re.compile(r"\s+", re.U)
+parens_and_whitespace_regex = re.compile(r"[\s()]+", re.U)
 
 # -----------------------------------------------------------------------------------------------------------------------
 # TOKENIZATION:
@@ -1036,6 +1063,228 @@ class Formatter(object):
         return [i for i, line in enumerate(self.lines) if line.render(True) != line.render(False)]
 
 # -----------------------------------------------------------------------------------------------------------------------
+# PIPELINES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def render_tokens(tokens):
+    """Render tokens with the whitespace between them (but not before the first)."""
+    return "".join((tok.ws if i else "") + tok.text for i, tok in enumerate(tokens))
+
+
+class PipelineSplitter(object):
+    """Puts each step of the pipelines in formatted code on its own line, as in
+
+        ys = (
+            xs
+            |> map$(f)
+            |> list
+        )
+
+    for pipelines with at least min_pipes_to_split pipes that are a whole statement, the value of an assignment
+    (or assignment function), or what's returned, yielded, or asserted, on a line of their own."""
+
+    def __init__(self, code):
+        self.code = code
+        self.text_lines = code.split("\n")
+        formatter = Formatter(code)
+        formatter.find_statements()
+        self.lines = formatter.lines
+        # (index of the line, the lines to replace it with)
+        self.candidates = []
+        for i, line in enumerate(self.lines):
+            if not line.tokens or not line.starts_statement or line.is_comment:
+                continue
+            if i + 1 < len(self.lines) and not self.lines[i + 1].starts_statement:
+                continue
+            new_lines = self.split_line(line)
+            if new_lines is not None:
+                self.candidates.append((i, new_lines))
+
+    @staticmethod
+    def expression_start(tokens):
+        """Get the index of the first token of the expression that makes up the statement in tokens
+        (which are all at the top level of the statement), or None if it isn't one that gets split."""
+        first = tokens[0]
+        if first.text in ("return", "yield", "assert"):
+            if first.text == "yield" and len(tokens) > 1 and tokens[1].text == "from":
+                return 2
+            return 1
+        assign = None
+        depth = 0
+        for i, tok in enumerate(tokens):
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0 and tok.kind == OP and tok.text == "=":
+                assign = i
+        if assign is None:
+            return 0
+        prefix = tokens[:assign]
+        # (assignments, annotated assignments, and assignment functions, but not, e.g., if c: x = ...)
+        if first.kind == KEYWORD and first.text not in ("def", "async"):
+            return None
+        # (pattern-matching functions show their first line in their errors, so splitting them would change those)
+        if any(tok.text == "def" for tok in prefix) and PipelineSplitter.is_pattern_matching_def(prefix):
+            return None
+        depth = 0
+        for tok in prefix:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0 and tok.kind in (SEMI, BACKSLASH):
+                return None
+            elif depth == 0 and tok.kind == COLON and first.kind == KEYWORD:
+                return None
+        return assign + 1
+
+    @staticmethod
+    def is_pattern_matching_def(tokens):
+        """Whether the tokens of the start of a function definition (up to its '=') might start a pattern-matching
+        function, rather than one with only plain parameters (names, with annotations or defaults, and *, **, and /)."""
+        i = 0
+        while i < len(tokens) and tokens[i].text != "def":
+            if tokens[i].text != "async":
+                # (match def, addpattern def, case def, ...)
+                return True
+            i += 1
+        i += 1
+        # (statement lambdas, like def (x) => x, have no name)
+        if i < len(tokens) and tokens[i].kind == NAME:
+            i += 1
+        if i >= len(tokens) or tokens[i].text != "(":
+            return True
+        params = [[]]
+        depth = 0
+        for tok in tokens[i + 1:]:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and tok.kind == COMMA:
+                params.append([])
+                continue
+            params[-1].append(tok)
+        for param in params:
+            if not param or len(param) == 1 and param[0].text in ("*", "/"):
+                continue
+            j = 1 if param[0].text in ("*", "**") else 0
+            if j >= len(param) or param[j].kind != NAME:
+                return True
+            if j + 1 < len(param) and param[j + 1].kind != COLON and param[j + 1].text != "=":
+                return True
+        return False
+
+    @staticmethod
+    def pipeline_steps(tokens):
+        """Split tokens at their top-level pipes into [first step, (pipe, step), ...] if they're a pipeline
+        with enough pipes and nothing that binds less tightly than a pipe, or get None."""
+        steps = [[]]
+        depth = 0
+        for tok in tokens:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0:
+                if tok.kind in (COMMA, SEMI, COLON, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH, COMMENT):
+                    return None
+                if tok.kind in (NAME, KEYWORD) and tok.text in lower_than_pipe_words:
+                    return None
+                if tok.kind == OP:
+                    if tok.text in lower_than_pipe_ops or tok.text.endswith("=") and tok.text not in ("==", "!="):
+                        return None
+                    if tok.text in pipe_ops:
+                        steps.append([tok])
+                        continue
+            if depth < 0:
+                return None
+            steps[-1].append(tok)
+        if len(steps) - 1 < min_pipes_to_split or any(len(step) < (1 if i == 0 else 2) for i, step in enumerate(steps)):
+            return None
+        return steps
+
+    def split_line(self, line):
+        """Get the lines to replace line with to put the steps of its pipeline on their own lines, or None."""
+        tokens = line.tokens
+        comment = None
+        if tokens[-1].kind == COMMENT:
+            comment = tokens[-1]
+            tokens = tokens[:-1]
+            if not tokens or line_comment_regex.search(comment.text):
+                return None
+        if any("\n" in tok.text for tok in tokens):
+            return None
+        start = self.expression_start(tokens)
+        if start is None or start >= len(tokens):
+            return None
+        prefix, expr = tokens[:start], tokens[start:]
+        # (pattern matching, including in statement lambdas like def ((i, x)) => x, shows its line in its errors)
+        for k, tok in enumerate(expr):
+            if tok.kind in (NAME, KEYWORD) and (
+                tok.text in pattern_matching_words
+                or tok.text == "def" and self.is_pattern_matching_def(expr[k:])
+            ):
+                return None
+        # (an already parenthesized pipeline keeps its parentheses, as does one that's the only argument of a call)
+        paren = self.call_or_paren_start(expr)
+        steps = self.pipeline_steps(expr[paren + 1:-1] if paren is not None else expr)
+        if steps is None:
+            return None
+        if paren is not None:
+            opening = render_tokens(prefix + expr[:paren + 1])
+        elif prefix:
+            opening = render_tokens(prefix) + " ("
+        else:
+            opening = "("
+        step_indent = line.indent + indent_unit
+        new_lines = [line.indent + opening, step_indent + render_tokens(steps[0])]
+        for step in steps[1:]:
+            new_lines.append(step_indent + step[0].text + " " + render_tokens(step[1:]))
+        new_lines.append(line.indent + ")" + ("" if comment is None else "  " + comment.text))
+        return new_lines
+
+    @staticmethod
+    def call_or_paren_start(tokens):
+        """If tokens are in parentheses, or are a call of a (dotted) name with parentheses, get the index of the
+        opening parenthesis, or else None."""
+        i = 0
+        if tokens[0].kind == NAME:
+            i = 1
+            while i + 1 < len(tokens) and tokens[i].kind == DOT and tokens[i + 1].kind == NAME:
+                i += 2
+        if i >= len(tokens) or tokens[i].kind != OPEN or tokens[i].text != "(" or tokens[-1].kind != CLOSE:
+            return None
+        if i and tokens[i].ws:
+            # (a space before the parenthesis would make it an implicit call, not a call)
+            return None
+        depth = 0
+        for j in range(i, len(tokens)):
+            if tokens[j].kind == OPEN:
+                depth += 1
+            elif tokens[j].kind == CLOSE:
+                depth -= 1
+                if depth == 0:
+                    return i if j == len(tokens) - 1 else None
+        return None
+
+    def render(self, which=None):
+        """Render the code with the pipelines of the candidates at the given indices (all if None) split."""
+        replacements = {}
+        for k, (i, new_lines) in enumerate(self.candidates):
+            if which is None or k in which:
+                replacements[self.lines[i].lineno - 1] = new_lines
+        out = []
+        for lineno, text in enumerate(self.text_lines):
+            out.extend(replacements.get(lineno, [text]))
+        return "\n".join(out)
+
+
+# -----------------------------------------------------------------------------------------------------------------------
 # VERIFICATION:
 # -----------------------------------------------------------------------------------------------------------------------
 
@@ -1125,9 +1374,11 @@ class Verifier(object):
                 node.s = any_whitespace_regex.sub("", node.s)
         return ast.dump(tree)
 
-    def same(self, original, formatted):
-        """Whether formatted code does the same thing as the original code."""
-        if any_whitespace_regex.sub("", original) != any_whitespace_regex.sub("", formatted):
+    def same(self, original, formatted, added_parens=False):
+        """Whether formatted code does the same thing as the original code
+        (which, if added_parens, can differ by parentheses as well as whitespace)."""
+        ignored_regex = parens_and_whitespace_regex if added_parens else any_whitespace_regex
+        if ignored_regex.sub("", original) != ignored_regex.sub("", formatted):
             return False
         try:
             return self.summarize(formatted) == self.summarize(original)
@@ -1143,7 +1394,8 @@ verifier = Verifier()
 
 
 def format_code(code, verify=True):
-    """Format Coconut code. Only whitespace changes, and only in ways that don't change what the code does.
+    """Format Coconut code. Only whitespace changes (along with parentheses around pipelines that get split onto
+    several lines), and only in ways that don't change what the code does.
 
     Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
     newline = "\r\n" if "\r\n" in code.split("\n", 1)[0] + "\n" else "\n"
@@ -1154,9 +1406,43 @@ def format_code(code, verify=True):
     formatter = Formatter(code)
     formatter.prepare()
     formatted = formatter.render()
-    if verify and not verifier.same(code, formatted):
-        formatted = fallback_format(code, formatter)
+    splitter = PipelineSplitter(formatted)
+    if splitter.candidates:
+        # (checking the result with the pipelines split first, since it usually does the same thing as the original,
+        #  so that it only has to be compiled once)
+        split = splitter.render()
+        if not verify or verifier.same(code, split, added_parens=True):
+            formatted = split
+            splitter = None
+    if splitter is not None and verify:
+        if not verifier.same(code, formatted):
+            formatted = fallback_format(code, formatter)
+            splitter = PipelineSplitter(formatted)
+        formatted = split_verified_pipelines(code, splitter)
     return formatted.replace("\n", newline) if newline != "\n" else formatted
+
+
+def split_verified_pipelines(code, splitter):
+    """Split the pipelines of the candidates of splitter that can be split without changing what the code does."""
+    if not splitter.candidates:
+        return splitter.code
+    attempts = [0]
+
+    def keep(candidates, kept):
+        """Get the candidates whose pipelines can be split along with the ones in kept."""
+        if not candidates or attempts[0] >= max_fallback_attempts:
+            return []
+        attempts[0] += 1
+        if verifier.same(code, splitter.render(kept | set(candidates)), added_parens=True):
+            return list(candidates)
+        if len(candidates) == 1:
+            return []
+        half = len(candidates) // 2
+        kept_first = keep(candidates[:half], kept)
+        kept_second = keep(candidates[half:], kept | set(kept_first))
+        return kept_first + kept_second
+
+    return splitter.render(set(keep(list(range(len(splitter.candidates))), set())))
 
 
 def fallback_format(code, formatter):
