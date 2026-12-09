@@ -2340,8 +2340,50 @@ class TestShell(unittest.TestCase):
             shutil.rmtree(format_dir)
             shutil.rmtree(dest_dir)
 
+    def test_format_line_length(self):
+        format_dir = tempfile.mkdtemp()
+        try:
+            long_file = os.path.join(format_dir, "long.coco")
+            long_code = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
+            split_code = "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+
+            def format_long_file_with(cmd, expected, **kwargs):
+                with univ_open(long_file, "w") as f:
+                    f.write(long_code)
+                cmd(kwargs.pop("args", []) + [long_file] + kwargs.pop("more_args", []), **kwargs)
+                with univ_open(long_file, "r") as f:
+                    assert f.read() == expected
+
+            # lines are split when they're longer than 120 characters by default, or than --line-length
+            format_long_file_with(call_python, long_code, args=["-m", "coconut.formatter"])
+            format_long_file_with(call_python, split_code, args=["-m", "coconut.formatter", "--line-length", "88"])
+            format_long_file_with(call_coconut, split_code, more_args=["--no-write", "--format", "--line-length=88"])
+            call_python(
+                ["-m", "coconut.formatter", "--line-length", "0", long_file],
+                assert_output="expected a positive integer",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=2,
+            )
+            # or than the line-length in the project's [tool.coconut] configuration (unless --line-length says otherwise)
+            with univ_open(os.path.join(format_dir, "pyproject.toml"), "w") as config_file:
+                config_file.write("[tool.coconut]\nline-length = 88\n")
+            format_long_file_with(call_python, split_code, args=["-m", "coconut.formatter"])
+            format_long_file_with(call_coconut, split_code, more_args=["--no-write", "--format"])
+            format_long_file_with(call_coconut, long_code, more_args=["--no-write", "--format", "--line-length", "200"])
+            # (which doesn't matter when compiling without --format)
+            call_coconut([long_file, "--no-write"])
+            call_coconut(
+                [long_file, "--no-write", "--line-length", "88"],
+                assert_output="extraneous --line-length",
+                assert_output_only_at_end=False,
+                check_errors=False,
+            )
+        finally:
+            shutil.rmtree(format_dir)
+
     def test_project_config(self):
-        from coconut.project_config import parse_table, _fallback_parse_table, find_project_config
+        from coconut.project_config import parse_table, _fallback_parse_table, find_project_config, load_project_config
         toml_text = (
             '[project]\nname = "pkg"\n\n'
             '[tool.coconut]  # comment\ntarget = "3.10"\npure = true\nno-tco = false\n\n'
@@ -2369,6 +2411,21 @@ class TestShell(unittest.TestCase):
                 check_errors=False,
                 expect_retcode=1,
             )
+            # line-length has to be a positive integer
+            line_length_config = os.path.join(proj_dir, "line_length.toml")
+            with univ_open(line_length_config, "w") as config_file:
+                config_file.write('[tool.coconut]\nline-length = 100\n')
+            assert load_project_config(line_length_config) == {"line_length": 100}
+            bad_line_length_config = os.path.join(proj_dir, "bad_line_length.toml")
+            with univ_open(bad_line_length_config, "w") as config_file:
+                config_file.write('[tool.coconut]\nline-length = "100"\n')
+            from coconut.exceptions import CoconutException
+            try:
+                load_project_config(bad_line_length_config)
+            except CoconutException as err:
+                assert "must be a positive integer" in str(err), err
+            else:
+                assert False, "expected an invalid line-length to be an error"
             # a pyproject.toml without a [tool.coconut] table means no configuration
             with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
                 config_file.write('[project]\nname = "pkg"\n')

@@ -817,7 +817,7 @@ class CoconutLanguageServer(object):
         with self.cond:
             text = doc.text
         try:
-            result = self.compiler.call("format", {"code": text}, timeout=FORMAT_TIMEOUT)
+            result = self.compiler.call("format", {"code": text, "path": doc.path}, timeout=FORMAT_TIMEOUT)
         except CompileTimeout:
             raise ResponseError(REQUEST_FAILED, "Coconut: formatting took too long")
         if "error" in result:

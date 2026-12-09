@@ -53,7 +53,7 @@ def worker_main():
             if method == "compile":
                 response["result"] = compile_coconut(params.get("code", ""), params.get("settings"))
             elif method == "format":
-                response["result"] = format_document(params.get("code", ""))
+                response["result"] = format_document(params.get("code", ""), params.get("path"))
             elif method == "info":
                 response["result"] = coconut_info()
             elif method == "warm_up":
@@ -209,7 +209,7 @@ class InProcessCompiler(object):
         if method == "compile":
             return compile_coconut(params.get("code", ""), params.get("settings"))
         if method == "format":
-            return format_document(params.get("code", ""))
+            return format_document(params.get("code", ""), params.get("path"))
         if method == "info":
             return coconut_info()
         if method == "warm_up":

@@ -74,7 +74,7 @@ def format_files(paths, check=False):
     for path in collect_files(paths):
         with io.open(path, encoding="utf-8", newline="") as f:
             text = f.read()
-        result = format_document(text)
+        result = format_document(text, path)
         if "error" in result:
             results.append((path, "error", result["error"]))
         elif result["formatted"] == text:

@@ -14,9 +14,9 @@ The formatter only changes layout (and deprecated syntax that has a direct repla
 re-indents blocks with four spaces (and the contents of brackets that end their lines), normalizes
 the spacing around operators, commas, brackets, and comments, removes trailing whitespace, and
 normalizes blank lines (as in PEP 8 and Black). It splits pipelines with two or more pipes so that
-each step is on its own line, in parentheses, and splits lines longer than 88 characters the way
-Black does (adding parentheses and trailing commas where needed); otherwise, it doesn't wrap or
-join lines.
+each step is on its own line, in parentheses, and splits lines longer than 120 characters (or the
+line-length in [tool.coconut], or --line-length) the way Black does (adding parentheses and trailing
+commas where needed); otherwise, it doesn't wrap or join lines.
 
 Every result is checked by compiling both the original and the formatted code and comparing
 the Python they compile to (and the strings and comments in them), so formatting never changes
@@ -46,6 +46,7 @@ from coconut.constants import (
     reserved_vars,
     allow_explicit_keyword_vars,
     specific_targets,
+    default_format_line_length,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -1409,7 +1410,7 @@ class PipelineSplitter(object):
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-default_line_length = 88
+default_line_length = default_format_line_length
 
 # how loosely each kind of delimiter binds (lines are split at the loosest delimiters in them first, as in Black)
 comprehension_priority = 200
@@ -2250,12 +2251,16 @@ isolated_verifier = Verifier()
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-def format_code(code, verify=True, line_length=default_line_length):
+def format_code(code, verify=True, line_length=None):
     """Format Coconut code. Only whitespace changes (along with parentheses and trailing commas when splitting long
     lines and pipelines onto several lines, and deprecated syntax that has a direct replacement), and only in ways that
-    don't change what the code does.
+    don't change what the code does. Lines longer than line_length (default 120) are split where possible.
 
     Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
+    if line_length is None:
+        line_length = default_line_length
+    elif isinstance(line_length, bool) or not isinstance(line_length, int) or line_length <= 0:
+        raise CoconutException("the line length to format code to must be a positive integer, not " + repr(line_length))
     newline = "\r\n" if "\r\n" in code.split("\n", 1)[0] + "\n" else "\n"
     code = code.replace("\r\n", "\n").replace("\r", "\n")
     if verify:
@@ -2366,12 +2371,19 @@ def fallback_format(code, formatter):
     return formatter.render(spacing_lines=kept)
 
 
+def configured_line_length(path):
+    """The line length that the project configuration ([tool.coconut] in pyproject.toml) of the given file sets, if any."""
+    from coconut.project_config import find_project_config
+    return find_project_config(path).get("line_length")
+
+
 def main(args=None):
     """Format the Coconut files in the given files/folders in place, or with --check, show what formatting them would change.
     Run as 'python -m coconut.formatter [--check] <files or folders>' (which Coconut's pre-commit hooks use)."""
     import argparse
     # (imported here, since coconut.command imports the compiler)
     from coconut.command import Command
+    from coconut.command.cli import positive_int
     parser = argparse.ArgumentParser(
         prog="python -m coconut.formatter",
         description="Format Coconut files in place with Coconut's formatter, which only changes layout and deprecated syntax, "
@@ -2388,10 +2400,17 @@ def main(args=None):
         action="store_true",
         help="instead of formatting the files, show what formatting them would change, exiting with an error if anything would",
     )
+    parser.add_argument(
+        "--line-length",
+        metavar="N",
+        type=positive_int,
+        help="split lines longer than N characters (default: the line-length in the [tool.coconut] table of the project's"
+        + " pyproject.toml, or else " + str(default_line_length) + ")",
+    )
     parsed_args = parser.parse_args(args)
     command = Command()
     with command.handling_exceptions():
-        command.format_paths(parsed_args.paths, check=parsed_args.check)
+        command.format_paths(parsed_args.paths, check=parsed_args.check, line_length=parsed_args.line_length)
     command.exit_on_error()
 
 

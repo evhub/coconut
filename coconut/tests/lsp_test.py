@@ -677,6 +677,25 @@ def test_formatting(client, project):
     assert "can't format" in str(err.value)
 
 
+LONG_LINE = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
+LONG_LINE_SPLIT = "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+
+
+def test_formatting_line_length(client, project):
+    options = {"tabSize": 4, "insertSpaces": True}
+    # lines are split when they're longer than 120 characters by default
+    uri = client.open(os.path.join(project, "long_line.coco"), LONG_LINE)
+    assert client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120) == []
+    # or than the line-length in the project's [tool.coconut] configuration
+    sub_project = os.path.join(project, "short_lines")
+    os.mkdir(sub_project)
+    with open(os.path.join(sub_project, "pyproject.toml"), "w") as config_file:
+        config_file.write("[tool.coconut]\nline-length = 88\n")
+    uri = client.open(os.path.join(sub_project, "long_line.coco"), LONG_LINE)
+    edits = client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
+    assert [edit["newText"] for edit in edits] == [LONG_LINE_SPLIT]
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # CLI AND MCP TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -763,6 +782,14 @@ def test_mcp_format(mcp, tmp_path):
     text, err = tool(mcp, "coconut_format", path=str(path))
     assert text.startswith("Reformatted 1 of 1 file."), text
     assert path.read_text() == FORMATTED
+    # (with the line-length in the project's [tool.coconut] configuration)
+    (tmp_path / "pyproject.toml").write_text("[tool.coconut]\nline-length = 88\n")
+    long_path = tmp_path / "long_line.coco"
+    long_path.write_text(LONG_LINE)
+    text, err = tool(mcp, "coconut_format", path=str(long_path))
+    assert not err and long_path.read_text() == LONG_LINE_SPLIT, (text, long_path.read_text())
+    text, err = tool(mcp, "coconut_format", code=LONG_LINE, path=str(long_path))
+    assert not err and text == LONG_LINE_SPLIT, text
 
 
 def test_mcp_check(mcp, coco_file):

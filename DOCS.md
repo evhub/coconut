@@ -126,7 +126,8 @@ coconut [-h] [--and source [dest ...]] [-v] [-t version] [-i] [-p] [-a] [-l]
         [--no-line-numbers] [-k] [-w] [-r] [-m module] [-n] [-d] [-q] [-s]
         [--silence-warnings regex] [--pure] [--no-tco]
         [--no-wrap-types] [--no-infer-variance] [-c code] [-j processes] [-f] [--minify] [--jupyter ...]
-        [--mypy ...] [--pyright] [--argv ...] [--tutorial] [--docs] [--lsp] [--mcp] [--format] [--format-check] [--ai-docs]
+        [--mypy ...] [--pyright] [--argv ...] [--tutorial] [--docs] [--lsp] [--mcp] [--format] [--format-check]
+        [--line-length N] [--ai-docs]
         [--style name] [--vi-mode]
         [--recursion-limit limit] [--stack-size kbs] [--fail-fast] [--no-cache]
         [--site-install] [--site-uninstall] [--verbose] [--trace] [--profile]
@@ -212,6 +213,9 @@ dest                destination directory for compiled files (defaults to
 --format-check        check that the Coconut files in the given source file/folder are formatted
                       before compiling them, showing what --format would change and exiting with an
                       error if anything would
+--line-length N       with --format or --format-check, split lines longer than N characters (default:
+                      the line-length in the [tool.coconut] table of the project's pyproject.toml,
+                      or else 120)
 --ai-docs             print a condensed guide to writing idiomatic Coconut (intended for AI coding
                       assistants)
 --style name          set Pygments syntax highlighting style (or 'list' to list styles) (defaults
@@ -435,10 +439,11 @@ Coconut reads project-wide defaults from the `[tool.coconut]` table of a project
 target = "3.10"
 strict = true
 pure = true
+line-length = 100
 ```
-The supported options are `target`, `strict`, `pure`, `no-tco`, `no-wrap-types`, and `no-infer-variance`, which work like the [command-line flags](#usage) of the same names. As with other Python tools, the nearest `pyproject.toml` above the files being compiled (searching upwards) is the one that applies, even if it has no `[tool.coconut]` table, and the search never goes above a `site-packages` directory, so installed packages aren't affected by the configuration of a project they happen to be installed inside.
+The supported options are `target`, `strict`, `pure`, `no-tco`, `no-wrap-types`, `no-infer-variance`, and `line-length` (the line length the [formatter](#formatting) splits lines longer than), which work like the [command-line flags](#usage) of the same names. As with other Python tools, the nearest `pyproject.toml` above the files being compiled (searching upwards) is the one that applies, even if it has no `[tool.coconut]` table, and the search never goes above a `site-packages` directory, so installed packages aren't affected by the configuration of a project they happen to be installed inside.
 
-Project configuration applies whenever Coconut compiles files, whether from the command line (including `coconut-run`), through [`coconut.api`](#coconut-api) (including [automatic compilation](#automatic-compilation)), or in the [language server](#language-server). A `--target` passed on the command line (or set by your editor) takes precedence over the configured `target` (and `coconut-run` and automatic compilation always target the Python they're running on), and `strict`, `pure`, `no-tco`, `no-wrap-types`, and `no-infer-variance` can only turn those options on. The configuration doesn't apply to `coconut -c` or the interpreter.
+Project configuration applies whenever Coconut compiles (or, for `line-length`, [formats](#formatting)) files, whether from the command line (including `coconut-run`), through [`coconut.api`](#coconut-api) (including [automatic compilation](#automatic-compilation)), or in the [language server](#language-server). A `--target` or `--line-length` passed on the command line (or a `target` set by your editor) takes precedence over the configured one (and `coconut-run` and automatic compilation always target the Python they're running on), and `strict`, `pure`, `no-tco`, `no-wrap-types`, and `no-infer-variance` can only turn those options on. The configuration doesn't apply to `coconut -c` or the interpreter.
 
 #### File Directives
 
@@ -667,6 +672,8 @@ Passing `--format` when compiling formats the Coconut files in place before comp
 
 To just format files, run `python -m coconut.formatter <files or folders>`, which formats any number of files and folders in place, without writing any compiled Python. Add `--check` to only show what it would change, as a diff, exiting with an error if it would change anything.
 
+The formatter splits lines longer than 120 characters. To use a different line length, set `line-length` in your project's [`[tool.coconut]` configuration](#project-configuration) (e.g. `line-length = 88` for Black's), which `coconut --format`, `python -m coconut.formatter`, the pre-commit hooks below, and the [language server](#language-server) all use, or pass `--line-length N` to `coconut --format` or `python -m coconut.formatter` (or add `args: [--line-length=N]` to a pre-commit hook).
+
 To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to a release of Coconut newer than v3.3.1, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook (`python -m coconut.formatter --check`) instead to have pre-commit only show what needs formatting:
 ```yaml
 repos:
@@ -691,20 +698,22 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
   )
   ```
   (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those); and
-- lines longer than 88 characters (not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma), and the value of an assignment, `return`, `yield`, or `assert` and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
+- lines longer than 120 characters (or the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma), and the value of an assignment, `return`, `yield`, or `assert` and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
   ```coconut
   def process(
-      first_argument, second_argument, third_argument, fourth_argument, fifth_argument
+      first_argument, second_argument, third_argument, fourth_argument, fifth_argument, sixth_argument, seventh_arg
   ):
       if (
           first_argument in some_collection
           and second_argument is not None
           or third_argument
+          and fourth_argument is not None
       ):
           result = some_function(
               first_argument,
               some_other_function(second_argument, third_argument),
               fourth_argument=fourth_argument,
+              fifth=fifth_argument,
           )
   ```
   (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching).
@@ -5935,9 +5944,9 @@ for warning in warnings:
 
 #### `format_code`
 
-**coconut.api.format_code**(_code_)
+**coconut.api.format_code**(_code_, _line\_length_=`None`)
 
-Returns _code_ [formatted](#formatting) as `coconut --format` would format it, raising a `CoconutSyntaxError` if _code_ doesn't compile. For example:
+Returns _code_ [formatted](#formatting) as `coconut --format` would format it, splitting lines longer than _line\_length_ (`120` if it's `None`, regardless of any [project configuration](#project-configuration)), and raising a `CoconutSyntaxError` if _code_ doesn't compile. For example:
 ```coconut_python
 from coconut.api import format_code
 assert format_code("xs|>map$(x=>x+1)") == "xs |> map$(x => x + 1)\n"

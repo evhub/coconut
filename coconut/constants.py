@@ -878,6 +878,9 @@ min_stack_size_kbs = 160
 
 base_default_jobs = "sys" if not PY26 else 0
 
+# the line length the formatter splits lines longer than, unless set with --line-length or [tool.coconut]
+default_format_line_length = 120
+
 high_proc_prio = True
 
 mypy_install_arg = "install"

@@ -34,6 +34,7 @@ from coconut.constants import (
     prompt_vi_mode,
     py_version_str,
     base_default_jobs,
+    default_format_line_length,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -55,6 +56,17 @@ def warning_regex(regex):
         return re.compile(regex)
     except re.error as err:
         raise argparse.ArgumentTypeError("invalid regex {regex!r}: {err}".format(regex=regex, err=err))
+
+
+def positive_int(value):
+    """Parse a positive integer argument (like --line-length)."""
+    try:
+        result = int(value)
+    except ValueError:
+        result = 0
+    if result <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer, not {value!r}".format(value=value))
+    return result
 
 
 arguments = argparse.ArgumentParser(
@@ -301,6 +313,15 @@ arguments.add_argument(
     "--format-check",
     action="store_true",
     help="check that the Coconut files in the given source file/folder are formatted before compiling them, showing what --format would change and exiting with an error if anything would",
+)
+
+arguments.add_argument(
+    "--line-length",
+    metavar="N",
+    type=positive_int,
+    help="with --format or --format-check, split lines longer than N characters (default: the line-length in the [tool.coconut] table of the project's pyproject.toml, or else {default})".format(
+        default=default_format_line_length,
+    ),
 )
 
 arguments.add_argument(

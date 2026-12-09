@@ -46,6 +46,7 @@ project_config_keys = {
     "no-tco": bool,
     "no-wrap-types": bool,
     "no-infer-variance": bool,
+    "line-length": int,
 }
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -158,6 +159,12 @@ def load_project_config(filepath):
         if project_config_keys[key] is bool:
             if not isinstance(value, bool):
                 raise CoconutException("option " + repr(raw_key) + " in [tool.coconut] of " + repr(filepath) + " must be true or false")
+        elif project_config_keys[key] is int:
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise CoconutException(
+                    "option " + repr(raw_key) + " in [tool.coconut] of " + repr(filepath) + " must be a positive integer",
+                    extra="e.g. " + key + " = 100",
+                )
         elif not isinstance(value, (str, py_str)):
             raise CoconutException(
                 "option " + repr(raw_key) + " in [tool.coconut] of " + repr(filepath) + " must be a string",

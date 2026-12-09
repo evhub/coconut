@@ -427,7 +427,14 @@ class Command(object):
                     raise CoconutException("a source file/folder must be specified with --format or --format-check")
                 and_args = getattr(args, "and") or []
                 # (files that don't compile get their errors from compiling them below)
-                self.format_paths([args.source] + [pair[0] for pair in and_args], check=args.format_check, skip_syntax_errors=True)
+                self.format_paths(
+                    [args.source] + [pair[0] for pair in and_args],
+                    check=args.format_check,
+                    skip_syntax_errors=True,
+                    line_length=args.line_length,
+                )
+            elif args.line_length is not None:
+                logger.warn("extraneous --line-length argument passed; --line-length only applies with --format or --format-check")
 
             # for -m/--module, compile the module's package (python -m looks in the current directory, then the rest of sys.path)
             if args.module is not None:
@@ -694,10 +701,12 @@ class Command(object):
             dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
         return paths
 
-    def format_paths(self, sources, check=False, skip_syntax_errors=False):
+    def format_paths(self, sources, check=False, skip_syntax_errors=False, line_length=None):
         """Format the Coconut files in the given files/folders in place (--format),
-        or show what formatting them would change (--format-check)."""
-        from coconut.formatter import format_code
+        or show what formatting them would change (--format-check).
+
+        Lines longer than line_length are split; if line_length is None, each file's project configuration sets it."""
+        from coconut.formatter import format_code, configured_line_length
         unformatted = 0
         for source in sources:
             for path in self.coconut_files_in(source):
@@ -706,7 +715,7 @@ class Command(object):
                     with univ_open(path, "r", newline="") as opened:
                         code = opened.read()
                     try:
-                        formatted = format_code(code)
+                        formatted = format_code(code, line_length=line_length if line_length is not None else configured_line_length(path))
                     except CoconutSyntaxError:
                         if not skip_syntax_errors:
                             logger.show_tabulated("Couldn't format", showpath(path), "(doesn't compile):")

@@ -2098,8 +2098,14 @@ def test_formatter() -> bool:
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
         assert format_code(formatted, line_length=40) == formatted, (formatted, format_code(formatted, line_length=40))
+    # (lines are split when they're longer than 120 characters by default)
     long_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
-    assert format_code(long_call) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+    assert format_code(long_call) == long_call
+    assert format_code(long_call, line_length=88) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+    longer_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five)\n"
+    assert format_code(longer_call) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five\n)\n"
+    assert format_code(longer_call, line_length=200) == longer_call
+    assert_raises(-> format_code(long_call, line_length=0), CoconutException)
     # code using syntax that can't be compiled for the running Python's target (like := on Python 3.7) can still be formatted
     from coconut.formatter import Verifier
     for target, code, formatted, changed in (

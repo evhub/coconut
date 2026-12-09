@@ -285,21 +285,29 @@ def compile_coconut(code, settings=None):
     return {"compiled": compiled, "diagnostics": diagnostics}
 
 
-def format_document(code):
-    """Format code with Coconut's formatter; returns {"formatted": str} or {"error": message}."""
+def format_document(code, path=None):
+    """Format code with Coconut's formatter (splitting lines longer than the line-length in the project configuration
+    of the file at path, if any); returns {"formatted": str, "warnings": [str]} or {"error": message}."""
     try:
-        from coconut.formatter import format_code
+        from coconut.formatter import format_code, configured_line_length
     except ImportError:
         return {"error": "this version of Coconut doesn't have a formatter (upgrade Coconut to format Coconut code)"}
     from coconut.api import collect_warnings
     from coconut.exceptions import CoconutException
+    config_warnings = []
+    line_length = None
+    if path:
+        try:
+            line_length = configured_line_length(path)
+        except CoconutException as err:
+            config_warnings.append("ignoring invalid project configuration: " + str(err).split("\n", 1)[0])
     with _coconut_lock, collect_warnings() as warnings:
         try:
-            formatted = format_code(code)
+            formatted = format_code(code, line_length=line_length)
         except CoconutException as err:
             message = str(err).split("\n", 1)[0]
             return {"error": message}
-    return {"formatted": formatted, "warnings": [str(warning).split("\n", 1)[0] for warning in warnings]}
+    return {"formatted": formatted, "warnings": config_warnings + [str(warning).split("\n", 1)[0] for warning in warnings]}
 
 
 # -----------------------------------------------------------------------------------------------------------------------
