@@ -14,9 +14,9 @@ The formatter only changes layout (and deprecated syntax that has a direct repla
 re-indents blocks with four spaces (and the contents of brackets that end their lines), normalizes
 the spacing around operators, commas, brackets, and comments, removes trailing whitespace, and
 normalizes blank lines (as in PEP 8 and Black). It splits pipelines with two or more pipes so that
-each step is on its own line, in parentheses, and splits lines longer than 120 characters (or the
-line-length in [tool.coconut], or --line-length) the way Black does (adding parentheses and trailing
-commas where needed); otherwise, it doesn't wrap or join lines.
+each step is on its own line, in parentheses, and splits lines that are 120 characters or longer (or
+the line-length in [tool.coconut], or --line-length) the way Black does (adding parentheses and
+trailing commas where needed); otherwise, it doesn't wrap or join lines.
 
 Every result is checked by compiling both the original and the formatted code and comparing
 the Python they compile to (and the strings and comments in them), so formatting never changes
@@ -1448,7 +1448,7 @@ no_trailing_comma_after = frozenset(("=>", "⇒", "->", "→"))
 
 
 class LineWrapper(object):
-    """Splits the lines of formatted code that are longer than line_length (not counting a comment at the end) onto
+    """Splits the lines of formatted code that are line_length characters or longer (not counting a comment at the end) onto
     several lines, as Black does, as in
 
         result = some_function(
@@ -1592,11 +1592,11 @@ class LineWrapper(object):
         return isolated_verifier.same(original, wrapped, added_parens=True)
 
     def fits(self, indent, text):
-        """Whether text fits on a line with the given indentation."""
-        return indent_width(indent) + len(text) <= self.line_length
+        """Whether text fits on a line with the given indentation (in fewer than line_length characters)."""
+        return indent_width(indent) + len(text) < self.line_length
 
     def too_long(self, line):
-        """Whether a line is longer than the line length, not counting a comment at its end."""
+        """Whether a line is as long as the line length or longer, not counting a comment at its end."""
         tokens = line.tokens
         if tokens[-1].kind == COMMENT:
             tokens = tokens[:-1]
@@ -2254,7 +2254,7 @@ isolated_verifier = Verifier()
 def format_code(code, verify=True, line_length=None):
     """Format Coconut code. Only whitespace changes (along with parentheses and trailing commas when splitting long
     lines and pipelines onto several lines, and deprecated syntax that has a direct replacement), and only in ways that
-    don't change what the code does. Lines longer than line_length (default 120) are split where possible.
+    don't change what the code does. Lines that are line_length (default 120) characters or longer are split where possible.
 
     Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
     if line_length is None:
@@ -2404,7 +2404,7 @@ def main(args=None):
         "--line-length",
         metavar="N",
         type=positive_int,
-        help="split lines longer than N characters (default: the line-length in the [tool.coconut] table of the project's"
+        help="split lines that are N characters or longer (default: the line-length in the [tool.coconut] table of the project's"
         + " pyproject.toml, or else " + str(default_line_length) + ")",
     )
     parsed_args = parser.parse_args(args)

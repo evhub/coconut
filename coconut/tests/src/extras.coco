@@ -2102,6 +2102,9 @@ def test_formatter() -> bool:
     long_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
     assert format_code(long_call) == long_call
     assert format_code(long_call, line_length=88) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+    # (lines as long as the line length are split too, so that every line that can be split ends up shorter than it)
+    assert format_code(long_call, line_length=90) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+    assert format_code(long_call, line_length=91) == long_call
     longer_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five)\n"
     assert format_code(longer_call) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five\n)\n"
     assert format_code(longer_call, line_length=200) == longer_call

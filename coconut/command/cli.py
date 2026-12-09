@@ -319,7 +319,7 @@ arguments.add_argument(
     "--line-length",
     metavar="N",
     type=positive_int,
-    help="with --format or --format-check, split lines longer than N characters (default: the line-length in the [tool.coconut] table of the project's pyproject.toml, or else {default})".format(
+    help="with --format or --format-check, split lines that are N characters or longer (default: the line-length in the [tool.coconut] table of the project's pyproject.toml, or else {default})".format(
         default=default_format_line_length,
     ),
 )

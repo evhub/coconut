@@ -286,7 +286,7 @@ def compile_coconut(code, settings=None):
 
 
 def format_document(code, path=None):
-    """Format code with Coconut's formatter (splitting lines longer than the line-length in the project configuration
+    """Format code with Coconut's formatter (splitting lines as long as the line-length in the project configuration
     of the file at path, if any); returns {"formatted": str, "warnings": [str]} or {"error": message}."""
     try:
         from coconut.formatter import format_code, configured_line_length

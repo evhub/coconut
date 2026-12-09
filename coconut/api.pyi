@@ -125,8 +125,8 @@ def parse(
 
 
 def format_code(code: Text, line_length: Optional[int] = None) -> Text:
-    """Format Coconut code (as with coconut --format), splitting lines longer than line_length (default 120) where
-    possible, and raising CoconutSyntaxError if it doesn't compile."""
+    """Format Coconut code (as with coconut --format), splitting lines that are line_length (default 120) characters
+    or longer where possible, and raising CoconutSyntaxError if it doesn't compile."""
     ...
 
 
