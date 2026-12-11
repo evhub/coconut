@@ -1594,6 +1594,34 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if not re.search(r"(?:^|[^\w.])(?:if|match|case|for|while|try|except|else)\b", item, re.U):
             return ("expected 'if' before 'else' (a conditional expression looks like 'a if cond else b')", len(original) - len(stripped_after))
 
+    # a conditional expression without its value, as in 'x = if y else 2', or with a ':', as in 'f = x => if x: 1 else: 2'
+    #  (where the parser stops at the 'else' or after the ':')
+    cond_before = stripped_before[:-1] if stripped_before.endswith(":") and not stripped_before.endswith("::") else stripped_before
+    if cond_before is not stripped_before or re.match(r"else\b", stripped_after):
+        cond_match = re.search(
+            r"(?:[=(\[{,]|=>|->|(?<![\w.])(?:return|yield))[ \t\x0c]*(if)\b((?:(?!(?<![\w.])(?:if|then|else|for|lambda)\b)[^\n:])*)\Z",
+            cond_before,
+            re.U,
+        )
+        if cond_match and cond_match.group(2).strip(" \t\x0c"):
+            if cond_before is not stripped_before:
+                message = "a conditional expression uses 'then' rather than ':' (as in 'if cond then a else b', or 'a if cond else b')"
+                value_match = re.match(r"([^\n\x0c:]+?)[ \t]+else[ \t]*:", stripped_after)
+                if value_match:
+                    return (
+                        message,
+                        len(cond_before),
+                        (
+                            original[cond_match.start(1):len(original) - len(stripped_after) + value_match.end()],
+                            "if " + cond_match.group(2).strip(" \t\x0c") + " then " + value_match.group(1).strip() + " else",
+                        ),
+                    )
+                return (message, len(cond_before))
+            return (
+                "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')",
+                len(stripped_before),
+            )
+
     # a Coconut-style conditional expression without its 'else' in brackets, as in '(if a then b' followed by more on the
     #  next line (where the parser stops at the start of that line)
     open_index = unclosed_bracket(original, endpoint)
@@ -1763,7 +1791,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("bytes and str literals can't be implicitly concatenated (use '.encode()' or '.decode()' to convert between bytes and str)", False)
 
     # strings in implicit function application (including with prefixes, like f-strings)
-    if re.match(r"[rRbBfFuUtT]{0,3}" + strwrapper, stripped_after):
+    if re.match(r"[rRbBfFuUtTdD]{0,3}" + strwrapper, stripped_after):
         func_match = implicit_string_arg_re.search(before)
         if func_match:
             func = func_match.group(1)
