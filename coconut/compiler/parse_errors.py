@@ -78,7 +78,7 @@ operand_keyword_before_colon_re = re.compile(
 
 # what can't start an expression (so an operator right before it is missing its operand)
 # the start of a function or data definition's parameters, up to its '('
-def_header_re = re.compile(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d]\w*)?(?:\[[^\]]*\])?[ \t]*\Z", re.U)
+def_header_re = re.compile(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", re.U)
 
 no_operand_re = re.compile(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
 
@@ -312,6 +312,19 @@ def is_case_data_variant(original, open_index):
         return False
     header = enclosing_header(original, open_index)
     return header is not None and re.match(r"case[ \t]+data\b", strip_line(header[1])) is not None
+
+
+def is_param_list(original, open_index):
+    """Whether the bracket at open_index starts the parameters of a function (including the 'type(...)' signatures of
+    a 'case def') or the fields of a data type (including the variants of a 'case data')."""
+    if open_index is None or original[open_index] != "(":
+        return False
+    if def_header_re.search(original[:open_index]) or is_case_data_variant(original, open_index):
+        return True
+    if re.search(r"(?:^|[\n" + indent_chars + r"])[ \t]*type[ \t]*\Z", original[:open_index]):
+        header = enclosing_header(original, open_index)
+        return header is not None and re.match(r"(?:(?:async|addpattern|copyclosure)[ \t]+)*case[ \t]+def\b", strip_line(header[1])) is not None
+    return False
 
 
 def is_match_header(line):
@@ -670,7 +683,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
         if comma_loc is not None:
             return "expected ',' between patterns", comma_loc
     header_match = re.search(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", original[:open_index], re.U)
-    if original[open_index] == "(" and header_match:
+    if original[open_index] == "(" and (header_match or is_case_data_variant(original, open_index)):
         # (a parameter and its type annotation without a ':' between them, as in 'def f(x int)' or 'def f(x list[int])')
         colon_match = re.match(
             r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)([ \t\x0c]+)([^\W\d][\w.]*)(?:\[[^\]]*\])?[ \t\x0c]*(?:->[ \t\x0c]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t\x0c]*)?(?:=[\s\S]*)?\Z",
@@ -694,7 +707,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
             if item_start + pair.start(1) <= endpoint:
                 last_pair = pair
         if last_pair is not None:
-            what = "parameters" if header_match.group(1) == "def" else "fields"
+            what = "parameters" if header_match and header_match.group(1) == "def" else "fields"
             return "expected ',' between " + what, item_start + last_pair.start(1)
     # two keyword arguments, as in 'f(a=1 b=2)'
     name_match = re.search(r"[^\W\d]\w*\Z", stripped_before, re.U)
@@ -900,6 +913,31 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"=(?![=>])", strip_line(full_line)) and line_loc_of(original, endpoint) is not None:
         return ("expected something to assign to before '='", line_loc_of(original, endpoint))
 
+    # an operator right before 'where', as in 'x = a + where:'
+    where_match = re.search(r"(\S)[ \t]+where[ \t]*:[ \t]*\Z", strip_comment(stripped_before))
+    if where_match:
+        message = missing_operand_message(stripped_before[:where_match.end(1)])
+        if message is not None:
+            return (message, where_match.end(1) - 1)
+
+    # a variable's ':' without a type annotation at the end of a line, as in 'x:' in a class body
+    if (
+        re.match(r"[^\W\d][\w.]*[ \t]*:\Z", strip_comment(line_before))
+        and not strip_comment(stripped_after.split("\n", 1)[0])
+        and not continued_on_next_line_re.match(original[line_end:])
+        and block_keyword_of(full_line) is None
+    ):
+        return ("expected a type annotation after ':'", len(stripped_before) - 1)
+
+    # 'lazy' without 'import' or 'from', as in 'lazy json'
+    if re.match(r"lazy[ \t]+\Z", line_before) and re.match(r"(?!import\b|from\b)[^\W\d]", stripped_after, re.U) and not re.search(r"(?:^|[^\w.])import\b", original[endpoint:line_end], re.U):
+        return ("expected 'import' (or 'from') after 'lazy' (as in 'lazy import json')", len(stripped_before))
+
+    # a type alias without '=', as in 'type IntList list[int]'
+    type_alias_match = re.match(r"(type[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]+\Z", line_before, re.U)
+    if type_alias_match and not re.match(r"=(?![=>])|\Z", stripped_after):
+        return ("expected '=' after '" + type_alias_match.group(1) + "'", len(stripped_before))
+
     # a statement that starts with ',' or a None-aware '?', as in ', y = 1, 2' or '?.method()'
     start_match = re.match(r",|\?(?:\.|\[|\()", strip_line(full_line))
     if start_match and line_loc_of(original, endpoint) is not None:
@@ -914,7 +952,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         comma_loc = comma_match.start(1)
     if comma_loc is not None:
         open_index = unclosed_bracket(original, comma_loc)
-        if open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index]):
+        if is_param_list(original, open_index):
             return ("expected a parameter before ','", comma_loc)
         return ("expected an expression before ','", comma_loc)
 
@@ -1152,11 +1190,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         colon_loc = colon_match.start(1)
     if colon_loc is not None:
         open_index = unclosed_bracket(original, colon_loc)
-        if open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index]):
+        if is_param_list(original, open_index):
             return ("expected a parameter before ':'", colon_loc)
     if re.search(r"[^:]:\Z", stripped_before) and re.match(r"[,)]", stripped_after):
         open_index = unclosed_bracket(original, endpoint)
-        if open_index is not None and original[open_index] == "(" and (def_header_re.search(original[:open_index]) or is_case_data_variant(original, open_index)):
+        if is_param_list(original, open_index):
             return ("expected a type annotation after ':'", len(stripped_before) - 1)
 
     # 'from' without 'import', as in 'from typing List'
@@ -1345,9 +1383,23 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message_and_loc is not None:
         return message_and_loc
 
-    # two patterns with nothing between them, as in 'case Node(l r):'
+    # a 'case data' variant's fields without ',' or ':' between them, as in 'case Leaf(value T)'
     kwd = block_keyword_of(full_line)
-    if kwd in ("case", "match") and in_pattern(original, endpoint):
+    variant_match = re.match(r"([ \t" + indent_chars + r"]*case[ \t]+[^\W\d]\w*[ \t]*)\(", full_line, re.U) if kwd == "case" else None
+    is_variant = variant_match is not None and is_case_data_variant(original, line_start + variant_match.end(1))
+    if is_variant:
+        open_index = line_start + variant_match.end(1)
+        close_index = closing_bracket(original, open_index + 1, line_end)
+        if close_index is not None:
+            fields_text = top_level_text(original[open_index + 1:close_index])
+            item_ends = [open_index + 1 + i for i, c in enumerate(fields_text) if c == ","] + [close_index]
+            for item_end in item_ends:
+                message_and_loc = missing_comma_message(original, item_end, original[:item_end].rstrip(" \t\x0c"), original[item_end:])
+                if message_and_loc is not None:
+                    return message_and_loc
+
+    # two patterns with nothing between them, as in 'case Node(l r):'
+    if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):
         pattern_start = line_start + len(full_line) - len(full_line.lstrip(" \t" + indent_chars)) + len(kwd)
         # (the pattern ends at the guard or ':' of a case or the 'in' of a match)
         top_pattern = top_level_text(original[pattern_start:line_end])
