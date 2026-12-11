@@ -4195,8 +4195,11 @@ else:
         original, loc, endpoint, ln = self.python_err_source_loc(ln, text, code_lines)
         return self.make_err(CoconutSyntaxError, message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
 
-    # (Python 3.12+ quotes the escape sequence, while older versions don't)
-    invalid_escape_warning_regex = compile_regex(r"invalid (octal )?escape sequence '?(\\.+?)'?$")
+    # (Python 3.12+ quotes the escape sequence, while older versions don't, and 3.14+ puts it first)
+    invalid_escape_warning_regexes = (
+        compile_regex(r"invalid (?P<octal>octal )?escape sequence '?(?P<escape>\\.+?)'?$"),
+        compile_regex(r'"(?P<escape>\\.+?)" is an invalid (?P<octal>octal )?escape sequence\.'),
+    )
 
     def warn_python_warning(self, warning, code):
         """Show a warning that Python's compiler gave for compiled code (e.g. for 'x is 1') as a
@@ -4216,17 +4219,19 @@ else:
             return
         # (pointing at an invalid escape sequence, if the warning is about one, and suggesting escaping its backslash,
         #  which gives the string the same value, except for octal escapes, which mean a character)
-        text = suggestion = None
-        escape_match = self.invalid_escape_warning_regex.match(message)
-        if escape_match:
-            text = escape_match.group(2)
+        text = suggestion = escape_match = None
+        for escape_regex in self.invalid_escape_warning_regexes:
+            escape_match = escape_regex.match(message)
+            if escape_match:
+                text = escape_match.group("escape")
+                break
         message += " (add '# NOQA' to suppress)"
         original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines)
         # (warnings with a NOQA comment on the line they're about, or on the first line of its statement, are left out too)
         if self.noqa_regex.search(self.original_lines[ln - 1]) or self.noqa_regex.search(self.original_lines[text_ln - 1]):
             return
         ln = text_ln
-        if escape_match and not escape_match.group(1) and original[loc:endpoint] == text:
+        if escape_match and not escape_match.group("octal") and original[loc:endpoint] == text:
             suggestion = (text, "\\" + text)
         if self.strict:
             raise self.make_err(
