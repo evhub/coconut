@@ -335,6 +335,7 @@ def test_suggested_fix_code_actions(client, project):
         ("doubled_call_fix.coco", "xs = range range(10)\n", "xs = range(10)\n"),
         ("doubled_annotated_name_fix.coco", "names names: list[str] = []\n", "names: list[str] = []\n"),
         ("swapped_generic_def_fix.coco", "first def[T](xs: list[T]) -> T = xs[0]\n", "def first[T](xs: list[T]) -> T = xs[0]\n"),
+        ("missing_comma_fix.coco", "a = b = 1\nxs = [\n    a\n    b\n]\n", "a = b = 1\nxs = [\n    a,\n    b\n]\n"),
         ("match_list_fix.coco", "xs = [1, 2]\nmatch [a, b] = xs\n", "xs = [1, 2]\nmatch ([a, b]) = xs\n"),
     ):
         uri = client.open(os.path.join(project, name), text)

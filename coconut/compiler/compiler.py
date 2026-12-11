@@ -8486,10 +8486,11 @@ async with {iter_item} as {temp_var}:
 
     term_handle.ignore_one_token = True
 
-    def impl_call_handle(self, loc, tokens):
+    def impl_call_handle(self, original, loc, tokens):
         """Process implicit function application or coefficient syntax."""
         internal_assert(len(tokens) >= 2, "invalid implicit call / coefficient tokens", tokens)
         first_is_num = self.cached_does_parse("impl_call_handle", self.number, tokens[0])
+        self.check_impl_call_across_lines(original, loc, first_is_num)
         if first_is_num:
             if self.cached_does_parse("impl_call_handle", self.number, tokens[1]):
                 raise CoconutDeferredSyntaxError(
@@ -8500,6 +8501,48 @@ async with {iter_item} as {temp_var}:
             return "(" + " * ".join(tokens) + ")"
         else:
             return "_coconut_call_or_coefficient(" + ", ".join(tokens) + ")"
+
+    def check_impl_call_across_lines(self, original, loc, first_is_num):
+        """Warn on implicit function application or coefficient syntax between items on separate lines in brackets, as in
+        '[\n    a\n    b\n]', which is much more likely to be missing a ',' than to mean '[a(b)]'."""
+        # (the first item ends at the first whitespace outside of its brackets, where newlines in brackets are \x0c)
+        depth = 0
+        item_end = loc
+        while item_end < len(original):
+            c = original[item_end]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                if depth == 0:
+                    return
+                depth -= 1
+            elif c == "\n":
+                return
+            elif depth == 0 and c in " \t\x0c":
+                break
+            item_end += 1
+        sep_end = item_end
+        while sep_end < len(original) and original[sep_end] in " \t\x0c":
+            sep_end += 1
+        # (not if what's on the next line continues the first item, as in '(xs\n    .method() arg)')
+        if "\x0c" not in original[item_end:sep_end] or original[sep_end:sep_end + 1] in ".([$?":
+            return
+        first = self.reformat(original[loc:item_end], ignore_errors=True)
+        what = "'" + first + "'" if "\n" not in first and len(first) <= 40 else "it"
+        self.strict_err_or_warn(
+            (
+                "found implicit coefficient syntax across lines (which multiplies " + what + " by"
+                if first_is_num else
+                "found implicit function application across lines (which calls " + what + " with"
+            )
+            + " what's on the next line; if they're separate items, add a ',' after " + what + ")",
+            original,
+            loc,
+            endpoint=item_end,
+            noqa_able=True,
+            # (fixed by adding the ',', unless the first item spans lines, which reformatting doesn't keep the indentation of)
+            suggestion=(first, first + ",") if "\n" not in first else None,
+        )
 
     def keyword_funcdef_handle(self, tokens):
         """Process function definitions with keywords in front."""

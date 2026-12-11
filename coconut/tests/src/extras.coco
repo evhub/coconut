@@ -1923,6 +1923,10 @@ def f[T](x):
         # (and for deprecated isinstance-checking patterns, a class pattern where that does the same thing)
         ("def f(x is int) = x\n", ("x is int", "int(x)")),
         ("class A:\n    pass\ndef f(x is A) = x\n", ("x is A", "x `isinstance` A")),
+        # (and for implicit function application or coefficients across lines in brackets, where a ',' is missing)
+        ("a = b = 1\nxs = [\n    a\n    b\n]\n", ("a", "a,")),
+        ("x = 1\nxs = [\n    2\n    x\n]\n", ("2", "2,")),
+        ('b = 1\nxs = [\n    "a"\n    b,\n]\n', ('"a"', '"a",')),
     ):
         with collect_warnings() as collected:
             parse(deprecated_code)
@@ -1931,6 +1935,12 @@ def f[T](x):
     # (and --strict makes the deprecated '=x' pattern an error, rather than dropping the warning about it)
     assert error_of("# coconut: --strict\nx = 1\nmatch x:\n    case =x:\n        pass\n").suggestion == ("=", "==")
     assert parse("# coconut: --strict\nx = 1\nmatch x:\n    case =x:  # NOQA\n        pass\n")
+    assert error_of("# coconut: --strict\na = b = 1\nxs = [\n    a\n    b\n]\n").suggestion == ("a", "a,")
+    #  (though not for implicit function application on one line, or with a method call on the next line)
+    for impl_call_code in ("a = b = 1\nxs = [\n    a b\n]\n", "xs = [1]\nys = (xs\n    .count(1) 2)\n", "a = b = 1\nxs = [\n    a  # NOQA\n    b\n]\n"):
+        with collect_warnings() as collected:
+            parse(impl_call_code)
+        assert not collected, (impl_call_code, collected)
     # (but assigning to a variable named 'match' isn't a pattern, so it gets no such warning)
     for match_var_code in ("match = 1\n", "match = {}\nmatch[1] = 2\n", "# coconut: --strict\nmatch = 1\nprint(match)\n"):
         with collect_warnings() as collected:

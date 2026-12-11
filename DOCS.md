@@ -398,6 +398,7 @@ The style issues which will cause `--strict` to throw an error are:
 
 - mixing of tabs and spaces
 - use of `"hello" "world"` implicit string concatenation (use explicit `+` instead)
+- [implicit function application or coefficient syntax](#implicit-function-application-and-coefficients) between items on separate lines in brackets (which is likely a missing `,`)
 - use of `from __future__` imports (Coconut does these automatically)
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
@@ -3046,9 +3047,10 @@ Implicit function application and coefficient syntax is only intended for simple
 Implicit function application and coefficient syntax has a lower precedence than `**` but a higher precedence than unary operators. As a result, `2 x**2 + 3 x` is equivalent to `2 * x**2 + 3 * x`.
 
 Due to potential confusion, some syntactic constructs are explicitly disallowed in implicit function application and coefficient syntax. Specifically:
-- Strings are always disallowed everywhere in implicit function application / coefficient syntax due to conflicting with [Python's implicit string concatenation](https://stackoverflow.com/questions/18842779/string-concatenation-without-operator).
+- Strings are disallowed as arguments in implicit function application / coefficient syntax (so `f "abc"` will not work) due to conflicting with [Python's implicit string concatenation](https://stackoverflow.com/questions/18842779/string-concatenation-without-operator), though the first item can start with one, as in `"abc".find x`.
 - Multiplying two or more numeric literals with implicit coefficient syntax is prohibited, so `10 20` is not allowed.
 - `await` is not allowed in front of implicit function application and coefficient syntax. To use `await`, simply parenthesize the expression, as in `await (f x)`.
+- Implicit function application and coefficient syntax between items on separate lines in brackets gives a warning (an error with [`--strict`](#strict-mode)), since it's much more likely to be a missing `,` (as in a list with `a` and `b` on separate lines, but no `,` after `a`, which would otherwise be `[a(b)]`). To call a function that way, put the function and its arguments on the same line.
 
 _Note: implicit function application and coefficient syntax is disabled when [using Coconut in `xonsh`](#xonsh-support) due to conflicting with console commands._
 
