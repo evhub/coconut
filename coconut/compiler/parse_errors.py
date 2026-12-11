@@ -115,6 +115,8 @@ doubled_keyword_re = re.compile(r"(?<![\w.])(" + "|".join(k for k in hard_keywor
 doubled_colon_re = re.compile(r"(?<![:=<>!])(:)[ \t]+(:)(?![:=])")
 # a name typed twice in a definition, as in 'class A A:' or 'def MyClass MyClass.method(self):'
 doubled_def_name_re = re.compile(r"(?<![\w.])(?:def|class|data)[ \t]+([^\W\d]\w*)[ \t]+(\1)\b", re.U)
+# any name typed twice (which is only an error where the parser stopped, since 'print print' is implicit application)
+doubled_name_re = re.compile(r"(?<![\w.])([^\W\d]\w*)[ \t]+(\1)\b", re.U)
 # operators that can't appear twice in a row (unlike '-' in '- -x', ':' in 'xs[: :2]', '->' in 'a -> -> b', or '.' in
 #  the section '(obj . .)'), other than binary operators like '==', which get 'expected an expression between ...'
 doubled_op_re = re.compile(r"(?<![-+*/%@&|^~<>=!.:$?\d])(\.\.\.|\*\*|\*|@|:=|\.)[ \t]+(\1)(?![-+*/%@&|^~<>=!.:$?\d)\]},])")
@@ -966,6 +968,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             if open_index is None or original[open_index] != "[":
                 doubled_match = colon_match
                 break
+    #  (or any other name typed twice, where the parser stopped, as in 'x x: int = 1', 'lazy lazy from m import x', or
+    #  'case [x] :: rest rest:')
+    if not doubled_match:
+        for name_match in doubled_name_re.finditer(strip_comment(full_line)):
+            colon_after = re.match(r"[ \t]*:?", full_line[name_match.end(2):]).end()
+            if (
+                name_match.group(1) not in hard_keywords
+                and name_match.start(2) <= endpoint - line_start <= name_match.end(2) + colon_after
+            ):
+                doubled_match = name_match
+                break
     if doubled_match:
         return (
             "'" + doubled_match.group(1) + "' appears twice in a row",
@@ -982,8 +995,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if lambda_arg_match and lambda_arg_match.group(1) not in hard_keywords + reserved_vars:
         return ("statement lambdas can't be arguments in implicit function application (use '" + lambda_arg_match.group(1) + "(...)' instead)", False)
 
-    # 'def' after the function's name, as in 'plus1 def(x) = x + 1'
-    swapped_def_match = re.match(r"([^\W\d]\w*)([ \t]+)def[ \t]*\(", strip_line(full_line), re.U)
+    # 'def' after the function's name, as in 'plus1 def(x) = x + 1' or 'first def[T](xs: list[T]) -> T:'
+    swapped_def_match = re.match(r"([^\W\d]\w*)([ \t]+)def[ \t]*([(\[])", strip_line(full_line), re.U)
     if (
         swapped_def_match
         and swapped_def_match.group(1) not in hard_keywords + reserved_vars
@@ -993,7 +1006,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return (
             "'def' goes before the function's name (as in 'def " + name + "(...)')",
             line_loc_of(original, endpoint),
-            (swapped_def_match.group(0), "def " + name + "("),
+            (swapped_def_match.group(0), "def " + name + swapped_def_match.group(3)),
         )
 
     # an assignment function definition without 'def', as in 'f(x, /) = x' or 'f(x: int) = x'
