@@ -548,6 +548,10 @@ duplicate type parameter 'T' (line 1)
         ("f = def (c)  print(c)", "expected '=>' after the statement lambda's parameters"),
         ("x = ( := b := 1)", "expected a name before ':='"),
         ("case def f:\n    case(0) = 1\n    case(n)  n", "expected '=' or ':' after the case's patterns (line 3)"),
+        ("result = [a + b for Pair(a, b)  pairs]", "expected 'in' after 'for Pair(a, b)'"),
+        ('out = "duplicate pair of "str(x)', "expected an operator before 'str(...)' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')"),
+        ("data Leaf(item)  Tree", "expected 'from' or ':' after the data type's fields"),
+        ("def f(key_value_func, iterable *, reduce_func=None) = 1", "expected ',' between parameters"),
         ("MyClass.my_method(self):\n    pass", "expected 'def' before 'MyClass.my_method' to define a function"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)

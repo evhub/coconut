@@ -543,7 +543,8 @@ def juxtaposed_expressions_message(original, endpoint):
     else:
         return None
     first_text = original[:first_end].rstrip(" \t\x0c")
-    if len(first_text) == first_end or first_text.endswith(("$", ".")):
+    # (with nothing between them, only after a string, as in '"a: "str(x)')
+    if len(first_text) == first_end and not first_text.endswith(unwrapper) or first_text.endswith(("$", ".")):
         return None
     first = first_text[atom_start(first_text):]
     if not first or first in juxtaposed_exclude_words or not re.match(r"[\w(\[{" + strwrapper + "]", first, re.U):
@@ -661,7 +662,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
         # (the parser stops either before the second one or, if the first one's annotation can be an implicit call, as in
         #  'x: int y: str', after it)
         last_pair = None
-        for pair in re.finditer(r"[\w)\]}]([ \t\x0c]+)\*{0,2}[^\W\d]\w*[ \t\x0c]*(?=[:=,)]|\Z)", top_level_text(original[item_start:item_end]), re.U):
+        for pair in re.finditer(r"[\w)\]}]([ \t\x0c]+)(?:\*{0,2}[^\W\d]\w*|\*|/)[ \t\x0c]*(?=[:=,)]|\Z)", top_level_text(original[item_start:item_end]), re.U):
             if item_start + pair.start(1) <= endpoint:
                 last_pair = pair
         if last_pair is not None:
@@ -948,7 +949,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 break
 
     # a 'for' without 'in', as in 'for x xs:'
-    for_match = re.search(r"(?:^|[^\w.])for[ \t]+([^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+\Z", before, re.U)
+    for_target = r"(?:[^\W\d][\w.]*(?:\([^()]*\))?|\([^()]*\)|\[[^\[\]]*\])"
+    for_match = re.search(r"(?:^|[^\w.])for[ \t]+(" + for_target + r"(?:[ \t]*,[ \t]*" + for_target + r")*)[ \t]+\Z", before, re.U)
     if for_match and not re.match(r"in\b", stripped_after) and re.match(r"[\w(\[{" + strwrapper + "]", stripped_after, re.U) and not re.match(r"(?:" + "|".join(hard_keywords) + r")\b", stripped_after):
         return ("expected 'in' after 'for " + for_match.group(1) + "'", len(stripped_before))
 
@@ -986,6 +988,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     for_match = re.search(r"(?:^|[^\w.])for[ \t\x0c]+(in)\b", top_level_text(original[line_start:line_end]) if unclosed_bracket(original, endpoint) is None else original[unclosed_bracket(original, endpoint):line_end], re.U)
     if for_match:
         return ("expected a name between 'for' and 'in'", False)
+
+    # a data type's fields with a name after them, as in 'data Leaf(item) Tree' (for 'data Leaf(item) from Tree')
+    if re.match(r"data[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before, re.U) and re.match(r"(?!from\b)[^\W\d]", stripped_after, re.U):
+        return ("expected 'from' or ':' after the data type's fields", len(stripped_before))
 
     # 'from' without a module, as in 'from import x'
     if re.match(r"from[ \t]*\Z", line_before) and re.match(r"import\b", stripped_after):
