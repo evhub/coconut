@@ -167,6 +167,36 @@ c_conditional_re = re.compile(r"[^\s(\[{,=?:][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#][^\
 c_conditional_message = "use 'a if cond else b' instead of 'cond ? a : b'"
 first_word_re = re.compile(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
 
+# statement keywords from other languages, what to use instead, and what the rest of the line has to look like
+#  for it to be that statement (rather than, say, a call of a function with that name)
+other_language_func_def_re = re.compile(r"[ \t]+[^\W\d]\w*[ \t]*[(<]", re.U)
+other_language_block_re = re.compile(r"[^\n\x0c]*[:{][ \t]*(?:\x0c|\Z)")
+other_language_statement_keywords = {
+    "function": ("def", other_language_func_def_re),
+    "func": ("def", other_language_func_def_re),
+    "fn": ("def", other_language_func_def_re),
+    "fun": ("def", other_language_func_def_re),
+    "catch": ("except", other_language_block_re),
+    "switch": ("match", other_language_block_re),
+    "elsif": ("elif", other_language_block_re),
+    "elseif": ("elif", other_language_block_re),
+    "foreach": ("for", other_language_block_re),
+    "throw": ("raise", re.compile(r"[ \t]+[^\W\d]", re.U)),
+}
+# variable declarations from other languages, like 'let x = 1'
+declaration_re = re.compile(r"(let|var|val|const)[ \t]+(?:mut[ \t]+)?([^\W\d]\w*)[ \t]*(?::[^=\n]*)?=(?!=)", re.U)
+# JavaScript's 'import x from y'
+import_from_re = re.compile(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]*\Z", re.U)
+# C's 'for (init; cond; step)'
+c_for_re = re.compile(r"for[ \t]*\([^;\n]*;[^;\n]*;")
+# a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds)
+brace_block_re = re.compile(r"(?:if|elif|else|for|while|with|try|except|finally|def|class|match|case)\b[^\n\x0c]*\{[ \t]*(?:\x0c|\Z)")
+# a one-line block followed by its 'elif', 'else', 'except', or 'finally' on the same line, as in 'if x: a else: b'
+same_line_continuation_re = re.compile(
+    r"(?:if|elif|else|for|while|try|except|finally)\b[^\n]*:[ \t]*[^\s#][^\n]*?[^\w.](elif\b|else(?=[ \t]*:)|except\b|finally(?=[ \t]*:))",
+    re.U,
+)
+
 # a lambda parameter that a normal lambda can have (a name with an optional default, *args, **kwargs, *, or /)
 lambda_param_re = re.compile(r"[ \t\x0c]*(?:(?:\*\*?)?[^\W\d]\w*(?:[ \t\x0c]*=(?!=).*)?|\*|/)?[ \t\x0c]*\Z", re.U | re.S)
 annotated_param_re = re.compile(r"[ \t\x0c]*(?:\*\*?)?[^\W\d]\w*[ \t\x0c]*:(?!=)", re.U)
@@ -532,6 +562,34 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         and not stripped_after.startswith(":")
     ):
         return ("'where' needs a ':' and then an indented block of statements after it", False)
+
+    # statements from other languages
+    line_code = strip_comment(strip_line(full_line))
+    first_word_match = first_word_re.match(line_code)
+    if first_word_match and first_word_match.group(1) in other_language_statement_keywords:
+        first_word = first_word_match.group(1)
+        replacement, rest_re = other_language_statement_keywords[first_word]
+        if rest_re.match(line_code, len(first_word)):
+            return ("use '" + replacement + "' instead of '" + first_word + "'", False)
+    declaration_match = declaration_re.match(line_code)
+    if declaration_match:
+        kwd, name = declaration_match.groups()
+        if kwd == "const":
+            return ("use 'final " + name + " = ...' (or just '" + name + " = ...') instead of 'const " + name + " = ...'", False)
+        return ("use '" + name + " = ...' instead of '" + kwd + " " + name + " = ...' (variables don't need declaring)", False)
+    import_from_match = import_from_re.match(line_code)
+    if import_from_match:
+        names, module = import_from_match.groups()
+        if names.startswith("{") and names.endswith("}"):
+            names = names[1:-1].strip()
+        return ("use 'from " + module + " import " + names + "' instead of 'import ... from ...'", False)
+    if c_for_re.match(line_code):
+        return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
+    if brace_block_re.match(line_code):
+        return ("blocks start with ':' and are indented, rather than being in '{...}'", False)
+    continuation_match = same_line_continuation_re.match(line_code)
+    if continuation_match:
+        return ("'" + continuation_match.group(1) + "' has to start a new line, at the same indentation as the block it continues", False)
 
     # misspelled keywords at the start of the line
     first_word_match = first_word_re.match(strip_line(full_line))
