@@ -934,6 +934,19 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected '->' before the return type annotation", line_start + lambda_match.end() + len(rest) - len(stripped_rest), (return_type, "-> " + return_type))
             return ("expected '=>' after the statement lambda's parameters", line_start + lambda_match.end())
 
+    # a 'case def' case without '=' or ':', as in 'case(0) 1'
+    if (
+        re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before)
+        and re.match(r"[\w(\[{" + strwrapper + "]", stripped_after, re.U)
+        and not re.match(r"(?:" + "|".join(pattern_keywords) + r")\b", stripped_after)
+    ):
+        line_indent_width = indentation_of(full_line)
+        for _, header_line in previous_lines(original, endpoint):
+            if indentation_of(header_line) < line_indent_width:
+                if re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header_line)):
+                    return ("expected '=' or ':' after the case's patterns", len(stripped_before))
+                break
+
     # a 'for' without 'in', as in 'for x xs:'
     for_match = re.search(r"(?:^|[^\w.])for[ \t]+([^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+\Z", before, re.U)
     if for_match and not re.match(r"in\b", stripped_after) and re.match(r"[\w(\[{" + strwrapper + "]", stripped_after, re.U) and not re.match(r"(?:" + "|".join(hard_keywords) + r")\b", stripped_after):

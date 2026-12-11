@@ -547,6 +547,7 @@ duplicate type parameter 'T' (line 1)
         ("f = def (c: str)  None => print(c)", "expected '->' before the return type annotation"),
         ("f = def (c)  print(c)", "expected '=>' after the statement lambda's parameters"),
         ("x = ( := b := 1)", "expected a name before ':='"),
+        ("case def f:\n    case(0) = 1\n    case(n)  n", "expected '=' or ':' after the case's patterns (line 3)"),
         ("MyClass.my_method(self):\n    pass", "expected 'def' before 'MyClass.my_method' to define a function"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
