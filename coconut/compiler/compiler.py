@@ -9244,15 +9244,16 @@ else:
         """Check for semicolons at the end of lines."""
         # only warn since this can have a real impact in jupyter notebooks (#859)
         # (fixed by removing it, along with any spaces before it, which would otherwise be trailing whitespace)
-        before = original[:loc]
-        spaced_semicolon = before[len(before.rstrip(" \t")):] + ";"
+        spaces_start = loc
+        while spaces_start > 0 and original[spaces_start - 1] in " \t":
+            spaces_start -= 1
         return self.check_strict(
             "semicolon at end of line",
             original,
             loc,
             tokens,
             only_warn=True,
-            suggestion=(spaced_semicolon, ""),
+            suggestion=(original[spaces_start:loc] + ";", ""),
             endpoint=loc + 1,
         )
 
