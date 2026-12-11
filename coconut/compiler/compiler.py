@@ -1783,7 +1783,8 @@ class Compiler(Grammar, pickleable_obj):
             if diagnosis is not None:
                 message, diagnosis_loc, diagnosis_suggestion = diagnosis
                 if diagnosis_suggestion is not None:
-                    suggestion = tuple(self.reformat(text, ignore_errors=True) for text in diagnosis_suggestion)
+                    # (keeping any spaces at the start, as in ' ->', which reformatting drops)
+                    suggestion = tuple(text[:len(text) - len(text.lstrip(" \t"))] + self.reformat(text, ignore_errors=True) for text in diagnosis_suggestion)
                 include_causes = False
                 # point at the line the error is about
                 if diagnosis_loc is not None:

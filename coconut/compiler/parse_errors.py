@@ -348,6 +348,15 @@ def is_match_header(line):
     )
 
 
+def missing_end_colon_message(code, code_end):
+    """Get the message for a block's first line, whose code ends at code_end, missing the ':' at its end, pointing at its
+    last character, with a suggestion to add the ':' after its last name, number, or closing bracket."""
+    token_match = re.search(r"(?:[^\W\d]\w*|\d[\w.]*|[)\]}])\Z", code.rstrip(" \t"), re.U)
+    if token_match is None:
+        return ("expected ':'", code_end - 1)
+    return ("expected ':'", code_end - 1, (token_match.group(0), token_match.group(0) + ":"))
+
+
 def in_case_def(original, loc):
     """Whether loc is in the block of cases of a 'case def'."""
     header = enclosing_header(original, loc)
@@ -1541,7 +1550,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
         if in_case_def(original, endpoint):
             return ("use '=' instead of '=>' after a 'case def' case's patterns ('case(<patterns>) = <result>')", False, ("=>", "="))
-        return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False, ("=>", ":"))
+        return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False, (before[len(stripped_before):] + "=>", ":"))
     message = lambda_params_message(stripped_before, stripped_after)
     if message is None:
         # (the parser can also stop inside the parameters, as in '(a: int) => a')
@@ -1826,9 +1835,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 arrow_index = top_level_text(stripped_line).find("->")
                 if arrow_index != -1 and line_loc_of(original, endpoint) is not None:
                     arrow_loc = line_loc_of(original, endpoint) + arrow_index
-                    return ("use ':' instead of '->' after a case pattern ('case <pattern>: <result>')", arrow_loc, ("->", ":"))
+                    # (replacing the space before the '->' too, for 'case 0: "zero"')
+                    arrow = stripped_line[len(stripped_line[:arrow_index].rstrip(" \t")):arrow_index + 2]
+                    return ("use ':' instead of '->' after a case pattern ('case <pattern>: <result>')", arrow_loc, (arrow, ":"))
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
-                return ("expected ':'", False)
+                code_loc = line_loc_of(original, endpoint)
+                if code_loc is None:
+                    return ("expected ':'", False)
+                return missing_end_colon_message(stripped_line, code_loc + len(stripped_line.rstrip(" \t")))
         # (a keyword that takes an expression right before an 'if', as in 'match x in if x > 0:', unless the 'if' starts
         #  a Coconut-style conditional expression, as in 'x in if a then b else c')
         kwd_if_match = re.search(r"(?:^|[^\w.])(in|is|not|and|or)[ \t]+if\b", stripped_line, re.U)
@@ -1896,7 +1910,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     or prev_kwd in ("data", "match", "case") and not re.search(r"[^=!<>:]=(?!=)", top_level_text(prev_stripped))
                 ):
                     # (pointing at the last character of the line, since what comes after it can be a comment)
-                    return ("expected ':'", prev_start + len(prev_code) - 1)
+                    return missing_end_colon_message(prev_code, prev_start + len(prev_code))
                 return ("unexpected indent", True)
 
         # blocks that have to come right after another block
