@@ -195,6 +195,7 @@ from coconut.compiler.grammar import (
     has_default,
     collapse_non_syntactic_newlines_handle,
     comp_pipe_handle,
+    compose_expr_handle,
     NoneCoalesceResult,
     ImplicitPartialResult,
     plain_name_regex,
@@ -325,6 +326,9 @@ pipe_into_call_start_regex = re.compile(r"([^\W\d]\w*)[ \t]*\(", re.U)
 # the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
 forward_pipe_end_regex = re.compile("(?:\\|\\??\\*{0,2}>|\u21a6)\\Z")
 backward_pipe_start_regex = re.compile("<\\*{0,2}\\??\\||\u21a4")
+# the end or start of a function composition operator (.., ..>, <.., ..*>, <*?.., ..., or a unicode one like ∘ or ∘>)
+compose_op_end_regex = re.compile("(?:(?<!\\.)\\.\\.(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\\.\\.|\u2218(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\u2218)\\Z")
+compose_op_start_regex = re.compile("\\.\\.(?!\\.)|<\\*{0,2}\\??(?:\\.\\.|\u2218)|\u2218")
 
 
 def iter_strings(tokens):
@@ -806,7 +810,8 @@ class Compiler(Grammar, pickleable_obj):
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
         self.name_info = defaultdict(lambda: {"imported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
-        # pipes into calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed, as (name, call, loc)
+        # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
+        #  as (name, call, loc, composed)
         self.pipe_into_calls = []
         self.lazy_from_import_locs = {}
         # names of data types defined so far, which pattern-matching uses to tell type checkers how they'll be matched
@@ -1133,6 +1138,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.endline <<= attach(cls.endline_ref, cls.method("endline_handle"))
         cls.normal_pipe_expr <<= attach(cls.normal_pipe_expr_tokens, cls.method("pipe_expr_handle"))
         cls.comp_pipe_item <<= attach(cls.comp_pipe_item_ref, cls.method("comp_pipe_item_handle"))
+        cls.compose_expr <<= attach(cls.compose_expr_ref, cls.method("compose_handle"), ignore_one_token=True)
         cls.none_coalesce_expr <<= attach(cls.none_coalesce_expr_ref, cls.method("none_coalesce_handle"))
         # (these just join their tokens, after checking them for unparenthesized ?? operands)
         cls.comparison <<= attach(cls.comparison_ref, cls.method("comparison_handle"), ignore_no_tokens=True, ignore_one_token=True)
@@ -1961,17 +1967,18 @@ class Compiler(Grammar, pickleable_obj):
                     for loc in info["imported"]:
                         self.strict_err_or_warn("found unused import " + repr(self.reformat(name, ignore_errors=True)), original, loc, noqa_able=True, endpoint=False)
             found_calls = defaultdict(int)
-            for name, call, loc in self.pipe_into_calls:
+            for name, call, loc, composed in self.pipe_into_calls:
                 # (only if the built-in isn't shadowed: names are also recorded as assigned where the parser tried them
                 #  as, e.g., lambda parameters, but those are places they're referenced, unlike real assignments)
                 info = self.name_info.get(name)
                 if info is None or not (info["imported"] or info["assigned"] - info["referenced"]):
-                    # (the pipes in a pipeline are checked in order, so this is the found_calls[name, loc]-th one)
+                    # (the pipes in a pipeline, and the functions in a composition, are checked in order,
+                    #  so this is the found_calls[name, loc]-th one)
                     call_loc, call_source = self.find_pipe_into_call(original, loc, name, found_calls[name, loc])
                     found_calls[name, loc] += 1
                     if call_source is None:
                         call_loc, call_source = loc, self.reformat(call, ignore_errors=True)
-                    self.warn_pipe_into_call(original, call_loc, name, call_source)
+                    self.warn_pipe_into_call(original, call_loc, name, call_source, composed)
         self.pipe_into_calls = []
 
     def pickle_cache(self, original, cache_path, include_incremental=True):
@@ -4130,10 +4137,11 @@ else:
                 noqa_able=True,
             )
 
-    def check_pipe_into_call(self, loc, func):
+    def check_pipe_into_call(self, loc, func, composed=False):
         """Note a pipe into a call of a built-in with too few arguments, like xs |> map(f) (where xs |> map$(f) is meant),
         which calls what the built-in returns rather than the built-in, to warn about once the whole file has been parsed
-        (unless the built-in's name is assigned or imported somewhere in it)."""
+        (unless the built-in's name is assigned or imported somewhere in it); likewise for compositions of such calls,
+        like map(f) ..> list, if composed."""
         name = func.split("(", 1)[0]
         min_args = pipe_into_call_builtin_min_args.get(name)
         if min_args is None or not func.endswith(")"):
@@ -4149,11 +4157,11 @@ else:
         if any(isinstance(arg, ast.Starred) for arg in call.args) or any(keyword.arg is None for keyword in call.keywords):
             return
         if len(call.args) < min_args:
-            self.pipe_into_calls.append((name, func, loc))
+            self.pipe_into_calls.append((name, func, loc, composed))
 
     def find_pipe_into_call(self, original, loc, name, skip):
-        """Find the call of name that's piped into in the pipeline at loc (skipping the first skip of them), returning
-        (where it starts, its source) or (None, None) if it can't be found."""
+        """Find the call of name that's piped into in the pipeline at loc, or composed in the composition at loc
+        (skipping the first skip of them), returning (where it starts, its source) or (None, None) if it can't be found."""
         for ref in sorted(self.name_info[name]["referenced"]):
             if ref < loc:
                 continue
@@ -4173,10 +4181,13 @@ else:
                         break
             if end is None:
                 continue
-            # (piped into, from before or after)
+            # (piped into or composed, from before or after)
+            before, after = original[:ref].rstrip(), original[end:].lstrip()
             if not (
-                forward_pipe_end_regex.search(original[:ref].rstrip())
-                or backward_pipe_start_regex.match(original[end:].lstrip())
+                forward_pipe_end_regex.search(before)
+                or backward_pipe_start_regex.match(after)
+                or compose_op_end_regex.search(before)
+                or compose_op_start_regex.match(after)
             ):
                 continue
             if skip:
@@ -4185,8 +4196,9 @@ else:
             return ref, self.reformat(original[ref:end], ignore_errors=True)
         return None, None
 
-    def warn_pipe_into_call(self, original, loc, name, call):
-        """Warn about a pipe into a call of a built-in with too few arguments, like xs |> map(f)."""
+    def warn_pipe_into_call(self, original, loc, name, call, composed=False):
+        """Warn about a pipe into a call of a built-in with too few arguments, like xs |> map(f),
+        or, if composed, a composition of one, like map(f) ..> list."""
         # (on one line, for calls that span several)
         call = re.sub(r"([(\[{]) | ([)\]}])", r"\1\2", re.sub(r"\s*\n\s*", " ", call))
         args = call.split("(", 1)[1][:-1]
@@ -4194,8 +4206,12 @@ else:
             fix = "leave off the parentheses ('" + name + "')"
         else:
             fix = "use partial application ('" + name + "$(" + args + ")')"
+        if composed:
+            msg = "composing '{call}' composes what '{call}' returns, not '{name}' itself, which raises a TypeError; to compose '{name}', {fix}"
+        else:
+            msg = "piping into '{call}' calls what '{call}' returns with what's piped in, not '{name}' itself, which raises a TypeError; to pipe into '{name}', {fix}"
         self.strict_err_or_warn(
-            "piping into '{call}' calls what '{call}' returns with what's piped in, not '{name}' itself, which raises a TypeError; to pipe into '{name}', {fix}".format(
+            msg.format(
                 call=call,
                 name=name,
                 fix=fix,
@@ -4276,9 +4292,18 @@ else:
         return " ".join(tokens)
 
     def comp_pipe_item_handle(self, original, loc, tokens):
-        """Process function composition pipes, checking their operands for ?? expressions."""
+        """Process function composition pipes, checking their operands for ?? expressions
+        and calls of built-ins with too few arguments."""
         self.check_none_coalesce_operands(original, tokens)
+        for func in tokens[::2]:
+            self.check_pipe_into_call(loc, func, composed=True)
         return comp_pipe_handle(loc, tokens)
+
+    def compose_handle(self, original, loc, tokens):
+        """Process function composition, checking its functions for calls of built-ins with too few arguments."""
+        for func in tokens:
+            self.check_pipe_into_call(loc, func, composed=True)
+        return compose_expr_handle(tokens)
 
     def pipe_expr_handle(self, original, loc, tokens):
         """Process pipes, checking their operands for ?? expressions."""

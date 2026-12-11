@@ -1902,12 +1902,11 @@ class Grammar(object):
 
         chain_expr = attach(tokenlist(or_expr, dubcolon, allow_trailing=False), chain_handle)
 
-        compose_expr = attach(
-            tokenlist(
-                chain_expr,
-                dotdot + Optional(invalid_syntax(lambdef, "lambdas only allowed after composition pipe operators '..>' and '<..', not '..' (replace '..' with '<..' to fix)")),
-                allow_trailing=False,
-            ), compose_expr_handle,
+        compose_expr = Forward()
+        compose_expr_ref = tokenlist(
+            chain_expr,
+            dotdot + Optional(invalid_syntax(lambdef, "lambdas only allowed after composition pipe operators '..>' and '<..', not '..' (replace '..' with '<..' to fix)")),
+            allow_trailing=False,
         )
 
         infix_op <<= backtick.suppress() + test_no_infix + backtick.suppress()

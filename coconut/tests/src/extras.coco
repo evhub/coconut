@@ -1648,6 +1648,41 @@ def f[T](x):
     ):
         assert not pipe_into_call_warnings(not_piping), not_piping
 
+    # likewise for compositions of such calls, like map(f) ..> list
+    def compose_call_warnings(code) =
+        with collect_warnings() as collected:
+            parse(code)
+        [warn.bare_message for warn in collected if warn.bare_message.startswith("composing")]
+    assert compose_call_warnings("f = map(str) ..> list") == [
+        "composing 'map(str)' composes what 'map(str)' returns, not 'map' itself, which raises a TypeError; to compose 'map', use partial application ('map$(str)') (add '# NOQA' to suppress)",
+    ]
+    assert compose_call_warnings("f = sum .. list()") == [
+        "composing 'list()' composes what 'list()' returns, not 'list' itself, which raises a TypeError; to compose 'list', leave off the parentheses ('list') (add '# NOQA' to suppress)",
+    ]
+    assert len(compose_call_warnings("f = map(str) ..> filter(bool) ..> list()")) == 3
+    for composing in (
+        "f = list <.. map(str)",
+        "f = list .. map(str)",
+        "f = map(str) ..*> zip",
+        "f = map(str) ..?> list",
+        "f = list \u2218 map(str)",
+        "f = map(str) \u2218> list",
+        "xs = [1]\nys = xs |> map(str) ..> list",
+        "f = sum .. map(\n    str,\n)",
+    ):
+        assert len(compose_call_warnings(composing)) == 1, composing
+    with collect_warnings() as collected:
+        parse("f = map(str) ..> list |> map(int)")
+    assert [warn.bare_message.split(" ", 1)[0] for warn in collected] == ["composing", "piping"], collected
+    for not_composing in (
+        "f = map$(str) ..> list",
+        "f = list .. map$(str)",
+        "f = list ..> map(str, [1]) |> len",
+        "map = lambda f: f\nf = map(str) ..> list",
+        "f = map(str) ..> list  # NOQA",
+    ):
+        assert not compose_call_warnings(not_composing), not_composing
+
     setup()
     return True
 

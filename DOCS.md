@@ -989,7 +989,7 @@ Additionally, some special syntax constructs are only available in pipes to enab
 
 _Note: To visually spread operations across several lines, just use [parenthetical continuation](#enhanced-parenthetical-continuation)._
 
-_Note: Piping into a call, as in `xs |> map(f)`, calls what the call returns (here `map(f)`, which raises a `TypeError`) with what's piped in, rather than passing what's piped in to `map` as its last argument; for that, use [partial application](#partial-application), as in `xs |> map$(f)`. Since that's an easy mistake to make, Coconut shows a warning (or an error with [`--strict`](#strict-mode)) for pipes into calls of built-ins like `map`, `filter`, `reduce`, `sorted`, and `list` that have too few arguments to be what's meant (like `xs |> map(f)` or `xs |> list()`), unless the file assigns or imports that name itself._
+_Note: Piping into a call, as in `xs |> map(f)`, calls what the call returns (here `map(f)`, which raises a `TypeError`) with what's piped in, rather than passing what's piped in to `map` as its last argument; for that, use [partial application](#partial-application), as in `xs |> map$(f)`. Since that's an easy mistake to make, Coconut shows a warning (or an error with [`--strict`](#strict-mode)) for pipes into calls of built-ins like `map`, `filter`, `reduce`, `sorted`, and `list` that have too few arguments to be what's meant (like `xs |> map(f)` or `xs |> list()`), and for [function compositions](#function-composition) of such calls (like `map(f) ..> list`), unless the file assigns or imports that name itself._
 
 ##### Optimizations
 
@@ -1068,6 +1068,8 @@ All function composition operators also have in-place versions (e.g. `..=`).
 Since all forms of function composition always call the first function in the composition (`f` in `f ..> g` and `g` in `f <.. g`) with exactly the arguments passed into the composition, all forms of function composition will preserve all metadata attached to the first function in the composition, including the function's [signature](https://docs.python.org/3/library/inspect.html#inspect.signature) and any of that function's attributes.
 
 _Note: for composing `async` functions, see [`and_then` and `and_then_await`](#and_then-and-and_then_await)._
+
+_Note: as with [pipes](#pipes), compose [partials](#partial-application), not calls: `map(f) ..> list` composes what `map(f)` returns (which raises a `TypeError`), so write `map$(f) ..> list`. Coconut shows a warning (or an error with [`--strict`](#strict-mode)) for compositions of calls of built-ins like `map` with too few arguments._
 
 ##### Example
 
