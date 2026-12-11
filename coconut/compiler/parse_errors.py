@@ -2000,6 +2000,26 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if comma_loc is not None and unclosed_bracket(original, comma_loc) is not None:
             return ("expected ',' between patterns", comma_loc)
 
+    # a Haskell-style function definition, as in 'f x y = x + y', where (unlike 'a b = 1, 2' or 'a b = xs') the value
+    #  isn't a tuple and uses the parameters
+    haskell_match = re.match(r"([^\W\d]\w*)((?:[ \t]+[^\W\d]\w*)+)[ \t]*\Z", line_before, re.U)
+    if haskell_match and re.match(r"=(?![=>])", stripped_after):
+        value = strip_comment(stripped_after[1:].split("\n", 1)[0])
+        words = re.findall(r"\w+", line_before, re.U)
+        name, params = haskell_match.group(1), haskell_match.group(2).split()
+        if (
+            "," not in top_level_text(value)
+            and set(params) & set(re.findall(r"(?<![\w.])[^\W\d]\w*", value, re.U))
+            and not any(word in hard_keywords + other_statement_words for word in words)
+            and words[-1] not in builtin_type_names
+        ):
+            signature = "def " + name + "(" + ", ".join(params) + ")"
+            return (
+                "expected 'def' before '" + name + "' (a function definition looks like '" + signature + " = ...')",
+                line_loc_of(original, endpoint),
+                (haskell_match.group(0).rstrip(" \t"), signature),
+            )
+
     # names without commas between them being assigned to, as in 'a b = 1, 2' or 'self.x y = 1, 2'
     #  (late, since declarations from other languages, as in 'let x = 1', have better explanations)
     target = r"[^\W\d]\w*(?:\.[^\W\d]\w*)*"
