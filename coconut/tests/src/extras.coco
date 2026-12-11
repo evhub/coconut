@@ -741,6 +741,12 @@ duplicate type parameter 'T' (line 1)
         ("match x with\n| 1 -> 2", "use 'match x:' with indented 'case <pattern>:' blocks instead of 'match ... with' (line 1)"),
         ("f = fun x y -> x + y", "use '(x, y) => ...' instead of 'fun x y -> ...' (as in 'x => x + 1', or '(x, y) => x + y' for more than one parameter)"),
         ("ys = xs |> map$(fn x => x + 1)", "use 'x => ...' instead of 'fn x => ...'"),
+        ("if x /= y:\n    pass", "use '!=' instead of '/=' (which is in-place division)"),
+        ("x = 1\n// comment", "use '#' for comments instead of '//' (which is floor division) (line 2)"),
+        ("x = 1  /* comment */", "use '#' for comments instead of '/* ... */'"),
+        ("f :: Int -> Int\nf x = x", "use type annotations, as in 'def f(x: int) -> int:', instead of a type signature like 'f :: Int -> Int' (line 1)"),
+        ("ys = xs |> map$(|x, y| x + y)", "use '(x, y) => ...' instead of '|x, y| ...'"),
+        ("for (i, x in enumerate(xs)):\n    pass", "remove the parentheses around the 'for' loop's header ('for i, x in enumerate(xs):')"),
         ("match int() n in x:\n    print(n)", "expected 'as' between 'int()' and 'n' (to give what 'int()' matches the name 'n', use 'int() as n') (line 1)"),
         ("yield def empty_it():\npass", "expected an indented block after 'def' on line 1"),
         ("ys = (xs map$(x => x + 1) |> list)", "expected ',' or an operator between 'xs' and 'map$(...)'"),
@@ -2008,6 +2014,13 @@ def f[T](x):
     with collect_warnings() as collected:
         parse("xs = [1]\nys = [x * 2 | x <- xs]  # NOQA\nzs = [x for x in xs if x <- xs[0]]\n")
     assert len(collected) == 1 and "found '<-', which is '<' followed by unary '-', as in 'x < -xs' (to loop over 'xs', use 'for x in xs'" in collected[0].bare_message, collected
+    with collect_warnings() as collected:
+        parse("x = true\ny = null\nz = 1  // the answer\n")
+    assert len(collected) >= 3, collected
+    assert "found undefined name 'true' (did you mean 'True'?)" in collected[0].bare_message, collected
+    assert "found undefined name 'null' (did you mean 'None'?)" in collected[1].bare_message, collected
+    assert "found undefined name 'the' ('//' is floor division; to start a comment, use '#')" in collected[2].bare_message, collected
+    assert [w.suggestion for w in collected[:3]] == [("true", "True"), ("null", "None"), ("//", "#")], collected
     for op_code in ("from . import mod\nx = mod\n", "x = ...\ny = (x\n    .real)\n", "f = g = abs\nh = f .. g\n", "x = 1\ny = +x + +x\n", "x = 1\ny = x ++ 1  # NOQA\n", "x = y = 1\nz = x < -y or x<-1 or x <-y\n"):
         with collect_warnings() as collected:
             parse(op_code)

@@ -103,6 +103,7 @@ from coconut.constants import (
     lazy_get_func,
     anon_namedtuple_typevar_prefix,
     reserved_vars,
+    other_language_constants,
     generated_file_comment,
     generated_file_from_source_comment,
     early_passthrough_wrapper,
@@ -9565,6 +9566,14 @@ else:
                     + " against a class named '{name}'; to define a function, use 'def {name}(...) = ...')"
                 ).format(name=name)
                 suggestion = (name, "def " + name)
+        # constants from other languages, as in 'true' or 'null'
+        if suggestion is None and name in other_language_constants:
+            message = "found undefined name '{name}' (did you mean '{constant}'?)".format(name=name, constant=other_language_constants[name])
+            suggestion = (name, other_language_constants[name])
+        # a comment from another language, as in 'x = 1  // comment', which divides by 'comment'
+        if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", original[:loc]):
+            message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
+            suggestion = ("//", "#")
         self.strict_err_or_warn(
             message,
             original,

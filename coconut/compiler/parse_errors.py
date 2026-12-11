@@ -439,10 +439,11 @@ other_language_match_re = re.compile(r"(case[ \t]+(.+?)[ \t]+of|match[ \t]+(.+?)
 other_language_lambda_re = re.compile(r"(?:^|[^\w.])((?:fun|fn)[ \t]+((?:[^\W\d]\w*[ \t]+)*[^\W\d]\w*)[ \t]*(?:->|=>))", re.U)
 
 
-def other_language_match_message(original, endpoint):
-    """Get (message, whether it's about the line, suggestion) for Haskell's 'case x of' or OCaml's 'match x with' on
-    the line containing endpoint or the line before it, or (message, loc, suggestion) for OCaml's 'fun x -> x' on the
-    line containing endpoint, or None."""
+def other_language_message(original, endpoint):
+    """Get (message, whether it's about the line or where it points[, suggestion]) for syntax from other languages on
+    the line containing endpoint, like Haskell's 'case x of' or OCaml's 'match x with' (or on the line before it),
+    OCaml's 'fun x -> x', comments like '// comment', Haskell's '/=' and type signatures, Rust's '|x| x + 1', or
+    'for (x in xs):', or None."""
     line_start, line_end = line_bounds(original, endpoint)
     line_code = strip_comment(strip_line(original[line_start:line_end]))
     lambda_match = other_language_lambda_re.search(line_code)
@@ -456,6 +457,51 @@ def other_language_match_message(original, endpoint):
                 line_loc_of(original, endpoint) + lambda_match.start(1),
                 (lambda_match.group(1), new_params + " =>"),
             )
+    # comments from other languages, as in '// comment' or '/* comment */'
+    comment_match = re.search(r"(?:^|[ \t])(//|/\*)", line_code)
+    if comment_match and (comment_match.group(1) == "/*" or comment_match.start(1) == 0):
+        if comment_match.group(1) == "//":
+            return ("use '#' for comments instead of '//' (which is floor division)", True, ("//", "#"))
+        return ("use '#' for comments instead of '/* ... */'", line_loc_of(original, endpoint) + comment_match.start(1), None)
+    # Haskell's '/=', as in 'if x /= y:'
+    stripped_before = original[:endpoint].rstrip(" \t\x0c")
+    if stripped_before.endswith("/") and not stripped_before.endswith("//") and re.match(r"=(?!=)", original[endpoint:]):
+        return ("use '!=' instead of '/=' (which is in-place division)", endpoint - 1, ("/=", "!="))
+    # Haskell's type signatures, as in 'f :: Int -> Int'
+    type_sig_match = re.match(r"([^\W\d]\w*)[ \t]*::[ \t]*[^\W\d][^\n]*->", line_code, re.U)
+    if type_sig_match:
+        return (
+            "use type annotations, as in 'def " + type_sig_match.group(1) + "(x: int) -> int:', instead of a type signature like '"
+            + type_sig_match.group(1) + " :: Int -> Int'",
+            True,
+        )
+    # Rust's closures, as in '|x| x + 1' (rather than a lazy list, as in '(|x| y|)')
+    closure_match = re.search(
+        r"(?:^|[(,=][ \t]*)(\|[ \t]*([^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]*\|)[ \t]*[^\s|)\]},](?![^\n]*\|\))",
+        line_code,
+        re.U,
+    )
+    if closure_match:
+        params = [param.strip() for param in closure_match.group(2).split(",")]
+        new_params = params[0] if len(params) == 1 else "(" + ", ".join(params) + ")"
+        return (
+            "use '" + new_params + " => ...' instead of '" + closure_match.group(1) + " ...' (as in 'x => x + 1', or"
+            + " '(x, y) => x + y' for more than one parameter)",
+            line_loc_of(original, endpoint) + closure_match.start(1),
+            (closure_match.group(1), new_params + " =>"),
+        )
+    # a parenthesized 'for' loop header, as in 'for (x in xs):'
+    for_match = re.match(r"((?:async[ \t]+)?for[ \t]*)\(([^()]*?[ \t]in[ \t][^\n]*)\)[ \t]*:", line_code)
+    if for_match:
+        header = for_match.group(2).strip()
+        if any(c in header for c in indent_chars + strwrapper + unwrapper):
+            return ("remove the parentheses around the 'for' loop's header, as in 'for x in xs:'", True)
+        return (
+            "remove the parentheses around the 'for' loop's header ('for " + header + ":')",
+            True,
+            (for_match.group(0), for_match.group(1).rstrip() + " " + header + ":"),
+        )
+
     candidates = [line_code]
     prev = next(iter(previous_lines(original, endpoint)), None)
     if prev is not None:
@@ -1121,9 +1167,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             (doubled_match.string[doubled_match.start(1):doubled_match.end(2)], doubled_match.group(1)),
         )
 
-    # pattern matching and lambdas from other languages, as in Haskell's 'case x of' or OCaml's 'match x with' (on this
-    #  line or the one before it, which the parser can stop after) or OCaml's 'fun x -> x'
-    message = other_language_match_message(original, endpoint)
+    # syntax from other languages, as in Haskell's 'case x of', OCaml's 'fun x -> x', or '// comment'
+    message = other_language_message(original, endpoint)
     if message is not None:
         return message
 

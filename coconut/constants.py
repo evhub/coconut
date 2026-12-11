@@ -609,6 +609,20 @@ reserved_vars = (
     "\u03bb",  # lambda
 )
 
+# constants from other languages, and the Python constants to use instead
+other_language_constants = {
+    "true": "True",
+    "TRUE": "True",
+    "false": "False",
+    "FALSE": "False",
+    "null": "None",
+    "NULL": "None",
+    "nullptr": "None",
+    "nil": "None",
+    "none": "None",
+    "undefined": "None",
+}
+
 # names that trigger __class__ to be bound to local vars
 super_names = (
     # we would include py_super, but it's not helpful, since

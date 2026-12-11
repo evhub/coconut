@@ -350,6 +350,11 @@ def test_suggested_fix_code_actions(client, project):
         ("pattern_as_fix.coco", "match def f(int() n) = n\n", "match def f(int() as n) = n\n"),
         ("case_of_fix.coco", "x = 1\ncase x of\n    1 -> 2\n", "x = 1\nmatch x:\n    1 -> 2\n"),
         ("fun_lambda_fix.coco", "f = fun x y -> x + y\n", "f = (x, y) => x + y\n"),
+        ("slash_eq_fix.coco", "x = y = 1\nif x /= y:\n    pass\n", "x = y = 1\nif x != y:\n    pass\n"),
+        ("slash_comment_fix.coco", "x = 1\n// comment\n", "x = 1\n# comment\n"),
+        ("closure_fix.coco", "xs = [1]\nys = xs |> map$(|x| x + 1)\n", "xs = [1]\nys = xs |> map$(x => x + 1)\n"),
+        ("for_paren_fix.coco", "xs = [1]\nfor (x in xs):\n    pass\n", "xs = [1]\nfor x in xs:\n    pass\n"),
+        ("true_fix.coco", "x = true\n", "x = True\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
