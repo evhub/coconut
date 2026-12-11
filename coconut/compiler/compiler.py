@@ -6762,10 +6762,12 @@ def {name}{typed_params}{typed_ret}
             else:
                 raise CoconutInternalException("invalid case_funcdef case_toks", case_toks)
 
+        # (pointing at the 'def <name>' of the header, rather than the whole block)
+        header_span_regex = r"def[ \t\f]+\w+"
         if not all_case_code:
-            raise CoconutDeferredSyntaxError("case def with no case patterns", loc)
+            raise CoconutDeferredSyntaxError("case def with no case patterns", loc, header_span_regex)
         if type_param_code and not all_type_defs:
-            raise CoconutDeferredSyntaxError("type parameters in case def but no type cases", loc)
+            raise CoconutDeferredSyntaxError("type parameters in case def but no type cases", loc, header_span_regex)
 
         if len(all_type_defs) > 1:
             all_type_defs.append(handle_indentation("""

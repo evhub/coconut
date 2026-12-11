@@ -786,6 +786,7 @@ line 6''')
     assert error_span("data D(*xs, y)\n") == (1, "*xs")
     assert error_span("data D(x=1, y)\n") == (1, "y")
     assert error_span("case data Q:\n    data A(x)\n    data B()\nx = 1\n") == (2, "data")
+    assert error_span("case def f:\n    type(x: int) -> int\n") == (1, "def f")
     assert error_span("_coconut_y = 1\n") == (1, "_coconut_y")
     with collect_warnings() as collected:
         parse("from os import *  # comment\n\n\n# comment\nx = 1\n")
