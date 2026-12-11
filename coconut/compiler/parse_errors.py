@@ -340,6 +340,22 @@ def top_level_text(text):
     return "".join(chars)
 
 
+def in_pattern(original, loc):
+    """Whether loc in the processed source original looks like it's in the pattern of a case or match line."""
+    line_start, line_end = line_bounds(original, loc)
+    line = original[line_start:line_end]
+    kwd = block_keyword_of(line)
+    top_line = top_level_text(line)
+    loc_in_line = loc - line_start
+    if kwd == "case":
+        # (not in its guard)
+        return not re.search(r"[^\w.]if\b", top_line[:loc_in_line], re.U)
+    if kwd == "match":
+        # (only in 'match <pattern> in <value>:', not in the value, nor in the subject of 'match <subject>:')
+        return re.search(r"[^\w.]in\b", top_line[loc_in_line:], re.U) is not None
+    return False
+
+
 def unparenthesized_generator_message(original, endpoint, stripped_after):
     """If the parser stopped at a generator expression that's one of several arguments of a call, say so."""
     open_index = unclosed_bracket(original, endpoint)
@@ -802,12 +818,33 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("strings can't be arguments in implicit function application (call the function with parentheses instead)", False)
             return ("strings can't be arguments in implicit function application (use '" + func + "(...)' instead)", False)
 
+    # a mapping pattern with '**rest' before other items, as in 'case {**rest, "a": 1}:'
+    #  (on this line, or, if the parser got to the start of this line, the one before it)
+    pattern_lines = [(line_start, original[line_start:endpoint])]
+    if not line_before:
+        pattern_lines += list(previous_lines(original, endpoint))[:1]
+    for pattern_line_start, pattern_line in pattern_lines:
+        for rest_match in re.finditer(r"\{[^{}]*?(\*\*[^\W\d]\w*)[ \t\x0c]*,[ \t\x0c]*[^\s}]", pattern_line, re.U):
+            if in_pattern(original, pattern_line_start + rest_match.start()):
+                return ("'" + rest_match.group(1) + "' has to come last in a mapping pattern", pattern_line_start + rest_match.start(1))
+
     # missing operands
     if no_operand_re.match(after):
         if stripped_before.endswith(",") and stripped_after.startswith(","):
             return ("expected an expression between ',' and ','", False)
         if line_before.rstrip(" \t") == "@":
             return ("expected a decorator after '@'", False)
+        case_match = re.match(r"(?:async[ \t]+)?case[ \t]*(:?)\Z", strip_comment(line_before))
+        if case_match and (case_match.group(1) or stripped_after.startswith(":")):
+            return ("expected a pattern after 'case'", False)
+        # a dict or mapping pattern item with no value, as in '{1: }'
+        if (
+            stripped_before.endswith(":") and not stripped_before.endswith("::")
+            and re.match(r"[},]", stripped_after)
+        ):
+            open_index = unclosed_bracket(original, len(stripped_before))
+            if open_index is not None and original[open_index] == "{":
+                return ("expected a pattern after ':'" if in_pattern(original, open_index) else "expected an expression after ':'", False)
         message = missing_operand_message(stripped_before)
         if message is not None:
             if continued_on_next_line_re.match(after):
@@ -874,6 +911,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     True,
                 )
             if not opens_block and openindent in line_indent:
+                # (after a line that starts a block but is missing its ':', and that's a whole statement without it,
+                #  as in 'class A' or 'match [x] in y')
+                prev_code = strip_comment(prev_line)
+                if (
+                    prev_kwd in colon_block_keywords
+                    or prev_kwd in ("data", "match", "case") and not re.search(r"[^=!<>:]=(?!=)", top_level_text(prev_stripped))
+                ):
+                    # (pointing at the last character of the line, since what comes after it can be a comment)
+                    return ("expected ':'", prev_start + len(prev_code) - 1)
                 return ("unexpected indent", True)
 
         # blocks that have to come right after another block

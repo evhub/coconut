@@ -1791,6 +1791,16 @@ class Compiler(Grammar, pickleable_obj):
                     if ln is not None and self.outer_ln is None:
                         ln = self.adjust(lineno(loc, original))
                         ln_is_loc_line = True
+        # if parsing a statement that spans lines, like a match statement and its cases, failed after its first line,
+        #  point at the line it failed on, rather than where the statement starts
+        if is_parse_err and startpoint is None and "\n" in original[loc:endpoint]:
+            endpt_line_start = original.rfind("\n", 0, endpoint) + 1
+            endpt_line_text_start = endpt_line_start + len(original[endpt_line_start:endpoint]) - len(original[endpt_line_start:endpoint].lstrip(default_whitespace_chars + "".join(indchars)))
+            if endpt_line_text_start < endpoint:
+                loc = endpt_line_text_start
+                if ln is not None and self.outer_ln is None:
+                    ln = self.adjust(lineno(loc, original))
+                    ln_is_loc_line = True
         if include_causes:
             self.internal_assert(extra is None, original, loc, "make_err cannot include causes with extra")
             causes = dictset()

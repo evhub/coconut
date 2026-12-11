@@ -459,8 +459,33 @@ duplicate type parameter 'T' (line 1)
         ("def f(x := 1): pass", "use '=' to give a parameter a default value"),
         ("y = x := 1", "an assignment expression with ':=' has to be in parentheses here"),
         ("def f(x):\n    return x := 1", "an assignment expression with ':=' has to be in parentheses here (line 2)"),
+        ("x = {1: }", "expected an expression after ':'"),
+        ("x = {\"a\": 1, \"b\": , \"c\": 2}", "expected an expression after ':'"),
+        ("match x:\n    case {\"a\": }:\n        pass", "expected a pattern after ':' (line 2)"),
+        ("match {\"a\": } in x:\n    pass", "expected a pattern after ':' (line 1)"),
+        ("match x:\n    case {\"a\": 1} if y == {1: }:\n        pass", "expected an expression after ':' (line 2)"),
+        ("match x:\n    case:\n        pass", "expected a pattern after 'case' (line 2)"),
+        ("match x:\n    case {**rest, \"a\": 1}:\n        pass", "'**rest' has to come last in a mapping pattern (line 2)"),
+        ("match {**rest, \"a\": 1} in x:\n    pass", "'**rest' has to come last in a mapping pattern (line 1)"),
+        ("class A\n    pass", "expected ':' (line 1)"),
+        ("class A(B)  # comment\n    x = 1", "expected ':' (line 1)"),
+        ("match [a, b] in [1, 2]\n    pass", "expected ':' (line 1)"),
+        ("data D(x)\n    def f(self) = 1", "expected ':' (line 1)"),
+        ("match [a, b] = [1, 2]\n    pass", "unexpected indent (line 2)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
+    # parse errors in statements that span lines point at the line parsing failed on
+    for bad_code, expected_ln in (
+        ("match x:\n    case a b c:\n        pass", 2),
+        ("if x:\n    pass\nelse y:\n    pass", 3),
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            assert err.line == expected_ln - 1, (bad_code, err, err.location)
+            assert "(line " + str(expected_ln) + ")" in str(err), (bad_code, err)
+        else:
+            assert False, bad_code
     assert_raises(-> parse_with_state("print(x ? 'a' : 'b')"), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
     # (these parse, but then the '?' has nothing after it)
     for bad_code, expected_msg in (
