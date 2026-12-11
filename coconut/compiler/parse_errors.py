@@ -537,6 +537,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if kwd_match:
         return ("'" + kwd_match.group(1) + "' is a keyword, so it can't be used as a name", False)
 
+    # invalid digits in hexadecimal, octal, and binary literals, as in '0b102'
+    #  (only where the parser stopped inside the literal, since, e.g., '0x' alone is '0 * x', an implicit coefficient)
+    num_match = re.match(r"0([xXoObB])\w*\Z", word)
+    if num_match and word_before and word_after and not before_word.endswith(".") and not re.match(r"0(?:[xX](?:_?[0-9a-fA-F])+|[oO](?:_?[0-7])+|[bB](?:_?[01])+)\Z", word):
+        kind = {"x": "hexadecimal", "o": "octal", "b": "binary"}[num_match.group(1).lower()]
+        # (pointing at the invalid digit, where the parser stopped)
+        return ("invalid " + kind + " literal '" + word + "'", endpoint)
+
     # '=' in a condition, as in 'if x = 1:'
     if (
         block_keyword_of(full_line) in ("if", "elif", "while")

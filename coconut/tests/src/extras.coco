@@ -415,6 +415,9 @@ duplicate type parameter 'T' (line 1)
         ('x = {\n    "a": [1, 2]\n    "b": f(3, 4),\n}', "expected ',' between the items of a dict"),
         ("f(a=1 b=2)", "expected ',' between keyword arguments"),
         ("f(x, a=g(1, 2) b=2)", "expected ',' between keyword arguments"),
+        ("x = 0b102", "invalid binary literal '0b102'"),
+        ("x = f(0xfg, 1)", "invalid hexadecimal literal '0xfg'"),
+        ("x = 0o1_9", "invalid octal literal '0o1_9'"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     assert_raises(-> parse_with_state("print(x ? 'a' : 'b')"), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
