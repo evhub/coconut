@@ -422,6 +422,9 @@ duplicate type parameter 'T' (line 1)
         ("def f(\n    x,\n    y\n    z,\n) = x", "expected ',' between parameters (line 3)"),
         ("f = def (x y) => x", "expected ',' between parameters"),
         ("data D(x y)", "expected ',' between fields"),
+        ("import os sys", "expected ',' between imported names"),
+        ("from os import path sep", "expected ',' between imported names"),
+        ("from os import (\n    path\n    sep,\n)", "expected ',' between imported names (line 2)"),
         ("x = 0b102", "invalid binary literal '0b102'"),
         ("x = f(0xfg, 1)", "invalid hexadecimal literal '0xfg'"),
         ("x = 0o1_9", "invalid octal literal '0o1_9'"),
@@ -1620,6 +1623,7 @@ def f[T](x):
     assert error_of('x = {\n    "a": 1\n    "b": 2,\n}\n').location == (1, 9, 1, 10)
     assert error_of("f(a=1 b=2)\n").location == (0, 6, 0, 6)
     assert error_of("def f(x: int y: str) = x\n").location == (0, 13, 0, 13)
+    assert error_of("import os sys\n").location == (0, 10, 0, 10)
     # tabs are expanded in error messages, but not in locations
     assert error_of("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n").location == (2, 6, 2, 6)
     # the error starts on the first line of the multiline string

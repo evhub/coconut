@@ -199,6 +199,8 @@ other_language_statement_keywords = {
 declaration_re = re.compile(r"(let|var|val|const)[ \t]+(?:mut[ \t]+)?([^\W\d]\w*)[ \t]*(?::[^=\n]*)?=(?!=)", re.U)
 # JavaScript's 'import x from y'
 import_from_re = re.compile(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]*\Z", re.U)
+# the names an 'import' or 'from ... import' imports
+import_names_re = re.compile(r"(?:from[ \t]+\.*[\w.]*[ \t]+)?import[ \t]+", re.U)
 # C's 'for (init; cond; step)' (or without the parentheses, as in Go)
 c_for_re = re.compile(r"for[ \t]*(?:\([^;\n]*|[^;:\n]*);[^;\n]*;")
 # a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds)
@@ -701,6 +703,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if names.startswith("{") and names.endswith("}"):
             names = names[1:-1].strip()
         return ("use 'from " + module + " import " + names + "' instead of 'import ... from ...'", False, (import_from_match.group(0).rstrip(), "from " + module + " import " + names))
+    # two imported names without a ',' between them, as in 'import a b' or 'from a import b c'
+    import_match = import_names_re.match(line_code)
+    if import_match:
+        line_code_start = line_start + len(full_line) - len(strip_line(full_line))
+        for names in re.finditer(r"[^,()]+", line_code[import_match.end():]):
+            words = list(re.finditer(r"[\w.]+", names.group(0), re.U))
+            for word, next_word in zip(words, words[1:]):
+                if "as" not in (word.group(0), next_word.group(0)):
+                    return ("expected ',' between imported names", line_code_start + import_match.end() + names.start() + word.end())
     if c_for_re.match(line_code):
         return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
     if brace_block_re.match(line_code):
