@@ -122,7 +122,7 @@ name_position_re = re.compile(
 )
 
 # where a prefix operator (like not) can go
-prefix_position_re = re.compile(r"(?:[=(\[{,:]|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert))[ \t]*\Z", re.U)
+prefix_position_re = re.compile(r"(?:[=(\[{,:]|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert))[ \t\x0c]*\Z", re.U)
 
 # the keywords that start blocks
 block_keywords = (
@@ -167,8 +167,8 @@ binary_only_ops = tuple(sorted((
 ) + continuation_ops, key=len, reverse=True))
 binary_only_op_re = re.compile(r"(" + "|".join(re.escape(op) for op in binary_only_ops) + r")(?![=<>|*?.&^/%])|(\*\*?)(?=[ \t]*\d)")
 expression_start_re = re.compile(
-    r"(?:[=(\[{,:]|=>|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert|in|else|yield|await|lambda[^:]*:))[ \t]*\Z"
-    + "|(?:" + "|".join(re.escape(op) for op in operand_ops if op not in ("=", "~")) + r")[ \t]+\Z",
+    r"(?:[=(\[{,:]|=>|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert|in|else|yield|await|lambda[^:]*:))[ \t\x0c]*\Z"
+    + "|(?:" + "|".join(re.escape(op) for op in operand_ops if op not in ("=", "~")) + r")[ \t\x0c]+\Z",
     re.U,
 )
 
@@ -182,6 +182,9 @@ def_signature = (
 
 # a function definition's header without its 'def', as in 'f(x):'
 missing_def_re = re.compile(r"([^\W\d][\w.]*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", re.U)
+
+# an assignment function definition without 'def', as in 'f(x, /) = x' (see missing_assign_def_message)
+missing_assign_def_re = re.compile(r"([^\W\d][\w.]*)(\[[^\]]*\])?\(((?:[^()]|\([^()]*\))*)\)[ \t]*(->[^=:]*)?(?:=(?![=>])|(:)(?!=))", re.U)
 
 # the start of a named function definition (for 'def f(x) => ...')
 named_funcdef_start_re = re.compile(
@@ -683,7 +686,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
         if comma_loc is not None:
             return "expected ',' between patterns", comma_loc
     header_match = re.search(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", original[:open_index], re.U)
-    if original[open_index] == "(" and (header_match or is_case_data_variant(original, open_index)):
+    if original[open_index] == "(" and (header_match or is_param_list(original, open_index)):
         # (a parameter and its type annotation without a ':' between them, as in 'def f(x int)' or 'def f(x list[int])')
         colon_match = re.match(
             r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)([ \t\x0c]+)([^\W\d][\w.]*)(?:\[[^\]]*\])?[ \t\x0c]*(?:->[ \t\x0c]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t\x0c]*)?(?:=[\s\S]*)?\Z",
@@ -707,7 +710,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
             if item_start + pair.start(1) <= endpoint:
                 last_pair = pair
         if last_pair is not None:
-            what = "parameters" if header_match and header_match.group(1) == "def" else "fields"
+            what = "fields" if (header_match.group(1) == "data" if header_match else is_case_data_variant(original, open_index)) else "parameters"
             return "expected ',' between " + what, item_start + last_pair.start(1)
     # two keyword arguments, as in 'f(a=1 b=2)'
     name_match = re.search(r"[^\W\d]\w*\Z", stripped_before, re.U)
@@ -852,6 +855,25 @@ def diagnose_parse_error(original, endpoint, get_ln):
     return message, line_loc if about_line else None, suggestion
 
 
+def missing_assign_def_message(original, endpoint):
+    """Get the message (with its suggestion) for an assignment or one-line function definition without 'def',
+    as in 'f(x, /) = x', 'f(x: int) = x', or 'f(x) -> int: ...', or None. With '=', only parameters that can't be
+    patterns count, since 'Point(x, y) = p' is a pattern-matching assignment (and 'f(x) -> y = z' is a view pattern)."""
+    line_start, line_end = line_bounds(original, endpoint)
+    def_match = missing_assign_def_re.match(strip_comment(strip_line(original[line_start:line_end])))
+    if not def_match or def_match.group(1).split(".")[0] in non_expr_keywords:
+        return None
+    params = [param.strip(" \t\x0c") for param in top_level_text(def_match.group(3)).split(",")]
+    if not (
+        def_match.group(5) and def_match.group(4)
+        or any(param in ("/", "*") or re.match(r"[^\W\d]\w*[ \t\x0c]*:", param, re.U) for param in params)
+    ):
+        return None
+    name_and_bracket = def_match.group(1) + ("[" if def_match.group(2) else "(")
+    # (pointing at the start of the definition, which can be on an earlier line than the parser stopped at)
+    return ("expected 'def' before '" + def_match.group(1) + "' to define a function", line_loc_of(original, endpoint), (name_and_bracket, "def " + name_and_bracket))
+
+
 def diagnose_parse_error_message(original, endpoint, get_ln):
     """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
     for diagnose_parse_error, or None (where, instead of whether the message is about the line as a whole,
@@ -863,6 +885,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     line_before = strip_line(original[line_start:endpoint])
     stripped_before = before.rstrip(" \t\x0c")
     stripped_after = after.lstrip(" \t\x0c")
+
+    # an assignment function definition without 'def', as in 'f(x, /) = x' or 'f(x: int) = x'
+    assign_def_message = missing_assign_def_message(original, endpoint)
+    if assign_def_message is not None:
+        return assign_def_message
 
     # binary operators with nothing before them, as in 'x = |> f' or 'f(and x)'
     #  (where the parser stops either before the operator or, if it starts an operator function like '(|>)', after it)
@@ -971,8 +998,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):'
     stripped_line = strip_line(full_line)
     if (
-        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
-        or re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\[", stripped_line)
+        re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
+        or re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*\[", stripped_line)
         or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
     ):
         return ("expected a function name after 'def'", False)
@@ -1057,6 +1084,56 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             case_patterns = case_patterns_match.group(0)
             return ("expected 'case' before the case's patterns (as in 'case(...) = ...')", len(original) - len(stripped_after), (case_patterns, "case" + case_patterns))
 
+    # a 'case def' case with nothing after its '=', as in 'case(0) =' followed by the next case
+    if not line_before.strip():
+        prev = next(previous_lines(original, endpoint), None)
+        prev_code = None if prev is None else strip_comment(strip_line(prev[1]))
+        if (
+            prev_code is not None
+            and re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*=\Z", prev_code)
+            and indentation_of(full_line) <= indentation_of(prev[1])
+        ):
+            prev_start, prev_line = prev
+            return ("expected an expression after '='", prev_start + len(prev_line) - len(strip_line(prev_line)) + len(prev_code) - 1)
+
+    # a 'case def' case without its patterns, as in 'case = []' under 'case def f:'
+    if re.match(r"case[ \t]*\Z", line_before) and re.match(r"(?:=(?![=>])|:(?!=))", stripped_after):
+        header = enclosing_header(original, endpoint)
+        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
+            return ("expected the case's patterns after 'case' (as in 'case(...) = ...')", len(stripped_before))
+
+    # a 'case' block of 'case def' cases without its 'def', as in 'case f:' followed by 'case(0) = 1'
+    if re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*\Z", line_before) and re.match(r"=(?![=>])", stripped_after):
+        header = enclosing_header(original, endpoint)
+        header_match = None if header is None else re.match(r"(case)[ \t]+([^\W\d]\w*)[ \t]*:", strip_line(header[1]), re.U)
+        if header_match:
+            header_start, header_line = header
+            case_start = header_start + len(header_line) - len(strip_line(header_line))
+            return ("expected 'def' after 'case' (as in 'case def " + header_match.group(2) + ":')", case_start + header_match.end(1), ("case", "case def"))
+
+    # a method definition without the method's name, as in 'def MyClass.(self):'
+    method_match = re.search(r"(?:^|[^\w.])def[ \t]+([^\W\d][\w.]*\.)\Z", stripped_before, re.U)
+    if method_match and re.match(r"[(\[]", stripped_after):
+        return ("expected a method name after '" + method_match.group(1) + "'", len(stripped_before))
+
+    # a type parameter without a name, as in 'class A[: str]'
+    type_param_match = re.search(r"(?:^|[^\w.])(?:def|class|data|type)[ \t]+[^\W\d][\w.]*\[(?:[^\[\]]*,)?[ \t]*:\Z", stripped_before, re.U)
+    if type_param_match:
+        return ("expected a type parameter before ':'", len(stripped_before) - 1)
+
+    # a statement that starts with a type annotation, as in ': List[str] = []'
+    if re.match(r":(?!=)[ \t]*[^\W\d][\w.]*(?:[ \t]*\[[^\n]*\])?[ \t]*(?:=(?![=>])|\Z)", strip_comment(strip_line(full_line)), re.U) and line_loc_of(original, endpoint) is not None:
+        return ("expected a name before ':'", line_loc_of(original, endpoint))
+
+    # a backslash without a name after it, as in '\ = 5' (for '\data = 5')
+    if stripped_before.endswith("\\") and not re.match(r"[^\W\d]", after, re.U):
+        return ("expected a name after '\\' (as in '\\data')", len(stripped_before) - 1)
+
+    # an infix call without its first argument, as in 'case(`isinstance` int)'
+    infix_match = re.match(r"`[ \t]*([^\W\d][\w.]*)[ \t]*`", stripped_after, re.U)
+    if infix_match and re.search(r"[(\[{,:=][ \t\x0c]*\Z", stripped_before):
+        return ("expected an argument before '`" + infix_match.group(1) + "`' (an infix call looks like 'a `f` b')", len(original) - len(stripped_after))
+
     # a 'for' without 'in', as in 'for x xs:'
     for_target = r"(?:[^\W\d][\w.]*(?:\([^()]*\))?|\([^()]*\)|\[[^\[\]]*\])"
     for_match = re.search(r"(?:^|[^\w.])for[ \t]+(" + for_target + r"(?:[ \t]*,[ \t]*" + for_target + r")*)[ \t]+\Z", before, re.U)
@@ -1088,8 +1165,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             return ("expected a function before '$' (partial application looks like 'f$(x)')", len(stripped_before) - 1)
         return ("expected an iterable before '$[' (iterator slicing looks like 'xs$[1:]')", len(stripped_before) - 1)
 
-    # 'data' without a name, as in 'data (x)' with a 'from' or ':' after it, or 'data [T](x: T)'
-    if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)|data[ \t]+\[", strip_line(full_line)):
+    # 'data' without a name, as in 'data (x)' with a 'from' or ':' after it, 'data [T](x: T)', or 'data from Tree'
+    if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)|data[ \t]+(?:\[|from\b)", strip_line(full_line)):
         return ("expected a name after 'data'", False)
 
     # 'not' right after an expression, as in 'if x not None:' (for 'if x is not None:')
@@ -1483,7 +1560,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     first_word_match = first_word_re.match(strip_line(full_line))
     if first_word_match:
         first_word = first_word_match.group(1)
-        if first_word not in hard_keywords and first_word not in statement_keywords and first_word not in other_statement_words:
+        if (
+            first_word not in hard_keywords
+            and first_word not in statement_keywords
+            and first_word not in other_statement_words
+            # (a module name before 'import', as in 'math import log10', isn't a misspelled keyword)
+            and not re.match(r"[ \t]+import\b", strip_line(full_line)[first_word_match.end(1):])
+        ):
             scored = sorted(
                 (
                     (difflib.SequenceMatcher(None, first_word, kwd).ratio(), -i, kwd)
@@ -1710,7 +1793,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # decorators that aren't followed by a function or class
     #  (last, since, e.g., a misspelled 'def' after a decorator has a better explanation)
-    if not strip_comment(line_before):
+    #  (wherever on the line after it the parser stops, as in 'addpattern(f)' for '@addpattern(f)')
+    if True:
         prev = next(previous_lines(original, endpoint), None)
         if prev is not None and strip_line(prev[1]).startswith("@") and not re.match(
             r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|yield)[ \t]+)*def\b|class\b|data\b)",
