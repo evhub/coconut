@@ -329,6 +329,7 @@ def test_suggested_fix_code_actions(client, project):
         ("class_fix.coco", "Stack(list):\n    pass\n", "class Stack(list):\n    pass\n"),
         ("doubled_keyword_fix.coco", "from from typing import List\n", "from typing import List\n"),
         ("then_fix.coco", "sign = x => if x > 0: 1 else: -1\n", "sign = x => if x > 0 then 1 else -1\n"),
+        ("doubled_name_fix.coco", "class Point Point:\n    pass\n", "class Point:\n    pass\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]

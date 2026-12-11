@@ -110,6 +110,8 @@ hard_keywords = (
 hard_keyword_at_end_re = re.compile(r"(?:^|[(,]|[^\w.])(" + "|".join(hard_keywords) + r")[ \t]*\Z", re.U)
 hard_keyword_assign_re = re.compile(r"(" + "|".join(hard_keywords) + r")[ \t]*=(?!=)")
 doubled_keyword_re = re.compile(r"(?<![\w.])(" + "|".join(k for k in hard_keywords if k != "not") + r")[ \t]+(\1)\b", re.U)
+# a name typed twice in a definition, as in 'class A A:' or 'def MyClass MyClass.method(self):'
+doubled_def_name_re = re.compile(r"(?<![\w.])(?:def|class|data)[ \t]+([^\W\d]\w*)[ \t]+(\1)\b", re.U)
 # operators that can't appear twice in a row (unlike '-' in '- -x', ':' in 'xs[: :2]', '->' in 'a -> -> b', or '.' in
 #  the section '(obj . .)'), other than binary operators like '==', which get 'expected an expression between ...'
 doubled_op_re = re.compile(r"(?<![-+*/%@&|^~<>=!.:$?\d])(\.\.\.|\*\*|\*|@|:=|\.)[ \t]+(\1)(?![-+*/%@&|^~<>=!.:$?\d)\]},])")
@@ -942,6 +944,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # a keyword typed twice, as in 'from from typing import List' or 'assert assert x' (except 'not', since 'not not x'
     #  is fine)
     doubled_match = doubled_keyword_re.search(strip_comment(full_line))
+    #  (or a name typed twice in a definition, as in 'class A A:')
+    if not doubled_match:
+        doubled_match = doubled_def_name_re.search(strip_comment(full_line))
     #  (or an operator typed twice, as in 'PI * * r ** 2' or 'self. .x', though not the dots of 'from . . import x')
     if not doubled_match and not re.match(r"from\b", strip_line(full_line)):
         doubled_match = doubled_op_re.search(strip_comment(full_line))
@@ -949,7 +954,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return (
             "'" + doubled_match.group(1) + "' appears twice in a row",
             line_start + doubled_match.start(2),
-            (doubled_match.group(0), doubled_match.group(1)),
+            (doubled_match.string[doubled_match.start(1):doubled_match.end(2)], doubled_match.group(1)),
         )
 
     # an assignment function definition without 'def', as in 'f(x, /) = x' or 'f(x: int) = x'
