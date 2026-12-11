@@ -273,7 +273,7 @@ def primary_test_2() -> bool:
             assert False
     assert two**2 three**2 == 2**2 * 3**2
     assert_raises(-> five (two + three), TypeError)  # type: ignore
-    assert_raises(-> 5 (10), TypeError)  # type: ignore
+    assert_raises(-> 5 (10), TypeError)  # type: ignore  # NOQA
     assert_raises(-> 5 [0], TypeError)  # type: ignore
     assert five ** 2 two == 50
     assert 2i x == 20i
@@ -498,7 +498,7 @@ def primary_test_2_part_2() -> bool:
     assert f"""
 "{x}"
 """ == '\n"2"\n'
-    assert f"\{1}" == "\\1"
+    assert f"\{1}" == "\\1"  # NOQA
     assert f''' '{1}' ''' == " '1' "
     tuple(x=) = (x=4)
     assert x == 4
@@ -529,7 +529,7 @@ def primary_test_2_part_2() -> bool:
     assert type(b"") == bytes
     @memoize(typed=True)
     def typed_memoized_func(x):
-        if x is 1:
+        if x is 1:  # NOQA
             return None
         else:
             return (x, typed_memoized_func(1))

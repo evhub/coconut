@@ -354,7 +354,7 @@ Finally, while Coconut will try to compile Python-3-specific syntax to its unive
 
 _Note: Coconut also universalizes many magic methods, including making `__bool__` and [`__set_name__`](https://docs.python.org/3/reference/datamodel.html#object.__set_name__) work on any Python version._
 
-Whenever the version of Python running Coconut can run code compiled for the given target, Coconut also checks the code it compiles for whole files (but not, e.g., each line entered at the Coconut interpreter) with Python's own compiler, so that the errors that only Python's compiler finds, such as a `return` outside of a function or a function with two arguments of the same name, are reported at the line of Coconut source they come from when compiling, rather than at the compiled Python when it's run.
+Whenever the version of Python running Coconut can run code compiled for the given target, Coconut also checks the code it compiles for whole files (but not, e.g., each line entered at the Coconut interpreter) with Python's own compiler, so that the errors that only Python's compiler finds, such as a `return` outside of a function or a function with two arguments of the same name, are reported at the line of Coconut source they come from when compiling, rather than at the compiled Python when it's run. Likewise, the warnings Python's compiler gives, e.g. for `x is 1` or an invalid escape sequence like `"\d"`, are shown as Coconut warnings at the line of Coconut source they're about (and, like Coconut's own warnings, are errors with [`--strict`](#strict-mode) and can be suppressed with a `# NOQA` comment).
 
 #### Allowable Targets
 
@@ -390,6 +390,7 @@ If the `--strict` (`-s` for short) flag is enabled, Coconut will perform additio
 - errors instead of warnings on unused imports (unless they have a `# NOQA` or `# noqa` comment),
 - errors instead of warnings on redefining previously imported names (unless a backslash is used to escape the imported name),
 - errors instead of warnings when overwriting built-ins (unless a backslash is used to escape the built-in name),
+- errors instead of warnings for the warnings that [Python's own compiler gives](#compatible-python-versions) (e.g. for `x is 1`; unless they have a `# NOQA` or `# noqa` comment),
 - warning on missing `__init__.coco` files when compiling in `--package` mode,
 - throwing errors on various style problems (see list below).
 

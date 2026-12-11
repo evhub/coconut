@@ -1550,6 +1550,22 @@ def f[T](x):
         assert parse("import asyncio\nawait asyncio.sleep(0)\n")
         assert "await" in error_of("def f(x):\n    await x\n").bare_message
         setup(line_numbers=False)
+    #  (as are its warnings, like for 'x is 1', wherever Python gives them)
+    import warnings
+    with warnings.catch_warnings(record=True) as python_warnings:
+        warnings.simplefilter("always")
+        compile("x = 1\nx is 1\n", "<string>", "exec")
+    if python_warnings:
+        setup(line_numbers=True)
+        with collect_warnings() as collected:
+            parse("x = 1\nassert x is 1\n")
+        is_warning, = collected
+        assert "is" in is_warning.bare_message and is_warning.line == 1, is_warning
+        with collect_warnings() as collected:
+            parse("x = 1\nassert x is 1  # NOQA\n")
+        assert not collected, collected
+        assert_raises(-> parse("# coconut: --strict\nx = 1\nassert x is 1\n"), CoconutStyleError)
+        setup(line_numbers=False)
     #  (but not for code that isn't a whole module)
     assert parse("return x", "block")
     assert parse("yield x", "lenient")

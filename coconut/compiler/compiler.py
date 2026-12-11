@@ -4029,8 +4029,8 @@ else:
             future_imports = future_imports.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
         code = "# -*- coding: utf-8 -*-\n" + self.docstring + future_imports + inputstring
         try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with warnings.catch_warnings(record=True) as python_warnings:
+                warnings.simplefilter("always")
                 compile(
                     code.encode("utf-8") if PY2 else code,
                     self.filename or "<string>",
@@ -4044,7 +4044,49 @@ else:
         # (anything else, e.g. code nested too deeply for Python's compiler, is left for Python to report when the code is run)
         except Exception:
             logger.log_exc()
+        else:
+            for warning in python_warnings:
+                self.warn_python_warning(warning, code)
         return inputstring
+
+    def find_python_err_ln(self, code_lines, line_ind):
+        """Find the line of Coconut source that the given line of compiled code came from, or None if it can't be found."""
+        ln = None
+        if self.line_numbers or self.keep_lines:
+            # (the nearest line at or before it that has a line number)
+            for line in reversed(code_lines[:line_ind + 1]):
+                if self.line_numbers and not self.keep_lines and not self.minify:
+                    # (the line number comment comes after any other comments, which could start with numbers)
+                    ln_match = re.search(r"#(\d+) \(line in Coconut source\)\s*$", line)
+                    ln = int(ln_match.group(1)) if ln_match else None
+                else:
+                    ln = extract_line_num_from_comment(line)
+                if ln is not None:
+                    break
+        else:
+            # (without line number comments, use the source line that the compiled line is a copy of, if there's just one)
+            code_part = rem_comment(code_lines[line_ind]).strip()
+            if code_part:
+                copied_lns = [i + 1 for i, line in enumerate(self.original_lines) if rem_comment(line).strip() == code_part]
+                if len(copied_lns) == 1:
+                    ln, = copied_lns
+        if ln is None or not 1 <= ln <= len(self.original_lines):
+            return None
+        return ln
+
+    def python_err_source_loc(self, ln, text=""):
+        """Get the original source and the start and end of text in source line ln in it,
+        if text is there just once, or else of the whole line."""
+        original = "\n".join(self.original_lines)
+        line_start = sum(len(line) + 1 for line in self.original_lines[:ln - 1])
+        source_line = self.original_lines[ln - 1]
+        if text and source_line.count(text) == 1:
+            loc = line_start + source_line.index(text)
+            endpoint = loc + len(text)
+        else:
+            loc = line_start + len(source_line) - len(source_line.lstrip())
+            endpoint = line_start + len(source_line.rstrip())
+        return original, loc, endpoint
 
     def make_python_syntax_err(self, err, code):
         """Make a CoconutSyntaxError for a SyntaxError that Python's compiler raised for compiled code,
@@ -4067,26 +4109,8 @@ else:
                     text = word.group()
             text = rem_comment(text).strip()
 
-        # find the source line that the compiled line came from (or the nearest one before it that has a line number)
-        ln = None
-        if self.line_numbers or self.keep_lines:
-            for line in reversed(code_lines[:line_ind + 1]):
-                if self.line_numbers and not self.keep_lines and not self.minify:
-                    # (the line number comment comes after any other comments, which could start with numbers)
-                    ln_match = re.search(r"#(\d+) \(line in Coconut source\)\s*$", line)
-                    ln = int(ln_match.group(1)) if ln_match else None
-                else:
-                    ln = extract_line_num_from_comment(line)
-                if ln is not None:
-                    break
-        else:
-            # (without line number comments, use the source line that the compiled line is a copy of, if there's just one)
-            code_part = rem_comment(compiled_line).strip()
-            if code_part:
-                copied_lns = [i + 1 for i, line in enumerate(self.original_lines) if rem_comment(line).strip() == code_part]
-                if len(copied_lns) == 1:
-                    ln, = copied_lns
-        if ln is None or not 1 <= ln <= len(self.original_lines):
+        ln = self.find_python_err_ln(code_lines, line_ind)
+        if ln is None:
             code_part = rem_comment(compiled_line).rstrip()
             point = code_part.find(text) if text else -1
             return CoconutSyntaxError(
@@ -4097,18 +4121,39 @@ else:
                 endpoint=point + len(text) if point >= 0 else len(code_part),
                 filename=self.filename,
             )
-
-        # point at the text the error points at, if it's in the source line, or else the whole source line
-        original = "\n".join(self.original_lines)
-        line_start = sum(len(line) + 1 for line in self.original_lines[:ln - 1])
-        source_line = self.original_lines[ln - 1]
-        if text and source_line.count(text) == 1:
-            loc = line_start + source_line.index(text)
-            endpoint = loc + len(text)
-        else:
-            loc = line_start + len(source_line) - len(source_line.lstrip())
-            endpoint = line_start + len(source_line.rstrip())
+        original, loc, endpoint = self.python_err_source_loc(ln, text)
         return self.make_err(CoconutSyntaxError, message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
+
+    def warn_python_warning(self, warning, code):
+        """Show a warning that Python's compiler gave for compiled code (e.g. for 'x is 1') as a
+        CoconutSyntaxWarning (or, with --strict, an error) at the Coconut source line it's about."""
+        if not issubclass(warning.category, (SyntaxWarning, DeprecationWarning)) or not warning.lineno:
+            return
+        message = str(warning.message)
+        # (Coconut gives its own warning about return, break, and continue in finally blocks, for any target)
+        if "in a 'finally' block" in message:
+            return
+        code_lines = code.split("\n")
+        if not 1 <= warning.lineno <= len(code_lines):
+            return
+        ln = self.find_python_err_ln(code_lines, warning.lineno - 1)
+        # (warnings about code that isn't from a line of the source, or whose source line has a NOQA comment, are left out)
+        if ln is None or self.noqa_regex.search(self.original_lines[ln - 1]):
+            return
+        message += " (add '# NOQA' to suppress)"
+        original, loc, endpoint = self.python_err_source_loc(ln)
+        if self.strict:
+            raise self.make_err(
+                CoconutStyleError,
+                message,
+                original,
+                loc,
+                ln=ln,
+                reformat=False,
+                endpoint=endpoint,
+                extra="remove --strict to downgrade to a warning",
+            )
+        self.syntax_warning(message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
 
 # end: PROCESSORS
 # -----------------------------------------------------------------------------------------------------------------------
