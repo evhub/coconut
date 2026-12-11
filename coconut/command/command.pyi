@@ -23,5 +23,6 @@ class Command:
     cmd: Callable
     cmd_sys: Callable
     setup: Callable
+    parse_block: Callable[[str], str]
     should_indent: Callable[[str], bool]
     may_be_complete: Callable[[str], bool]

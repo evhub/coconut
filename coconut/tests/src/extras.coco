@@ -1708,13 +1708,15 @@ def f[T](x):
         #  (also for code compiled for the interpreter, e.g. by coconut -c)
         from coconut.api import get_state
         with collect_warnings() as collected:
-            get_state(False).comp.parse_block("x = 1\nassert x is 1\n", python_check=True)
+            get_state(False).parse_block("x = 1\nassert x is 1\n")
         is_warning, = collected
         assert is_warning.line == 1, is_warning
         setup(line_numbers=False)
         #  (and running code that Coconut compiled doesn't make Python give them again)
         from coconut.command.util import Runner
         runner = Runner()
+        from typing import Any
+        use_eval: Any  # (run takes None for use_eval, but its default makes Pyright think it only takes bools)
         for use_eval, filename in ((False, None), (False, "<test>"), (None, None), (None, "<test>")):
             with warnings.catch_warnings(record=True) as run_warnings:
                 warnings.simplefilter("always")
