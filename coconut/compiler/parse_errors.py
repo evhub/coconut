@@ -187,8 +187,8 @@ other_language_statement_keywords = {
 declaration_re = re.compile(r"(let|var|val|const)[ \t]+(?:mut[ \t]+)?([^\W\d]\w*)[ \t]*(?::[^=\n]*)?=(?!=)", re.U)
 # JavaScript's 'import x from y'
 import_from_re = re.compile(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]*\Z", re.U)
-# C's 'for (init; cond; step)'
-c_for_re = re.compile(r"for[ \t]*\([^;\n]*;[^;\n]*;")
+# C's 'for (init; cond; step)' (or without the parentheses, as in Go)
+c_for_re = re.compile(r"for[ \t]*(?:\([^;\n]*|[^;:\n]*);[^;\n]*;")
 # a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds)
 brace_block_re = re.compile(r"(?:if|elif|else|for|while|with|try|except|finally|def|class|match|case)\b[^\n\x0c]*\{[ \t]*(?:\x0c|\Z)")
 # a one-line block followed by its 'elif', 'else', 'except', or 'finally' on the same line, as in 'if x: a else: b'
@@ -543,6 +543,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if open_index is not None and comprehension_if_re.search(top_level_text(original[open_index + 1:endpoint])):
             return ("a comprehension's 'if' can't have an 'else' (to choose between two values for each item, put 'a if cond else b' before the 'for')", False)
 
+    # a conditional expression without its 'else' in brackets, as in '(a if cond)'
+    if stripped_after[:1] in (")", "]", "}", ","):
+        open_index = unclosed_bracket(original, endpoint)
+        if open_index is not None:
+            item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1]
+            if re.search(r"(?:^|[^\w.])if\b", item, re.U) and not re.search(r"[^\w.](?:else|for)\b", item, re.U):
+                return ("expected 'else' in conditional expression ('a if cond else b')", False)
+
     # dict and set literals with both kinds of items
     message = mixed_braces_message(original, endpoint, stripped_after)
     if message is not None:
@@ -650,7 +658,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if block_kwd is not None and not stripped_line.endswith(":"):
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
                 return ("expected ':'", False)
-        if block_kwd not in ("if", "elif", "while") and re.search(r"(?:^|[^\w])if\b(?!.*\belse\b)", stripped_line, re.U):
+        # (where 'case' and 'match' can have an 'if' guard)
+        if block_kwd not in ("if", "elif", "while", "case", "match") and re.search(r"(?:^|[^\w])if\b(?!.*\belse\b)", stripped_line, re.U):
             return ("expected 'else' in conditional expression ('a if cond else b')", False)
 
     # a block's first line without its ':' (as in 'for x in xs print(x)')
