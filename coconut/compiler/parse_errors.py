@@ -659,7 +659,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
     if original[open_index] == "(" and header_match:
         # (a parameter and its type annotation without a ':' between them, as in 'def f(x int)' or 'def f(x list[int])')
         colon_match = re.match(
-            r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)([ \t\x0c]+)([^\W\d][\w.]*)(?:\[[^\]]*\])?[ \t\x0c]*(?:=[\s\S]*)?\Z",
+            r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)([ \t\x0c]+)([^\W\d][\w.]*)(?:\[[^\]]*\])?[ \t\x0c]*(?:->[ \t\x0c]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t\x0c]*)?(?:=[\s\S]*)?\Z",
             top_level_text(original[item_start:item_end]),
             re.U,
         )
@@ -886,6 +886,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"=(?![=>])", strip_line(full_line)) and line_loc_of(original, endpoint) is not None:
         return ("expected something to assign to before '='", line_loc_of(original, endpoint))
 
+    # a statement that starts with ',' or a None-aware '?', as in ', y = 1, 2' or '?.method()'
+    start_match = re.match(r",|\?(?:\.|\[|\()", strip_line(full_line))
+    if start_match and line_loc_of(original, endpoint) is not None:
+        return ("expected an expression before '" + start_match.group(0) + "'", line_loc_of(original, endpoint))
+
     # nothing before a ',', as in '[, 1]' (where the parser stops either before or after the ',')
     comma_loc = None
     if re.search(r"[(\[{][ \t\x0c]*\Z", stripped_before) and re.match(r",(?![ \t\x0c]*[)\]}])", stripped_after):
@@ -914,7 +919,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):'
     stripped_line = strip_line(full_line)
     if (
-        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\([^()]*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
+        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
         or re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\[", stripped_line)
         or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
     ):
@@ -922,11 +927,20 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"class[ \t]*[\[(:]", stripped_line):
         return ("expected a class name after 'class'", False)
 
+    # a 'case def' without ':' after its name, as in 'case def f' followed by its cases
+    case_def_match = re.match(r"((?:(?:async|addpattern|copyclosure)[ \t]+)*case[ \t]+def[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", strip_comment(stripped_line), re.U)
+    if case_def_match:
+        case_def_header = case_def_match.group(1)
+        return ("expected ':' after '" + case_def_header + "'", line_start + full_line.index(case_def_header) + len(case_def_header), (case_def_header, case_def_header + ":"))
+
     # 'def' without parameters, as in 'def f = 1'
     name_match = re.match(r"((?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+([^\W\d]\w*))[ \t]*\Z", line_before, re.U)
     if name_match and re.match(r"=(?![=>])|:", stripped_after):
         example = "def " + name_match.group(2) + ("() = ..." if stripped_after.startswith("=") else "():")
         return ("expected parameters after the function name (as in '" + example + "')", len(stripped_before), (name_match.group(1), name_match.group(1) + "()"))
+    #  (or ':', as in 'def f' followed by an indented block)
+    if name_match and not strip_comment(stripped_after.split("\n", 1)[0]) and continued_on_next_line_re.match(original[line_end:]):
+        return ("expected parameters and ':' after the function name (as in 'def " + name_match.group(2) + "():')", len(stripped_before), (name_match.group(1), name_match.group(1) + "():"))
 
     # a return type annotation without '->', as in 'def f(x) int = x'
     if re.match(r"(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\([^()]*\)[ \t]+\Z", line_before, re.U):
@@ -982,6 +996,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header_line)):
                     return ("expected '=' or ':' after the case's patterns", len(stripped_before))
                 break
+
+    # a 'case def' case without 'case', as in '(n) = n' under 'case def f:'
+    case_patterns_match = re.match(r"\((?:[^()]|\([^()]*\))*\)(?=[ \t]*(?:=(?![=>])|:))", stripped_after)
+    if not line_before.strip() and case_patterns_match:
+        header = enclosing_header(original, endpoint)
+        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
+            case_patterns = case_patterns_match.group(0)
+            return ("expected 'case' before the case's patterns (as in 'case(...) = ...')", len(original) - len(stripped_after), (case_patterns, "case" + case_patterns))
 
     # a 'for' without 'in', as in 'for x xs:'
     for_target = r"(?:[^\W\d][\w.]*(?:\([^()]*\))?|\([^()]*\)|\[[^\[\]]*\])"
