@@ -4235,7 +4235,8 @@ else:
         else:
             suggestion = (call, name + "$" + call[len(name):])
         # (on one line, for calls that span several)
-        call = re.sub(r"([(\[{]) | ([)\]}])", r"\1\2", re.sub(r"\s*\n\s*", " ", call))
+        # (a function rather than r"\1\2" as the replacement, since Python 2 can't fill in a group that didn't match)
+        call = re.sub(r"([(\[{]) | ([)\]}])", lambda match: match.group(1) or match.group(2), re.sub(r"\s*\n\s*", " ", call))
         args = call.split("(", 1)[1][:-1]
         if not args.strip():
             fix = "leave off the parentheses ('" + name + "')"
