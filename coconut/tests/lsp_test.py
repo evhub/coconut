@@ -355,6 +355,7 @@ def test_suggested_fix_code_actions(client, project):
         ("closure_fix.coco", "xs = [1]\nys = xs |> map$(|x| x + 1)\n", "xs = [1]\nys = xs |> map$(x => x + 1)\n"),
         ("for_paren_fix.coco", "xs = [1]\nfor (x in xs):\n    pass\n", "xs = [1]\nfor x in xs:\n    pass\n"),
         ("true_fix.coco", "x = true\n", "x = True\n"),
+        ("except_comma_fix.coco", "try:\n    pass\nexcept Exception, e:\n    pass\n", "try:\n    pass\nexcept Exception as e:\n    pass\n"),
         ("unary_section_fix.coco", "xs = [1]\nys = map((+ 1), xs)\n", "xs = [1]\nys = map((. + 1), xs)\n"),
         ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),
         ("kwarg_comma_fix.coco", "x = 1\nprint(x sep=\", \")\n", "x = 1\nprint(x, sep=\", \")\n"),

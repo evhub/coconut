@@ -2026,6 +2026,12 @@ def f[T](x):
     assert "found undefined name 'the' ('//' is floor division; to start a comment, use '#')" in collected[2].bare_message, collected
     assert [w.suggestion for w in collected[:3]] == [("true", "True"), ("null", "None"), ("//", "#")], collected
     with collect_warnings() as collected:
+        parse("try:\n    pass\nexcept (ValueError, TypeError), err:\n    pass\ntry:\n    pass\nexcept ValueError, MyError:\n    pass\n")
+    assert len(collected) == 2, collected
+    assert "found undefined name 'err' ('except E, err:' catches either 'E' or 'err'; to give the exception the name 'err', use 'except E as err:')" in collected[0].bare_message, collected
+    assert collected[0].suggestion == (", err", " as err"), collected
+    assert "found undefined name 'MyError' (use explicit" in collected[1].bare_message, collected
+    with collect_warnings() as collected:
         parse("xs = [1]\nys = map((+ 1), xs)\nzs = xs |> map$((* 2))\n")
     assert len(collected) == 2, collected
     assert "found '(+ 1)', which is unary '+' applied to '1' (for an operator section, use '(. + 1)')" in collected[0].bare_message, collected

@@ -3817,7 +3817,7 @@ else:
 
 ### `except` Statements
 
-Python 3 requires that if multiple exceptions are to be caught, they must be placed inside of parentheses, so as to disallow Python 2's use of a comma instead of `as`. Coconut allows commas in except statements to translate to catching multiple exceptions without the need for parentheses, since, as in Python 3, `as` is always required to bind the exception to a name.
+Python 3 requires that if multiple exceptions are to be caught, they must be placed inside of parentheses, so as to disallow Python 2's use of a comma instead of `as`. Coconut allows commas in except statements to translate to catching multiple exceptions without the need for parentheses, since, as in Python 3, `as` is always required to bind the exception to a name. (So Python 2's `except ValueError, err:` catches either `ValueError` or `err`, and if `err` isn't defined, Coconut warns about it and suggests `except ValueError as err:` instead.)
 
 ##### Example
 

@@ -9591,6 +9591,17 @@ else:
         if suggestion is None and name in other_language_constants:
             message = "found undefined name '{name}' (did you mean '{constant}'?)".format(name=name, constant=other_language_constants[name])
             suggestion = (name, other_language_constants[name])
+        # Python 2's 'except E, e:', which catches 'E' or 'e' instead of binding the exception to 'e'
+        except_match = None if suggestion is not None else re.search(
+            r"(?:^|\n)[ \t" + openindent + closeindent + r"]*except\*?[ \t]+[^\n]*?[^\s,(]([ \t]*,[ \t]*)\Z",
+            original[:loc],
+        )
+        if except_match and not name[:1].isupper() and re.match(r"[ \t]*:", original[loc + len(name):]) and original.startswith(name, loc):
+            message = (
+                "found undefined name '{name}' ('except E, {name}:' catches either 'E' or '{name}'; to give the exception"
+                + " the name '{name}', use 'except E as {name}:')"
+            ).format(name=name)
+            suggestion = (except_match.group(1) + name, " as " + name)
         # a comment from another language, as in 'x = 1  // comment', which divides by 'comment'
         if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", original[:loc]):
             message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
