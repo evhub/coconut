@@ -496,16 +496,18 @@ class Frame(object):
 class PhysicalLine(object):
     """A line of the code being formatted (which can span several lines of text, if it has a multi-line string)."""
     __slots__ = (
-        "tokens", "lineno", "indent", "starts_statement", "depth", "level_indent", "new_indent", "blank_before", "start",
-        "verbatim",
+        "tokens", "lineno", "leading_ws", "indent", "starts_statement", "depth", "level_indent", "new_indent", "blank_before",
+        "start", "verbatim",
     )
 
     def __init__(self, tokens, lineno):
         self.tokens = tokens
         # the line number in the original code the line starts on
         self.lineno = lineno
-        # the original indentation
-        self.indent = tokens[0].ws if tokens else ""
+        # the original whitespace at the start of the line
+        self.leading_ws = tokens[0].ws if tokens else ""
+        # the original indentation (which, as in Python, starts after any form feed in that whitespace)
+        self.indent = self.leading_ws[self.leading_ws.rfind("\x0c") + 1:]
         # whether the line starts a statement (or is a comment between statements), rather than continuing one
         self.starts_statement = True
         # the indentation level of the statement, and the original indentation of that level
@@ -744,16 +746,16 @@ class Formatter(object):
         """Get the new indentation of a line that's left as it is: its original indentation, moved along with the
         statement it's part of if that statement's indentation changes (so that blocks still line up)."""
         if self.keep_indentation:
-            return line.indent
+            return line.leading_ws
         if line.starts_statement:
             statement = line
         elif line.start is not None and line.start.depth is not None:
             statement = line.start
         else:
-            return line.indent
+            return line.leading_ws
         new_level_indent = indent_unit * statement.depth
         if new_level_indent == statement.level_indent:
-            return line.indent
+            return line.leading_ws
         return " " * max(indent_width(line.indent) + len(new_level_indent) - indent_width(statement.level_indent), 0)
 
     def matching_closers(self):
@@ -2391,7 +2393,9 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
         line_length = default_line_length
     elif isinstance(line_length, bool) or not isinstance(line_length, int) or line_length <= 0:
         raise CoconutException("the line length to format code to must be a positive integer, not " + repr(line_length))
-    newline = "\r\n" if "\r\n" in code.split("\n", 1)[0] + "\n" else "\n"
+    # (the code's line endings are kept, going by its first one)
+    first_newline = re.search(r"\r\n|\r|\n", code)
+    newline = "\n" if first_newline is None else first_newline.group(0)
     code = code.replace("\r\n", "\n").replace("\r", "\n")
     runs = None
     if line_ranges is None:

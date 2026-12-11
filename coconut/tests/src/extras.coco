@@ -585,6 +585,10 @@ line 6''')
     # as in Python, a UTF-8 byte order mark at the start of the code is ignored
     assert parse_with_state("\ufeffx = 1 |> str\n") == parse_with_state("x = 1 |> str\n")
     assert_raises(-> parse_with_state("\ufeff# coconut: --strict\nlambda x: x"), CoconutStyleError)
+    # (and form feeds at the start of a line don't count toward its indentation, and lines of just form feeds are page breaks)
+    assert parse_with_state("if True:\n\x0c    x = 1\n    y = 2\n") == parse_with_state("if True:\n    x = 1\n    y = 2\n")
+    assert parse_with_state("# coconut: --strict\nx = 1\n\x0c\ny = 2\n")
+    assert_raises(-> parse_with_state("# coconut: --strict\nx = 1\x0c\n"), CoconutStyleError, err_has="trailing whitespace")
 
     setup(line_numbers=False, strict=True)
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" in parse_with_state("\n", mode="file")
@@ -2143,6 +2147,9 @@ def test_formatter() -> bool:
         ("#!/usr/bin/env coconut-run\n#: doc\n##\n#%%\n#coconut: --strict\nx = 1\n", "#!/usr/bin/env coconut-run\n#: doc\n##\n# %%\n# coconut: --strict\nx = 1\n"),
         # (a byte order mark at the start is kept)
         ("\ufeffx=1\n", "\ufeffx = 1\n"),
+        # (as are the code's line endings, and form feeds at the start of a line don't count toward its indentation)
+        ("x=1\ry=2\r", "x = 1\ry = 2\r"),
+        ("\x0cx=1\nif x:\n\x0c  y=2\n", "x = 1\nif x:\n    y = 2\n"),
         ("import os\ndef f():\n    pass\nx = 1\n\n\n\n\ny = 2\n", "import os\n\n\ndef f():\n    pass\n\n\nx = 1\n\n\ny = 2\n"),
         ("def f(x) = x\ndef g(x) = x\n", "def f(x) = x\ndef g(x) = x\n"),
         ("if True:\n  x = [\n      1,\n  ]\n", "if True:\n    x = [\n        1,\n    ]\n"),

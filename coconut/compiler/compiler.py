@@ -2765,7 +2765,9 @@ class Compiler(Grammar, pickleable_obj):
             line = lines[ln - 1]  # lines is 0-indexed
             line_rstrip = line.rstrip()
             if line != line_rstrip:
-                self.strict_err("found trailing whitespace", line, len(line), self.adjust(ln))
+                # (a line of just form feeds is a page break, which PEP 8 allows, rather than trailing whitespace)
+                if line.strip("\x0c"):
+                    self.strict_err("found trailing whitespace", line, len(line), self.adjust(ln))
                 line = line_rstrip
             last_line, last_comment = split_comment(new[-1]) if new else (None, None)
 
@@ -2782,6 +2784,8 @@ class Compiler(Grammar, pickleable_obj):
                 skips = addskip(skips, self.adjust(ln))
                 new[-1] = last_line + non_syntactic_newline + line + last_comment
             else:
+                # (as in Python, the indentation starts after any form feed at the start of the line)
+                line = line[line.rfind("\x0c", 0, len(line) - len(line.lstrip())) + 1:]
                 check = self.leading_whitespace(line)
                 if self.strict:
                     terminal_indents = self.check_unreachable(line, check, ln, terminal_indents)
