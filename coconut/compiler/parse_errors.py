@@ -306,6 +306,14 @@ def enclosing_header(original, loc):
     return None
 
 
+def is_case_data_variant(original, open_index):
+    """Whether the '(' at open_index starts the fields of a variant of a 'case data' (as in 'case Circle(r: float)')."""
+    if not re.search(r"(?:^|[\n" + indent_chars + r"])[ \t]*case[ \t]+[^\W\d]\w*[ \t]*\Z", original[:open_index], re.U):
+        return False
+    header = enclosing_header(original, open_index)
+    return header is not None and re.match(r"case[ \t]+data\b", strip_line(header[1])) is not None
+
+
 def is_match_header(line):
     """Whether a processed line starts a Python-style 'match value:' block (of 'case' blocks)."""
     stripped = strip_comment(strip_line(line))
@@ -555,7 +563,13 @@ def juxtaposed_expressions_message(original, endpoint):
         second = brace_match.group(1) + "{...}"
         first_end = endpoint
     else:
-        return None
+        # (or after the second one's call or index, as in '[s for s in xs if s Rect(w, w)]')
+        open_index = opening_bracket(original, endpoint - 1) if before.endswith((")", "]")) else None
+        called_match = re.search(r"(?<![\w.$])([^\W\d][\w.]*)(\$?)\Z", original[:open_index], re.U) if open_index is not None else None
+        if not called_match:
+            return None
+        second = called_match.group(1) + called_match.group(2) + bracket_contents_names[original[open_index]]
+        first_end = called_match.start(1)
     first_text = original[:first_end].rstrip(" \t\x0c")
     # (with nothing between them, only after a string, as in '"a: "str(x)')
     if len(first_text) == first_end and not first_text.endswith(unwrapper) or first_text.endswith(("$", ".")):
@@ -1098,8 +1112,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"data[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before, re.U) and re.match(r"(?!from\b)[^\W\d]", stripped_after, re.U):
         return ("expected 'from' or ':' after the data type's fields", len(stripped_before))
 
+    # 'except' without an exception type, as in 'except as err:'
+    if re.match(r"except[ \t]*\Z", line_before) and re.match(r"as\b", stripped_after):
+        return ("expected an exception type between 'except' and 'as'", len(original) - len(stripped_after))
+
+    # a dict item without a key, as in '{: 1}'
+    key_colon_match = re.search(r"\{[ \t\x0c]*(:)\Z", stripped_before)
+    if key_colon_match and not stripped_after.startswith((":", "}")):
+        return ("expected a key before ':'", key_colon_match.start(1))
+
     # 'from' without a module, as in 'from import x'
-    if re.match(r"from[ \t]*\Z", line_before) and re.match(r"import\b", stripped_after):
+    if re.match(r"(?:lazy[ \t]+)?from[ \t]*\Z", line_before) and re.match(r"import\b", stripped_after):
         return ("expected a module after 'from'", len(original) - len(stripped_after))
 
     # a parameter without a name, as in 'def f(: int)', or a parameter's ':' without a type annotation, as in 'def f(x: )'
@@ -1116,11 +1139,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             return ("expected a parameter before ':'", colon_loc)
     if re.search(r"[^:]:\Z", stripped_before) and re.match(r"[,)]", stripped_after):
         open_index = unclosed_bracket(original, endpoint)
-        if open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index]):
+        if open_index is not None and original[open_index] == "(" and (def_header_re.search(original[:open_index]) or is_case_data_variant(original, open_index)):
             return ("expected a type annotation after ':'", len(stripped_before) - 1)
 
     # 'from' without 'import', as in 'from typing List'
-    if re.match(r"from[ \t]+\.*[\w.]*[ \t]+\Z", line_before, re.U) and re.match(r"(?!import\b)[^\W\d]", stripped_after, re.U):
+    if re.match(r"(?:lazy[ \t]+)?from[ \t]+\.*[\w.]*[ \t]+\Z", line_before, re.U) and re.match(r"(?!import\b)[^\W\d]", stripped_after, re.U):
         return ("expected 'import' after the module in 'from ... import ...'", len(original) - len(stripped_after))
 
     # 'addpattern' or 'copyclosure' without 'def', as in 'addpattern f(0) = 1'
