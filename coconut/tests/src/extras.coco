@@ -2083,6 +2083,12 @@ def f[T](x):
     assert len(collected) == 1 and "found undefined name '_' (for a function of its argument, use an implicit lambda, as in '=> _ * 2')" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("_ * 2", "=> _ * 2"), collected
     with collect_warnings() as collected:
+        parse("xs = [3, 1]\nxs |> .sort()\nys = xs |> .sort()\nxs |> .sort() |> print\nxs |>= .reverse()\nif xs: xs |> .reverse()\n")
+    assert len(collected) == 3, collected
+    assert "'.sort()' sorts the object in place and returns None, so the pipeline's value is None (use 'sorted' to get a sorted copy instead)" in collected[0].bare_message, collected
+    assert "so the rest of the pipeline is None" in collected[1].bare_message, collected
+    assert "'.reverse()' reverses the object in place and returns None, so the pipeline's value is None (use 'reversed' to get a reversed copy instead)" in collected[2].bare_message, collected
+    with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected
     with collect_warnings() as collected:

@@ -624,6 +624,12 @@ other_language_constants = {
 }
 
 # deprecated Coconut built-ins (which --strict disables) and what to use instead
+# methods that change their object in place and return None, with what returns a changed copy instead
+in_place_method_alternatives = {
+    "sort": "sorted",
+    "reverse": "reversed",
+}
+
 deprecated_builtin_replacements = {
     "of": "call",
     "parallel_map": "process_map",

@@ -106,6 +106,7 @@ from coconut.constants import (
     other_language_constants,
     deprecated_builtin_replacements,
     deprecated_builtin_aliases,
+    in_place_method_alternatives,
     generated_file_comment,
     generated_file_from_source_comment,
     early_passthrough_wrapper,
@@ -4760,6 +4761,24 @@ else:
             self.check_pipe_into_call(loc, func, composed=True)
         return compose_expr_handle(tokens)
 
+    def warn_in_place_method_pipe(self, original, loc, method, what_gets_none):
+        """Warn about piping into a method that changes its object in place and returns None, like '.sort()', where
+        what_gets_none (e.g. 'the rest of the pipeline') gets that None."""
+        method_match = re.compile(r"\.[ \t]*" + method + r"[ \t]*\(").search(original, loc)
+        self.strict_err_or_warn(
+            "'.{method}()' {what} in place and returns None, so {what_gets_none} is None (use '{alternative}' to get a {adjective} copy instead)".format(
+                method=method,
+                what="sorts the object" if method == "sort" else "reverses the object",
+                what_gets_none=what_gets_none,
+                alternative=in_place_method_alternatives[method],
+                adjective="sorted" if method == "sort" else "reversed",
+            ),
+            original,
+            method_match.start() if method_match else loc,
+            noqa_able=True,
+            endpoint=method_match.end() - 1 if method_match else None,
+        )
+
     def pipe_expr_handle(self, original, loc, tokens):
         """Process pipes, checking their operands for ?? expressions."""
         self.check_none_coalesce_operands(original, tokens)
@@ -4767,8 +4786,12 @@ else:
 
     def pipe_handle(self, original, loc, tokens, **kwargs):
         """Process pipe calls."""
-        self.internal_assert(set(kwargs) <= set(("top",)), original, loc, "unknown pipe_handle keyword arguments", kwargs)
+        self.internal_assert(set(kwargs) <= set(("top", "outer", "value_used")), original, loc, "unknown pipe_handle keyword arguments", kwargs)
         top = kwargs.get("top", True)
+        # (whether this is the whole pipeline, rather than the part of it before its last item, and if so, whether
+        #  its value is used, as in 'ys = xs |> f' or 'xs |>= f', rather than it being an expression statement)
+        outer = kwargs.get("outer", True)
+        value_used = kwargs.get("value_used", None)
         if len(tokens) == 1:
             item = tokens.pop()
             if not top:  # defer to other pipe_handle call
@@ -4810,18 +4833,18 @@ else:
 
             if direction == "backwards":
                 # for backwards pipes, we just reuse the machinery for forwards pipes
-                inner_item = self.pipe_handle(original, loc, tokens, top=False)
+                inner_item = self.pipe_handle(original, loc, tokens, top=False, outer=False)
                 if isinstance(inner_item, str):
                     inner_item = [inner_item]  # artificial pipe item
-                return self.pipe_handle(original, loc, [item, "|" + ("?" if none_aware else "") + star_str + ">", inner_item])
+                return self.pipe_handle(original, loc, [item, "|" + ("?" if none_aware else "") + star_str + ">", inner_item], outer=outer, value_used=value_used)
 
             elif none_aware:
                 return self.none_aware_code(
                     loc,
-                    self.pipe_handle(original, loc, tokens),
+                    self.pipe_handle(original, loc, tokens, outer=False),
                     lambda first_ref, ref: "(None if {first_ref} is None else {pipe})".format(
                         first_ref=first_ref,
-                        pipe=self.pipe_handle(original, loc, [[ref], "|" + star_str + ">", item]),
+                        pipe=self.pipe_handle(original, loc, [[ref], "|" + star_str + ">", item], outer=outer, value_used=value_used),
                     ),
                     "in a None-coalescing pipe",
                 )
@@ -4855,7 +4878,15 @@ else:
                         updates.append(self.pipe_item_split(original, loc, prev_item)[1])
                     updates.reverse()
 
-                subexpr = self.pipe_handle(original, loc, tokens)
+                subexpr = self.pipe_handle(original, loc, tokens, outer=False)
+
+                # (piping into a method that changes its object in place and returns None, as in 'xs |> .sort() |> f'
+                #  or 'ys = xs |> .sort()', where the rest of the pipeline or the assignment gets None)
+                if name == "attrgetter" and split_item[0] in in_place_method_alternatives and split_item[1] is not None and not stars:
+                    if not outer:
+                        self.warn_in_place_method_pipe(original, loc, split_item[0], "the rest of the pipeline")
+                    elif value_used or value_used is None and re.search(r"(?:(?<![=!<>:+\-*/%@&|^~])=|(?<![\w.])return|[(\[{,])[ \t]*\Z", original[:loc]):
+                        self.warn_in_place_method_pipe(original, loc, split_item[0], "the pipeline's value")
 
                 if name == "expr":
                     func, = split_item
@@ -5386,7 +5417,7 @@ while True:
         if "pipe" in augassign:
             pipe_op, partial_item = augassign
             pipe_tokens = [ParseResults([name], name="expr"), pipe_op, partial_item]
-            return name + " = " + self.pipe_handle(original, loc, pipe_tokens)
+            return name + " = " + self.pipe_handle(original, loc, pipe_tokens, value_used=True)
 
         self.internal_assert("simple" in augassign, original, loc, "invalid augmented assignment rhs tokens", augassign)
         op, item = augassign
