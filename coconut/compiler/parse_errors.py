@@ -110,6 +110,9 @@ hard_keywords = (
 hard_keyword_at_end_re = re.compile(r"(?:^|[(,]|[^\w.])(" + "|".join(hard_keywords) + r")[ \t]*\Z", re.U)
 hard_keyword_assign_re = re.compile(r"(" + "|".join(hard_keywords) + r")[ \t]*=(?!=)")
 doubled_keyword_re = re.compile(r"(?<![\w.])(" + "|".join(k for k in hard_keywords if k != "not") + r")[ \t]+(\1)\b", re.U)
+# operators that can't appear twice in a row (unlike '-' in '- -x', ':' in 'xs[: :2]', '->' in 'a -> -> b', or '.' in
+#  the section '(obj . .)'), other than binary operators like '==', which get 'expected an expression between ...'
+doubled_op_re = re.compile(r"(?<![-+*/%@&|^~<>=!.:$?\d])(\.\.\.|\*\*|\*|@|:=|\.)[ \t]+(\1)(?![-+*/%@&|^~<>=!.:$?\d)\]},])")
 
 # keywords that can't start an expression (unlike not, lambda, await, and yield)
 non_expr_keywords = tuple(k for k in hard_keywords if k not in ("not", "lambda", "await", "yield", "async"))
@@ -936,9 +939,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     stripped_before = before.rstrip(" \t\x0c")
     stripped_after = after.lstrip(" \t\x0c")
 
-    # a keyword typed twice, as in 'from from typing import List' or 'assert assert x'
-    #  (except 'not', since 'not not x' is fine)
+    # a keyword typed twice, as in 'from from typing import List' or 'assert assert x' (except 'not', since 'not not x'
+    #  is fine)
     doubled_match = doubled_keyword_re.search(strip_comment(full_line))
+    #  (or an operator typed twice, as in 'PI * * r ** 2' or 'self. .x', though not the dots of 'from . . import x')
+    if not doubled_match and not re.match(r"from\b", strip_line(full_line)):
+        doubled_match = doubled_op_re.search(strip_comment(full_line))
     if doubled_match:
         return (
             "'" + doubled_match.group(1) + "' appears twice in a row",
