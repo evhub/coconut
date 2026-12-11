@@ -2388,7 +2388,7 @@ class Grammar(object):
         match_number_sign = neg_minus | plus.suppress()
         complex_number = condense(Optional(match_number_sign) + number + (plus | sub_minus) + Optional(match_number_sign) + imag_num)
         match_const = condense(
-            (eq | match_check_equals).suppress() + negable_atom_item
+            (eq.suppress() | match_check_equals) + negable_atom_item
             | string_atom
             | complex_number
             | Optional(match_number_sign) + number

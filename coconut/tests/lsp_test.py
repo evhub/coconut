@@ -308,6 +308,7 @@ def test_suggested_fix_code_actions(client, project):
         ("elsif_fix.coco", "x = 1\nif x:\n    pass\nelsif x:\n    pass\n", "x = 1\nif x:\n    pass\nelif x:\n    pass\n"),
         ("and_fix.coco", "a = b = 1\nc = a&&b\n", "a = b = 1\nc = a and b\n"),
         ("not_fix.coco", "a = 1\nb = a != 2 and !a\n", "a = 1\nb = a != 2 and not a\n"),
+        ("deprecated_fix.coco", "s = f{}\n", "s = fs{}\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]

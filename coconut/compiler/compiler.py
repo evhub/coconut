@@ -1278,7 +1278,7 @@ class Compiler(Grammar, pickleable_obj):
         cls.subscript_star <<= cls.subscript_star_ref
         cls.subscriptlist <<= attach(cls.subscriptlist_ref, cls.method("subscriptlist_handle"))
 
-        # these checking handlers need to be greedy since they can be suppressed
+        # these checking handlers need to be greedy since they drop what they check
         cls.match_check_equals <<= attach(cls.match_check_equals_ref, cls.method("match_check_equals_check"), greedy=True)
 
     def copy_skips(self):
@@ -4037,7 +4037,13 @@ else:
                 elif arg[1] == "=":
                     kwd_args.append(arg[0] + "=" + arg[0])
                 elif arg[0] == "...":
-                    self.strict_err_or_warn("'...={name}' shorthand is deprecated, use '{name}=' shorthand instead".format(name=arg[1]), original, loc, noqa_able=True)
+                    self.strict_err_or_warn(
+                        "'...={name}' shorthand is deprecated, use '{name}=' shorthand instead".format(name=arg[1]),
+                        original,
+                        loc,
+                        noqa_able=True,
+                        suggestion=("...=" + arg[1], arg[1] + "="),
+                    )
                     kwd_args.append(arg[1] + "=" + arg[1])
                 else:
                     kwd_args.append(argstr)
@@ -5868,7 +5874,13 @@ __slots__ = ()
             if item == "=":
                 item = name
             elif name == "...":
-                self.strict_err_or_warn("'...={item}' shorthand is deprecated, use '{item}=' shorthand instead".format(item=item), original, loc, noqa_able=True)
+                self.strict_err_or_warn(
+                    "'...={item}' shorthand is deprecated, use '{item}=' shorthand instead".format(item=item),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    suggestion=("...=" + item, item + "=") if re.match(r"[^\W\d]\w*\Z", item, re.U) else None,
+                )
                 if item.startswith(lazy_get_func + "(") and item.endswith(")"):
                     name = item[len(lazy_get_func) + 1:-1]
                 else:
@@ -6566,7 +6578,7 @@ def {name}({match_func_paramdef}):
                 return "_coconut.set()"
             elif set_type in ("f", "fs"):
                 if set_type == "f":
-                    self.strict_err_or_warn("'f{}' as an empty frozenset is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead)", original, loc, noqa_able=True)
+                    self.strict_err_or_warn("'f{}' as an empty frozenset is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead)", original, loc, noqa_able=True, suggestion=("f{}", "fs{}"))
                 return "_coconut.frozenset()"
             elif set_type == "m":
                 return "_coconut_multiset()"
@@ -8202,11 +8214,20 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
 
         if bound_op is not None:
             self.internal_assert(bound_op_type in ("bound", "constraint"), original, loc, "invalid type_param bound_op", bound_op)
+            styled_bound_op = "<:" if bound_op_type == "bound" else ":"
+            # (spaced as in 'T <: int' and 'T: (int, str)')
+            if styled_bound_op == ":":
+                bound_op_suggestion = (name + " " + bound_op, name + ":")
+            elif bound_op == ":":
+                bound_op_suggestion = (name + ":", name + " <:")
+            else:
+                bound_op_suggestion = (bound_op, styled_bound_op)
             if bound_op == "<=":
                 self.strict_err_or_warn(
                     "use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator is deprecated (Coconut style is to use '<:' for bounds and ':' for constaints)",
                     original,
                     loc,
+                    suggestion=bound_op_suggestion,
                 )
             else:
                 self.internal_assert(bound_op in (":", "<:"), original, loc, "invalid type_param bound_op", bound_op)
@@ -8215,6 +8236,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                         "found use of " + repr(bound_op) + " as a type parameter " + bound_op_type + " declaration operator (Coconut style is to use '<:' for bounds and ':' for constaints)",
                         original,
                         loc,
+                        suggestion=bound_op_suggestion,
                     )
 
         # on >= 3.12, return a type param
@@ -8971,7 +8993,7 @@ else:
 # CHECKING HANDLERS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True):
+    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True, suggestion=None):
         """Check that syntax meets --strict requirements."""
         self.internal_assert(len(tokens) == 1, original, loc, "invalid " + name + " tokens", tokens)
         if noqa_able and self.has_noqa_comment(original, loc):
@@ -8979,8 +9001,8 @@ else:
         message = "found " + name
         if noqa_able:
             message += " (add '# NOQA' to suppress)"
+        kwargs = {"suggestion": suggestion}
         if self.strict:
-            kwargs = {}
             if only_warn:
                 if not always_warn:
                     kwargs["extra"] = "remove --strict to dismiss"
@@ -8990,7 +9012,7 @@ else:
                     kwargs["extra"] = "remove --strict to downgrade to a warning"
                 return self.raise_or_wrap_error(CoconutStyleError, message, original, loc, **kwargs)
         elif always_warn:
-            self.syntax_warning(message, original, loc)
+            self.syntax_warning(message, original, loc, **kwargs)
         return tokens[0]
 
     def lambdef_check(self, original, loc, tokens):
@@ -9008,11 +9030,18 @@ else:
 
     def match_dotted_name_const_check(self, original, loc, tokens):
         """Check for Python-3.10-style implicit dotted name match check."""
-        return self.check_strict("Python-3.10-style dotted name in pattern-matching (Coconut style is to use '=={name}' not '{name}')".format(name=tokens[0]), original, loc, tokens)
+        return self.check_strict(
+            "Python-3.10-style dotted name in pattern-matching (Coconut style is to use '=={name}' not '{name}')".format(name=tokens[0]),
+            original,
+            loc,
+            tokens,
+            suggestion=(tokens[0], "==" + tokens[0]),
+        )
 
     def match_check_equals_check(self, original, loc, tokens):
-        """Check for old-style =item in pattern-matching."""
-        return self.check_strict("deprecated equality-checking '=...' pattern; use '==...' instead", original, loc, tokens, always_warn=True)
+        """Check for old-style =item in pattern-matching (dropping the '=', but keeping the error in --strict mode)."""
+        checked = self.check_strict("deprecated equality-checking '=...' pattern; use '==...' instead", original, loc, tokens, always_warn=True, suggestion=("=", "=="))
+        return "" if checked == tokens[0] else checked
 
     def partial_op_item_handle(self, original, loc, tokens):
         """Handle operator function implicit partials."""

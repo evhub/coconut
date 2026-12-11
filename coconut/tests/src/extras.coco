@@ -1485,6 +1485,21 @@ def f[T](x):
         suggestion_err = error_of(bad_code)
         assert suggestion_err.suggestion == suggestion, (bad_code, suggestion_err.suggestion)
         assert pickle.loads(pickle.dumps(suggestion_err)).suggestion == suggestion
+    #  (as do warnings, like those for deprecated syntax)
+    for deprecated_code, suggestion in (
+        ("y = 1\nz = dict(...=y)\n", ("...=y", "y=")),
+        ("s = f{}\n", ("f{}", "fs{}")),
+        ("x = 1\nmatch x:\n    case =x:\n        pass\n", ("=", "==")),
+        ("def f[T <= int](x: T) = x\n", ("<=", "<:")),
+        ("def f[T <= (int, str)](x: T) = x\n", ("T <=", "T:")),
+    ):
+        with collect_warnings() as collected:
+            parse(deprecated_code)
+        assert [warn.suggestion for warn in collected] == [suggestion], (deprecated_code, collected)
+    assert error_of("# coconut: --strict\ndef f[T: int](x: T) = x\n").suggestion == ("T:", "T <:")
+    # (and --strict makes the deprecated '=x' pattern an error, rather than dropping the warning about it)
+    assert error_of("# coconut: --strict\nx = 1\nmatch x:\n    case =x:\n        pass\n").suggestion == ("=", "==")
+    assert parse("# coconut: --strict\nx = 1\nmatch x:\n    case =x:  # NOQA\n        pass\n")
     # tabs are expanded in error messages, but not in locations
     assert error_of("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n").location == (2, 6, 2, 6)
     # the error starts on the first line of the multiline string

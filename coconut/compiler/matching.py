@@ -1187,7 +1187,7 @@ if {assign_to} is _coconut_sentinel:
 
         # handle set letter
         if letter == "f" and not match and star is None:
-            self.comp.strict_err_or_warn("'f{}' as an empty frozenset pattern is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead)", self.original, self.loc, noqa_able=True)
+            self.comp.strict_err_or_warn("'f{}' as an empty frozenset pattern is deprecated, since f{k: v} is a frozendict (use 'fs{}' instead)", self.original, self.loc, noqa_able=True, suggestion=("f{}", "fs{}"))
         if letter == "s":
             self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Set)")
         elif letter in ("f", "fs"):
