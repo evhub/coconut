@@ -187,6 +187,70 @@ def _reanchor_on_quoted_name(diag, source_lines):
         diag["tags"] = [TAG_UNNECESSARY]
 
 
+# characters of operators, which, like word characters, can't be next to a replaced operator without changing it
+_operator_chars = "!%&*+-/<=>@^|~"
+
+
+def _joins(left, right):
+    """Whether the characters left and right are part of the same word or operator."""
+    if not left or not right:
+        return False
+    if re.match(r"\w\w\Z", left + right, re.U):
+        return True
+    return left in _operator_chars and right in _operator_chars
+
+
+def _shown_fix_text(text, max_len=40):
+    """Show the text of a fix on one line, shortened if it's long."""
+    text = re.sub(r"\s*\n\s*", " ", text)
+    return text if len(text) <= max_len else text[:max_len - 3] + "..."
+
+
+def _suggestion_fix(suggestion, source_lines, rng):
+    """Turn a compiler error's suggestion (old, new), a replacement of the text old at or near the error with new,
+    into {"title": ..., "range": ..., "newText": ...} for a quick fix, using the occurrence of old (as a whole word
+    or operator) on the error's lines closest to where the error starts, or None if there isn't one."""
+    old, new = suggestion
+    if not old or not source_lines:
+        return None
+    last_line = len(source_lines) - 1
+    first = max(0, min(rng["start"]["line"], last_line))
+    last = max(first, min(rng["end"]["line"] + old.count("\n"), last_line))
+    text = "\n".join(source_lines[first:last + 1])
+    target = rng["start"]["character"]
+    best = None
+    start = text.find(old)
+    while start != -1:
+        end = start + len(old)
+        before = text[start - 1] if start else ""
+        after = text[end] if end < len(text) else ""
+        if not _joins(before, old[0]) and not _joins(old[-1], after):
+            if best is None or abs(start - target) < abs(best - target):
+                best = start
+        start = text.find(old, start + 1)
+    if best is None:
+        return None
+    end = best + len(old)
+    before = text[best - 1] if best else ""
+    after = text[end] if end < len(text) else ""
+    # (keeping words apart, as in 'a&&b' -> 'a and b')
+    if re.match(r"\w", new, re.U) and (re.match(r"\w", before, re.U) or before and before in ")]}'\""):
+        new = " " + new
+    if re.search(r"\w\Z", new, re.U) and (re.match(r"\w", after, re.U) or after and after in "([{'\""):
+        new += " "
+
+    def position(index):
+        line_offset = text.count("\n", 0, index)
+        return first + line_offset, index - (text.rfind("\n", 0, index) + 1)
+
+    (start_line, start_col), (end_line, end_col) = position(best), position(end)
+    return {
+        "title": "Replace '{old}' with '{new}'".format(old=_shown_fix_text(old), new=_shown_fix_text(new.strip())),
+        "range": make_range(start_line, start_col, end_line, end_col),
+        "newText": new,
+    }
+
+
 def _err_to_diagnostic(err, source_lines, severity):
     from coconut.exceptions import CoconutSyntaxError
     name = type(err).__name__
@@ -203,8 +267,16 @@ def _err_to_diagnostic(err, source_lines, severity):
     _reanchor_on_quoted_name(diag, source_lines)
     if "deprecated" in diag["message"].lower():
         diag["tags"] = [TAG_DEPRECATED]
+    data = {}
     if "NOQA" in diag["message"]:
-        diag["data"] = {"noqa": True}
+        data["noqa"] = True
+    suggestion = getattr(err, "suggestion", None)
+    if suggestion is not None:
+        fix = _suggestion_fix(suggestion, source_lines, diag["range"])
+        if fix is not None:
+            data["fix"] = fix
+    if data:
+        diag["data"] = data
     return diag
 
 

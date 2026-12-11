@@ -804,6 +804,16 @@ class CoconutLanguageServer(object):
                 action = remove_import_action(doc.uri, lines, line, (unused.group(1) or unused.group(2)), diag)
                 if action is not None:
                     actions.append(action)
+            # (the replacement that the compiler suggests)
+            fix = (diag.get("data") or {}).get("fix")
+            if fix:
+                actions.append({
+                    "title": fix["title"],
+                    "kind": "quickfix",
+                    "diagnostics": [diag],
+                    "isPreferred": True,
+                    "edit": {"changes": {doc.uri: [{"range": fix["range"], "newText": fix["newText"]}]}},
+                })
             if (diag.get("data") or {}).get("noqa") or "NOQA" in message:
                 if "NOQA" not in text:
                     end = len(text)

@@ -1709,8 +1709,11 @@ class Compiler(Grammar, pickleable_obj):
         """Whether to backport Python 3.14's lazy annotations (rather than leaving them as strings or evaluating them eagerly)."""
         return self.target_info < (3, 14) and not self.no_wrap and not self.explicit_future_annotations
 
-    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, **kwargs):
-        """Generate an error of the specified type."""
+    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, **kwargs):
+        """Generate an error of the specified type.
+
+        suggestion, if given, is (old, new), a replacement of the text old at or near the error with new that fixes it
+        (offered by editors as a quick fix)."""
         logger.log_loc("raw_loc", original, loc)
         logger.log_loc("raw_endpoint", original, endpoint)
         raw_loc = loc
@@ -1751,7 +1754,9 @@ class Compiler(Grammar, pickleable_obj):
         if include_causes and message is None and highest_parse_loc is not None:
             diagnosis = self.diagnose_parse_err(original, max(raw_loc, highest_parse_loc))
             if diagnosis is not None:
-                message, diagnosis_loc = diagnosis
+                message, diagnosis_loc, diagnosis_suggestion = diagnosis
+                if diagnosis_suggestion is not None:
+                    suggestion = tuple(self.reformat(text, ignore_errors=True) for text in diagnosis_suggestion)
                 include_causes = False
                 # point at the line the error is about
                 if diagnosis_loc is not None:
@@ -1830,6 +1835,8 @@ class Compiler(Grammar, pickleable_obj):
             max_err_msg_lines=2 if use_startpoint else None,
         )
         err.location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
+        if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
+            err.suggestion = tuple(suggestion)
         return err
 
     def get_err_location(self, snippet, loc_in_snip, endpt_in_snip, ln):
@@ -4214,6 +4221,13 @@ else:
     def warn_pipe_into_call(self, original, loc, name, call, composed=False):
         """Warn about a pipe into a call of a built-in with too few arguments, like xs |> map(f),
         or, if composed, a composition of one, like map(f) ..> list."""
+        # (fixed by replacing the call as it's written, or, if it spans several lines, by adding the '$')
+        if not call.split("(", 1)[1][:-1].strip():
+            suggestion = (call, name)
+        elif "\n" in call:
+            suggestion = (name + "(", name + "$(")
+        else:
+            suggestion = (call, name + "$" + call[len(name):])
         # (on one line, for calls that span several)
         call = re.sub(r"([(\[{]) | ([)\]}])", r"\1\2", re.sub(r"\s*\n\s*", " ", call))
         args = call.split("(", 1)[1][:-1]
@@ -4235,6 +4249,7 @@ else:
             loc,
             noqa_able=True,
             endpoint=False,
+            suggestion=suggestion,
         )
 
     def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False):

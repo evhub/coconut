@@ -300,6 +300,31 @@ def test_lint_diagnostics(client, project):
         assert any(a["title"] == "Suppress with # NOQA" for a in actions)
 
 
+def test_suggested_fix_code_actions(client, project):
+    # quick fixes that make the changes Coconut's errors and warnings suggest
+    for name, text, fixed in (
+        ("pipe_fix.coco", "xs = [1]\nys = xs |> map(str) |> list\n", "xs = [1]\nys = xs |> map$(str) |> list\n"),
+        ("multiline_pipe_fix.coco", "xs = [1]\nys = xs |> map(\n    str,\n) |> list\n", "xs = [1]\nys = xs |> map$(\n    str,\n) |> list\n"),
+        ("elsif_fix.coco", "x = 1\nif x:\n    pass\nelsif x:\n    pass\n", "x = 1\nif x:\n    pass\nelif x:\n    pass\n"),
+        ("and_fix.coco", "a = b = 1\nc = a&&b\n", "a = b = 1\nc = a and b\n"),
+        ("not_fix.coco", "a = 1\nb = a != 2 and !a\n", "a = 1\nb = a != 2 and not a\n"),
+    ):
+        uri = client.open(os.path.join(project, name), text)
+        diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
+        assert len(diags) == 1, (name, client.diagnostics(uri))
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags},
+        })
+        fixes = [a for a in actions if a.get("isPreferred") and a["title"].startswith("Replace ")]
+        assert len(fixes) == 1, (name, actions)
+        assert apply_edits(text, fixes[0]["edit"]["changes"][uri]) == fixed, name
+    # (but only where what the fix replaces is there as a whole word or operator)
+    from coconut.lsp.compiler import _suggestion_fix
+    assert _suggestion_fix(("fn", "def"), ["fns = 1"], rng(0, 0, 0, 1)) is None
+    assert _suggestion_fix(("!", "not"), ["y = a != b"], rng(0, 0, 0, 1)) is None
+    assert _suggestion_fix(("!", "not"), ["y = a != b or !c"], rng(0, 0, 0, 1))["range"] == rng(0, 14, 0, 15)
+
+
 def test_hover_user_function(client, main_uri):
     result = client.request("textDocument/hover", {"textDocument": td(main_uri), "position": pos(MAIN, 13, "norm")})
     assert "norm" in result["contents"]["value"]
@@ -924,6 +949,11 @@ def test_cli_check(coco_file, tmp_path):
     assert code == 1
     data = json.loads(out)
     assert data["files_checked"] == 1 and data["diagnostics"][0]["severity"] == "error"
+    # (with the replacements that Coconut suggests)
+    bad.write_text("x = 1\nif x:\n    pass\nelsif x:\n    pass\n")
+    code, out, err = run_cli("check", str(bad), "--json")
+    assert code == 1
+    assert json.loads(out)["diagnostics"][0]["fix"] == {"line": 4, "column": 1, "end_line": 4, "end_column": 6, "replacement": "elif"}
 
 
 def test_cli_check_pure(tmp_path):

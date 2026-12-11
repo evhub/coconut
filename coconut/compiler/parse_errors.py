@@ -448,9 +448,10 @@ def missing_operand_message(text):
 def diagnose_parse_error(original, endpoint, get_ln):
     """Say what's likely wrong when parsing the processed source original got no further than endpoint.
 
-    Returns (message, loc), where loc is where the error should point (or None to keep pointing
-    where the parser failed), or None if nothing in particular looks wrong. get_ln converts an
-    index into original into a line number for messages.
+    Returns (message, loc, suggestion), where loc is where the error should point (or None to keep
+    pointing where the parser failed) and suggestion is (old, new), a replacement of the text old at or
+    near the error with new that fixes it (or None), or returns None if nothing in particular looks
+    wrong. get_ln converts an index into original into a line number for messages.
     """
     line_start, line_end = line_bounds(original, endpoint)
     full_line = original[line_start:line_end]
@@ -460,12 +461,13 @@ def diagnose_parse_error(original, endpoint, get_ln):
     message = diagnose_parse_error_message(original, endpoint, get_ln)
     if message is None:
         return None
-    message, about_line = message
-    return message, line_loc if about_line else None
+    message, about_line, suggestion = message if len(message) == 3 else message + (None,)
+    return message, line_loc if about_line else None, suggestion
 
 
 def diagnose_parse_error_message(original, endpoint, get_ln):
-    """Get (message, whether the message is about the line as a whole) for diagnose_parse_error, or None."""
+    """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
+    for diagnose_parse_error, or None."""
     before = original[:endpoint]
     after = original[endpoint:]
     line_start, line_end = line_bounds(original, endpoint)
@@ -492,22 +494,24 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # operators from other languages
     if stripped_before.endswith("&") and after.startswith("&"):
-        return ("use 'and' instead of '&&'", False)
+        return ("use 'and' instead of '&&'", False, ("&&", "and"))
     if stripped_before.endswith("|") and after.startswith("|"):
-        return ("use 'or' instead of '||'", False)
+        return ("use 'or' instead of '||'", False, ("||", "or"))
     if re.match(r"![\w(]", stripped_after, re.U) and (not line_before.strip() or prefix_position_re.search(stripped_before)):
-        return ("use 'not' instead of '!'", False)
+        return ("use 'not' instead of '!'", False, ("!", "not"))
     if stripped_before.endswith("==") and after.startswith("="):
-        return ("use '==' (or 'is') instead of '==='", False)
+        return ("use '==' (or 'is') instead of '==='", False, ("===", "=="))
     if before.endswith("<") and after.startswith(">") and not before.endswith("<<"):
-        return ("use '!=' instead of '<>'", False)
+        return ("use '!=' instead of '<>'", False, ("<>", "!="))
     incdec_match = incdec_re.search(stripped_before)
     if incdec_match and no_operand_re.match(after):
-        target = incdec_match.group(1) if incdec_match.group(1)[0] not in ")]" else "x"
         op = incdec_match.group(2)[0]
-        return ("use '" + target + " " + op + "= 1' instead of '" + target + op + op + "'", False)
+        if incdec_match.group(1)[0] in ")]":
+            return ("use 'x " + op + "= 1' instead of 'x" + op + op + "'", False)
+        target = incdec_match.group(1)
+        return ("use '" + target + " " + op + "= 1' instead of '" + target + op + op + "'", False, (target + op + op, target + " " + op + "= 1"))
     if re.search(r"(?:^|[^\w])else[ \t]+\Z", line_before, re.U) and re.match(r"if\b", stripped_after):
-        return ("use 'elif' instead of 'else if'", False)
+        return ("use 'elif' instead of 'else if'", False, ("else if", "elif"))
     if c_conditional_re.search(full_line):
         return (c_conditional_message, False)
     if stripped_after.startswith(("->", "=>")) and re.search(r"\blambda\b(?!.*:)", line_before):
@@ -518,7 +522,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if funcdef_match:
         params_close = closing_bracket(line_text, funcdef_match.end(), len(line_text))
         if params_close is not None and arrow_after_params_re.match(line_text, params_close + 1):
-            return ("use '=' instead of '=>' in an assignment function ('def " + funcdef_match.group(1) + "(...) = ...')", False)
+            return ("use '=' instead of '=>' in an assignment function ('def " + funcdef_match.group(1) + "(...) = ...')", False, ("=>", "="))
     section = unparenthesized_section(strip_comment(line_text))
     if section is not None:
         return ("an operator implicit partial needs its own parentheses (" + quoted_section(section) + ")", False)
@@ -570,7 +574,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         first_word = first_word_match.group(1)
         replacement, rest_re = other_language_statement_keywords[first_word]
         if rest_re.match(line_code, len(first_word)):
-            return ("use '" + replacement + "' instead of '" + first_word + "'", False)
+            # (except that 'catch e:' would become 'except e:', which catches e rather than naming the exception e)
+            return ("use '" + replacement + "' instead of '" + first_word + "'", False, None if first_word == "catch" else (first_word, replacement))
     declaration_match = declaration_re.match(line_code)
     if declaration_match:
         kwd, name = declaration_match.groups()
@@ -582,7 +587,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         names, module = import_from_match.groups()
         if names.startswith("{") and names.endswith("}"):
             names = names[1:-1].strip()
-        return ("use 'from " + module + " import " + names + "' instead of 'import ... from ...'", False)
+        return ("use 'from " + module + " import " + names + "' instead of 'import ... from ...'", False, (import_from_match.group(0).rstrip(), "from " + module + " import " + names))
     if c_for_re.match(line_code):
         return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
     if brace_block_re.match(line_code):
@@ -605,7 +610,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             )
             close = [kwd for ratio, _, kwd in scored if ratio >= min_keyword_similarity][:2]
             if close:
-                return ("did you mean " + " or ".join("'" + kwd + "'" for kwd in close) + "?", False)
+                return ("did you mean " + " or ".join("'" + kwd + "'" for kwd in close) + "?", False, (first_word, close[0]) if len(close) == 1 else None)
 
     # strings in implicit function application
     if stripped_after.startswith(strwrapper):

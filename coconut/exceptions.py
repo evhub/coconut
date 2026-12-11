@@ -125,6 +125,10 @@ class CoconutSyntaxError(CoconutException):
         """The 0-based column of the end of the error in the original source, or None if unknown."""
         return None if self.location is None else self.location[3]
 
+    # (old, new): a replacement that fixes the error, of the text old at or near its location with new,
+    #  set by the compiler when it knows one (see Compiler.make_err); editors offer these as quick fixes
+    suggestion = None
+
     @property
     def bare_message(self):
         """The error message without its line number or source snippet."""
@@ -135,10 +139,15 @@ class CoconutSyntaxError(CoconutException):
         return self.message(**kwargs)
 
     def __reduce__(self):
-        """Get pickling information, including the error location."""
-        if self.location is None:
+        """Get pickling information, including the error location and suggested fix."""
+        state = {}
+        if self.location is not None:
+            state["location"] = self.location
+        if self.suggestion is not None:
+            state["suggestion"] = self.suggestion
+        if not state:
             return (self.__class__, self.args)
-        return (self.__class__, self.args, {"location": self.location})
+        return (self.__class__, self.args, state)
 
     point_to_endpoint = False
     max_err_msg_lines = default_max_err_msg_lines

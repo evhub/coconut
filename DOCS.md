@@ -743,7 +743,7 @@ Coconut includes a [language server](https://microsoft.github.io/language-server
 - completions (including while the line being typed doesn't compile yet) and signature help;
 - go to definition (including into other Coconut files, even ones that haven't been compiled), go to type definition, find references, highlighting of other uses of the name under the cursor, and rename;
 - document outlines and workspace symbol search;
-- quick fixes for removing unused imports and suppressing warnings with `# NOQA`; and
+- quick fixes for removing unused imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, or `elsif` to `elif`); and
 - [formatting](#formatting).
 
 To use it, install `coconut[lsp]` (the server itself runs on Python 3.8+; the extra installs [`jedi`](https://github.com/davidhalter/jedi) and `pyflakes` on Python 3.9+), then configure your editor to run `coconut --lsp` (or `python -m coconut.lsp`) as the language server for `.coco` files; the server communicates over stdio. The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut) and [Sublime Text package](https://packagecontrol.io/packages/Coconut) use it automatically. In Neovim:
@@ -6079,10 +6079,11 @@ If an error is encountered in a api function, a `CoconutException` instance may 
 Errors in the code being compiled raise a `CoconutSyntaxError` (a subclass of `CoconutException`, importable from `coconut.exceptions`), which has the following attributes describing where in the compiled source the error is:
 - `line`, `col`: the 0-based line and column of the start of the error,
 - `end_line`, `end_col`: the 0-based line and column of the end of the error,
-- `location`: all four of the above, as a tuple `(line, col, end_line, end_col)`, and
-- `bare_message`: the error message, without the line number and source snippet that `str(err)` includes.
+- `location`: all four of the above, as a tuple `(line, col, end_line, end_col)`,
+- `bare_message`: the error message, without the line number and source snippet that `str(err)` includes, and
+- `suggestion`: if the error suggests replacing something, as in `use 'elif' instead of 'elsif'`, the replacement as a tuple `(old, new)` of the text `old` at or near the error (as a whole word or operator) and the text `new` to replace it with (e.g. `("elsif", "elif")`), or else `None`.
 
-The location attributes are `None` if the location is unknown.
+The location attributes are `None` if the location is unknown. Warnings (`CoconutSyntaxWarning`, a subclass of `CoconutSyntaxError`, as collected by [`collect_warnings`](#collect_warnings)) have the same attributes.
 
 
 ### `coconut.builtins`

@@ -160,7 +160,7 @@ class Engine(object):
 
 def diag_to_json(path, diag):
     start, end = diag["range"]["start"], diag["range"]["end"]
-    return {
+    result = {
         "file": path,
         "line": start["line"] + 1,
         "column": start["character"] + 1,
@@ -171,6 +171,18 @@ def diag_to_json(path, diag):
         "code": diag.get("code"),
         "message": diag.get("message", ""),
     }
+    # (the replacement that the compiler suggests)
+    fix = (diag.get("data") or {}).get("fix")
+    if fix:
+        fix_start, fix_end = fix["range"]["start"], fix["range"]["end"]
+        result["fix"] = {
+            "line": fix_start["line"] + 1,
+            "column": fix_start["character"] + 1,
+            "end_line": fix_end["line"] + 1,
+            "end_column": fix_end["character"] + 1,
+            "replacement": fix["newText"],
+        }
+    return result
 
 
 def loc_to_json(loc):
