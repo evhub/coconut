@@ -582,6 +582,9 @@ duplicate type parameter 'T' (line 1)
     for bad_code, expected_ln in (
         ("match x:\n    case a b c:\n        pass", 2),
         ("if x:\n    pass\nelse y:\n    pass", 3),
+        # (including in brackets that span lines, past blank lines and comments in them)
+        ("x = foo(\n    # the first arg\n    a,\n\n    b c(),\n)", 5),
+        ("x = (\n\n    |> f\n)", 3),
     ):
         try:
             parse_with_state(bad_code)
@@ -1893,6 +1896,12 @@ def f[T](x):
     collected_locs = {warn.bare_message.split(" (")[0]: warn.location for warn in collected}
     assert collected_locs["found undefined name 'undefined_name'"] == (2, 8, 2, 8 + len("undefined_name")), collected_locs
     assert collected_locs["found unused import 'os'"][0] == 0, collected_locs
+    #  (including in brackets that span lines, past blank lines and comments in them)
+    with collect_warnings() as collected:
+        parse("x = print(\n    # the first arg\n    1,\n\n    undefined_name,\n)\n")
+    undefined_warning, = collected
+    assert undefined_warning.location == (4, 4, 4, 4 + len("undefined_name")), undefined_warning.location
+    assert "(line 5)" in str(undefined_warning), undefined_warning
     assert logger.collected_warnings is None
     with collect_warnings() as outer_collected:
         with collect_warnings() as inner_collected:

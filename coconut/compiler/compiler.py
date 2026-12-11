@@ -1904,12 +1904,23 @@ class Compiler(Grammar, pickleable_obj):
                 start_line_ind = check_ind
                 break
 
+        # the original line of each line of the snippet, which skips the blank lines and comments in brackets that
+        #  span lines, which aren't in the snippet
+        snippet_line_inds = [start_line_ind]
+        for snippet_line in snippet_lines[1:]:
+            line_ind = snippet_line_inds[-1] + 1
+            stripped_snippet_line = snippet_line.strip()
+            if stripped_snippet_line and not stripped_snippet_line.startswith("#"):
+                while line_ind < max_line_ind and (not self.original_lines[line_ind].strip() or self.original_lines[line_ind].lstrip().startswith("#")):
+                    line_ind += 1
+            snippet_line_inds.append(line_ind)
+
         def get_line_col(ind_in_snip):
             ind_in_snip = clip(ind_in_snip, 0, len(snippet))
             before = snippet[:ind_in_snip]
             line_offset = before.count("\n")
             col_in_snip = ind_in_snip - (before.rfind("\n") + 1)
-            line_ind = clip(start_line_ind + line_offset, 0, max_line_ind)
+            line_ind = clip(snippet_line_inds[line_offset], 0, max_line_ind)
             return line_ind, anchor_col(snippet_lines[line_offset], col_in_snip, self.original_lines[line_ind])
 
         line, col = get_line_col(loc_in_snip)
