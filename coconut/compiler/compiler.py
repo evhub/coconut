@@ -213,6 +213,7 @@ from coconut.compiler.parse_errors import (
 )
 from coconut.compiler.util import (
     defined_before_use,
+    isolated_packrat_cache,
     anchor_col,
     ExceptionNode,
     ComputationNode,
@@ -1793,8 +1794,9 @@ class Compiler(Grammar, pickleable_obj):
                         ln_is_loc_line = True
         # if parsing a statement that spans lines, like a match statement and its cases, failed after its first line,
         #  point at the line it failed on, rather than where the statement starts
-        if is_parse_err and startpoint is None and "\n" in original[loc:endpoint]:
-            endpt_line_start = original.rfind("\n", 0, endpoint) + 1
+        #  (including a line in brackets that span lines, which ind_proc separates with \x0c rather than \n)
+        if is_parse_err and startpoint is None and ("\n" in original[loc:endpoint] or "\x0c" in original[loc:endpoint]):
+            endpt_line_start = max(original.rfind("\n", 0, endpoint), original.rfind("\x0c", 0, endpoint)) + 1
             endpt_line_text_start = endpt_line_start + len(original[endpt_line_start:endpoint]) - len(original[endpt_line_start:endpoint].lstrip(default_whitespace_chars + "".join(indchars)))
             if endpt_line_text_start < endpoint:
                 loc = endpt_line_text_start
@@ -1804,11 +1806,14 @@ class Compiler(Grammar, pickleable_obj):
         if include_causes:
             self.internal_assert(extra is None, original, loc, "make_err cannot include causes with extra")
             causes = dictset()
-            for check_loc in dictset((loc, endpoint, startpoint)):
-                if check_loc is not None:
-                    cause = self.cached_try_parse("make_err", self.parse_err_msg, original[check_loc:], inner=True, cache_prefixes=True)
-                    if cause:
-                        causes.add(cause)
+            # (in their own packrat cache, since a check at the start of original would otherwise add entries for
+            #  original that, saved to the cache file, would make the next compile's error point past where it is)
+            with isolated_packrat_cache():
+                for check_loc in dictset((loc, endpoint, startpoint)):
+                    if check_loc is not None:
+                        cause = self.cached_try_parse("make_err", self.parse_err_msg, original[check_loc:], inner=True, cache_prefixes=True)
+                        if cause:
+                            causes.add(cause)
             if causes:
                 extra = "possible cause{s}: {causes}".format(
                     s="s" if len(causes) > 1 else "",

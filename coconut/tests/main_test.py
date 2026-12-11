@@ -2323,6 +2323,19 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
+    def test_parse_error_with_cache(self):
+        # compiling a file with a parse error in its first statement a second time (loading the parsing cache that
+        #  the first compile saved) should report the error in the same place
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "cached_parse_error.coco")
+            with univ_open(src_file, "w") as f:
+                f.write("value = (\n    if should_use_a() a\n    else if should_use_b() then b\n    else fallback\n)\n")
+            for _ in range(2):
+                call_coconut([src_file, "--no-write"], assert_output="(line 1 in 'cached_parse_error.coco')", assert_output_only_at_end=False, check_errors=False, expect_retcode=1)
+        finally:
+            shutil.rmtree(cache_dir)
+
     def test_no_infer_variance(self):
         # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --no-infer-variance
         variance_dir = tempfile.mkdtemp()

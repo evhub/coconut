@@ -644,6 +644,26 @@ def force_reset_packrat_cache():
 
 
 @contextmanager
+def isolated_packrat_cache():
+    """Give the parses in this context their own packrat cache, so that they leave the current one as it was.
+
+    In incremental mode, the current cache is saved to the cache file, where entries from parsing the file with a
+    different grammar (like the parse for an error's possible causes) would look like how far parsing the file got
+    the next time it's compiled."""
+    if not ParserElement._packratEnabled:
+        yield
+        return
+    old_cache = ParserElement.packrat_cache
+    old_cache_stats = ParserElement.packrat_cache_stats[:]
+    force_reset_packrat_cache()
+    try:
+        yield
+    finally:
+        ParserElement.packrat_cache = old_cache
+        ParserElement.packrat_cache_stats[:] = old_cache_stats
+
+
+@contextmanager
 def parsing_context(inner_parse=None):
     """Context to manage the packrat cache across parse calls."""
     current_cache_matters = (
