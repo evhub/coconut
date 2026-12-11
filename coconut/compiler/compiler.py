@@ -223,6 +223,7 @@ from coconut.compiler.parse_errors import (
     data_field_method,
     semicolon_ended_lambda,
     enclosing_method_self,
+    placeholder_lambda_arg,
     other_language_prints,
     elvis_message,
 )
@@ -9448,7 +9449,7 @@ else:
             and scope["all_vars"] is not None
             and name not in all_builtins
             and name not in unshadow_checked_builtins
-            and name != wildcard
+            and (name != wildcard or placeholder_lambda_arg(original, loc) is not None)
             and (expr_setnames_context is None or (
                 name not in expr_setnames_context["new_names"]
                 and name not in self.get_parent_expr_setnames()
@@ -9647,6 +9648,11 @@ else:
                 self_name=method_self,
             )
             suggestion = ("this", method_self)
+        # '_' in a partial application's argument, as in Scala's 'map$(_ * 2)', rather than in an implicit lambda
+        placeholder_arg = placeholder_lambda_arg(original, loc) if name == wildcard and suggestion is None else None
+        if placeholder_arg is not None:
+            message = "found undefined name '_' (for a function of its argument, use an implicit lambda, as in '=> {arg}')".format(arg=placeholder_arg)
+            suggestion = (placeholder_arg, "=> " + placeholder_arg)
         # a range from other languages, as in Scala's '1 to 10' or Kotlin's '0 until n'
         if name in ("to", "until") and suggestion is None and original.startswith(name, loc):
             range_atom = r"-?[\w.]+(?:\([^()\n]*\))?"

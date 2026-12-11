@@ -374,6 +374,7 @@ def test_suggested_fix_code_actions(client, project):
         ("to_range_fix.coco", "for x in 1 to 10:\n    pass\n", "for x in range(1, 11):\n    pass\n"),
         ("console_log_fix.coco", "console.log(1)\n", "print(1)\n"),
         ("placeholder_fix.coco", "g = pow(?, 2)\n", "g = pow$(?, 2)\n"),
+        ("scala_placeholder_fix.coco", "ys = [1] |> map$(_ * 2)\n", "ys = [1] |> map$(=> _ * 2)\n"),
         ("except_comma_fix.coco", "try:\n    pass\nexcept Exception, e:\n    pass\n", "try:\n    pass\nexcept Exception as e:\n    pass\n"),
         ("unary_section_fix.coco", "xs = [1]\nys = map((+ 1), xs)\n", "xs = [1]\nys = map((. + 1), xs)\n"),
         ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),

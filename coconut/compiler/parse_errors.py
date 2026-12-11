@@ -429,6 +429,27 @@ def enclosing_method_self(original, loc):
     return None
 
 
+def placeholder_lambda_arg(original, loc):
+    """If the '_' at loc is in an argument of a partial application that uses it in an expression, as in Scala's
+    'map$(_ * 2)', where an implicit lambda ('=> _ * 2') was likely meant, get that argument, or else None."""
+    if not original.startswith("_", loc) or re.match(r"\w", original[loc + 1:loc + 2]):
+        return None
+    open_index = unclosed_bracket(original, loc)
+    if open_index is None or original[open_index] != "(" or not original[:open_index].endswith("$"):
+        return None
+    close_index = closing_bracket(original, loc, len(original))
+    if close_index is None:
+        return None
+    top_args = top_level_text(original[open_index + 1:close_index])
+    arg_start = top_args.rfind(",", 0, loc - open_index - 1) + 1
+    arg_end = top_args.find(",", loc - open_index - 1)
+    arg = original[open_index + 1 + arg_start:open_index + 1 + (arg_end if arg_end >= 0 else len(top_args))].strip(" \t\x0c")
+    # (only an expression that uses '_', not just '_' or a lambda)
+    if arg == "_" or re.search(r"=>|->|(?<![\w.])lambda(?!\w)|[\x0c" + strwrapper + unwrapper + "]", arg) or re.match(r"[^\W\d]\w*[ \t]*=(?!=)", arg, re.U):
+        return None
+    return arg
+
+
 def semicolon_ended_lambda(original, loc, name):
     """If loc is just after a ';' that ends a lambda with a parameter named name, as in the last 'x' of
     'f = x => print(x); x', get the lambda's parameters and its '=>' (as in 'x =>'), or else None."""

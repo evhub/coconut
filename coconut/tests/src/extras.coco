@@ -2074,6 +2074,10 @@ def f[T](x):
     assert "found undefined name 'console' (to print, use 'print(...)')" in collected[2].bare_message, collected
     assert [w.suggestion for w in collected] == [("1 to 10", "range(1, 11)"), ("0 until n", "range(0, n)"), ("console.log", "print"), ("System.out.println", "print")], collected
     with collect_warnings() as collected:
+        parse("xs = [1]\nys = xs |> map$(_ * 2) |> filter$(=> _ > 0) |> map$(-> _ + 1) |> map$(pow$(_, 2))\n")
+    assert len(collected) == 1 and "found undefined name '_' (for a function of its argument, use an implicit lambda, as in '=> _ * 2')" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("_ * 2", "=> _ * 2"), collected
+    with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected
     with collect_warnings() as collected:
