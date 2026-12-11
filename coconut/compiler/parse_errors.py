@@ -89,6 +89,8 @@ statement_keywords = (
     "global", "nonlocal", "async", "await", "where", "operator",
 )
 min_keyword_similarity = 0.75
+# Coconut's other words that can start statements, which aren't misspellings of the above
+other_statement_words = ("final", "lazy", "type", "addpattern", "copyclosure", "cases")
 
 # the 'for ... in ...' of a comprehension
 comprehension_for_re = re.compile(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b", re.U)
@@ -170,6 +172,17 @@ expression_start_re = re.compile(
     re.U,
 )
 
+# what comes after 'def' in a function definition, up to its return type annotation: a name and parameters, as in
+#  'def f(x)', or an operator function's operands, as in 'def -self' or 'def self @ (other: Vec)'
+def_signature = (
+    r"(?:[^\W\d][\w.]*[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*\)"
+    + r"|[-+~][ \t]*[^\W\d]\w*"
+    + r"|[^\W\d]\w*[ \t]*[^\w\s()\[\]{}=:,'\"`$]+[ \t]*(?:[^\W\d]\w*|\((?:[^()]|\([^()]*\))*\)))"
+)
+
+# a function definition's header without its 'def', as in 'f(x):'
+missing_def_re = re.compile(r"([^\W\d][\w.]*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", re.U)
+
 # the start of a named function definition (for 'def f(x) => ...')
 named_funcdef_start_re = re.compile(
     r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
@@ -226,7 +239,7 @@ declaration_re = re.compile(r"(let|var|val|const)[ \t]+(?:mut[ \t]+)?([^\W\d]\w*
 # JavaScript's 'import x from y'
 import_from_re = re.compile(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]*\Z", re.U)
 # the names an 'import' or 'from ... import' imports
-import_names_re = re.compile(r"(?:from[ \t]+\.*[\w.]*[ \t]+)?import[ \t]+", re.U)
+import_names_re = re.compile(r"(?:lazy[ \t]+)?(?:from[ \t]+\.*[\w.]*[ \t]+)?import[ \t]+", re.U)
 # C's 'for (init; cond; step)' (or without the parentheses, as in Go)
 c_for_re = re.compile(r"for[ \t]*(?:\([^;\n]*|[^;:\n]*);[^;\n]*;")
 # a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds)
@@ -568,20 +581,20 @@ def juxtaposed_expressions_message(original, endpoint):
 pattern_keywords = ("as", "is", "and", "or", "not", "in", "if", "matches", "where")
 
 pattern_pair_re = re.compile(
-    r"(?<![\w.])([^\W\d][\w.]*|\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t\x0c]+)([^\W\d][\w.]*|\d|[\[{]|[A-Za-z]{0,3}" + strwrapper + ")",
+    r"((?<![\w.])[^\W\d][\w.]*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t\x0c]+)([^\W\d][\w.]*|\d|[\[{]|[A-Za-z]{0,3}" + strwrapper + ")",
     re.U,
 )
 
 
-def pattern_missing_comma_loc(text, start, end):
+def pattern_missing_comma_loc(text, start, end, brackets_outside=False):
     """Get where a ',' is missing between two patterns in text[start:end] (as in 'Node(l r)'), or None."""
     for pair in pattern_pair_re.finditer(text, start, end):
         first, second = pair.group(1), pair.group(3)
         if first in pattern_keywords or second in pattern_keywords or second in hard_keywords:
             continue
-        # (outside of brackets, only between names and constants, as in 'case a b:', since, e.g., 'case(x) []' in a
-        #  'case def' is more likely missing its '=')
-        if not text[start:pair.start(2)].count("(") + text[start:pair.start(2)].count("[") + text[start:pair.start(2)].count("{") > (
+        # (outside of brackets, only between names and constants, as in 'case a b:', unless brackets_outside, since,
+        #  e.g., 'case(x) []' in a 'case def' is more likely missing its '=')
+        if not brackets_outside and not text[start:pair.start(2)].count("(") + text[start:pair.start(2)].count("[") + text[start:pair.start(2)].count("{") > (
             text[start:pair.start(2)].count(")") + text[start:pair.start(2)].count("]") + text[start:pair.start(2)].count("}")
         ) and (first[0] in ")]}" + unwrapper or second[0] in "[{" or strwrapper in second):
             continue
@@ -716,6 +729,8 @@ def lambda_params_message(stripped_before, stripped_after):
     param_list = split_top_level(params, ",")
     if all(lambda_param_re.match(param) for param in param_list):
         return None
+    if any(re.match(r"[ \t]*[^\W\d]\w*[ \t]+[^\W\d]\w*[ \t]*\Z", param, re.U) for param in param_list):
+        return "expected ',' between the lambda's parameters"
     if len(params) <= max_quoted_params_len and not any(c in params for c in indent_chars + strwrapper + unwrapper + "\n"):
         shown = "'def (" + params.strip() + ") => ...'"
     else:
@@ -845,7 +860,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         prev_op = next((prev_op for prev_op in operand_ops if prev_op != "=" and stripped_before.endswith(prev_op)), None)
         if prev_op is not None:
             return ("expected an expression between '" + prev_op + "' and '" + op + "'", len(original) - len(stripped_after))
-        return ("expected an expression before '" + op + "'", len(original) - len(stripped_after))
+        # (but not a positional-only parameter marker in a function definition without its 'def', as in 'f(x, /):')
+        if not (op == "/" and re.match(r"[ \t]*[,)]", stripped_after[1:]) and missing_def_re.match(strip_comment(strip_line(full_line)))):
+            return ("expected an expression before '" + op + "'", len(original) - len(stripped_after))
+
+    #  (including '**', which can only unpack things in calls and dicts, as in '=> ** b')
+    if stripped_after.startswith("**") and not stripped_after.startswith("**="):
+        prev_op = next((prev_op for prev_op in operand_ops if stripped_before.endswith(prev_op)), None)
+        if prev_op is not None and prev_op not in ("*", "**"):
+            if prev_op == "=":
+                return ("expected an expression before '**'", len(original) - len(stripped_after))
+            return ("expected an expression between '" + prev_op + "' and '**'", len(original) - len(stripped_after))
 
     # a statement that starts with '=', as in '= 1'
     if re.match(r"=(?![=>])", strip_line(full_line)) and line_loc_of(original, endpoint) is not None:
@@ -865,7 +890,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected an expression before ','", comma_loc)
 
     # a function definition without 'def', as in 'f(x):' followed by an indented block
-    def_match = re.match(r"([^\W\d][\w.]*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", strip_comment(strip_line(full_line)), re.U)
+    def_match = missing_def_re.match(strip_comment(strip_line(full_line)))
     if (
         def_match
         and not def_match.group(1).split(".")[0] in non_expr_keywords
@@ -879,7 +904,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):'
     stripped_line = strip_line(full_line)
     if (
-        re.match(r"(?:async[ \t]+)?def[ \t]*\([^()]*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
+        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\([^()]*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
         or re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\[", stripped_line)
         or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
     ):
@@ -900,9 +925,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             return_type = return_type_match.group(1)
             return ("expected '->' before the return type annotation", len(original) - len(stripped_after), (return_type, "-> " + return_type))
 
-    # parameters with no '=' or ':' after them, as in 'def f(x) (x, x)'
+    # parameters with no '=' or ':' after them, as in 'def f(x) (x, x)' or 'def -self ...'
     if (
-        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before, re.U)
+        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+" + def_signature + r"[ \t]+\Z", line_before, re.U)
         and re.match(r"[^\s=:{]", stripped_after)
         and not stripped_after.startswith("->")
     ):
@@ -910,7 +935,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # a return type annotation with no '=' or ':' after it, as in 'def f(x) -> int ...'
     if (
-        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]+\Z", line_before, re.U)
+        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+" + def_signature + r"[ \t]*->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]+\Z", line_before, re.U)
         and re.match(r"\.\.\.|[^\s=:{\[.]", stripped_after)
     ):
         return ("expected '=' or ':' after the return type annotation", len(stripped_before))
@@ -974,9 +999,27 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if re.match(r"\$[ \t]*\[", stripped_after):
             return ("expected an iterable before '$[' (iterator slicing looks like 'xs$[1:]')", len(original) - len(stripped_after))
 
-    # 'data' without a name, as in 'data (x)' with a 'from' or ':' after it
-    if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)", strip_line(full_line)):
+    if stripped_before.endswith("$") and expression_start_re.search(stripped_before[:-1]) and re.match(r"[ \t]*[(\[]", after):
+        if after.lstrip(" \t").startswith("("):
+            return ("expected a function before '$' (partial application looks like 'f$(x)')", len(stripped_before) - 1)
+        return ("expected an iterable before '$[' (iterator slicing looks like 'xs$[1:]')", len(stripped_before) - 1)
+
+    # 'data' without a name, as in 'data (x)' with a 'from' or ':' after it, or 'data [T](x: T)'
+    if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)|data[ \t]+\[", strip_line(full_line)):
         return ("expected a name after 'data'", False)
+
+    # a name after a data type's name, as in 'data Empty Tree' (for 'data Empty from Tree')
+    if re.match(r"data[ \t]+[^\W\d]\w*[ \t]+\Z", line_before, re.U) and re.match(r"(?!from\b)[^\W\d]", stripped_after, re.U):
+        return ("expected '(', 'from', or ':' after the data type's name", len(stripped_before))
+
+    # 'final' without '=', as in 'final x 1'
+    final_match = re.match(r"final[ \t]+([^\W\d]\w*)[ \t]*\Z", line_before, re.U)
+    if final_match and re.match(r"[^\s=:]", stripped_after):
+        return ("expected '=' after 'final " + final_match.group(1) + "' (as in 'final " + final_match.group(1) + " = 1')", len(stripped_before))
+
+    # names without commas between them, as in 'global a b'
+    if re.match(r"(?:global|nonlocal)[ \t]+[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]+\Z", line_before, re.U) and re.match(r"[^\W\d]", stripped_after, re.U):
+        return ("expected ',' between names", len(stripped_before))
 
     # a keyword with nothing after it before a ',', as in 'except , ValueError:'
     kwd_match = re.search(r"(?:^|[^\w.])(except|return|assert|yield|del|raise|in|for|if|import)\Z", stripped_before, re.U)
@@ -1044,6 +1087,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         or re.search(r"(?<!:):[ \t\x0c]*\Z", before_word) and original[unclosed_bracket(original, len(before_word)) or 0] == "{"
     ):
         return ("expected an expression before '" + word + "'", len(before_word))
+    if word_after and word in ("for", "if", "else", "in", "is", "and", "or", "as"):
+        stripped_before_word = before_word.rstrip(" \t\x0c")
+        prev_op = next((prev_op for prev_op in operand_ops if stripped_before_word.endswith(prev_op)), None)
+        if prev_op is not None and prev_op not in ("~", "::") and not (prev_op == "->" and word == "def"):
+            return ("expected an expression after '" + prev_op + "'", len(before_word))
     if word_after and word in non_expr_keywords and name_position_re.search(before_word):
         if re.search(r"(?:->|=>)[ \t]*\Z", before_word) and word not in ("if", "in", "is", "and", "or", "else", "for", "as"):
             return ("'" + word + "' starts a statement, so it needs a statement lambda ('def (args) => ...')", False)
@@ -1155,12 +1203,31 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if open_index is not None and comprehension_if_re.search(top_level_text(original[open_index + 1:endpoint])):
             return ("a comprehension's 'if' can't have an 'else' (to choose between two values for each item, put 'a if cond else b' before the 'for')", False)
 
+    # lambda parameters (which have to be, with a '**') without '=>', as in '(*args, **kwargs) f(*args)'
+    if stripped_before.endswith(")") and re.match(r"[\w(\[{" + strwrapper + "]", stripped_after, re.U):
+        params_open = opening_bracket(stripped_before, len(stripped_before) - 1)
+        if params_open is not None and stripped_before[params_open] == "(" and not re.search(r"[\w)\]}" + unwrapper + r"][ \t]*\Z", stripped_before[:params_open], re.U):
+            if any(re.match(r"[ \t\x0c]*\*\*[^\W\d]", param, re.U) for param in split_top_level(stripped_before[params_open + 1:-1], ",")):
+                return ("expected '=>' after the lambda's parameters", len(stripped_before))
+
+    # an 'else' without an 'if', as in 'x = a else b'
+    if re.match(r"else\b(?![ \t]*:)", stripped_after):
+        open_index = unclosed_bracket(original, endpoint)
+        item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1] if open_index is not None else top_level_text(line_before)
+        if not re.search(r"(?:^|[^\w.])(?:if|match|case|for|while|try|except|else)\b", item, re.U):
+            return ("expected 'if' before 'else' (a conditional expression looks like 'a if cond else b')", len(original) - len(stripped_after))
+
     # a conditional expression without its 'else' in brackets, as in '(a if cond)'
     if stripped_after[:1] in (")", "]", "}", ","):
         open_index = unclosed_bracket(original, endpoint)
         if open_index is not None:
             item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1]
-            if re.search(r"(?:^|[^\w.])if\b", item, re.U) and not re.search(r"[^\w.](?:else|for)\b", item, re.U):
+            if (
+                re.search(r"(?:^|[^\w.])if\b", item, re.U)
+                and not re.search(r"[^\w.](?:else|for)\b", item, re.U)
+                # (rather than a condition missing its last operand, as in '(a if a <)')
+                and not any(item.rstrip().endswith(op) for op in operand_ops)
+            ):
                 return ("expected 'else' in conditional expression ('a if cond else b')", False)
 
     # dict and set literals with both kinds of items
@@ -1181,9 +1248,22 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         top_pattern = top_level_text(original[pattern_start:line_end])
         end_match = re.search(r"[^\w.](?:if|in)\b|:(?![=:])", top_pattern, re.U) if kwd == "case" else re.search(r"[^\w.]in\b", top_pattern, re.U)
         pattern_end = pattern_start + end_match.start() if end_match else line_end
-        comma_loc = pattern_missing_comma_loc(original, pattern_start, pattern_end)
+        comma_loc = pattern_missing_comma_loc(original, pattern_start, pattern_end, brackets_outside=re.match(r"case[ \t]", strip_line(full_line)) is not None)
         if comma_loc is not None:
+            # (where two bracketed patterns are as likely to be missing an operator, as in 'case [x, y] tail:')
+            if original[comma_loc - 1] in ")]}" + unwrapper or original[comma_loc:].lstrip(" \t\x0c")[:1] in ("[", "{", "("):
+                return ("expected ',' or an operator (like '::' or '+') between patterns", comma_loc)
             return ("expected ',' between patterns", comma_loc)
+    #  (or in brackets in a pattern-matching function's parameters, as in 'def last_two(_ + [a b]):')
+    params_open = unclosed_bracket(original, endpoint)
+    while params_open is not None:
+        def_match = def_header_re.search(original[:params_open]) if original[params_open] == "(" else None
+        if def_match and def_match.group(1) == "def":
+            comma_loc = pattern_missing_comma_loc(original, params_open + 1, line_end)
+            if comma_loc is not None and unclosed_bracket(original, comma_loc) != params_open:
+                return ("expected ',' between patterns", comma_loc)
+            break
+        params_open = unclosed_bracket(original, params_open)
 
     # generator expressions that aren't a call's only argument
     message = unparenthesized_generator_message(original, endpoint, stripped_after)
@@ -1246,7 +1326,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     first_word_match = first_word_re.match(strip_line(full_line))
     if first_word_match:
         first_word = first_word_match.group(1)
-        if first_word not in hard_keywords and first_word not in statement_keywords:
+        if first_word not in hard_keywords and first_word not in statement_keywords and first_word not in other_statement_words:
             scored = sorted(
                 (
                     (difflib.SequenceMatcher(None, first_word, kwd).ratio(), -i, kwd)
@@ -1331,6 +1411,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         stripped_line = strip_comment(strip_line(full_line))
         block_kwd = block_keyword_of(full_line)
         if block_kwd is not None and not stripped_line.endswith(":"):
+            # (a function definition with something after its parameters or return type annotation, as in
+            #  'def f(x) -> int x + 1', is more likely missing its '=')
+            if block_kwd == "def":
+                sig_match = re.match(
+                    r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+" + def_signature
+                    + r"([ \t]*->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?)?[ \t]+(?!->)(?=[^\s=:{])",
+                    stripped_line,
+                    re.U,
+                )
+                if sig_match:
+                    where = "the return type annotation" if sig_match.group(1) else "the function's parameters"
+                    return ("expected '=' or ':' after " + where, line_loc_of(original, endpoint) + len(sig_match.group(0).rstrip(" \t")))
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
                 return ("expected ':'", False)
         # (where 'case' and 'match' can have an 'if' guard)
@@ -1352,6 +1444,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if not line_before or not full_line[:endpoint - line_start].strip(indent_chars + " \t"):
         rest_of_line = strip_line(original[endpoint:line_end] if line_before else full_line)
         prev = next(previous_lines(original, endpoint), None)
+        # (an operator at the start of the first line of a file or block, as in '|> f')
+        first_op_match = continuation_start_re.match(rest_of_line)
+        if first_op_match and first_op_match.group(1) != "." and (
+            prev is None
+            or strip_comment(strip_line(prev[1])).endswith(":")
+            or block_keyword_of(prev[1]) == "def" and strip_comment(strip_line(prev[1])).endswith("=")
+        ):
+            return ("expected an expression before '" + first_op_match.group(1) + "'", line_loc_of(original, endpoint))
         if prev is not None:
             prev_start, prev_line = prev
             prev_stripped = strip_comment(strip_line(prev_line))
@@ -1458,6 +1558,28 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         ):
             prev_start, prev_line = prev
             return ("a decorator has to come right before a 'def' or 'class'", prev_start + len(prev_line) - len(strip_line(prev_line)))
+
+    # a block without a keyword, as in 'TYPE_CHECKING:' (for 'if TYPE_CHECKING:')
+    if stripped_before.endswith(":") and continued_on_next_line_re.match(after) and unclosed_bracket(original, endpoint) is None:
+        stripped_line = strip_comment(strip_line(full_line))
+        if (
+            stripped_line.endswith(":")
+            and block_keyword_of(full_line) is None
+            and not stripped_line.startswith("@")
+            and not re.search(
+                r"(?:^|[^\w.])(?:lambda|match|case|def|class|data|where|operator|type|async|await|yield|return)\b|(?:^|[^=!<>:+\-*/%@&|^~?.])=(?![=>])",
+                top_level_text(stripped_line),
+                re.U,
+            )
+        ):
+            return ("expected a keyword like 'if', 'for', 'while', or 'with' at the start of a line that starts a block", line_loc_of(original, endpoint))
+
+    # names without commas between them being assigned to, as in 'a b = 1, 2'
+    #  (late, since declarations from other languages, as in 'let x = 1', have better explanations)
+    if re.match(r"[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]+[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]*\Z", line_before, re.U) and re.match(r"=(?![=>])", stripped_after):
+        names_match = re.match(r"([^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+[^\W\d]", line_before, re.U)
+        if not any(word in hard_keywords + other_statement_words for word in re.findall(r"\w+", line_before, re.U)):
+            return ("expected ',' between the names being assigned to", line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t")) + len(names_match.group(1)))
 
     # two expressions with nothing between them, as in 'xs map$(f)'
     #  (last, since words from other languages, as in 'function f(x):', have better explanations)
