@@ -79,6 +79,11 @@ except ImportError:
     IPythonInputSplitter = None
 
 try:
+    from IPython.core.async_helpers import _should_be_async
+except ImportError:
+    _should_be_async = None
+
+try:
     from papermill.translators import (
         papermill_translators,
         PythonTranslator,
@@ -309,6 +314,24 @@ if asyncio is not None and hasattr(InteractiveShell, "run_cell_async"):
         # same as above
         kwargs = filter_kwargs_for(InteractiveShell.run_cell_async, kwargs)
         return super({cls}, self).run_cell_async(raw_cell, store_history, silent, shell_futures=True, **kwargs)
+
+if _should_be_async is not None and hasattr(InteractiveShell, "should_run_async"):
+    @override
+    def should_run_async(self, raw_cell, *args, **kwargs):
+        """Version of should_run_async that checks whether the compiled code needs to be run asynchronously
+        (e.g. for a top-level await), rather than the Coconut code, which isn't valid Python if it uses Coconut syntax."""
+        if not self.autoawait or kwargs.get("preprocessing_exc_tuple") is not None:
+            return super({cls}, self).should_run_async(raw_cell, *args, **kwargs)
+        cell = kwargs.get("transformed_cell")
+        if cell is None:
+            cell = self.transform_cell(raw_cell)
+        try:
+            compiled = memoized_parse_block(cell)
+        except CoconutException:
+            # (the error is shown when the cell is run)
+            return False
+        with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
+            return _should_be_async(compiled)
 
 @override
 def user_expressions(self, expressions):

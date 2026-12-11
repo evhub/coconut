@@ -2054,6 +2054,15 @@ def test_kernel() -> bool:
     assert k.do_execute("operator ++", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
     assert k.do_execute("(++) = 1", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
 
+    # cells with a top-level await are run asynchronously, even if they use Coconut syntax (which IPython can't check itself)
+    if PY38 and hasattr(k.shell, "should_run_async"):
+        for cell, should_run_async in (
+            ("awaited = await asyncio.sleep(0, 'a') |> (.upper())", True),
+            ("awaited = await asyncio.sleep(0, 'a')", True),
+            ("not_awaited = 'a' |> (.upper())", False),
+        ):
+            assert k.shell.should_run_async(cell, transformed_cell=k.shell.transform_cell(cell), preprocessing_exc_tuple=None) is should_run_async, cell
+
     fail_result = k.do_execute("f([] {})", False, True, {}, True) |> unwrap_future$(loop)
     captured_msg_type, captured_msg_content = fake_session.captured_messages[-1]
     assert fail_result["status"] == "error" == captured_msg_type, fail_result
