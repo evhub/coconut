@@ -1003,8 +1003,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if (
         def_match
         and not def_match.group(1).split(".")[0] in non_expr_keywords
-        # (with type parameters, it could be a class instead, as in 'A[T](B):', unless it has a return type annotation)
-        and (not def_match.group(2) or def_match.group(3) or not def_match.group(1)[0].isupper())
+        # (with a capitalized name, it's more likely a class, as in 'Stack(Generic):', unless it has a return type annotation)
+        and (def_match.group(3) or not def_match.group(1)[0].isupper() or "." in def_match.group(1))
         and continued_on_next_line_re.match(original[line_end:])
     ):
         name_and_bracket = def_match.group(1) + ("[" if def_match.group(2) else "(")
@@ -1130,6 +1130,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         ):
             prev_start, prev_line = prev
             return ("expected an expression after '='", prev_start + len(prev_line) - len(strip_line(prev_line)) + len(prev_code) - 1)
+
+    # the variants of a 'case data' without its 'case', as in 'data Shape:' followed by 'case Circle(r: float)'
+    if re.match(r"case[ \t]+[A-Za-z_]\w*[ \t]*\(", line_before):
+        header = enclosing_header(original, endpoint)
+        header_match = None if header is None else re.match(r"data[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?[ \t]*:", strip_line(header[1]), re.U)
+        if header_match:
+            header_start, header_line = header
+            data_start = header_start + len(header_line) - len(strip_line(header_line))
+            return ("expected 'case' before 'data' (a sealed union of 'case' variants looks like 'case data Shape:')", data_start, ("data", "case data"))
 
     # a 'case def' case without its patterns, as in 'case = []' under 'case def f:'
     if re.match(r"case[ \t]*\Z", line_before) and re.match(r"(?:=(?![=>])|:(?!=))", stripped_after):
@@ -1348,6 +1357,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         or re.search(r"(?<!:):[ \t\x0c]*\Z", before_word) and original[unclosed_bracket(original, len(before_word)) or 0] == "{"
     ):
         return ("expected an expression before '" + word + "'", len(before_word))
+    if word_after and word == "as" and re.search(r"(?:^|[^\w.])import[ \t\x0c]*\Z", before_word, re.U):
+        return ("expected something to import before 'as'", len(before_word))
     if word_after and word in ("for", "if", "else", "in", "is", "and", "or", "as"):
         kwd_before_match = re.search(r"(?:^|[^\w.])(in|is|not|and|or|if|elif|while|return|assert)[ \t\x0c]*\Z", before_word, re.U)
         if kwd_before_match and not (kwd_before_match.group(1) == "not" and word in ("in", "is")) and not (kwd_before_match.group(1) == "is" and word == "not"):
@@ -1729,6 +1740,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     return ("expected '=' or ':' after " + where, line_loc_of(original, endpoint) + len(sig_match.group(0).rstrip(" \t")))
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
                 return ("expected ':'", False)
+        # (a keyword that takes an expression right before an 'if', as in 'match x in if x > 0:', unless the 'if' starts
+        #  a Coconut-style conditional expression, as in 'x in if a then b else c')
+        kwd_if_match = re.search(r"(?:^|[^\w.])(in|is|not|and|or)[ \t]+if\b", stripped_line, re.U)
+        if kwd_if_match and not re.search(r"(?:^|[^\w.])then\b", stripped_line, re.U) and line_loc_of(original, endpoint) is not None:
+            return ("expected an expression after '" + kwd_if_match.group(1) + "'", line_loc_of(original, endpoint) + kwd_if_match.start(1))
         # (where 'case' and 'match' can have an 'if' guard)
         if block_kwd not in ("if", "elif", "while", "case", "match") and re.search(r"(?:^|[^\w])if\b(?!.*\belse\b)", stripped_line, re.U):
             return ("expected 'else' in conditional expression ('a if cond else b')", False)
@@ -1880,6 +1896,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 re.U,
             )
         ):
+            # (a capitalized name, as in 'Vec:' or 'Stack[T](Generic):', is more likely a class without 'class', though not
+            #  a constant, as in 'TYPE_CHECKING:')
+            class_match = re.match(r"([A-Z]\w*[a-z]\w*)(?:\[[^\[\]]*\])?(?:\([^()]*\))?[ \t]*:\Z", stripped_line)
+            if class_match:
+                # (including the bracket or ':' after the name, so editors don't put a space before it)
+                name_and_next = stripped_line[:class_match.end(1) + 1]
+                return ("expected 'class' before '" + class_match.group(1) + "' to define a class", line_loc_of(original, endpoint), (name_and_next, "class " + name_and_next))
             return ("expected a keyword like 'if', 'for', 'while', or 'with' at the start of a line that starts a block", line_loc_of(original, endpoint))
 
     # patterns without commas between them in brackets being assigned to, as in '_ + [a b] = xs'
