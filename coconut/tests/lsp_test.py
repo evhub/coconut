@@ -340,6 +340,8 @@ def test_suggested_fix_code_actions(client, project):
         ("semicolon_fix.coco", "L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x\n    y * 2)\n", "L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x;\n    y * 2)\n"),
         ("match_list_fix.coco", "xs = [1, 2]\nmatch [a, b] = xs\n", "xs = [1, 2]\nmatch ([a, b]) = xs\n"),
         ("assign_return_fix.coco", "def f(x) = return x + 1\n", "def f(x) = x + 1\n"),
+        ("addpattern_fix.coco", "def fact(0) = 1\ndef fact(n) = n * fact(n - 1)\n", "def fact(0) = 1\naddpattern def fact(n) = n * fact(n - 1)\n"),
+        ("addpattern_assign_fix.coco", "def fact(0) = 1\nfact(n) = n * fact(n - 1)\n", "def fact(0) = 1\naddpattern def fact(n) = n * fact(n - 1)\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
     ):
         uri = client.open(os.path.join(project, name), text)

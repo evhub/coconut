@@ -208,7 +208,12 @@ from coconut.compiler.grammar import (
 from coconut.compiler.parse_errors import (
     diagnose_parse_error,
     unclosed_bracket,
+    closing_bracket,
     top_level_text,
+    previous_lines,
+    indentation_of,
+    strip_line,
+    strip_comment,
     get_ln_func,
     c_conditional_re,
     c_conditional_message,
@@ -6661,6 +6666,7 @@ raise {raise_from_var}
     def destructuring_stmt_handle(self, original, loc, tokens):
         """Process match assign blocks."""
         matches, item = tokens
+        self.check_destructuring_function_name(original, loc)
         match_to_var = self.get_temp_var("match_to", loc)
         match_check_var = self.get_temp_var("match_check", loc)
         out = self.full_match_handle(original, loc, [matches, "in", item, None], match_to_var, match_check_var)
@@ -7528,6 +7534,8 @@ def {builder_name}({expr_setnames_str}):
         addpattern_match = self.addpattern_def_regex.match(funcdef)
         if addpattern_match:
             self.addpattern_def_locs[addpattern_match.group(1)].add(loc)
+        if not decorators and not is_stmt_lambda:
+            self.check_redefined_func(original, loc, funcdef)
         # determine whether the function is defined directly in a class body and whether it's inside another function
         #  (statement lambdas are also parsed in their own function parsing context)
         func_context = self.current_parsing_context("func", {})
@@ -9486,8 +9494,9 @@ else:
                 )
                 suggestion = tuple(self.reformat(text, ignore_errors=True) for text in (original[loc:i + 1], "match (" + pattern + ")"))
         # a function definition without 'def', as in 'square(n) = n * n', is a destructuring assignment with a class
-        #  pattern instead (where capitalized names are more likely to be classes)
-        elif not name[:1].isupper() and re.search(r"(?:^|\n)[ \t" + openindent + closeindent + r"]*\Z", original[:loc]):
+        #  pattern instead (where capitalized names are more likely to be classes, and keywords that can be names, like
+        #  'case', are more likely to be misplaced keywords)
+        elif name not in reserved_vars and not name[:1].isupper() and re.search(r"(?:^|\n)[ \t" + openindent + closeindent + r"]*\Z", original[:loc]):
             call_match = re.match(r"[ \t]*\(", original[loc + len(name):]) if original.startswith(name, loc) else None
             close_index = None
             if call_match:
@@ -9517,6 +9526,137 @@ else:
             endpoint=loc + len(name) if original.startswith(name, loc) else False,
             suggestion=suggestion,
         )
+
+    def previous_def_line(self, original, loc, name):
+        """Get (start index, line) for the last line before loc that starts with a 'def' of name, or None."""
+        def_re = re.compile(
+            r"(?:(?:async|match|addpattern|copyclosure|case)[ \t]+)*def[ \t]+" + re.escape(name) + r"[ \t]*[(\[]",
+            re.U,
+        )
+        for prev_start, prev_line in previous_lines(original, loc):
+            if def_re.match(strip_line(prev_line)):
+                return prev_start, prev_line
+        return None
+
+    def check_destructuring_function_name(self, original, loc):
+        """Warn on a destructuring assignment whose class pattern is the name of a function defined before it,
+        as in 'fact(n) = n * fact(n - 1)' after 'def fact(0) = 1', which is more likely a function definition
+        missing its 'def' (or 'addpattern def')."""
+        name_match = re.match(r"[ \t]*([^\W\d]\w*)[ \t]*\(", original[loc:], re.U)
+        # (where capitalized names are more likely to be classes)
+        if not name_match or name_match.group(1)[:1].isupper() or name_match.group(1) in reserved_vars:
+            return
+        name = name_match.group(1)
+        line_end = original.find("\n", loc)
+        if line_end == -1:
+            line_end = len(original)
+        close_index = closing_bracket(original, loc + name_match.end(), line_end)
+        if close_index is None or not re.match(r"[ \t]*=(?![=>])", original[close_index + 1:]):
+            return
+        prev_def = self.previous_def_line(original, loc, name)
+        if prev_def is None:
+            return
+        self.strict_err_or_warn(
+            (
+                "'{name}(...) = ...' without 'def' is a destructuring assignment that matches against a class named '{name}',"
+                + " but '{name}' is the function defined on line {ln} (to add a pattern to it, use 'addpattern def {name}(...) = ...',"
+                + " or put all of its patterns in one 'case def')"
+            ).format(name=name, ln=self.adjust(lineno(prev_def[0], original))),
+            original,
+            loc + name_match.start(1),
+            noqa_able=True,
+            endpoint=loc + name_match.end(1),
+            suggestion=(name, "addpattern def " + name),
+        )
+
+    def check_redefined_func(self, original, loc, funcdef):
+        """Warn on an undecorated function definition that replaces the definition of the same name right before it,
+        as in 'def fact(n) = n * fact(n - 1)' after 'def fact(0) = 1'."""
+        def_match = re.match(r"(?:async[ \t]+)?((?:match[ \t]+)?def[ \t]+([^\W\d]\w*))[ \t]*[(\[]", original[loc:], re.U)
+        if not def_match:
+            return
+        name = def_match.group(2)
+        line_start = original.rfind("\n", 0, loc) + 1
+        line_end = original.find("\n", loc)
+        if line_end == -1:
+            line_end = len(original)
+        # (not if it doesn't start its line, as after a ';')
+        if original[line_start:loc].strip(openindent + closeindent + " \t"):
+            return
+        indentation = indentation_of(original[line_start:line_end])
+        # the statement right before this one in the same block
+        prev_stmt = None
+        for prev_start, prev_line in previous_lines(original, loc):
+            prev_indentation = indentation_of(prev_line)
+            if prev_indentation < indentation:
+                return
+            if prev_indentation == indentation:
+                prev_stmt = (prev_start, prev_line)
+                break
+        if prev_stmt is None:
+            return
+        prev_start, prev_line = prev_stmt
+        prev_match = re.match(
+            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure)[ \t]+)*)def[ \t]+" + re.escape(name) + r"[ \t]*([(\[].*)",
+            strip_comment(strip_line(prev_line)),
+            re.U,
+        )
+        if not prev_match:
+            return
+        # (not if the definition before it is decorated, as with typing.overload)
+        before_prev = next(previous_lines(original, prev_start), None)
+        if before_prev is not None and indentation_of(before_prev[1]) == indentation and strip_line(before_prev[1]).startswith("@"):
+            return
+        is_match_func = (
+            match_func_paramdef in next(literal_lines(funcdef, True), "")
+            or "match" in prev_match.group(1) or "addpattern" in prev_match.group(1)
+            or self.looks_like_pattern_params(prev_match.group(2))
+        )
+        message = "this 'def' replaces the '{name}' defined right before it on line {ln}".format(
+            name=name,
+            ln=self.adjust(lineno(prev_start, original)),
+        )
+        if is_match_func:
+            message += (
+                " (to add a pattern to the pattern-matching function '{name}' instead, use 'addpattern def {name}(...)',"
+                + " or put all of its patterns in one 'case def')"
+            ).format(name=name)
+            suggestion = (def_match.group(1), "addpattern def " + name)
+        else:
+            message += ", which is never used"
+            suggestion = None
+        self.strict_err_or_warn(
+            message,
+            original,
+            loc + def_match.start(1),
+            noqa_able=True,
+            endpoint=loc + def_match.end(1),
+            suggestion=suggestion,
+        )
+
+    def looks_like_pattern_params(self, params_text):
+        """Whether the processed text starting with a function's parameters (and maybe its type parameters before them)
+        has a parameter that's a pattern rather than a plain name (with maybe a type annotation and default)."""
+        if params_text.startswith("["):
+            close_index = closing_bracket(params_text, 1, len(params_text))
+            if close_index is None:
+                return False
+            params_text = params_text[close_index + 1:].lstrip(" \t")
+        if not params_text.startswith("("):
+            return False
+        close_index = closing_bracket(params_text, 1, len(params_text))
+        if close_index is None:
+            return False
+        params = params_text[1:close_index]
+        top_params = top_level_text(params)
+        start = 0
+        for i in range(len(top_params) + 1):
+            if i == len(top_params) or top_params[i] == ",":
+                param = params[start:i].strip(" \t\x0c")
+                start = i + 1
+                if param and not re.match(r"(?:\*{0,2}[^\W\d]\w*(?:[ \t]*:[^=]*)?(?:[ \t]*=[\s\S]*)?|[*/])\Z", param, re.U):
+                    return True
+        return False
 
 # end: MANAGERS
 # -----------------------------------------------------------------------------------------------------------------------

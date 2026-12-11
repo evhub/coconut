@@ -34,7 +34,9 @@ def total_lengths(words):
         if len(w) > 2:
             result += len(w)
     return result
+```
 
+```coconut
 # idiomatic Coconut
 def total_lengths(words) = words |> map$(len) |> filter$(.>2) |> sum
 ```

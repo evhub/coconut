@@ -3520,6 +3520,8 @@ syntax using the [`addpattern`](#addpattern) decorator.
 
 If you want to put a decorator on an `addpattern def` function, make sure to put it on the _last_ pattern function.
 
+A plain `def` replaces a function rather than adding a pattern to it, so Coconut warns when a `def` comes right after a pattern-matching function of the same name, as in `def fact(0) = 1` followed by `def fact(n) = n * fact(n - 1)` (and when a function's name is used as a pattern without `def`, as in `fact(n) = n * fact(n - 1)`, which is a [destructuring assignment](#destructuring-assignment) that matches against a class named `fact`), suggesting `addpattern def` instead.
+
 Type checkers (e.g. via [`--mypy`](#mypy-integration) or [`--pyright`](#pyright-integration)) accept `addpattern def` as an intentional redefinition, without needing options like `--allow-redefinition`. Note that MyPy gives the combined function the type of its first definition, so if you annotate return types, the first definition's return type should cover what every case returns.
 
 For complex multi-pattern functions, it is generally recommended to use [`case def`](#case-functions) over `addpattern def` in most situations.

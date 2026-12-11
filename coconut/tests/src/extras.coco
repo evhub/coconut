@@ -1968,6 +1968,31 @@ def f[T](x):
     with collect_warnings() as collected:
         parse("p = 1\nPoint(x, y) = p\n")
     assert "to define a function" not in collected[0].bare_message, collected
+    # (a 'def' right after a 'def' of the same name replaces it, which for pattern-matching functions suggests
+    #  'addpattern def', as does a destructuring assignment against such a function's name)
+    with collect_warnings() as collected:
+        parse("def fact(0) = 1\ndef fact(n) = n * fact(n - 1)\n")
+    assert "this 'def' replaces the 'fact' defined right before it on line 1 (to add a pattern to the pattern-matching function 'fact' instead, use 'addpattern def fact(...)'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("def fact", "addpattern def fact"), collected
+    with collect_warnings() as collected:
+        parse("def fact(0) = 1\nfact(n) = n * fact(n - 1)\n")
+    assert "but 'fact' is the function defined on line 1 (to add a pattern to it, use 'addpattern def fact(...) = ...'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("fact", "addpattern def fact"), collected
+    with collect_warnings() as collected:
+        parse("def f(x) = x\ndef f(x) = x + 1\n")
+    assert "this 'def' replaces the 'f' defined right before it on line 1, which is never used" in collected[0].bare_message, collected
+    assert collected[0].suggestion is None, collected
+    for redef_code in (
+        "from typing import overload\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x) = x\n",
+        "def f(0) = 1\naddpattern def f(n) = n\n",
+        "def f(x) = x\ny = f(1)\ndef f(x) = x + 1\n",
+        "import sys\nif sys:\n    def f(x) = x\nelse:\n    def f(x) = x + 1\n",
+        "class A:\n    @property\n    def x(self) = 1\n    @x.setter\n    def x(self, v) = None\n",
+        "def f(x) = x\nclass A:\n    def f(self) = 1\n",
+    ):
+        with collect_warnings() as collected:
+            parse(redef_code)
+        assert not collected, (redef_code, collected)
     # (missing commas point at where the ',' should go, or the item that should come after it)
     assert error_of('x = {\n    "a": 1\n    "b": 2,\n}\n').location == (1, 9, 1, 10)
     assert error_of("f(a=1 b=2)\n").location == (0, 6, 0, 6)
