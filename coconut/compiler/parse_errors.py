@@ -1335,6 +1335,35 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             (swapped_def_match.group(0), "def " + name + swapped_def_match.group(3)),
         )
 
+    # a ';' inside parentheses, as in 'x => (print(x); x)', where it can't separate statements
+    if stripped_after.startswith(";"):
+        open_index = unclosed_bracket(before, len(before))
+        if open_index is not None:
+            lambda_match = re.search(r"(\([^()]*\)|[^\W\d]\w*)[ \t\x0c]*=>[ \t\x0c]*\Z", before[:open_index], re.U)
+            if (
+                lambda_match
+                and original[open_index] == "("
+                and not re.search(r"(?<![\w.])def[ \t]*\Z", before[:lambda_match.start(1)])
+            ):
+                params = lambda_match.group(1)
+                close_index = closing_bracket(original, endpoint, len(original))
+                body = original[open_index + 1:close_index] if close_index is not None and original[close_index] == ")" else None
+                message = (
+                    "only statement lambdas can have more than one statement, separated by ';' (as in '(def " + params
+                    + " => print(" + params.strip("()").split(",")[0].strip() + "); ...)', which returns its last statement's value)"
+                )
+                if body is None or any(c in body for c in indent_chars + strwrapper + unwrapper + "\x0c#"):
+                    return (message, lambda_match.start(1))
+                return (
+                    message,
+                    lambda_match.start(1),
+                    (original[lambda_match.start(1):close_index + 1], "(def " + params + " => " + body.strip() + ")"),
+                )
+            # (';' can go in square brackets, which it makes a multidimensional array literal, as in '[1, 2; 3, 4]',
+            #  and a C-style 'for (...; ...; ...)' loop is explained below)
+            if original[open_index] == "(" and not re.search(r"(?<![\w.])for[ \t]*\Z", before[:open_index]):
+                return ("';' separates statements, so it can't go inside parentheses", endpoint + len(after) - len(stripped_after))
+
     # an assignment in the body of a lambda that isn't a statement lambda, as in 'map$(x => y = 1/x; y * 2)'
     #  (or an augmented assignment, as in 'x => total += x', where the parser stops after the '+')
     augmented_ops = r"\*\*|//|<<|>>|[-+*/%@&|^]"
