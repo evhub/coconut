@@ -382,6 +382,18 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
     if original[open_index] == "{" and len(split_top_level(item.replace("::", "  ").replace(":=", "  "), ":")) > 2:
         # (the parser stops at the start of the second item)
         return "expected ',' between the items of a dict", len(stripped_before)
+    # two parameters, as in 'def f(x y)', or data fields, as in 'data D(x y)'
+    header_match = re.search(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d]\w*)?(?:\[[^\]]*\])?[ \t]*\Z", original[:open_index], re.U)
+    if original[open_index] == "(" and header_match:
+        # (the parser stops either before the second one or, if the first one's annotation can be an implicit call, as in
+        #  'x: int y: str', after it)
+        last_pair = None
+        for pair in re.finditer(r"[\w)\]}]([ \t\x0c]+)\*{0,2}[^\W\d]\w*[ \t\x0c]*(?=[:=,)]|\Z)", top_level_text(original[item_start:item_end]), re.U):
+            if item_start + pair.start(1) <= endpoint:
+                last_pair = pair
+        if last_pair is not None:
+            what = "parameters" if header_match.group(1) == "def" else "fields"
+            return "expected ',' between " + what, item_start + last_pair.start(1)
     # two keyword arguments, as in 'f(a=1 b=2)'
     name_match = re.search(r"[^\W\d]\w*\Z", stripped_before, re.U)
     if (
