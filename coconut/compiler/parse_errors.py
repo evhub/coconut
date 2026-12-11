@@ -534,6 +534,11 @@ def missing_operand_message(text):
         if kwd == "import":
             return "expected something to import after 'import'"
         if kwd == "from":
+            # (from in 'yield from' or 'raise ... from' takes an expression)
+            if re.search(r"(?:^|[^\w.])yield[ \t]+from\Z", text, re.U):
+                return "expected an expression after 'yield from'"
+            if not re.match(r"from\Z", strip_line(text[text.rfind("\n") + 1:])):
+                return "expected an expression after 'from'"
             return "expected a module after 'from'"
         if kwd == "as":
             return "expected a name after 'as'"
@@ -845,6 +850,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             open_index = unclosed_bracket(original, len(stripped_before))
             if open_index is not None and original[open_index] == "{":
                 return ("expected a pattern after ':'" if in_pattern(original, open_index) else "expected an expression after ':'", False)
+        # a lambda with no body, as in 'lambda x:', or no ':', as in 'lambda x'
+        #  (a top-level 'lambda' in its brackets, if any, not followed by a ':' that ends the parameters)
+        lambda_open_index = unclosed_bracket(stripped_before, len(stripped_before))
+        lambda_match = re.search(
+            r"(?:^|[^\w.])lambda\b([^:\n]*)(:?)\Z",
+            top_level_text(stripped_before[0 if lambda_open_index is None else lambda_open_index + 1:]),
+            re.U,
+        )
+        if lambda_match and not stripped_after.startswith(":"):
+            if lambda_match.group(2):
+                return ("expected an expression after the lambda's ':'", False)
+            return ("expected ':' after the lambda's parameters" if lambda_match.group(1).strip() else "expected ':' after 'lambda'", False)
         message = missing_operand_message(stripped_before)
         if message is not None:
             if continued_on_next_line_re.match(after):
@@ -926,6 +943,19 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         follow_match = follow_block_re.match(rest_of_line)
         if follow_match:
             kwd = follow_match.group(1)
+            # (an 'except' after a bare 'except:', which has to be the last one)
+            if kwd == "except":
+                line_indentation = indentation_of(full_line)
+                for prev_start, prev_line in previous_lines(original, endpoint):
+                    prev_indentation = indentation_of(prev_line)
+                    if prev_indentation < line_indentation:
+                        break
+                    if prev_indentation == line_indentation:
+                        prev_code = strip_comment(strip_line(prev_line))
+                        if re.match(r"except[ \t]*:", prev_code):
+                            return ("the bare 'except:' on line " + str(get_ln(prev_start)) + " has to be the last 'except'", True)
+                        if not re.match(r"except\b", prev_code):
+                            break
             return ("'" + kwd + "' must come right after " + follow_block_needs[kwd] + " at the same indentation", True)
 
         # anything but 'case' blocks in a 'match' block

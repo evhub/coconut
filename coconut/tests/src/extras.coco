@@ -472,6 +472,16 @@ duplicate type parameter 'T' (line 1)
         ("match [a, b] in [1, 2]\n    pass", "expected ':' (line 1)"),
         ("data D(x)\n    def f(self) = 1", "expected ':' (line 1)"),
         ("match [a, b] = [1, 2]\n    pass", "unexpected indent (line 2)"),
+        ("try:\n    pass\nexcept:\n    pass\nexcept ValueError:\n    pass", "the bare 'except:' on line 3 has to be the last 'except' (line 5)"),
+        ("x = 1\nexcept ValueError:\n    pass", "'except' must come right after a 'try' block at the same indentation (line 2)"),
+        ("def f():\n    yield from", "expected an expression after 'yield from' (line 2)"),
+        ("raise ValueError() from", "expected an expression after 'from'"),
+        ("from", "expected a module after 'from'"),
+        ("x = lambda: ", "expected an expression after the lambda's ':'"),
+        ("f(lambda x:, 1)", "expected an expression after the lambda's ':'"),
+        ("x = [lambda x: x, lambda y: ]", "expected an expression after the lambda's ':'"),
+        ("x = lambda x, y", "expected ':' after the lambda's parameters"),
+        ("x = lambda", "expected ':' after 'lambda'"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
