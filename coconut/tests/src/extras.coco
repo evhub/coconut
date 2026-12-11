@@ -1651,7 +1651,9 @@ def f[T](x):
     assert return_err.line == 1, return_err.location
     assert "(line 2)" in str(return_err), str(return_err)
     assert error_of("for x in []:\n    pass\nbreak\n").line == 2
-    assert "duplicate argument" in error_of("def f(x, x):\n    pass\n").bare_message
+    #  (which Python 3.15 calls a duplicate parameter, rather than a duplicate argument)
+    duplicate_err = error_of("def f(x, x):\n    pass\n")
+    assert "duplicate argument" in duplicate_err.bare_message or "duplicate parameter" in duplicate_err.bare_message, duplicate_err.bare_message
     #  (with or without line numbers, as long as it's clear which source line the error is on)
     setup(line_numbers=True)
     assert error_of("s = '''\nmulti\nline\n'''\nreturn s\n").line == 4
