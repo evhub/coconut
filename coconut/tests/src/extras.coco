@@ -418,6 +418,19 @@ duplicate type parameter 'T' (line 1)
         ("x = 0b102", "invalid binary literal '0b102'"),
         ("x = f(0xfg, 1)", "invalid hexadecimal literal '0xfg'"),
         ("x = 0o1_9", "invalid octal literal '0o1_9'"),
+        ("x = |> f", "expected an expression before '|>'"),
+        ("y = f(|> g)", "expected an expression before '|>'"),
+        ("x = (or y)", "expected an expression before 'or'"),
+        ("x = [1, ..> f]", "expected an expression before '..>'"),
+        ("@f\nx = 1", "a decorator has to come right before a 'def' or 'class' (line 1)"),
+        ("class A:\n    @property\n    x = 1", "a decorator has to come right before a 'def' or 'class' (line 2)"),
+        ("@f\n", "a decorator has to come right before a 'def' or 'class'"),
+        # (errors about a line after a decorator point at that line, not the decorator)
+        ("@f\ndeff g(): pass", "did you mean 'def'? (line 2)"),
+        ("@f\nfunction g(x):\n    return x", "use 'def' instead of 'function' (line 2)"),
+        ("async x = 1", "'async' has to come right before 'def', 'for', or 'with'"),
+        ("global", "expected a name after 'global'"),
+        ("def f():\n    nonlocal\n    x = 1", "expected a name after 'nonlocal'"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     assert_raises(-> parse_with_state("print(x ? 'a' : 'b')"), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")

@@ -139,6 +139,11 @@ continuation_start_re = re.compile(
     re.U,
 )
 
+continuation_end_re = re.compile(
+    r"(?:^|[^\w.])(" + "|".join(re.escape(op) for op in continuation_ops) + r"|(?:and|or)\b)\Z",
+    re.U,
+)
+
 # the start of a named function definition (for 'def f(x) => ...')
 named_funcdef_start_re = re.compile(
     r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
@@ -506,6 +511,10 @@ def diagnose_parse_error(original, endpoint, get_ln):
     # (about_line can also be where exactly the error should point)
     if not isinstance(about_line, bool):
         return message, about_line, suggestion
+    # (if the parser stopped at the start of a line, the error is about that line, rather than wherever the statement
+    #  the parser was in started, e.g. a misspelled 'def' after a decorator, rather than the decorator)
+    if endpoint <= line_text_start:
+        about_line = True
     return message, line_loc if about_line else None, suggestion
 
 
@@ -520,6 +529,24 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     line_before = strip_line(original[line_start:endpoint])
     stripped_before = before.rstrip(" \t\x0c")
     stripped_after = after.lstrip(" \t\x0c")
+
+    # binary operators with nothing before them, as in 'x = |> f' or 'f(and x)'
+    #  (where the parser stops either before the operator or, if it starts an operator function like '(|>)', after it)
+    op_match = continuation_start_re.match(stripped_after)
+    if op_match and op_match.group(1) != "." and prefix_position_re.search(stripped_before):
+        return ("expected an expression before '" + op_match.group(1) + "'", len(original) - len(stripped_after))
+    op_match = continuation_end_re.search(stripped_before)
+    if op_match and op_match.group(1) != "." and re.search(r"[(\[{,][ \t\x0c]*\Z", stripped_before[:op_match.start(1)]):
+        return ("expected an expression before '" + op_match.group(1) + "'", op_match.start(1))
+
+    # 'async' before something it can't go before, as in 'async x = 1'
+    if re.match(r"async[ \t]*\Z", line_before) and not re.match(r"(?:def|for|with|match|addpattern|copyclosure|case)\b|=(?!=)", stripped_after):
+        return ("'async' has to come right before 'def', 'for', or 'with'", False)
+
+    # 'global' or 'nonlocal' without any names
+    kwd_match = re.match(r"(global|nonlocal)[ \t]*\Z", strip_comment(line_before))
+    if kwd_match and not strip_comment(original[endpoint:line_end]).strip():
+        return ("expected a name after '" + kwd_match.group(1) + "'", False)
 
     # keywords used as names
     word_before = re.search(r"\w*\Z", before, re.U).group(0)
@@ -799,6 +826,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     if block_keyword_of(header_line) == "def" and strip_comment(strip_line(header_line)).endswith("="):
                         return ("the last line of an assignment function ('def f(...) =') must be an expression", False)
                     break
+
+    # decorators that aren't followed by a function or class
+    #  (last, since, e.g., a misspelled 'def' after a decorator has a better explanation)
+    if not strip_comment(line_before):
+        prev = next(previous_lines(original, endpoint), None)
+        if prev is not None and strip_line(prev[1]).startswith("@") and not re.match(
+            r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|yield)[ \t]+)*def\b|class\b|data\b)",
+            strip_line(full_line) if line_end > endpoint else "",
+        ):
+            prev_start, prev_line = prev
+            return ("a decorator has to come right before a 'def' or 'class'", prev_start + len(prev_line) - len(strip_line(prev_line)))
 
     return None
 
