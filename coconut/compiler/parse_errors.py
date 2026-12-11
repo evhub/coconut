@@ -704,7 +704,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
     if original[open_index] == "(" and (header_match or is_param_list(original, open_index)):
         # (a parameter and its type annotation without a ':' between them, as in 'def f(x int)' or 'def f(x list[int])')
         colon_match = re.match(
-            r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)([ \t\x0c]+)([^\W\d][\w.]*)(?:\[[^\]]*\])?[ \t\x0c]*(?:->[ \t\x0c]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t\x0c]*)?(?:=[\s\S]*)?\Z",
+            r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)([ \t\x0c]+)([^\W\d][\w.]*)(?:\[[^\]]*\])?\??[ \t\x0c]*(?:->[ \t\x0c]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t\x0c]*)?(?:=[\s\S]*)?\Z",
             top_level_text(original[item_start:item_end]),
             re.U,
         )
@@ -980,8 +980,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if type_alias_match and not re.match(r"=(?![=>])|\Z", stripped_after):
         return ("expected '=' after '" + type_alias_match.group(1) + "'", len(stripped_before))
 
-    # a statement that starts with ',' or a None-aware '?', as in ', y = 1, 2' or '?.method()'
-    start_match = re.match(r",|\?(?:\.|\[|\()", strip_line(full_line))
+    # a statement that starts with ',' or a None-aware '?', as in ', y = 1, 2', '?.method()', or '?$(x)'
+    start_match = re.match(r",|\?(?:\.|\[|\(|\$)", strip_line(full_line))
     if start_match and line_loc_of(original, endpoint) is not None:
         return ("expected an expression before '" + start_match.group(0) + "'", line_loc_of(original, endpoint))
 
@@ -1480,6 +1480,26 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1] if open_index is not None else top_level_text(line_before)
         if not re.search(r"(?:^|[^\w.])(?:if|match|case|for|while|try|except|else)\b", item, re.U):
             return ("expected 'if' before 'else' (a conditional expression looks like 'a if cond else b')", len(original) - len(stripped_after))
+
+    # a Coconut-style conditional expression without its 'else' in brackets, as in '(if a then b' followed by more on the
+    #  next line (where the parser stops at the start of that line)
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is not None:
+        item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1]
+        then_count = len(re.findall(r"(?:^|[^\w.])then\b", item, re.U))
+        if then_count > len(re.findall(r"(?:^|[^\w.])else\b", item, re.U)) and re.search(r"(?:^|[^\w.])if\b", item, re.U):
+            if re.search(r"(?:^|[^\w.])then\Z", stripped_before, re.U):
+                return ("expected an expression after 'then'", len(stripped_before) - len("then"))
+            if not re.match(r"else\b", stripped_after):
+                return ("expected 'else' after 'if ... then ...' (a conditional expression looks like 'if cond then a else b')", len(stripped_before))
+
+    # an attribute access without the attribute's name, as in 'self. = x'
+    if re.search(r"(?:(?<![\w.])[^\W\d]\w*|[)\]])\.\Z", stripped_before, re.U) and re.match(r"[=)\]},:;]|\n|\Z", stripped_after):
+        return ("expected an attribute name after '.'", len(stripped_before) - 1)
+
+    # a method definition without the class's name, as in 'def .method(self):'
+    if re.search(r"(?:^|[^\w.])def[ \t]+\Z", before, re.U) and re.match(r"\.[^\W\d]\w*", stripped_after, re.U):
+        return ("expected a name before '" + re.match(r"\.[^\W\d]\w*", stripped_after, re.U).group(0) + "'", len(original) - len(stripped_after))
 
     # a conditional expression without its 'else' in brackets, as in '(a if cond)'
     if stripped_after[:1] in (")", "]", "}", ","):
