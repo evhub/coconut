@@ -750,6 +750,7 @@ line 6''')
     assert error_span("import os.path as os_path\n") == (1, "os_path")
     assert error_span("from __future__ import division  # comment\n\n\n# comment\n") == (1, "from __future__ import division")
     assert error_span("x = [1] |> map(str)  # comment\n") == (1, "map(str)")
+    assert error_span('x = ("a"  # comment\n    f"{1}")\n') == (1, '"a"\n    f"{1}"')  # (the snippet has the comment at the end)
     with collect_warnings() as collected:
         parse("from os import *  # comment\n\n\n# comment\nx = 1\n")
     star_import_warning, = collected

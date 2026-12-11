@@ -8241,6 +8241,11 @@ async with {iter_item} as {temp_var}:
             loop=loop
         )
 
+    # (strings are replaced with strwrapper, N, unwrapper, after any prefix, and comments with #N, unwrapper)
+    implicit_concat_regex = compile_regex(
+        r"(?:[A-Za-z]*" + strwrapper + r"\d+" + unwrapper + r"(?:[ \t\f]|#\d+" + unwrapper + r")*)*[A-Za-z]*" + strwrapper + r"\d+" + unwrapper,
+    )
+
     def string_atom_handle(self, original, loc, tokens, allow_silent_concat=False):
         """Handle concatenation of string literals."""
         internal_assert(len(tokens) >= 1, "invalid string literal tokens", tokens)
@@ -8248,7 +8253,15 @@ async with {iter_item} as {temp_var}:
             return tokens[0]
         else:
             if not allow_silent_concat:
-                self.strict_err_or_warn("found implicit string concatenation (use explicit '+' instead)", original, loc, noqa_able=True)
+                # (pointing at just the strings)
+                strings_match = self.implicit_concat_regex.match(original, loc)
+                self.strict_err_or_warn(
+                    "found implicit string concatenation (use explicit '+' instead)",
+                    original,
+                    loc,
+                    endpoint=strings_match.end() if strings_match else None,
+                    noqa_able=True,
+                )
             if any(s.endswith(")") for s in tokens):  # has .format() calls
                 # parens are necessary for string_atom_handle
                 return "(" + " + ".join(tokens) + ")"
