@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import json
 import os
+import warnings
 import subprocess
 import sys
 import textwrap
@@ -321,6 +322,7 @@ def test_suggested_fix_code_actions(client, project):
         ("deprecated_fix.coco", "s = f{}\n", "s = fs{}\n"),
         ("u_string_fix.coco", 's = u"abc"\n', 's = "abc"\n'),
         ("object_fix.coco", "class A(object):\n    pass\n", "class A:\n    pass\n"),
+        ("isinstance_pattern_fix.coco", "def f(x is int) = x\n", "def f(int(x)) = x\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
@@ -348,6 +350,18 @@ def test_suggested_fix_code_actions(client, project):
     actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags}})
     fix = [a for a in actions if a["title"].startswith("Replace ")][0]
     assert fix["edit"]["changes"][uri][0]["range"] == diags[0]["data"]["fix"]["range"] == rng(1, 15, 1, 23), fix
+    # (and for Python's warnings about invalid escape sequences, where Python gives them)
+    with warnings.catch_warnings(record=True) as python_warnings:
+        warnings.simplefilter("always")
+        compile('x = "\\d"\n', "<string>", "exec")
+    if python_warnings:
+        text = 'import re\nr = re.compile(\n    "a"  # NOQA\n    "\\d1"\n)\n'
+        uri = client.open(os.path.join(project, "escape_fix.coco"), text)
+        diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
+        assert len(diags) == 1, client.diagnostics(uri)
+        actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags}})
+        fix = [a for a in actions if a["title"].startswith("Replace ")][0]
+        assert apply_edits(text, fix["edit"]["changes"][uri]) == 'import re\nr = re.compile(\n    "a"  # NOQA\n    "\\\\d1"\n)\n', fix
     # (but only where what the fix replaces is there as a whole word or operator)
     from coconut.lsp.compiler import _suggestion_fix
     assert _suggestion_fix(("fn", "def"), ["fns = 1"], rng(0, 0, 0, 1)) is None

@@ -1609,6 +1609,20 @@ def f[T](x):
         assert not collected, collected
         assert_raises(-> parse("# coconut: --strict\nx = 1\nassert x is 1\n"), CoconutStyleError)
         setup(line_numbers=False)
+    with warnings.catch_warnings(record=True) as python_warnings:
+        warnings.simplefilter("always")
+        compile('x = "\\d"\n', "<string>", "exec")
+    if python_warnings:
+        setup(line_numbers=True)
+        #  (which point at the invalid escape sequences they're about, even in the middle of a statement, suggesting escaping their backslashes)
+        with collect_warnings() as collected:
+            parse('import re\nr = re.compile(\n    "a"  # NOQA\n    "\\d+"\n)\n')
+        escape_warning, = collected
+        assert escape_warning.location == (3, 5, 3, 7) and escape_warning.suggestion == ("\\d", "\\\\d"), escape_warning
+        with collect_warnings() as collected:
+            parse('import re\nr = re.compile(\n    "a"  # NOQA\n    "\\d+"  # NOQA\n)\n')
+        assert not collected, collected
+        setup(line_numbers=False)
     #  (but not for code that isn't a whole module)
     assert parse("return x", "block")
     assert parse("yield x", "lenient")

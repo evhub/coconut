@@ -2362,19 +2362,26 @@ def handle_indentation(inputstr, add_newline=False, extra_indent=0):
     return out
 
 
-def literal_eval(py_code):
-    """Version of ast.literal_eval that attempts to be version-independent."""
+def literal_eval(py_code, python_warnings=None):
+    """Version of ast.literal_eval that attempts to be version-independent.
+
+    The warnings Python gives for py_code (e.g. for an invalid escape sequence) aren't shown,
+    but are added to python_warnings, if it's given."""
     try:
-        compiled = compile(
-            py_code,
-            "<string>",
-            "eval",
-            (
-                ast.PyCF_ONLY_AST
-                | __future__.unicode_literals.compiler_flag
-                | __future__.division.compiler_flag
-            ),
-        )
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always")
+            compiled = compile(
+                py_code,
+                "<string>",
+                "eval",
+                (
+                    ast.PyCF_ONLY_AST
+                    | __future__.unicode_literals.compiler_flag
+                    | __future__.division.compiler_flag
+                ),
+            )
+        if python_warnings is not None:
+            python_warnings.extend(caught_warnings)
         return ast.literal_eval(compiled)
     except BaseException:
         raise CoconutInternalException("failed to literal eval", py_code)

@@ -219,7 +219,13 @@ def _suggestion_fix(suggestion, source_lines, rng):
     text = "\n".join(source_lines[first:last + 1])
     target = rng["start"]["character"]
     best = None
-    start = text.find(old)
+    # (the text the error's range covers, if it's old, is what to replace, whatever's around it, as for an
+    #  invalid escape sequence followed by a letter or digit)
+    if rng["start"]["line"] == first and rng["end"]["line"] == first and rng["end"]["character"] - target == len(old) and text.startswith(old, target):
+        start = -1
+        best = target
+    else:
+        start = text.find(old)
     while start != -1:
         end = start + len(old)
         before = text[start - 1] if start else ""
@@ -233,10 +239,10 @@ def _suggestion_fix(suggestion, source_lines, rng):
     end = best + len(old)
     before = text[best - 1] if best else ""
     after = text[end] if end < len(text) else ""
-    # (keeping words apart, as in 'a&&b' -> 'a and b')
-    if re.match(r"\w", new, re.U) and (re.match(r"\w", before, re.U) or before and before in ")]}'\""):
+    # (keeping words apart, as in 'a&&b' -> 'a and b', unless old was already joined to them)
+    if re.match(r"\w", new, re.U) and not _joins(before, old[0]) and (re.match(r"\w", before, re.U) or before and before in ")]}'\""):
         new = " " + new
-    if re.search(r"\w\Z", new, re.U) and (re.match(r"\w", after, re.U) or after and after in "([{'\""):
+    if re.search(r"\w\Z", new, re.U) and not _joins(old[-1], after) and (re.match(r"\w", after, re.U) or after and after in "([{'\""):
         new += " "
 
     def position(index):

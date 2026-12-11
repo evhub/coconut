@@ -1371,14 +1371,19 @@ class Compiler(Grammar, pickleable_obj):
         add_code_before = "\n".join(got_code_to_add_before.values())
         return procd_out, added_names, add_code_before
 
-    def literal_eval(self, code):
+    def literal_eval(self, code, python_warnings=None):
         """Version of ast.literal_eval that reformats first."""
-        return literal_eval(self.reformat(code, ignore_errors=False))
+        return literal_eval(self.reformat(code, ignore_errors=False), python_warnings)
 
     def eval_now(self, code):
         """Reformat and evaluate a code snippet and return code for the result."""
         try:
-            result = self.literal_eval(code)
+            python_warnings = []
+            result = self.literal_eval(code, python_warnings)
+            # (code that Python warns about, e.g. a string with an invalid escape sequence, is left as is,
+            #  so that Python warns about it where the compiled code is compiled)
+            if python_warnings:
+                return code
             if result is None or isinstance(result, (bool, int, float, complex)):
                 return ascii(result)
             elif isinstance(result, bytes):
@@ -4096,12 +4101,7 @@ else:
         if self.line_numbers or self.keep_lines:
             # (the nearest line at or before it that has a line number)
             for line in reversed(code_lines[:line_ind + 1]):
-                if self.line_numbers and not self.keep_lines and not self.minify:
-                    # (the line number comment comes after any other comments, which could start with numbers)
-                    ln_match = re.search(r"#(\d+) \(line in Coconut source\)\s*$", line)
-                    ln = int(ln_match.group(1)) if ln_match else None
-                else:
-                    ln = extract_line_num_from_comment(line)
+                ln = self.compiled_line_src_ln(line)
                 if ln is not None:
                     break
         else:
@@ -4115,19 +4115,36 @@ else:
             return None
         return ln
 
-    def python_err_source_loc(self, ln, text=""):
-        """Get the original source and the start and end of text in source line ln in it,
-        if text is there just once, or else of the whole line."""
+    def compiled_line_src_ln(self, line):
+        """Get the line of Coconut source that the given line of compiled code says it came from, if it does
+        (which requires line numbers or kept lines)."""
+        if self.line_numbers and not self.keep_lines and not self.minify:
+            # (the line number comment comes after any other comments, which could start with numbers)
+            ln_match = re.search(r"#(\d+) \(line in Coconut source\)\s*$", line)
+            return int(ln_match.group(1)) if ln_match else None
+        return extract_line_num_from_comment(line)
+
+    def python_err_source_loc(self, ln, text="", code_lines=None):
+        """Get (original source, start, end, line number) of text in source line ln, if text is there just once,
+        or else of the whole line (also looking for text in the lines after ln that don't have compiled lines of their own,
+        like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given)."""
         original = "\n".join(self.original_lines)
         line_start = sum(len(line) + 1 for line in self.original_lines[:ln - 1])
         source_line = self.original_lines[ln - 1]
-        if text and source_line.count(text) == 1:
-            loc = line_start + source_line.index(text)
+        last_ln = ln
+        if text and code_lines is not None and (self.line_numbers or self.keep_lines):
+            later_lns = [src_ln for src_ln in (self.compiled_line_src_ln(line) for line in code_lines) if src_ln is not None and src_ln > ln]
+            last_ln = min(later_lns) - 1 if later_lns else len(self.original_lines)
+        source_lines = "\n".join(self.original_lines[ln - 1:last_ln])
+        if text and source_lines.count(text) == 1:
+            text_ind = source_lines.index(text)
+            loc = line_start + text_ind
             endpoint = loc + len(text)
+            ln += source_lines.count("\n", 0, text_ind)
         else:
             loc = line_start + len(source_line) - len(source_line.lstrip())
             endpoint = line_start + len(source_line.rstrip())
-        return original, loc, endpoint
+        return original, loc, endpoint, ln
 
     def make_python_syntax_err(self, err, code):
         """Make a CoconutSyntaxError for a SyntaxError that Python's compiler raised for compiled code,
@@ -4162,8 +4179,11 @@ else:
                 endpoint=point + len(text) if point >= 0 else len(code_part),
                 filename=self.filename,
             )
-        original, loc, endpoint = self.python_err_source_loc(ln, text)
+        original, loc, endpoint, ln = self.python_err_source_loc(ln, text, code_lines)
         return self.make_err(CoconutSyntaxError, message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
+
+    # (Python 3.12+ quotes the escape sequence, while older versions don't)
+    invalid_escape_warning_regex = compile_regex(r"invalid (octal )?escape sequence '?(\\.+?)'?$")
 
     def warn_python_warning(self, warning, code):
         """Show a warning that Python's compiler gave for compiled code (e.g. for 'x is 1') as a
@@ -4178,11 +4198,23 @@ else:
         if not 1 <= warning.lineno <= len(code_lines):
             return
         ln = self.find_python_err_ln(code_lines, warning.lineno - 1)
-        # (warnings about code that isn't from a line of the source, or whose source line has a NOQA comment, are left out)
-        if ln is None or self.noqa_regex.search(self.original_lines[ln - 1]):
+        # (warnings about code that isn't from a line of the source are left out)
+        if ln is None:
             return
+        # (pointing at an invalid escape sequence, if the warning is about one, and suggesting escaping its backslash,
+        #  which gives the string the same value, except for octal escapes, which mean a character)
+        text = suggestion = None
+        escape_match = self.invalid_escape_warning_regex.match(message)
+        if escape_match:
+            text = escape_match.group(2)
         message += " (add '# NOQA' to suppress)"
-        original, loc, endpoint = self.python_err_source_loc(ln)
+        original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines)
+        # (warnings with a NOQA comment on the line they're about, or on the first line of its statement, are left out too)
+        if self.noqa_regex.search(self.original_lines[ln - 1]) or self.noqa_regex.search(self.original_lines[text_ln - 1]):
+            return
+        ln = text_ln
+        if escape_match and not escape_match.group(1) and original[loc:endpoint] == text:
+            suggestion = (text, "\\" + text)
         if self.strict:
             raise self.make_err(
                 CoconutStyleError,
@@ -4193,8 +4225,9 @@ else:
                 reformat=False,
                 endpoint=endpoint,
                 extra="remove --strict to downgrade to a warning",
+                suggestion=suggestion,
             )
-        self.syntax_warning(message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
+        self.syntax_warning(message, original, loc, ln=ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
 
 # end: PROCESSORS
 # -----------------------------------------------------------------------------------------------------------------------
