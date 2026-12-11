@@ -989,6 +989,8 @@ Additionally, some special syntax constructs are only available in pipes to enab
 
 _Note: To visually spread operations across several lines, just use [parenthetical continuation](#enhanced-parenthetical-continuation)._
 
+_Note: Piping into a call, as in `xs |> map(f)`, calls what the call returns (here `map(f)`, which raises a `TypeError`) with what's piped in, rather than passing what's piped in to `map` as its last argument; for that, use [partial application](#partial-application), as in `xs |> map$(f)`. Since that's an easy mistake to make, Coconut shows a warning (or an error with [`--strict`](#strict-mode)) for pipes into calls of built-ins like `map`, `filter`, `reduce`, `sorted`, and `list` that have too few arguments to be what's meant (like `xs |> map(f)` or `xs |> list()`), unless the file assigns or imports that name itself._
+
 ##### Optimizations
 
 It is common in Coconut to write code that uses pipes to pass an object through a series of [partials](#partial-application) and/or [implicit partials](#implicit-partial-application), as in

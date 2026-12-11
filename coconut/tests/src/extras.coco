@@ -624,6 +624,7 @@ line 6''')
     assert_raises(-> parse_with_state("f = map(-.x, [])"), CoconutStyleError, err_has="'-' with implicit partial '.x' applies '-' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4); to apply '-' to what it returns, use an implicit lambda ('(=> -_.x)') or function composition ('(.x) ..> (-)')")
     assert_raises(-> parse_with_state("f = map(.x ** 2, [])"), CoconutStyleError, err_has="use an implicit lambda ('(=> _.x ** ...)') or function composition ('(.x) ..> (. ** ...)')")
     assert parse_with_state("f = (.x) ..> (-)") and parse_with_state("f = (.**2) ..> (.x)")
+    assert_raises(-> parse("ys = [1] |> map(str)"), CoconutStyleError, err_has="use partial application ('map$(str)')")
     assert_raises(-> parse_with_state("def f():\n    try:\n        pass\n    finally:\n        return 1\n"), CoconutStyleError, err_has="PEP 765")
     assert_raises(-> parse_with_state("def f(a.b) = True"), CoconutStyleError, err_has="\n        ^")
     assert_raises(-> parse_with_state("match def kwd_only_x_is_int_def_0(*, x is int = 0) = x"), CoconutStyleError, err_has=(
@@ -1608,6 +1609,44 @@ def f[T](x):
         "f = -.x  # NOQA",
     ):
         assert not section_operator_warnings(not_operating), not_operating
+
+    # pipes into calls of built-ins with too few arguments, like xs |> map(f), which call what the call returns
+    def pipe_into_call_warnings(code) =
+        with collect_warnings() as collected:
+            parse(code)
+        [warn.bare_message for warn in collected if warn.bare_message.startswith("piping into")]
+    map_warnings = pipe_into_call_warnings("xs = [1]\nys = xs |> map(x => x + 1) |> list")
+    assert map_warnings == [
+        "piping into 'map(x => x + 1)' calls what 'map(x => x + 1)' returns with what's piped in, not 'map' itself, which raises a TypeError; to pipe into 'map', use partial application ('map$(x => x + 1)') (add '# NOQA' to suppress)",
+    ], map_warnings
+    assert pipe_into_call_warnings("xs = [1]\nys = xs |> list()") == [
+        "piping into 'list()' calls what 'list()' returns with what's piped in, not 'list' itself, which raises a TypeError; to pipe into 'list', leave off the parentheses ('list') (add '# NOQA' to suppress)",
+    ]
+    assert "use partial application ('sorted$(key=abs)')" in pipe_into_call_warnings("xs = [1]\nys = xs |> sorted(key=abs)")[0]
+    assert "use partial application ('reduce$((+))')" in pipe_into_call_warnings("xs = [[1]]\nys = xs |> reduce((+))")[0]
+    assert len(pipe_into_call_warnings("xs = [1]\nys = xs |> map(str) |> filter(bool) |> map(int) |> list")) == 3
+    for piping in (
+        "xs = [1]\nys = map(str) <| xs",
+        "xs = [1]\nys = xs |*> map(str)",
+        "xs = [1]\nys = xs |?> map(str)",
+        "xs = [1]\nys = xs |> takewhile(bool)",
+        "xs = [1]\nys = xs |> map(\n    str,\n)",
+    ):
+        assert len(pipe_into_call_warnings(piping)) == 1, piping
+    for not_piping in (
+        "xs = [1]\nys = xs |> map$(str)",
+        "xs = [1]\nys = xs |> list",
+        "xs = [1]\nys = xs |> zip(xs)",
+        "xs = [1]\nys = xs |> map(str, xs)",
+        "xs = [1]\nfs = [str]\nys = xs |> map(*fs)",
+        "xs = [1]\nys = xs |> list |> (g => g)(map(str, xs))",
+        "def g(map, xs) = xs |> map(str)",
+        "from functools import reduce as map\nxs = [1]\nys = xs |> map(str)",
+        "xs = [1]\nfor map in [str]:\n    ys = xs |> map(str)",
+        "map = lambda f: f\nxs = [1]\nys = xs |> map(str)",
+        "xs = [1]\nys = xs |> map(str)  # NOQA",
+    ):
+        assert not pipe_into_call_warnings(not_piping), not_piping
 
     setup()
     return True

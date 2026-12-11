@@ -371,6 +371,45 @@ reserved_compiler_symbols = delimiter_symbols + (
 )
 
 tabideal = 4  # spaces to indent code for displaying
+
+# built-ins that are often piped into by mistake as calls with all but their last argument (as in xs |> map(f), rather
+#  than xs |> map$(f), which raises a TypeError), with how many positional arguments a call of each one needs; piping
+#  into a call of one with fewer than that is warned about (unless the name is assigned or imported in the file)
+pipe_into_call_builtin_min_args = {
+    # (these all take a function or size first and then what to work on)
+    "map": 2,
+    "filter": 2,
+    "starmap": 2,
+    "reduce": 2,
+    "takewhile": 2,
+    "dropwhile": 2,
+    "scan": 2,
+    "fmap": 2,
+    "groupsof": 2,
+    "windowsof": 2,
+    "collectby": 2,
+    "mapreduce": 2,
+    "process_map": 2,
+    "thread_map": 2,
+    # (and these don't return functions, so piping into a call of one with nothing to work on, like xs |> list(),
+    #  is never what's meant)
+    "sorted": 1,
+    "list": 1,
+    "tuple": 1,
+    "set": 1,
+    "frozenset": 1,
+    "sum": 1,
+    "len": 1,
+    "min": 1,
+    "max": 1,
+    "any": 1,
+    "all": 1,
+    "enumerate": 1,
+    "reversed": 1,
+    "flatten": 1,
+    "reiterable": 1,
+    "consume": 1,
+}
 justify_len = 79  # ideal line length
 
 taberrfmt = 2  # spaces to indent exceptions

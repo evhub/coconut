@@ -73,6 +73,7 @@ from coconut.constants import (
     openindent,
     closeindent,
     strwrapper,
+    pipe_into_call_builtin_min_args,
     errwrapper,
     lnwrapper,
     unwrapper,
@@ -319,6 +320,11 @@ comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
 type_ignore_comment_regex = re.compile(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
 name_regex = re.compile(r"[^\W\d]\w*", re.U)
+# a call of a name (for finding calls that are piped into)
+pipe_into_call_start_regex = re.compile(r"([^\W\d]\w*)[ \t]*\(", re.U)
+# the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
+forward_pipe_end_regex = re.compile("(?:\\|\\??\\*{0,2}>|\u21a6)\\Z")
+backward_pipe_start_regex = re.compile("<\\*{0,2}\\??\\||\u21a4")
 
 
 def iter_strings(tokens):
@@ -800,6 +806,8 @@ class Compiler(Grammar, pickleable_obj):
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
         self.name_info = defaultdict(lambda: {"imported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
+        # pipes into calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed, as (name, call, loc)
+        self.pipe_into_calls = []
         self.lazy_from_import_locs = {}
         # names of data types defined so far, which pattern-matching uses to tell type checkers how they'll be matched
         self.data_type_names = set()
@@ -1952,6 +1960,19 @@ class Compiler(Grammar, pickleable_obj):
                 if info["imported"] and not info["referenced"]:
                     for loc in info["imported"]:
                         self.strict_err_or_warn("found unused import " + repr(self.reformat(name, ignore_errors=True)), original, loc, noqa_able=True, endpoint=False)
+            found_calls = defaultdict(int)
+            for name, call, loc in self.pipe_into_calls:
+                # (only if the built-in isn't shadowed: names are also recorded as assigned where the parser tried them
+                #  as, e.g., lambda parameters, but those are places they're referenced, unlike real assignments)
+                info = self.name_info.get(name)
+                if info is None or not (info["imported"] or info["assigned"] - info["referenced"]):
+                    # (the pipes in a pipeline are checked in order, so this is the found_calls[name, loc]-th one)
+                    call_loc, call_source = self.find_pipe_into_call(original, loc, name, found_calls[name, loc])
+                    found_calls[name, loc] += 1
+                    if call_source is None:
+                        call_loc, call_source = loc, self.reformat(call, ignore_errors=True)
+                    self.warn_pipe_into_call(original, call_loc, name, call_source)
+        self.pipe_into_calls = []
 
     def pickle_cache(self, original, cache_path, include_incremental=True):
         """Pickle the pyparsing cache for original to cache_path."""
@@ -4109,6 +4130,82 @@ else:
                 noqa_able=True,
             )
 
+    def check_pipe_into_call(self, loc, func):
+        """Note a pipe into a call of a built-in with too few arguments, like xs |> map(f) (where xs |> map$(f) is meant),
+        which calls what the built-in returns rather than the built-in, to warn about once the whole file has been parsed
+        (unless the built-in's name is assigned or imported somewhere in it)."""
+        name = func.split("(", 1)[0]
+        min_args = pipe_into_call_builtin_min_args.get(name)
+        if min_args is None or not func.endswith(")"):
+            return
+        # (strings are placeholders while parsing)
+        try:
+            call = ast.parse(re.sub(strwrapper + r"\d+" + unwrapper, "''", func), mode="eval").body
+        except SyntaxError:
+            return
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == name):
+            return
+        # (unpacked arguments could be enough arguments)
+        if any(isinstance(arg, ast.Starred) for arg in call.args) or any(keyword.arg is None for keyword in call.keywords):
+            return
+        if len(call.args) < min_args:
+            self.pipe_into_calls.append((name, func, loc))
+
+    def find_pipe_into_call(self, original, loc, name, skip):
+        """Find the call of name that's piped into in the pipeline at loc (skipping the first skip of them), returning
+        (where it starts, its source) or (None, None) if it can't be found."""
+        for ref in sorted(self.name_info[name]["referenced"]):
+            if ref < loc:
+                continue
+            match = pipe_into_call_start_regex.match(original, ref)
+            if match is None or match.group(1) != name:
+                continue
+            # (strings and comments are placeholders, so the parentheses can just be counted)
+            depth = 0
+            end = None
+            for i in range(match.end() - 1, len(original)):
+                if original[i] in "([{":
+                    depth += 1
+                elif original[i] in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+            if end is None:
+                continue
+            # (piped into, from before or after)
+            if not (
+                forward_pipe_end_regex.search(original[:ref].rstrip())
+                or backward_pipe_start_regex.match(original[end:].lstrip())
+            ):
+                continue
+            if skip:
+                skip -= 1
+                continue
+            return ref, self.reformat(original[ref:end], ignore_errors=True)
+        return None, None
+
+    def warn_pipe_into_call(self, original, loc, name, call):
+        """Warn about a pipe into a call of a built-in with too few arguments, like xs |> map(f)."""
+        # (on one line, for calls that span several)
+        call = re.sub(r"([(\[{]) | ([)\]}])", r"\1\2", re.sub(r"\s*\n\s*", " ", call))
+        args = call.split("(", 1)[1][:-1]
+        if not args.strip():
+            fix = "leave off the parentheses ('" + name + "')"
+        else:
+            fix = "use partial application ('" + name + "$(" + args + ")')"
+        self.strict_err_or_warn(
+            "piping into '{call}' calls what '{call}' returns with what's piped in, not '{name}' itself, which raises a TypeError; to pipe into '{name}', {fix}".format(
+                call=call,
+                name=name,
+                fix=fix,
+            ),
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=False,
+        )
+
     def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False):
         """Warn that the given attribute access or indexing implicit partial (e.g. .x) is an operand of op, which then gets the
         function itself, not what it returns: a comparison compares the function, and any other operator raises a TypeError."""
@@ -4282,6 +4379,7 @@ else:
 
                 if name == "expr":
                     func, = split_item
+                    self.check_pipe_into_call(loc, func)
                     # Pyright types the parameters of a lambda that's called directly as if its arguments
                     #  weren't unpacked, so pass star piped lambdas to the star pipe functions instead,
                     #  whose overloads give the lambda's parameters their types
