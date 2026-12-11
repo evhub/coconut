@@ -2179,6 +2179,45 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(guide_dir)
 
+    def test_docs_usage(self):
+        # DOCS.md's usage section should describe exactly the options that coconut --help shows
+        docs_file = os.path.join(repo_root, "DOCS.md")
+        if not os.path.exists(docs_file):
+            raise unittest.SkipTest("not running from a source checkout")
+        from coconut.command.cli import arguments
+        with univ_open(docs_file, "r") as docs_f:
+            docs = docs_f.read()
+
+        def code_block_after(heading):
+            return docs[docs.index(heading):].split("```", 2)[1]
+
+        def help_text(action):
+            return " ".join((action.help % {"default": action.default, "prog": arguments.prog}).split())
+
+        options = [action for action in arguments._actions if action.option_strings]
+        usage_options = re.findall(r"\[(--?[\w-]+)", code_block_after("\n#### Usage\n"))
+        assert usage_options == [action.option_strings[0] for action in options], usage_options
+
+        def described(heading, pattern):
+            descriptions = {}
+            current = None
+            for line in code_block_after(heading).splitlines():
+                match = re.match(pattern, line)
+                if match:
+                    current = match.group(1)
+                    descriptions[current] = [match.group(2) or ""]
+                elif current is not None and line.strip():
+                    descriptions[current].append(line)
+            return {name: " ".join(" ".join(lines).split()) for name, lines in descriptions.items()}
+
+        docs_options = described("\n##### Optional Arguments\n", r"^(-[\w-]+)(?:,? [^ ].*?)?(?: {2,}(.*))?$")
+        assert sorted(docs_options) == sorted(action.option_strings[0] for action in options), docs_options
+        for action in options:
+            assert docs_options[action.option_strings[0]] == help_text(action), (action.option_strings, docs_options[action.option_strings[0]], help_text(action))
+        docs_positionals = described("\n##### Positional Arguments\n", r"^(\w+) {2,}(.*)$")
+        positionals = [action for action in arguments._actions if not action.option_strings]
+        assert docs_positionals == {action.dest: help_text(action) for action in positionals}, docs_positionals
+
     def test_no_write_package(self):
         pkg_dir = tempfile.mkdtemp()
         try:
