@@ -327,6 +327,7 @@ def test_suggested_fix_code_actions(client, project):
         ("case_arrow_fix.coco", "x = 1\ny = match x:\n    case 1 -> 2\n    case _: 0\n", "x = 1\ny = match x:\n    case 1: 2\n    case _: 0\n"),
         ("haskell_def_fix.coco", "f x y = x + y\n", "def f(x, y) = x + y\n"),
         ("class_fix.coco", "Stack(list):\n    pass\n", "class Stack(list):\n    pass\n"),
+        ("doubled_keyword_fix.coco", "from from typing import List\n", "from typing import List\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]

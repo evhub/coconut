@@ -109,6 +109,7 @@ hard_keywords = (
 )
 hard_keyword_at_end_re = re.compile(r"(?:^|[(,]|[^\w.])(" + "|".join(hard_keywords) + r")[ \t]*\Z", re.U)
 hard_keyword_assign_re = re.compile(r"(" + "|".join(hard_keywords) + r")[ \t]*=(?!=)")
+doubled_keyword_re = re.compile(r"(?<![\w.])(" + "|".join(k for k in hard_keywords if k != "not") + r")[ \t]+(\1)\b", re.U)
 
 # keywords that can't start an expression (unlike not, lambda, await, and yield)
 non_expr_keywords = tuple(k for k in hard_keywords if k not in ("not", "lambda", "await", "yield", "async"))
@@ -934,6 +935,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     line_before = strip_line(original[line_start:endpoint])
     stripped_before = before.rstrip(" \t\x0c")
     stripped_after = after.lstrip(" \t\x0c")
+
+    # a keyword typed twice, as in 'from from typing import List' or 'assert assert x'
+    #  (except 'not', since 'not not x' is fine)
+    doubled_match = doubled_keyword_re.search(strip_comment(full_line))
+    if doubled_match:
+        return (
+            "'" + doubled_match.group(1) + "' appears twice in a row",
+            line_start + doubled_match.start(2),
+            (doubled_match.group(0), doubled_match.group(1)),
+        )
 
     # an assignment function definition without 'def', as in 'f(x, /) = x' or 'f(x: int) = x'
     assign_def_message = missing_assign_def_message(original, endpoint)
