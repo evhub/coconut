@@ -195,6 +195,7 @@ from coconut.compiler.grammar import (
     update_section_item,
     update_section_handle,
     split_args_list,
+    arg_span_regex,
     has_default,
     collapse_non_syntactic_newlines_handle,
     comp_pipe_handle,
@@ -1813,9 +1814,11 @@ class Compiler(Grammar, pickleable_obj):
                 loc = startpoint
 
         # get line number
+        ln_is_loc_line = False
         if ln is None:
             if self.outer_ln is None:
                 ln = self.adjust(lineno(loc, original))
+                ln_is_loc_line = True
             else:
                 ln = self.outer_ln
 
@@ -1842,6 +1845,11 @@ class Compiler(Grammar, pickleable_obj):
         # build the error
         if extra is not None:
             kwargs["extra"] = extra
+        location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
+        # (ln is the line that loc's logical line starts on, but the error can be on a later line of it, if it's in
+        #  brackets that span lines, and the error message shows the line the error starts on)
+        if ln_is_loc_line and location is not None:
+            ln = location[0] + 1
         err = errtype(
             message,
             snippet,
@@ -1854,7 +1862,7 @@ class Compiler(Grammar, pickleable_obj):
             point_to_endpoint=True if use_startpoint else None,
             max_err_msg_lines=2 if use_startpoint else None,
         )
-        err.location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
+        err.location = location
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
         return err
@@ -1897,8 +1905,13 @@ class Compiler(Grammar, pickleable_obj):
 
     def make_syntax_err(self, err, original, after_parsing=False):
         """Make a CoconutSyntaxError from a CoconutDeferredSyntaxError."""
-        msg, loc = err.args
-        return self.make_err(CoconutSyntaxError, msg, original, loc, endpoint=not after_parsing)
+        msg, loc, span_regex = err.args
+        endpoint = not after_parsing
+        if span_regex is not None:
+            span_loc, span_endpoint = self.find_span(original, loc, span_regex)
+            if span_endpoint is not None:
+                loc, endpoint = span_loc, span_endpoint
+        return self.make_err(CoconutSyntaxError, msg, original, loc, endpoint=endpoint)
 
     def diagnose_parse_err(self, original, endpoint):
         """Say what's likely wrong when parsing original got no further than endpoint, or return None."""
@@ -4244,7 +4257,11 @@ else:
             argstr = "".join(arg)
             if len(arg) == 1:
                 if kwd_args or dubstar_args:
-                    raise CoconutDeferredSyntaxError("positional arguments must come before keyword arguments", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "positional arguments must come before keyword arguments",
+                        loc,
+                        arg_span_regex(re.escape(argstr)) + r"(?=[ \t\f]*[,)])",
+                    )
                 elif star_args:
                     # if we've already seen a star arg, convert this pos arg to a star arg
                     star_args.append("*(" + argstr + ",)")
@@ -4255,7 +4272,11 @@ else:
                     # star args can come after keyword args (but not double star args), and are
                     #  always evaluated before keyword args, so they can be moved before them
                     if dubstar_args:
-                        raise CoconutDeferredSyntaxError("star unpacking must come before double star unpacking", loc)
+                        raise CoconutDeferredSyntaxError(
+                            "star unpacking must come before double star unpacking",
+                            loc,
+                            arg_span_regex(r"\*[ \t\f]*" + re.escape(arg[1])),
+                        )
                     star_args.append(argstr)
                 elif arg[0] == "**":
                     dubstar_args.append(argstr)
@@ -4522,13 +4543,14 @@ else:
         )
 
     def find_span(self, original, loc, regex):
-        """Get (loc, endpoint) for an error pointing at the first match of regex on the rest of the line from loc,
-        or (loc, None), for the default endpoint, if there isn't one."""
+        """Get (loc, endpoint) for an error pointing at the first match of regex (or of its first group, if it has one)
+        on the rest of the line from loc, or (loc, None), for the default endpoint, if there isn't one."""
         line_end = original.find("\n", loc)
         span_match = re.compile(regex).search(original, loc, len(original) if line_end == -1 else line_end)
         if span_match is None:
             return loc, None
-        return span_match.start(), span_match.end()
+        group = 1 if span_match.re.groups else 0
+        return span_match.start(group), span_match.end(group)
 
     def check_implicit_partial_operands(self, original, loc, tokens, is_comparison=False):
         """Warn about any attribute access or indexing implicit partial (e.g. .x) that's an operand of the operators
@@ -5655,6 +5677,7 @@ if not TYPE_CHECKING:
                     raise CoconutDeferredSyntaxError(
                         "the cases of a case data are written as 'case <name>(<fields>)', not 'data <name>(<fields>)'",
                         data_stmt_match.start(1),
+                        r"data\b",
                     )
             raise CoconutDeferredSyntaxError("case data must have at least one case", loc)
         base_bases = ["_coconut.case_data"]
@@ -5758,18 +5781,22 @@ if not TYPE_CHECKING:
                 raise CoconutInternalException("invalid data arg tokens", arg)
 
             if argname.startswith("_"):
-                raise CoconutDeferredSyntaxError("data fields cannot start with an underscore", loc)
+                raise CoconutDeferredSyntaxError("data fields cannot start with an underscore", loc, arg_span_regex(r"\*?", argname))
             if star:
                 internal_assert(default is None, "invalid default in starred data field", default)
                 if i != len(original_args) - 1:
-                    raise CoconutDeferredSyntaxError("starred data field must come last", loc)
+                    raise CoconutDeferredSyntaxError("starred data field must come last", loc, arg_span_regex(r"\*", argname))
                 starred_arg = argname
                 starred_typedef = typedef
             else:
                 if default is not None:
                     arg_defaults[i] = "__new__.__defaults__[{i}]".format(i=len(arg_defaults))
                 elif arg_defaults:
-                    raise CoconutDeferredSyntaxError("data fields with defaults must come after data fields without", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "data fields with defaults must come after data fields without",
+                        loc,
+                        arg_span_regex("", argname),
+                    )
                 else:
                     req_args += 1
                 base_args.append(argname)
@@ -8406,7 +8433,11 @@ async with {iter_item} as {temp_var}:
         first_is_num = self.cached_does_parse("impl_call_handle", self.number, tokens[0])
         if first_is_num:
             if self.cached_does_parse("impl_call_handle", self.number, tokens[1]):
-                raise CoconutDeferredSyntaxError("multiplying two or more numeric literals with implicit coefficient syntax is prohibited", loc)
+                raise CoconutDeferredSyntaxError(
+                    "multiplying two or more numeric literals with implicit coefficient syntax is prohibited",
+                    loc,
+                    re.escape(tokens[0]) + r"[ \t\f]+" + re.escape(tokens[1]) + r"(?![\w.])",
+                )
             return "(" + " * ".join(tokens) + ")"
         else:
             return "_coconut_call_or_coefficient(" + ", ".join(tokens) + ")"
@@ -9011,6 +9042,7 @@ else:
                                     "duplicate type parameter '{name}'".format(name=name),
                                     original,
                                     loc,
+                                    endpoint=loc + len(name) if original.startswith(name, loc) else None,
                                 )
                             # type parameters are renamed on targets below 3.12 (the only targets where they're
                             #  in typevar_info), so they can't be reassigned (e.g. by a comprehension) there
@@ -9020,6 +9052,7 @@ else:
                                 original,
                                 loc,
                                 target="312",
+                                endpoint=loc + len(name) if original.startswith(name, loc) else None,
                             )
                         # note that this is the one case where we return early that isn't an error
                         return typevars[name]
@@ -9081,6 +9114,7 @@ else:
                 original,
                 loc,
                 extra="use explicit '\\{name}' syntax to bypass final checking".format(name=name),
+                endpoint=loc + len(name) if original.startswith(name, loc) else None,
             )
 
         safe_to_show_warnings = (
@@ -9140,6 +9174,7 @@ else:
                 "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it from typing or setting it to False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
                 original,
                 loc,
+                endpoint=loc + len(name) if original.startswith(name, loc) else None,
             )
 
         if (
@@ -9229,6 +9264,7 @@ else:
                     original,
                     loc,
                     target="3",
+                    endpoint=loc + len(name) if original.startswith(name, loc) else None,
                 )
             else:
                 return "_coconut_exec"
@@ -9244,6 +9280,7 @@ else:
                 "variable names cannot start with reserved prefix '{prefix}' (use explicit '\\{name}' syntax if intending to access Coconut internals)".format(prefix=reserved_prefix, name=name),
                 original,
                 loc,
+                endpoint=loc + len(name) if original.startswith(name, loc) else None,
             )
         elif (
             not assign

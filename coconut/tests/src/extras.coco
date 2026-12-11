@@ -747,7 +747,7 @@ line 6''')
     assert error_span("class A(object):\n    pass\n\n\n# comment\n") == (1, "(object)")
     assert error_span("class A( object ) :\n    pass\n") == (1, "( object )")
     assert error_span("@(x -> x)\nclass A(object):  # NOQA\n    pass\n@(x -> x)\nclass B(object):\n    pass\n") == (5, "(object)")
-    assert error_span("from os import (\n    path,\n    sep,\n)\nsep\n") == (1, "path")
+    assert error_span("from os import (\n    path,\n    sep,\n)\nsep\n") == (2, "path")
     assert error_span("import os.path as os_path\n") == (1, "os_path")
     assert error_span("from __future__ import division  # comment\n\n\n# comment\n") == (1, "from __future__ import division")
     assert error_span("x = [1] |> map(str)  # comment\n") == (1, "map(str)")
@@ -775,6 +775,18 @@ line 6''')
     assert error_span("def f():\n    x = 1\n    def g():\n        nonlocal x\n") == (4, "nonlocal")
     assert error_span("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, "async for")
     assert error_span("try:\n    pass\nexcept* ValueError:\n    pass\n") == (3, "except*")
+    # (and so do errors about misplaced arguments and fields)
+    assert error_span("def f(x=1, y) = x\n") == (1, "y")
+    assert error_span("def f(\n    x=1,\n    y: int,\n) = x\n") == (3, "y")
+    assert error_span("def f(*a, *b) = a\n") == (1, "*b")
+    assert error_span("def f(**a, **b) = a\n") == (1, "**b")
+    assert error_span("f(x=1, 2)\n") == (1, "2")
+    assert error_span("f(**a, *b)\n") == (1, "*b")
+    assert error_span("data D(_x)\n") == (1, "_x")
+    assert error_span("data D(*xs, y)\n") == (1, "*xs")
+    assert error_span("data D(x=1, y)\n") == (1, "y")
+    assert error_span("case data Q:\n    data A(x)\n    data B()\nx = 1\n") == (2, "data")
+    assert error_span("_coconut_y = 1\n") == (1, "_coconut_y")
     with collect_warnings() as collected:
         parse("from os import *  # comment\n\n\n# comment\nx = 1\n")
     star_import_warning, = collected
@@ -1236,6 +1248,20 @@ line 6''')
     assert '_coconut.typing.NamedTuple("A", [("x", int), ("b", _coconut.typing.Any), ("rest", _coconut.typing.Any)])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
 
     setup(line_numbers=False, target="3.8")
+    # errors about misplaced argument separators point at the misplaced separator
+    def error_point(code):
+        try:
+            parse(code)
+        except CoconutSyntaxError as err:
+            _, source, point, _, _, endpoint = err.args[:6]
+            return point, source[point:endpoint]
+        else:
+            assert False, code
+    assert error_point("def f(*a, *) = a\n") == (len("def f(*a, "), "*")
+    assert error_point("def f(x, *, y, *, z) = x\n") == (len("def f(x, *, y, "), "*")
+    assert error_point("def f(/, x) = x\n") == (len("def f("), "/")
+    assert error_point("def f(*, /, x) = x\n") == (len("def f(*, "), "/")
+    assert error_point("def f(x, /, y, /) = x\n") == (len("def f(x, /, y, "), "/")
     # below 3.9, starred returns get parentheses, but other returns don't, so that TCO still sees through parentheses
     assert "return (*a, *b)" in parse("def f(a, b):\n    return *a, *b", "block")
     assert "_coconut_tail_call(g, x)" in parse("def f(x) = (g(x))", "block")

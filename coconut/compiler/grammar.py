@@ -187,6 +187,16 @@ def pipe_info(op):
     return direction, stars, none_aware
 
 
+def arg_span_regex(arg_regex, name=None):
+    """Get a span_regex for a CoconutDeferredSyntaxError about the argument in an argument list matching arg_regex,
+    or, if name is given, the argument written as arg_regex followed by name (or None if name isn't a plain name)."""
+    if name is not None:
+        if not isinstance(name, str) or not plain_name_regex.match(name):
+            return None
+        arg_regex += r"[ \t\f]*" + re.escape(name)
+    return r"[(,][ \t\f]*(" + arg_regex + r")(?![\w.])"
+
+
 def split_args_list(tokens, loc):
     """Splits function definition arguments.
 
@@ -200,6 +210,7 @@ def split_args_list(tokens, loc):
     dubstar_arg = None
     pos = 0
     saw_slash = False
+    slash_span_regex = arg_span_regex("/")
     for arg in tokens:
         # only the first two components matter; if there's a third it's a typedef
         arg = arg[:2]
@@ -208,16 +219,26 @@ def split_args_list(tokens, loc):
             if arg[0] == "*":
                 # star sep (pos = 2)
                 if pos >= 2:
-                    raise CoconutDeferredSyntaxError("star separator at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "star separator at invalid position in function definition",
+                        loc,
+                        # (the separator, which is after a star argument or another separator)
+                        r"\*.*?[(,][ \t\f]*(\*)(?=[ \t\f]*[,)])",
+                    )
                 pos = 2
             elif arg[0] == "/":
                 # slash sep (pos = 0, or pos = 1 after positional-only arguments with defaults)
                 if pos > 1:
-                    raise CoconutDeferredSyntaxError("slash separator at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError("slash separator at invalid position in function definition", loc, slash_span_regex)
                 if saw_slash:
-                    raise CoconutDeferredSyntaxError("only one slash separator allowed in function definition", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "only one slash separator allowed in function definition",
+                        loc,
+                        # (the second separator)
+                        r"[(,][ \t\f]*/[ \t\f]*,.*?[(,][ \t\f]*(/)(?=[ \t\f]*[,)])",
+                    )
                 if not req_args and not default_args:
-                    raise CoconutDeferredSyntaxError("slash separator must come after arguments to mark as positional-only", loc)
+                    raise CoconutDeferredSyntaxError("slash separator must come after arguments to mark as positional-only", loc, slash_span_regex)
                 saw_slash = True
                 pos_only_args = req_args + default_args
                 req_args = []
@@ -230,7 +251,11 @@ def split_args_list(tokens, loc):
                 elif pos == 2:
                     kwd_only_args.append((arg[0], None))
                 else:
-                    raise CoconutDeferredSyntaxError("non-default arguments must come first or after star argument/separator", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "non-default arguments must come first or after star argument/separator",
+                        loc,
+                        arg_span_regex("", arg[0]),
+                    )
 
         else:
             internal_assert(arg[1] is not None, "invalid arg[1] in split_args_list", arg)
@@ -238,13 +263,17 @@ def split_args_list(tokens, loc):
             if arg[0] == "*":
                 # star arg (pos = 2)
                 if pos >= 2:
-                    raise CoconutDeferredSyntaxError("star argument at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError("star argument at invalid position in function definition", loc, arg_span_regex(r"\*", arg[1]))
                 pos = 2
                 star_arg = arg[1]
             elif arg[0] == "**":
                 # dub star arg (pos = 3)
                 if pos == 3:
-                    raise CoconutDeferredSyntaxError("double star argument at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "double star argument at invalid position in function definition",
+                        loc,
+                        arg_span_regex(r"\*\*", arg[1]),
+                    )
                 pos = 3
                 dubstar_arg = arg[1]
             else:
