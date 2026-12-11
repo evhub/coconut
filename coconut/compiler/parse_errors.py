@@ -1439,7 +1439,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if case_match:
         pattern = case_match.group(1)
         typed_match = re.match(r"([^\W\d][\w.]*)[ \t]+([^\W\d]\w*)[ \t]*\Z", pattern, re.U)
-        if typed_match and typed_match.group(2) not in hard_keywords + ("is", "as", "in") and typed_match.group(1) not in hard_keywords:
+        soft_keywords = ("data", "match", "case", "type", "addpattern", "copyclosure", "operator", "where", "async", "is", "as", "in")
+        if typed_match and not any(word in hard_keywords + soft_keywords for word in typed_match.groups()):
             cls, name = typed_match.groups()
             instance_pattern = class_instance_pattern(cls, name)
             return (
