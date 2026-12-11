@@ -1035,7 +1035,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         name_and_bracket = def_match.group(1) + ("[" if def_match.group(2) else "(")
         return ("expected 'def' before '" + def_match.group(1) + "' to define a function", False, (name_and_bracket, "def " + name_and_bracket))
 
-    # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):'
+    # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):' (or
+    #  'case data:')
     stripped_line = strip_line(full_line)
     if (
         re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
@@ -1043,6 +1044,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
     ):
         return ("expected a function name after 'def'", False)
+    if re.match(r"case[ \t]+data[ \t]*[:\[]", stripped_line):
+        return ("expected a name after 'data'", False)
     if re.match(r"class[ \t]*[\[(:]", stripped_line):
         return ("expected a class name after 'class'", False)
 
@@ -1068,8 +1071,20 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected ':' after '" + case_def_header + "'", line_start + full_line.index(case_def_header) + len(case_def_header), (case_def_header, case_def_header + ":"))
 
     # 'def' without parameters, as in 'def f = 1'
-    name_match = re.match(r"((?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+([^\W\d]\w*))[ \t]*\Z", line_before, re.U)
+    name_match = re.match(r"((?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", line_before, re.U)
     if name_match and re.match(r"=(?![=>])|:", stripped_after):
+        #  (or, if its block is made of 'case' and 'type' lines, 'case' before the 'def', as in 'def f:' followed by
+        #   'case(0) = 1')
+        if stripped_after.startswith(":") and not name_match.group(1).startswith("case"):
+            body_match = re.match(r":[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n+" + openindent + r"[ \t]*(case|type)[ \t]*\(", stripped_after)
+            if body_match:
+                def_start = line_loc_of(original, endpoint)
+                def_start = False if def_start is None else def_start + name_match.group(1).index("def")
+                return (
+                    "expected 'case' before 'def' (a function made of 'case(...) = ...' lines looks like 'case def " + name_match.group(2) + ":')",
+                    def_start,
+                    ("def " + name_match.group(2), "case def " + name_match.group(2)),
+                )
         example = "def " + name_match.group(2) + ("() = ..." if stripped_after.startswith("=") else "():")
         return ("expected parameters after the function name (as in '" + example + "')", len(stripped_before), (name_match.group(1), name_match.group(1) + "()"))
     #  (or ':', as in 'def f' followed by an indented block)
@@ -1185,6 +1200,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # the variants of a 'case data' without its 'case', as in 'data Shape:' followed by 'case Circle(r: float)'
     if re.match(r"case[ \t]+[A-Za-z_]\w*[ \t]*\(", line_before):
         header = enclosing_header(original, endpoint)
+        #  (or without its name, as in 'case data:')
+        if header is not None and re.match(r"case[ \t]+data[ \t]*[:\[]", strip_line(header[1])):
+            header_start, header_line = header
+            data_start = header_start + len(header_line) - len(strip_line(header_line)) + strip_line(header_line).index("data")
+            return ("expected a name after 'data'", data_start + len("data"))
         header_match = None if header is None else re.match(r"data[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?[ \t]*:", strip_line(header[1]), re.U)
         if header_match:
             header_start, header_line = header
