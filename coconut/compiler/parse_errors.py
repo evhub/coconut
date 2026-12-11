@@ -443,10 +443,16 @@ def placeholder_lambda_arg(original, loc):
     'map$(_ * 2)', where an implicit lambda ('=> _ * 2') was likely meant, get that argument, or else None."""
     if not original.startswith("_", loc) or re.match(r"\w", original[loc + 1:loc + 2]):
         return None
-    open_index = unclosed_bracket(original, loc)
-    if open_index is None or original[open_index] != "(" or not original[:open_index].endswith("$"):
+    # (brackets don't span lines, since newlines in them are form feeds, so only look at this line, which keeps this
+    #  fast enough to run for every '_')
+    line_start, line_end = line_bounds(original, loc)
+    open_index = unclosed_bracket(original[line_start:loc], loc - line_start)
+    if open_index is None:
         return None
-    close_index = closing_bracket(original, loc, len(original))
+    open_index += line_start
+    if original[open_index] != "(" or not original[:open_index].endswith("$"):
+        return None
+    close_index = closing_bracket(original, loc, line_end)
     if close_index is None:
         return None
     top_args = top_level_text(original[open_index + 1:close_index])
