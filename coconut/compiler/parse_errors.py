@@ -1011,6 +1011,21 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"=(?![=>])", strip_line(full_line)) and line_loc_of(original, endpoint) is not None:
         return ("expected something to assign to before '='", line_loc_of(original, endpoint))
 
+    # an assignment to an attribute without its object, as in '.x = 1' (in a method, for 'self.x = 1')
+    attr_assign_match = re.match(
+        r"\.([^\W\d]\w*)(?:\.[^\W\d]\w*)*[ \t]*(?:(?:\+|-|\*\*|\*|//|/|%|@|&|\||\^|<<|>>|\?\?|\|>|::|\.\.)?=(?![=>])|:(?!=))",
+        strip_line(full_line),
+        re.U,
+    )
+    if attr_assign_match and line_loc_of(original, endpoint) is not None:
+        attr = "." + attr_assign_match.group(1)
+        header = enclosing_header(original, endpoint)
+        while header is not None and not re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def\b", strip_line(header[1])):
+            header = enclosing_header(original, header[0])
+        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*\([ \t]*self\b", strip_line(header[1]), re.U):
+            return ("expected an object before '" + attr + "' (as in 'self" + attr + "')", line_loc_of(original, endpoint), (attr, "self" + attr))
+        return ("expected an object before '" + attr + "' (to set an attribute, use 'obj" + attr + " = ...')", line_loc_of(original, endpoint))
+
     # an operator right before 'where', as in 'x = a + where:'
     where_match = re.search(r"(\S)[ \t]+where[ \t]*:[ \t]*\Z", strip_comment(stripped_before))
     if where_match:
@@ -1230,6 +1245,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         ):
             prev_start, prev_line = prev
             return ("expected an expression after '='", prev_start + len(prev_line) - len(strip_line(prev_line)) + len(prev_code) - 1)
+
+    # a 'case data' without its name followed by anything else, as in 'case data:' followed by a docstring (as long as
+    #  it isn't a 'case' of a 'match', whose pattern can be the name 'data')
+    if not line_before:
+        header = enclosing_header(original, endpoint)
+        if header is not None and re.match(r"case[ \t]+data[ \t]*[:\[]", strip_line(header[1])):
+            outer = enclosing_header(original, header[0])
+            if outer is None or not re.match(r"(?:match|case)\b", strip_line(outer[1])):
+                header_start, header_line = header
+                data_start = header_start + len(header_line) - len(strip_line(header_line)) + strip_line(header_line).index("data")
+                return ("expected a name after 'data'", data_start + len("data"))
 
     # the variants of a 'case data' without its 'case', as in 'data Shape:' followed by 'case Circle(r: float)'
     if re.match(r"case[ \t]+[A-Za-z_]\w*[ \t]*\(", line_before):
