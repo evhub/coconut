@@ -1569,21 +1569,22 @@ def add_labels(tokens):
     return (item, tokens._ParseResults__tokdict.keys())
 
 
-def invalid_syntax_handle(msg, original, loc, tokens):
+def invalid_syntax_handle(msg, original, loc, tokens, suggestion=None):
     """Pickleable handler for invalid_syntax."""
-    raise CoconutDeferredSyntaxError(msg, loc)
+    raise CoconutDeferredSyntaxError(msg, loc, suggestion=suggestion)
 
 
 invalid_syntax_handle.trim_arity = False  # fixes pypy issue
 
 
-def invalid_syntax(item, msg, **kwargs):
-    """Mark a grammar item as an invalid item that raises a syntax err with msg."""
+def invalid_syntax(item, msg, suggestion=None, **kwargs):
+    """Mark a grammar item as an invalid item that raises a syntax err with msg (and, if given, the suggestion
+    (old, new) for fixing it)."""
     if isinstance(item, str):
         item = Literal(item)
     elif isinstance(item, tuple):
         item = reduce(lambda a, b: a | b, map(Literal, item))
-    return attach(item, partial(invalid_syntax_handle, msg), ignore_arguments=True, **kwargs)
+    return attach(item, partial(invalid_syntax_handle, msg, suggestion=suggestion), ignore_arguments=True, **kwargs)
 
 
 def skip_to_in_line(item):

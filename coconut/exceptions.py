@@ -351,13 +351,14 @@ class CoconutInternalSyntaxError(CoconutInternalException, CoconutSyntaxError):
 class CoconutDeferredSyntaxError(CoconutException):
     """Deferred Coconut SyntaxError."""
 
-    def __init__(self, message, loc, span_regex=None):
+    def __init__(self, message, loc, span_regex=None, suggestion=None):
         """Creates the Coconut exception.
 
         If given, span_regex is a regex for what the error is about, which the error points at the first
-        match of (or of its first group, if it has one) on the rest of the line from loc."""
-        self.args = (message, loc, span_regex)
+        match of (or of its first group, if it has one) on the rest of the line from loc, and suggestion
+        is (old, new), a replacement of the text old at or near the error with new that fixes it."""
+        self.args = (message, loc, span_regex, suggestion)
 
-    def message(self, message, loc, span_regex=None):
+    def message(self, message, loc, span_regex=None, suggestion=None):
         """Uses arguments to create the message."""
         return message + " (loc " + str(loc) + ")"

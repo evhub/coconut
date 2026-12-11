@@ -1938,13 +1938,14 @@ class Compiler(Grammar, pickleable_obj):
 
     def make_syntax_err(self, err, original, after_parsing=False):
         """Make a CoconutSyntaxError from a CoconutDeferredSyntaxError."""
-        msg, loc, span_regex = err.args
+        msg, loc, span_regex = err.args[:3]
+        suggestion = err.args[3] if len(err.args) > 3 else None
         endpoint = not after_parsing
         if span_regex is not None:
             span_loc, span_endpoint = self.find_span(original, loc, span_regex)
             if span_endpoint is not None:
                 loc, endpoint = span_loc, span_endpoint
-        return self.make_err(CoconutSyntaxError, msg, original, loc, endpoint=endpoint)
+        return self.make_err(CoconutSyntaxError, msg, original, loc, endpoint=endpoint, suggestion=suggestion)
 
     def diagnose_parse_err(self, original, endpoint):
         """Say what's likely wrong when parsing original got no further than endpoint, or return None."""

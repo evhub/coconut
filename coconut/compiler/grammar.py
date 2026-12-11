@@ -2879,7 +2879,13 @@ class Grammar(object):
         return_match_expr_stmt = keyword("return").suppress() + return_match_expr
 
         implicit_return = (
-            invalid_syntax(return_stmt, "assignment function expected expression as last statement but got return instead")
+            invalid_syntax(
+                return_stmt,
+                "an assignment function returns its last expression without 'return' (leave off the 'return', or, to"
+                + " use 'return', define the function with 'def f(...):' instead)",
+                # (fixed by leaving off the 'return')
+                suggestion=("return ", ""),
+            )
             | attach(new_testlist_star_expr, implicit_return_handle)
         )
         implicit_return_where = Forward()
