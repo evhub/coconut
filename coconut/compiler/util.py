@@ -1241,19 +1241,24 @@ def get_cache_items_for(original, only_useful=False, exclude_stale=True):
             yield lookup, value
 
 
-def get_highest_parse_loc(original):
+def get_highest_parse_loc(original, include_stale=False):
     """Get the highest observed parse location.
-    Note that there's no point in filtering for successes/failures, since we always see both at the same locations."""
+    Note that there's no point in filtering for successes/failures, since we always see both at the same locations.
+
+    Stale entries (ones loaded from a cache file that this parse hasn't used) are skipped unless include_stale, which
+    is for after parsing has failed: when reparsing a file with a parse error, the cache items reused at the start of
+    the error's statement stand in for parsing the rest of it, so the stale entries from parsing the same original
+    before are the only ones that show how far parsing got (whereas, during parsing, they'd show how far parsing
+    eventually gets, rather than how far it's gotten)."""
     # this is called for every error and warning, so it avoids get_cache_items_for's per-item overhead,
     #  and checks the location before doing a potentially expensive comparison of the original string
     highest_loc = 0
-    incremental = ParserElement._incrementalEnabled
+    skip_stale = ParserElement._incrementalEnabled and not include_stale
     for lookup, value in get_pyparsing_cache().items():
         loc = lookup[_lookup_loc]
         if loc <= highest_loc:
             continue
-        # skip stale entries, as in get_cache_items_for
-        if incremental and value[_value_useful][0] >= 2:
+        if skip_stale and value[_value_useful][0] >= 2:
             continue
         if lookup[_lookup_orig] == original:
             highest_loc = loc

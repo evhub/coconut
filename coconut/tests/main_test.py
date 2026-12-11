@@ -1969,6 +1969,24 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(warn_dir)
 
+    def test_cached_parse_errors(self):
+        err_dir = tempfile.mkdtemp()
+        try:
+            err_coco = os.path.join(err_dir, "cached_parse_errors_test.coco")
+            with open(err_coco, "w") as err_file:
+                err_file.write('x = {\n    "a": 1\n    "b": 2,\n}\n')
+            # recompiling using the parsing cache should give the same parse error (rather than, e.g., a bare "parsing failed")
+            errors = []
+            for _ in range(3):
+                stdout, stderr, retcode = call_output(["coconut", err_coco, "--no-write"], color=False)
+                assert retcode == 1, (stdout, stderr)
+                output = "".join(stdout + stderr)
+                assert "expected ',' between the items of a dict (line 2" in output, output
+                errors.append(output[output.index("CoconutParseError:"):])
+            assert errors[0] == errors[1] == errors[2], errors
+        finally:
+            shutil.rmtree(err_dir)
+
     if sys.version_info >= (3, 5):
         def test_zipapp(self):
             zipapp_dir = tempfile.mkdtemp()

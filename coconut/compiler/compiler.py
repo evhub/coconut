@@ -1741,6 +1741,10 @@ class Compiler(Grammar, pickleable_obj):
         loc = move_loc_to_non_whitespace(original, loc)
         logger.log_loc("loc", original, loc)
 
+        # whether ln is the line of the logical line that loc is in, which, if it's in brackets that span lines,
+        #  can be before the line that loc is on (set below)
+        ln_is_loc_line = False
+
         # get endpoint
         startpoint = None
         highest_parse_loc = None
@@ -1751,10 +1755,10 @@ class Compiler(Grammar, pickleable_obj):
         else:
             if endpoint is True:
                 if self.remaining_original is None:
-                    endpoint = get_highest_parse_loc(original)
+                    endpoint = get_highest_parse_loc(original, include_stale=is_parse_err)
                 else:
                     startpoint = ComputationNode.add_to_loc
-                    raw_endpoint = get_highest_parse_loc(self.remaining_original)
+                    raw_endpoint = get_highest_parse_loc(self.remaining_original, include_stale=is_parse_err)
                     endpoint = startpoint + raw_endpoint
                 logger.log_loc("highest_parse_loc", original, endpoint)
                 highest_parse_loc = endpoint
@@ -1785,6 +1789,7 @@ class Compiler(Grammar, pickleable_obj):
                     startpoint = None
                     if ln is not None and self.outer_ln is None:
                         ln = self.adjust(lineno(loc, original))
+                        ln_is_loc_line = True
         if include_causes:
             self.internal_assert(extra is None, original, loc, "make_err cannot include causes with extra")
             causes = dictset()
@@ -1814,7 +1819,6 @@ class Compiler(Grammar, pickleable_obj):
                 loc = startpoint
 
         # get line number
-        ln_is_loc_line = False
         if ln is None:
             if self.outer_ln is None:
                 ln = self.adjust(lineno(loc, original))
@@ -2057,8 +2061,12 @@ class Compiler(Grammar, pickleable_obj):
                     self.warn_pipe_into_call(original, call_loc, name, call_source, composed, endpoint=call_endpoint)
         self.pipe_into_calls = []
 
-    def pickle_cache(self, original, cache_path, include_incremental=True):
-        """Pickle the pyparsing cache for original to cache_path."""
+    def pickle_cache(self, original, cache_path, include_incremental=True, include_stale=False):
+        """Pickle the pyparsing cache for original to cache_path.
+
+        Stale incremental cache items (ones loaded from cache_path that parsing original didn't use) are left out unless
+        include_stale, which is for when parsing original failed, since the next parse of original needs them to tell how
+        far parsing got (see get_highest_parse_loc)."""
         internal_assert(all_parse_elements is not None, "pickle_cache requires cPyparsing")
         if not save_new_cache_items:
             logger.log("Skipping saving cache items due to environment variable.")
@@ -2071,7 +2079,7 @@ class Compiler(Grammar, pickleable_obj):
         if ParserElement._incrementalEnabled and include_incremental:
             # note that exclude_stale is fine here because that means it was never used,
             #  since _parseIncremental sets usefullness to True when a cache item is used
-            for lookup, value in get_cache_items_for(original, only_useful=True):
+            for lookup, value in get_cache_items_for(original, only_useful=True, exclude_stale=not include_stale):
                 if incremental_mode_cache_size is not None and len(pickleable_cache_items) > incremental_mode_cache_size:
                     logger.log(
                         "Got too large incremental cache: "
@@ -2409,7 +2417,7 @@ class Compiler(Grammar, pickleable_obj):
                         )
             finally:
                 if cache_path is not None and pre_procd is not None:
-                    self.pickle_cache(pre_procd, cache_path, include_incremental=incremental_enabled)
+                    self.pickle_cache(pre_procd, cache_path, include_incremental=incremental_enabled, include_stale=parsed is None)
             self.run_final_checks(pre_procd, keep_state)
         return out
 

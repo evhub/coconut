@@ -411,6 +411,10 @@ duplicate type parameter 'T' (line 1)
         ("x <> y", "use '!=' instead of '<>'"),
         ("raise ValueError, 'x'", "to raise an exception with a message, call the exception ('raise ValueError(...)')"),
         ("def f(x) = x where y = 1", "'where' needs a ':' and then an indented block of statements after it"),
+        ('x = {"a": 1 "b": 2}', "expected ',' between the items of a dict"),
+        ('x = {\n    "a": [1, 2]\n    "b": f(3, 4),\n}', "expected ',' between the items of a dict"),
+        ("f(a=1 b=2)", "expected ',' between keyword arguments"),
+        ("f(x, a=g(1, 2) b=2)", "expected ',' between keyword arguments"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     assert_raises(-> parse_with_state("print(x ? 'a' : 'b')"), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
@@ -1589,6 +1593,9 @@ def f[T](x):
     # (and --strict makes the deprecated '=x' pattern an error, rather than dropping the warning about it)
     assert error_of("# coconut: --strict\nx = 1\nmatch x:\n    case =x:\n        pass\n").suggestion == ("=", "==")
     assert parse("# coconut: --strict\nx = 1\nmatch x:\n    case =x:  # NOQA\n        pass\n")
+    # (missing commas point at where the ',' should go, or the item that should come after it)
+    assert error_of('x = {\n    "a": 1\n    "b": 2,\n}\n').location == (1, 9, 1, 10)
+    assert error_of("f(a=1 b=2)\n").location == (0, 6, 0, 6)
     # tabs are expanded in error messages, but not in locations
     assert error_of("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n").location == (2, 6, 2, 6)
     # the error starts on the first line of the multiline string

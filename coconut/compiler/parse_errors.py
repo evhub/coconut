@@ -356,6 +356,40 @@ def mixed_braces_message(original, endpoint, stripped_after):
     return None
 
 
+def missing_comma_message(original, endpoint, stripped_before, stripped_after):
+    """If the parser stopped at an item of a dict or a keyword argument right after another one with no ',' between
+    them (as in '{"a": 1 "b": 2}' or 'f(a=1 b=2)'), get (message, where the ',' is missing)."""
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is None:
+        return None
+    item_start = open_index + 1 + top_level_text(original[open_index + 1:endpoint]).rfind(",") + 1
+    item_end = closing_bracket(original, endpoint, len(original))
+    if item_end is None:
+        item_end = len(original)
+    after_comma = top_level_text(original[endpoint:item_end]).find(",")
+    if after_comma != -1:
+        item_end = endpoint + after_comma
+    item = top_level_text(original[item_start:item_end])
+    # (lambdas' colons aren't the ':' of a dict item)
+    if re.search(r"(?:^|[^\w.])lambda\b", item, re.U):
+        return None
+    # two dict items, as in '{"a": 1 "b": 2}'
+    if original[open_index] == "{" and len(split_top_level(item.replace("::", "  ").replace(":=", "  "), ":")) > 2:
+        # (the parser stops at the start of the second item)
+        return "expected ',' between the items of a dict", len(stripped_before)
+    # two keyword arguments, as in 'f(a=1 b=2)'
+    name_match = re.search(r"[^\W\d]\w*\Z", stripped_before, re.U)
+    if (
+        original[open_index] == "("
+        and re.match(r"=(?!=)", stripped_after)
+        and name_match
+        and re.match(r"[ \t\x0c]*[^\W\d]\w*[ \t\x0c]*=(?!=)[^\n]*[^\s=]", original[item_start:endpoint], re.U)
+    ):
+        # (the parser stops after the second argument's name)
+        return "expected ',' between keyword arguments", len(original[:name_match.start()].rstrip(" \t\x0c"))
+    return None
+
+
 def split_top_level(text, sep):
     """Split text on sep where it isn't inside brackets."""
     parts = []
@@ -469,12 +503,16 @@ def diagnose_parse_error(original, endpoint, get_ln):
     if message is None:
         return None
     message, about_line, suggestion = message if len(message) == 3 else message + (None,)
+    # (about_line can also be where exactly the error should point)
+    if not isinstance(about_line, bool):
+        return message, about_line, suggestion
     return message, line_loc if about_line else None, suggestion
 
 
 def diagnose_parse_error_message(original, endpoint, get_ln):
     """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
-    for diagnose_parse_error, or None."""
+    for diagnose_parse_error, or None (where, instead of whether the message is about the line as a whole,
+    there can be where exactly the error should point)."""
     before = original[:endpoint]
     after = original[endpoint:]
     line_start, line_end = line_bounds(original, endpoint)
@@ -570,6 +608,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     message = mixed_braces_message(original, endpoint, stripped_after)
     if message is not None:
         return message, False
+
+    # missing commas between the items of a dict or keyword arguments
+    message_and_loc = missing_comma_message(original, endpoint, stripped_before, stripped_after)
+    if message_and_loc is not None:
+        return message_and_loc
 
     # generator expressions that aren't a call's only argument
     message = unparenthesized_generator_message(original, endpoint, stripped_after)
