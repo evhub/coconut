@@ -433,6 +433,50 @@ def in_pattern_or_params(original, loc):
     return False
 
 
+# Haskell's 'case x of' and OCaml's 'match x with'
+other_language_match_re = re.compile(r"(case[ \t]+(.+?)[ \t]+of|match[ \t]+(.+?)[ \t]+with)[ \t]*:?\Z", re.U)
+# OCaml's 'fun x -> x' and SML's 'fn x => x'
+other_language_lambda_re = re.compile(r"(?:^|[^\w.])((?:fun|fn)[ \t]+((?:[^\W\d]\w*[ \t]+)*[^\W\d]\w*)[ \t]*(?:->|=>))", re.U)
+
+
+def other_language_match_message(original, endpoint):
+    """Get (message, whether it's about the line, suggestion) for Haskell's 'case x of' or OCaml's 'match x with' on
+    the line containing endpoint or the line before it, or (message, loc, suggestion) for OCaml's 'fun x -> x' on the
+    line containing endpoint, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    line_code = strip_comment(strip_line(original[line_start:line_end]))
+    lambda_match = other_language_lambda_re.search(line_code)
+    if lambda_match:
+        params = lambda_match.group(2).split()
+        if all(param not in hard_keywords for param in params):
+            new_params = params[0] if len(params) == 1 else "(" + ", ".join(params) + ")"
+            return (
+                "use '" + new_params + " => ...' instead of '" + lambda_match.group(1) + " ...' (as in 'x => x + 1', or"
+                + " '(x, y) => x + y' for more than one parameter)",
+                line_loc_of(original, endpoint) + lambda_match.start(1),
+                (lambda_match.group(1), new_params + " =>"),
+            )
+    candidates = [line_code]
+    prev = next(iter(previous_lines(original, endpoint)), None)
+    if prev is not None:
+        candidates.append(strip_comment(strip_line(prev[1])))
+    for i, code in enumerate(candidates):
+        match_with_match = other_language_match_re.match(code)
+        if match_with_match:
+            subject = match_with_match.group(2) or match_with_match.group(3)
+            if any(c in subject for c in indent_chars + strwrapper + unwrapper):
+                subject = "<value>"
+            message = (
+                "use 'match " + subject + ":' with indented 'case <pattern>:' blocks instead of '"
+                + match_with_match.group(1).split()[0] + " ... " + match_with_match.group(1).split()[-1] + "'"
+            )
+            # (pointing at the line before when it's there)
+            if i == 1:
+                return (message, line_loc_of(original, prev[0]), None if subject == "<value>" else (match_with_match.group(0), "match " + subject + ":"))
+            return (message, True, None if subject == "<value>" else (match_with_match.group(0), "match " + subject + ":"))
+    return None
+
+
 def missing_case_data_message(original, endpoint):
     """Get the message (with where it points and its suggestion) for a 'case data' without its 'data', as in 'case
     Shape:' followed by variants like 'case Circle(r: float)', where the parser stopped at a variant, or None."""
@@ -1076,6 +1120,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             line_start + doubled_match.start(2),
             (doubled_match.string[doubled_match.start(1):doubled_match.end(2)], doubled_match.group(1)),
         )
+
+    # pattern matching and lambdas from other languages, as in Haskell's 'case x of' or OCaml's 'match x with' (on this
+    #  line or the one before it, which the parser can stop after) or OCaml's 'fun x -> x'
+    message = other_language_match_message(original, endpoint)
+    if message is not None:
+        return message
 
     # a 'case data' without its 'data', as in 'case Shape:' followed by 'case Circle(r: float)'
     message_and_loc = missing_case_data_message(original, endpoint)

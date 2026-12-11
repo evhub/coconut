@@ -737,6 +737,10 @@ duplicate type parameter 'T' (line 1)
         ("match x:\n    case int() n:\n        pass", "expected 'as' between 'int()' and 'n' (to give what 'int()' matches the name 'n', use 'int() as n') (line 2)"),
         ("match x:\n    case [Point(x, y) p, q]:\n        pass", "expected 'as' between 'Point(...)' and 'p' (to give what 'Point(...)' matches the name 'p', use 'Point(...) as p') (line 2)"),
         ("data Interval(int() as lo, int() hi if hi >= lo)", "expected 'as' between 'int()' and 'hi'"),
+        ("x = 1\ncase x of\n    1 -> 2", "use 'match x:' with indented 'case <pattern>:' blocks instead of 'case ... of' (line 2)"),
+        ("match x with\n| 1 -> 2", "use 'match x:' with indented 'case <pattern>:' blocks instead of 'match ... with' (line 1)"),
+        ("f = fun x y -> x + y", "use '(x, y) => ...' instead of 'fun x y -> ...' (as in 'x => x + 1', or '(x, y) => x + y' for more than one parameter)"),
+        ("ys = xs |> map$(fn x => x + 1)", "use 'x => ...' instead of 'fn x => ...'"),
         ("match int() n in x:\n    print(n)", "expected 'as' between 'int()' and 'n' (to give what 'int()' matches the name 'n', use 'int() as n') (line 1)"),
         ("yield def empty_it():\npass", "expected an indented block after 'def' on line 1"),
         ("ys = (xs map$(x => x + 1) |> list)", "expected ',' or an operator between 'xs' and 'map$(...)'"),
@@ -2001,7 +2005,10 @@ def f[T](x):
         parse("xs = ys = [1]\nzs = xs ++ ys\n")
     assert "found '++', which is '+' followed by unary '+'" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("++", "+"), collected
-    for op_code in ("from . import mod\nx = mod\n", "x = ...\ny = (x\n    .real)\n", "f = g = abs\nh = f .. g\n", "x = 1\ny = +x + +x\n", "x = 1\ny = x ++ 1  # NOQA\n"):
+    with collect_warnings() as collected:
+        parse("xs = [1]\nys = [x * 2 | x <- xs]  # NOQA\nzs = [x for x in xs if x <- xs[0]]\n")
+    assert len(collected) == 1 and "found '<-', which is '<' followed by unary '-', as in 'x < -xs' (to loop over 'xs', use 'for x in xs'" in collected[0].bare_message, collected
+    for op_code in ("from . import mod\nx = mod\n", "x = ...\ny = (x\n    .real)\n", "f = g = abs\nh = f .. g\n", "x = 1\ny = +x + +x\n", "x = 1\ny = x ++ 1  # NOQA\n", "x = y = 1\nz = x < -y or x<-1 or x <-y\n"):
         with collect_warnings() as collected:
             parse(op_code)
         assert not collected, (op_code, collected)

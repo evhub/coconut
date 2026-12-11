@@ -3361,6 +3361,8 @@ class Grammar(object):
             r"((?<![\w.])[^\W\d]\w*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t]*\+\+[ \t]*)(?=[\w(\[{" + strwrapper + r"])",
             re.U,
         )
+        # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]'
+        left_arrow_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 
         def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
         addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")

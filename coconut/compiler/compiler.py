@@ -2100,7 +2100,8 @@ class Compiler(Grammar, pickleable_obj):
     def check_other_language_operators(self, original):
         """Warn on operators from other languages that are valid Coconut with a different meaning: a '.' with spaces
         around it, as in 'f . g' (function composition in Haskell, but attribute access here), and '++' between two
-        expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here)."""
+        expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
+        two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here)."""
         for spaced_dot_match in self.spaced_dot_regex.finditer(original):
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
             if first in all_keywords or second in all_keywords:
@@ -2126,6 +2127,21 @@ class Compiler(Grammar, pickleable_obj):
                 noqa_able=True,
                 endpoint=plus_loc + 2,
                 suggestion=("++", "+"),
+            )
+        for left_arrow_match in self.left_arrow_regex.finditer(original):
+            first, second = left_arrow_match.group(1), left_arrow_match.group(3)
+            if first in all_keywords or second in all_keywords:
+                continue
+            arrow_loc = left_arrow_match.start(2) + left_arrow_match.group(2).index("<-")
+            self.strict_err_or_warn(
+                (
+                    "found '<-', which is '<' followed by unary '-', as in '{first} < -{second}' (to loop over '{second}',"
+                    + " use 'for {first} in {second}', as in '[f({first}) for {first} in {second}]')"
+                ).format(first=first, second=second),
+                original,
+                arrow_loc,
+                noqa_able=True,
+                endpoint=arrow_loc + 2,
             )
 
     def pickle_cache(self, original, cache_path, include_incremental=True, include_stale=False):
