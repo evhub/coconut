@@ -27,6 +27,7 @@ import shutil
 import threading
 import json
 import linecache
+import warnings
 from select import select
 from contextlib import contextmanager
 from functools import partial
@@ -222,25 +223,42 @@ def rem_encoding(code):
     return "\n".join(new_lines)
 
 
-def compile_with_filename(code, filename, mode="exec"):
+@contextmanager
+def ignoring_compile_warnings(ignore=True):
+    """Ignore the warnings Python's compiler gives (e.g. for 'x is 1' or an invalid escape sequence) while compiling,
+    if ignore, for compiled code that Coconut already gave them for, at the Coconut source (or that has a NOQA comment there)."""
+    if not ignore:
+        yield
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        yield
+
+
+def compile_with_filename(code, filename, mode="exec", ignore_warnings=False):
     """Compile the given Python code under the given filename, registering it
-    with linecache so that tracebacks can show its lines."""
+    with linecache so that tracebacks can show its lines (and ignoring the warnings
+    Python's compiler gives for it, if ignore_warnings)."""
     # (on Python 2, compile needs the filename to be a native str)
     if not isinstance(filename, py_str):
         filename = filename.encode(sys.getfilesystemencoding() or "utf-8")
     # (an mtime of None stops linecache.checkcache from clearing the entry)
     linecache.cache[filename] = (len(code), None, code.splitlines(True), filename)
-    return compile(code, filename, mode)
+    with ignoring_compile_warnings(ignore_warnings):
+        return compile(code, filename, mode)
 
 
-def interpret(code, in_vars, filename=None):
-    """Try to evaluate the given code, otherwise execute it."""
+def interpret(code, in_vars, filename=None, ignore_warnings=False):
+    """Try to evaluate the given code, otherwise execute it (ignoring the warnings
+    Python's compiler gives for it, if ignore_warnings)."""
     # only a SyntaxError from compiling the code (not one raised by running it) means it isn't an expression
     try:
         if filename is None:
-            eval_code = compile(code, "<string>", "eval")
+            with ignoring_compile_warnings(ignore_warnings):
+                eval_code = compile(code, "<string>", "eval")
         else:
-            eval_code = compile_with_filename(code, filename, "eval")
+            eval_code = compile_with_filename(code, filename, "eval", ignore_warnings)
     except SyntaxError:
         pass  # exec code outside of exception context
     else:
@@ -248,7 +266,12 @@ def interpret(code, in_vars, filename=None):
         if result is not None:
             logger.print(ascii(result))
         return result  # don't also exec code
-    _coconut_exec(code if filename is None else compile_with_filename(code, filename), in_vars)
+    if filename is None:
+        with ignoring_compile_warnings(ignore_warnings):
+            exec_code = compile(code, "<string>", "exec")
+    else:
+        exec_code = compile_with_filename(code, filename, ignore_warnings=ignore_warnings)
+    _coconut_exec(exec_code, in_vars)
 
 
 @contextmanager
@@ -953,14 +976,15 @@ class Runner(object):
             update_vars = self.vars
         global_vars.update(update_vars)
 
-    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None):
+    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None, ignore_compile_warnings=False):
         """Execute Python code.
 
         If filename is given, the code is run under that filename (instead of <string>),
         such that tracebacks show its lines. If on_error is given, it's called after
-        any error that doesn't exit."""
+        any error that doesn't exit. If ignore_compile_warnings, the warnings Python's
+        compiler gives for the code are ignored (for code Coconut already gave them for)."""
         if use_eval is None:
-            run_func = partial(interpret, filename=filename)
+            run_func = partial(interpret, filename=filename, ignore_warnings=ignore_compile_warnings)
         elif use_eval:
             run_func = eval
         else:
@@ -969,10 +993,13 @@ class Runner(object):
         start_time = get_clock_time()
         result = None
         with self.handling_errors(all_errors_exit, on_error):
-            if filename is None or use_eval is None:
+            if use_eval is None:
                 run_code = code
+            elif filename is None:
+                with ignoring_compile_warnings(ignore_compile_warnings):
+                    run_code = compile(code, "<string>", "eval" if use_eval else "exec")
             else:
-                run_code = compile_with_filename(code, filename, "eval" if use_eval else "exec")
+                run_code = compile_with_filename(code, filename, "eval" if use_eval else "exec", ignore_compile_warnings)
             if path is None:
                 with self.using_main_module():
                     result = run_func(run_code, self.vars)

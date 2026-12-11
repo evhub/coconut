@@ -1705,7 +1705,30 @@ def f[T](x):
             parse("x = 1\nassert x is 1  # NOQA\n")
         assert not collected, collected
         assert_raises(-> parse("# coconut: --strict\nx = 1\nassert x is 1\n"), CoconutStyleError)
+        #  (also for code compiled for the interpreter, e.g. by coconut -c)
+        from coconut.api import get_state
+        with collect_warnings() as collected:
+            get_state(False).comp.parse_block("x = 1\nassert x is 1\n", python_check=True)
+        is_warning, = collected
+        assert is_warning.line == 1, is_warning
         setup(line_numbers=False)
+        #  (and running code that Coconut compiled doesn't make Python give them again)
+        from coconut.command.util import Runner
+        runner = Runner()
+        for use_eval, filename in ((False, None), (False, "<test>"), (None, None), (None, "<test>")):
+            with warnings.catch_warnings(record=True) as run_warnings:
+                warnings.simplefilter("always")
+                runner.run("x = 1\nassert x is 1\n", use_eval=use_eval, filename=filename, store=False, ignore_compile_warnings=True)
+            assert not run_warnings, (use_eval, filename, [str(w.message) for w in run_warnings])
+        with warnings.catch_warnings(record=True) as run_warnings:
+            warnings.simplefilter("always")
+            runner.run("x = 1\nassert x is 1\n", store=False)
+        assert run_warnings
+        #  (unlike the warnings the code gives when it's run)
+        with warnings.catch_warnings(record=True) as run_warnings:
+            warnings.simplefilter("always")
+            runner.run("import warnings\nwarnings.warn('at run time', DeprecationWarning)\n", store=False, ignore_compile_warnings=True)
+        assert [str(w.message) for w in run_warnings] == ["at run time"], [str(w.message) for w in run_warnings]
     with warnings.catch_warnings(record=True) as python_warnings:
         warnings.simplefilter("always")
         compile('x = "\\d"\n', "<string>", "exec")

@@ -262,7 +262,7 @@ class Command(object):
 
     def parse_block(self, code):
         """Compile a block of code for the interpreter."""
-        return self.comp.parse_block(code, keep_state=True)
+        return self.comp.parse_block(code, keep_state=True, python_check=True)
 
     def exit_on_error(self):
         """Exit if exit_code is abnormal."""
@@ -1163,6 +1163,8 @@ class Command(object):
                 all_errors_exit=path is not None,
                 filename=filename,
                 on_error=self.register_exit_code if register_errors else None,
+                # (Coconut already gave the warnings Python's compiler gives for the code it compiled, at the Coconut source)
+                ignore_compile_warnings=self.comp.compiled_code_runs_here(),
             )
 
             self.run_type_checking(code=self.runner.was_run_code())

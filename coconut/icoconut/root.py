@@ -50,7 +50,7 @@ from coconut.terminal import logger
 from coconut.util import override, memoize_with_exceptions, replace_all
 from coconut.compiler import Compiler
 from coconut.compiler.util import should_indent, paren_change, get_comment
-from coconut.command.util import Runner
+from coconut.command.util import Runner, ignoring_compile_warnings
 
 try:
     from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
@@ -98,7 +98,7 @@ RUNNER = Runner(COMPILER)
 
 @memoize_with_exceptions(128)
 def memoized_parse_block(code):
-    return COMPILER.parse_block(code, keep_state=True)
+    return COMPILER.parse_block(code, keep_state=True, python_check=True)
 
 
 def should_indent_input(code):
@@ -171,7 +171,9 @@ if LOAD_MODULE:
         def ast_parse(self, source, *args, **kwargs):
             """Version of ast_parse that compiles Coconut code first."""
             compiled = syntaxerr_memoized_parse_block(source)
-            return super(CoconutCompiler, self).ast_parse(compiled, *args, **kwargs)
+            # (Coconut already gave the warnings Python's compiler gives for the code it compiled, at the Coconut source)
+            with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
+                return super(CoconutCompiler, self).ast_parse(compiled, *args, **kwargs)
 
         @override
         def cache(self, code, *args, **kwargs):
@@ -191,7 +193,8 @@ if LOAD_MODULE:
                 compiled = syntaxerr_memoized_parse_block(source)
             else:
                 compiled = source
-            return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
+            with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
+                return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
 
     if IPythonInputSplitter is not None:
         class CoconutSplitter(IPythonInputSplitter, object):

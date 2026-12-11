@@ -4084,11 +4084,13 @@ else:
         target_vers = get_vers_for_target(self.target)
         return sys.version_info[:2] in target_vers or on_new_python and target_vers[-1] == supported_py3_vers[-1]
 
-    def python_check_proc(self, inputstring, header="file", **kwargs):
-        """Compile the compiled code of a whole module with Python's own compiler, so that the errors only it
-        finds (e.g. 'return' outside a function) point at the Coconut source when compiling, rather than at
-        the compiled code when it's run."""
-        if header == "none" or self.outer_ln is not None or not self.compiled_code_runs_here():
+    def python_check_proc(self, inputstring, header="file", python_check=None, **kwargs):
+        """Compile the compiled code of a whole module (or, if python_check, of a block of code without a header,
+        as for the interpreter) with Python's own compiler, so that the errors only it finds (e.g. 'return' outside
+        a function) point at the Coconut source when compiling, rather than at the compiled code when it's run."""
+        if python_check is None:
+            python_check = header != "none"
+        if not python_check or self.outer_ln is not None or not self.compiled_code_runs_here():
             return inputstring
         # (the header is left out, since compiling it takes longer than compiling most code, except for
         #  its __future__ imports, which can change what Python accepts)
@@ -9711,9 +9713,10 @@ else:
             use_hash = None
         return self.parse(inputstring, self.file_parser, {"nl_at_eof_check": True}, {"header": "package:" + str(package_level), "use_hash": use_hash}, **kwargs)
 
-    def parse_block(self, inputstring, **kwargs):
-        """Parse block code."""
-        return self.parse(inputstring, self.file_parser, {}, {"header": "none", "initial": "none"}, **kwargs)
+    def parse_block(self, inputstring, python_check=False, **kwargs):
+        """Parse block code (checking the compiled code with Python's own compiler, if python_check,
+        which is only for code that will be run like a whole module, as by the interpreter)."""
+        return self.parse(inputstring, self.file_parser, {}, {"header": "none", "initial": "none", "python_check": python_check}, **kwargs)
 
     def parse_sys(self, inputstring, **kwargs):
         """Parse code to use the Coconut module."""
