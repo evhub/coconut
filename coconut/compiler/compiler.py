@@ -7714,18 +7714,23 @@ __annotations__["{name}"] = {annotation}
         else:
             raise CoconutInternalException("invalid case tokens", tokens)
 
+        # (pointing at just the keyword)
+        kwd_match = compile_regex(r"\b" + block_kwd + r"\b").search(original, loc)
+        kwd_loc, kwd_endpoint = kwd_match.span() if kwd_match else (loc, None)
         if block_kwd == "case":
             self.strict_err_or_warn(
                 "deprecated case keyword at top level in case ...: match ...: block (use Python 3.10 match ...: case ...: syntax instead)",
                 original,
-                loc,
+                kwd_loc,
+                endpoint=kwd_endpoint,
                 noqa_able=True,
             )
         elif block_kwd == "cases":
             self.syntax_warning(
                 "deprecated cases keyword at top level in cases ...: match ...: block (use Python 3.10 match ...: case ...: syntax instead)",
                 original,
-                loc,
+                kwd_loc,
+                endpoint=kwd_endpoint,
             )
         else:
             self.internal_assert(block_kwd == "match", original, loc, "invalid case statement keyword", block_kwd)
