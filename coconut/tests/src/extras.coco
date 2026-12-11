@@ -749,6 +749,7 @@ duplicate type parameter 'T' (line 1)
         ("f = lambda (x): x", "lambda parameters can't be in parentheses (use 'lambda x: ...')"),
         ('x = ur"abc"', "'u' can't be combined with other string prefixes (use 'r' instead of 'ur')"),
         ('x = BU"abc"', "'u' can't be combined with other string prefixes (use 'B' instead of 'BU')"),
+        ("x = 0x1FL", "integers can't have an 'L' suffix (use '0x1F')"),
         ("f = x => (print(x); x)", "only statement lambdas can have more than one statement, separated by ';' (as in '(def x => print(x); ...)', which returns its last statement's value)"),
         ("ys = xs |> map$((x, y) => (print(x); y))", "only statement lambdas can have more than one statement, separated by ';' (as in '(def (x, y) => print(x); ...)'"),
         ("f(a; b)", "';' separates statements, so it can't go inside parentheses"),
@@ -2042,6 +2043,10 @@ def f[T](x):
     assert len(collected) == 2, collected
     assert "found undefined name 'y' (the ';' ends the lambda '(x, y) => ...', so this 'y' is outside it; for a lambda with more than one statement, use a statement lambda, as in 'def (x, y) => ...; ...')" in collected[0].bare_message, collected
     assert [w.suggestion for w in collected] == [("(x, y) =>", "def (x, y) =>"), None], collected
+    with collect_warnings() as collected:
+        parse("x = 10L\nl = 2\ny = 3l\n")
+    assert len(collected) == 1 and "found undefined name 'L' ('10L' multiplies '10' by 'L', since integers can't have an 'L' suffix; use '10')" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("10L", "10"), collected
     with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected

@@ -9620,6 +9620,14 @@ else:
                 + " for a lambda with more than one statement, use a statement lambda, as in 'def {header} ...; ...')"
             ).format(name=name, header=re.sub(r"\s+", " ", lambda_header))
             suggestion = (lambda_header, "def " + lambda_header)
+        # Python 2's long integer suffix, as in '10L', which multiplies '10' by 'L'
+        long_match = re.search(r"(?<![\w.])(?:[1-9](?:_?\d)*|0+)\Z", original[:loc]) if name in ("L", "l") and suggestion is None else None
+        if long_match:
+            message = "found undefined name '{name}' ('{num}{name}' multiplies '{num}' by '{name}', since integers can't have an '{name}' suffix; use '{num}')".format(
+                name=name,
+                num=long_match.group(0),
+            )
+            suggestion = (long_match.group(0) + name, long_match.group(0))
         # deprecated built-ins, as in 'of' (for 'call'), which aren't defined with --strict
         if suggestion is None and name in deprecated_builtin_replacements:
             message = "found deprecated Coconut built-in '{name}'{disabled} (use '{replacement}' instead)".format(

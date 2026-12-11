@@ -2019,6 +2019,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     num_match = re.match(r"0([xXoObB])\w*\Z", word)
     if num_match and word_before and word_after and not before_word.endswith(".") and not re.match(r"0(?:[xX](?:_?[0-9a-fA-F])+|[oO](?:_?[0-7])+|[bB](?:_?[01])+)\Z", word):
         kind = {"x": "hexadecimal", "o": "octal", "b": "binary"}[num_match.group(1).lower()]
+        # (Python 2's long integer suffix, as in '0x1FL')
+        if word[-1] in "lL" and re.match(r"0(?:[xX](?:_?[0-9a-fA-F])+|[oO](?:_?[0-7])+|[bB](?:_?[01])+)\Z", word[:-1]):
+            return ("integers can't have an '" + word[-1] + "' suffix (use '" + word[:-1] + "')", endpoint, (word, word[:-1]))
         # (pointing at the invalid digit, where the parser stopped)
         return ("invalid " + kind + " literal '" + word + "'", endpoint)
 
