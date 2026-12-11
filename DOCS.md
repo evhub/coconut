@@ -751,6 +751,27 @@ To use it, install `coconut[lsp]` (the server itself runs on Python 3.8+; the ex
 vim.lsp.config("coconut", {cmd = {"coconut", "--lsp"}, filetypes = {"coconut"}})
 vim.lsp.enable("coconut")
 ```
+In [Helix](https://helix-editor.com/), add this to your `languages.toml` (which also sets up [formatting](#formatting)):
+```toml
+[language-server.coconut]
+command = "coconut"
+args = ["--lsp"]
+
+[[language]]
+name = "coconut"
+scope = "source.coconut"
+file-types = ["coco"]
+grammar = "python"  # (to highlight the Python parts of Coconut code)
+comment-tokens = "#"
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["coconut"]
+formatter = { command = "python", args = ["-m", "coconut.formatter", "-"] }
+```
+In Emacs, with [`emacs-coconut`](https://codeberg.org/kobarity/emacs-coconut) installed, run `M-x eglot` in a Coconut buffer after adding this to your configuration:
+```elisp
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(coconut-mode "coconut" "--lsp")))
+```
 
 The server also applies each file's [project configuration](#project-configuration). Flags passed along with `--lsp` set the server's defaults, so e.g. `coconut --lsp --strict --pure --target 3.10` checks code with [`--strict`](#strict-mode) and [`--pure`](#pure-mode) for Python 3.10 unless the editor overrides those settings. The server also accepts the initialization options (also accepted through `workspace/didChangeConfiguration`) `target` (the Python version to target, defaulting to `"sys"`), `strict` (enable [`--strict`](#strict-mode) checks), `pure` (enable [`--pure`](#pure-mode) checks), `lint` (pyflakes linting, on by default), `pyright` (type checking with [Pyright](#pyright-integration) on open and save, off by default; requires `pyright`, and is recommended over `mypy`; `"auto"` turns it on only if Pyright is installed), `mypy` (the same with [MyPy](#mypy-integration); requires `mypy`), and `compileTimeout` (in seconds, default `60`). Passing `--pyright` or `--mypy` along with `--lsp` turns the corresponding type checking on by default.
 

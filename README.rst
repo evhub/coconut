@@ -30,6 +30,7 @@ To help you get started, check out these links for more information about Coconu
 - Tutorial_: If you're new to Coconut, a good place to start is Coconut's **tutorial**.
 - Documentation_: If you're looking for info about a specific feature, check out Coconut's **documentation**.
 - `Online Interpreter`_: If you want to try Coconut in your browser, check out Coconut's **online interpreter**.
+- `Editor Support`_: If you want **editor support** for Coconut (errors as you type, hover, completions, go to definition, and formatting), install Coconut's VS Code extension or Sublime Text package, or set up ``coconut --lsp`` (after installing ``coconut[lsp]``) as the language server for ``.coco`` files in any other editor.
 - `AI Guide`_: If you're using an AI coding assistant, point it to Coconut's condensed **guide for AI assistants** (also available by running ``coconut --ai-docs``).
 - `Claude Code Plugin`_: If you're using Claude Code, install Coconut's **plugin** (which gives Claude Coconut's language server, tools for checking and compiling Coconut, and the guide above) by installing ``coconut[lsp]`` and then running ``/plugin install coconut --marketplace evhub/coconut`` in Claude Code.
 - FAQ_: If you have general questions about Coconut—like who Coconut is built for and whether or not you should use it—Coconut's frequently asked questions are often the best place to start.
@@ -42,6 +43,7 @@ To help you get started, check out these links for more information about Coconu
 .. _Documentation: http://coconut.readthedocs.io/en/latest/DOCS.html
 .. _`Online Interpreter`: https://cs121-team-panda.github.io/coconut-interpreter
 .. _FAQ: http://coconut.readthedocs.io/en/latest/FAQ.html
+.. _`Editor Support`: http://coconut.readthedocs.io/en/latest/DOCS.html#language-server
 .. _`AI Guide`: http://coconut.readthedocs.io/en/latest/llms.txt
 .. _`Claude Code Plugin`: http://coconut.readthedocs.io/en/latest/DOCS.html#ai-coding-assistant-support
 .. _GitHub: https://github.com/evhub/coconut
