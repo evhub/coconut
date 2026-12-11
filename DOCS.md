@@ -733,7 +733,7 @@ rotation = [
 identity = [1,0,0,1]  # fmt: skip
 ```
 
-The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and it's also available from Python as [`coconut.api.format_code`](#format_code).
+The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and can also format just the statements you've selected (e.g. VS Code's **Format Selection**, or only the lines you've changed, with VS Code's `"editor.formatOnSaveMode": "modifications"`). The formatter is also available from Python as [`coconut.api.format_code`](#format_code).
 
 #### Language Server
 
@@ -5957,12 +5957,17 @@ for warning in warnings:
 
 #### `format_code`
 
-**coconut.api.format_code**(_code_, _line\_length_=`None`)
+**coconut.api.format_code**(_code_, _line\_length_=`None`, _line\_ranges_=`None`)
 
 Returns _code_ [formatted](#formatting) as `coconut --format` would format it, splitting lines that are _line\_length_ characters or longer (`120` if it's `None`, regardless of any [project configuration](#project-configuration)), and raising a `CoconutSyntaxError` if _code_ doesn't compile. For example:
 ```coconut_python
 from coconut.api import format_code
 assert format_code("xs|>map$(x=>x+1)") == "xs |> map$(x => x + 1)\n"
+```
+
+If _line\_ranges_ is given, as `(first, last)` pairs of line numbers (counting from 1), only the statements on those lines (and the blank lines before them) are formatted. Everything else is left exactly as it is, and the formatted statements keep their indentation so that they still line up with the code around them:
+```coconut_python
+assert format_code("x=1\ny=2\n", line_ranges=[(2, 2)]) == "x=1\ny = 2\n"
 ```
 
 #### `cmd`

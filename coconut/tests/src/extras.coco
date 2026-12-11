@@ -2167,6 +2167,34 @@ def test_formatter() -> bool:
         assert format_code(code) == formatted, (code, format_code(code))
         assert format_code(formatted) == formatted, (formatted, format_code(formatted))
     assert format_code(long_call.rstrip("\n") + "  # fmt: skip\n", line_length=88) == long_call.rstrip("\n") + "  # fmt: skip\n"
+    # with line_ranges, only the statements on those lines (and the blank lines before them) are formatted, keeping
+    #  their indentation, and everything else is left exactly as it is (even trailing whitespace)
+    range_code = "x=1\ndef f( x ):\n  y=x+1\n\n\n  return y   \nz = [1,2]  \n"
+    for code, line_ranges, formatted in (
+        (range_code, [(3, 3)], "x=1\ndef f( x ):\n  y = x + 1\n\n\n  return y   \nz = [1,2]  \n"),
+        (range_code, [(2, 2)], "x=1\n\n\ndef f(x):\n  y=x+1\n\n\n  return y   \nz = [1,2]  \n"),
+        (range_code, [(1, 2)], "x = 1\n\n\ndef f(x):\n  y=x+1\n\n\n  return y   \nz = [1,2]  \n"),
+        (range_code, [(3, 3), (7, 7)], "x=1\ndef f( x ):\n  y = x + 1\n\n\n  return y   \n\n\nz = [1, 2]\n"),
+        #  (nothing but blank lines)
+        (range_code, [(4, 5)], range_code),
+        #  (every statement, which formats the code as a whole)
+        (range_code, [(1, 7)], format_code(range_code)),
+        #  (deprecated syntax is only replaced in the statements being formatted)
+        ("a=f{}\nb=f{}\n", [(2, 2)], "a=f{}\nb = fs{}\n"),
+        #  (# fmt: off regions are still left as they are)
+        ("x=1\n# fmt: off\ny  =  2\n# fmt: on\nz=3\n", [(2, 5)], "x=1\n# fmt: off\ny  =  2\n# fmt: on\nz = 3\n"),
+        #  (a statement with a multi-line string)
+        ("s='''\n  a  \n'''\nt=1\n", [(2, 2)], "s = '''\n  a  \n'''\nt=1\n"),
+        ("x=1\r\ny=2\r\n", [(2, 2)], "x=1\r\ny = 2\r\n"),
+        #  (pipelines and long lines are split at the indentation of their block)
+        ("if x:\n  ys = xs |> map$(f) |> list\n  b=2\n", [(2, 2)], "if x:\n  ys = (\n      xs\n      |> map$(f)\n      |> list\n  )\n  b=2\n"),
+    ):
+        assert format_code(code, line_ranges=line_ranges) == formatted, (code, line_ranges, format_code(code, line_ranges=line_ranges))
+    assert (
+        format_code("if x:\n  result = some_function(argument_number_one, argument_number_two)\n  b=2\n", line_length=60, line_ranges=[(2, 2)])
+        == "if x:\n  result = some_function(\n      argument_number_one, argument_number_two\n  )\n  b=2\n"
+    )
+    assert_raises(-> format_code("x = 1\n", line_ranges=[1]), CoconutException)
     # code using syntax that can't be compiled for the running Python's target (like := on Python 3.7) can still be formatted
     from coconut.formatter import Verifier
     for target, code, formatted, changed in (

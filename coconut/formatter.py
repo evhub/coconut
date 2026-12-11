@@ -18,6 +18,8 @@ each step is on its own line, in parentheses, and splits lines that are 120 char
 the line-length in [tool.coconut], or --line-length) the way Black does (adding parentheses and
 trailing commas where needed); otherwise, it doesn't wrap or join lines. As in Black, it leaves the lines from a
 # fmt: off comment to a # fmt: on comment, and statements with # fmt: skip at the end of a line, as they are.
+It can also format only the statements on some lines (as editors do to format a selection), leaving the rest
+exactly as it is.
 
 Every result is checked by compiling both the original and the formatted code and comparing
 the Python they compile to (and the strings and comments in them), so formatting never changes
@@ -182,6 +184,10 @@ fmt_off_regex = re.compile(r"#\s*fmt:\s*off\s*\Z")
 fmt_on_regex = re.compile(r"#\s*fmt:\s*on\s*\Z")
 # comments at the end of a line that leave the statement the line is part of as it is (as in Black)
 fmt_skip_regex = re.compile(r"#\s*fmt:\s*skip\s*\Z")
+# the comments that format_code puts around the code outside the lines it's asked to format, which work like
+#  # fmt: off and # fmt: on (and are taken out again afterwards)
+range_off_marker = "# fmt: off (outside the lines being formatted)"
+range_on_marker = "# fmt: on (outside the lines being formatted)"
 
 any_whitespace_regex = re.compile(r"\s+", re.U)
 parens_regex = re.compile(r"[()]+")
@@ -516,6 +522,11 @@ class PhysicalLine(object):
     def is_comment(self):
         return bool(self.tokens) and self.tokens[0].kind == COMMENT
 
+    @property
+    def is_range_marker(self):
+        """Whether the line is one of the comments format_code puts around the code it's leaving as it is."""
+        return self.is_comment and self.tokens[0].text.rstrip() in (range_off_marker, range_on_marker)
+
     def render(self, use_spacing=True):
         """Render the line, with the new spacing between its tokens if use_spacing (and the line isn't left as it is)."""
         if not self.tokens:
@@ -563,8 +574,11 @@ def is_atom_end(tok):
 class Formatter(object):
     """Formats one piece of Coconut code."""
 
-    def __init__(self, code):
+    def __init__(self, code, keep_indentation=False):
         self.tokens = tokenize(code)
+        # whether statements keep their indentation, rather than being re-indented with four spaces per level
+        #  (when only some lines are being formatted, so that the rest still line up with them)
+        self.keep_indentation = keep_indentation
         self.lines = []
         line = []
         lineno = line_start = 1
@@ -655,9 +669,9 @@ class Formatter(object):
         for line in self.lines:
             if line.is_comment:
                 comment = line.tokens[0].text
-                if not off and fmt_off_regex.match(comment):
+                if not off and (fmt_off_regex.match(comment) or comment.rstrip() == range_off_marker):
                     off = True
-                elif off and fmt_on_regex.match(comment):
+                elif off and (fmt_on_regex.match(comment) or comment.rstrip() == range_on_marker):
                     line.verbatim = "region"
                     off = False
                     continue
@@ -688,7 +702,7 @@ class Formatter(object):
             if line.verbatim:
                 line.new_indent = self.verbatim_indent(line)
             elif line.starts_statement:
-                line.new_indent = indent_unit * line.depth
+                line.new_indent = line.level_indent if self.keep_indentation else indent_unit * line.depth
             else:
                 line.new_indent = self.continuation_indent(line, open_brackets)
             old_col, new_col = indent_width(line.indent), indent_width(line.new_indent)
@@ -725,10 +739,11 @@ class Formatter(object):
                     old_col += len(tok.text)
                     new_col += len(tok.text)
 
-    @staticmethod
-    def verbatim_indent(line):
+    def verbatim_indent(self, line):
         """Get the new indentation of a line that's left as it is: its original indentation, moved along with the
         statement it's part of if that statement's indentation changes (so that blocks still line up)."""
+        if self.keep_indentation:
+            return line.indent
         if line.starts_statement:
             statement = line
         elif line.start is not None and line.start.depth is not None:
@@ -1163,6 +1178,15 @@ class Formatter(object):
         def is_decorator(line):
             return line.tokens[0].text == "@" and line.tokens[0].role == "unary"
 
+        # the index of the statement before each one, not counting range markers (so that the blank lines before the
+        #  statements being formatted are the same as if all the code were being formatted)
+        prev_index = {}
+        last_index = None
+        for i, line in enumerate(statements):
+            prev_index[i] = last_index
+            if not line.is_range_marker:
+                last_index = i
+
         # which statements start a definition's group (its decorators and the comments right before it)
         group_start = set()
         for i, line in enumerate(statements):
@@ -1170,7 +1194,10 @@ class Formatter(object):
                 start = i
                 while start > 0:
                     before = statements[start - 1]
-                    if before.depth == line.depth and statements[start].blank_before == 0 and (before.is_comment or is_decorator(before)):
+                    if (
+                        before.depth == line.depth and statements[start].blank_before == 0
+                        and (before.is_comment and not before.is_range_marker or is_decorator(before))
+                    ):
                         start -= 1
                     else:
                         break
@@ -1182,30 +1209,33 @@ class Formatter(object):
             blank = line.blank_before
             # (the blank lines in a # fmt: off region stay as they are)
             if i > 0 and line.verbatim == "region" and statements[i - 1].verbatim == "region":
-                last_at_depth[depth] = i
-                for deeper in [d for d in last_at_depth if d > depth]:
-                    del last_at_depth[deeper]
+                if not line.is_range_marker:
+                    last_at_depth[depth] = i
+                    for deeper in [d for d in last_at_depth if d > depth]:
+                        del last_at_depth[deeper]
                 continue
             if i == 0:
                 blank = 0
             blank = min(blank, max_top_level_blank_lines if depth == 0 else max_nested_blank_lines)
             wanted = max_top_level_blank_lines if depth == 0 else max_nested_blank_lines
-            if i > 0:
-                prev = statements[i - 1]
-                if opens_block.get(i - 1) and depth > prev.depth or is_decorator(prev) and not line.is_comment:
+            prev_i = prev_index[i]
+            if prev_i is not None:
+                prev = statements[prev_i]
+                if opens_block.get(prev_i) and depth > prev.depth or is_decorator(prev) and not line.is_comment:
                     blank = 0
                 else:
                     # blank lines after a definition
                     last = last_at_depth.get(depth)
-                    if last is not None and self.is_def(statements[last]) and opens_block[last] and last != i - 1:
+                    if last is not None and self.is_def(statements[last]) and opens_block[last] and last != prev_i:
                         blank = wanted
                     # blank lines before a definition
                     if i in group_start and prev.depth >= depth:
                         blank = wanted
             line.blank_before = blank
-            last_at_depth[depth] = i
-            for deeper in [d for d in last_at_depth if d > depth]:
-                del last_at_depth[deeper]
+            if not line.is_range_marker:
+                last_at_depth[depth] = i
+                for deeper in [d for d in last_at_depth if d > depth]:
+                    del last_at_depth[deeper]
 
     # -------------------------------------------------------------------------------------------------------------------
     # RENDERING:
@@ -2209,6 +2239,7 @@ class Verifier(object):
         self.target = target
         self.comps = {}
         self.cache = OrderedDict()
+        self.compiled_cache = OrderedDict()
 
     def get_comp(self, target):
         comp = self.comps.get(target)
@@ -2236,20 +2267,35 @@ class Verifier(object):
                 summary = self.cache.pop(key)
                 self.cache[key] = summary
                 return summary
-            try:
-                summary = self.summarize_for(self.target, code, masked)
-            except CoconutTargetError:
-                # code that uses syntax the target doesn't support (e.g. := when running on Python 3.7) can still be
-                #  formatted, since whether code compiles for a target doesn't depend on its whitespace, so it's
-                #  compiled for the newest target instead (and the summary says which target it's for)
-                summary = self.summarize_for(specific_targets[-1], code, masked)
+            target, strings, comments, compiled = self.compile(code)
+            summary = (target, strings, comments, self.summarize_compiled(compiled, masked))
             self.cache[key] = summary
             while len(self.cache) > self.cache_size:
                 self.cache.popitem(last=False)
             return summary
 
-    def summarize_for(self, target, code, masked=frozenset()):
-        """Summarize code by compiling it for the given target."""
+    def compile(self, code):
+        """Compile code, returning (the target it was compiled for, the strings and comments in it, the compiled code)
+        (cached separately from the summaries, since the same code is often summarized with different masks)."""
+        with self.lock:
+            if code in self.compiled_cache:
+                result = self.compiled_cache.pop(code)
+                self.compiled_cache[code] = result
+                return result
+            try:
+                result = self.compile_for(self.target, code)
+            except CoconutTargetError:
+                # code that uses syntax the target doesn't support (e.g. := when running on Python 3.7) can still be
+                #  formatted, since whether code compiles for a target doesn't depend on its whitespace, so it's
+                #  compiled for the newest target instead (and the summary says which target it's for)
+                result = self.compile_for(specific_targets[-1], code)
+            self.compiled_cache[code] = result
+            while len(self.compiled_cache) > self.cache_size:
+                self.compiled_cache.popitem(last=False)
+            return result
+
+    def compile_for(self, target, code):
+        """Compile code for the given target, returning (target, the strings and comments in it, the compiled code)."""
         comp = self.get_comp(target)
         with logger.collect_warnings():
             comp.reset()
@@ -2258,7 +2304,7 @@ class Verifier(object):
             # (with the whitespace around them stripped, since the formatter puts a space after the # that starts a comment)
             comments = [data.strip() for reftype, data in comp.refs if reftype == "comment"]
             compiled = comp.parse_block(code)
-        return (target, strings, comments, self.summarize_compiled(compiled, masked))
+        return (target, strings, comments, compiled)
 
     @staticmethod
     def summarize_compiled(compiled, masked=frozenset()):
@@ -2326,10 +2372,14 @@ isolated_verifier = Verifier()
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-def format_code(code, verify=True, line_length=None):
+def format_code(code, verify=True, line_length=None, line_ranges=None):
     """Format Coconut code. Only whitespace changes (along with parentheses and trailing commas when splitting long
     lines and pipelines onto several lines, and deprecated syntax that has a direct replacement), and only in ways that
     don't change what the code does. Lines that are line_length (default 120) characters or longer are split where possible.
+
+    If line_ranges is given, as (first, last) pairs of line numbers (counting from 1), only the statements on those
+    lines (and the blank lines before them) are formatted: everything else is left exactly as it is, and the
+    statements that are formatted keep their indentation, so that they still line up with the rest.
 
     Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
     if line_length is None:
@@ -2338,12 +2388,31 @@ def format_code(code, verify=True, line_length=None):
         raise CoconutException("the line length to format code to must be a positive integer, not " + repr(line_length))
     newline = "\r\n" if "\r\n" in code.split("\n", 1)[0] + "\n" else "\n"
     code = code.replace("\r\n", "\n").replace("\r", "\n")
+    runs = None
+    if line_ranges is None:
+        if verify:
+            # (raises CoconutSyntaxError for code that doesn't compile)
+            verifier.summarize(code)
+    else:
+        line_ranges = check_line_ranges(line_ranges)
+        try:
+            marked = mark_line_ranges(code, line_ranges)
+            if verify:
+                # (the marked code, which only has more comments, is what's compared with the formatted code)
+                verifier.summarize(code if marked is None else marked[0])
+        except CoconutException:
+            if verify:
+                # (raises CoconutSyntaxError for code that doesn't compile, with the right line numbers)
+                verifier.summarize(code)
+            raise
+        if marked is None:
+            # (nothing to format)
+            return code.replace("\n", newline) if newline != "\n" else code
+        code, runs = marked
     if verify:
-        # (raises CoconutSyntaxError for code that doesn't compile)
-        verifier.summarize(code)
         # (only when verifying, since the fixes are only kept if they don't change what the code does)
         code = fix_deprecated_syntax(code)
-    formatter = Formatter(code)
+    formatter = Formatter(code, keep_indentation=runs is not None)
     formatter.prepare()
     unsplit = formatter.render()
     splitter = PipelineSplitter(unsplit)
@@ -2373,7 +2442,110 @@ def format_code(code, verify=True, line_length=None):
                         formatted = wrapped
         if wrapper is not None and wrapper.candidates:
             formatted = apply_verified(code, wrapper)
+    if runs is not None:
+        formatted = unmark_line_ranges(formatted, runs)
     return formatted.replace("\n", newline) if newline != "\n" else formatted
+
+
+def check_line_ranges(line_ranges):
+    """Check that line_ranges are (first, last) pairs of line numbers, returning them as a list of tuples."""
+    ranges = []
+    for line_range in line_ranges:
+        try:
+            first, last = line_range
+        except (TypeError, ValueError):
+            first = last = None
+        if any(isinstance(num, bool) or not isinstance(num, int) for num in (first, last)):
+            raise CoconutException("the line ranges to format must be (first, last) pairs of line numbers, not " + repr(line_range))
+        ranges.append((first, last))
+    return ranges
+
+
+def mark_line_ranges(code, line_ranges):
+    """Put range_off_marker and range_on_marker comments around the statements in code that aren't on any of the lines
+    in line_ranges ((first, last) pairs of line numbers, counting from 1), so that formatting leaves them as they are.
+
+    Returns None if there are no statements on those lines, (code, None) if every statement is on them, and otherwise
+    the marked code along with the lines of the original code that follow each range_off_marker in it (up to the
+    marker or # fmt: on comment that ends the lines it leaves as they are), for unmark_line_ranges."""
+    ranges = check_line_ranges(line_ranges)
+    formatter = Formatter(code)
+    formatter.find_statements()
+    text_lines = code.split("\n")
+
+    def text_span(line):
+        """The first and last lines of text (counting from 1) that a line of code takes up."""
+        return line.lineno, line.lineno + sum(tok.text.count("\n") for tok in line.tokens)
+
+    # the first line of each statement to format
+    selected = set()
+    statements = set()
+    for line in formatter.lines:
+        if line.tokens:
+            statements.add(id(line.start))
+            first, last = text_span(line)
+            if any(start <= last and first <= end for start, end in ranges):
+                selected.add(id(line.start))
+    if not selected:
+        return None
+    if selected == statements:
+        return code, None
+
+    out = []
+    # the indices in out of each range_off_marker and of the end of the lines that follow it and are left as they are
+    run_bounds = []
+    # where a marker goes in out: right after the last line of code (so that the blank lines before a statement stay
+    #  with it, and are only normalized if it's being formatted)
+    insert_at = 0
+    off = False
+    next_text = 0
+    for line in formatter.lines:
+        first, last = text_span(line)
+        if line.tokens:
+            # (the lines in # fmt: off regions are left as they are anyway)
+            leave = id(line.start) not in selected or line.verbatim == "region"
+            if leave != off:
+                out.insert(insert_at, line.indent + (range_off_marker if leave else range_on_marker))
+                if leave:
+                    run_bounds.append([insert_at, None])
+                else:
+                    run_bounds[-1][1] = insert_at
+                off = leave
+        out.extend(text_lines[first - 1:last])
+        next_text = last
+        if line.tokens:
+            insert_at = len(out)
+            # (a # fmt: on comment in the code ends the lines that are left as they are, like range_on_marker)
+            if off and line.is_comment and fmt_on_regex.match(line.tokens[0].text):
+                run_bounds[-1][1] = insert_at
+                off = False
+    if off:
+        run_bounds[-1][1] = insert_at
+    out.extend(text_lines[next_text:])
+    return "\n".join(out), [out[start + 1:end] for start, end in run_bounds]
+
+
+def unmark_line_ranges(formatted, runs):
+    """Take the markers that mark_line_ranges put in code back out of the formatted code, along with the blank lines that
+    formatting put before each range_off_marker, and put back the original lines that follow each one exactly as they
+    were in runs (since formatting can still take the trailing whitespace off them)."""
+    lines = formatted.split("\n")
+    out = []
+    runs = iter(runs)
+    i = 0
+    while i < len(lines):
+        marker = lines[i].strip()
+        i += 1
+        if marker == range_off_marker:
+            while out and not out[-1]:
+                out.pop()
+            run = next(runs, None)
+            if run is not None and [line.rstrip() for line in lines[i:i + len(run)]] == [line.rstrip() for line in run]:
+                out.extend(run)
+                i += len(run)
+        elif marker != range_on_marker:
+            out.append(lines[i - 1])
+    return "\n".join(out)
 
 
 def apply_verified(code, splitter):

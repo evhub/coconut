@@ -250,6 +250,10 @@ def td(uri):
     return {"uri": uri}
 
 
+def rng(start_line, start_col, end_line, end_col):
+    return {"start": {"line": start_line, "character": start_col}, "end": {"line": end_line, "character": end_col}}
+
+
 def test_capabilities(client):
     caps = client.init_result["capabilities"]
     for cap in ("hoverProvider", "completionProvider", "definitionProvider", "referencesProvider",
@@ -661,12 +665,27 @@ UNFORMATTED = "def f( x ) = x+1\nclass A:\n\n    y=[1,2]\nprint(f(1) , A.y)\n"
 FORMATTED = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n\n\nprint(f(1), A.y)\n"
 
 
+def apply_edits(text, edits):
+    """Apply LSP text edits (which don't overlap) to text."""
+    lines = text.split("\n")
+
+    def offset(pos):
+        return sum(len(line) + 1 for line in lines[:pos["line"]]) + pos["character"]
+
+    for edit in sorted(edits, key=lambda edit: offset(edit["range"]["start"]), reverse=True):
+        text = text[:offset(edit["range"]["start"])] + edit["newText"] + text[offset(edit["range"]["end"]):]
+    return text
+
+
 def test_formatting(client, project):
     assert client.init_result["capabilities"]["documentFormattingProvider"]
     options = {"tabSize": 4, "insertSpaces": True}
     uri = client.open(os.path.join(project, "unformatted.coco"), UNFORMATTED)
     edits = client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
-    assert edits == [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 5, "character": 0}}, "newText": FORMATTED}]
+    assert apply_edits(UNFORMATTED, edits) == FORMATTED
+    # only the lines that change are replaced (not "class A:" on line 1)
+    assert all(edit["range"]["start"]["character"] == edit["range"]["end"]["character"] == 0 for edit in edits)
+    assert not any(edit["range"]["start"]["line"] <= 1 < edit["range"]["end"]["line"] for edit in edits)
     # formatted code doesn't change
     uri = client.open(os.path.join(project, "formatted.coco"), FORMATTED)
     assert client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120) == []
@@ -694,6 +713,39 @@ def test_formatting_line_length(client, project):
     uri = client.open(os.path.join(sub_project, "long_line.coco"), LONG_LINE)
     edits = client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
     assert [edit["newText"] for edit in edits] == [LONG_LINE_SPLIT]
+
+
+RANGE_UNFORMATTED = "x=1\ndef f( x ):\n  y=x+1\n\n\n  return y\nz = [1,2]  \n"
+
+
+def test_range_formatting(client, project):
+    assert client.init_result["capabilities"]["documentRangeFormattingProvider"] == {"rangesSupport": True}
+    options = {"tabSize": 4, "insertSpaces": True}
+    uri = client.open(os.path.join(project, "range.coco"), RANGE_UNFORMATTED)
+
+    def range_format(*ranges):
+        if len(ranges) == 1:
+            params = {"textDocument": td(uri), "range": ranges[0], "options": options}
+            edits = client.request("textDocument/rangeFormatting", params, timeout=120)
+        else:
+            params = {"textDocument": td(uri), "ranges": list(ranges), "options": options}
+            edits = client.request("textDocument/rangesFormatting", params, timeout=120)
+        return apply_edits(RANGE_UNFORMATTED, edits)
+
+    # only the statements in the range are formatted, keeping their block's indentation, and the rest (even its
+    #  blank lines and trailing whitespace) is left exactly as it is
+    assert range_format(rng(2, 3, 2, 5)) == "x=1\ndef f( x ):\n  y = x + 1\n\n\n  return y\nz = [1,2]  \n"
+    # (selecting whole lines ends the range at the start of the next line, which isn't formatted)
+    assert range_format(rng(0, 0, 2, 0)) == "x = 1\n\n\ndef f(x):\n  y=x+1\n\n\n  return y\nz = [1,2]  \n"
+    assert range_format(rng(2, 0, 3, 0), rng(6, 0, 6, 3)) == "x=1\ndef f( x ):\n  y = x + 1\n\n\n  return y\n\n\nz = [1, 2]\n"
+    # a range with no statements in it changes nothing
+    params = {"textDocument": td(uri), "range": rng(3, 0, 4, 0), "options": options}
+    assert client.request("textDocument/rangeFormatting", params, timeout=120) == []
+    # code that doesn't compile can't be formatted
+    uri = client.open(os.path.join(project, "range_unformattable.coco"), "x = (\n")
+    with pytest.raises(LspError) as err:
+        client.request("textDocument/rangeFormatting", {"textDocument": td(uri), "range": rng(0, 0, 0, 1), "options": options}, timeout=120)
+    assert "can't format" in str(err.value)
 
 
 # -----------------------------------------------------------------------------------------------------------------------

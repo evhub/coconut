@@ -285,9 +285,10 @@ def compile_coconut(code, settings=None):
     return {"compiled": compiled, "diagnostics": diagnostics}
 
 
-def format_document(code, path=None):
+def format_document(code, path=None, line_ranges=None):
     """Format code with Coconut's formatter (splitting lines as long as the line-length in the project configuration
-    of the file at path, if any); returns {"formatted": str, "warnings": [str]} or {"error": message}."""
+    of the file at path, if any), or only the statements on line_ranges ((first, last) pairs of line numbers, counting
+    from 1) if given; returns {"formatted": str, "warnings": [str]} or {"error": message}."""
     try:
         from coconut.formatter import format_code, configured_line_length
     except ImportError:
@@ -303,7 +304,10 @@ def format_document(code, path=None):
             config_warnings.append("ignoring invalid project configuration: " + str(err).split("\n", 1)[0])
     with _coconut_lock, collect_warnings() as warnings:
         try:
-            formatted = format_code(code, line_length=line_length)
+            if line_ranges is None:
+                formatted = format_code(code, line_length=line_length)
+            else:
+                formatted = format_code(code, line_length=line_length, line_ranges=[tuple(line_range) for line_range in line_ranges])
         except CoconutException as err:
             message = str(err).split("\n", 1)[0]
             return {"error": message}

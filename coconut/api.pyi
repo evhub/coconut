@@ -21,6 +21,7 @@ from typing import (
     List,
     Optional,
     Text,
+    Tuple,
 )
 
 from setuptools import find_packages as _find_packages
@@ -124,9 +125,14 @@ def parse(
     ...
 
 
-def format_code(code: Text, line_length: Optional[int] = None) -> Text:
+def format_code(
+    code: Text,
+    line_length: Optional[int] = None,
+    line_ranges: Optional[Iterable[Tuple[int, int]]] = None,
+) -> Text:
     """Format Coconut code (as with coconut --format), splitting lines that are line_length (default 120) characters
-    or longer where possible, and raising CoconutSyntaxError if it doesn't compile."""
+    or longer where possible, and raising CoconutSyntaxError if it doesn't compile. If line_ranges is given, as
+    (first, last) pairs of line numbers (counting from 1), only the statements on those lines are formatted."""
     ...
 
 

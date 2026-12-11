@@ -168,11 +168,12 @@ def parse(code="", mode="sys", state=False, keep_internal_state=None):
     return PARSERS[mode](command.comp)(code, keep_state=keep_internal_state)
 
 
-def format_code(code, line_length=None):
+def format_code(code, line_length=None, line_ranges=None):
     """Format Coconut code (as with coconut --format), splitting lines that are line_length (default 120) characters
-    or longer where possible, and raising CoconutSyntaxError if it doesn't compile."""
+    or longer where possible, and raising CoconutSyntaxError if it doesn't compile. If line_ranges is given, as
+    (first, last) pairs of line numbers (counting from 1), only the statements on those lines are formatted."""
     from coconut.formatter import format_code as _format_code
-    return _format_code(code, line_length=line_length)
+    return _format_code(code, line_length=line_length, line_ranges=line_ranges)
 
 
 def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, state=False, **kwargs):
