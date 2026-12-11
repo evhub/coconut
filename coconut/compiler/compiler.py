@@ -7110,8 +7110,9 @@ def {name}({match_func_paramdef}):
         nested_clauses = []
         for group in tokens:
             if "capture" in group:
-                # (a starred name in a pattern is bound to a slice of the sequence, while a starred target always gets a list)
-                if len(group) != 1 or "var" not in group[0] or group[0][0] != wildcard:
+                # (a starred name in a pattern is bound to a slice of the sequence, while a starred target always gets a list,
+                #  and starred targets need Python 3)
+                if len(group) != 1 or "var" not in group[0] or group[0][0] != wildcard or not self.target.startswith("3"):
                     return None
                 elems.append("*" + match_wildcard_target)
                 continue
