@@ -333,6 +333,7 @@ def test_suggested_fix_code_actions(client, project):
         ("self_fix.coco", "class A:\n    def __init__(self, x):\n        .x = x\n", "class A:\n    def __init__(self, x):\n        self.x = x\n"),
         ("swapped_def_fix.coco", "plus1 def(x) = x + 1\n", "def plus1(x) = x + 1\n"),
         ("doubled_call_fix.coco", "xs = range range(10)\n", "xs = range(10)\n"),
+        ("match_list_fix.coco", "xs = [1, 2]\nmatch [a, b] = xs\n", "xs = [1, 2]\nmatch ([a, b]) = xs\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]

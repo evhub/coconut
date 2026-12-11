@@ -1288,9 +1288,8 @@ class Compiler(Grammar, pickleable_obj):
         cls.finally_clause <<= attach(cls.finally_clause_ref, cls.method("finally_clause_check"))
         cls.subscript_star <<= cls.subscript_star_ref
         cls.subscriptlist <<= attach(cls.subscriptlist_ref, cls.method("subscriptlist_handle"))
-
-        # these checking handlers need to be greedy since they drop what they check
-        cls.match_check_equals <<= attach(cls.match_check_equals_ref, cls.method("match_check_equals_check"), greedy=True)
+        # (not greedy, so that it only warns if the pattern is actually used, rather than, say, in 'match = 1')
+        cls.match_check_equals <<= attach(cls.match_check_equals_ref, cls.method("match_check_equals_check"))
 
     def copy_skips(self):
         """Copy the line skips."""
@@ -9407,13 +9406,37 @@ else:
         #  parsed as names when they're actually being used as keywords (e.g. x = where:)
         if name in reserved_vars and original[loc + len(name):].lstrip(" \t").startswith(":"):
             return
+        message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
+        suggestion = None
+        # a list pattern in destructuring assignment, as in 'match [a, b] = xs', is an assignment to an item of a
+        #  variable named 'match' instead, since normal assignment takes precedence
+        subscript_match = re.match(r"match[ \t]+\[", original[loc:]) if name == "match" else None
+        if subscript_match:
+            depth = 0
+            for i in range(loc + subscript_match.end() - 1, len(original)):
+                if original[i] in "([{":
+                    depth += 1
+                elif original[i] in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif original[i] == "\n":
+                    break
+            if original[i] == "]" and re.match(r"[ \t]*=(?![=>])", original[i + 1:]):
+                pattern = original[loc + subscript_match.end() - 1:i + 1]
+                message = (
+                    "found undefined name 'match' ('match [...] = ...' assigns to an item of a variable named 'match', so for"
+                    + " destructuring assignment with a list pattern, use 'match ([...]) = ...')"
+                )
+                suggestion = tuple(self.reformat(text, ignore_errors=True) for text in (original[loc:i + 1], "match (" + pattern + ")"))
         self.strict_err_or_warn(
-            "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name),
+            message,
             original,
             loc,
             ln=outer_ln,
             noqa_able=True,
             endpoint=loc + len(name) if original.startswith(name, loc) else False,
+            suggestion=suggestion,
         )
 
 # end: MANAGERS

@@ -1926,6 +1926,16 @@ def f[T](x):
     # (and --strict makes the deprecated '=x' pattern an error, rather than dropping the warning about it)
     assert error_of("# coconut: --strict\nx = 1\nmatch x:\n    case =x:\n        pass\n").suggestion == ("=", "==")
     assert parse("# coconut: --strict\nx = 1\nmatch x:\n    case =x:  # NOQA\n        pass\n")
+    # (but assigning to a variable named 'match' isn't a pattern, so it gets no such warning)
+    for match_var_code in ("match = 1\n", "match = {}\nmatch[1] = 2\n", "# coconut: --strict\nmatch = 1\nprint(match)\n"):
+        with collect_warnings() as collected:
+            parse(match_var_code)
+        assert not collected, (match_var_code, collected)
+    #  (and 'match [a, b] = xs' assigns to an item of such a variable, so it suggests parenthesizing the list pattern)
+    with collect_warnings() as collected:
+        parse('xs = [1, 2]\nmatch [a, "x"] = xs\n')
+    assert "use 'match ([...]) = ...'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ('match [a, "x"]', 'match ([a, "x"])'), collected
     # (missing commas point at where the ',' should go, or the item that should come after it)
     assert error_of('x = {\n    "a": 1\n    "b": 2,\n}\n').location == (1, 9, 1, 10)
     assert error_of("f(a=1 b=2)\n").location == (0, 6, 0, 6)
