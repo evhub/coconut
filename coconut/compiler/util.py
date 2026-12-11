@@ -2473,6 +2473,27 @@ def move_endpt_to_non_whitespace(original, loc, backwards=False):
     )
 
 
+def move_endpt_before_comments(original, endpoint):
+    """Move the given endpoint (which comes after the last character of the text it ends)
+    back past any whitespace, indentation, and comments right before it."""
+    skip_chars = default_whitespace_chars + "".join(indchars)
+    while endpoint > 0:
+        if original[endpoint - 1] in skip_chars:
+            endpoint -= 1
+        elif original[endpoint - 1] == unwrapper:
+            # comments are replaced with #N followed by unwrapper
+            marker_start = original.rfind("#", 0, endpoint - 1)
+            if marker_start == -1 or not original[marker_start + 1:endpoint - 1].isdigit():
+                break
+            endpoint = marker_start
+        else:
+            break
+    # don't cut wrapped objects in the middle
+    if endpoint < len(original) and original[endpoint] == unwrapper:
+        endpoint += 1
+    return endpoint
+
+
 def sub_all(inputstr, regexes, replacements):
     """Sub all regexes for replacements in inputstr."""
     for key, regex in regexes.items():

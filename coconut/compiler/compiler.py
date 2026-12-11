@@ -274,6 +274,7 @@ from coconut.compiler.util import (
     get_psf_target,
     move_loc_to_non_whitespace,
     move_endpt_to_non_whitespace,
+    move_endpt_before_comments,
     handle_and_manage,
     manage,
     sub_all,
@@ -1331,26 +1332,28 @@ class Compiler(Grammar, pickleable_obj):
             )
         return snip
 
-    def reformat_locs(self, snip, loc, endpt=None, **kwargs):
-        """Reformats a snippet and adjusts the locations in it."""
+    def reformat_locs(self, snip, loc, endpt=None, endpt_after_text=False, **kwargs):
+        """Reformats a snippet and adjusts the locations in it.
+
+        Set endpt_after_text when endpt comes right after the text it ends (rather than pointing at a character)."""
         internal_assert("ignore_errors" not in kwargs, "cannot pass ignore_errors to reformat_locs")
         kwargs["ignore_errors"] = True
 
         new_snip = self.reformat(snip, **kwargs)
-        new_loc = move_loc_to_non_whitespace(
-            new_snip,
-            len(self.reformat(snip[:loc], **kwargs)),
-        )
+        new_loc = len(self.reformat(snip[:loc], **kwargs))
+        if loc < len(snip) and snip[loc] not in default_whitespace_chars + "".join(indchars):
+            # (reformatting can drop the whitespace at the end of snip[:loc], such as the indentation before loc, so skip it)
+            while new_loc < len(new_snip) and new_snip[new_loc].isspace():
+                new_loc += 1
+        else:
+            new_loc = move_loc_to_non_whitespace(new_snip, new_loc)
         if endpt is None:
             return new_snip, new_loc
 
-        new_endpt = clip(
-            move_endpt_to_non_whitespace(
-                new_snip,
-                len(self.reformat(snip[:endpt], **kwargs)),
-            ),
-            min=new_loc,
-        )
+        new_endpt = len(self.reformat(snip[:endpt], **kwargs))
+        if not endpt_after_text:
+            new_endpt = move_endpt_to_non_whitespace(new_snip, new_endpt)
+        new_endpt = clip(new_endpt, min=new_loc)
 
         return new_snip, new_loc, new_endpt
 
@@ -1724,6 +1727,9 @@ class Compiler(Grammar, pickleable_obj):
         logger.log_loc("raw_loc", original, loc)
         logger.log_loc("raw_endpoint", original, endpoint)
         raw_loc = loc
+        # parse errors point at where parsing failed, while the endpoints of other errors and warnings come right after
+        #  the last character of the code they're about
+        is_parse_err = include_causes
 
         # move loc back to end of most recent actual text
         loc = move_loc_to_non_whitespace(original, loc)
@@ -1746,10 +1752,12 @@ class Compiler(Grammar, pickleable_obj):
                     endpoint = startpoint + raw_endpoint
                 logger.log_loc("highest_parse_loc", original, endpoint)
                 highest_parse_loc = endpoint
-            endpoint = clip(
-                move_endpt_to_non_whitespace(original, endpoint, backwards=True),
-                min=loc,
-            )
+            if is_parse_err:
+                endpoint = move_endpt_to_non_whitespace(original, endpoint, backwards=True)
+            else:
+                # (leaving out any whitespace, comments, and blank lines that the parser looked ahead to)
+                endpoint = move_endpt_before_comments(original, endpoint)
+            endpoint = clip(endpoint, min=loc)
         logger.log_loc("endpoint", original, endpoint)
 
         # process startpoint
@@ -1822,7 +1830,7 @@ class Compiler(Grammar, pickleable_obj):
 
         # reformat the snippet and fix error locations to match
         if reformat:
-            snippet, loc_in_snip, endpt_in_snip = self.reformat_locs(snippet, loc_in_snip, endpt_in_snip)
+            snippet, loc_in_snip, endpt_in_snip = self.reformat_locs(snippet, loc_in_snip, endpt_in_snip, endpt_after_text=not is_parse_err)
             logger.log_loc("reformatted_loc", snippet, loc_in_snip)
             logger.log_loc("reformatted_endpt", snippet, endpt_in_snip)
 
@@ -1974,15 +1982,48 @@ class Compiler(Grammar, pickleable_obj):
             elif inputstring is not None and not inner:
                 logger.log("No streamlining done for input of length {length}.".format(length=input_len))
 
+    import_kwd_regex = compile_regex(r"\bimport\b")
+
+    def find_imported_name(self, original, loc, name):
+        """Find where the import statement at loc imports name, returning (where it starts, where it ends),
+        or (loc, False) if it can't be found."""
+        import_match = self.import_kwd_regex.search(original, loc)
+        if not import_match:
+            return loc, False
+        # find the end of the import statement (the first semicolon or newline outside parentheses, not after a backslash;
+        #  strings and comments are placeholders, so the parentheses can just be counted)
+        depth = 0
+        stmt_end = len(original)
+        for i in range(import_match.end(), len(original)):
+            c = original[i]
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+            elif depth <= 0 and (c == ";" or c == "\n" and original[i - 1] != "\\"):
+                stmt_end = i
+                break
+        name_regex = r"(?<![\w.])" + re.escape(name)
+        # (preferring the name on its own, as in 'import a.b as b', to the start of a dotted name, as in 'import b.c')
+        for regex in (name_regex + r"(?![\w.])", name_regex + r"\b"):
+            name_match = re.compile(regex).search(original, import_match.end(), stmt_end)
+            if name_match:
+                return name_match.span()
+        return loc, False
+
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         # only check for unused imports/etc. if we're not keeping state accross parses
         if not keep_state:
             for name, info in self.name_info.items():
-                # always use endpoint=False otherwise the endpoint will be the end of the file since we've finished parsing
+                # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
                 if info["imported"] and not info["referenced"]:
                     for loc in info["imported"]:
-                        self.strict_err_or_warn("found unused import " + repr(self.reformat(name, ignore_errors=True)), original, loc, noqa_able=True, endpoint=False)
+                        # (a NOQA comment on the first line of the import also counts)
+                        if self.has_noqa_comment(original, loc):
+                            continue
+                        name_loc, name_endpoint = self.find_imported_name(original, loc, name)
+                        self.strict_err_or_warn("found unused import " + repr(self.reformat(name, ignore_errors=True)), original, name_loc, noqa_able=True, endpoint=name_endpoint)
             found_calls = defaultdict(int)
             for name, call, loc, composed in self.pipe_into_calls:
                 # (only if the built-in isn't shadowed: names are also recorded as assigned where the parser tried them
@@ -1991,11 +2032,11 @@ class Compiler(Grammar, pickleable_obj):
                 if info is None or not (info["imported"] or info["assigned"] - info["referenced"]):
                     # (the pipes in a pipeline, and the functions in a composition, are checked in order,
                     #  so this is the found_calls[name, loc]-th one)
-                    call_loc, call_source = self.find_pipe_into_call(original, loc, name, found_calls[name, loc])
+                    call_loc, call_endpoint, call_source = self.find_pipe_into_call(original, loc, name, found_calls[name, loc])
                     found_calls[name, loc] += 1
                     if call_source is None:
-                        call_loc, call_source = loc, self.reformat(call, ignore_errors=True)
-                    self.warn_pipe_into_call(original, call_loc, name, call_source, composed)
+                        call_loc, call_endpoint, call_source = loc, False, self.reformat(call, ignore_errors=True)
+                    self.warn_pipe_into_call(original, call_loc, name, call_source, composed, endpoint=call_endpoint)
         self.pipe_into_calls = []
 
     def pickle_cache(self, original, cache_path, include_incremental=True):
@@ -4340,7 +4381,8 @@ else:
 
     def find_pipe_into_call(self, original, loc, name, skip):
         """Find the call of name that's piped into in the pipeline at loc, or composed in the composition at loc
-        (skipping the first skip of them), returning (where it starts, its source) or (None, None) if it can't be found."""
+        (skipping the first skip of them), returning (where it starts, where it ends, its source) or (None, None, None)
+        if it can't be found."""
         for ref in sorted(self.name_info[name]["referenced"]):
             if ref < loc:
                 continue
@@ -4372,10 +4414,10 @@ else:
             if skip:
                 skip -= 1
                 continue
-            return ref, self.reformat(original[ref:end], ignore_errors=True)
-        return None, None
+            return ref, end, self.reformat(original[ref:end], ignore_errors=True)
+        return None, None, None
 
-    def warn_pipe_into_call(self, original, loc, name, call, composed=False):
+    def warn_pipe_into_call(self, original, loc, name, call, composed=False, endpoint=False):
         """Warn about a pipe into a call of a built-in with too few arguments, like xs |> map(f),
         or, if composed, a composition of one, like map(f) ..> list."""
         # (fixed by replacing the call as it's written, or, if it spans several lines, by adding the '$')
@@ -4406,7 +4448,7 @@ else:
             original,
             loc,
             noqa_able=True,
-            endpoint=False,
+            endpoint=endpoint,
             suggestion=suggestion,
         )
 
@@ -5229,6 +5271,9 @@ if TYPE_CHECKING:
                 none_result=else_expr,
             )
 
+    class_kwd_regex = compile_regex(r"\bclass\b")
+    inherit_object_regex = compile_regex(r"\(\s*object\s*,?\s*\)")
+
     def classdef_handle(self, original, loc, tokens):
         """Process class definitions."""
         decorators, name, paramdefs, classlist_toks, body = tokens
@@ -5257,7 +5302,14 @@ if TYPE_CHECKING:
                 and not kwd_args
                 and not dubstar_args
             ):
-                self.strict_err_or_warn("unnecessary inheriting from object (Coconut does this automatically)", original, loc, noqa_able=True)
+                # point at the (object) of the class itself, not at its decorators or body
+                object_loc, object_endpoint = loc, None
+                class_match = self.class_kwd_regex.search(original, loc)
+                if class_match:
+                    object_match = self.inherit_object_regex.search(original, class_match.end())
+                    if object_match:
+                        object_loc, object_endpoint = object_match.span()
+                self.strict_err_or_warn("unnecessary inheriting from object (Coconut does this automatically)", original, object_loc, endpoint=object_endpoint, noqa_able=True)
 
             # universalize if not Python 3
             if not self.target.startswith("3"):

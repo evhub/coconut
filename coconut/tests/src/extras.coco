@@ -703,7 +703,8 @@ line 6''')
         """)
     except CoconutStyleError as err:
         assert str(err) == """found unused import 'abc' (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 1)
-  import abc"""
+  import abc
+         ^~~|"""
     try:
         parse(d"""
         1
@@ -715,23 +716,44 @@ line 6''')
   2 + x
       ^"""
     assert_raises(-> parse_with_state(d"""
-    class A(object):
-        1
-        2
-        3
-        4
-        5
-        6
-        7
-        8
-        9
-        10
-        11
-        12
-        13
-        14
-        15
+    x = (
+        "1"
+        "2"
+        "3"
+        "4"
+        "5"
+        "6"
+        "7"
+        "8"
+        "9"
+        "10"
+        "11"
+        "12"
+        "13"
+        "14"
+        "15"
+    )
     """), CoconutStyleError, **(dict(err_has="\n ...\n") if not PYPY else {}))
+    # errors and warnings point at just the code they're about (not, e.g., the comments and blank lines after it)
+    def error_span(code):
+        try:
+            parse(code)
+        except CoconutStyleError as err:
+            _, source, point, ln, _, endpoint = err.args[:6]
+            return ln, source[point:endpoint]
+        else:
+            assert False, code
+    assert error_span("class A(object):\n    pass\n\n\n# comment\n") == (1, "(object)")
+    assert error_span("class A( object ) :\n    pass\n") == (1, "( object )")
+    assert error_span("@(x -> x)\nclass A(object):  # NOQA\n    pass\n@(x -> x)\nclass B(object):\n    pass\n") == (5, "(object)")
+    assert error_span("from os import (\n    path,\n    sep,\n)\nsep\n") == (1, "path")
+    assert error_span("import os.path as os_path\n") == (1, "os_path")
+    assert error_span("from __future__ import division  # comment\n\n\n# comment\n") == (1, "from __future__ import division")
+    assert error_span("x = [1] |> map(str)  # comment\n") == (1, "map(str)")
+    with collect_warnings() as collected:
+        parse("from os import *  # comment\n\n\n# comment\nx = 1\n")
+    star_import_warning, = collected
+    assert star_import_warning.location == (0, 0, 0, len("from os import *")), star_import_warning.location
     assert_raises(-> parse_with_state('["abc", "def" "ghi"]'), CoconutStyleError, err_has="implicit string concatenation")
 
     # scope-aware undefined name tests
