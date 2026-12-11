@@ -8484,7 +8484,7 @@ async with {iter_item} as {temp_var}:
         if first_is_num:
             if self.cached_does_parse("impl_call_handle", self.number, tokens[1]):
                 raise CoconutDeferredSyntaxError(
-                    "multiplying two or more numeric literals with implicit coefficient syntax is prohibited",
+                    "expected ',' or an operator between '" + tokens[0] + "' and '" + tokens[1] + "' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)",
                     loc,
                     re.escape(tokens[0]) + r"[ \t\f]+" + re.escape(tokens[1]) + r"(?![\w.])",
                 )

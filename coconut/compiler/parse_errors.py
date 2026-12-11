@@ -186,6 +186,12 @@ missing_def_re = re.compile(r"([^\W\d][\w.]*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:
 # an assignment function definition without 'def', as in 'f(x, /) = x' (see missing_assign_def_message)
 missing_assign_def_re = re.compile(r"([^\W\d][\w.]*)(\[[^\]]*\])?\(((?:[^()]|\([^()]*\))*)\)[ \t]*(->[^=:]*)?(?:=(?![=>])|(:)(?!=))", re.U)
 
+# a data type definition without 'data', as in 'Point(x: int, y: int)' or 'Point3(z: int) from Point'
+missing_data_re = re.compile(
+    r"([A-Z]\w*)(\[[^\]]*\])?\(((?:[^()]|\([^()]*\))*)\)[ \t]*(?:from[ \t]+[^\W\d][\w.]*[ \t]*)?\Z",
+    re.U,
+)
+
 # the start of a named function definition (for 'def f(x) => ...')
 named_funcdef_start_re = re.compile(
     r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
@@ -721,7 +727,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
         # (the parser stops either before the second one or, if the first one's annotation can be an implicit call, as in
         #  'x: int y: str', after it)
         last_pair = None
-        for pair in re.finditer(r"[\w)\]}]([ \t\x0c]+)(?:\*{0,2}[^\W\d]\w*|\*|/)[ \t\x0c]*(?=[:=,)]|\Z)", top_level_text(original[item_start:item_end]), re.U):
+        for pair in re.finditer(r"[\w)\]}]([ \t\x0c]+)(?:\*{0,2}[^\W\d]\w*|\*|/)[ \t\x0c]*(?=[:=,)]|\Z|as\b)", top_level_text(original[item_start:item_end]), re.U):
             if item_start + pair.start(1) <= endpoint:
                 last_pair = pair
         if last_pair is not None:
@@ -875,7 +881,20 @@ def missing_assign_def_message(original, endpoint):
     as in 'f(x, /) = x', 'f(x: int) = x', or 'f(x) -> int: ...', or None. With '=', only parameters that can't be
     patterns count, since 'Point(x, y) = p' is a pattern-matching assignment (and 'f(x) -> y = z' is a view pattern)."""
     line_start, line_end = line_bounds(original, endpoint)
-    def_match = missing_assign_def_re.match(strip_comment(strip_line(original[line_start:line_end])))
+    line = strip_comment(strip_line(original[line_start:line_end]))
+    # (a data type without 'data', as in 'Point(x: int, y: int)', since a call can't have type annotations)
+    data_match = missing_data_re.match(line)
+    if data_match and not re.search(r"(?:^|[^\w.])lambda\b", line, re.U) and any(
+        re.match(r"\*{0,2}[^\W\d]\w*[ \t\x0c]*:(?!=)", param.strip(" \t\x0c"), re.U)
+        for param in top_level_text(data_match.group(3)).split(",")
+    ):
+        name_and_bracket = data_match.group(1) + ("[" if data_match.group(2) else "(")
+        return (
+            "expected 'data' before '" + data_match.group(1) + "' to define a data type",
+            line_loc_of(original, endpoint),
+            (name_and_bracket, "data " + name_and_bracket),
+        )
+    def_match = missing_assign_def_re.match(line)
     if not def_match or def_match.group(1).split(".")[0] in non_expr_keywords:
         return None
     params = [param.strip(" \t\x0c") for param in top_level_text(def_match.group(3)).split(",")]
@@ -1209,8 +1228,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             return ("expected a function before '$' (partial application looks like 'f$(x)')", len(stripped_before) - 1)
         return ("expected an iterable before '$[' (iterator slicing looks like 'xs$[1:]')", len(stripped_before) - 1)
 
-    # 'data' without a name, as in 'data (x)' with a 'from' or ':' after it, 'data [T](x: T)', or 'data from Tree'
-    if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)|data[ \t]+(?:\[|from\b)", strip_line(full_line)):
+    # 'data' without a name, as in 'data (x)' with a 'from' or ':' after it, 'data (x: int)', 'data [T](x: T)', or
+    # 'data from Tree'
+    data_line = strip_line(full_line)
+    if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)|data[ \t]+(?:\[|from\b)", data_line) or (
+        # (a field with a type annotation can't be in a call of something named 'data')
+        re.match(r"data[ \t]*\((?:[^()]*,)?[ \t\x0c]*\*{0,2}[^\W\d]\w*[ \t]*:(?!=)", data_line, re.U)
+        and not re.search(r"(?:^|[^\w.])lambda\b", data_line, re.U)
+    ):
         return ("expected a name after 'data'", False)
 
     # 'not' right after an expression, as in 'if x not None:' (for 'if x is not None:')
@@ -1507,6 +1532,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # an attribute access without the attribute's name, as in 'self. = x'
     if re.search(r"(?:(?<![\w.])[^\W\d]\w*|[)\]])\.\Z", stripped_before, re.U) and re.match(r"[=)\]},:;]|\n|\Z", stripped_after):
         return ("expected an attribute name after '.'", len(stripped_before) - 1)
+    #  (or an implicit partial without its attribute, as in 'f(key=.)' or '[., 1]')
+    if re.search(r"(?:[\[{,]|(?<![=!<>:+\-*/%&|^@])=)[ \t\x0c]*\.\Z", stripped_before) and re.match(r"[,)\]}]", stripped_after):
+        return ("expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')", len(stripped_before) - 1)
 
     # a method definition without the class's name, as in 'def .method(self):'
     if re.search(r"(?:^|[^\w.])def[ \t]+\Z", before, re.U) and re.match(r"\.[^\W\d]\w*", stripped_after, re.U):
