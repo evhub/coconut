@@ -257,6 +257,28 @@ def previous_lines(original, loc):
         start = prev_start
 
 
+def enclosing_header(original, loc):
+    """Get (start index, line) for the line whose block the line containing loc is in, or None."""
+    line_start, line_end = line_bounds(original, loc)
+    indent_width = indentation_of(original[line_start:line_end])
+    for start, line in previous_lines(original, loc):
+        if indentation_of(line) < indent_width:
+            return start, line
+    return None
+
+
+def is_match_header(line):
+    """Whether a processed line starts a Python-style 'match value:' block (of 'case' blocks)."""
+    stripped = strip_comment(strip_line(line))
+    return (
+        block_keyword_of(line) == "match"
+        and stripped.endswith(":")
+        # (not 'match def f(...):' or Coconut's 'match pattern in value:', whose blocks are normal blocks)
+        and not re.match(r"match[ \t]+(?:def|addpattern|yield|copyclosure|data|class|async)\b", stripped)
+        and not re.search(r"[^\w.]in\b", top_level_text(stripped), re.U)
+    )
+
+
 def block_keyword_of(line):
     """Get the keyword a processed line's block starts with, if any."""
     match = block_keyword_re.match(strip_line(line))
@@ -828,6 +850,27 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if follow_match:
             kwd = follow_match.group(1)
             return ("'" + kwd + "' must come right after " + follow_block_needs[kwd] + " at the same indentation", True)
+
+        # anything but 'case' blocks in a 'match' block
+        header = enclosing_header(original, endpoint)
+        if rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line) and header is not None and is_match_header(header[1]):
+            return ("expected 'case' (the 'match' block on line " + str(get_ln(header[0])) + " can only contain 'case' blocks)", True)
+
+        # 'case' blocks outside of a 'match' block
+        #  (where the parser stops at the start of the 'case' block, expecting it to be an old-style 'case value:' block of
+        #  'match pattern:' blocks)
+        if prev is not None and not re.match(r"match\b", rest_of_line):
+            prev_start, prev_line = prev
+            prev_stripped = strip_comment(strip_line(prev_line))
+            if (
+                block_keyword_of(prev_line) == "case"
+                and prev_stripped.endswith(":")
+                and not re.match(r"case[ \t]+(?:def|data|class)\b", prev_stripped)
+                and openindent in line_indent
+            ):
+                prev_header = enclosing_header(original, prev_start)
+                if prev_header is None or not is_match_header(prev_header[1]):
+                    return ("'case' has to be inside a 'match value:' block", prev_start + len(prev_line) - len(strip_line(prev_line)))
 
         # blocks that need another block after them
         if closeindent in full_line[:endpoint - line_start] or before.rstrip(" \t\n").endswith(closeindent):
