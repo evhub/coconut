@@ -223,6 +223,7 @@ from coconut.compiler.parse_errors import (
     data_field_method,
     semicolon_ended_lambda,
     enclosing_method_self,
+    other_language_prints,
     elvis_message,
 )
 from coconut.compiler.util import (
@@ -9646,6 +9647,27 @@ else:
                 self_name=method_self,
             )
             suggestion = ("this", method_self)
+        # a range from other languages, as in Scala's '1 to 10' or Kotlin's '0 until n'
+        if name in ("to", "until") and suggestion is None and original.startswith(name, loc):
+            range_atom = r"-?[\w.]+(?:\([^()\n]*\))?"
+            start_match = re.search(r"(?<![\w.])(" + range_atom + r")[ \t]+\Z", original[:loc], re.U)
+            stop_match = re.match(r"[ \t]+(" + range_atom + r")", original[loc + len(name):], re.U)
+            if start_match and stop_match and not re.match(r"(?:" + "|".join(reserved_vars + ("in", "for", "if", "else", "and", "or", "not")) + r")\Z", start_match.group(1)):
+                start, stop = start_match.group(1), stop_match.group(1)
+                if name == "to":
+                    stop = str(int(stop) + 1) if re.match(r"-?\d+\Z", stop) else stop + " + 1"
+                message = "found undefined name '{name}' (for the numbers from {start} {name} {stop_as_written}, use 'range({start}, {stop})')".format(
+                    name=name,
+                    start=start,
+                    stop=stop,
+                    stop_as_written=stop_match.group(1),
+                )
+                suggestion = (original[loc - len(start_match.group(0)):loc + len(name) + stop_match.end()], "range(" + start + ", " + stop + ")")
+        # printing functions from other languages, as in 'console.log(...)'
+        print_match = re.match(other_language_prints[name] + r"(?=[ \t]*\()", original[loc:]) if name in other_language_prints and suggestion is None else None
+        if print_match:
+            message = "found undefined name '{name}' (to print, use 'print(...)')".format(name=name)
+            suggestion = (print_match.group(0), "print")
         # 'end' on its own line, as in Ruby or Lua, which ends a block
         if name == "end" and suggestion is None and re.match(r"[ \t" + openindent + closeindent + r"]*end[ \t]*(?:#\d+" + unwrapper + r")?(?:\n|\Z)", original[original.rfind("\n", 0, loc) + 1:]):
             message = "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')"

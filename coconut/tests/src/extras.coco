@@ -753,6 +753,16 @@ duplicate type parameter 'T' (line 1)
         ("x = f(y ?: 1)", "use '??' instead of '?:'"),
         ("p = new Point(1, 2)", "use 'Point(...)' instead of 'new Point(...)' (calling a class makes an instance of it)"),
         ("xs = [i for i in range(10) where i > 2]", "use 'if' instead of 'where' to filter a comprehension (as in '[x for x in xs if x > 0]')"),
+        ("int x = 5", "use 'x: int = ...' instead of 'int x = ...' (a variable's type goes in an annotation after its name)"),
+        ("String s = 'a'", "use 's: str = ...' instead of 'String s = ...'"),
+        ("auto y = f()", "use 'y = ...' instead of 'auto y = ...' (variables don't need declaring)"),
+        ("unless x or y:\n    pass", "use 'if not ...:' instead of 'unless ...:'"),
+        ("until done():\n    pass", "use 'while not ...:' instead of 'until ...:'"),
+        ("for x of xs:\n    pass", "use 'in' instead of 'of' in a 'for' loop ('for x in ...')"),
+        ('puts "hi"', "to print, use 'print(...)' instead of 'puts ...'"),
+        ("data Point = Point(x, y)", "use 'data Point(x, y)' instead of 'data Point = Point(x, y)' (a data type's fields go in parentheses after its name)"),
+        ("data Shape = Circle(r) | Square(s)", "for a data type with several variants, use 'case data Shape:' with a 'case Variant(fields)' line for each one"),
+        ("for x in 0 to len(xs):\n    pass", "for the numbers from 0 to len(xs), use 'range(0, len(xs) + 1)'"),
         ("f = x => (print(x); x)", "only statement lambdas can have more than one statement, separated by ';' (as in '(def x => print(x); ...)', which returns its last statement's value)"),
         ("ys = xs |> map$((x, y) => (print(x); y))", "only statement lambdas can have more than one statement, separated by ';' (as in '(def (x, y) => print(x); ...)'"),
         ("f(a; b)", "';' separates statements, so it can't go inside parentheses"),
@@ -2057,6 +2067,12 @@ def f[T](x):
     assert "found undefined name 'this' (to refer to the object that a method is called on, use its first parameter, 'me')" in collected[0].bare_message, collected
     assert "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')" in collected[2].bare_message, collected
     assert [w.suggestion for w in collected] == [("this", "me"), None, None], collected
+    with collect_warnings() as collected:
+        parse("n = 3\nfor x in 1 to 10:\n    pass\nfor x in 0 until n:\n    pass\nconsole.log(n)\nSystem.out.println(n)\n")
+    assert len(collected) == 4, collected
+    assert "found undefined name 'to' (for the numbers from 1 to 10, use 'range(1, 11)')" in collected[0].bare_message, collected
+    assert "found undefined name 'console' (to print, use 'print(...)')" in collected[2].bare_message, collected
+    assert [w.suggestion for w in collected] == [("1 to 10", "range(1, 11)"), ("0 until n", "range(0, n)"), ("console.log", "print"), ("System.out.println", "print")], collected
     with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected

@@ -260,6 +260,24 @@ other_language_statement_keywords = {
 }
 # variable declarations from other languages, like 'let x = 1'
 declaration_re = re.compile(r"(let|var|val|const)[ \t]+(?:mut[ \t]+)?([^\W\d]\w*)[ \t]*(?::[^=\n]*)?=(?!=)", re.U)
+# typed variable declarations from other languages, like 'int x = 1', with the Python type to annotate with instead
+#  (or None if there isn't one, as for C++'s 'auto')
+c_declaration_types = {
+    "int": "int", "long": "int", "short": "int", "float": "float", "double": "float", "char": "str", "string": "str",
+    "String": "str", "str": "str", "bool": "bool", "boolean": "bool", "auto": None,
+}
+c_declaration_re = re.compile(r"(" + "|".join(c_declaration_types) + r")[ \t]+([^\W\d]\w*)[ \t]*=(?!=)", re.U)
+# negated conditions from other languages, like Ruby's 'unless x:', with what to use instead
+negated_block_keywords = {"unless": "if", "until": "while"}
+negated_block_re = re.compile(r"(" + "|".join(negated_block_keywords) + r")[ \t]+([^\n]*?)[ \t]*:\Z", re.U)
+# printing functions from other languages (or the names that start them, as in 'console.log')
+other_language_prints = {
+    "console": r"console\.(?:log|error|warn|info)",
+    "System": r"System\.(?:out|err)\.print(?:ln)?",
+    "println": "println",
+    "puts": "puts",
+    "echo": "echo",
+}
 # JavaScript's 'import x from y'
 import_from_re = re.compile(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]*\Z", re.U)
 # the names an 'import' or 'from ... import' imports
@@ -995,6 +1013,19 @@ def juxtaposed_expressions_message(original, endpoint):
     # (not after a keyword that takes a name, as in 'def f x(y)')
     if re.search(r"(?:^|[^\w.])(?:def|class|data|import|from|as|global|nonlocal|operator|type|lambda)[ \t]+\Z", first_text[:-len(first)], re.U):
         return None
+    # a range from other languages, as in Scala's '0 to len(xs)' or Kotlin's '0 until len(xs)'
+    if first in ("to", "until") and second_name is not None and second.startswith(second_name + "("):
+        start_match = re.search(r"(?<![\w.])(-?[\w.]+)[ \t]+\Z", first_text[:-len(first)], re.U)
+        close_index = closing_bracket(original, first_end + len(second_name) + 1, len(original))
+        if start_match and close_index is not None and not re.match(r"(?:in|for|if|else|and|or|not|return)\Z", start_match.group(1)):
+            start, stop = start_match.group(1), original[first_end:close_index + 1]
+            if strwrapper not in stop and "\x0c" not in stop:
+                range_text = "range(" + start + ", " + (stop + " + 1" if first == "to" else stop) + ")"
+                return (
+                    "for the numbers from " + start + " " + first + " " + stop + ", use '" + range_text + "'",
+                    len(first_text) - len(first),
+                    (original[len(first_text) - len(first) - len(start_match.group(0)):close_index + 1], range_text),
+                )
     # ('new' before a class's call, as in 'new Point(1, 2)', from languages that make instances that way)
     if first == "new" and second_name is not None and second.startswith(second_name + "("):
         return (
@@ -1851,6 +1882,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     for_target = r"(?:[^\W\d][\w.]*(?:\([^()]*\))?|\([^()]*\)|\[[^\[\]]*\])"
     for_match = re.search(r"(?:^|[^\w.])for[ \t]+(" + for_target + r"(?:[ \t]*,[ \t]*" + for_target + r")*)[ \t]+\Z", before, re.U)
     if for_match and not re.match(r"in\b", stripped_after) and re.match(r"[\w(\[{" + strwrapper + "]", stripped_after, re.U) and not re.match(r"(?:" + "|".join(hard_keywords) + r")\b", stripped_after):
+        if re.match(r"of[ \t]", stripped_after):
+            return ("use 'in' instead of 'of' in a 'for' loop ('for " + for_match.group(1) + " in ...')", len(stripped_before), ("of", "in"))
         return ("expected 'in' after 'for " + for_match.group(1) + "'", len(stripped_before))
 
     # an assignment expression without a name, as in '( := 1)'
@@ -2372,6 +2405,28 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if kwd == "const":
             return ("use 'final " + name + " = ...' (or just '" + name + " = ...') instead of 'const " + name + " = ...'", False)
         return ("use '" + name + " = ...' instead of '" + kwd + " " + name + " = ...' (variables don't need declaring)", False)
+    c_declaration_match = c_declaration_re.match(line_code)
+    if c_declaration_match:
+        kwd, name = c_declaration_match.groups()
+        py_type = c_declaration_types[kwd]
+        if py_type is None:
+            return ("use '" + name + " = ...' instead of '" + kwd + " " + name + " = ...' (variables don't need declaring)", False, (kwd + " " + name, name))
+        return (
+            "use '" + name + ": " + py_type + " = ...' instead of '" + kwd + " " + name + " = ...' (a variable's type goes in an annotation after its name)",
+            False,
+            (c_declaration_match.group(0)[:c_declaration_match.end(2)], name + ": " + py_type),
+        )
+    negated_match = negated_block_re.match(line_code)
+    if negated_match:
+        kwd, cond = negated_match.groups()
+        replacement = negated_block_keywords[kwd]
+        simple_cond = re.match(r"[\w.]+(?:\([^()]*\)|\[[^\[\]]*\])?\Z", cond, re.U)
+        new_cond = cond if simple_cond else "(" + cond + ")"
+        return (
+            "use '" + replacement + " not ...:' instead of '" + kwd + " ...:'",
+            False,
+            (kwd + " " + cond, replacement + " not " + new_cond) if strwrapper not in cond else None,
+        )
     import_from_match = import_from_re.match(line_code)
     if import_from_match:
         names, module = import_from_match.groups()
@@ -2428,6 +2483,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             func = func_match.group(1)
             if func[0] in ")]":
                 return ("strings can't be arguments in implicit function application (call the function with parentheses instead)", False)
+            if func in other_language_prints:
+                return ("to print, use 'print(...)' instead of '" + func + " ...'", False)
             return ("strings can't be arguments in implicit function application (use '" + func + "(...)' instead)", False)
 
     # a mapping pattern with '**rest' before other items, as in 'case {**rest, "a": 1}:'
@@ -2720,6 +2777,27 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         comma_loc = pattern_missing_comma_loc(original, line_loc_of(original, endpoint) or line_start, endpoint)
         if comma_loc is not None and unclosed_bracket(original, comma_loc) is not None:
             return ("expected ',' between patterns", comma_loc)
+
+    # a Haskell-style data declaration, as in 'data Point = Point(x, y)' or 'data Shape = Circle(r) | Square(s)'
+    data_decl_match = re.match(r"((?:match[ \t]+)?data[ \t]+([^\W\d]\w*))[ \t]*\Z", line_before, re.U)
+    if data_decl_match and re.match(r"=(?![=>])", stripped_after):
+        data_name = data_decl_match.group(2)
+        value = strip_comment(stripped_after[1:].split("\n", 1)[0]).strip()
+        same_match = re.match(re.escape(data_name) + r"[ \t]*(\([^()]*\))\Z", value)
+        if same_match:
+            fixed = data_decl_match.group(1) + same_match.group(1)
+            whole_line = strip_comment(strip_line(full_line)).rstrip()
+            return (
+                "use '" + fixed + "' instead of '" + data_decl_match.group(1) + " = " + value + "' (a data type's fields go in parentheses after its name)",
+                line_loc_of(original, endpoint),
+                (whole_line, fixed) if strwrapper not in whole_line and unwrapper not in whole_line else None,
+            )
+        if "|" in top_level_text(value):
+            return (
+                "for a data type with several variants, use 'case data " + data_name + ":' with a 'case Variant(fields)' line for each one, instead of 'data " + data_name + " = ... | ...'",
+                line_loc_of(original, endpoint),
+            )
+        return ("a data type's fields go in parentheses after its name, as in 'data " + data_name + "(x, y)'", line_loc_of(original, endpoint))
 
     # a Haskell-style function definition, as in 'f x y = x + y', where (unlike 'a b = 1, 2' or 'a b = xs') the value
     #  isn't a tuple and uses the parameters
