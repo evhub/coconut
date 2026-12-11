@@ -53,6 +53,12 @@ operand_ops = tuple(sorted((
     "=", "+=", "-=", "*=", "/=", "//=", "%=", "@=", "**=", "<<=", ">>=", "&=", "|=", "^=", "??=", "|>=", "::=", "..=",
 ), key=len, reverse=True))
 
+# characters that operators are made of (not counting '$', for partial application), every operator, and the operators
+#  from other languages that have their own messages
+op_chars = "+-*/%@&|^~<>=!.:?"
+known_ops = frozenset(operand_ops + ("<:", "?", "?.", ".", ":", "...", "!"))
+other_language_ops = ("&&", "||", "===", "<>")
+
 # keywords that need an expression after them
 operand_keywords = (
     "and", "or", "not", "in", "is", "if", "else", "lambda", "await", "assert", "del", "matches",
@@ -356,6 +362,60 @@ def in_pattern(original, loc):
     return False
 
 
+def is_op_sequence(run):
+    """Whether the run of operator characters run is an operator, possibly with unary operators after it (as in '*-')
+    or an implicit partial's '.' before it (as in '(.+1)')."""
+    if run.startswith(".") and run[1:] in known_ops:
+        return True
+    return any(run[:i] in known_ops and all(c in "-+~." for c in run[i:]) for i in range(len(run), 0, -1))
+
+
+def closest_op(run):
+    """Get the operator that's one typo away from the run of operator characters run, if there is one: preferring
+    swapped characters (as in '|>*' for '|*>'), then an extra character (as in '|>>' for '|>'), then a wrong one, then a
+    missing one, and then the one that starts with more of run."""
+    candidates = []
+    for i in range(len(run) - 1):
+        candidates.append((0, run[:i] + run[i + 1] + run[i] + run[i + 2:]))
+    for i in range(len(run)):
+        candidates.append((1, run[:i] + run[i + 1:]))
+    for i in range(len(run)):
+        for c in op_chars:
+            candidates.append((2, run[:i] + c + run[i + 1:]))
+    for i in range(len(run) + 1):
+        for c in op_chars:
+            candidates.append((3, run[:i] + c + run[i:]))
+
+    def common_prefix_len(op):
+        n = 0
+        while n < min(len(op), len(run)) and op[n] == run[n]:
+            n += 1
+        return n
+    found = [(kind, -common_prefix_len(op), op) for kind, op in candidates if op != run and len(op) >= 2 and op in known_ops]
+    return min(found)[2] if found else None
+
+
+def unknown_op_message(original, endpoint):
+    """If the parser stopped in or right before a run of operator characters that isn't an operator, say so,
+    as (message, where the run starts, (run, the operator it's likely a typo of) or None), or return None."""
+    run_start = endpoint
+    while run_start > 0 and original[run_start - 1] in op_chars:
+        run_start -= 1
+    run_end = endpoint
+    while run_end < len(original) and original[run_end] in op_chars:
+        run_end += 1
+    run = original[run_start:run_end]
+    if len(run) < 2 or run in other_language_ops or is_op_sequence(run):
+        return None
+    # (custom operators that have been declared are operators)
+    if re.search(r"(?:^|[^\w.])operator[ \t]+" + re.escape(run) + "(?![" + re.escape(op_chars) + "])", original, re.U):
+        return None
+    op = closest_op(run)
+    if op is not None:
+        return ("unknown operator '" + run + "' (did you mean '" + op + "'?)", run_start, (run, op))
+    return ("unknown operator '" + run + "' (to use it as a custom operator, declare it first with 'operator " + run + "')", run_start, None)
+
+
 def unparenthesized_generator_message(original, endpoint, stripped_after):
     """If the parser stopped at a generator expression that's one of several arguments of a call, say so."""
     open_index = unclosed_bracket(original, endpoint)
@@ -639,6 +699,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         and not re.search(r"[=!<>:+\-*/%&|^@~.]\Z", stripped_before)
     ):
         return ("use '==' to check for equality in a condition (or ':=' to assign a value and check it)", False)
+
+    # operators that don't exist, like '|>>' or an undeclared custom operator
+    unknown_op = unknown_op_message(original, endpoint)
+    if unknown_op is not None:
+        return unknown_op
 
     # operators from other languages
     if stripped_before.endswith("&") and after.startswith("&"):

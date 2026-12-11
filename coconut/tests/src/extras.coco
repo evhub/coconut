@@ -482,6 +482,13 @@ duplicate type parameter 'T' (line 1)
         ("x = [lambda x: x, lambda y: ]", "expected an expression after the lambda's ':'"),
         ("x = lambda x, y", "expected ':' after the lambda's parameters"),
         ("x = lambda", "expected ':' after 'lambda'"),
+        ("x = 1 |>> f", "unknown operator '|>>' (did you mean '|>'?)"),
+        ("x = f ..>> g", "unknown operator '..>>' (did you mean '..>'?)"),
+        ("x = 1 <|| f", "unknown operator '<||' (did you mean '<|'?)"),
+        ("x = 1 |>* f", "unknown operator '|>*' (did you mean '|*>'?)"),
+        ("x = 1 !== 2", "unknown operator '!==' (did you mean '!='?)"),
+        ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
+        ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -1644,6 +1651,8 @@ def f[T](x):
         ("x := 1\n", (":=", "=")),
         ("def f(x := 1): pass\n", (":=", "=")),
         ("if (n : = 10):\n    pass\n", (": =", ":=")),
+        ("x = 1 |>> f\n", ("|>>", "|>")),
+        ("x = 1 |>* f\n", ("|>*", "|*>")),
         #  (but not when the replacement would be wrong or isn't a simple one)
         ("try:\n    pass\ncatch e:\n    pass\n", None),
         ("xs = [1]\nxs[0]++\n", None),
