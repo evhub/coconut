@@ -659,6 +659,10 @@ def mixed_braces_message(original, endpoint, stripped_after):
     kinds = set(is_dict_item(item) for item in items[:-1] if item)
     if items[-1]:
         kinds.add(at_colon or is_dict_item(items[-1]))
+    #  (and the items after the one it stopped in, as in 'fd{"a", "b": 1}', where it stops at the first ',')
+    close_index = closing_bracket(original, endpoint, len(original))
+    if close_index is not None:
+        kinds.update(is_dict_item(item.strip(" \t\x0c\n")) for item in split_top_level(original[endpoint:close_index], ",")[1:] if item.strip(" \t\x0c\n"))
     if len(kinds) > 1:
         return "a '{...}' literal can't mix 'key: value' items and plain items (a dict needs 'key: value' for every item, and a set can't have any)"
     return None
@@ -1070,6 +1074,26 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected '->' before the return type annotation", line_start + lambda_match.end() + len(rest) - len(stripped_rest), (return_type, "-> " + return_type))
             return ("expected '=>' after the statement lambda's parameters", line_start + lambda_match.end())
 
+    # an implicit partial without an attribute, as in 'x |> .(args)' or 'x |> . |> f'
+    if re.search(r"(?:\|[*?]{0,3}>|<[*?]{0,3}\|)[ \t\x0c]*\.\Z", stripped_before) and re.match(r"[(|<)\],]|\Z", stripped_after):
+        return ("expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')", len(stripped_before))
+
+    # parentheses that aren't a call around '**' or a mix of named and unnamed items, as in '(*args, **kwargs)' or
+    #  '(x=1, 2)' (where the parser stops after them)
+    #  (only when nothing comes after them, since '(*args, **kwargs) f(*args)' is more likely a lambda missing its '=>')
+    if stripped_before.endswith(")") and re.match(r"[)\]},:]|\n|\Z", stripped_after):
+        paren_open = opening_bracket(original, len(stripped_before) - 1)
+        paren_prefix = original[:paren_open].rstrip(" \t\x0c") if paren_open is not None else None
+        is_call = paren_prefix is not None and re.search(r"[\w)\]}$" + unwrapper + r"]\Z", paren_prefix) and not re.search(r"(?:^|[^\w.])(?:" + "|".join(hard_keywords) + r")\Z", paren_prefix, re.U)
+        if paren_open is not None and original[paren_open] == "(" and not is_call:
+            items = [item.strip(" \t\x0c\n") for item in split_top_level(original[paren_open + 1:len(stripped_before) - 1], ",")]
+            items = [item for item in items if item]
+            named = [bool(re.match(r"[^\W\d]\w*[ \t\x0c]*=(?![=>])", item, re.U)) for item in items]
+            if any(item.startswith("**") for item in items):
+                return ("'**' can only unpack into a call or a dict", paren_open)
+            if any(named) and not all(named):
+                return ("an anonymous namedtuple needs a name for every item (as in '(x=1, y=2)')", paren_open)
+
     # a 'case def' case without '=' or ':', as in 'case(0) 1'
     if (
         re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before)
@@ -1215,6 +1239,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if final_match and re.match(r"[^\s=:]", stripped_after):
         return ("expected '=' after 'final " + final_match.group(1) + "' (as in 'final " + final_match.group(1) + " = 1')", len(stripped_before))
 
+    #  (including in a 'case def' type signature, as in 'type(x: int) int')
+    if re.match(r"type[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before):
+        return_type_match = re.match(r"([^\W\d][\w.]*)[ \t]*(?:\[[^\]\n]*\])?[ \t]*(?:\n|\Z)", stripped_after, re.U)
+        header = enclosing_header(original, endpoint)
+        if return_type_match and header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
+            return_type = return_type_match.group(1)
+            return ("expected '->' before the return type annotation", len(original) - len(stripped_after), (return_type, "-> " + return_type))
+
     # a value without '=' after 'global' or 'nonlocal' names, as in 'global x 1'
     global_match = re.match(r"((?:global|nonlocal)[ \t]+[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+\Z", line_before, re.U)
     if global_match and re.match(r"[\d(\[{" + strwrapper + "-]", stripped_after):
@@ -1222,12 +1254,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # type parameters without ',' or ':' between them, as in 'def f[T U]' or 'class A[T int]', or with nothing after
     #  a ':', as in 'class A[T: ]'
-    type_params_re = r"(?:(?:async|addpattern|copyclosure|match|case)[ \t]+)*(?:def|class|data|type)[ \t]+[^\W\d][\w.]*[ \t]*\[(?:[^\[\]]*,)?[ \t]*([^\W\d]\w*)"
+    type_params_re = r"(?:(?:async|addpattern|copyclosure|match|case)[ \t]+)*(?:def|class|data|type)[ \t]+[^\W\d][\w.]*[ \t]*\[(?:[^\[\]]*,)?[ \t]*(\*{0,2})([^\W\d]\w*)"
     type_param_match = re.match(type_params_re + r"[ \t]+\Z", line_before, re.U)
     second_match = re.match(r"[^\W\d][\w.]*", stripped_after, re.U)
     if type_param_match and second_match:
-        if second_match.group(0) in builtin_type_names:
-            return ("expected ':' between the type parameter '" + type_param_match.group(1) + "' and its bound", len(stripped_before))
+        # (only a plain type parameter can have a bound, unlike '*Ts' and '**P')
+        if second_match.group(0) in builtin_type_names and not type_param_match.group(1):
+            return ("expected ':' between the type parameter '" + type_param_match.group(2) + "' and its bound", len(stripped_before))
         return ("expected ',' between type parameters", len(stripped_before))
     if re.match(type_params_re + r"[ \t]*:[ \t]*\Z", line_before, re.U) and re.match(r"[,\]]", stripped_after):
         return ("expected a bound after ':' (as in '[T: int]')", len(stripped_before) - 1)
