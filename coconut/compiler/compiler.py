@@ -4163,8 +4163,13 @@ else:
             return
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == name):
             return
-        # (unpacked arguments could be enough arguments)
-        if any(isinstance(arg, ast.Starred) for arg in call.args) or any(keyword.arg is None for keyword in call.keywords):
+        # (unpacked arguments could be enough arguments; Python 2 keeps them in starargs and kwargs)
+        if (
+            getattr(call, "starargs", None) is not None
+            or getattr(call, "kwargs", None) is not None
+            or any(isinstance(arg, getattr(ast, "Starred", ())) for arg in call.args)
+            or any(keyword.arg is None for keyword in call.keywords)
+        ):
             return
         if len(call.args) < min_args:
             self.pipe_into_calls.append((name, func, loc, composed))
