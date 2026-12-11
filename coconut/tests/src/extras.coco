@@ -1727,7 +1727,12 @@ def f[T](x):
         [warn.bare_message for warn in collected if "'finally' block" in warn.bare_message]
     assert finally_warnings("def f():\n    try:\n        pass\n    finally:\n        return 1\n") |> .[0] |> .startswith("'return' in a 'finally' block swallows any exception being raised and overrides any value being returned")
     assert finally_warnings("for x in []:\n    try:\n        pass\n    except ValueError:\n        pass\n    finally:\n        if x:\n            break\n") |> .[0] |> .startswith("'break' in a 'finally' block")
-    assert finally_warnings("while True:\n    try:\n        pass\n    finally:\n        for y in []:\n            pass\n        else:\n            continue\n") |> .[0] |> .startswith("'continue' in a 'finally' block")
+    continue_in_finally = "while True:\n    try:\n        pass\n    finally:\n        for y in []:\n            pass\n        else:\n            continue\n"
+    if PY38:
+        assert finally_warnings(continue_in_finally) |> .[0] |> .startswith("'continue' in a 'finally' block")
+    else:
+        #  (which Python's own compiler rejects before 3.8)
+        assert "finally" in error_of(continue_in_finally).bare_message
     for not_exiting in (
         "def f():\n    try:\n        return 1\n    finally:\n        pass\n",
         "def f():\n    try:\n        pass\n    finally:\n        for y in []:\n            break\n",
