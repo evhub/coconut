@@ -59,6 +59,7 @@ from coconut._pyparsing import (
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
     PY35,
+    byte_order_mark,
     indchars,
     default_whitespace_chars,
     keyword_vars,
@@ -2292,6 +2293,9 @@ class Compiler(Grammar, pickleable_obj):
         use_cache=None,
     ):
         """Use the parser to parse the inputstring with appropriate setup and teardown."""
+        # (as in Python, a UTF-8 byte order mark at the start of the code is ignored)
+        if inputstring.startswith(byte_order_mark):
+            inputstring = inputstring[len(byte_order_mark):]
         if use_cache is None:
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None

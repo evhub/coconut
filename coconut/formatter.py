@@ -50,6 +50,7 @@ from coconut.constants import (
     allow_explicit_keyword_vars,
     specific_targets,
     default_format_line_length,
+    byte_order_mark,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -2383,6 +2384,9 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
     statements that are formatted keep their indentation, so that they still line up with the rest.
 
     Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
+    if code.startswith(byte_order_mark):
+        # (a byte order mark at the start of the code is kept, but the formatter only sees the code after it)
+        return byte_order_mark + format_code(code[len(byte_order_mark):], verify=verify, line_length=line_length, line_ranges=line_ranges)
     if line_length is None:
         line_length = default_line_length
     elif isinstance(line_length, bool) or not isinstance(line_length, int) or line_length <= 0:

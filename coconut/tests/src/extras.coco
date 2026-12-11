@@ -582,6 +582,10 @@ line 6''')
     # (and checking whether a comment is a directive takes linear time, even for a long run of dashes)
     assert parse_with_state("# coconut: --" + "-" * 100 + "!\nlambda x: x")
 
+    # as in Python, a UTF-8 byte order mark at the start of the code is ignored
+    assert parse_with_state("\ufeffx = 1 |> str\n") == parse_with_state("x = 1 |> str\n")
+    assert_raises(-> parse_with_state("\ufeff# coconut: --strict\nlambda x: x"), CoconutStyleError)
+
     setup(line_numbers=False, strict=True)
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'datamaker' disabled by --strict compilation" in parse_with_state("\n", mode="file")
@@ -2137,6 +2141,8 @@ def test_formatter() -> bool:
         ("assert p matches Point(==want, _)\n", "assert p matches Point(==want, _)\n"),
         ("x=1#comment\ns='a  =  b'\n", "x = 1  # comment\ns = 'a  =  b'\n"),
         ("#!/usr/bin/env coconut-run\n#: doc\n##\n#%%\n#coconut: --strict\nx = 1\n", "#!/usr/bin/env coconut-run\n#: doc\n##\n# %%\n# coconut: --strict\nx = 1\n"),
+        # (a byte order mark at the start is kept)
+        ("\ufeffx=1\n", "\ufeffx = 1\n"),
         ("import os\ndef f():\n    pass\nx = 1\n\n\n\n\ny = 2\n", "import os\n\n\ndef f():\n    pass\n\n\nx = 1\n\n\ny = 2\n"),
         ("def f(x) = x\ndef g(x) = x\n", "def f(x) = x\ndef g(x) = x\n"),
         ("if True:\n  x = [\n      1,\n  ]\n", "if True:\n    x = [\n        1,\n    ]\n"),

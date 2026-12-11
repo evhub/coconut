@@ -307,6 +307,9 @@ template_ext = ".py_template"
 
 default_encoding = "utf-8"
 
+# ignored at the start of Coconut code, as in Python
+byte_order_mark = "\ufeff"
+
 hash_prefix = "# __coconut_hash__ = "
 hash_sep = "\x00"
 
