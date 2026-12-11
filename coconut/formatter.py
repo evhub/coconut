@@ -2327,6 +2327,7 @@ class Verifier(object):
             except (SyntaxError, py_tokenize.TokenError):
                 # if it can't even be tokenized, any change to the compiled code counts
                 return compiled
+
         def summarize_str(value):
             value = any_whitespace_regex.sub("", value)
             return "<masked>" if any(text in value for text in masked) else value
@@ -2626,7 +2627,8 @@ def configured_line_length(path):
 
 def main(args=None):
     """Format the Coconut files in the given files/folders in place, or with --check, show what formatting them would change.
-    Run as 'python -m coconut.formatter [--check] <files or folders>' (which Coconut's pre-commit hooks use)."""
+    Run as 'python -m coconut.formatter [--check] <files or folders>' (which Coconut's pre-commit hooks use),
+    or as 'python -m coconut.formatter -' to format standard input to standard output (for editors)."""
     import argparse
     # (imported here, since coconut.command imports the compiler)
     from coconut.command import Command
@@ -2640,7 +2642,8 @@ def main(args=None):
         "paths",
         metavar="path",
         nargs="+",
-        help="Coconut files to format, or folders to format the Coconut files in (including in subfolders)",
+        help="Coconut files to format, or folders to format the Coconut files in (including in subfolders),"
+        + " or '-' to format standard input, writing the formatted code to standard output",
     )
     parser.add_argument(
         "--check",
@@ -2654,10 +2657,28 @@ def main(args=None):
         help="split lines that are N characters or longer (default: the line-length in the [tool.coconut] table of the project's"
         + " pyproject.toml, or else " + str(default_line_length) + ")",
     )
+    parser.add_argument(
+        "--stdin-filename",
+        metavar="path",
+        help="the path of the file that the code on standard input comes from, which sets the pyproject.toml that"
+        + " applies to it (default: the current directory's)",
+    )
     parsed_args = parser.parse_args(args)
+    from_stdin = "-" in parsed_args.paths
+    if from_stdin and len(parsed_args.paths) > 1:
+        parser.error("'-' (format standard input) can't be given along with other paths")
+    if parsed_args.stdin_filename is not None and not from_stdin:
+        parser.error("--stdin-filename only applies when formatting standard input ('-')")
     command = Command()
     with command.handling_exceptions():
-        command.format_paths(parsed_args.paths, check=parsed_args.check, line_length=parsed_args.line_length)
+        if from_stdin:
+            command.format_stdin(check=parsed_args.check, line_length=parsed_args.line_length, filename=parsed_args.stdin_filename)
+        else:
+            command.format_paths(parsed_args.paths, check=parsed_args.check, line_length=parsed_args.line_length)
+    if from_stdin and command.errmsg is not None:
+        # (standard output is only for the formatted code, so editors don't take the error message for it)
+        logger.printerr("Coconut exiting with error: " + command.errmsg)
+        command.errmsg = None
     command.exit_on_error()
 
 

@@ -53,6 +53,7 @@ from coconut.terminal import (
 )
 from coconut.constants import (
     PY35,
+    default_encoding,
     fixpath,
     code_exts,
     comp_ext,
@@ -740,6 +741,37 @@ class Command(object):
                         logger.show_tabulated("Formatted", showpath(path), ".")
         if unformatted:
             self.register_exit_code(errmsg="{n} file{s} would be reformatted".format(n=unformatted, s="s" if unformatted > 1 else ""))
+
+    def format_stdin(self, check=False, line_length=None, filename=None):
+        """Format the Coconut code on standard input, writing the formatted code to standard output,
+        or with check, show what formatting it would change.
+
+        filename is the path of the file the code comes from, if any, which sets the project configuration that applies
+        (else it's the current directory's)."""
+        from coconut.formatter import format_code, configured_line_length
+        # (reading and writing bytes keeps \r\n line endings, which format_code keeps too)
+        code = getattr(sys.stdin, "buffer", sys.stdin).read()
+        if isinstance(code, bytes):
+            code = code.decode(default_encoding)
+        if line_length is None:
+            line_length = configured_line_length(filename if filename is not None else os.getcwd())
+        formatted = format_code(code, line_length=line_length)
+        if check:
+            shown_path = showpath(filename) if filename is not None else "<stdin>"
+            if formatted != code:
+                logger.print("".join(difflib.unified_diff(
+                    code.splitlines(True),
+                    formatted.splitlines(True),
+                    fromfile=shown_path,
+                    tofile=shown_path + " (formatted)",
+                )).rstrip("\n"))
+                self.register_exit_code(errmsg=shown_path + " would be reformatted")
+        else:
+            if PY2 or hasattr(sys.stdout, "buffer"):
+                getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(default_encoding))
+            else:
+                sys.stdout.write(formatted)
+            sys.stdout.flush()
 
     def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
         """Compile a file and return the compiled file's path."""

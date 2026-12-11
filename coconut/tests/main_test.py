@@ -2375,6 +2375,31 @@ class TestShell(unittest.TestCase):
                 check_errors=False,
                 expect_retcode=1,
             )
+
+            # python -m coconut.formatter - formats standard input to standard output (for editors)
+            import subprocess
+
+            def format_stdin(code, args=[]):
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "coconut.formatter"] + args + ["-"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=format_dir,
+                )
+                stdout, stderr = proc.communicate(code.encode("utf-8"))
+                return proc.returncode, stdout.decode("utf-8"), stderr.decode("utf-8")
+
+            retcode, stdout, stderr = format_stdin(messy)
+            assert retcode == 0, stderr
+            assert stdout == clean.replace("\n", "\r\n"), stdout
+            # (with nothing but the formatted code on standard output, even if formatting fails)
+            retcode, stdout, stderr = format_stdin("def f( x ) =\n")
+            assert retcode == 1 and not stdout and "CoconutParseError" in stderr, (retcode, stdout, stderr)
+            retcode, stdout, stderr = format_stdin(messy, ["--check"])
+            assert retcode == 1 and "-def f( x ) = x+1" in stdout, (retcode, stdout, stderr)
+            retcode, stdout, stderr = format_stdin(clean, ["--check"])
+            assert retcode == 0 and not stdout, (retcode, stdout, stderr)
         finally:
             shutil.rmtree(format_dir)
             shutil.rmtree(dest_dir)
