@@ -65,6 +65,9 @@ operand_keyword_before_colon_re = re.compile(
 )
 
 # what can't start an expression (so an operator right before it is missing its operand)
+# the start of a function or data definition's parameters, up to its '('
+def_header_re = re.compile(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d]\w*)?(?:\[[^\]]*\])?[ \t]*\Z", re.U)
+
 no_operand_re = re.compile(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
 
 # keywords that start statements, for suggesting fixes to misspelled ones (most common first, to break ties)
@@ -627,6 +630,34 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use '==' (or 'is') instead of '==='", False, ("===", "=="))
     if before.endswith("<") and after.startswith(">") and not before.endswith("<<"):
         return ("use '!=' instead of '<>'", False, ("<>", "!="))
+    # a stray '=' after an operator or a ':', as in 'x = = 1', 'x += = 1', 'x: = 1', or '(n : = 10)'
+    if re.match(r"=(?!=)", stripped_after):
+        if stripped_before.endswith(":") and not stripped_before.endswith("::"):
+            open_index = unclosed_bracket(original, len(stripped_before))
+            in_header = open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index])
+            if open_index is not None and original[open_index] == "(" and not in_header:
+                return ("use ':=' (with no space in it) for an assignment expression", False, (original[len(stripped_before) - 1:endpoint + 1], ":="))
+            if in_header or open_index is None and re.match(r"[^\W\d][\w.]*[ \t]*:\Z", line_before.rstrip(" \t"), re.U):
+                return ("expected a type annotation after ':'", False)
+            if open_index is not None and original[open_index] == "{":
+                return ("expected an expression after ':'", False)
+        message = missing_operand_message(stripped_before)
+        # (including at the end of a chained assignment, as in 'x = 1 =')
+        if message is None and no_operand_re.match(stripped_after[1:]):
+            message = "expected an expression after '='"
+        if message is not None:
+            return message, False
+
+    # ':=' where only '=' works, as in 'x := 1' as a statement or 'def f(x := 1)'
+    if stripped_after.startswith(":=") and re.search(r"[\w)\]]\Z", stripped_before, re.U):
+        open_index = unclosed_bracket(original, len(stripped_before))
+        if open_index is None and re.match(r"[^\W\d][\w.]*[ \t]*\Z", line_before, re.U):
+            return ("use '=' to assign a variable (':=' is for assigning inside an expression)", False, (":=", "="))
+        if open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index]):
+            return ("use '=' to give a parameter a default value", False, (":=", "="))
+        if open_index is None:
+            return ("an assignment expression with ':=' has to be in parentheses here", False)
+
     incdec_match = incdec_re.search(stripped_before)
     if incdec_match and no_operand_re.match(after):
         op = incdec_match.group(2)[0]
