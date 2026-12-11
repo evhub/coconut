@@ -348,6 +348,12 @@ def is_match_header(line):
     )
 
 
+def in_case_def(original, loc):
+    """Whether loc is in the block of cases of a 'case def'."""
+    header = enclosing_header(original, loc)
+    return header is not None and bool(re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])))
+
+
 def block_keyword_of(line):
     """Get the keyword a processed line's block starts with, if any."""
     match = block_keyword_re.match(strip_line(line))
@@ -1040,6 +1046,21 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"class[ \t]*[\[(:]", stripped_line):
         return ("expected a class name after 'class'", False)
 
+    # a function definition with two names, as in 'def int add(x, y):', with a C-style return type before the name
+    two_names_match = re.match(
+        r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]+([^\W\d][\w.]*(?:\[[^\[\]]*\])?)[ \t]+([^\W\d]\w*)[ \t]*[(\[]",
+        stripped_line,
+        re.U,
+    )
+    if two_names_match and two_names_match.group(1) not in non_expr_keywords:
+        type_or_name = two_names_match.group(1)
+        type_loc = line_loc_of(original, endpoint)
+        type_loc = False if type_loc is None else type_loc + two_names_match.start(1)
+        if type_or_name in builtin_type_names + ("void",) or type_or_name[0].isupper() or "[" in type_or_name:
+            return_type = "None" if type_or_name == "void" else type_or_name
+            return ("a function's return type goes after its parameters (as in 'def " + two_names_match.group(2) + "(...) -> " + return_type + ":'), not before its name", type_loc)
+        return ("expected '(' after the function's name '" + type_or_name + "'", type_loc)
+
     # a 'case def' or 'case data' without ':' after its name, as in 'case def f' followed by its cases
     case_def_match = re.match(r"((?:(?:async|addpattern|copyclosure)[ \t]+)*case[ \t]+(?:def|data)[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", strip_comment(stripped_line), re.U)
     if case_def_match:
@@ -1129,6 +1150,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header_line)):
                     return ("expected '=' or ':' after the case's patterns", len(stripped_before))
                 break
+
+    # a 'case def' case with '->' rather than '=', as in 'case(0) -> 1'
+    if (
+        re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*\Z", line_before)
+        and stripped_after.startswith("->")
+        and in_case_def(original, endpoint)
+    ):
+        #  (or a return type annotation, as in 'case(0) -> int = 1', which goes in a 'type(...) -> ...' signature)
+        if re.match(r"->[^=\n]*=(?![=>])", stripped_after):
+            return ("a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def')", len(original) - len(stripped_after))
+        return ("use '=' instead of '->' after a 'case def' case's patterns ('case(<patterns>) = <result>')", len(original) - len(stripped_after), ("->", "="))
 
     # a 'case def' case without 'case', as in '(n) = n' under 'case def f:'
     case_patterns_match = re.match(r"\((?:[^()]|\([^()]*\))*\)(?=[ \t]*(?:=(?![=>])|:))", stripped_after)
@@ -1487,7 +1519,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if section is not None:
         return ("an operator implicit partial needs its own parentheses (" + quoted_section(section) + ")", False)
     if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
-        return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False)
+        if in_case_def(original, endpoint):
+            return ("use '=' instead of '=>' after a 'case def' case's patterns ('case(<patterns>) = <result>')", False, ("=>", "="))
+        return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False, ("=>", ":"))
     message = lambda_params_message(stripped_before, stripped_after)
     if message is None:
         # (the parser can also stop inside the parameters, as in '(a: int) => a')
@@ -1766,6 +1800,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if sig_match:
                     where = "the return type annotation" if sig_match.group(1) else "the function's parameters"
                     return ("expected '=' or ':' after " + where, line_loc_of(original, endpoint) + len(sig_match.group(0).rstrip(" \t")))
+            # (a case with '->' and a result rather than ':', as in 'case 0 -> "zero"', as in other languages, where
+            #  the '->' made a view pattern, unless an indented block comes after it)
+            if block_kwd == "case" and not after.lstrip(" \t").lstrip("\n").startswith(openindent) and not in_case_def(original, endpoint):
+                arrow_index = top_level_text(stripped_line).find("->")
+                if arrow_index != -1 and line_loc_of(original, endpoint) is not None:
+                    arrow_loc = line_loc_of(original, endpoint) + arrow_index
+                    return ("use ':' instead of '->' after a case pattern ('case <pattern>: <result>')", arrow_loc, ("->", ":"))
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
                 return ("expected ':'", False)
         # (a keyword that takes an expression right before an 'if', as in 'match x in if x > 0:', unless the 'if' starts
@@ -1939,10 +1980,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if comma_loc is not None and unclosed_bracket(original, comma_loc) is not None:
             return ("expected ',' between patterns", comma_loc)
 
-    # names without commas between them being assigned to, as in 'a b = 1, 2'
+    # names without commas between them being assigned to, as in 'a b = 1, 2' or 'self.x y = 1, 2'
     #  (late, since declarations from other languages, as in 'let x = 1', have better explanations)
-    if re.match(r"[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]+[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]*\Z", line_before, re.U) and re.match(r"=(?![=>])", stripped_after):
-        names_match = re.match(r"([^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+[^\W\d]", line_before, re.U)
+    target = r"[^\W\d]\w*(?:\.[^\W\d]\w*)*"
+    if re.match(target + r"(?:[ \t]*,[ \t]*" + target + r")*[ \t]+" + target + r"(?:[ \t]*,[ \t]*" + target + r")*[ \t]*\Z", line_before, re.U) and re.match(r"=(?![=>])", stripped_after):
+        names_match = re.match(r"(" + target + r"(?:[ \t]*,[ \t]*" + target + r")*)[ \t]+[^\W\d]", line_before, re.U)
         words = re.findall(r"\w+", line_before, re.U)
         # (not when the last one is a type, as in 'x int = 1', which is missing the ':' of a type annotation)
         if not any(word in hard_keywords + other_statement_words for word in words) and words[-1] not in builtin_type_names:
