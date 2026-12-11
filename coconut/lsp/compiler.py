@@ -239,10 +239,11 @@ def _suggestion_fix(suggestion, source_lines, rng):
     end = best + len(old)
     before = text[best - 1] if best else ""
     after = text[end] if end < len(text) else ""
-    # (keeping words apart, as in 'a&&b' -> 'a and b', unless old was already joined to them)
-    if re.match(r"\w", new, re.U) and not _joins(before, old[0]) and (re.match(r"\w", before, re.U) or before and before in ")]}'\""):
+    # (keeping words apart, as in 'a&&b' -> 'a and b', unless old was already joined to them, or was itself a word
+    #  next to them, as in 'range range(10)' -> 'range(10)')
+    if re.match(r"\w", new, re.U) and not re.match(r"\w", old[0], re.U) and not _joins(before, old[0]) and (re.match(r"\w", before, re.U) or before and before in ")]}'\""):
         new = " " + new
-    if re.search(r"\w\Z", new, re.U) and not _joins(old[-1], after) and (re.match(r"\w", after, re.U) or after and after in "([{'\""):
+    if re.search(r"\w\Z", new, re.U) and not re.search(r"\w\Z", old, re.U) and not _joins(old[-1], after) and (re.match(r"\w", after, re.U) or after and after in "([{'\""):
         new += " "
 
     def position(index):

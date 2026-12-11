@@ -697,6 +697,7 @@ duplicate type parameter 'T' (line 1)
         ("if x:\n    pass\nelse: :\n    pass", "':' appears twice in a row (line 3)"),
         ("plus1 def(x) = x + 1", "'def' goes before the function's name (as in 'def plus1(...)')"),
         ("xs |> map def (x) => x + 1", "statement lambdas can't be arguments in implicit function application (use 'map(...)' instead)"),
+        ("xs = range range(10)", "'range' appears twice in a row"),
         ("x = if y else 2", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("digits = unfold$(n => if n == 0 else (n % 10, n // 10))", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("sign = x => if x > 0: 1 else: -1", "a conditional expression uses 'then' rather than ':' (as in 'if cond then a else b', or 'a if cond else b')"),

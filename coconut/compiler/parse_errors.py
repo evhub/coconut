@@ -596,7 +596,8 @@ def show_atom(atom):
 def juxtaposed_expressions_message(original, endpoint):
     """If the parser stopped at the second of two expressions with nothing between them (as in 'xs map$(f)' or
     'cache {1: 2}'), which implicit function application (as in 'f x') parsed as much of as it could, get
-    (message, where the operator is missing)."""
+    (message, where the operator is missing), or, if it's a name typed twice (as in 'range range(10)'),
+    (message, where the second one is, suggestion)."""
     before = original[:endpoint]
     after = original[endpoint:]
     # (the parser stops either after the second one's name, if it's called or indexed, as in 'xs map$(f)', or before
@@ -606,9 +607,11 @@ def juxtaposed_expressions_message(original, endpoint):
     trailer_match = re.match(r"[(\[]" if name_match and name_match.group(2) else r"\$?[(\[]", after)
     stripped_after = after.lstrip(" \t\x0c")
     brace_match = re.match(r"([A-Za-z]{0,2})\{", stripped_after)
+    second_name = None
     if name_match and trailer_match:
         second = name_match.group(1) + name_match.group(2) + after[:trailer_match.end() - 1] + bracket_contents_names[trailer_match.group(0)[-1]]
         first_end = name_match.start(1)
+        second_name = name_match.group(1)
     elif brace_match and not name_match or brace_match and len(after) != len(stripped_after):
         second = brace_match.group(1) + "{...}"
         first_end = endpoint
@@ -624,6 +627,7 @@ def juxtaposed_expressions_message(original, endpoint):
             return None
         second = called_match.group(1) + called_match.group(2) + bracket_contents_names[original[open_index]]
         first_end = called_match.start(1)
+        second_name = called_match.group(1)
     first_text = original[:first_end].rstrip(" \t\x0c")
     # (with nothing between them, only after a string, as in '"a: "str(x)')
     if len(first_text) == first_end and not first_text.endswith(unwrapper) or first_text.endswith(("$", ".")):
@@ -640,6 +644,9 @@ def juxtaposed_expressions_message(original, endpoint):
     # (not after a keyword that takes a name, as in 'def f x(y)')
     if re.search(r"(?:^|[^\w.])(?:def|class|data|import|from|as|global|nonlocal|operator|type|lambda)[ \t]+\Z", first_text[:-len(first)], re.U):
         return None
+    # (the same name twice, as in 'range range(10)', is more likely a typo)
+    if second_name is not None and first == second_name:
+        return ("'" + first + "' appears twice in a row", first_end, (original[len(first_text) - len(first):first_end + len(first)], first))
     # (in brackets, it's more likely a missing ',', as in 'f(a b(c))')
     what = "',' or an operator" if unclosed_bracket(original, len(first_text)) is not None else "an operator"
     return (

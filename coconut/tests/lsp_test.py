@@ -332,6 +332,7 @@ def test_suggested_fix_code_actions(client, project):
         ("doubled_name_fix.coco", "class Point Point:\n    pass\n", "class Point:\n    pass\n"),
         ("self_fix.coco", "class A:\n    def __init__(self, x):\n        .x = x\n", "class A:\n    def __init__(self, x):\n        self.x = x\n"),
         ("swapped_def_fix.coco", "plus1 def(x) = x + 1\n", "def plus1(x) = x + 1\n"),
+        ("doubled_call_fix.coco", "xs = range range(10)\n", "xs = range(10)\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
@@ -376,6 +377,8 @@ def test_suggested_fix_code_actions(client, project):
     assert _suggestion_fix(("fn", "def"), ["fns = 1"], rng(0, 0, 0, 1)) is None
     assert _suggestion_fix(("!", "not"), ["y = a != b"], rng(0, 0, 0, 1)) is None
     assert _suggestion_fix(("!", "not"), ["y = a != b or !c"], rng(0, 0, 0, 1))["range"] == rng(0, 14, 0, 15)
+    assert _suggestion_fix(("range range", "range"), ["xs = range range(10)"], rng(0, 11, 0, 16))["newText"] == "range"
+    assert _suggestion_fix(("&&", "and"), ["y = a&&(b)"], rng(0, 5, 0, 7))["newText"] == " and "
 
 
 def test_hover_user_function(client, main_uri):
