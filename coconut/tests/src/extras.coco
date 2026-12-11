@@ -763,6 +763,7 @@ duplicate type parameter 'T' (line 1)
         ("data Point = Point(x, y)", "use 'data Point(x, y)' instead of 'data Point = Point(x, y)' (a data type's fields go in parentheses after its name)"),
         ("data Shape = Circle(r) | Square(s)", "for a data type with several variants, use 'case data Shape:' with a 'case Variant(fields)' line for each one"),
         ("for x in 0 to len(xs):\n    pass", "for the numbers from 0 to len(xs), use 'range(0, len(xs) + 1)'"),
+        ("g = obj.method(1, ?)", "'?' can only be a placeholder in partial application (use 'obj.method$(...)' instead of 'obj.method(...)')"),
         ("f = x => (print(x); x)", "only statement lambdas can have more than one statement, separated by ';' (as in '(def x => print(x); ...)', which returns its last statement's value)"),
         ("ys = xs |> map$((x, y) => (print(x); y))", "only statement lambdas can have more than one statement, separated by ';' (as in '(def (x, y) => print(x); ...)'"),
         ("f(a; b)", "';' separates statements, so it can't go inside parentheses"),
@@ -831,14 +832,13 @@ duplicate type parameter 'T' (line 1)
         """)
     except CoconutParseError as err:
         err_str = str(err)
-        assert "misplaced '?'" in err_str
+        assert "'?' can only be a placeholder in partial application (use 'int$(...)' instead of 'int(...)') (line 11)" in err_str, err_str
         if not PYPY:
-            assert r"""
+            assert """
   |> map$(int(?, 2))
-         \~~~~^""" in err_str or """
+              ^""" in err_str or """
       |> map$(int(?, 2))
-
-  ~~~~~~~~~~~~~~~~^""" in err_str, err_str
+""" in err_str, err_str
     else:
         assert False
 

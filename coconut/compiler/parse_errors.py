@@ -1402,6 +1402,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message is not None:
         return message
 
+    # a '?' placeholder in a normal call, as in 'f(?, 1)', rather than in partial application
+    if re.match(r"\?[ \t\x0c]*[,)]", original[endpoint:]):
+        open_index = unclosed_bracket(original, endpoint)
+        func_match = re.search(r"(?<![\w.])([^\W\d][\w.]*)[ \t]*\Z", original[:open_index], re.U) if open_index is not None and original[open_index] == "(" else None
+        if func_match and func_match.group(1) not in hard_keywords:
+            func = func_match.group(1)
+            return (
+                "'?' can only be a placeholder in partial application (use '" + func + "$(...)' instead of '" + func + "(...)')",
+                endpoint,
+                (original[func_match.start(1):open_index + 1], func + "$("),
+            )
+
     # a 'case data' without its 'data', as in 'case Shape:' followed by 'case Circle(r: float)'
     message_and_loc = missing_case_data_message(original, endpoint)
     if message_and_loc is not None:
