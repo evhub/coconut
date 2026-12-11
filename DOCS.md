@@ -354,6 +354,8 @@ Finally, while Coconut will try to compile Python-3-specific syntax to its unive
 
 _Note: Coconut also universalizes many magic methods, including making `__bool__` and [`__set_name__`](https://docs.python.org/3/reference/datamodel.html#object.__set_name__) work on any Python version._
 
+Whenever the version of Python running Coconut can run code compiled for the given target, Coconut also checks the code it compiles for whole files (but not, e.g., each line entered at the Coconut interpreter) with Python's own compiler, so that the errors that only Python's compiler finds, such as a `return` outside of a function or a function with two arguments of the same name, are reported at the line of Coconut source they come from when compiling, rather than at the compiled Python when it's run.
+
 #### Allowable Targets
 
 If the version of Python that the compiled code will be running on is known ahead of time, a target should be specified with `--target`. The given target will only affect the compiled code and whether or not the Python-3-specific syntax detailed above is allowed. Where Python syntax differs across versions, Coconut syntax will always follow the latest Python 3 across all targets. The supported targets are:

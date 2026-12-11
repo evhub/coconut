@@ -1144,6 +1144,27 @@ def call(_coconut_f{comma_slash}, *args, **kwargs):
 
 
 @memoize()
+def get_future_imports(target, no_wrap):
+    """Get the __future__ imports that the header for the given target starts with."""
+    target_info = get_target_info(target)
+    if not target.startswith("3"):
+        return "from __future__ import print_function, absolute_import, unicode_literals, division\n"
+    # including generator_stop here is fine, even though to universalize generator returns
+    #  we raise StopIteration errors, since we only do so when target_info < (3, 3)
+    elif target_info >= (3, 14):
+        # 3.14 supports lazy annotations, so we should just use that instead of from __future__ import annotations
+        return "from __future__ import generator_stop\n"
+    elif target_info >= (3, 7):
+        if no_wrap:
+            return "from __future__ import generator_stop\n"
+        else:
+            return "from __future__ import generator_stop, annotations\n"
+    elif target_info >= (3, 5):
+        return "from __future__ import generator_stop\n"
+    else:
+        return ""
+
+
 def getheader(which, use_hash, target, no_tco, strict, no_wrap):
     """Generate the specified header.
 
@@ -1187,20 +1208,7 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
 
     header += section("Coconut Header", newline_before=False)
 
-    if not target.startswith("3"):
-        header += "from __future__ import print_function, absolute_import, unicode_literals, division\n"
-    # including generator_stop here is fine, even though to universalize generator returns
-    #  we raise StopIteration errors, since we only do so when target_info < (3, 3)
-    elif target_info >= (3, 14):
-        # 3.14 supports lazy annotations, so we should just use that instead of from __future__ import annotations
-        header += "from __future__ import generator_stop\n"
-    elif target_info >= (3, 7):
-        if no_wrap:
-            header += "from __future__ import generator_stop\n"
-        else:
-            header += "from __future__ import generator_stop, annotations\n"
-    elif target_info >= (3, 5):
-        header += "from __future__ import generator_stop\n"
+    header += get_future_imports(target, no_wrap)
 
     header += '''import sys as _coconut_sys
 import os as _coconut_os

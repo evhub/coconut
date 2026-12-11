@@ -1524,6 +1524,35 @@ def f[T](x):
     assert "(line 2)" in str(error_of("y = 2\ndef f(x) =\n")), str(error_of("y = 2\ndef f(x) =\n"))
     assert CoconutSyntaxError("derp").location is None
     assert CoconutSyntaxError("derp").line is None
+    # errors that only Python's own compiler finds point at the Coconut source when compiling
+    return_err = error_of("x = 1\nreturn x\n")
+    assert "outside function" in return_err.bare_message, return_err.bare_message
+    assert return_err.line == 1, return_err.location
+    assert "(line 2)" in str(return_err), str(return_err)
+    assert error_of("for x in []:\n    pass\nbreak\n").line == 2
+    assert "duplicate argument" in error_of("def f(x, x):\n    pass\n").bare_message
+    #  (with or without line numbers, as long as it's clear which source line the error is on)
+    setup(line_numbers=True)
+    assert error_of("s = '''\nmulti\nline\n'''\nreturn s\n").line == 4
+    assert error_of("x = 1  # 5 apples\nreturn x\n").line == 1
+    assert error_of("x = 1\nreturn x\nreturn x\n").line == 1
+    setup(line_numbers=False)
+    ambiguous_err = error_of("x = 1\nreturn x\nreturn x\n")
+    assert ambiguous_err.location is None
+    assert "in the compiled Python" in str(ambiguous_err), str(ambiguous_err)
+    #  (which found that f-strings and bytes at the start of a file were put before its __future__ imports, as if they were docstrings)
+    assert parse('f"{1}"\nx = 1\n', "file")
+    assert parse('b"x"\nx = 1\n', "file")
+    #  (and await at the top level is fine, since modules can be run like notebook cells, e.g. by IPython's %%coconut magic)
+    import ast
+    if PY38 and hasattr(ast, "PyCF_ALLOW_TOP_LEVEL_AWAIT"):
+        setup(line_numbers=False, target="sys")
+        assert parse("import asyncio\nawait asyncio.sleep(0)\n")
+        assert "await" in error_of("def f(x):\n    await x\n").bare_message
+        setup(line_numbers=False)
+    #  (but not for code that isn't a whole module)
+    assert parse("return x", "block")
+    assert parse("yield x", "lenient")
 
     # warning collection
     with collect_warnings() as collected:

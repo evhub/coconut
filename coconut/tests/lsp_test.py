@@ -972,6 +972,12 @@ def test_cli_check(coco_file, tmp_path):
     code, out, err = run_cli("check", str(bad), "--json")
     assert code == 1
     assert json.loads(out)["diagnostics"][0]["fix"] == {"line": 4, "column": 1, "end_line": 4, "end_column": 6, "replacement": "elif"}
+    # (and the errors that only Python's own compiler finds, at the line of Coconut source they come from)
+    bad.write_text("for i in range(3):\n    pass\nbreak\n")
+    code, out, err = run_cli("check", str(bad), "--json")
+    assert code == 1
+    diag, = json.loads(out)["diagnostics"]
+    assert diag["severity"] == "error" and "outside loop" in diag["message"] and diag["line"] == 3, diag
 
 
 def test_cli_check_pure(tmp_path):

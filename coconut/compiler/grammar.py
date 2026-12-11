@@ -1123,8 +1123,9 @@ class Grammar(object):
         nonbf_string = string | u_string | d_string
         nonb_string = nonbf_string | f_string | t_string | df_string | dt_string
         any_string = nonb_string | b_string
-        moduledoc = any_string + newline
-        docstring = condense(moduledoc)
+        # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports)
+        moduledoc = nonbf_string + newline
+        docstring = condense(any_string + newline)
 
         pipe_augassign = any_of(
             combine(pipe + equals),

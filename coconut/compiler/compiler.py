@@ -34,6 +34,7 @@ import sys
 import os
 import re
 import ast
+import warnings
 from contextlib import contextmanager
 from functools import update_wrapper
 from collections import defaultdict
@@ -59,6 +60,7 @@ from coconut._pyparsing import (
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
     PY35,
+    supported_py3_vers,
     byte_order_mark,
     indchars,
     default_whitespace_chars,
@@ -216,6 +218,9 @@ from coconut.compiler.util import (
     MatchAny,
     CombineToNode,
     sys_target,
+    on_new_python,
+    get_vers_for_target,
+    extract_line_num_from_comment,
     getline,
     addskip,
     count_end,
@@ -300,6 +305,7 @@ from coconut.compiler.exhaustiveness import (
 from coconut.compiler.header import (
     minify_header,
     getheader,
+    get_future_imports,
 )
 
 # end: IMPORTS
@@ -674,6 +680,7 @@ class Compiler(Grammar, pickleable_obj):
         lambda self: self.str_repl,
     ]
     postprocs = reformatprocs + [
+        lambda self: self.python_check_proc,
         lambda self: self.header_proc,
         lambda self: self.polish,
     ]
@@ -4003,6 +4010,105 @@ else:
     def polish(self, inputstring, final_endline=True, **kwargs):
         """Does final polishing touches."""
         return inputstring.rstrip() + ("\n" if final_endline else "")
+
+    def compiled_code_runs_here(self):
+        """Whether the Python running the compiler can run code compiled for the current target."""
+        target_vers = get_vers_for_target(self.target)
+        return sys.version_info[:2] in target_vers or on_new_python and target_vers[-1] == supported_py3_vers[-1]
+
+    def python_check_proc(self, inputstring, header="file", **kwargs):
+        """Compile the compiled code of a whole module with Python's own compiler, so that the errors only it
+        finds (e.g. 'return' outside a function) point at the Coconut source when compiling, rather than at
+        the compiled code when it's run."""
+        if header == "none" or self.outer_ln is not None or not self.compiled_code_runs_here():
+            return inputstring
+        # (the header is left out, since compiling it takes longer than compiling most code, except for
+        #  its __future__ imports, which can change what Python accepts)
+        future_imports = get_future_imports(self.target, self.no_wrap)
+        if self.future_annotations:
+            future_imports = future_imports.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
+        code = "# -*- coding: utf-8 -*-\n" + self.docstring + future_imports + inputstring
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                compile(
+                    code.encode("utf-8") if PY2 else code,
+                    self.filename or "<string>",
+                    "exec",
+                    # (code at the top level of a module can use await where it's run like a notebook cell, e.g. in IPython)
+                    getattr(ast, "PyCF_ALLOW_TOP_LEVEL_AWAIT", 0),
+                    dont_inherit=True,
+                )
+        except SyntaxError as err:
+            raise self.make_python_syntax_err(err, code)
+        # (anything else, e.g. code nested too deeply for Python's compiler, is left for Python to report when the code is run)
+        except Exception:
+            logger.log_exc()
+        return inputstring
+
+    def make_python_syntax_err(self, err, code):
+        """Make a CoconutSyntaxError for a SyntaxError that Python's compiler raised for compiled code,
+        pointing at the Coconut source line that the compiled line came from."""
+        message = err.msg or "invalid syntax"
+        code_lines = code.split("\n")
+        line_ind = clip((err.lineno or 1) - 1, min=0, max=len(code_lines) - 1)
+        compiled_line = code_lines[line_ind]
+
+        # find the text that the error points at in the compiled line
+        text = ""
+        if err.offset:
+            start = err.offset - 1
+            end_offset = getattr(err, "end_offset", None)
+            if getattr(err, "end_lineno", None) == err.lineno and end_offset is not None and end_offset > err.offset:
+                text = compiled_line[start:end_offset - 1]
+            else:
+                word = re.match(r"\w+|\S", compiled_line[start:])
+                if word:
+                    text = word.group()
+            text = rem_comment(text).strip()
+
+        # find the source line that the compiled line came from (or the nearest one before it that has a line number)
+        ln = None
+        if self.line_numbers or self.keep_lines:
+            for line in reversed(code_lines[:line_ind + 1]):
+                if self.line_numbers and not self.keep_lines and not self.minify:
+                    # (the line number comment comes after any other comments, which could start with numbers)
+                    ln_match = re.search(r"#(\d+) \(line in Coconut source\)\s*$", line)
+                    ln = int(ln_match.group(1)) if ln_match else None
+                else:
+                    ln = extract_line_num_from_comment(line)
+                if ln is not None:
+                    break
+        else:
+            # (without line number comments, use the source line that the compiled line is a copy of, if there's just one)
+            code_part = rem_comment(compiled_line).strip()
+            if code_part:
+                copied_lns = [i + 1 for i, line in enumerate(self.original_lines) if rem_comment(line).strip() == code_part]
+                if len(copied_lns) == 1:
+                    ln, = copied_lns
+        if ln is None or not 1 <= ln <= len(self.original_lines):
+            code_part = rem_comment(compiled_line).rstrip()
+            point = code_part.find(text) if text else -1
+            return CoconutSyntaxError(
+                message,
+                code_part,
+                point if point >= 0 else len(code_part) - len(code_part.lstrip()),
+                extra="in the compiled Python",
+                endpoint=point + len(text) if point >= 0 else len(code_part),
+                filename=self.filename,
+            )
+
+        # point at the text the error points at, if it's in the source line, or else the whole source line
+        original = "\n".join(self.original_lines)
+        line_start = sum(len(line) + 1 for line in self.original_lines[:ln - 1])
+        source_line = self.original_lines[ln - 1]
+        if text and source_line.count(text) == 1:
+            loc = line_start + source_line.index(text)
+            endpoint = loc + len(text)
+        else:
+            loc = line_start + len(source_line) - len(source_line.lstrip())
+            endpoint = line_start + len(source_line.rstrip())
+        return self.make_err(CoconutSyntaxError, message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
 
 # end: PROCESSORS
 # -----------------------------------------------------------------------------------------------------------------------

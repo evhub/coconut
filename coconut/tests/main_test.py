@@ -1509,8 +1509,19 @@ def backport_cpython_tests():
     stdout, stderr, retcode = call_output(cmd, color=False)
     out = stdout + stderr
     print(out)
-    errors = re.findall(r"^\s*(Coconut\w*(?:Error|Exception)):", out, re.MULTILINE)
-    assert all(err == "CoconutTargetError" for err in errors), "compiling the newest Python's tests failed with " + repr(errors)
+    errors = re.findall(r"^\s*(Coconut\w*(?:Error|Exception)): (.*)$", out, re.MULTILINE)
+    # (since Coconut checks what it compiles with Python's compiler, it also reports the bugs
+    #  in older versions of CPython's compiler that make some of the tests fail to compile)
+    unexpected_errors = [
+        (err, msg) for err, msg in errors
+        if err != "CoconutTargetError" and not (
+            err == "CoconutSyntaxError" and any(
+                sys.version_info < fixed_in and err_has in msg
+                for bug_name, fixed_in, err_has in cpython_compiler_bugs
+            )
+        )
+    ]
+    assert not unexpected_errors, "compiling the newest Python's tests failed with " + repr(unexpected_errors)
     assert retcode == (1 if errors else 0), "Return code not as expected ({retcode}) with errors {errors!r}".format(retcode=retcode, errors=errors)
 
     import py_compile
