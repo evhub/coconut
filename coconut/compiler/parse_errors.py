@@ -238,6 +238,8 @@ incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
 #  then something other than a comment, then a ':'
 c_conditional_re = re.compile(r"[^\s(\[{,=?:][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#][^\n]*:(?!=)")
 c_conditional_message = "use 'a if cond else b' instead of 'cond ? a : b'"
+# the Elvis operator, as in 'x ?: default', from languages like Kotlin and Groovy
+elvis_message = "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"
 first_word_re = re.compile(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
 
 # statement keywords from other languages, what to use instead, and what the rest of the line has to look like
@@ -376,6 +378,34 @@ def data_field_method(original, loc, name):
                     field_names.append(field_match.group(1))
             return (data_match.group(1), self_name) if name in field_names else None
         elif re.match(r"class\b", stripped) or (self_name is not None and header_start != line_start and block_keyword_of(header_line) == "def"):
+            return None
+        header = enclosing_header(original, header_start)
+    return None
+
+
+def enclosing_method_self(original, loc):
+    """If loc is in the body of a method of a class or data type, as in the 'this' of 'def area(self) = this.w * this.h',
+    get the method's first parameter, or else None."""
+    self_name = None
+    line_start, line_end = line_bounds(original, loc)
+    header = (line_start, original[line_start:line_end])
+    while header is not None:
+        header_start, header_line = header
+        stripped = strip_comment(strip_line(header_line))
+        if self_name is not None:
+            return self_name if re.match(r"(?:class|(?:match[ \t]+)?data)\b", stripped) else None
+        method_match = method_header_re.match(stripped)
+        if method_match:
+            stripped_start = header_start + len(header_line) - len(header_line.lstrip(indent_chars + " \t"))
+            params_close = closing_bracket(stripped, stripped.index("(", method_match.start(1) - 1) + 1, len(stripped))
+            # (not in the method's own parameters, as in 'def f(self, n=this)')
+            if params_close is None or stripped_start + params_close > loc:
+                return None
+            decorator_line = next(previous_lines(original, header_start), (None, ""))[1]
+            if re.match(r"@(?:staticmethod|classmethod)\b", strip_line(decorator_line)):
+                return None
+            self_name = method_match.group(1)
+        elif header_start != line_start and block_keyword_of(header_line) in ("class", "data"):
             return None
         header = enclosing_header(original, header_start)
     return None
@@ -822,6 +852,8 @@ def unknown_op_message(original, endpoint):
     run = original[run_start:run_end]
     if len(run) < 2 or run in other_language_ops or is_op_sequence(run):
         return None
+    if run == "?:":
+        return (elvis_message, run_start, (run, "??"))
     # (custom operators that have been declared are operators)
     if re.search(r"(?:^|[^\w.])operator[ \t]+" + re.escape(run) + "(?![" + re.escape(op_chars) + "])", original, re.U):
         return None
@@ -963,6 +995,13 @@ def juxtaposed_expressions_message(original, endpoint):
     # (not after a keyword that takes a name, as in 'def f x(y)')
     if re.search(r"(?:^|[^\w.])(?:def|class|data|import|from|as|global|nonlocal|operator|type|lambda)[ \t]+\Z", first_text[:-len(first)], re.U):
         return None
+    # ('new' before a class's call, as in 'new Point(1, 2)', from languages that make instances that way)
+    if first == "new" and second_name is not None and second.startswith(second_name + "("):
+        return (
+            "use '" + second_name + "(...)' instead of 'new " + second_name + "(...)' (calling a class makes an instance of it)",
+            len(first_text) - len(first),
+            (original[len(first_text) - len(first):first_end + len(second_name)], second_name),
+        )
     # (the same name twice, as in 'range range(10)', is more likely a typo)
     if second_name is not None and first == second_name:
         return ("'" + first + "' appears twice in a row", first_end, (original[len(first_text) - len(first):first_end + len(first)], first))
@@ -2294,6 +2333,20 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     raise_match = re.match(r"raise[ \t]+([\w.]+)[ \t]*\Z", line_before, re.U)
     if raise_match and stripped_after.startswith(","):
         return ("to raise an exception with a message, call the exception ('raise " + raise_match.group(1) + "(...)')", False)
+
+    # 'where' to filter a comprehension, as in '[x for x in xs where x > 0]', from languages like Haskell and SQL
+    for where_match in re.finditer(r"(?<![\w.])where(?=[ \t\x0c(\[{])", full_line, re.U):
+        open_index = unclosed_bracket(original, line_start + where_match.start())
+        if open_index is not None and open_index >= line_start and re.search(
+            r"(?<![\w.])for[ \t\x0c][^\n]*?[ \t\x0c)\]}]in(?![\w.])",
+            top_level_text(original[open_index + 1:line_start + where_match.start()]),
+            re.U,
+        ):
+            return (
+                "use 'if' instead of 'where' to filter a comprehension (as in '[x for x in xs if x > 0]')",
+                line_start + where_match.start(),
+                ("where", "if"),
+            )
 
     # 'where' without its ':' and block
     if (

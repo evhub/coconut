@@ -750,6 +750,9 @@ duplicate type parameter 'T' (line 1)
         ('x = ur"abc"', "'u' can't be combined with other string prefixes (use 'r' instead of 'ur')"),
         ('x = BU"abc"', "'u' can't be combined with other string prefixes (use 'B' instead of 'BU')"),
         ("x = 0x1FL", "integers can't have an 'L' suffix (use '0x1F')"),
+        ("x = f(y ?: 1)", "use '??' instead of '?:'"),
+        ("p = new Point(1, 2)", "use 'Point(...)' instead of 'new Point(...)' (calling a class makes an instance of it)"),
+        ("xs = [i for i in range(10) where i > 2]", "use 'if' instead of 'where' to filter a comprehension (as in '[x for x in xs if x > 0]')"),
         ("f = x => (print(x); x)", "only statement lambdas can have more than one statement, separated by ';' (as in '(def x => print(x); ...)', which returns its last statement's value)"),
         ("ys = xs |> map$((x, y) => (print(x); y))", "only statement lambdas can have more than one statement, separated by ';' (as in '(def (x, y) => print(x); ...)'"),
         ("f(a; b)", "';' separates statements, so it can't go inside parentheses"),
@@ -792,6 +795,7 @@ duplicate type parameter 'T' (line 1)
         ("y = x?", "None-coalescing '?' must have something after it"),
         ("y = f(x?, 1)", "None-coalescing '?' must have something after it"),
         ("y = x?  # a: b", "None-coalescing '?' must have something after it"),
+        ("x = y ?: 0", "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
     # errors about a line point at that line
@@ -2047,6 +2051,12 @@ def f[T](x):
         parse("x = 10L\nl = 2\ny = 3l\n")
     assert len(collected) == 1 and "found undefined name 'L' ('10L' multiplies '10' by 'L', since integers can't have an 'L' suffix; use '10')" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("10L", "10"), collected
+    with collect_warnings() as collected:
+        parse("class A:\n    def f(me):\n        this.x = 1\n    @staticmethod\n    def g() = this\nif True:\n    pass\nend\n")
+    assert len(collected) == 3, collected
+    assert "found undefined name 'this' (to refer to the object that a method is called on, use its first parameter, 'me')" in collected[0].bare_message, collected
+    assert "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')" in collected[2].bare_message, collected
+    assert [w.suggestion for w in collected] == [("this", "me"), None, None], collected
     with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected

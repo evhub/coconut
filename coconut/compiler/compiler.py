@@ -222,6 +222,8 @@ from coconut.compiler.parse_errors import (
     c_conditional_message,
     data_field_method,
     semicolon_ended_lambda,
+    enclosing_method_self,
+    elvis_message,
 )
 from coconut.compiler.util import (
     defined_before_use,
@@ -5197,6 +5199,15 @@ else:
                         line_end = original.find("\n", loc)
                         if c_conditional_re.search(original[loc:] if line_end == -1 else original[loc:line_end]):
                             raise CoconutDeferredSyntaxError(c_conditional_message, loc)
+                        # (as in 'x ?: default', from languages with an Elvis operator)
+                        elvis_match = re.match(r"[^\n]*?(\?[ \t]*:)(?!=)", original[loc:])
+                        if elvis_match:
+                            raise CoconutDeferredSyntaxError(
+                                elvis_message,
+                                loc,
+                                span_regex=r"\?[ \t]*:",
+                                suggestion=(elvis_match.group(1), "??"),
+                            )
                         raise CoconutDeferredSyntaxError("None-coalescing '?' must have something after it", loc)
 
                     def make_code(first_ref, ref):
@@ -9628,6 +9639,16 @@ else:
                 num=long_match.group(0),
             )
             suggestion = (long_match.group(0) + name, long_match.group(0))
+        # 'this' in a method, from languages where that's the object a method is called on
+        method_self = enclosing_method_self(original, loc) if name == "this" and suggestion is None and original.startswith(name, loc) else None
+        if method_self is not None and method_self != "this":
+            message = "found undefined name 'this' (to refer to the object that a method is called on, use its first parameter, '{self_name}')".format(
+                self_name=method_self,
+            )
+            suggestion = ("this", method_self)
+        # 'end' on its own line, as in Ruby or Lua, which ends a block
+        if name == "end" and suggestion is None and re.match(r"[ \t" + openindent + closeindent + r"]*end[ \t]*(?:#\d+" + unwrapper + r")?(?:\n|\Z)", original[original.rfind("\n", 0, loc) + 1:]):
+            message = "found undefined name 'end' (blocks end where their indentation does, so they don't need an 'end')"
         # deprecated built-ins, as in 'of' (for 'call'), which aren't defined with --strict
         if suggestion is None and name in deprecated_builtin_replacements:
             message = "found deprecated Coconut built-in '{name}'{disabled} (use '{replacement}' instead)".format(
