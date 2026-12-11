@@ -342,6 +342,8 @@ def test_suggested_fix_code_actions(client, project):
         ("assign_return_fix.coco", "def f(x) = return x + 1\n", "def f(x) = x + 1\n"),
         ("addpattern_fix.coco", "def fact(0) = 1\ndef fact(n) = n * fact(n - 1)\n", "def fact(0) = 1\naddpattern def fact(n) = n * fact(n - 1)\n"),
         ("addpattern_assign_fix.coco", "def fact(0) = 1\nfact(n) = n * fact(n - 1)\n", "def fact(0) = 1\naddpattern def fact(n) = n * fact(n - 1)\n"),
+        ("compose_fix.coco", "f = g = abs\nh = f . g\n", "f = g = abs\nh = f .. g\n"),
+        ("concat_fix.coco", "xs = ys = [1]\nzs = xs ++ ys\n", "xs = ys = [1]\nzs = xs + ys\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
     ):
         uri = client.open(os.path.join(project, name), text)

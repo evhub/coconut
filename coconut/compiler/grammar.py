@@ -3354,6 +3354,14 @@ class Grammar(object):
         #  flags must be separated by whitespace, since otherwise a long run of dashes backtracks exponentially)
         file_directive_regex = compile_regex(r"#\s*coconut:\s*(--[\w-]+(?:\s+--[\w-]+)*)\s*$")
 
+        # a '.' with spaces around it between two names (or a closing bracket and a name), as in 'f . g'
+        spaced_dot_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\.[ \t]+)([^\W\d]\w*)", re.U)
+        # '++' between two expressions, as in 'xs ++ ys'
+        double_plus_regex = compile_regex(
+            r"((?<![\w.])[^\W\d]\w*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t]*\+\+[ \t]*)(?=[\w(\[{" + strwrapper + r"])",
+            re.U,
+        )
+
         def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
         addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")
 

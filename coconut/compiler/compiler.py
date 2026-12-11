@@ -2070,6 +2070,7 @@ class Compiler(Grammar, pickleable_obj):
 
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
+        self.check_other_language_operators(original)
         # only check for unused imports/etc. if we're not keeping state accross parses
         if not keep_state:
             for name, info in self.name_info.items():
@@ -2095,6 +2096,37 @@ class Compiler(Grammar, pickleable_obj):
                         call_loc, call_endpoint, call_source = loc, False, self.reformat(call, ignore_errors=True)
                     self.warn_pipe_into_call(original, call_loc, name, call_source, composed, endpoint=call_endpoint)
         self.pipe_into_calls = []
+
+    def check_other_language_operators(self, original):
+        """Warn on operators from other languages that are valid Coconut with a different meaning: a '.' with spaces
+        around it, as in 'f . g' (function composition in Haskell, but attribute access here), and '++' between two
+        expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here)."""
+        for spaced_dot_match in self.spaced_dot_regex.finditer(original):
+            first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
+            if first in all_keywords or second in all_keywords:
+                continue
+            dot_loc = spaced_dot_match.start(2) + spaced_dot_match.group(2).index(".")
+            self.strict_err_or_warn(
+                (
+                    "found '.' with spaces around it, which accesses an attribute, as in '{first}.{second}' (to compose"
+                    + " functions, use '..', as in '{first} .. {second}')"
+                ).format(first=first if first[0] not in ")]}" else "(...)", second=second),
+                original,
+                dot_loc,
+                noqa_able=True,
+                endpoint=dot_loc + 1,
+                suggestion=(".", ".."),
+            )
+        for double_plus_match in self.double_plus_regex.finditer(original):
+            plus_loc = double_plus_match.start(2) + double_plus_match.group(2).index("++")
+            self.strict_err_or_warn(
+                "found '++', which is '+' followed by unary '+' (to add or concatenate, use '+', as in 'xs + ys')",
+                original,
+                plus_loc,
+                noqa_able=True,
+                endpoint=plus_loc + 2,
+                suggestion=("++", "+"),
+            )
 
     def pickle_cache(self, original, cache_path, include_incremental=True, include_stale=False):
         """Pickle the pyparsing cache for original to cache_path.

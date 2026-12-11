@@ -1982,6 +1982,19 @@ def f[T](x):
         parse("def f(x) = x\ndef f(x) = x + 1\n")
     assert "this 'def' replaces the 'f' defined right before it on line 1, which is never used" in collected[0].bare_message, collected
     assert collected[0].suggestion is None, collected
+    # (operators from other languages that mean something else in Coconut, like Haskell's '.' and '++', get warnings)
+    with collect_warnings() as collected:
+        parse("f = g = abs\nh = f . g\n")
+    assert "found '.' with spaces around it, which accesses an attribute, as in 'f.g' (to compose functions, use '..', as in 'f .. g')" in collected[0].bare_message, collected
+    assert collected[0].suggestion == (".", ".."), collected
+    with collect_warnings() as collected:
+        parse("xs = ys = [1]\nzs = xs ++ ys\n")
+    assert "found '++', which is '+' followed by unary '+'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("++", "+"), collected
+    for op_code in ("from . import mod\nx = mod\n", "x = ...\ny = (x\n    .real)\n", "f = g = abs\nh = f .. g\n", "x = 1\ny = +x + +x\n", "x = 1\ny = x ++ 1  # NOQA\n"):
+        with collect_warnings() as collected:
+            parse(op_code)
+        assert not collected, (op_code, collected)
     for redef_code in (
         "from typing import overload\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x) = x\n",
         "def f(0) = 1\naddpattern def f(n) = n\n",

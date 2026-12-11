@@ -1068,6 +1068,8 @@ async def do_stuff(some_data):
 
 Coconut has three basic function composition operators: `..`, `..>`, and `<..`. Both `..` and `<..` use math-style "backwards" function composition, where the first function is called last, while `..>` uses "forwards" function composition, where the first function is called first. Forwards and backwards function composition pipes cannot be used together in the same expression (unlike normal pipes) and have a precedence directly below [the `None`-coalescing operator `??`](#none-coalescing) and above normal [pipes](#pipes) (see the [precedence table](#precedence)).
 
+Note that a single `.`, as in Haskell's `f . g`, is attribute access (`f . g` is `f.g`), so Coconut warns on a `.` with spaces around it, suggesting `..` instead (and likewise on Haskell's `++`, which is `+` followed by unary `+`, suggesting `+`).
+
 The `..>` and `<..` function composition pipe operators also have multi-arg, keyword, and None variants as with [normal pipes](#pipes). The full list of function composition pipe operators is:
 ```
 ..>    => forwards function composition pipe
