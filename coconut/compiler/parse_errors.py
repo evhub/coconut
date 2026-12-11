@@ -476,6 +476,10 @@ def unknown_op_message(original, endpoint):
     # (custom operators that have been declared are operators)
     if re.search(r"(?:^|[^\w.])operator[ \t]+" + re.escape(run) + "(?![" + re.escape(op_chars) + "])", original, re.U):
         return None
+    # (a '*' or '**' parameter without its name, as in 'def f(*: int)')
+    star_match = re.match(r"(\*\*?):\Z", run)
+    if star_match and is_param_list(original, unclosed_bracket(original, run_start)):
+        return ("expected a parameter name after '" + star_match.group(1) + "'", run_start + len(star_match.group(1)), None)
     op, typo_kind = closest_op(run)
     # (two operators with nothing between them, as in 'x +/y', unless it looks more like one with swapped or extra
     #  characters, as in '|>>')
