@@ -4650,7 +4650,16 @@ else:
         return comp_pipe_handle(loc, tokens)
 
     def compose_handle(self, original, loc, tokens):
-        """Process function composition, checking its functions for calls of built-ins with too few arguments."""
+        """Process function composition, checking for a Haskell-style range like '[1..10]' and for calls of built-ins
+        with too few arguments."""
+        if len(tokens) == 2 and all(re.match(r"\d[\d_]*\Z", func) for func in tokens):
+            start, stop = tokens
+            raise CoconutDeferredSyntaxError(
+                "'..' composes functions, so '" + start + ".." + stop + "' isn't a range (for the numbers from " + start + " to " + stop
+                + ", use 'range(" + start + ", " + str(int(stop.replace("_", "")) + 1) + ")')",
+                loc,
+                re.escape(start) + r"[ \t]*\.\.[ \t]*" + re.escape(stop) + r"(?![\w.])",
+            )
         for func in tokens:
             self.check_pipe_into_call(loc, func, composed=True)
         return compose_expr_handle(tokens)
