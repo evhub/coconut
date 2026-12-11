@@ -53,6 +53,12 @@ operand_ops = tuple(sorted((
     "=", "+=", "-=", "*=", "/=", "//=", "%=", "@=", "**=", "<<=", ">>=", "&=", "|=", "^=", "??=", "|>=", "::=", "..=",
 ), key=len, reverse=True))
 
+# built-in types, which are likely to be type annotations
+builtin_type_names = (
+    "int", "float", "complex", "str", "bytes", "bool", "list", "dict", "set", "frozenset", "tuple", "object", "type",
+    "bytearray", "range", "slice", "None",
+)
+
 # characters that operators are made of (not counting '$', for partial application), every operator, and the operators
 #  from other languages that have their own messages
 op_chars = "+-*/%@&|^~<>=!.:?"
@@ -495,7 +501,8 @@ def mixed_braces_message(original, endpoint, stripped_after):
 
 def missing_comma_message(original, endpoint, stripped_before, stripped_after):
     """If the parser stopped at an item of a dict or a keyword argument right after another one with no ',' between
-    them (as in '{"a": 1 "b": 2}' or 'f(a=1 b=2)'), get (message, where the ',' is missing)."""
+    them (as in '{"a": 1 "b": 2}' or 'f(a=1 b=2)'), or at a parameter's type annotation with no ':' before it, get
+    (message, where the ',' or ':' is missing[, suggestion])."""
     open_index = unclosed_bracket(original, endpoint)
     if open_index is None:
         return None
@@ -517,6 +524,22 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
     # two parameters, as in 'def f(x y)', or data fields, as in 'data D(x y)'
     header_match = re.search(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d]\w*)?(?:\[[^\]]*\])?[ \t]*\Z", original[:open_index], re.U)
     if original[open_index] == "(" and header_match:
+        # (a parameter and its type annotation without a ':' between them, as in 'def f(x int)' or 'def f(x list[int])')
+        colon_match = re.match(
+            r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)([ \t\x0c]+)([^\W\d][\w.]*)(?:\[[^\]]*\])?[ \t\x0c]*(?:=[\s\S]*)?\Z",
+            top_level_text(original[item_start:item_end]),
+            re.U,
+        )
+        if colon_match and (
+            original[item_start + colon_match.end(3):].startswith("[")
+            or colon_match.group(3) in builtin_type_names
+            or colon_match.group(3)[0].isupper()
+        ):
+            message = "expected ':' before the type annotation of '" + colon_match.group(1) + "'"
+            if "\x0c" in colon_match.group(2):
+                return message, item_start + colon_match.start(2)
+            param_and_type = original[item_start + colon_match.start(1):item_start + colon_match.end(3)]
+            return message, item_start + colon_match.start(2), (param_and_type, colon_match.group(1) + ": " + colon_match.group(3))
         # (the parser stops either before the second one or, if the first one's annotation can be an implicit call, as in
         #  'x: int y: str', after it)
         last_pair = None
@@ -730,6 +753,35 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # 'def' without a name, as in 'def (x) = x'
     if re.match(r"(?:async[ \t]+)?def[ \t]*\([^()]*\)[ \t]*(?:=(?![=>])|:|->)", strip_line(full_line)):
         return ("expected a function name after 'def'", False)
+
+    # a return type annotation without '->', as in 'def f(x) int = x'
+    if re.match(r"(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\([^()]*\)[ \t]+\Z", line_before, re.U):
+        return_type_match = re.match(r"([^\W\d][\w.]*)[ \t]*(?:\[[^\]\n]*\])?[ \t]*(?:=(?![=>])|:)", stripped_after, re.U)
+        if return_type_match:
+            return_type = return_type_match.group(1)
+            return ("expected '->' before the return type annotation", len(original) - len(stripped_after), (return_type, "-> " + return_type))
+
+    # an unmatched '`', as in 'a `f b' (pairing them up from the end of the line, so the unmatched one is the first)
+    line_code = strip_comment(full_line)
+    if line_code.count("`") % 2 == 1:
+        return ("unmatched '`' (an infix call looks like 'a `f` b')", line_start + line_code.index("`"))
+
+    # partial application without a function, as in 'x = $(1)', or iterator slicing without an iterable, as in 'x = $[1:]'
+    if expression_start_re.search(before):
+        if re.match(r"\$[ \t]*\(", stripped_after):
+            return ("expected a function before '$' (partial application looks like 'f$(x)')", len(original) - len(stripped_after))
+        if re.match(r"\$[ \t]*\[", stripped_after):
+            return ("expected an iterable before '$[' (iterator slicing looks like 'xs$[1:]')", len(original) - len(stripped_after))
+
+    # 'data' without a name, as in 'data (x)' with a 'from' or ':' after it
+    if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)", strip_line(full_line)):
+        return ("expected a name after 'data'", False)
+
+    # a keyword with nothing after it before a ',', as in 'except , ValueError:'
+    kwd_match = re.search(r"(?:^|[^\w.])(except|return|assert|yield|del|raise|in|for|if|import)\Z", stripped_before, re.U)
+    if kwd_match and stripped_after.startswith(","):
+        what = "an exception" if kwd_match.group(1) == "except" else "a name" if kwd_match.group(1) == "import" else "an expression"
+        return ("expected " + what + " after '" + kwd_match.group(1) + "'", len(original) - len(stripped_after))
 
     # 'from' without 'import', as in 'from typing List'
     if re.match(r"from[ \t]+\.*[\w.]*[ \t]+\Z", line_before, re.U) and re.match(r"(?!import\b)[^\W\d]", stripped_after, re.U):

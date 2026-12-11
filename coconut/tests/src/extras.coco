@@ -508,6 +508,19 @@ duplicate type parameter 'T' (line 1)
         ("def () = 1", "expected a function name after 'def'"),
         ("global  += 1", "expected a name after 'global'"),
         ("from typing  List", "expected 'import' after the module in 'from ... import ...'"),
+        ("def f(x) int = x", "expected '->' before the return type annotation"),
+        ("def func[T](a: T, b: T)  T:\n    pass", "expected '->' before the return type annotation"),
+        ("def a mod` b = a % b", "unmatched '`' (an infix call looks like 'a `f` b')"),
+        ("x = (y `mod 2)", "unmatched '`' (an infix call looks like 'a `f` b')"),
+        ("x = $(1)", "expected a function before '$' (partial application looks like 'f$(x)')"),
+        ("ys = $[1:]", "expected an iterable before '$[' (iterator slicing looks like 'xs$[1:]')"),
+        ("data () from Tree", "expected a name after 'data'"),
+        ("try:\n    pass\nexcept , ValueError:\n    pass", "expected an exception after 'except' (line 3)"),
+        ("yield , x", "expected an expression after 'yield'"),
+        ("import , x", "expected a name after 'import'"),
+        ("def func[T](a: T, b T) = a", "expected ':' before the type annotation of 'b'"),
+        ("data D(x int)", "expected ':' before the type annotation of 'x'"),
+        ("def is_command(words list[str]) -> bool = True", "expected ':' before the type annotation of 'words'"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -1675,6 +1688,8 @@ def f[T](x):
         ("addpattern f(0) = 1\n", ("addpattern", "addpattern def")),
         ("x = (/ 2)\n", ("(/", "(. /")),
         ("outer_func():\n    pass\n", ("outer_func(", "def outer_func(")),
+        ("def f(x) int = x\n", ("int", "-> int")),
+        ("def is_command(words list[str]) -> bool = True\n", ("words list", "words: list")),
         #  (but not when the replacement would be wrong or isn't a simple one)
         ("try:\n    pass\ncatch e:\n    pass\n", None),
         ("xs = [1]\nxs[0]++\n", None),
