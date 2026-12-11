@@ -357,6 +357,7 @@ def test_suggested_fix_code_actions(client, project):
         ("true_fix.coco", "x = true\n", "x = True\n"),
         ("unary_section_fix.coco", "xs = [1]\nys = map((+ 1), xs)\n", "xs = [1]\nys = map((. + 1), xs)\n"),
         ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),
+        ("kwarg_comma_fix.coco", "x = 1\nprint(x sep=\", \")\n", "x = 1\nprint(x, sep=\", \")\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
     ):
         uri = client.open(os.path.join(project, name), text)

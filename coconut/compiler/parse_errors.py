@@ -957,6 +957,25 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
     ):
         # (the parser stops after the second argument's name)
         return "expected ',' between keyword arguments", len(original[:name_match.start()].rstrip(" \t\x0c"))
+    # a positional argument and then a keyword argument, as in 'f(x key=1)' or 'f(.user key=1)'
+    #  (the parser stops after the keyword argument's name, having taken it as an argument in implicit function
+    #  application)
+    before_name = stripped_before[:name_match.start()] if name_match else ""
+    if (
+        original[open_index] == "("
+        and re.match(r"=(?![=>])", stripped_after)
+        and name_match
+        and name_match.group(0) not in hard_keywords + reserved_vars
+        and re.search(r"[\w)\]}" + unwrapper + r"][ \t\x0c]+\Z", before_name, re.U)
+        and not re.search(r"(?:^|[^\w.])(?:" + "|".join(hard_keywords + reserved_vars) + r")[ \t\x0c]+\Z", before_name, re.U)
+    ):
+        comma_loc = len(before_name.rstrip(" \t\x0c"))
+        old_text = original[comma_loc:name_match.end()]
+        return (
+            "expected ',' before the keyword argument '" + name_match.group(0) + "'",
+            comma_loc,
+            None if "\x0c" in old_text else (old_text, ", " + name_match.group(0)),
+        )
     return None
 
 

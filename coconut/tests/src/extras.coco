@@ -749,6 +749,8 @@ duplicate type parameter 'T' (line 1)
         ("for (i, x in enumerate(xs)):\n    pass", "remove the parentheses around the 'for' loop's header ('for i, x in enumerate(xs):')"),
         ("ys = map((1 +), xs)", "expected an expression after '+' (for an operator section, use '(1 + .)')"),
         ("f = (** 2)", "expected an expression before '**' (for an operator section, use '(. ** ...)')"),
+        ("print(x sep=\", \")", "expected ',' before the keyword argument 'sep'"),
+        ("ys = xs |> collectby$(.user value_func=.balance)", "expected ',' before the keyword argument 'value_func'"),
         ("match int() n in x:\n    print(n)", "expected 'as' between 'int()' and 'n' (to give what 'int()' matches the name 'n', use 'int() as n') (line 1)"),
         ("yield def empty_it():\npass", "expected an indented block after 'def' on line 1"),
         ("ys = (xs map$(x => x + 1) |> list)", "expected ',' or an operator between 'xs' and 'map$(...)'"),
