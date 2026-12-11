@@ -813,6 +813,14 @@ class CoconutLanguageServer(object):
                 action = remove_import_action(doc.uri, lines, line, (unused.group(1) or unused.group(2)), diag)
                 if action is not None:
                     actions.append(action)
+            if message.startswith("unnecessary from __future__ import") and future_import_line_regex.match(text):
+                actions.append({
+                    "title": "Remove unnecessary from __future__ import",
+                    "kind": "quickfix",
+                    "diagnostics": [diag],
+                    "isPreferred": True,
+                    "edit": {"changes": {doc.uri: [{"range": make_range(line, 0, line + 1, 0), "newText": ""}]}},
+                })
             # (the replacement that the compiler suggests)
             fix = (diag.get("data") or {}).get("fix")
             if fix:
@@ -991,6 +999,10 @@ def utf16_to_index(line, char):
         units += 2 if ord(ch) > 0xFFFF else 1
         idx += 1
     return idx
+
+
+# a whole line of just a from __future__ import (and maybe a comment)
+future_import_line_regex = re.compile(r"\s*from\s+__future__\s+import\s+(?:\w+(?:\s*,\s*\w+)*|\(\s*\w+(?:\s*,\s*\w+)*\s*,?\s*\))\s*(?:#.*)?$")
 
 
 def remove_import_action(uri, lines, line, name, diag):

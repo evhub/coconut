@@ -292,6 +292,15 @@ def test_lint_diagnostics(client, project):
     })
     titles = [a["title"] for a in actions]
     assert "Remove unused import 'sys'" in titles
+    # (and an unnecessary from __future__ import)
+    future_text = "from __future__ import division  # old\nx = 1\n"
+    future_uri = client.open(os.path.join(project, "future_import.coco"), future_text)
+    future_diag, = [d for d in client.diagnostics(future_uri) if "__future__" in d["message"]]
+    actions = client.request("textDocument/codeAction", {
+        "textDocument": td(future_uri), "range": future_diag["range"], "context": {"diagnostics": [future_diag]},
+    })
+    remove_future, = [a for a in actions if a["title"] == "Remove unnecessary from __future__ import"]
+    assert apply_edits(future_text, remove_future["edit"]["changes"][future_uri]) == "x = 1\n"
     noqa = [d for d in diags if d.get("source") == "coconut" and "NOQA" in d["message"]]
     if noqa:
         actions = client.request("textDocument/codeAction", {
