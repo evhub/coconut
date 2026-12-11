@@ -296,6 +296,7 @@ def test_lint_diagnostics(client, project):
     future_text = "from __future__ import division  # old\nx = 1\n"
     future_uri = client.open(os.path.join(project, "future_import.coco"), future_text)
     future_diag, = [d for d in client.diagnostics(future_uri) if "__future__" in d["message"]]
+    assert future_diag.get("tags") == [1], future_diag  # (DiagnosticTag.Unnecessary, which editors show faded out)
     actions = client.request("textDocument/codeAction", {
         "textDocument": td(future_uri), "range": future_diag["range"], "context": {"diagnostics": [future_diag]},
     })

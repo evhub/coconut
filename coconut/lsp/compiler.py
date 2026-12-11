@@ -271,6 +271,9 @@ def _err_to_diagnostic(err, source_lines, severity):
     _reanchor_on_quoted_name(diag, source_lines)
     if "deprecated" in diag["message"].lower():
         diag["tags"] = [TAG_DEPRECATED]
+    # (code that can just be removed, like the '(object)' in 'class A(object):', which editors show faded out)
+    elif diag["message"].startswith(("unnecessary ", "found semicolon at end of line")):
+        diag["tags"] = [TAG_UNNECESSARY]
     data = {}
     if "NOQA" in diag["message"]:
         data["noqa"] = True
