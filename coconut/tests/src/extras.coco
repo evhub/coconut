@@ -669,8 +669,7 @@ line 6''')
     assert_raises(-> parse_with_state("def f():\n    try:\n        pass\n    finally:\n        return 1\n"), CoconutStyleError, err_has="PEP 765")
     assert_raises(-> parse_with_state("def f(a.b) = True"), CoconutStyleError, err_has="\n        ^")
     assert_raises(-> parse_with_state("match def kwd_only_x_is_int_def_0(*, x is int = 0) = x"), CoconutStyleError, err_has=(
-        "\n        ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~|",
-        "\n        ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~/",
+        "\n                                       ^~~~~~~~/",
     ) + (
         ("\n        ^",)
         if PYPY else ()
@@ -738,7 +737,7 @@ line 6''')
     def error_span(code):
         try:
             parse(code)
-        except CoconutStyleError as err:
+        except CoconutSyntaxError as err:
             _, source, point, ln, _, endpoint = err.args[:6]
             return ln, source[point:endpoint]
         else:
@@ -751,6 +750,19 @@ line 6''')
     assert error_span("from __future__ import division  # comment\n\n\n# comment\n") == (1, "from __future__ import division")
     assert error_span("x = [1] |> map(str)  # comment\n") == (1, "map(str)")
     assert error_span('x = ("a"  # comment\n    f"{1}")\n') == (1, '"a"\n    f"{1}"')  # (the snippet has the comment at the end)
+    assert error_span("def f(list) = list\n") == (1, "list")
+    assert error_span("x = 1\nmatch x:\n    case _:\n        pass\n    case 1:\n        pass\n") == (3, "_")
+    assert error_span("x = 1\ny = match x:\n    case [a] if a: 1\n    case (\n        b\n    ): 2\n    else: 3\n") == (4, "(\n    b\n    )")
+    assert error_span("def f(y, x is int) = x\n") == (1, "x is int")
+    assert error_span("x is int is str = 1\n") == (1, "x is int is str")
+    # (and so do target errors)
+    assert error_span("def f(*, x) = x\n") == (1, "*")
+    assert error_span("def f(x, /) = x\n") == (1, "/")
+    assert error_span("a, *b = [1, 2]\n") == (1, "*b")
+    assert error_span("print(y := 1)\n") == (1, "y :=")
+    assert error_span("def f():\n    x = 1\n    def g():\n        nonlocal x\n") == (4, "nonlocal")
+    assert error_span("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, "async for")
+    assert error_span("try:\n    pass\nexcept* ValueError:\n    pass\n") == (3, "except*")
     with collect_warnings() as collected:
         parse("from os import *  # comment\n\n\n# comment\nx = 1\n")
     star_import_warning, = collected
@@ -1527,6 +1539,9 @@ def f[T](x):
         ("class A(object):\n    pass\n", ("(object)", "")),
         ("@(x -> x)\nclass A( object ):\n    pass\n", ("( object )", "")),
         ("# coconut: --strict\nx = 1 ;\n", (" ;", "")),
+        # (and for deprecated isinstance-checking patterns, a class pattern where that does the same thing)
+        ("def f(x is int) = x\n", ("x is int", "int(x)")),
+        ("class A:\n    pass\ndef f(x is A) = x\n", ("x is A", "x `isinstance` A")),
     ):
         with collect_warnings() as collected:
             parse(deprecated_code)

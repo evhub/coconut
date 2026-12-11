@@ -7645,15 +7645,35 @@ __annotations__["{name}"] = {annotation}
             except Unanalyzable:
                 irrefutable = False
             if irrefutable:
+                pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
                 self.strict_err_or_warn(
                     "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
                         what="else" if is_last else "cases",
                     ),
                     original,
-                    int(case_loc),
+                    pattern_loc,
                     noqa_able=True,
+                    endpoint=pattern_endpoint,
                 )
                 break
+
+    def find_case_pattern(self, original, loc):
+        """Find the start and end of the pattern of the case whose keyword ends at loc
+        (or (loc, None), for the default endpoint, if the end can't be found)."""
+        while loc < len(original) and original[loc] in " \t\f":
+            loc += 1
+        depth = 0
+        for i in range(loc, len(original)):
+            c = original[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif depth <= 0 and c == ":":
+                return loc, i
+            elif depth <= 0 and c == "\n":
+                break
+        return loc, None
 
     def match_exhaustiveness_check(self, original, loc, match_var, check_var, cases, default):
         """Get type-checker-only code checking the exhaustiveness of the given match cases.
@@ -9063,6 +9083,7 @@ else:
                     original,
                     loc,
                     raise_err_func=local_raise_or_wrap_error,
+                    endpoint=loc + len(name) if original.startswith(name, loc) else None,
                 )
                 if err is not None:
                     return err
@@ -9397,17 +9418,19 @@ else:
             only_warn=True,
         )
 
-    def check_py(self, version, name, original, loc, tokens):
-        """Check for Python-version-specific syntax."""
+    def check_py(self, version, name, original, loc, tokens, syntax_regex=None):
+        """Check for Python-version-specific syntax (pointing at the match of syntax_regex at loc, if given and it matches)."""
         self.internal_assert(len(tokens) == 1, original, loc, "invalid " + name + " tokens", tokens)
         version_info = get_target_info(version)
         if self.target_info < version_info:
+            syntax_match = None if syntax_regex is None else syntax_regex.match(original, loc)
             return self.raise_or_wrap_error(
                 CoconutTargetError,
                 "found Python " + ".".join(str(v) for v in version_info) + " " + name,
                 original,
                 loc,
                 target=version,
+                endpoint=None if syntax_match is None else syntax_match.end(),
             )
         else:
             return tokens[0]
@@ -9421,35 +9444,35 @@ else:
     def nonlocal_check(self, original, loc, tokens):
         """Check for Python 3 nonlocal statement."""
         self.pure_error("nonlocal statements are disabled in --pure mode", original, loc, noqa_able=True)
-        return self.check_py("3", "nonlocal statement", original, loc, tokens)
+        return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
 
     def star_assign_item_check(self, original, loc, tokens):
         """Check for Python 3 starred assignment."""
-        return self.check_py("3", "starred assignment (use 'match' to produce universal code)", original, loc, tokens)
+        return self.check_py("3", "starred assignment (use 'match' to produce universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*\s*\w+(?![\w.(\[])"))
 
     def star_sep_check(self, original, loc, tokens):
         """Check for Python 3 keyword-only argument separator."""
-        return self.check_py("3", "keyword-only argument separator (use 'match' to produce universal code)", original, loc, tokens)
+        return self.check_py("3", "keyword-only argument separator (use 'match' to produce universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*"))
 
     def slash_sep_check(self, original, loc, tokens):
         """Check for Python 3.8 positional-only arguments."""
-        return self.check_py("38", "positional-only argument separator (use 'match' to produce universal code)", original, loc, tokens)
+        return self.check_py("38", "positional-only argument separator (use 'match' to produce universal code)", original, loc, tokens, syntax_regex=compile_regex(r"/"))
 
     def async_stmt_check(self, original, loc, tokens):
         """Check for Python 3.5 async for/with."""
-        return self.check_py("35", "async for/with", original, loc, tokens)
+        return self.check_py("35", "async for/with", original, loc, tokens, syntax_regex=compile_regex(r"async\s+(?:for|with)\b"))
 
     def async_comp_check(self, original, loc, tokens):
         """Check for Python 3.6 async comprehension."""
-        return self.check_py("36", "async comprehension", original, loc, tokens)
+        return self.check_py("36", "async comprehension", original, loc, tokens, syntax_regex=compile_regex(r"async\s+for\b"))
 
     def namedexpr_check(self, original, loc, tokens):
         """Check for Python 3.8 assignment expressions."""
-        return self.check_py("38", "assignment expression", original, loc, tokens)
+        return self.check_py("38", "assignment expression", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     def new_namedexpr_check(self, original, loc, tokens):
         """Check for Python 3.10 assignment expressions."""
-        return self.check_py("310", "assignment expression in syntactic location only supported for 3.10+", original, loc, tokens)
+        return self.check_py("310", "assignment expression in syntactic location only supported for 3.10+", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     new_scope_ast_nodes = (ast.FunctionDef, ast.Lambda, ast.ClassDef) + ((ast.AsyncFunctionDef,) if hasattr(ast, "AsyncFunctionDef") else ())
     loop_ast_nodes = (ast.For, ast.While) + ((ast.AsyncFor,) if hasattr(ast, "AsyncFor") else ())
@@ -9510,7 +9533,7 @@ else:
 
     def except_star_clause_check(self, original, loc, tokens):
         """Check for Python 3.11 except* statements."""
-        return self.check_py("311", "except* statement", original, loc, tokens)
+        return self.check_py("311", "except* statement", original, loc, tokens, syntax_regex=compile_regex(r"except\s*\*"))
 
 # end: CHECKING HANDLERS
 # -----------------------------------------------------------------------------------------------------------------------

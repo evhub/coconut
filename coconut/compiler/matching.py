@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import re
 from contextlib import contextmanager
 from collections import OrderedDict
 
@@ -1551,11 +1552,25 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         isinstance_checks_str = varname + " is " + " is ".join(isinstance_checks)
         cls_syntax = " and ".join(instcheck + "(" + varname + ")" for instcheck in isinstance_checks)
         explicit_syntax = " and ".join(varname + " `isinstance` " + instcheck for instcheck in isinstance_checks)
+        # point at the pattern itself, and suggest replacing it, if it can be found
+        loc = self.loc
+        endpoint = suggestion = None
+        if varname != "...":
+            pattern_match = re.compile(
+                r"(?<![\w.])" + re.escape(varname) + "".join(r"\s+is\s+" + re.escape(instcheck) for instcheck in isinstance_checks) + r"(?![\w.])",
+            ).search(self.original, self.loc)
+            if pattern_match is not None:
+                loc, endpoint = pattern_match.start(), pattern_match.end()
+                if len(isinstance_checks) == 1:
+                    # (class patterns only check isinstance for types that match themselves)
+                    suggestion = (pattern_match.group(0), cls_syntax if isinstance_checks[0] in self_match_types else explicit_syntax)
         self.comp.strict_err_or_warn(
             "found deprecated isinstance-checking " + repr(isinstance_checks_str) + " pattern;"
             " rewrite to use class patterns (try " + repr(cls_syntax) + ") or explicit isinstance-checking (" + repr(explicit_syntax) + " should always work)",
             self.original,
-            self.loc,
+            loc,
+            endpoint=endpoint,
+            suggestion=suggestion,
         )
 
         for instcheck in isinstance_checks:
