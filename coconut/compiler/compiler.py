@@ -221,6 +221,7 @@ from coconut.compiler.parse_errors import (
     c_conditional_re,
     c_conditional_message,
     data_field_method,
+    semicolon_ended_lambda,
 )
 from coconut.compiler.util import (
     defined_before_use,
@@ -9610,6 +9611,15 @@ else:
                 self_name=self_name,
             )
             suggestion = (name, self_name + "." + name)
+        # a parameter of a lambda that a ';' ended, as in 'f = x => print(x); x', where the 'x' after the ';' is a
+        #  separate statement
+        lambda_header = semicolon_ended_lambda(original, loc, name) if suggestion is None and original.startswith(name, loc) else None
+        if lambda_header is not None:
+            message = (
+                "found undefined name '{name}' (the ';' ends the lambda '{header} ...', so this '{name}' is outside it;"
+                + " for a lambda with more than one statement, use a statement lambda, as in 'def {header} ...; ...')"
+            ).format(name=name, header=re.sub(r"\s+", " ", lambda_header))
+            suggestion = (lambda_header, "def " + lambda_header)
         # deprecated built-ins, as in 'of' (for 'call'), which aren't defined with --strict
         if suggestion is None and name in deprecated_builtin_replacements:
             message = "found deprecated Coconut built-in '{name}'{disabled} (use '{replacement}' instead)".format(

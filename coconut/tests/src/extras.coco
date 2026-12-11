@@ -2038,6 +2038,11 @@ def f[T](x):
     assert "found undefined name 'item' (to get the field 'item' of 'Box', use 'this.item')" in collected[1].bare_message, collected
     assert [w.suggestion for w in collected] == [("rest", "this.rest"), ("item", "this.item"), None, None], collected
     with collect_warnings() as collected:
+        parse("f = (x, y) => print(x); y\ng = def z => print(z); z\nh = w => print(w); x\n")
+    assert len(collected) == 2, collected
+    assert "found undefined name 'y' (the ';' ends the lambda '(x, y) => ...', so this 'y' is outside it; for a lambda with more than one statement, use a statement lambda, as in 'def (x, y) => ...; ...')" in collected[0].bare_message, collected
+    assert [w.suggestion for w in collected] == [("(x, y) =>", "def (x, y) =>"), None], collected
+    with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected
     with collect_warnings() as collected:

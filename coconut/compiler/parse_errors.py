@@ -381,6 +381,31 @@ def data_field_method(original, loc, name):
     return None
 
 
+def semicolon_ended_lambda(original, loc, name):
+    """If loc is just after a ';' that ends a lambda with a parameter named name, as in the last 'x' of
+    'f = x => print(x); x', get the lambda's parameters and its '=>' (as in 'x =>'), or else None."""
+    line_start = line_bounds(original, loc)[0]
+    top_before = top_level_text(original[line_start:loc])
+    semicolon_index = top_before.rfind(";")
+    if semicolon_index < 0:
+        return None
+    statement_start = top_before.rfind(";", 0, semicolon_index) + 1
+    statement = original[line_start + statement_start:line_start + semicolon_index]
+    for lambda_match in re.finditer(r"(\([^()]*\)|(?<![\w.])[^\W\d]\w*)[ \t]*=>", statement, re.U):
+        # (not a statement lambda, which goes on past the ';', or a lambda in brackets that close before the ';')
+        if re.search(r"(?<![\w.])def[ \t]*\Z", statement[:lambda_match.start()]) or closing_bracket(statement, lambda_match.end(), len(statement)) is not None:
+            continue
+        params = lambda_match.group(1)
+        param_names = []
+        for param in split_top_level(params[1:-1], ",") if params.startswith("(") else [params]:
+            param_match = re.match(r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)", param, re.U)
+            if param_match:
+                param_names.append(param_match.group(1))
+        if name in param_names:
+            return lambda_match.group(0)
+    return None
+
+
 def is_case_data_variant(original, open_index):
     """Whether the '(' at open_index starts the fields of a variant of a 'case data' (as in 'case Circle(r: float)')."""
     if not re.search(r"(?:^|[\n" + indent_chars + r"])[ \t]*case[ \t]+[^\W\d]\w*[ \t]*\Z", original[:open_index], re.U):

@@ -360,6 +360,7 @@ def test_suggested_fix_code_actions(client, project):
         ("lambda_tuple_fix.coco", "f = lambda (x, y): x + y\n", "f = def ((x, y)) => x + y\n"),
         ("ur_prefix_fix.coco", "x = ur\"abc\"\n", "x = r\"abc\"\n"),
         ("semicolon_lambda_fix.coco", "f = x => (print(x); x)\n", "f = (def x => print(x); x)\n"),
+        ("semicolon_ended_lambda_fix.coco", "f = x => print(x); x\n", "f = def x => print(x); x\n"),
         ("except_comma_fix.coco", "try:\n    pass\nexcept Exception, e:\n    pass\n", "try:\n    pass\nexcept Exception as e:\n    pass\n"),
         ("unary_section_fix.coco", "xs = [1]\nys = map((+ 1), xs)\n", "xs = [1]\nys = map((. + 1), xs)\n"),
         ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),
