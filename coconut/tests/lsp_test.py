@@ -319,6 +319,23 @@ def test_suggested_fix_code_actions(client, project):
         fixes = [a for a in actions if a.get("isPreferred") and a["title"].startswith("Replace ")]
         assert len(fixes) == 1, (name, actions)
         assert apply_edits(text, fixes[0]["edit"]["changes"][uri]) == fixed, name
+    # (all at once, as with VS Code's "source.fixAll" on save)
+    text = "xs = [1]\nys = xs |> map(str) |> list()\ns = f{}\n"
+    uri = client.open(os.path.join(project, "fix_all.coco"), text)
+    client.diagnostics(uri)
+    actions = client.request("textDocument/codeAction", {
+        "textDocument": td(uri), "range": rng(0, 0, 0, 0), "context": {"diagnostics": [], "only": ["source.fixAll"]},
+    })
+    assert [a["kind"] for a in actions] == ["source.fixAll"], actions
+    assert apply_edits(text, actions[0]["edit"]["changes"][uri]) == "xs = [1]\nys = xs |> map$(str) |> list\ns = fs{}\n"
+    # (and on lines with characters that take two UTF-16 code units)
+    text = 'xs = ["\U0001F600"]\nys = ["\U0001F600"] |> map(str) |> list\n'
+    uri = client.open(os.path.join(project, "fix_emoji.coco"), text)
+    diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
+    assert len(diags) == 1, diags
+    actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags}})
+    fix = [a for a in actions if a["title"].startswith("Replace ")][0]
+    assert fix["edit"]["changes"][uri][0]["range"] == diags[0]["data"]["fix"]["range"] == rng(1, 15, 1, 23), fix
     # (but only where what the fix replaces is there as a whole word or operator)
     from coconut.lsp.compiler import _suggestion_fix
     assert _suggestion_fix(("fn", "def"), ["fns = 1"], rng(0, 0, 0, 1)) is None

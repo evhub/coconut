@@ -244,7 +244,7 @@ class CoconutLanguageServer(object):
                 "documentSymbolProvider": True,
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
-                "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "source.fixAll"]},
                 "documentFormattingProvider": True,
                 "documentRangeFormattingProvider": {"rangesSupport": True},
                 "workspace": {"workspaceFolders": {"supported": True, "changeNotifications": True}},
@@ -794,8 +794,17 @@ class CoconutLanguageServer(object):
     def on_code_action(self, params):
         doc = self.get_doc(params)
         lines = doc.text.splitlines()
+        context = params.get("context") or {}
+        only = context.get("only")
         actions = []
-        for diag in (params.get("context") or {}).get("diagnostics", []):
+        # (all the replacements that the compiler suggests, e.g. on save with VS Code's "source.fixAll")
+        if only is None or any(kind in ("source", "source.fixAll") for kind in only):
+            action = self.fix_all_action(doc, explicit=only is not None)
+            if action is not None:
+                actions.append(action)
+        if only is not None and "quickfix" not in only:
+            return actions
+        for diag in context.get("diagnostics", []):
             line = diag["range"]["start"]["line"]
             text = lines[line] if 0 <= line < len(lines) else ""
             message = diag.get("message", "")
@@ -812,7 +821,8 @@ class CoconutLanguageServer(object):
                     "kind": "quickfix",
                     "diagnostics": [diag],
                     "isPreferred": True,
-                    "edit": {"changes": {doc.uri: [{"range": fix["range"], "newText": fix["newText"]}]}},
+                    # (positions from the client are re-encoded with the response)
+                    "edit": {"changes": {doc.uri: [{"range": self.decode_range(fix["range"], lines), "newText": fix["newText"]}]}},
                 })
             if (diag.get("data") or {}).get("noqa") or "NOQA" in message:
                 if "NOQA" not in text:
@@ -824,6 +834,44 @@ class CoconutLanguageServer(object):
                         "edit": {"changes": {doc.uri: [{"range": make_range(line, end, line, end), "newText": "  # NOQA"}]}},
                     })
         return actions
+
+    def fix_all_action(self, doc, explicit=False):
+        """An action that makes all the replacements that the compiler suggests in doc (if there are any, or, unless
+        explicitly asked for, if there are at least two), leaving out any that overlap."""
+        with self.cond:
+            fixes = [(diag.get("data") or {}).get("fix") for diag in doc.diagnostics]
+        fixes = sorted(
+            (fix for fix in fixes if fix),
+            key=lambda fix: (fix["range"]["start"]["line"], fix["range"]["start"]["character"]),
+        )
+        edits = []
+        last_end = None
+        for fix in fixes:
+            start, end = fix["range"]["start"], fix["range"]["end"]
+            if last_end is not None and (start["line"], start["character"]) < last_end:
+                continue
+            edits.append({"range": fix["range"], "newText": fix["newText"]})
+            last_end = (end["line"], end["character"])
+        if not edits or not explicit and len(edits) < 2:
+            return None
+        return {
+            "title": "Make all the changes Coconut suggests",
+            "kind": "source.fixAll",
+            "edit": {"changes": {doc.uri: edits}},
+        }
+
+    def decode_range(self, rng, lines):
+        """Convert a range from the client in UTF-16 columns (LSP's default) to code point columns."""
+        if self.utf32:
+            return rng
+
+        def decode(pos):
+            line = pos["line"]
+            if 0 <= line < len(lines) and ASTRAL_RE.search(lines[line]):
+                return {"line": line, "character": utf16_to_index(lines[line], pos["character"])}
+            return dict(pos)
+
+        return {"start": decode(rng["start"]), "end": decode(rng["end"])}
 
     def on_formatting(self, params):
         """Format the whole document with Coconut's formatter (coconut --format)."""
