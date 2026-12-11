@@ -97,7 +97,6 @@ from coconut.compiler.util import (
     interleaved_tokenlist,
     itemlist,
     longest,
-    exprlist,
     disable_inside,
     disable_outside,
     final,
