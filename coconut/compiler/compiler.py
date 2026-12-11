@@ -214,6 +214,7 @@ from coconut.compiler.parse_errors import (
     unclosed_bracket,
     closing_bracket,
     top_level_text,
+    split_top_level,
     previous_lines,
     indentation_of,
     strip_line,
@@ -4768,7 +4769,7 @@ else:
         self.strict_err_or_warn(
             "'.{method}()' {what} in place and returns None, so {what_gets_none} is None (use '{alternative}' to get a {adjective} copy instead)".format(
                 method=method,
-                what="sorts the object" if method == "sort" else "reverses the object",
+                what="sorts a list" if method == "sort" else "reverses a list",
                 what_gets_none=what_gets_none,
                 alternative=in_place_method_alternatives[method],
                 adjective="sorted" if method == "sort" else "reversed",
@@ -4882,7 +4883,18 @@ else:
 
                 # (piping into a method that changes its object in place and returns None, as in 'xs |> .sort() |> f'
                 #  or 'ys = xs |> .sort()', where the rest of the pipeline or the assignment gets None)
-                if name == "attrgetter" and split_item[0] in in_place_method_alternatives and split_item[1] is not None and not stars:
+                #  (only with the arguments 'list.sort' and 'list.reverse' take, since other types' methods with those
+                #  names, like a polars DataFrame's 'sort("col")', can return a sorted copy)
+                if (
+                    name == "attrgetter"
+                    and split_item[0] in in_place_method_alternatives
+                    and split_item[1] is not None
+                    and not stars
+                    and all(
+                        re.match(r"[ \t\x0c]*(?:key|reverse)[ \t\x0c]*=(?!=)", arg) if split_item[0] == "sort" else not arg.strip()
+                        for arg in split_top_level(split_item[1], ",") if arg.strip() or split_item[1].strip()
+                    )
+                ):
                     if not outer:
                         self.warn_in_place_method_pipe(original, loc, split_item[0], "the rest of the pipeline")
                     elif value_used or value_used is None and re.search(r"(?:(?<![=!<>:+\-*/%@&|^~])=|(?<![\w.])return|[(\[{,])[ \t]*\Z", original[:loc]):
