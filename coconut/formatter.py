@@ -16,7 +16,8 @@ the spacing around operators, commas, brackets, and comments, removes trailing w
 normalizes blank lines (as in PEP 8 and Black). It splits pipelines with two or more pipes so that
 each step is on its own line, in parentheses, and splits lines that are 120 characters or longer (or
 the line-length in [tool.coconut], or --line-length) the way Black does (adding parentheses and
-trailing commas where needed); otherwise, it doesn't wrap or join lines.
+trailing commas where needed); otherwise, it doesn't wrap or join lines. As in Black, it leaves the lines from a
+# fmt: off comment to a # fmt: on comment, and statements with # fmt: skip at the end of a line, as they are.
 
 Every result is checked by compiling both the original and the formatted code and comparing
 the Python they compile to (and the strings and comments in them), so formatting never changes
@@ -176,6 +177,11 @@ pattern_matching_words = frozenset(("match", "matches", "case", "cases", "addpat
 comment_exclusion_chars = " \t!:#'"
 # comments that apply to the line they're on, so the line can't be split without moving them
 line_comment_regex = re.compile(r"noqa|type\s*:|pyright\s*:|mypy\s*:|pragma|coconut\s*:", re.I)
+# comments on lines of their own that turn formatting off until the next fmt: on comment, and back on (as in Black)
+fmt_off_regex = re.compile(r"#\s*fmt:\s*off\s*\Z")
+fmt_on_regex = re.compile(r"#\s*fmt:\s*on\s*\Z")
+# comments at the end of a line that leave the statement the line is part of as it is (as in Black)
+fmt_skip_regex = re.compile(r"#\s*fmt:\s*skip\s*\Z")
 
 any_whitespace_regex = re.compile(r"\s+", re.U)
 parens_regex = re.compile(r"[()]+")
@@ -482,7 +488,10 @@ class Frame(object):
 
 class PhysicalLine(object):
     """A line of the code being formatted (which can span several lines of text, if it has a multi-line string)."""
-    __slots__ = ("tokens", "lineno", "indent", "starts_statement", "depth", "new_indent", "blank_before", "start")
+    __slots__ = (
+        "tokens", "lineno", "indent", "starts_statement", "depth", "level_indent", "new_indent", "blank_before", "start",
+        "verbatim",
+    )
 
     def __init__(self, tokens, lineno):
         self.tokens = tokens
@@ -492,21 +501,27 @@ class PhysicalLine(object):
         self.indent = tokens[0].ws if tokens else ""
         # whether the line starts a statement (or is a comment between statements), rather than continuing one
         self.starts_statement = True
-        # the indentation level of the statement
+        # the indentation level of the statement, and the original indentation of that level
         self.depth = None
+        self.level_indent = None
         self.new_indent = None
         self.blank_before = 0
         # the line the statement this line is part of starts on
         self.start = None
+        # how the line is left as it is ("region" in a # fmt: off region, "skip" for a statement with # fmt: skip),
+        #  if it is
+        self.verbatim = None
 
     @property
     def is_comment(self):
         return bool(self.tokens) and self.tokens[0].kind == COMMENT
 
     def render(self, use_spacing=True):
-        """Render the line, with the new spacing between its tokens if use_spacing."""
+        """Render the line, with the new spacing between its tokens if use_spacing (and the line isn't left as it is)."""
         if not self.tokens:
             return ""
+        if self.verbatim:
+            use_spacing = False
         parts = [self.new_indent]
         for i, tok in enumerate(self.tokens):
             if i:
@@ -606,8 +621,9 @@ class Formatter(object):
                     else:
                         raise CoconutFormatError("inconsistent indentation")
                     line.depth = len(indents) - 1
+                    line.level_indent = line.indent
                     for comment_line, indents_before in pending_comments:
-                        comment_line.depth = self.comment_depth(comment_line.indent, indents_before, indents)
+                        comment_line.depth, comment_line.level_indent = self.comment_level(comment_line.indent, indents_before, indents)
                     pending_comments = []
             for tok in line.tokens:
                 if tok.kind == OPEN:
@@ -616,17 +632,46 @@ class Formatter(object):
                     depth -= 1
             continued = line.tokens[-1].kind == BACKSLASH
         for comment_line, indents_before in pending_comments:
-            comment_line.depth = self.comment_depth(comment_line.indent, indents_before, indents_before)
+            comment_line.depth, comment_line.level_indent = self.comment_level(comment_line.indent, indents_before, indents_before)
+        self.find_verbatim()
 
     @staticmethod
-    def comment_depth(indent, indents_before, indents_after):
-        """Get the indentation level of a comment between statements from the levels of the statements around it."""
-        best = 0
+    def comment_level(indent, indents_before, indents_after):
+        """Get the indentation level of a comment between statements from the levels of the statements around it,
+        along with the original indentation of that level."""
+        best, best_indent = 0, ""
         for indents in (indents_before, indents_after):
             for level, level_indent in enumerate(indents):
                 if indent.startswith(level_indent) and level > best:
-                    best = level
-        return best
+                    best, best_indent = level, level_indent
+        return best, best_indent
+
+    def find_verbatim(self):
+        """Mark the lines to leave as they are: the lines from a # fmt: off comment on a line of its own to the next
+        # fmt: on comment (or the end of the code), and the lines of each statement with a # fmt: skip comment at the end
+        of one of its lines."""
+        off = False
+        skipped = set()
+        for line in self.lines:
+            if line.is_comment:
+                comment = line.tokens[0].text
+                if not off and fmt_off_regex.match(comment):
+                    off = True
+                elif off and fmt_on_regex.match(comment):
+                    line.verbatim = "region"
+                    off = False
+                    continue
+            if off:
+                line.verbatim = "region"
+            elif (
+                line.tokens and not line.is_comment and line.tokens[-1].kind == COMMENT
+                and fmt_skip_regex.search(line.tokens[-1].text)
+            ):
+                skipped.add(id(line.start))
+        if skipped:
+            for line in self.lines:
+                if line.tokens and line.start is not None and id(line.start) in skipped and not line.verbatim:
+                    line.verbatim = "skip"
 
     def set_indentation(self):
         """Set the new indentation of every line."""
@@ -640,15 +685,17 @@ class Formatter(object):
             if not line.tokens:
                 line.new_indent = ""
                 continue
-            if line.starts_statement:
+            if line.verbatim:
+                line.new_indent = self.verbatim_indent(line)
+            elif line.starts_statement:
                 line.new_indent = indent_unit * line.depth
             else:
                 line.new_indent = self.continuation_indent(line, open_brackets)
-            old_col, new_col = indent_width(line.indent), len(line.new_indent)
+            old_col, new_col = indent_width(line.indent), indent_width(line.new_indent)
             for i, tok in enumerate(line.tokens):
                 if i:
                     old_col += len(tok.ws)
-                    new_col += len(tok.sep)
+                    new_col += len(tok.ws if line.verbatim else tok.sep)
                 if tok.kind == OPEN:
                     ends_line = all(after.kind == COMMENT for after in line.tokens[i + 1:])
                     levels = 1
@@ -677,6 +724,21 @@ class Formatter(object):
                 else:
                     old_col += len(tok.text)
                     new_col += len(tok.text)
+
+    @staticmethod
+    def verbatim_indent(line):
+        """Get the new indentation of a line that's left as it is: its original indentation, moved along with the
+        statement it's part of if that statement's indentation changes (so that blocks still line up)."""
+        if line.starts_statement:
+            statement = line
+        elif line.start is not None and line.start.depth is not None:
+            statement = line.start
+        else:
+            return line.indent
+        new_level_indent = indent_unit * statement.depth
+        if new_level_indent == statement.level_indent:
+            return line.indent
+        return " " * max(indent_width(line.indent) + len(new_level_indent) - indent_width(statement.level_indent), 0)
 
     def matching_closers(self):
         """Get a dict from the id of each opening bracket to its closing bracket."""
@@ -1118,6 +1180,12 @@ class Formatter(object):
         for i, line in enumerate(statements):
             depth = line.depth
             blank = line.blank_before
+            # (the blank lines in a # fmt: off region stay as they are)
+            if i > 0 and line.verbatim == "region" and statements[i - 1].verbatim == "region":
+                last_at_depth[depth] = i
+                for deeper in [d for d in last_at_depth if d > depth]:
+                    del last_at_depth[deeper]
+                continue
             if i == 0:
                 blank = 0
             blank = min(blank, max_top_level_blank_lines if depth == 0 else max_nested_blank_lines)
@@ -1199,7 +1267,7 @@ class PipelineSplitter(object):
         # (index of the line, the lines to replace it with)
         self.candidates = []
         for i, line in enumerate(self.lines):
-            if not line.tokens or not line.starts_statement or line.is_comment:
+            if not line.tokens or not line.starts_statement or line.is_comment or line.verbatim:
                 continue
             if i + 1 < len(self.lines) and not self.lines[i + 1].starts_statement:
                 continue
@@ -1514,6 +1582,8 @@ class LineWrapper(object):
     def add_candidate(self, i, wrap):
         """Add a candidate to replace the line at index i with the lines wrap gives for its tokens."""
         line = self.lines[i]
+        if line.verbatim:
+            return
         tokens, comment = line.tokens, ""
         if tokens[-1].kind == COMMENT:
             comment = "  " + tokens[-1].text
@@ -2086,8 +2156,13 @@ def render_fixes(tokens, fixes):
 def fix_deprecated_syntax(code):
     """Replace the deprecated syntax in code that has a direct replacement (like fs{} for f{}), as long as
     the result compiles to the same Python (except for messages that show the changed lines)."""
-    tokens = tokenize(code)
+    formatter = Formatter(code)
+    tokens = formatter.tokens
     fixes = deprecated_syntax_fixes(tokens)
+    if fixes:
+        # (leaving the lines in # fmt: off regions and statements with # fmt: skip as they are)
+        formatter.find_statements()
+        fixes = [fix for fix in fixes if not any(formatter.lines[tokens[i].line].verbatim for i, _, _ in fix)]
     if not fixes:
         return code
     original_lines = code.split("\n")

@@ -2109,6 +2109,25 @@ def test_formatter() -> bool:
     assert format_code(longer_call) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five\n)\n"
     assert format_code(longer_call, line_length=200) == longer_call
     assert_raises(-> format_code(long_call, line_length=0), CoconutException)
+    # lines from a # fmt: off comment to a # fmt: on comment (or the end), and statements with # fmt: skip, are left as they are
+    for code, formatted in (
+        (
+            "x=1\n# fmt: off\nm = [1,0,\n     0,1]\ny  =  2\n\n\n\nz=f{}\n# fmt: on\nw=4\n",
+            "x = 1\n# fmt: off\nm = [1,0,\n     0,1]\ny  =  2\n\n\n\nz=f{}\n# fmt: on\nw = 4\n",
+        ),
+        ("#fmt:off\nx=1\ndef f( a ):\n    return a\ny=2\n", "#fmt:off\nx=1\ndef f( a ):\n    return a\ny=2\n"),
+        ("a=[1,2]  # fmt: skip\nb=[1,2]\nc = f(x,\n   y)  # fmt: skip\nd=f{}  # NOQA  # fmt: skip\n", "a=[1,2]  # fmt: skip\nb = [1, 2]\nc = f(x,\n   y)  # fmt: skip\nd=f{}  # NOQA  # fmt: skip\n"),
+        ("ys = xs|>map$(.+1)|>list  # fmt: skip\nzs = xs|>map$(.+1)|>list\n", "ys = xs|>map$(.+1)|>list  # fmt: skip\nzs = (\n    xs\n    |> map$(.+1)\n    |> list\n)\n"),
+        ("x = [\n    # fmt: off\n    1,0,\n    0,1,\n    # fmt: on\n    2,3,\n]\n", "x = [\n    # fmt: off\n    1,0,\n    0,1,\n    # fmt: on\n    2, 3,\n]\n"),
+        #  (statements still line up with the blocks they're in when those are re-indented)
+        (
+            "def f():\n  x=1\n  # fmt: off\n  m = [1,0,\n       0,1]\n  if  x:\n    y = 2\n  # fmt: on\n  return  m\n",
+            "def f():\n    x = 1\n    # fmt: off\n    m = [1,0,\n         0,1]\n    if  x:\n        y = 2\n    # fmt: on\n    return m\n",
+        ),
+    ):
+        assert format_code(code) == formatted, (code, format_code(code))
+        assert format_code(formatted) == formatted, (formatted, format_code(formatted))
+    assert format_code(long_call.rstrip("\n") + "  # fmt: skip\n", line_length=88) == long_call.rstrip("\n") + "  # fmt: skip\n"
     # code using syntax that can't be compiled for the running Python's target (like := on Python 3.7) can still be formatted
     from coconut.formatter import Verifier
     for target, code, formatted, changed in (

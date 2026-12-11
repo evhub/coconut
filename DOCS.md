@@ -722,6 +722,17 @@ The formatter doesn't otherwise wrap or join lines (and it can't split lines tha
 
 The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), and `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses. It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
 
+To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
+```coconut
+# fmt: off
+rotation = [
+    0, -1,
+    1,  0,
+]
+# fmt: on
+identity = [1,0,0,1]  # fmt: skip
+```
+
 The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and it's also available from Python as [`coconut.api.format_code`](#format_code).
 
 #### Language Server
