@@ -669,7 +669,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
         comma_loc = pattern_missing_comma_loc(original, open_index + 1, item_end)
         if comma_loc is not None:
             return "expected ',' between patterns", comma_loc
-    header_match = re.search(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d]\w*)?(?:\[[^\]]*\])?[ \t]*\Z", original[:open_index], re.U)
+    header_match = re.search(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", original[:open_index], re.U)
     if original[open_index] == "(" and header_match:
         # (a parameter and its type annotation without a ':' between them, as in 'def f(x int)' or 'def f(x list[int])')
         colon_match = re.match(
@@ -941,8 +941,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"class[ \t]*[\[(:]", stripped_line):
         return ("expected a class name after 'class'", False)
 
-    # a 'case def' without ':' after its name, as in 'case def f' followed by its cases
-    case_def_match = re.match(r"((?:(?:async|addpattern|copyclosure)[ \t]+)*case[ \t]+def[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", strip_comment(stripped_line), re.U)
+    # a 'case def' or 'case data' without ':' after its name, as in 'case def f' followed by its cases
+    case_def_match = re.match(r"((?:(?:async|addpattern|copyclosure)[ \t]+)*case[ \t]+(?:def|data)[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", strip_comment(stripped_line), re.U)
     if case_def_match:
         case_def_header = case_def_match.group(1)
         return ("expected ':' after '" + case_def_header + "'", line_start + full_line.index(case_def_header) + len(case_def_header), (case_def_header, case_def_header + ":"))
@@ -1092,6 +1092,23 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     final_match = re.match(r"final[ \t]+([^\W\d]\w*)[ \t]*\Z", line_before, re.U)
     if final_match and re.match(r"[^\s=:]", stripped_after):
         return ("expected '=' after 'final " + final_match.group(1) + "' (as in 'final " + final_match.group(1) + " = 1')", len(stripped_before))
+
+    # a value without '=' after 'global' or 'nonlocal' names, as in 'global x 1'
+    global_match = re.match(r"((?:global|nonlocal)[ \t]+[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+\Z", line_before, re.U)
+    if global_match and re.match(r"[\d(\[{" + strwrapper + "-]", stripped_after):
+        return ("expected '=' after '" + global_match.group(1) + "'", len(stripped_before))
+
+    # type parameters without ',' or ':' between them, as in 'def f[T U]' or 'class A[T int]', or with nothing after
+    #  a ':', as in 'class A[T: ]'
+    type_params_re = r"(?:(?:async|addpattern|copyclosure|match|case)[ \t]+)*(?:def|class|data|type)[ \t]+[^\W\d][\w.]*[ \t]*\[(?:[^\[\]]*,)?[ \t]*([^\W\d]\w*)"
+    type_param_match = re.match(type_params_re + r"[ \t]+\Z", line_before, re.U)
+    second_match = re.match(r"[^\W\d][\w.]*", stripped_after, re.U)
+    if type_param_match and second_match:
+        if second_match.group(0) in builtin_type_names:
+            return ("expected ':' between the type parameter '" + type_param_match.group(1) + "' and its bound", len(stripped_before))
+        return ("expected ',' between type parameters", len(stripped_before))
+    if re.match(type_params_re + r"[ \t]*:[ \t]*\Z", line_before, re.U) and re.match(r"[,\]]", stripped_after):
+        return ("expected a bound after ':' (as in '[T: int]')", len(stripped_before) - 1)
 
     # names without commas between them, as in 'global a b'
     if re.match(r"(?:global|nonlocal)[ \t]+[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]+\Z", line_before, re.U) and re.match(r"[^\W\d]", stripped_after, re.U):
@@ -1675,8 +1692,21 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     #  (late, since declarations from other languages, as in 'let x = 1', have better explanations)
     if re.match(r"[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]+[^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*[ \t]*\Z", line_before, re.U) and re.match(r"=(?![=>])", stripped_after):
         names_match = re.match(r"([^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+[^\W\d]", line_before, re.U)
-        if not any(word in hard_keywords + other_statement_words for word in re.findall(r"\w+", line_before, re.U)):
+        words = re.findall(r"\w+", line_before, re.U)
+        # (not when the last one is a type, as in 'x int = 1', which is missing the ':' of a type annotation)
+        if not any(word in hard_keywords + other_statement_words for word in words) and words[-1] not in builtin_type_names:
             return ("expected ',' between the names being assigned to", line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t")) + len(names_match.group(1)))
+
+    # a variable and its type annotation without a ':' between them, as in 'x List[str] = []'
+    annotation_match = re.match(r"([^\W\d]\w*)([ \t]+)([^\W\d][\w.]*)([ \t]*\[[^\]]*\])?[ \t]*=(?![=>])", strip_comment(strip_line(full_line)), re.U)
+    if (
+        annotation_match
+        and annotation_match.group(1) not in hard_keywords + other_statement_words + ("data", "match", "case", "operator")
+        and (annotation_match.group(4) or annotation_match.group(3) in builtin_type_names or annotation_match.group(3)[0].isupper())
+    ):
+        name_loc = line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t"))
+        name, annotation = annotation_match.group(1), annotation_match.group(3)
+        return ("expected ':' before the type annotation of '" + name + "'", name_loc + annotation_match.end(1), (name + annotation_match.group(2) + annotation, name + ": " + annotation))
 
     # two expressions with nothing between them, as in 'xs map$(f)'
     #  (last, since words from other languages, as in 'function f(x):', have better explanations)
