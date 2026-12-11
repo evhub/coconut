@@ -2138,7 +2138,19 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         # anything but 'case' blocks in a 'match' block
         header = enclosing_header(original, endpoint)
         if rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line) and header is not None and is_match_header(header[1]):
-            return ("expected 'case' (the 'match' block on line " + str(get_ln(header[0])) + " can only contain 'case' blocks)", True)
+            message = "expected 'case' (the 'match' block on line " + str(get_ln(header[0])) + " can only contain 'case' blocks"
+            # (a pattern and a value with no 'in' between them, as in 'match [x] xs:', which is more likely a 'match <pattern>
+            #  in <value>:' missing its 'in' than a 'match' of an implicit function application)
+            subject = re.match(r"match[ \t]+(.*?)[ \t]*:\Z", strip_comment(strip_line(header[1])))
+            if subject:
+                pattern_value = re.match(r"(.*[\w)\]}])[ \t]+([^\W\d][\w.]*)\Z", top_level_text(subject.group(1)), re.U)
+                if pattern_value and not re.search(r"[^\w\s.()\[\]{}`,]|[^\w.](?:is|in|not|and|or|if|else)\b", pattern_value.group(1), re.U):
+                    pattern = subject.group(1)[:pattern_value.end(1)]
+                    message += "; to match one pattern, put 'in' between the pattern and the value, as in 'match " + (
+                        "<pattern> in <value>:'" if any(c in pattern for c in indent_chars + strwrapper + unwrapper)
+                        else pattern + " in " + pattern_value.group(2) + ":'"
+                    )
+            return (message + ")", True)
 
         # 'case' blocks outside of a 'match' block
         #  (where the parser stops at the start of the 'case' block, expecting it to be an old-style 'case value:' block of

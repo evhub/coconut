@@ -708,6 +708,7 @@ duplicate type parameter 'T' (line 1)
         ("def f(n) =\n    if n == 0:\n        1\n    else:\n        n * f(n-1)", "an assignment function has to end with an expression for it to return, not an 'if' block (use a conditional expression, as in 'if cond then a else b', or 'def f(...):' with 'return') (line 2)"),
         ("class A:\n    def f(self, n) -> int =\n        while n:\n            n -= 1\nx = 1", "not a 'while' block (use 'def f(...):' with 'return') (line 3)"),
         ("def f(n):\n    if n:\n        return 1\n    else\n        return 2", "expected ':' (line 4)"),
+        ("xs = [1]\nmatch [x] xs:\n    print(x)", "can only contain 'case' blocks; to match one pattern, put 'in' between the pattern and the value, as in 'match [x] in xs:') (line 3)"),
         ("x = if y else 2", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("digits = unfold$(n => if n == 0 else (n % 10, n // 10))", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("sign = x => if x > 0: 1 else: -1", "a conditional expression uses 'then' rather than ':' (as in 'if cond then a else b', or 'a if cond else b')"),
