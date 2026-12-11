@@ -578,6 +578,10 @@ def juxtaposed_expressions_message(original, endpoint):
     elif brace_match and not name_match or brace_match and len(after) != len(stripped_after):
         second = brace_match.group(1) + "{...}"
         first_end = endpoint
+    elif re.search(r"[ \t\x0c]\.\Z", before) and after.startswith("["):
+        # (or after the '.' of an implicit partial that indexes, as in 'func$(args) .[0]')
+        second = ".[...]"
+        first_end = endpoint - 1
     else:
         # (or after the second one's call or index, as in '[s for s in xs if s Rect(w, w)]')
         open_index = opening_bracket(original, endpoint - 1) if before.endswith((")", "]")) else None
@@ -591,7 +595,10 @@ def juxtaposed_expressions_message(original, endpoint):
     if len(first_text) == first_end and not first_text.endswith(unwrapper) or first_text.endswith(("$", ".")):
         return None
     first = first_text[atom_start(first_text):]
-    if not first or first in juxtaposed_exclude_words or not re.match(r"[\w(\[{" + strwrapper + "]", first, re.U):
+    # (an implicit partial, as in '.method(args)' in 'x |> .method(args) f$(y)', counts as an expression)
+    if first.startswith(".") and re.match(r"\.(?:[^\W\d]|\[)", first, re.U) and re.search(r"(?:[(\[{,=]|\|\*{0,2}>|<\*{0,2}\||\.\.\*{0,2}>|<\*{0,2}\.\.)[ \t\x0c]*\Z", first_text[:-len(first)]):
+        pass
+    elif not first or first in juxtaposed_exclude_words or not re.match(r"[\w(\[{" + strwrapper + "]", first, re.U):
         # ('print x(y)' is more likely Python 2's print statement than a missing operator)
         if first == "print" and re.match(r"(?:^|[\n\x0c;:]|" + openindent + r"|" + closeindent + r")[ \t]*\Z", first_text[:-len(first)]):
             return "expected '(' after 'print' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')", len(first_text)
