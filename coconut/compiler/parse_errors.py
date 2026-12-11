@@ -31,6 +31,7 @@ from coconut.constants import (
     closeindent,
     strwrapper,
     unwrapper,
+    reserved_vars,
 )
 from coconut.compiler.util import lineno
 
@@ -110,6 +111,8 @@ hard_keywords = (
 hard_keyword_at_end_re = re.compile(r"(?:^|[(,]|[^\w.])(" + "|".join(hard_keywords) + r")[ \t]*\Z", re.U)
 hard_keyword_assign_re = re.compile(r"(" + "|".join(hard_keywords) + r")[ \t]*=(?!=)")
 doubled_keyword_re = re.compile(r"(?<![\w.])(" + "|".join(k for k in hard_keywords if k != "not") + r")[ \t]+(\1)\b", re.U)
+# a ':' typed twice, as in 'else: :' (which, in a slice, as in 'xs[: :2]', is fine)
+doubled_colon_re = re.compile(r"(?<![:=<>!])(:)[ \t]+(:)(?![:=])")
 # a name typed twice in a definition, as in 'class A A:' or 'def MyClass MyClass.method(self):'
 doubled_def_name_re = re.compile(r"(?<![\w.])(?:def|class|data)[ \t]+([^\W\d]\w*)[ \t]+(\1)\b", re.U)
 # operators that can't appear twice in a row (unlike '-' in '- -x', ':' in 'xs[: :2]', '->' in 'a -> -> b', or '.' in
@@ -950,11 +953,40 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     #  (or an operator typed twice, as in 'PI * * r ** 2' or 'self. .x', though not the dots of 'from . . import x')
     if not doubled_match and not re.match(r"from\b", strip_line(full_line)):
         doubled_match = doubled_op_re.search(strip_comment(full_line))
+    if not doubled_match:
+        for colon_match in doubled_colon_re.finditer(strip_comment(full_line)):
+            open_index = unclosed_bracket(original, line_start + colon_match.start())
+            if open_index is None or original[open_index] != "[":
+                doubled_match = colon_match
+                break
     if doubled_match:
         return (
             "'" + doubled_match.group(1) + "' appears twice in a row",
             line_start + doubled_match.start(2),
             (doubled_match.string[doubled_match.start(1):doubled_match.end(2)], doubled_match.group(1)),
+        )
+
+    # a statement lambda as an argument in implicit function application, as in 'print def(x) => x'
+    lambda_arg_match = re.search(
+        r"(?:^|[^\w.])([^\W\d]\w*)[ \t]+def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:->[^=]*)?=>",
+        strip_comment(full_line),
+        re.U,
+    )
+    if lambda_arg_match and lambda_arg_match.group(1) not in hard_keywords + reserved_vars:
+        return ("statement lambdas can't be arguments in implicit function application (use '" + lambda_arg_match.group(1) + "(...)' instead)", False)
+
+    # 'def' after the function's name, as in 'plus1 def(x) = x + 1'
+    swapped_def_match = re.match(r"([^\W\d]\w*)([ \t]+)def[ \t]*\(", strip_line(full_line), re.U)
+    if (
+        swapped_def_match
+        and swapped_def_match.group(1) not in hard_keywords + reserved_vars
+        and line_loc_of(original, endpoint) is not None
+    ):
+        name = swapped_def_match.group(1)
+        return (
+            "'def' goes before the function's name (as in 'def " + name + "(...)')",
+            line_loc_of(original, endpoint),
+            (swapped_def_match.group(0), "def " + name + "("),
         )
 
     # an assignment function definition without 'def', as in 'f(x, /) = x' or 'f(x: int) = x'

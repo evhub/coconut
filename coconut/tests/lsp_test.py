@@ -331,6 +331,7 @@ def test_suggested_fix_code_actions(client, project):
         ("then_fix.coco", "sign = x => if x > 0: 1 else: -1\n", "sign = x => if x > 0 then 1 else -1\n"),
         ("doubled_name_fix.coco", "class Point Point:\n    pass\n", "class Point:\n    pass\n"),
         ("self_fix.coco", "class A:\n    def __init__(self, x):\n        .x = x\n", "class A:\n    def __init__(self, x):\n        self.x = x\n"),
+        ("swapped_def_fix.coco", "plus1 def(x) = x + 1\n", "def plus1(x) = x + 1\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
