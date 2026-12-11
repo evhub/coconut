@@ -439,6 +439,64 @@ other_language_match_re = re.compile(r"(case[ \t]+(.+?)[ \t]+of|match[ \t]+(.+?)
 other_language_lambda_re = re.compile(r"(?:^|[^\w.])((?:fun|fn)[ \t]+((?:[^\W\d]\w*[ \t]+)*[^\W\d]\w*)[ \t]*(?:->|=>))", re.U)
 
 
+def python2_message(original, endpoint):
+    """Get (message, where it points[, suggestion]) for Python 2 syntax that Python 3 removed at endpoint, like
+    'lambda (x, y): x + y' or the 'ur' prefix of 'ur"..."', or None."""
+    before, after = original[:endpoint], original[endpoint:]
+    # a string prefix with 'u' and other letters, as in 'ur"..."' (which parses as the name 'u' next to 'r"..."')
+    prefix_before = re.search(r"(?<![\w.])([A-Za-z]+)\Z", before)
+    prefix_after = re.match(r"([A-Za-z]*)" + strwrapper, after)
+    if prefix_before and prefix_after:
+        prefix = prefix_before.group(1) + prefix_after.group(1)
+        if len(prefix) > 1 and "u" in prefix.lower():
+            new_prefix = prefix.replace("u", "").replace("U", "")
+            return (
+                "'u' can't be combined with other string prefixes (use '" + new_prefix + "' instead of '" + prefix + "')",
+                endpoint - len(prefix_before.group(1)),
+                (prefix, new_prefix),
+            )
+    # Python 2's tuple parameters in a lambda, as in 'lambda (x, y): x + y'
+    lambda_match = re.search(r"(?:^|[^\w.])(lambda[ \t\x0c]+)((?:[^\W\d]\w*[ \t\x0c]*,[ \t\x0c]*)*)\Z", before, re.U)
+    if lambda_match and after.startswith("("):
+        depth = 0
+        close_index = None
+        for i, c in enumerate(after):
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if depth == 0:
+                    close_index = i
+                    break
+            elif c == "\n":
+                break
+        colon_match = None
+        if close_index is not None:
+            colon_match = re.match(r"((?:[ \t\x0c]*,[ \t\x0c]*[^\W\d]\w*)*)[ \t\x0c]*:(?!=)", after[close_index + 1:], re.U)
+        single_param_match = re.match(r"\([ \t\x0c]*([^\W\d]\w*)[ \t\x0c]*\)\Z", after[:close_index + 1], re.U) if colon_match else None
+        if single_param_match:
+            return (
+                "lambda parameters can't be in parentheses (use 'lambda " + single_param_match.group(1) + ": ...')",
+                endpoint,
+                (single_param_match.group(0), single_param_match.group(1)),
+            )
+        if colon_match:
+            params = lambda_match.group(2) + after[:close_index + 1] + colon_match.group(1)
+            message = (
+                "lambdas can't unpack their parameters, as in Python 2's 'lambda (x, y): ...' (to unpack a tuple argument, use a"
+                + " pattern-matching lambda, as in 'def ((x, y)) => ...')"
+            )
+            loc = endpoint - len(lambda_match.group(1)) - len(lambda_match.group(2))
+            if any(c in params for c in indent_chars + strwrapper + unwrapper + "\x0c"):
+                return (message, loc)
+            return (
+                message,
+                loc,
+                (lambda_match.group(1) + params + after[close_index + 1 + len(colon_match.group(1)):close_index + 1 + colon_match.end()], "def (" + params + ") =>"),
+            )
+    return None
+
+
 def other_language_message(original, endpoint):
     """Get (message, whether it's about the line or where it points[, suggestion]) for syntax from other languages on
     the line containing endpoint, like Haskell's 'case x of' or OCaml's 'match x with' (or on the line before it),
@@ -1188,6 +1246,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # syntax from other languages, as in Haskell's 'case x of', OCaml's 'fun x -> x', or '// comment'
     message = other_language_message(original, endpoint)
+    if message is not None:
+        return message
+
+    # Python 2 syntax that Python 3 removed, as in 'lambda (x, y): x + y' or 'ur"..."'
+    message = python2_message(original, endpoint)
     if message is not None:
         return message
 
