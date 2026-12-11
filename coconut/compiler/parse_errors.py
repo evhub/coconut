@@ -772,7 +772,7 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
         original[open_index] == "("
         and re.match(r"=(?!=)", stripped_after)
         and name_match
-        and re.match(r"[ \t\x0c]*[^\W\d]\w*[ \t\x0c]*=(?!=)[^\n]*[^\s=]", original[item_start:endpoint], re.U)
+        and re.match(r"[ \t\x0c]*[^\W\d]\w*[ \t\x0c]*=(?![=>])[^\n]*[^\s=]", original[item_start:endpoint], re.U)
     ):
         # (the parser stops after the second argument's name)
         return "expected ',' between keyword arguments", len(original[:name_match.start()].rstrip(" \t\x0c"))
@@ -1007,6 +1007,33 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             "'def' goes before the function's name (as in 'def " + name + "(...)')",
             line_loc_of(original, endpoint),
             (swapped_def_match.group(0), "def " + name + swapped_def_match.group(3)),
+        )
+
+    # an assignment in the body of a lambda that isn't a statement lambda, as in 'map$(x => y = 1/x; y * 2)'
+    #  (or an augmented assignment, as in 'x => total += x', where the parser stops after the '+')
+    augmented_ops = r"\*\*|//|<<|>>|[-+*/%@&|^]"
+    lambda_assign_match = re.search(
+        r"(\([^()]*\)|[^\W\d]\w*)[ \t]*=>[ \t\x0c]*([^\W\d]\w*)[ \t]*(" + augmented_ops + r")?\Z",
+        before,
+        re.U,
+    )
+    assign_op_match = re.match(r"(" + augmented_ops + r")?=(?![=>])", stripped_after)
+    if (
+        lambda_assign_match
+        and assign_op_match
+        and not (lambda_assign_match.group(3) and assign_op_match.group(1))
+        and not re.search(r"(?<![\w.])def[ \t]*\Z", before[:lambda_assign_match.start(1)])
+    ):
+        params = lambda_assign_match.group(1)
+        if not params.startswith("("):
+            params = "(" + params + ")"
+        assignment = lambda_assign_match.group(2) + " " + (lambda_assign_match.group(3) or assign_op_match.group(1) or "") + "="
+        arrow_end = before.index("=>", lambda_assign_match.end(1)) + 2
+        return (
+            "only statement lambdas can have statements like '" + assignment + " ...' in their body (as in 'def " + params
+            + " => " + assignment + " ...; ...', with a ';' after each statement but the last)",
+            lambda_assign_match.start(1),
+            (original[lambda_assign_match.start(1):arrow_end], "def " + params + " =>"),
         )
 
     # an assignment function definition without 'def', as in 'f(x, /) = x' or 'f(x: int) = x'

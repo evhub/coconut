@@ -703,6 +703,8 @@ duplicate type parameter 'T' (line 1)
         ("lazy lazy from json import loads", "'lazy' appears twice in a row"),
         ("match xs:\n    case [x] :: rest rest:\n        pass", "'rest' appears twice in a row (line 2)"),
         ("first def[T](xs: list[T]) -> T = xs[0]", "'def' goes before the function's name (as in 'def first(...)')"),
+        ("M = L |> map$(x => y = 1/x; y * 2)", "only statement lambdas can have statements like 'y = ...' in their body (as in 'def (x) => y = ...; ...', with a ';' after each statement but the last)"),
+        ("L |> map$(x => total += x) |> list", "only statement lambdas can have statements like 'total += ...' in their body"),
         ("x = if y else 2", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("digits = unfold$(n => if n == 0 else (n % 10, n // 10))", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("sign = x => if x > 0: 1 else: -1", "a conditional expression uses 'then' rather than ':' (as in 'if cond then a else b', or 'a if cond else b')"),
@@ -1927,6 +1929,8 @@ def f[T](x):
         ("a = b = 1\nxs = [\n    a\n    b\n]\n", ("a", "a,")),
         ("x = 1\nxs = [\n    2\n    x\n]\n", ("2", "2,")),
         ('b = 1\nxs = [\n    "a"\n    b,\n]\n', ('"a"', '"a",')),
+        #  (where, in a statement lambda, it's a ';' that's missing)
+        ("L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x\n    y * 2)\n", ("x", "x;")),
     ):
         with collect_warnings() as collected:
             parse(deprecated_code)

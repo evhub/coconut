@@ -207,6 +207,8 @@ from coconut.compiler.grammar import (
 )
 from coconut.compiler.parse_errors import (
     diagnose_parse_error,
+    unclosed_bracket,
+    top_level_text,
     get_ln_func,
     c_conditional_re,
     c_conditional_message,
@@ -8529,19 +8531,29 @@ async with {iter_item} as {temp_var}:
             return
         first = self.reformat(original[loc:item_end], ignore_errors=True)
         what = "'" + first + "'" if "\n" not in first and len(first) <= 40 else "it"
+        message = (
+            "found implicit coefficient syntax across lines"
+            if first_is_num else
+            "found implicit function application across lines"
+        )
+        does = ("multiplies " + what + " by" if first_is_num else "calls " + what + " with") + " what's on the next line"
+        # (in a statement lambda, as in 'def (x) =>' followed by 'y = 1/x' and 'y * 2' on separate lines in brackets,
+        #  it's the ';' that ends each statement that's missing)
+        open_index = unclosed_bracket(original, loc)
+        if open_index is not None and re.search(r"(?<![\w.])def\b[^\n\x0c]*=>", top_level_text(original[open_index + 1:loc]), re.U):
+            message += " in a statement lambda (which " + does + "; to end the statement there, add a ';' after " + what + ")"
+            sep = ";"
+        else:
+            message += " (which " + does + "; if they're separate items, add a ',' after " + what + ")"
+            sep = ","
         self.strict_err_or_warn(
-            (
-                "found implicit coefficient syntax across lines (which multiplies " + what + " by"
-                if first_is_num else
-                "found implicit function application across lines (which calls " + what + " with"
-            )
-            + " what's on the next line; if they're separate items, add a ',' after " + what + ")",
+            message,
             original,
             loc,
             endpoint=item_end,
             noqa_able=True,
-            # (fixed by adding the ',', unless the first item spans lines, which reformatting doesn't keep the indentation of)
-            suggestion=(first, first + ",") if "\n" not in first else None,
+            # (fixed by adding the separator, unless the first item spans lines, which reformatting doesn't keep the indentation of)
+            suggestion=(first, first + sep) if "\n" not in first else None,
         )
 
     def keyword_funcdef_handle(self, tokens):
