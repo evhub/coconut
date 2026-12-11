@@ -8993,8 +8993,8 @@ else:
 # CHECKING HANDLERS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True, suggestion=None):
-        """Check that syntax meets --strict requirements."""
+    def check_strict(self, name, original, loc, tokens=(None,), only_warn=False, always_warn=False, noqa_able=True, suggestion=None, endpoint=None):
+        """Check that syntax meets --strict requirements (pointing at original[loc:endpoint], if endpoint is given)."""
         self.internal_assert(len(tokens) == 1, original, loc, "invalid " + name + " tokens", tokens)
         if noqa_able and self.has_noqa_comment(original, loc):
             return tokens[0]
@@ -9002,6 +9002,8 @@ else:
         if noqa_able:
             message += " (add '# NOQA' to suppress)"
         kwargs = {"suggestion": suggestion}
+        if endpoint is not None:
+            kwargs["endpoint"] = endpoint
         if self.strict:
             if only_warn:
                 if not always_warn:
@@ -9036,11 +9038,20 @@ else:
             loc,
             tokens,
             suggestion=(tokens[0], "==" + tokens[0]),
+            endpoint=loc + len(tokens[0]),
         )
 
     def match_check_equals_check(self, original, loc, tokens):
         """Check for old-style =item in pattern-matching (dropping the '=', but keeping the error in --strict mode)."""
-        checked = self.check_strict("deprecated equality-checking '=...' pattern; use '==...' instead", original, loc, tokens, always_warn=True, suggestion=("=", "=="))
+        checked = self.check_strict(
+            "deprecated equality-checking '=...' pattern; use '==...' instead",
+            original,
+            loc,
+            tokens,
+            always_warn=True,
+            suggestion=("=", "=="),
+            endpoint=loc + len(tokens[0]),
+        )
         return "" if checked == tokens[0] else checked
 
     def partial_op_item_handle(self, original, loc, tokens):
