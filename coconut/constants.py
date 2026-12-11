@@ -412,6 +412,20 @@ pipe_into_call_builtin_min_args = {
     "flatten": 1,
     "reiterable": 1,
     "consume": 1,
+    "print": 1,
+    "str": 1,
+    "repr": 1,
+    "bytes": 1,
+    "int": 1,
+    "float": 1,
+    "bool": 1,
+    "dict": 1,
+    "abs": 1,
+    "round": 1,
+    "next": 1,
+    "iter": 1,
+    "zip": 1,
+    "range": 1,
 }
 justify_len = 79  # ideal line length
 

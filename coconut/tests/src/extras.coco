@@ -1877,6 +1877,9 @@ def f[T](x):
     ]
     assert "use partial application ('sorted$(key=abs)')" in pipe_into_call_warnings("xs = [1]\nys = xs |> sorted(key=abs)")[0]
     assert "use partial application ('reduce$((+))')" in pipe_into_call_warnings("xs = [[1]]\nys = xs |> reduce((+))")[0]
+    # (including built-ins that never return functions, which can't be piped into whatever their arguments)
+    assert "leave off the parentheses ('print')" in pipe_into_call_warnings("x = 1\nx |> print()")[0]
+    assert "use partial application ('int$(base=16)')" in pipe_into_call_warnings("s = '1f'\nn = s |> int(base=16)")[0]
     assert len(pipe_into_call_warnings("xs = [1]\nys = xs |> map(str) |> filter(bool) |> map(int) |> list")) == 3
     # (with the replacements that fix them, which for calls on several lines just add the '$')
     with collect_warnings() as collected:
@@ -1888,6 +1891,7 @@ def f[T](x):
         "xs = [1]\nys = xs |?> map(str)",
         "xs = [1]\nys = xs |> takewhile(bool)",
         "xs = [1]\nys = xs |> map(\n    str,\n)",
+        "x = 1\nprint() <| x",
     ):
         assert len(pipe_into_call_warnings(piping)) == 1, piping
     for not_piping in (
