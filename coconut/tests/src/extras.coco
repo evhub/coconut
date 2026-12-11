@@ -540,6 +540,14 @@ duplicate type parameter 'T' (line 1)
         ("match x:\n    case Node(l r):\n        pass", "expected ',' between patterns (line 2)"),
         ("match x:\n    case a b c:\n        pass", "expected ',' between patterns (line 2)"),
         ("case def f:\n    case(x y) = x", "expected ',' between patterns (line 2)"),
+        ("def factorial(n: int) -> int ...", "expected '=' or ':' after the return type annotation"),
+        ("for x, y  zip(a, b):\n    pass", "expected 'in' after 'for x, y'"),
+        ("x = [n for n  tail if n]", "expected 'in' after 'for n'"),
+        ("f = def (c: str) -> None  print(c)", "expected '=>' after the statement lambda's return type annotation"),
+        ("f = def (c: str)  None => print(c)", "expected '->' before the return type annotation"),
+        ("f = def (c)  print(c)", "expected '=>' after the statement lambda's parameters"),
+        ("x = ( := b := 1)", "expected a name before ':='"),
+        ("MyClass.my_method(self):\n    pass", "expected 'def' before 'MyClass.my_method' to define a function"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on

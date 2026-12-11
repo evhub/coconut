@@ -864,10 +864,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected an expression before ','", comma_loc)
 
     # a function definition without 'def', as in 'f(x):' followed by an indented block
-    def_match = re.match(r"([^\W\d]\w*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", strip_comment(strip_line(full_line)), re.U)
+    def_match = re.match(r"([^\W\d][\w.]*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", strip_comment(strip_line(full_line)), re.U)
     if (
         def_match
-        and not def_match.group(1) in non_expr_keywords
+        and not def_match.group(1).split(".")[0] in non_expr_keywords
         # (with type parameters, it could be a class instead, as in 'A[T](B):', unless it has a return type annotation)
         and (not def_match.group(2) or def_match.group(3) or not def_match.group(1)[0].isupper())
         and continued_on_next_line_re.match(original[line_end:])
@@ -906,6 +906,42 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         and not stripped_after.startswith("->")
     ):
         return ("expected '=' or ':' after the function's parameters", len(stripped_before))
+
+    # a return type annotation with no '=' or ':' after it, as in 'def f(x) -> int ...'
+    if (
+        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]+\Z", line_before, re.U)
+        and re.match(r"\.\.\.|[^\s=:{\[.]", stripped_after)
+    ):
+        return ("expected '=' or ':' after the return type annotation", len(stripped_before))
+
+    # a statement lambda without '=>', as in 'def (x) print(x)', or without '->' before its return type annotation, as
+    #  in 'def (x) int => x'
+    #  (but not at the start of a statement, where it's an operator function definition, as in 'def (x) <+> (y) = ...')
+    lambda_match = re.search(r"(?:[=(\[{,:]|=>|[^\w.](?:return|yield|in|else|and|or|not))[ \t\x0c]*def[ \t]*\((?:[^()]|\([^()]*\))*\)", full_line, re.U)
+    if lambda_match and line_start + lambda_match.end() <= endpoint:
+        rest = full_line[lambda_match.end():]
+        stripped_rest = rest.lstrip(" \t\x0c")
+        if stripped_rest.startswith("->"):
+            type_match = re.match(r"->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]*", stripped_rest, re.U)
+            if type_match and not stripped_rest[type_match.end():].startswith("=>") and re.match(r"[^\s=:]", stripped_rest[type_match.end():]):
+                return ("expected '=>' after the statement lambda's return type annotation", line_start + lambda_match.end() + len(rest) - len(stripped_rest) + len(type_match.group(0).rstrip(" \t")))
+        elif stripped_rest.startswith("=>") or not re.match(r"[^\s=:]", stripped_rest):
+            pass
+        elif rest != stripped_rest:
+            return_type_match = re.match(r"([^\W\d][\w.]*)(?:\[[^\]]*\])?[ \t]*=>", stripped_rest, re.U)
+            if return_type_match:
+                return_type = return_type_match.group(1)
+                return ("expected '->' before the return type annotation", line_start + lambda_match.end() + len(rest) - len(stripped_rest), (return_type, "-> " + return_type))
+            return ("expected '=>' after the statement lambda's parameters", line_start + lambda_match.end())
+
+    # a 'for' without 'in', as in 'for x xs:'
+    for_match = re.search(r"(?:^|[^\w.])for[ \t]+([^\W\d]\w*(?:[ \t]*,[ \t]*[^\W\d]\w*)*)[ \t]+\Z", before, re.U)
+    if for_match and not re.match(r"in\b", stripped_after) and re.match(r"[\w(\[{" + strwrapper + "]", stripped_after, re.U) and not re.match(r"(?:" + "|".join(hard_keywords) + r")\b", stripped_after):
+        return ("expected 'in' after 'for " + for_match.group(1) + "'", len(stripped_before))
+
+    # an assignment expression without a name, as in '( := 1)'
+    if stripped_after.startswith(":=") and re.search(r"[(\[{,][ \t\x0c]*\Z", stripped_before):
+        return ("expected a name before ':='", len(original) - len(stripped_after))
 
     # an infix call without a function, as in 'a `` b'
     if stripped_before.endswith("`") and stripped_after.startswith("`"):
