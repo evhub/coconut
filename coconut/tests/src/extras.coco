@@ -705,6 +705,8 @@ duplicate type parameter 'T' (line 1)
         ("first def[T](xs: list[T]) -> T = xs[0]", "'def' goes before the function's name (as in 'def first(...)')"),
         ("M = L |> map$(x => y = 1/x; y * 2)", "only statement lambdas can have statements like 'y = ...' in their body (as in 'def (x) => y = ...; ...', with a ';' after each statement but the last)"),
         ("L |> map$(x => total += x) |> list", "only statement lambdas can have statements like 'total += ...' in their body"),
+        ("def f(n) =\n    if n == 0:\n        1\n    else:\n        n * f(n-1)", "an assignment function has to end with an expression for it to return, not an 'if' block (use a conditional expression, as in 'if cond then a else b', or 'def f(...):' with 'return') (line 2)"),
+        ("class A:\n    def f(self, n) -> int =\n        while n:\n            n -= 1\nx = 1", "not a 'while' block (use 'def f(...):' with 'return') (line 3)"),
         ("x = if y else 2", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("digits = unfold$(n => if n == 0 else (n % 10, n // 10))", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("sign = x => if x > 0: 1 else: -1", "a conditional expression uses 'then' rather than ':' (as in 'if cond then a else b', or 'a if cond else b')"),
@@ -1970,8 +1972,8 @@ def f[T](x):
     # the line number shouldn't point past the end of the source
     with collect_warnings():
         trailing_err = error_of("def f(x) =\n    match x:\n        case 1: 1\n")
-    assert "(line 3)" in str(trailing_err), str(trailing_err)
-    assert trailing_err.line == 2, trailing_err.location
+    assert "goes on the 'def' line, as a match expression (as in 'def f(...) = match ...:') (line 2)" in str(trailing_err), str(trailing_err)
+    assert trailing_err.line == 1, trailing_err.location
     # (including at the end of a block that's missing)
     assert "(line 1)" in str(error_of("def f():\n")), str(error_of("def f():\n"))
     assert "(line 2)" in str(error_of("y = 2\ndef f(x) =\n")), str(error_of("y = 2\ndef f(x) =\n"))

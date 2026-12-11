@@ -80,6 +80,8 @@ operand_keyword_before_colon_re = re.compile(
 # what can't start an expression (so an operator right before it is missing its operand)
 # the start of a function or data definition's parameters, up to its '('
 def_header_re = re.compile(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", re.U)
+# the header of an assignment function, as in 'def f(n) =' (with its body on the lines after it)
+assign_def_header_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|yield)[ \t]+)*def[ \t]+([^\W\d]\w*)[^\n]*[^=<>!:]=\Z", re.U)
 
 no_operand_re = re.compile(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
 
@@ -1035,6 +1037,45 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             lambda_assign_match.start(1),
             (original[lambda_assign_match.start(1):arrow_end], "def " + params + " =>"),
         )
+
+    # an assignment function that ends with a block, as in 'def f(n) =' followed by 'if n == 0:' and 'else:' blocks,
+    #  rather than with an expression for it to return (where the parser stops at the end of the function)
+    if re.match(r"[ \t\n]*(?:" + closeindent + r"|\Z)", after):
+        last_loc = len(before.rstrip(" \t\n" + closeindent)) - 1
+        child = None
+        header = enclosing_header(original, last_loc) if last_loc >= 0 else None
+        while header is not None and not assign_def_header_re.match(strip_comment(strip_line(header[1]))):
+            child = header
+            header = enclosing_header(original, header[0])
+        block_match = re.match(r"(if|elif|else|for|while|with|try|except|finally|match)\b", strip_line(child[1])) if header is not None and child is not None else None
+        #  (pointing at where the statement starts, as in its 'if', rather than at its last clause, as in its 'else')
+        if block_match and block_match.group(1) in ("elif", "else", "except", "finally"):
+            child_indent = indentation_of(child[1])
+            for start, line in previous_lines(original, child[0]):
+                if indentation_of(line) < child_indent:
+                    break
+                if indentation_of(line) == child_indent:
+                    child = start, line
+                    block_match = re.match(r"(if|elif|else|for|while|with|try|except|finally|match)\b", strip_line(line))
+                    if not block_match or block_match.group(1) not in ("elif", "else", "except", "finally"):
+                        break
+        if block_match:
+            name = assign_def_header_re.match(strip_comment(strip_line(header[1]))).group(1)
+            child_loc = child[0] + len(child[1]) - len(strip_line(child[1]))
+            if block_match.group(1) == "match":
+                return (
+                    "an assignment function has to end with an expression for it to return, so a 'match' at its end goes on"
+                    + " the 'def' line, as a match expression (as in 'def " + name + "(...) = match ...:')",
+                    child_loc,
+                )
+            kwd = block_match.group(1)
+            return (
+                "an assignment function has to end with an expression for it to return, not " + ("an '" if kwd == "if" else "a '")
+                + kwd + "' block (use "
+                + ("a conditional expression, as in 'if cond then a else b', or " if kwd == "if" else "")
+                + "'def " + name + "(...):' with 'return')",
+                child_loc,
+            )
 
     # an assignment function definition without 'def', as in 'f(x, /) = x' or 'f(x: int) = x'
     assign_def_message = missing_assign_def_message(original, endpoint)
