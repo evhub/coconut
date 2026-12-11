@@ -315,7 +315,8 @@ duplicate type parameter 'T' (line 1)
 
     assert_raises(-> parse_with_state('''f"""{
 }"""'''), CoconutSyntaxError, err_has="parsing failed for format string expression")
-    assert_raises(-> parse_with_state("if a = b: pass"), CoconutParseError, err_has="misplaced assignment")
+    assert_raises(-> parse_with_state("if a = b: pass"), CoconutParseError, err_has="use '==' to check for equality in a condition")
+    assert_raises(-> parse_with_state("lambda: x = 1"), CoconutParseError, err_has="misplaced assignment")
     assert_raises(-> parse_with_state("while a == b"), CoconutParseError, err_has="expected ':'")
     # (Python 3 doesn't allow integers like 0777, but does allow 00 and floats like 0777.5)
     assert_raises(-> parse_with_state("x = 0777"), CoconutSyntaxError, err_has="leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')")
@@ -337,6 +338,8 @@ duplicate type parameter 'T' (line 1)
         ("match x:\n    case 1\n        pass", "expected ':'"),
         ("x = 1 if y", "expected 'else' in conditional expression"),
         ("x = (1 if y)", "expected 'else' in conditional expression"),
+        ("if x = 1:\n    pass", "use '==' to check for equality in a condition (or ':=' to assign a value and check it)"),
+        ("while x = next(it):\n    pass", "use '==' to check for equality in a condition"),
         ("f(a, 1 if y, b)", "expected 'else' in conditional expression"),
         ("xs = [1 if y]", "expected 'else' in conditional expression"),
         ("def f(x):\nreturn x", "expected an indented block after 'def' on line 1"),

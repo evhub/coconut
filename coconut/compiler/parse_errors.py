@@ -492,6 +492,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if kwd_match:
         return ("'" + kwd_match.group(1) + "' is a keyword, so it can't be used as a name", False)
 
+    # '=' in a condition, as in 'if x = 1:'
+    if (
+        block_keyword_of(full_line) in ("if", "elif", "while")
+        and re.match(r"=(?!=)", stripped_after)
+        and not re.search(r"[=!<>:+\-*/%&|^@~.]\Z", stripped_before)
+    ):
+        return ("use '==' to check for equality in a condition (or ':=' to assign a value and check it)", False)
+
     # operators from other languages
     if stripped_before.endswith("&") and after.startswith("&"):
         return ("use 'and' instead of '&&'", False, ("&&", "and"))
