@@ -429,6 +429,15 @@ def enclosing_method_self(original, loc):
     return None
 
 
+# builtin classes whose class patterns match the whole object with one positional argument, as in 'int(n)'
+self_matching_classes = ("bool", "bytearray", "bytes", "dict", "float", "frozenset", "int", "list", "set", "str", "tuple")
+
+
+def class_instance_pattern(cls, name):
+    """A pattern that matches an instance of the class cls and calls it name, as in 'int(n)' or 'Point() as p'."""
+    return cls + "(" + name + ")" if cls in self_matching_classes else cls + "() as " + name
+
+
 def placeholder_lambda_arg(original, loc):
     """If the '_' at loc is in an argument of a partial application that uses it in an expression, as in Scala's
     'map$(_ * 2)', where an implicit lambda ('=> _ * 2') was likely meant, get that argument, or else None."""
@@ -1422,6 +1431,34 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     message = python2_message(original, endpoint)
     if message is not None:
         return message
+
+    # case patterns from other languages: a type and a name, as in 'case int n:', a type annotation, as in
+    #  'case n: int:', and a 'when' guard, as in 'case n when n > 0:'
+    case_line = strip_comment(strip_line(original[line_bounds(original, endpoint)[0]:line_bounds(original, endpoint)[1]])).rstrip()
+    case_match = re.match(r"case[ \t]+(.*):\Z", case_line)
+    if case_match:
+        pattern = case_match.group(1)
+        typed_match = re.match(r"([^\W\d][\w.]*)[ \t]+([^\W\d]\w*)[ \t]*\Z", pattern, re.U)
+        if typed_match and typed_match.group(2) not in hard_keywords + ("is", "as", "in") and typed_match.group(1) not in hard_keywords:
+            cls, name = typed_match.groups()
+            instance_pattern = class_instance_pattern(cls, name)
+            return (
+                "use '" + instance_pattern + "' to match an instance of '" + cls + "' and call it '" + name + "'",
+                False,
+                (typed_match.group(0), instance_pattern),
+            )
+        annotated_match = re.match(r"([^\W\d]\w*)[ \t]*:[ \t]*([^\W\d][\w.]*)[ \t]*\Z", pattern, re.U)
+        if annotated_match:
+            name, cls = annotated_match.groups()
+            instance_pattern = class_instance_pattern(cls, name)
+            return (
+                "patterns can't have type annotations (use '" + instance_pattern + "' to match an instance of '" + cls + "' and call it '" + name + "')",
+                False,
+                (annotated_match.group(0), instance_pattern),
+            )
+        when_match = re.search(r"[ \t]when[ \t]", top_level_text(pattern))
+        if when_match:
+            return ("use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:')", False, ("when", "if"))
 
     # a '?' placeholder in a normal call, as in 'f(?, 1)', rather than in partial application
     if re.match(r"\?[ \t\x0c]*[,)]", original[endpoint:]):
@@ -2720,6 +2757,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         # anything but 'case' blocks in a 'match' block
         header = enclosing_header(original, endpoint)
         if rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line) and header is not None and is_match_header(header[1]):
+            # (a 'default:' case, as in a 'switch' statement from other languages)
+            if re.match(r"default[ \t]*:", rest_of_line):
+                return ("use 'case _:' instead of 'default:' (the 'match' block on line " + str(get_ln(header[0])) + " can only contain 'case' blocks)", True, ("default", "case _"))
             message = "expected 'case' (the 'match' block on line " + str(get_ln(header[0])) + " can only contain 'case' blocks"
             # (a pattern and a value with no 'in' between them, as in 'match [x] xs:', which is more likely a 'match <pattern>
             #  in <value>:' missing its 'in' than a 'match' of an implicit function application)
