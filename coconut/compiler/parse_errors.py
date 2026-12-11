@@ -876,6 +876,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected an expression before '**'", len(original) - len(stripped_after))
             return ("expected an expression between '" + prev_op + "' and '**'", len(original) - len(stripped_after))
 
+    # a keyword argument without a name, as in 'f(a=1, =2)'
+    if re.match(r"=(?![=>])", stripped_after) and re.search(r"[(,][ \t\x0c]*\Z", stripped_before):
+        open_index = unclosed_bracket(original, endpoint)
+        if open_index is not None and original[open_index] == "(":
+            return ("expected a name before '='", len(original) - len(stripped_after))
+
     # a statement that starts with '=', as in '= 1'
     if re.match(r"=(?![=>])", strip_line(full_line)) and line_loc_of(original, endpoint) is not None:
         return ("expected something to assign to before '='", line_loc_of(original, endpoint))
