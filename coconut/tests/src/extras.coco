@@ -676,6 +676,8 @@ duplicate type parameter 'T' (line 1)
         ("f x y = x + y", "expected 'def' before 'f' (a function definition looks like 'def f(x, y) = ...')"),
         ("fib n = fib(n-1) + fib(n-2)", "expected 'def' before 'fib' (a function definition looks like 'def fib(n) = ...')"),
         ("a b = xs", "expected ',' between the names being assigned to"),
+        ("def p1(x) x = + 1", "expected '=' or ':' after the function's parameters"),
+        ("def f(x: int) int: return x", "expected '->' before the return type annotation"),
         ("|> map$(f)", "expected an expression before '|>'"),
         ("def f(x) =\n    |> g", "expected an expression before '|>' (line 2)"),
         ("def flip(f) =\n    (*args, **kwargs)  (\n        f(*args)\n    )", "expected '=>' after the lambda's parameters (line 2)"),

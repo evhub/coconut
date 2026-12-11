@@ -1101,9 +1101,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected parameters and ':' after the function name (as in 'def " + name_match.group(2) + "():')", len(stripped_before), (name_match.group(1), name_match.group(1) + "():"))
 
     # a return type annotation without '->', as in 'def f(x) int = x'
-    if re.match(r"(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\([^()]*\)[ \t]+\Z", line_before, re.U):
+    #  (unless it's a parameter, as in 'def f(x) x + 1', which is more likely missing its '=')
+    def_params_match = re.match(r"(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\(([^()]*)\)[ \t]+\Z", line_before, re.U)
+    if def_params_match:
         return_type_match = re.match(r"([^\W\d][\w.]*)[ \t]*(?:\[[^\]\n]*\])?[ \t]*(?:=(?![=>])|:)", stripped_after, re.U)
-        if return_type_match:
+        param_names = [re.match(r"[ \t\x0c]*\**([\w]*)", param, re.U).group(1) for param in def_params_match.group(1).split(",")]
+        if return_type_match and return_type_match.group(1) not in param_names:
             return_type = return_type_match.group(1)
             return ("expected '->' before the return type annotation", len(original) - len(stripped_after), (return_type, "-> " + return_type))
 
