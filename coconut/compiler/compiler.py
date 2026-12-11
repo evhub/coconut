@@ -2794,8 +2794,8 @@ class Compiler(Grammar, pickleable_obj):
         self.set_skips(skips)
         return "".join(out)
 
-    def leading_whitespace(self, inputstring):
-        """Get leading whitespace."""
+    def leading_whitespace(self, inputstring, ln=None):
+        """Get leading whitespace (of line ln)."""
         leading_ws = []
         for i, c in enumerate(inputstring):
             if c in legal_indent_chars:
@@ -2805,7 +2805,7 @@ class Compiler(Grammar, pickleable_obj):
             if self.indchar is None:
                 self.indchar = c
             elif c != self.indchar:
-                self.strict_err_or_warn("found mixing of tabs and spaces", inputstring, i)
+                self.strict_err_or_warn("found mixing of tabs and spaces", inputstring, i, ln=ln, endpoint=i + 1)
         return "".join(leading_ws)
 
     def ind_proc(self, inputstring, **kwargs):
@@ -2837,7 +2837,7 @@ class Compiler(Grammar, pickleable_obj):
                 else:
                     new.append(line)
             elif last_line is not None and last_line.endswith("\\"):  # backslash line continuation
-                self.strict_err("found backslash continuation (use parenthetical continuation instead)", new[-1], len(last_line), self.adjust(ln - 1))
+                self.strict_err("found backslash continuation (use parenthetical continuation instead)", new[-1], len(last_line) - 1, self.adjust(ln - 1), endpoint=len(last_line))
                 skips = addskip(skips, self.adjust(ln))
                 new[-1] = last_line[:-1] + non_syntactic_newline + line + last_comment
             elif opens:  # inside parens
@@ -2846,7 +2846,7 @@ class Compiler(Grammar, pickleable_obj):
             else:
                 # (as in Python, the indentation starts after any form feed at the start of the line)
                 line = line[line.rfind("\x0c", 0, len(line) - len(line.lstrip())) + 1:]
-                check = self.leading_whitespace(line)
+                check = self.leading_whitespace(line, self.adjust(ln))
                 if self.strict:
                     terminal_indents = self.check_unreachable(line, check, ln, terminal_indents)
                 if current is None:
@@ -4262,12 +4262,14 @@ else:
                 elif arg[1] == "=":
                     kwd_args.append(arg[0] + "=" + arg[0])
                 elif arg[0] == "...":
+                    shorthand_loc, shorthand_endpoint = self.find_span(original, loc, r"\.\.\.\s*=\s*" + re.escape(arg[1]) + r"(?!\w)")
                     self.strict_err_or_warn(
                         "'...={name}' shorthand is deprecated, use '{name}=' shorthand instead".format(name=arg[1]),
                         original,
-                        loc,
+                        shorthand_loc,
                         noqa_able=True,
                         suggestion=("...=" + arg[1], arg[1] + "="),
+                        endpoint=shorthand_endpoint,
                     )
                     kwd_args.append(arg[1] + "=" + arg[1])
                 else:
@@ -4496,6 +4498,11 @@ else:
         else:
             lambda_body = applied + " " + op + " ..." if is_left else "... " + op + " " + applied
             composition = " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')"
+        # (pointing at the implicit partial and the operator, if they can be found on the line)
+        loc, endpoint = self.find_span(original, loc, (
+            re.escape(op) + r"\s*" + re.escape(partial) if is_unary or not is_left
+            else re.escape(partial) + r"\s*" + re.escape(op)
+        ))
         self.strict_err_or_warn(
             "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {fix} what it returns, use an implicit lambda ('(=> {lambda_body})'){composition}".format(
                 what="comparison with" if is_comparison else "'" + op + "' with",
@@ -4511,7 +4518,17 @@ else:
             original,
             loc,
             noqa_able=True,
+            endpoint=endpoint,
         )
+
+    def find_span(self, original, loc, regex):
+        """Get (loc, endpoint) for an error pointing at the first match of regex on the rest of the line from loc,
+        or (loc, None), for the default endpoint, if there isn't one."""
+        line_end = original.find("\n", loc)
+        span_match = re.compile(regex).search(original, loc, len(original) if line_end == -1 else line_end)
+        if span_match is None:
+            return loc, None
+        return span_match.start(), span_match.end()
 
     def check_implicit_partial_operands(self, original, loc, tokens, is_comparison=False):
         """Warn about any attribute access or indexing implicit partial (e.g. .x) that's an operand of the operators
@@ -4770,13 +4787,36 @@ else:
         """Process parameter defaults, checking for mutable defaults in --pure mode."""
         default, = tokens
         if self.pure and self.mutable_default_regex.match(default):
+            # (pointing at the default, which ends at the end of its brackets)
+            default_loc = loc
+            while default_loc < len(original) and original[default_loc] in "= \t\f":
+                default_loc += 1
+            bracket_loc = default_loc
+            while bracket_loc < len(original) and (original[bracket_loc].isalnum() or original[bracket_loc] in "_."):
+                bracket_loc += 1
+            default_endpoint = self.bracket_end(original, bracket_loc)
             self.pure_error(
                 "disallowed mutable default argument (it would be shared across calls; use an immutable default like a tuple or None instead)",
                 original,
-                loc,
+                loc if default_endpoint is None else default_loc,
                 noqa_able=True,
+                endpoint=default_endpoint,
             )
         return default
+
+    def bracket_end(self, original, loc):
+        """Get the index just after the bracket that closes the bracket at loc, or None if there's no bracket at loc."""
+        if loc >= len(original) or original[loc] not in "([{":
+            return None
+        depth = 0
+        for i in range(loc, len(original)):
+            if original[i] in "([{":
+                depth += 1
+            elif original[i] in ")]}":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        return None
 
     def basic_stmt_handle(self, original, loc, tokens):
         """Process basic statements, checking for in-place mutating method calls in --pure mode."""
@@ -6121,12 +6161,14 @@ __slots__ = ()
             if item == "=":
                 item = name
             elif name == "...":
+                shorthand_loc, shorthand_endpoint = self.find_span(original, loc, r"\.\.\.\s*=\s*" + re.escape(item) + r"(?!\w)")
                 self.strict_err_or_warn(
                     "'...={item}' shorthand is deprecated, use '{item}=' shorthand instead".format(item=item),
                     original,
-                    loc,
+                    shorthand_loc,
                     noqa_able=True,
                     suggestion=("...=" + item, item + "=") if re.match(r"[^\W\d]\w*\Z", item, re.U) else None,
+                    endpoint=shorthand_endpoint,
                 )
                 if item.startswith(lazy_get_func + "(") and item.endswith(")"):
                     name = item[len(lazy_get_func) + 1:-1]
@@ -9065,6 +9107,7 @@ else:
                     original,
                     loc,
                     raise_err_func=local_raise_or_wrap_error,
+                    endpoint=loc + len(name) if original.startswith(name, loc) else None,
                 )
                 if err is not None:
                     return err
@@ -9133,6 +9176,7 @@ else:
                     original,
                     loc,
                     raise_err_func=local_raise_or_wrap_error,
+                    endpoint=loc + len(name) if original.startswith(name, loc) else None,
                 )
                 if err is not None:
                     return err
@@ -9514,15 +9558,24 @@ else:
         """Check for return, break, and continue statements that exit finally blocks (PEP 765)."""
         code = "".join(tokens)
         exiting_stmt = self.finally_exiting_stmt(code)
-        if exiting_stmt is not None:
+        # (a NOQA comment on the 'finally' line or on the statement's line suppresses it)
+        if exiting_stmt is not None and not self.has_noqa_comment(original, loc):
+            # (pointing at the statement's keyword, which is the first one in the block, unless there's a function
+            #  or class before it, which could have its own, or else at the 'finally')
+            stmt_match = compile_regex(r"\b" + exiting_stmt + r"\b").search(original, loc)
+            if stmt_match is not None and not compile_regex(r"\b(?:def|class)\b").search(original, loc, stmt_match.start()):
+                stmt_loc, stmt_endpoint = stmt_match.start(), stmt_match.end()
+            else:
+                stmt_loc, stmt_endpoint = loc, loc + len("finally") if original.startswith("finally", loc) else None
             self.strict_err_or_warn(
                 "'{stmt}' in a 'finally' block swallows any exception being raised{and_return} (Python 3.14 warns about this, per PEP 765); move it out of the 'finally' block".format(
                     stmt=exiting_stmt,
                     and_return=" and overrides any value being returned" if exiting_stmt == "return" else "",
                 ),
                 original,
-                loc,
+                stmt_loc,
                 noqa_able=True,
+                endpoint=stmt_endpoint,
             )
         return code
 
