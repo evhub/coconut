@@ -328,6 +328,59 @@ def enclosing_header(original, loc):
     return None
 
 
+# the header of a data type, as in 'data Point(x: int, y: int):', with the data type's name
+data_header_re = re.compile(r"(?:match[ \t]+)?data[ \t]+([^\W\d]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(", re.U)
+# the header of a method, as in 'def norm(self) =', with its first parameter
+method_header_re = re.compile(
+    r"(?:(?:async|match|addpattern|copyclosure|yield|case)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\][ \t]*)?\([ \t\x0c]*([^\W\d]\w*)",
+    re.U,
+)
+
+
+def data_field_method(original, loc, name):
+    """If loc is in the body of a method of a data type that has a field named name, as in the 'x' of
+    'def norm(self) = (x**2 + y**2)**0.5' in a 'data Point(x, y):', get (the data type's name, the method's
+    first parameter), or else None."""
+    self_name = None
+    line_start, line_end = line_bounds(original, loc)
+    header = (line_start, original[line_start:line_end])
+    while header is not None:
+        header_start, header_line = header
+        stripped = strip_comment(strip_line(header_line))
+        stripped_start = header_start + len(header_line) - len(header_line.lstrip(indent_chars + " \t"))
+        method_match = method_header_re.match(stripped)
+        data_match = data_header_re.match(stripped)
+        if method_match:
+            if self_name is not None:
+                # (a method of a class inside a method)
+                return None
+            params_close = closing_bracket(stripped, stripped.index("(", method_match.start(1) - 1) + 1, len(stripped))
+            # (not in the method's own parameters, as in 'def f(self, n=x)')
+            if params_close is None or stripped_start + params_close > loc:
+                return None
+            decorator_line = next(previous_lines(original, header_start), (None, ""))[1]
+            if re.match(r"@(?:staticmethod|classmethod)\b", strip_line(decorator_line)):
+                return None
+            self_name = method_match.group(1)
+        elif data_match:
+            if self_name is None:
+                return None
+            open_index = data_match.end() - 1
+            close_index = closing_bracket(stripped, open_index + 1, len(stripped))
+            if close_index is None:
+                return None
+            field_names = []
+            for field in split_top_level(stripped[open_index + 1:close_index], ","):
+                field_match = re.match(r"[ \t\x0c]*\*{0,2}([^\W\d]\w*)[ \t\x0c]*(?::|=|\Z)", field, re.U)
+                if field_match:
+                    field_names.append(field_match.group(1))
+            return (data_match.group(1), self_name) if name in field_names else None
+        elif re.match(r"class\b", stripped) or (self_name is not None and header_start != line_start and block_keyword_of(header_line) == "def"):
+            return None
+        header = enclosing_header(original, header_start)
+    return None
+
+
 def is_case_data_variant(original, open_index):
     """Whether the '(' at open_index starts the fields of a variant of a 'case data' (as in 'case Circle(r: float)')."""
     if not re.search(r"(?:^|[\n" + indent_chars + r"])[ \t]*case[ \t]+[^\W\d]\w*[ \t]*\Z", original[:open_index], re.U):

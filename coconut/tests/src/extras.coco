@@ -2026,6 +2026,12 @@ def f[T](x):
         parse("xs = [1]\nys = [x * 2 | x <- xs]  # NOQA\nzs = [x for x in xs if x <- xs[0]]\n")
     assert len(collected) == 1 and "found '<-', which is '<' followed by unary '-', as in 'x < -xs' (to loop over 'xs', use 'for x in xs'" in collected[0].bare_message, collected
     with collect_warnings() as collected:
+        parse("data Box[T](item: T, *rest):\n    def first(this) =\n        [item for _ in rest]\n    @staticmethod\n    def make(n) = item\n    def with_default(self, n=item) = n\n")
+    assert len(collected) == 4, collected
+    assert "found undefined name 'rest' (to get the field 'rest' of 'Box', use 'this.rest')" in collected[0].bare_message, collected
+    assert "found undefined name 'item' (to get the field 'item' of 'Box', use 'this.item')" in collected[1].bare_message, collected
+    assert [w.suggestion for w in collected] == [("rest", "this.rest"), ("item", "this.item"), None, None], collected
+    with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected
     with collect_warnings() as collected:

@@ -218,6 +218,7 @@ from coconut.compiler.parse_errors import (
     get_ln_func,
     c_conditional_re,
     c_conditional_message,
+    data_field_method,
 )
 from coconut.compiler.util import (
     defined_before_use,
@@ -9597,6 +9598,16 @@ else:
                     + " against a class named '{name}'; to define a function, use 'def {name}(...) = ...')"
                 ).format(name=name)
                 suggestion = (name, "def " + name)
+        # a data type's field in one of its methods without 'self.', as in 'def norm(self) = (x**2 + y**2)**0.5'
+        field_method = data_field_method(original, loc, name) if suggestion is None and original.startswith(name, loc) else None
+        if field_method is not None:
+            data_name, self_name = field_method
+            message = "found undefined name '{name}' (to get the field '{name}' of '{data_name}', use '{self_name}.{name}')".format(
+                name=name,
+                data_name=data_name,
+                self_name=self_name,
+            )
+            suggestion = (name, self_name + "." + name)
         # constants from other languages, as in 'true' or 'null'
         if suggestion is None and name in other_language_constants:
             message = "found undefined name '{name}' (did you mean '{constant}'?)".format(name=name, constant=other_language_constants[name])
