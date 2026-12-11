@@ -9217,7 +9217,7 @@ else:
             loc,
             ln=outer_ln,
             noqa_able=True,
-            endpoint=False,
+            endpoint=loc + len(name) if original.startswith(name, loc) else False,
         )
 
 # end: MANAGERS
