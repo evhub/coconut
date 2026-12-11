@@ -5303,13 +5303,23 @@ if TYPE_CHECKING:
                 and not dubstar_args
             ):
                 # point at the (object) of the class itself, not at its decorators or body
-                object_loc, object_endpoint = loc, None
+                object_loc, object_endpoint, suggestion = loc, None, None
                 class_match = self.class_kwd_regex.search(original, loc)
                 if class_match:
                     object_match = self.inherit_object_regex.search(original, class_match.end())
                     if object_match:
                         object_loc, object_endpoint = object_match.span()
-                self.strict_err_or_warn("unnecessary inheriting from object (Coconut does this automatically)", original, object_loc, endpoint=object_endpoint, noqa_able=True)
+                        # (fixed by removing it, if it's on one line)
+                        if "\f" not in object_match.group(0):
+                            suggestion = (object_match.group(0), "")
+                self.strict_err_or_warn(
+                    "unnecessary inheriting from object (Coconut does this automatically)",
+                    original,
+                    object_loc,
+                    endpoint=object_endpoint,
+                    noqa_able=True,
+                    suggestion=suggestion,
+                )
 
             # universalize if not Python 3
             if not self.target.startswith("3"):
@@ -9233,11 +9243,31 @@ else:
     def endline_semicolon_check(self, original, loc, tokens):
         """Check for semicolons at the end of lines."""
         # only warn since this can have a real impact in jupyter notebooks (#859)
-        return self.check_strict("semicolon at end of line", original, loc, tokens, only_warn=True)
+        # (fixed by removing it, along with any spaces before it, which would otherwise be trailing whitespace)
+        before = original[:loc]
+        spaced_semicolon = before[len(before.rstrip(" \t")):] + ";"
+        return self.check_strict(
+            "semicolon at end of line",
+            original,
+            loc,
+            tokens,
+            only_warn=True,
+            suggestion=(spaced_semicolon, ""),
+            endpoint=loc + 1,
+        )
 
     def u_string_check(self, original, loc, tokens):
         """Check for Python-2-style unicode strings."""
-        return self.check_strict("Python-2-style unicode string (all Coconut strings are unicode strings)", original, loc, tokens, always_warn=True)
+        return self.check_strict(
+            "Python-2-style unicode string (all Coconut strings are unicode strings)",
+            original,
+            loc,
+            tokens,
+            always_warn=True,
+            # (fixed by removing the u)
+            suggestion=(original[loc], ""),
+            endpoint=loc + 1,
+        )
 
     def match_dotted_name_const_check(self, original, loc, tokens):
         """Check for Python-3.10-style implicit dotted name match check."""

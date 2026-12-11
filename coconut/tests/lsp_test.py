@@ -309,6 +309,8 @@ def test_suggested_fix_code_actions(client, project):
         ("and_fix.coco", "a = b = 1\nc = a&&b\n", "a = b = 1\nc = a and b\n"),
         ("not_fix.coco", "a = 1\nb = a != 2 and !a\n", "a = 1\nb = a != 2 and not a\n"),
         ("deprecated_fix.coco", "s = f{}\n", "s = fs{}\n"),
+        ("u_string_fix.coco", 's = u"abc"\n', 's = "abc"\n'),
+        ("object_fix.coco", "class A(object):\n    pass\n", "class A:\n    pass\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
@@ -316,7 +318,7 @@ def test_suggested_fix_code_actions(client, project):
         actions = client.request("textDocument/codeAction", {
             "textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags},
         })
-        fixes = [a for a in actions if a.get("isPreferred") and a["title"].startswith("Replace ")]
+        fixes = [a for a in actions if a.get("isPreferred") and a["title"].startswith(("Replace ", "Remove "))]
         assert len(fixes) == 1, (name, actions)
         assert apply_edits(text, fixes[0]["edit"]["changes"][uri]) == fixed, name
     # (all at once, as with VS Code's "source.fixAll" on save)

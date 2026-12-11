@@ -123,6 +123,7 @@ from coconut.constants import (
     repeatedly_clear_incremental_cache,
     py_vers_with_eols,
     unwrapper,
+    lnwrapper,
     strwrapper,
     incremental_cache_limit,
     incremental_mode_cache_successes,
@@ -2481,11 +2482,13 @@ def move_endpt_before_comments(original, endpoint):
         if original[endpoint - 1] in skip_chars:
             endpoint -= 1
         elif original[endpoint - 1] == unwrapper:
-            # comments are replaced with #N followed by unwrapper
-            marker_start = original.rfind("#", 0, endpoint - 1)
-            if marker_start == -1 or not original[marker_start + 1:endpoint - 1].isdigit():
+            # comments are replaced with #N followed by unwrapper, and line numbers are marked with lnwrapper, N, unwrapper
+            marker_start = endpoint - 1
+            while marker_start > 0 and original[marker_start - 1].isdigit():
+                marker_start -= 1
+            if marker_start == endpoint - 1 or marker_start == 0 or original[marker_start - 1] not in ("#", lnwrapper):
                 break
-            endpoint = marker_start
+            endpoint = marker_start - 1
         else:
             break
     # don't cut wrapped objects in the middle

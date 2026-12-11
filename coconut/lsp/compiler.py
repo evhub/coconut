@@ -244,8 +244,12 @@ def _suggestion_fix(suggestion, source_lines, rng):
         return first + line_offset, index - (text.rfind("\n", 0, index) + 1)
 
     (start_line, start_col), (end_line, end_col) = position(best), position(end)
+    if new.strip():
+        title = "Replace '{old}' with '{new}'".format(old=_shown_fix_text(old.strip()), new=_shown_fix_text(new.strip()))
+    else:
+        title = "Remove '{old}'".format(old=_shown_fix_text(old.strip()))
     return {
-        "title": "Replace '{old}' with '{new}'".format(old=_shown_fix_text(old), new=_shown_fix_text(new.strip())),
+        "title": title,
         "range": make_range(start_line, start_col, end_line, end_col),
         "newText": new,
     }

@@ -1521,6 +1521,11 @@ def f[T](x):
         ("x = 1\nmatch x:\n    case =x:\n        pass\n", ("=", "==")),
         ("def f[T <= int](x: T) = x\n", ("<=", "<:")),
         ("def f[T <= (int, str)](x: T) = x\n", ("T <=", "T:")),
+        # (and for unnecessary code, removing it)
+        ('s = u"abc"\n', ("u", "")),
+        ("class A(object):\n    pass\n", ("(object)", "")),
+        ("@(x -> x)\nclass A( object ):\n    pass\n", ("( object )", "")),
+        ("# coconut: --strict\nx = 1 ;\n", (" ;", "")),
     ):
         with collect_warnings() as collected:
             parse(deprecated_code)
