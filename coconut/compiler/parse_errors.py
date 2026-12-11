@@ -659,6 +659,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if op_match and op_match.group(1) != "." and re.search(r"[(\[{,][ \t\x0c]*\Z", stripped_before[:op_match.start(1)]):
         return ("expected an expression before '" + op_match.group(1) + "'", op_match.start(1))
 
+    # 'addpattern' or 'copyclosure' without 'def', as in 'addpattern f(0) = 1'
+    kwd_match = re.match(r"(addpattern|copyclosure)[ \t]+(?!(?:async|def|match|case|addpattern|copyclosure)\b)[^\W\d]\w*[ \t]*[(=]", strip_line(full_line), re.U)
+    if kwd_match:
+        kwd = kwd_match.group(1)
+        return ("expected 'def' after '" + kwd + "' (as in '" + kwd + " def f(...) = ...')", False, (kwd, kwd + " def"))
+
     # 'async' before something it can't go before, as in 'async x = 1'
     if re.match(r"async[ \t]*\Z", line_before) and not re.match(r"(?:def|for|with|match|addpattern|copyclosure|case)\b|=(?!=)", stripped_after):
         return ("'async' has to come right before 'def', 'for', or 'with'", False)
@@ -879,8 +885,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if any(("b" in strs_match.group(1).lower()) != ("b" in strs_match.group(2).lower()) for strs_match in adjacent_strs_re.finditer(full_line)):
         return ("bytes and str literals can't be implicitly concatenated (use '.encode()' or '.decode()' to convert between bytes and str)", False)
 
-    # strings in implicit function application
-    if stripped_after.startswith(strwrapper):
+    # strings in implicit function application (including with prefixes, like f-strings)
+    if re.match(r"[rRbBfFuUtT]{0,3}" + strwrapper, stripped_after):
         func_match = implicit_string_arg_re.search(before)
         if func_match:
             func = func_match.group(1)

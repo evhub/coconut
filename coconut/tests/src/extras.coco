@@ -489,6 +489,10 @@ duplicate type parameter 'T' (line 1)
         ("x = 1 !== 2", "unknown operator '!==' (did you mean '!='?)"),
         ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
+        ("addpattern f(0) = 1", "expected 'def' after 'addpattern' (as in 'addpattern def f(...) = ...')"),
+        ("copyclosure f() = 1", "expected 'def' after 'copyclosure'"),
+        ("print f\"{x}\"", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
+        ("print b'a'", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -1653,6 +1657,7 @@ def f[T](x):
         ("if (n : = 10):\n    pass\n", (": =", ":=")),
         ("x = 1 |>> f\n", ("|>>", "|>")),
         ("x = 1 |>* f\n", ("|>*", "|*>")),
+        ("addpattern f(0) = 1\n", ("addpattern", "addpattern def")),
         #  (but not when the replacement would be wrong or isn't a simple one)
         ("try:\n    pass\ncatch e:\n    pass\n", None),
         ("xs = [1]\nxs[0]++\n", None),
