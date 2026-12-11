@@ -299,10 +299,8 @@ duplicate type parameter 'T' (line 1)
         "\n   \\~^",
         "\n  \\~~^",
     ))
-    assert_raises(-> parse_with_state("f([] {})"), CoconutParseError, err_has=(
-        "\n   \\~~~^",
-        "\n  \\~~~~^",
-    ))
+    assert_raises(-> parse_with_state("f([] {})"), CoconutParseError, err_has="expected ',' or an operator between '[]' and '{...}'")
+    assert_raises(-> parse_with_state("f([] {})"), CoconutParseError, err_has="\n       ^")
     assert_raises(-> parse_with_state("0xfgf"), CoconutParseError, err_has=(
         "\n     ^",
         "\n     \\~^",
@@ -533,6 +531,15 @@ duplicate type parameter 'T' (line 1)
         ("x = (y `` 2)", "expected a function between the '`'s (an infix call looks like 'a `f` b')"),
         ("by_name = {p.name:  for p in people}", "expected an expression before 'for'"),
         ("x = [ for p in people]", "expected an expression before 'for'"),
+        ("xs  map$(f) |> list", "expected an operator between 'xs' and 'map$(...)' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')"),
+        ("x = n  factorial(n - 1)", "expected an operator between 'n' and 'factorial(...)' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')"),
+        ("cache  {1: 2}", "expected an operator between 'cache' and '{...}' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')"),
+        ("y = Nothing() |> fmap$(x => x*2)  Nothing()", "expected an operator between 'fmap$(x => x*2)' and 'Nothing(...)' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')"),
+        ("print len(x)", "expected '(' after 'print' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')"),
+        ("squares = [s for  in shapes]", "expected a name between 'for' and 'in'"),
+        ("match x:\n    case Node(l r):\n        pass", "expected ',' between patterns (line 2)"),
+        ("match x:\n    case a b c:\n        pass", "expected ',' between patterns (line 2)"),
+        ("case def f:\n    case(x y) = x", "expected ',' between patterns (line 2)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -1703,6 +1710,7 @@ def f[T](x):
         ("def f(x) int = x\n", ("int", "-> int")),
         ("def is_command(words list[str]) -> bool = True\n", ("words list", "words: list")),
         ("def seq = 1\n", ("def seq", "def seq()")),
+        ("func[T](x: T) -> T:\n    pass\n", ("func[", "def func[")),
         #  (but not when the replacement would be wrong or isn't a simple one)
         ("try:\n    pass\ncatch e:\n    pass\n", None),
         ("xs = [1]\nxs[0]++\n", None),
@@ -2165,9 +2173,9 @@ def test_kernel() -> bool:
     assert fail_result["ename"] == "SyntaxError" == captured_msg_content["ename"], fail_result
     assert fail_result["traceback"] == captured_msg_content["traceback"], fail_result
     assert len(fail_result["traceback"]) == 1, fail_result
-    assert "parsing failed" in fail_result["traceback"][0], fail_result
+    assert "expected ',' or an operator" in fail_result["traceback"][0], fail_result
     assert fail_result["evalue"] == captured_msg_content["evalue"], fail_result
-    assert "parsing failed" in fail_result["evalue"], fail_result
+    assert "expected ',' or an operator" in fail_result["evalue"], fail_result
 
     assert k.do_is_complete("if abc:")["status"] == "incomplete"
     assert k.do_is_complete("f(")["status"] == "incomplete"

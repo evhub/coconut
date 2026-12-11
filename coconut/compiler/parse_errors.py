@@ -475,6 +475,119 @@ def is_dict_item(item):
     return item.startswith("**") or len(split_top_level(item.replace("::", "  ").replace(":=", "  "), ":")) > 1
 
 
+# words that can come right before an expression without being the function in implicit function application
+juxtaposed_exclude_words = hard_keywords + (
+    "True", "False", "None", "match", "case", "data", "where", "operator", "addpattern", "copyclosure", "type", "print",
+)
+
+# what to call a bracketed expression by the bracket it starts with
+bracket_contents_names = {"(": "(...)", "[": "[...]", "{": "{...}"}
+
+
+def atom_start(text):
+    """Get the index in text where the atom (a name, attribute, call, index, etc.) that text ends with starts, if
+    text[:end] ends with one."""
+    i = len(text)
+    while i > 0:
+        c = text[i - 1]
+        if c in ")]}":
+            depth = 0
+            for j in range(i - 1, -1, -1):
+                if text[j] in ")]}":
+                    depth += 1
+                elif text[j] in "([{":
+                    depth -= 1
+                    if depth == 0:
+                        break
+            else:
+                return i
+            i = j
+        elif c == unwrapper:
+            j = text.rfind(strwrapper, 0, i)
+            if j == -1:
+                return i
+            i = j
+        elif re.match(r"[\w.$]", c, re.U):
+            i -= 1
+        else:
+            break
+    return i
+
+
+def show_atom(atom):
+    """Show an atom from atom_start in a message, with the contents of its brackets left out if it's long."""
+    if len(atom) > 20 or any(c in atom for c in "\n\x0c"):
+        atom = re.sub(r"([(\[{])[^\n]*?([)\]}])", r"\1...\2", top_level_text(atom).replace("\x0c", " "))
+        atom = re.sub(r"\.\.\.[ ]*\.\.\.", "...", re.sub(r"\((?:[ ]+)\)", "(...)", atom))
+    return atom
+
+
+def juxtaposed_expressions_message(original, endpoint):
+    """If the parser stopped at the second of two expressions with nothing between them (as in 'xs map$(f)' or
+    'cache {1: 2}'), which implicit function application (as in 'f x') parsed as much of as it could, get
+    (message, where the operator is missing)."""
+    before = original[:endpoint]
+    after = original[endpoint:]
+    # (the parser stops either after the second one's name, if it's called or indexed, as in 'xs map$(f)', or before
+    #  it, if it's a dict or set literal, as in 'cache {1: 2}')
+    name_match = re.search(r"(?<![\w.$])([^\W\d][\w.]*)\Z", before, re.U)
+    trailer_match = re.match(r"\$?[(\[]", after)
+    stripped_after = after.lstrip(" \t\x0c")
+    brace_match = re.match(r"([A-Za-z]{0,2})\{", stripped_after)
+    if name_match and trailer_match:
+        second = name_match.group(1) + after[:trailer_match.end() - 1] + bracket_contents_names[trailer_match.group(0)[-1]]
+        first_end = name_match.start(1)
+    elif brace_match and not name_match or brace_match and len(after) != len(stripped_after):
+        second = brace_match.group(1) + "{...}"
+        first_end = endpoint
+    else:
+        return None
+    first_text = original[:first_end].rstrip(" \t\x0c")
+    if len(first_text) == first_end or first_text.endswith(("$", ".")):
+        return None
+    first = first_text[atom_start(first_text):]
+    if not first or first in juxtaposed_exclude_words or not re.match(r"[\w(\[{" + strwrapper + "]", first, re.U):
+        # ('print x(y)' is more likely Python 2's print statement than a missing operator)
+        if first == "print" and re.match(r"(?:^|[\n\x0c;:]|" + openindent + r"|" + closeindent + r")[ \t]*\Z", first_text[:-len(first)]):
+            return "expected '(' after 'print' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')", len(first_text)
+        return None
+    # (not after a keyword that takes a name, as in 'def f x(y)')
+    if re.search(r"(?:^|[^\w.])(?:def|class|data|import|from|as|global|nonlocal|operator|type|lambda)[ \t]+\Z", first_text[:-len(first)], re.U):
+        return None
+    # (in brackets, it's more likely a missing ',', as in 'f(a b(c))')
+    what = "',' or an operator" if unclosed_bracket(original, len(first_text)) is not None else "an operator"
+    return (
+        ("expected " + what + " before '" + second + "'" if strwrapper in first else "expected " + what + " between '" + show_atom(first) + "' and '" + second + "'")
+        + " (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')",
+        len(first_text),
+    )
+
+
+# words that can go between two patterns
+pattern_keywords = ("as", "is", "and", "or", "not", "in", "if", "matches", "where")
+
+pattern_pair_re = re.compile(
+    r"(?<![\w.])([^\W\d][\w.]*|\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t\x0c]+)([^\W\d][\w.]*|\d|[\[{]|[A-Za-z]{0,3}" + strwrapper + ")",
+    re.U,
+)
+
+
+def pattern_missing_comma_loc(text, start, end):
+    """Get where a ',' is missing between two patterns in text[start:end] (as in 'Node(l r)'), or None."""
+    for pair in pattern_pair_re.finditer(text, start, end):
+        first, second = pair.group(1), pair.group(3)
+        if first in pattern_keywords or second in pattern_keywords or second in hard_keywords:
+            continue
+        # (outside of brackets, only between names and constants, as in 'case a b:', since, e.g., 'case(x) []' in a
+        #  'case def' is more likely missing its '=')
+        if not text[start:pair.start(2)].count("(") + text[start:pair.start(2)].count("[") + text[start:pair.start(2)].count("{") > (
+            text[start:pair.start(2)].count(")") + text[start:pair.start(2)].count("]") + text[start:pair.start(2)].count("}")
+        ) and (first[0] in ")]}" + unwrapper or second[0] in "[{" or strwrapper in second):
+            continue
+        return pair.start(2)
+    return None
+
+
 def mixed_braces_message(original, endpoint, stripped_after):
     """If the parser stopped in a {...} literal that mixes 'k: v' items and plain items, say so."""
     stripped_before = original[:endpoint].rstrip(" \t\x0c")
@@ -522,6 +635,11 @@ def missing_comma_message(original, endpoint, stripped_before, stripped_after):
         # (the parser stops at the start of the second item)
         return "expected ',' between the items of a dict", len(stripped_before)
     # two parameters, as in 'def f(x y)', or data fields, as in 'data D(x y)'
+    # (or patterns, as in 'case(x y) = x' in a 'case def')
+    if original[open_index] == "(" and re.search(r"(?:^|[\n" + indent_chars + r"])[ \t]*case[ \t]*\Z", original[:open_index]):
+        comma_loc = pattern_missing_comma_loc(original, open_index + 1, item_end)
+        if comma_loc is not None:
+            return "expected ',' between patterns", comma_loc
     header_match = re.search(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d]\w*)?(?:\[[^\]]*\])?[ \t]*\Z", original[:open_index], re.U)
     if original[open_index] == "(" and header_match:
         # (a parameter and its type annotation without a ':' between them, as in 'def f(x int)' or 'def f(x list[int])')
@@ -746,9 +864,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected an expression before ','", comma_loc)
 
     # a function definition without 'def', as in 'f(x):' followed by an indented block
-    def_match = re.match(r"([^\W\d]\w*)\([^()]*\)[ \t]*(?:->[^:]*)?:\Z", strip_comment(strip_line(full_line)), re.U)
-    if def_match and not def_match.group(1) in non_expr_keywords and continued_on_next_line_re.match(original[line_end:]):
-        return ("expected 'def' before '" + def_match.group(1) + "' to define a function", False, (def_match.group(1) + "(", "def " + def_match.group(1) + "("))
+    def_match = re.match(r"([^\W\d]\w*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", strip_comment(strip_line(full_line)), re.U)
+    if (
+        def_match
+        and not def_match.group(1) in non_expr_keywords
+        # (with type parameters, it could be a class instead, as in 'A[T](B):', unless it has a return type annotation)
+        and (not def_match.group(2) or def_match.group(3) or not def_match.group(1)[0].isupper())
+        and continued_on_next_line_re.match(original[line_end:])
+    ):
+        name_and_bracket = def_match.group(1) + ("[" if def_match.group(2) else "(")
+        return ("expected 'def' before '" + def_match.group(1) + "' to define a function", False, (name_and_bracket, "def " + name_and_bracket))
 
     # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):'
     stripped_line = strip_line(full_line)
@@ -807,6 +932,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if kwd_match and stripped_after.startswith(","):
         what = "an exception" if kwd_match.group(1) == "except" else "a name" if kwd_match.group(1) == "import" else "an expression"
         return ("expected " + what + " after '" + kwd_match.group(1) + "'", len(original) - len(stripped_after))
+
+    # 'for' without a target, as in '[x for  in xs]'
+    for_match = re.search(r"(?:^|[^\w.])for[ \t\x0c]+(in)\b", top_level_text(original[line_start:line_end]) if unclosed_bracket(original, endpoint) is None else original[unclosed_bracket(original, endpoint):line_end], re.U)
+    if for_match:
+        return ("expected a name between 'for' and 'in'", False)
 
     # 'from' without a module, as in 'from import x'
     if re.match(r"from[ \t]*\Z", line_before) and re.match(r"import\b", stripped_after):
@@ -987,6 +1117,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     message_and_loc = missing_comma_message(original, endpoint, stripped_before, stripped_after)
     if message_and_loc is not None:
         return message_and_loc
+
+    # two patterns with nothing between them, as in 'case Node(l r):'
+    kwd = block_keyword_of(full_line)
+    if kwd in ("case", "match") and in_pattern(original, endpoint):
+        pattern_start = line_start + len(full_line) - len(full_line.lstrip(" \t" + indent_chars)) + len(kwd)
+        # (the pattern ends at the guard or ':' of a case or the 'in' of a match)
+        top_pattern = top_level_text(original[pattern_start:line_end])
+        end_match = re.search(r"[^\w.](?:if|in)\b|:(?![=:])", top_pattern, re.U) if kwd == "case" else re.search(r"[^\w.]in\b", top_pattern, re.U)
+        pattern_end = pattern_start + end_match.start() if end_match else line_end
+        comma_loc = pattern_missing_comma_loc(original, pattern_start, pattern_end)
+        if comma_loc is not None:
+            return ("expected ',' between patterns", comma_loc)
 
     # generator expressions that aren't a call's only argument
     message = unparenthesized_generator_message(original, endpoint, stripped_after)
@@ -1261,6 +1403,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         ):
             prev_start, prev_line = prev
             return ("a decorator has to come right before a 'def' or 'class'", prev_start + len(prev_line) - len(strip_line(prev_line)))
+
+    # two expressions with nothing between them, as in 'xs map$(f)'
+    #  (last, since words from other languages, as in 'function f(x):', have better explanations)
+    message_and_loc = juxtaposed_expressions_message(original, endpoint)
+    if message_and_loc is not None:
+        return message_and_loc
 
     return None
 
