@@ -2641,6 +2641,8 @@ In addition, for every Coconut [operator function](#operator-functions), Coconut
 ```
 where `<op>` is the operator function and `<arg>` is any expression. Note that, as with operator functions themselves, the parentheses are necessary for this type of implicit partial application. This syntax is slightly different for multidimensional array concatenation operator functions, which use brackets instead of parentheses.
 
+Unlike Haskell's operator sections, these need the `.` standing in for the missing operand: `(+ 1)` is unary `+` applied to `1` and `(* 2)` unpacks `2` into a tuple, so Coconut warns on them where a function would go (as in `map((+ 1), xs)`), suggesting `(. + 1)` and `(. * 2)`.
+
 Since `<arg>` can be any expression, it extends all the way to the closing parenthesis, which means that it's evaluated before the operator is applied. Thus, `(.%2==0)` is `x => x % (2==0)`, not `x => x % 2 == 0`, and `(.*2+1)` is `x => x * 3`. Because such partials don't mean what they look like, they're deprecated: whenever `<arg>` contains an operator that binds less tightly than `<op>` (such that reading the partial as normal code would group it differently), Coconut will show a warning (or an error with [`--strict`](#strict-mode)), and in Coconut v4 they'll be a syntax error. To keep the current meaning, put parentheses around `<arg>` (`(. % (2==0))`); to apply both operators in order, use function composition (`(.%2) ..> (.==0)`) or a lambda (`x => x % 2 == 0`) instead. Chains of an associative operator, as in `(. ..> f ..> g)` or `(. and a and b)`, mean the same thing either way, so they're allowed.
 
 Furthermore, Coconut also supports implicit operator function partials for arbitrary functions as

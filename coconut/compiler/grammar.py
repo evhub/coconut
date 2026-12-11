@@ -3361,6 +3361,9 @@ class Grammar(object):
             r"((?<![\w.])[^\W\d]\w*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t]*\+\+[ \t]*)(?=[\w(\[{" + strwrapper + r"])",
             re.U,
         )
+        # Haskell's operator sections '(+ 1)' and '(* 2)', which are unary '+' and unpacking into a tuple here (in
+        #  parentheses that aren't a call's, and, for '*', only of a number, since '(*xs)' unpacks xs)
+        unary_section_regex = compile_regex(r"(?<![\w)\]}$])\([ \t]*(\+[ \t]*(?:\d[\w.]*|[^\W\d]\w*)|\*[ \t]*\d[\w.]*)[ \t]*\)", re.U)
         # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]'
         left_arrow_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 

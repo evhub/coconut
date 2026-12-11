@@ -355,6 +355,8 @@ def test_suggested_fix_code_actions(client, project):
         ("closure_fix.coco", "xs = [1]\nys = xs |> map$(|x| x + 1)\n", "xs = [1]\nys = xs |> map$(x => x + 1)\n"),
         ("for_paren_fix.coco", "xs = [1]\nfor (x in xs):\n    pass\n", "xs = [1]\nfor x in xs:\n    pass\n"),
         ("true_fix.coco", "x = true\n", "x = True\n"),
+        ("unary_section_fix.coco", "xs = [1]\nys = map((+ 1), xs)\n", "xs = [1]\nys = map((. + 1), xs)\n"),
+        ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
     ):
         uri = client.open(os.path.join(project, name), text)

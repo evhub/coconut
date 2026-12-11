@@ -2102,7 +2102,8 @@ class Compiler(Grammar, pickleable_obj):
         """Warn on operators from other languages that are valid Coconut with a different meaning: a '.' with spaces
         around it, as in 'f . g' (function composition in Haskell, but attribute access here), and '++' between two
         expressions, as in 'xs ++ ys' (concatenation in Haskell, but '+' followed by unary '+' here), and '<-' between
-        two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here)."""
+        two names, as in '[x * 2 | x <- xs]' (iteration in Haskell, but '<' followed by unary '-' here), and Haskell's
+        operator sections '(+ 1)' and '(* 2)'."""
         for spaced_dot_match in self.spaced_dot_regex.finditer(original):
             first, second = spaced_dot_match.group(1), spaced_dot_match.group(3)
             if first in all_keywords or second in all_keywords:
@@ -2128,6 +2129,26 @@ class Compiler(Grammar, pickleable_obj):
                 noqa_able=True,
                 endpoint=plus_loc + 2,
                 suggestion=("++", "+"),
+            )
+        for unary_section_match in self.unary_section_regex.finditer(original):
+            op, operand = unary_section_match.group(1)[0], unary_section_match.group(1)[1:].strip()
+            # ('(+1)' can be a number, as in '(-1) if neg else (+1)', so only where a function goes: as an argument, or
+            #  piped into or composed)
+            if op == "+" and not re.search(r"(?:[(,]|\|\**>|\.\.\**>?|<\**\.\.)[ \t\x0c]*\Z", original[:unary_section_match.start()]):
+                continue
+            self.strict_err_or_warn(
+                (
+                    "found '({op} {operand})', which {does} (for an operator section, use '(. {op} {operand})')"
+                ).format(
+                    op=op,
+                    operand=operand,
+                    does="is unary '+' applied to '" + operand + "'" if op == "+" else "unpacks '" + operand + "' into a tuple",
+                ),
+                original,
+                unary_section_match.start(),
+                noqa_able=True,
+                endpoint=unary_section_match.end(),
+                suggestion=(unary_section_match.group(0), "(. " + op + " " + operand + ")"),
             )
         for left_arrow_match in self.left_arrow_regex.finditer(original):
             first, second = left_arrow_match.group(1), left_arrow_match.group(3)

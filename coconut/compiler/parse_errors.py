@@ -1280,8 +1280,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if op_match and op_match.group(1) != "." and re.search(r"[(\[{,][ \t\x0c]*\Z", stripped_before[:op_match.start(1)]):
         return ("expected an expression before '" + op_match.group(1) + "'", op_match.start(1))
     #  (including at the start of something meant to be an operator section, as in '(/ 2)' for '(. / 2)')
-    section_match = re.search(r"\([ \t]*((?:" + "|".join(re.escape(op) for op in binary_only_ops) + r"))[ \t]*\Z", before)
-    if section_match and re.match(r"[ \t]*[^\s)\]}]", after):
+    #  (or '(** 2)' for '(. ** 2)')
+    section_match = re.search(r"\([ \t]*((?:" + "|".join(re.escape(op) for op in binary_only_ops) + r"|\*\*))[ \t]*\Z", before)
+    if section_match and re.match(r"[ \t]*[^\s)\]}]", after) and (section_match.group(1) != "**" or re.match(r"[ \t]*\d", after)):
         op = section_match.group(1)
         # (not in a tuple, as in '( % 10, 2)')
         if "," in top_level_text(original[section_match.start() + 1:])[:(top_level_text(original[section_match.start() + 1:]) + ")").index(")")]:
@@ -2231,6 +2232,24 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if message is not None:
             if continued_on_next_line_re.match(after):
                 message += " (to continue the expression on the next line, put parentheses around the whole expression)"
+            # (at the end of something meant to be an operator section, as in '(1 +)' for '(1 + .)')
+            left_section_match = re.search(r"\(([^()\n]*?[^\s(])[ \t]*([^\w\s()\[\]{},:;.]+)\Z", stripped_before, re.U)
+            if (
+                left_section_match
+                and stripped_after.startswith(")")
+                and left_section_match.group(2) in operand_ops
+                and not re.search(r",|=>|:|(?:^|[^\w.])lambda\b", top_level_text(left_section_match.group(1)), re.U)
+            ):
+                operand, op = left_section_match.groups()
+                section = "(" + operand + " " + op + " .)"
+                if any(c in operand for c in indent_chars + strwrapper + unwrapper):
+                    return message + " (for an operator section, use '(... " + op + " .)')", False
+                old_section = original[left_section_match.start(1) - 1:endpoint + after.index(")") + 1]
+                return (
+                    message + " (for an operator section, use '" + section + "')",
+                    False,
+                    None if "\x0c" in old_section else (old_section, section),
+                )
             return message, False
 
     # an operator right before a ':', which the parser can get past (as in 'if x and:' or 'x[1+:]')

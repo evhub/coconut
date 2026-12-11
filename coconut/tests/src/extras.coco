@@ -747,6 +747,8 @@ duplicate type parameter 'T' (line 1)
         ("f :: Int -> Int\nf x = x", "use type annotations, as in 'def f(x: int) -> int:', instead of a type signature like 'f :: Int -> Int' (line 1)"),
         ("ys = xs |> map$(|x, y| x + y)", "use '(x, y) => ...' instead of '|x, y| ...'"),
         ("for (i, x in enumerate(xs)):\n    pass", "remove the parentheses around the 'for' loop's header ('for i, x in enumerate(xs):')"),
+        ("ys = map((1 +), xs)", "expected an expression after '+' (for an operator section, use '(1 + .)')"),
+        ("f = (** 2)", "expected an expression before '**' (for an operator section, use '(. ** ...)')"),
         ("match int() n in x:\n    print(n)", "expected 'as' between 'int()' and 'n' (to give what 'int()' matches the name 'n', use 'int() as n') (line 1)"),
         ("yield def empty_it():\npass", "expected an indented block after 'def' on line 1"),
         ("ys = (xs map$(x => x + 1) |> list)", "expected ',' or an operator between 'xs' and 'map$(...)'"),
@@ -2021,6 +2023,16 @@ def f[T](x):
     assert "found undefined name 'null' (did you mean 'None'?)" in collected[1].bare_message, collected
     assert "found undefined name 'the' ('//' is floor division; to start a comment, use '#')" in collected[2].bare_message, collected
     assert [w.suggestion for w in collected[:3]] == [("true", "True"), ("null", "None"), ("//", "#")], collected
+    with collect_warnings() as collected:
+        parse("xs = [1]\nys = map((+ 1), xs)\nzs = xs |> map$((* 2))\n")
+    assert len(collected) == 2, collected
+    assert "found '(+ 1)', which is unary '+' applied to '1' (for an operator section, use '(. + 1)')" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("(+ 1)", "(. + 1)"), collected
+    assert "found '(* 2)', which unpacks '2' into a tuple (for an operator section, use '(. * 2)')" in collected[1].bare_message, collected
+    for section_code in ("x = 1\ny = (-1) if x else (+1)\n", "xs = [1]\ny = (*xs)\nz = f(+1)  # NOQA\n"):
+        with collect_warnings() as collected:
+            parse(section_code)
+        assert not [w for w in collected if "operator section" in w.bare_message], (section_code, collected)
     for op_code in ("from . import mod\nx = mod\n", "x = ...\ny = (x\n    .real)\n", "f = g = abs\nh = f .. g\n", "x = 1\ny = +x + +x\n", "x = 1\ny = x ++ 1  # NOQA\n", "x = y = 1\nz = x < -y or x<-1 or x <-y\n"):
         with collect_warnings() as collected:
             parse(op_code)
