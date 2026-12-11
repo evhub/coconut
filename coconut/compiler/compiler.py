@@ -34,6 +34,7 @@ import sys
 import os
 import re
 import ast
+import __future__
 import warnings
 from contextlib import contextmanager
 from functools import update_wrapper
@@ -4203,10 +4204,11 @@ else:
         original, loc, endpoint, ln = self.python_err_source_loc(ln, text, code_lines)
         return self.make_err(CoconutSyntaxError, message, original, loc, ln=ln, reformat=False, endpoint=endpoint)
 
-    # (Python 3.12+ quotes the escape sequence, while older versions don't, and 3.14+ puts it first)
+    # (Python 3.12+ quotes the escape sequence, while older versions don't, 3.14+ puts it first,
+    #  and PyPy 3.10 and older leave out its backslash)
     invalid_escape_warning_regexes = (
-        compile_regex(r"invalid (?P<octal>octal )?escape sequence '?(?P<escape>\\.+?)'?$"),
-        compile_regex(r'"(?P<escape>\\.+?)" is an invalid (?P<octal>octal )?escape sequence\.'),
+        compile_regex(r"invalid (?P<octal>octal )?escape sequence '?\\?(?P<escape>.+?)'?$"),
+        compile_regex(r'"\\?(?P<escape>.+?)" is an invalid (?P<octal>octal )?escape sequence\.'),
     )
 
     def warn_python_warning(self, warning, code):
@@ -4231,7 +4233,7 @@ else:
         for escape_regex in self.invalid_escape_warning_regexes:
             escape_match = escape_regex.match(message)
             if escape_match:
-                text = escape_match.group("escape")
+                text = "\\" + escape_match.group("escape")
                 break
         message += " (add '# NOQA' to suppress)"
         original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines)
@@ -4430,9 +4432,14 @@ else:
         min_args = pipe_into_call_builtin_min_args.get(name)
         if min_args is None or not func.endswith(")"):
             return
-        # (strings are placeholders while parsing)
+        # (strings are placeholders while parsing; print is a function, even on Python 2)
         try:
-            call = ast.parse(re.sub(strwrapper + r"\d+" + unwrapper, "''", func), mode="eval").body
+            call = compile(
+                re.sub(strwrapper + r"\d+" + unwrapper, "''", func),
+                "<string>",
+                "eval",
+                ast.PyCF_ONLY_AST | __future__.print_function.compiler_flag,
+            ).body
         except SyntaxError:
             return
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == name):

@@ -1003,7 +1003,8 @@ def test_cli_check(coco_file, tmp_path):
     code, out, err = run_cli("check", str(bad), "--json")
     assert code == 1
     diag, = json.loads(out)["diagnostics"]
-    assert diag["severity"] == "error" and "outside loop" in diag["message"] and diag["line"] == 3, diag
+    # (PyPy says "'break' not properly in loop")
+    assert diag["severity"] == "error" and "'break'" in diag["message"] and "loop" in diag["message"] and diag["line"] == 3, diag
 
 
 def test_cli_check_pure(tmp_path):
