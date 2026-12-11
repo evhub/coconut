@@ -543,12 +543,13 @@ def juxtaposed_expressions_message(original, endpoint):
     after = original[endpoint:]
     # (the parser stops either after the second one's name, if it's called or indexed, as in 'xs map$(f)', or before
     #  it, if it's a dict or set literal, as in 'cache {1: 2}')
-    name_match = re.search(r"(?<![\w.$])([^\W\d][\w.]*)\Z", before, re.U)
-    trailer_match = re.match(r"\$?[(\[]", after)
+    # (or after the '$' of a partial application, as in 'xs map$(f)')
+    name_match = re.search(r"(?<![\w.$])([^\W\d][\w.]*)(\$?)\Z", before, re.U)
+    trailer_match = re.match(r"[(\[]" if name_match and name_match.group(2) else r"\$?[(\[]", after)
     stripped_after = after.lstrip(" \t\x0c")
     brace_match = re.match(r"([A-Za-z]{0,2})\{", stripped_after)
     if name_match and trailer_match:
-        second = name_match.group(1) + after[:trailer_match.end() - 1] + bracket_contents_names[trailer_match.group(0)[-1]]
+        second = name_match.group(1) + name_match.group(2) + after[:trailer_match.end() - 1] + bracket_contents_names[trailer_match.group(0)[-1]]
         first_end = name_match.start(1)
     elif brace_match and not name_match or brace_match and len(after) != len(stripped_after):
         second = brace_match.group(1) + "{...}"
@@ -845,9 +846,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if op_match and op_match.group(1) != "." and re.search(r"[(\[{,][ \t\x0c]*\Z", stripped_before[:op_match.start(1)]):
         return ("expected an expression before '" + op_match.group(1) + "'", op_match.start(1))
     #  (including at the start of something meant to be an operator section, as in '(/ 2)' for '(. / 2)')
-    section_match = re.search(r"\(((?:" + "|".join(re.escape(op) for op in binary_only_ops) + r"))[ \t]*\Z", before)
+    section_match = re.search(r"\([ \t]*((?:" + "|".join(re.escape(op) for op in binary_only_ops) + r"))[ \t]*\Z", before)
     if section_match and re.match(r"[ \t]*[^\s)\]}]", after):
         op = section_match.group(1)
+        # (not in a tuple, as in '( % 10, 2)')
+        if "," in top_level_text(original[section_match.start() + 1:])[:(top_level_text(original[section_match.start() + 1:]) + ")").index(")")]:
+            return ("expected an expression before '" + op + "'", section_match.start(1))
         return (
             "expected an expression before '" + op + "' (for an operator section, use '(. " + op + " ...)')",
             section_match.start(1),
@@ -1008,6 +1012,36 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"data[ \t]*\([^()]*\)[ \t]*(?:from\b|:)|data[ \t]+\[", strip_line(full_line)):
         return ("expected a name after 'data'", False)
 
+    # 'not' right after an expression, as in 'if x not None:' (for 'if x is not None:')
+    not_match = re.search(r"([\w)\]}" + unwrapper + r"])[ \t]+(not)[ \t]+\Z", before, re.U)
+    if (
+        not_match
+        and not re.match(r"in\b", stripped_after)
+        and not re.search(r"(?:^|[^\w.])(?:" + "|".join(hard_keywords + ("match", "case")) + r")\Z", before[:not_match.end(1)], re.U)
+    ):
+        return ("'not' can't come right after an expression (use 'is not' or 'not in')", not_match.start(2))
+
+    # 'match' without a value, as in 'match :', or without a pattern, as in 'match in x:'
+    if re.match(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*(?:\n|\Z)", after):
+        if re.match(r"match[ \t]*:", line_before):
+            return ("expected an expression after 'match'", len(stripped_before) - 1)
+        in_match = re.match(r"match([ \t]+)in\b", line_before)
+        if in_match:
+            return ("expected a pattern after 'match'", line_loc_of(original, endpoint) + in_match.start(1))
+
+    # empty type parameters, as in 'def f[](x: T) = x'
+    if re.search(r"(?:^|[^\w.])(?:def|class|data|type)[ \t]+[^\W\d]\w*\[\Z", before, re.U) and stripped_after.startswith("]"):
+        return ("expected type parameters between '[' and ']'", len(stripped_before))
+
+    # 'import' without 'from', as in 'typing import List' (for 'from typing import List')
+    module_match = re.match(r"(?:lazy[ \t]+)?([\w.]+)[ \t]+\Z", line_before, re.U) if re.match(r"import\b", stripped_after) else None
+    module_loc = None if module_match is None else line_loc_of(original, endpoint) + module_match.start(1)
+    if module_match is None and re.match(r"lazy[ \t]+\Z", line_before):
+        module_match = re.match(r"([\w.]+)[ \t]+import\b", stripped_after, re.U)
+        module_loc = len(original) - len(stripped_after)
+    if module_match and module_match.group(1) not in hard_keywords + other_statement_words:
+        return ("expected 'from' before '" + module_match.group(1) + "' (as in 'from " + module_match.group(1) + " import ...')", module_loc)
+
     # a name after a data type's name, as in 'data Empty Tree' (for 'data Empty from Tree')
     if re.match(r"data[ \t]+[^\W\d]\w*[ \t]+\Z", line_before, re.U) and re.match(r"(?!from\b)[^\W\d]", stripped_after, re.U):
         return ("expected '(', 'from', or ':' after the data type's name", len(stripped_before))
@@ -1088,6 +1122,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     ):
         return ("expected an expression before '" + word + "'", len(before_word))
     if word_after and word in ("for", "if", "else", "in", "is", "and", "or", "as"):
+        kwd_before_match = re.search(r"(?:^|[^\w.])(in|is|not|and|or|if|elif|while|return|assert)[ \t\x0c]*\Z", before_word, re.U)
+        if kwd_before_match and not (kwd_before_match.group(1) == "not" and word in ("in", "is")) and not (kwd_before_match.group(1) == "is" and word == "not"):
+            return ("expected an expression after '" + kwd_before_match.group(1) + "'", len(before_word))
         stripped_before_word = before_word.rstrip(" \t\x0c")
         prev_op = next((prev_op for prev_op in operand_ops if stripped_before_word.endswith(prev_op)), None)
         if prev_op is not None and prev_op not in ("~", "::") and not (prev_op == "->" and word == "def"):
@@ -1467,6 +1504,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             if opens_block and openindent not in line_indent:
                 if re.search(r"\bwhere[ \t]*:\Z", prev_stripped):
                     prev_kwd = "where"
+                # (where 'yield def', 'addpattern def', and 'copyclosure def' start function definitions)
+                elif prev_kwd in ("yield", "addpattern", "copyclosure") and re.search(r"(?:^|[ \t])def\b", prev_stripped):
+                    prev_kwd = "def"
                 return (
                     "expected {an_expr}an indented block after {what}line {ln}".format(
                         an_expr="" if prev_stripped.endswith(":") else "an expression or ",
@@ -1573,6 +1613,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             )
         ):
             return ("expected a keyword like 'if', 'for', 'while', or 'with' at the start of a line that starts a block", line_loc_of(original, endpoint))
+
+    # patterns without commas between them in brackets being assigned to, as in '_ + [a b] = xs'
+    if re.match(r"=(?![=>])", stripped_after) and unclosed_bracket(original, endpoint) is None:
+        comma_loc = pattern_missing_comma_loc(original, line_loc_of(original, endpoint) or line_start, endpoint)
+        if comma_loc is not None and unclosed_bracket(original, comma_loc) is not None:
+            return ("expected ',' between patterns", comma_loc)
 
     # names without commas between them being assigned to, as in 'a b = 1, 2'
     #  (late, since declarations from other languages, as in 'let x = 1', have better explanations)

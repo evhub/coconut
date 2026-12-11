@@ -576,6 +576,18 @@ duplicate type parameter 'T' (line 1)
         ("def flip(f) =\n    (*args, **kwargs)  (\n        f(*args)\n    )", "expected '=>' after the lambda's parameters (line 2)"),
         ("match x:\n    case [fst, snd]  tail:\n        pass", "expected ',' or an operator (like '::' or '+') between patterns (line 2)"),
         ("lazy import module_name  alias", "expected ',' between imported names"),
+        ("if side_effect  not None:\n    pass", "'not' can't come right after an expression (use 'is not' or 'not in')"),
+        ("x = [n for n in  if n % head]", "expected an expression after 'in'"),
+        ("if  is not None:\n    pass", "expected an expression after 'if'"),
+        ("match :\n    case 1:\n        pass", "expected an expression after 'match'"),
+        ("def my_ident[](x: T) -> T = x", "expected type parameters between '[' and ']'"),
+        ("typing import List", "expected 'from' before 'typing' (as in 'from typing import ...')"),
+        ("lazy  module import name", "expected 'from' before 'module'"),
+        ("match  in value:\n    pass", "expected a pattern after 'match'"),
+        ("digits = unfold$(n => None if n == 0 else ( % 10, n // 10))", "expected an expression before '%' (line 1)"),
+        ("_ + [a b] = [0, 1, 2, 3]", "expected ',' between patterns"),
+        ("yield def empty_it():\npass", "expected an indented block after 'def' on line 1"),
+        ("ys = (xs map$(x => x + 1) |> list)", "expected ',' or an operator between 'xs' and 'map$(...)'"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -585,6 +597,7 @@ duplicate type parameter 'T' (line 1)
         # (including in brackets that span lines, past blank lines and comments in them)
         ("x = foo(\n    # the first arg\n    a,\n\n    b c(),\n)", 5),
         ("x = (\n\n    |> f\n)", 3),
+        ("ys = (\n    xs\n    map$(x => x + 1)\n    |> list\n)", 2),
     ):
         try:
             parse_with_state(bad_code)
