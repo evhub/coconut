@@ -357,6 +357,8 @@ duplicate type parameter 'T' (line 1)
         ("x++", "use 'x += 1' instead of 'x++'"),
         ("if x:\n    pass\nelse if y:\n    pass", "use 'elif' instead of 'else if'"),
         ("if x:\n    pass\nelsif y:\n    pass", "use 'elif' instead of 'elsif'"),
+        ('x = b"a" "b"', "bytes and str literals can't be implicitly concatenated"),
+        ('x = ("a"\n    rb"b")', "bytes and str literals can't be implicitly concatenated"),
         ("function f(x):\n    return x", "use 'def' instead of 'function'"),
         ("fn f(x) = x", "use 'def' instead of 'fn'"),
         ("try:\n    pass\ncatch e:\n    pass", "use 'except' instead of 'catch'"),

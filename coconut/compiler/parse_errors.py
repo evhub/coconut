@@ -159,6 +159,13 @@ max_quoted_section_len = 20
 
 name_or_close_re = r"([^\W\d]\w*|[)\]])"
 implicit_string_arg_re = re.compile(name_or_close_re + r"[ \t]+\Z", re.U)
+
+# two strings next to each other, with their prefixes (like the 'b' of a bytes literal)
+adjacent_strs_re = re.compile(
+    r"(?<!\w)([A-Za-z]{0,3})" + strwrapper + r"\d+" + unwrapper
+    + r"(?=(?:[ \t\x0c]|#\d+" + unwrapper + r")*([A-Za-z]{0,3})" + strwrapper + ")",
+    re.U,
+)
 incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
 # a C-style conditional expression, like 'cond ? a : b': something that can end an expression, then a '?' that isn't
 #  part of a None-aware operator ('?.', '?[', '?(', '??') or the end of an optional type ('int?)', 'int? =', 'int?:'),
@@ -627,6 +634,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             close = [kwd for ratio, _, kwd in scored if ratio >= min_keyword_similarity][:2]
             if close:
                 return ("did you mean " + " or ".join("'" + kwd + "'" for kwd in close) + "?", False, (first_word, close[0]) if len(close) == 1 else None)
+
+    # implicit concatenation of bytes and str literals
+    if any(("b" in strs_match.group(1).lower()) != ("b" in strs_match.group(2).lower()) for strs_match in adjacent_strs_re.finditer(full_line)):
+        return ("bytes and str literals can't be implicitly concatenated (use '.encode()' or '.decode()' to convert between bytes and str)", False)
 
     # strings in implicit function application
     if stripped_after.startswith(strwrapper):
