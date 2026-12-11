@@ -370,6 +370,30 @@ def missing_end_colon_message(code, code_end):
     return ("expected ':'", code_end - 1, (token_match.group(0), token_match.group(0) + ":"))
 
 
+# a split pattern with a name on both sides, as in 'x :: rest' or 'h + t' (where one side has to be a sequence pattern in
+#  brackets), after the start of a pattern, a '(' or '[', or a ','
+bare_split_re = re.compile(
+    r"(?:^|(?<=[(\[,])|(?<=[(\[,][ \t]))[ \t]*([^\W\d]\w*)([ \t]*(::|\+)[ \t]*)([^\W\d]\w*)(?![\w.(\[{])",
+    re.U,
+)
+
+
+def bare_split_message(text, start, end, loc):
+    """Get (message, loc, suggestion) for a split pattern in text[start:end] with a name on both sides that ends at or
+    before loc, as in 'case x :: rest:' or 'def f(h + t)', or None."""
+    for split_match in bare_split_re.finditer(text[start:end]):
+        if start + split_match.end() > loc or split_match.group(1) in reserved_vars or split_match.group(4) in reserved_vars:
+            continue
+        name, op_text, rest = split_match.group(1), split_match.group(2), split_match.group(4)
+        return (
+            "the patterns on both sides of '" + split_match.group(3) + "' are names, but one of them has to be a sequence"
+            + " pattern in brackets (to match the first item, use '[" + name + "]" + op_text + rest + "')",
+            start + split_match.start(1),
+            (name + op_text + rest, "[" + name + "]" + op_text + rest),
+        )
+    return None
+
+
 def in_case_def(original, loc):
     """Whether loc is in the block of cases of a 'case def'."""
     header = enclosing_header(original, loc)
@@ -1840,13 +1864,34 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if message_and_loc is not None:
                     return message_and_loc
 
+    # a split pattern with a name on both sides in a destructuring assignment, as in 'x :: rest = xs'
+    line_text_start = line_loc_of(original, endpoint)
+    if re.match(r"[ \t]*=(?![=>])", after) and line_text_start is not None and (unclosed_bracket(original, endpoint) or -1) < line_start:
+        message_and_loc = bare_split_message(original, line_text_start, endpoint, endpoint)
+        if message_and_loc is not None:
+            return message_and_loc
+    #  (or in the header of a 'match <pattern> in <value>:' block that the parser stopped at the start of, since it parses
+    #  as a 'match <value>:' block of 'case' blocks, as in 'match x :: rest in xs:')
+    header = enclosing_header(original, endpoint) if line_text_start is not None and endpoint <= line_text_start else None
+    if header is not None and block_keyword_of(header[1]) == "match" and next(iter(previous_lines(original, endpoint)), None) == header:
+        header_start = header[0] + len(header[1]) - len(header[1].lstrip(" \t" + indent_chars)) + len("match")
+        in_match = re.search(r"[^\w.]in\b", top_level_text(header[1][header_start - header[0]:]), re.U)
+        if in_match:
+            message_and_loc = bare_split_message(original, header_start, header_start + in_match.start(), endpoint)
+            if message_and_loc is not None:
+                return message_and_loc
+
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):
         pattern_start = line_start + len(full_line) - len(full_line.lstrip(" \t" + indent_chars)) + len(kwd)
         # (the pattern ends at the guard or ':' of a case or the 'in' of a match)
         top_pattern = top_level_text(original[pattern_start:line_end])
-        end_match = re.search(r"[^\w.](?:if|in)\b|:(?![=:])", top_pattern, re.U) if kwd == "case" else re.search(r"[^\w.]in\b", top_pattern, re.U)
+        end_match = re.search(r"[^\w.](?:if|in)\b|(?<!:):(?![=:])", top_pattern, re.U) if kwd == "case" else re.search(r"[^\w.]in\b", top_pattern, re.U)
         pattern_end = pattern_start + end_match.start() if end_match else line_end
+        # (or a split pattern with a name on both sides, as in 'case x :: rest:')
+        message_and_loc = bare_split_message(original, pattern_start, pattern_end, endpoint)
+        if message_and_loc is not None:
+            return message_and_loc
         comma_loc = pattern_missing_comma_loc(original, pattern_start, pattern_end, brackets_outside=re.match(r"case[ \t]", strip_line(full_line)) is not None)
         if comma_loc is not None:
             # (where two bracketed patterns are as likely to be missing an operator, as in 'case [x, y] tail:')
@@ -1858,6 +1903,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     while params_open is not None:
         def_match = def_header_re.search(original[:params_open]) if original[params_open] == "(" else None
         if def_match and def_match.group(1) == "def":
+            # (or a split pattern with a name on both sides, as in 'def f(x :: xs) = x')
+            message_and_loc = bare_split_message(original, params_open + 1, line_end, endpoint)
+            if message_and_loc is not None:
+                return message_and_loc
             comma_loc = pattern_missing_comma_loc(original, params_open + 1, line_end)
             if comma_loc is not None and unclosed_bracket(original, comma_loc) != params_open:
                 return ("expected ',' between patterns", comma_loc)
