@@ -2923,6 +2923,7 @@ class Compiler(Grammar, pickleable_obj):
     def leading_whitespace(self, inputstring, ln=None):
         """Get leading whitespace (of line ln)."""
         leading_ws = []
+        warned = False
         for i, c in enumerate(inputstring):
             if c in legal_indent_chars:
                 leading_ws.append(c)
@@ -2930,8 +2931,10 @@ class Compiler(Grammar, pickleable_obj):
                 break
             if self.indchar is None:
                 self.indchar = c
-            elif c != self.indchar:
+            # (only once per line)
+            elif c != self.indchar and not warned:
                 self.strict_err_or_warn("found mixing of tabs and spaces", inputstring, i, ln=ln, endpoint=i + 1)
+                warned = True
         return "".join(leading_ws)
 
     def ind_proc(self, inputstring, **kwargs):
@@ -2992,7 +2995,14 @@ class Compiler(Grammar, pickleable_obj):
                     current = check
                     line = openindent + line
                 else:
-                    raise self.make_err(CoconutSyntaxError, "illegal dedent to unused indentation level", line, 0, self.adjust(ln))
+                    message = "illegal dedent to unused indentation level"
+                    # (as when the previous line is indented with a tab and this one with spaces)
+                    if any((c in check) != (c in current) for c in legal_indent_chars if c in check + current) and current and check:
+                        message = (
+                            "inconsistent use of tabs and spaces in indentation (this line's indentation isn't the same"
+                            + " as any enclosing block's, since one uses tabs where the other uses spaces)"
+                        )
+                    raise self.make_err(CoconutSyntaxError, message, line, 0, self.adjust(ln), endpoint=len(check))
                 new.append(line)
 
             # handle parentheses/brackets/braces

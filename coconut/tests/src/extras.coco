@@ -172,6 +172,8 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state(r'd"\n    hello"'), CoconutSyntaxError)
     assert_raises(-> parse_with_state('d"""    hello"""'), CoconutSyntaxError)
 
+    assert_raises(-> parse_with_state("x = 1\nif x:\n\tpass\n        pass"), CoconutSyntaxError, err_has="inconsistent use of tabs and spaces in indentation")
+    assert_raises(-> parse_with_state("x = 1\nif x:\n    if x:\n        pass\n  pass"), CoconutSyntaxError, err_has="illegal dedent to unused indentation level")
     assert_raises(-> parse_with_state("()[(())"), CoconutSyntaxError, err_has="""
 unclosed open '[' (line 1)
   ()[(())
@@ -2018,6 +2020,9 @@ def f[T](x):
     with collect_warnings() as collected:
         parse("xs = [1]\nys = [x * 2 | x <- xs]  # NOQA\nzs = [x for x in xs if x <- xs[0]]\n")
     assert len(collected) == 1 and "found '<-', which is '<' followed by unary '-', as in 'x < -xs' (to loop over 'xs', use 'for x in xs'" in collected[0].bare_message, collected
+    with collect_warnings() as collected:
+        parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
+    assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected
     with collect_warnings() as collected:
         parse("x = true\ny = null\nz = 1  // the answer\n")
     assert len(collected) >= 3, collected
