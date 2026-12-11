@@ -973,6 +973,9 @@ line 6''')
 
     assert_raises(-> parse_with_state("def f(x):\n \t pass"), CoconutStyleError)
     assert_raises(-> parse_with_state("lambda x: x"), CoconutStyleError)
+    # deprecated built-ins are disabled
+    assert_raises(-> parse("f = of", "block"), CoconutStyleError, err_has="found deprecated Coconut built-in 'of', which --strict disables (use 'call' instead)")
+    assert_raises(-> parse("f = datamaker", "block"), CoconutStyleError, err_has="(use 'makedata' instead)")
     assert_raises(-> parse_with_state("u''"), CoconutStyleError)
     assert_raises(-> parse_with_state("def f(x):\\\n pass"), CoconutStyleError)
     # unparenthesized ?? next to a lower-precedence operator groups differently in Coconut v4 (PEP 824)

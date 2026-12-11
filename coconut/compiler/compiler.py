@@ -104,6 +104,8 @@ from coconut.constants import (
     anon_namedtuple_typevar_prefix,
     reserved_vars,
     other_language_constants,
+    deprecated_builtin_replacements,
+    deprecated_builtin_aliases,
     generated_file_comment,
     generated_file_from_source_comment,
     early_passthrough_wrapper,
@@ -9608,6 +9610,15 @@ else:
                 self_name=self_name,
             )
             suggestion = (name, self_name + "." + name)
+        # deprecated built-ins, as in 'of' (for 'call'), which aren't defined with --strict
+        if suggestion is None and name in deprecated_builtin_replacements:
+            message = "found deprecated Coconut built-in '{name}'{disabled} (use '{replacement}' instead)".format(
+                name=name,
+                disabled=", which --strict disables" if self.strict else "",
+                replacement=deprecated_builtin_replacements[name],
+            )
+            if name in deprecated_builtin_aliases:
+                suggestion = (name, deprecated_builtin_replacements[name])
         # constants from other languages, as in 'true' or 'null'
         if suggestion is None and name in other_language_constants:
             message = "found undefined name '{name}' (did you mean '{constant}'?)".format(name=name, constant=other_language_constants[name])

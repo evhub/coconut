@@ -623,6 +623,18 @@ other_language_constants = {
     "undefined": "None",
 }
 
+# deprecated Coconut built-ins (which --strict disables) and what to use instead
+deprecated_builtin_replacements = {
+    "of": "call",
+    "parallel_map": "process_map",
+    "concurrent_map": "thread_map",
+    "recursive_iterator": "recursive_generator",
+    "prepattern": "addpattern",
+    "datamaker": "makedata",
+}
+# those that are just other names for their replacements
+deprecated_builtin_aliases = ("of", "parallel_map", "concurrent_map", "recursive_iterator")
+
 # names that trigger __class__ to be bound to local vars
 super_names = (
     # we would include py_super, but it's not helpful, since
