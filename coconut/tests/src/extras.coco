@@ -521,6 +521,18 @@ duplicate type parameter 'T' (line 1)
         ("def func[T](a: T, b T) = a", "expected ':' before the type annotation of 'b'"),
         ("data D(x int)", "expected ':' before the type annotation of 'x'"),
         ("def is_command(words list[str]) -> bool = True", "expected ':' before the type annotation of 'words'"),
+        ("def f(x, y)  (x, y)", "expected '=' or ':' after the function's parameters"),
+        ("def seq = get_elem() :: seq()", "expected parameters after the function name (as in 'def seq() = ...')"),
+        ("case def :\n    case(0) = 1", "expected a function name after 'def'"),
+        ("def [T](x: T) = x", "expected a function name after 'def'"),
+        ("class [T](Protocol):\n    pass", "expected a class name after 'class'"),
+        ("from  import List", "expected a module after 'from'"),
+        ("data D[T](: T, y: T)", "expected a parameter before ':'"),
+        ("g = def (: int, b: int) -> int => a ** b", "expected a parameter before ':'"),
+        ("def factorial(n: ) -> int: ...", "expected a type annotation after ':'"),
+        ("x = (y `` 2)", "expected a function between the '`'s (an infix call looks like 'a `f` b')"),
+        ("by_name = {p.name:  for p in people}", "expected an expression before 'for'"),
+        ("x = [ for p in people]", "expected an expression before 'for'"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -1690,6 +1702,7 @@ def f[T](x):
         ("outer_func():\n    pass\n", ("outer_func(", "def outer_func(")),
         ("def f(x) int = x\n", ("int", "-> int")),
         ("def is_command(words list[str]) -> bool = True\n", ("words list", "words: list")),
+        ("def seq = 1\n", ("def seq", "def seq()")),
         #  (but not when the replacement would be wrong or isn't a simple one)
         ("try:\n    pass\ncatch e:\n    pass\n", None),
         ("xs = [1]\nxs[0]++\n", None),

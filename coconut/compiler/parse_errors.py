@@ -750,9 +750,22 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if def_match and not def_match.group(1) in non_expr_keywords and continued_on_next_line_re.match(original[line_end:]):
         return ("expected 'def' before '" + def_match.group(1) + "' to define a function", False, (def_match.group(1) + "(", "def " + def_match.group(1) + "("))
 
-    # 'def' without a name, as in 'def (x) = x'
-    if re.match(r"(?:async[ \t]+)?def[ \t]*\([^()]*\)[ \t]*(?:=(?![=>])|:|->)", strip_line(full_line)):
+    # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):'
+    stripped_line = strip_line(full_line)
+    if (
+        re.match(r"(?:async[ \t]+)?def[ \t]*\([^()]*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
+        or re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]*\[", stripped_line)
+        or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
+    ):
         return ("expected a function name after 'def'", False)
+    if re.match(r"class[ \t]*[\[(:]", stripped_line):
+        return ("expected a class name after 'class'", False)
+
+    # 'def' without parameters, as in 'def f = 1'
+    name_match = re.match(r"((?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+([^\W\d]\w*))[ \t]*\Z", line_before, re.U)
+    if name_match and re.match(r"=(?![=>])|:", stripped_after):
+        example = "def " + name_match.group(2) + ("() = ..." if stripped_after.startswith("=") else "():")
+        return ("expected parameters after the function name (as in '" + example + "')", len(stripped_before), (name_match.group(1), name_match.group(1) + "()"))
 
     # a return type annotation without '->', as in 'def f(x) int = x'
     if re.match(r"(?:async[ \t]+)?def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\([^()]*\)[ \t]+\Z", line_before, re.U):
@@ -760,6 +773,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if return_type_match:
             return_type = return_type_match.group(1)
             return ("expected '->' before the return type annotation", len(original) - len(stripped_after), (return_type, "-> " + return_type))
+
+    # parameters with no '=' or ':' after them, as in 'def f(x) (x, x)'
+    if (
+        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before, re.U)
+        and re.match(r"[^\s=:{]", stripped_after)
+        and not stripped_after.startswith("->")
+    ):
+        return ("expected '=' or ':' after the function's parameters", len(stripped_before))
+
+    # an infix call without a function, as in 'a `` b'
+    if stripped_before.endswith("`") and stripped_after.startswith("`"):
+        return ("expected a function between the '`'s (an infix call looks like 'a `f` b')", len(original) - len(stripped_after))
 
     # an unmatched '`', as in 'a `f b' (pairing them up from the end of the line, so the unmatched one is the first)
     line_code = strip_comment(full_line)
@@ -782,6 +807,27 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if kwd_match and stripped_after.startswith(","):
         what = "an exception" if kwd_match.group(1) == "except" else "a name" if kwd_match.group(1) == "import" else "an expression"
         return ("expected " + what + " after '" + kwd_match.group(1) + "'", len(original) - len(stripped_after))
+
+    # 'from' without a module, as in 'from import x'
+    if re.match(r"from[ \t]*\Z", line_before) and re.match(r"import\b", stripped_after):
+        return ("expected a module after 'from'", len(original) - len(stripped_after))
+
+    # a parameter without a name, as in 'def f(: int)', or a parameter's ':' without a type annotation, as in 'def f(x: )'
+    #  (where the parser stops either before the ':' or after it)
+    colon_loc = None
+    if re.search(r"[(,][ \t\x0c]*\Z", stripped_before) and re.match(r":(?![=:])", stripped_after):
+        colon_loc = len(original) - len(stripped_after)
+    colon_match = re.search(r"[(,][ \t\x0c]*(:)\Z", stripped_before)
+    if colon_match:
+        colon_loc = colon_match.start(1)
+    if colon_loc is not None:
+        open_index = unclosed_bracket(original, colon_loc)
+        if open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index]):
+            return ("expected a parameter before ':'", colon_loc)
+    if re.search(r"[^:]:\Z", stripped_before) and re.match(r"[,)]", stripped_after):
+        open_index = unclosed_bracket(original, endpoint)
+        if open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index]):
+            return ("expected a type annotation after ':'", len(stripped_before) - 1)
 
     # 'from' without 'import', as in 'from typing List'
     if re.match(r"from[ \t]+\.*[\w.]*[ \t]+\Z", line_before, re.U) and re.match(r"(?!import\b)[^\W\d]", stripped_after, re.U):
@@ -807,6 +853,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     word_after = re.match(r"\w*", after, re.U).group(0)
     word = word_before + word_after
     before_word = before[:len(before) - len(word_before)]
+    #  (or, for keywords that come after an expression, a missing expression, as in '[ for x in xs]' or '{k:  for k in ks}')
+    if word_after and word in ("for", "if", "else", "in", "is", "and", "or") and (
+        re.search(r"[(\[{,][ \t\x0c]*\Z", before_word)
+        or re.search(r"(?<!:):[ \t\x0c]*\Z", before_word) and original[unclosed_bracket(original, len(before_word)) or 0] == "{"
+    ):
+        return ("expected an expression before '" + word + "'", len(before_word))
     if word_after and word in non_expr_keywords and name_position_re.search(before_word):
         if re.search(r"(?:->|=>)[ \t]*\Z", before_word) and word not in ("if", "in", "is", "and", "or", "else", "for", "as"):
             return ("'" + word + "' starts a statement, so it needs a statement lambda ('def (args) => ...')", False)
