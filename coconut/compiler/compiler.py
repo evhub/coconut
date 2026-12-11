@@ -203,6 +203,8 @@ from coconut.compiler.grammar import (
 from coconut.compiler.parse_errors import (
     diagnose_parse_error,
     get_ln_func,
+    c_conditional_re,
+    c_conditional_message,
 )
 from coconut.compiler.util import (
     defined_before_use,
@@ -4719,6 +4721,10 @@ else:
                     # short-circuit the rest of the evaluation
                     rest_of_trailers = tokens[i + 1:]
                     if len(rest_of_trailers) == 0:
+                        # (as in 'cond ? a : b', from languages with a '?:' operator)
+                        line_end = original.find("\n", loc)
+                        if c_conditional_re.search(original[loc:] if line_end == -1 else original[loc:line_end]):
+                            raise CoconutDeferredSyntaxError(c_conditional_message, loc)
                         raise CoconutDeferredSyntaxError("None-coalescing '?' must have something after it", loc)
 
                     def make_code(first_ref, ref):

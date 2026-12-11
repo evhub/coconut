@@ -388,6 +388,16 @@ duplicate type parameter 'T' (line 1)
         ("def f(x) = x where y = 1", "'where' needs a ':' and then an indented block of statements after it"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
+    assert_raises(-> parse_with_state("print(x ? 'a' : 'b')"), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
+    # (these parse, but then the '?' has nothing after it)
+    for bad_code, expected_msg in (
+        ("y = x ? 1 : 2", "use 'a if cond else b' instead of 'cond ? a : b'"),
+        ("def f(x) = x > 0 ? x : -x", "use 'a if cond else b' instead of 'cond ? a : b'"),
+        ("y = x?", "None-coalescing '?' must have something after it"),
+        ("y = f(x?, 1)", "None-coalescing '?' must have something after it"),
+        ("y = x?  # a: b", "None-coalescing '?' must have something after it"),
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
     # errors about a line point at that line
     assert_raises(-> parse_with_state("x = 1\nif x:\npass"), CoconutParseError, err_has="(line 3)")
     # implicit coefficient followed by subscript in list should be a parse error, not internal error

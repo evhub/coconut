@@ -160,6 +160,11 @@ max_quoted_section_len = 20
 name_or_close_re = r"([^\W\d]\w*|[)\]])"
 implicit_string_arg_re = re.compile(name_or_close_re + r"[ \t]+\Z", re.U)
 incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
+# a C-style conditional expression, like 'cond ? a : b': something that can end an expression, then a '?' that isn't
+#  part of a None-aware operator ('?.', '?[', '?(', '??') or the end of an optional type ('int?)', 'int? =', 'int?:'),
+#  then something other than a comment, then a ':'
+c_conditional_re = re.compile(r"[^\s(\[{,=?:][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#][^\n]*:(?!=)")
+c_conditional_message = "use 'a if cond else b' instead of 'cond ? a : b'"
 first_word_re = re.compile(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
 
 # a lambda parameter that a normal lambda can have (a name with an optional default, *args, **kwargs, *, or /)
@@ -473,6 +478,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use '" + target + " " + op + "= 1' instead of '" + target + op + op + "'", False)
     if re.search(r"(?:^|[^\w])else[ \t]+\Z", line_before, re.U) and re.match(r"if\b", stripped_after):
         return ("use 'elif' instead of 'else if'", False)
+    if c_conditional_re.search(full_line):
+        return (c_conditional_message, False)
     if stripped_after.startswith(("->", "=>")) and re.search(r"\blambda\b(?!.*:)", line_before):
         return ("use either 'lambda x: ...' or 'x -> ...' (or 'x => ...'), not both", False)
     # (looking at the whole line, since where in it the parser stops can vary)
