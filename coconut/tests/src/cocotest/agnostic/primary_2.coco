@@ -274,7 +274,7 @@ def primary_test_2() -> bool:
     assert two**2 three**2 == 2**2 * 3**2
     assert_raises(-> five (two + three), TypeError)  # type: ignore
     assert_raises(-> 5 (10), TypeError)  # type: ignore  # NOQA
-    assert_raises(-> 5 [0], TypeError)  # type: ignore
+    assert_raises(-> 5 [0], TypeError)  # type: ignore  # NOQA
     assert five ** 2 two == 50
     assert 2i x == 20i
     some_str = "some"
