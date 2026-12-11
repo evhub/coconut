@@ -346,6 +346,8 @@ def test_suggested_fix_code_actions(client, project):
         ("concat_fix.coco", "xs = ys = [1]\nzs = xs ++ ys\n", "xs = ys = [1]\nzs = xs + ys\n"),
         ("cons_pattern_fix.coco", "def first(x :: rest) = x\n", "def first([x] :: rest) = x\n"),
         ("cons_case_fix.coco", "xs = [1]\nmatch xs:\n    case h + t:\n        pass\n", "xs = [1]\nmatch xs:\n    case [h] + t:\n        pass\n"),
+        ("case_data_fix.coco", "case Shape:\n    case Circle(r: float)\n    case Square(side: float)\n", "case data Shape:\n    case Circle(r: float)\n    case Square(side: float)\n"),
+        ("pattern_as_fix.coco", "match def f(int() n) = n\n", "match def f(int() as n) = n\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
     ):
         uri = client.open(os.path.join(project, name), text)

@@ -394,6 +394,71 @@ def bare_split_message(text, start, end, loc):
     return None
 
 
+# a class pattern followed by a name, as in 'int() n' (which is missing its 'as'), at the start of a pattern, after a '('
+#  or '[', or after a ','
+class_pattern_name_re = re.compile(
+    r"(?:(?:^|[^\w.])(?:case|match)[ \t]|[(\[,]|^)[ \t]*([^\W\d][\w.]*\((?:[^()]|\([^()]*\))*\))([ \t]+)([^\W\d]\w*)(?![\w.(\[{])",
+    re.U,
+)
+
+
+def missing_pattern_as_message(text, start, end, name_loc=None):
+    """Get (message, loc, suggestion) for a class pattern followed by a name with no 'as' between them in text[start:end],
+    as in 'case int() n:', or None. If name_loc is given, the name has to start there."""
+    for name_match in class_pattern_name_re.finditer(text[start:end]):
+        name = name_match.group(3)
+        if name in hard_keywords or name_loc is not None and start + name_match.start(3) != name_loc:
+            continue
+        class_name = name_match.group(1)[:name_match.group(1).index("(")]
+        class_pattern = class_name + ("()" if name_match.group(1).endswith("()") else "(...)")
+        return (
+            "expected 'as' between '" + class_pattern + "' and '" + name + "' (to give what '" + class_pattern
+            + "' matches the name '" + name + "', use '" + class_pattern + " as " + name + "')",
+            start + name_match.start(2),
+            (")" + name_match.group(2) + name, ") as " + name),
+        )
+    return None
+
+
+def in_pattern_or_params(original, loc):
+    """Whether loc in the processed source original looks like it's in a pattern of a case or match line or in
+    the parameters of a function or data type (which can be patterns)."""
+    if in_pattern(original, loc):
+        return True
+    open_index = unclosed_bracket(original, loc)
+    while open_index is not None:
+        if is_param_list(original, open_index):
+            return True
+        open_index = unclosed_bracket(original, open_index)
+    return False
+
+
+def missing_case_data_message(original, endpoint):
+    """Get the message (with where it points and its suggestion) for a 'case data' without its 'data', as in 'case
+    Shape:' followed by variants like 'case Circle(r: float)', where the parser stopped at a variant, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    if not re.match(r"case[ \t]+[^\W\d]\w*[ \t]*(?:\(|\Z)", strip_comment(strip_line(original[line_start:line_end])), re.U):
+        return None
+    header = enclosing_header(original, endpoint)
+    if header is None:
+        return None
+    header_match = re.match(r"([ \t" + indent_chars + r"]*)(case[ \t]+)([^\W\d]\w*)[ \t]*:\Z", strip_comment(header[1]), re.U)
+    if not header_match:
+        return None
+    # (not a 'case' in a 'match' block, whose block can't have 'case' blocks either)
+    outer_header = enclosing_header(original, header[0])
+    if outer_header is not None and is_match_header(outer_header[1]):
+        return None
+    name = header_match.group(3)
+    if name in reserved_vars or name in hard_keywords:
+        return None
+    return (
+        "expected 'data' after 'case' ('case data " + name + ":' defines a type whose variants are the 'case' lines in its block)",
+        header[0] + header_match.end(2),
+        (header_match.group(2) + name, "case data " + name),
+    )
+
+
 def in_case_def(original, loc):
     """Whether loc is in the block of cases of a 'case def'."""
     header = enclosing_header(original, loc)
@@ -1011,6 +1076,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             line_start + doubled_match.start(2),
             (doubled_match.string[doubled_match.start(1):doubled_match.end(2)], doubled_match.group(1)),
         )
+
+    # a 'case data' without its 'data', as in 'case Shape:' followed by 'case Circle(r: float)'
+    message_and_loc = missing_case_data_message(original, endpoint)
+    if message_and_loc is not None:
+        return message_and_loc
 
     # a statement lambda as an argument in implicit function application, as in 'print def(x) => x'
     lambda_arg_match = re.search(
@@ -1844,6 +1914,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message is not None:
         return message, False
 
+    # a class pattern and a name with no 'as' between them, as in 'case int() n:' or 'def f(int() n)' (rather than a
+    #  missing ',')
+    if in_pattern_or_params(original, endpoint):
+        message_and_loc = missing_pattern_as_message(original, line_start, line_end, name_loc=endpoint)
+        if message_and_loc is not None:
+            return message_and_loc
+
     # missing commas between the items of a dict or keyword arguments
     message_and_loc = missing_comma_message(original, endpoint, stripped_before, stripped_after)
     if message_and_loc is not None:
@@ -1877,7 +1954,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         header_start = header[0] + len(header[1]) - len(header[1].lstrip(" \t" + indent_chars)) + len("match")
         in_match = re.search(r"[^\w.]in\b", top_level_text(header[1][header_start - header[0]:]), re.U)
         if in_match:
-            message_and_loc = bare_split_message(original, header_start, header_start + in_match.start(), endpoint)
+            message_and_loc = (
+                bare_split_message(original, header_start, header_start + in_match.start(), endpoint)
+                or missing_pattern_as_message(original, header_start, header_start + in_match.start())
+            )
             if message_and_loc is not None:
                 return message_and_loc
 
@@ -1888,8 +1968,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         top_pattern = top_level_text(original[pattern_start:line_end])
         end_match = re.search(r"[^\w.](?:if|in)\b|(?<!:):(?![=:])", top_pattern, re.U) if kwd == "case" else re.search(r"[^\w.]in\b", top_pattern, re.U)
         pattern_end = pattern_start + end_match.start() if end_match else line_end
-        # (or a split pattern with a name on both sides, as in 'case x :: rest:')
-        message_and_loc = bare_split_message(original, pattern_start, pattern_end, endpoint)
+        # (or a split pattern with a name on both sides, as in 'case x :: rest:', or a class pattern and a name with no
+        #  'as' between them, as in 'case [int() n, y]:')
+        message_and_loc = (
+            bare_split_message(original, pattern_start, pattern_end, endpoint)
+            or missing_pattern_as_message(original, pattern_start, min(pattern_end, endpoint))
+        )
         if message_and_loc is not None:
             return message_and_loc
         comma_loc = pattern_missing_comma_loc(original, pattern_start, pattern_end, brackets_outside=re.match(r"case[ \t]", strip_line(full_line)) is not None)
