@@ -153,6 +153,17 @@ continuation_end_re = re.compile(
     re.U,
 )
 
+# operators that can only go between two expressions (longest first), and where an expression has to start
+binary_only_ops = tuple(sorted((
+    "<", ">", "<=", ">=", "==", "!=", "/", "//", "%", "<<", ">>", "&", "|", "^",
+) + continuation_ops, key=len, reverse=True))
+binary_only_op_re = re.compile(r"(" + "|".join(re.escape(op) for op in binary_only_ops) + r")(?![=<>|*?.&^/%])|(\*\*?)(?=[ \t]*\d)")
+expression_start_re = re.compile(
+    r"(?:[=(\[{,:]|=>|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert|in|else|yield|await|lambda[^:]*:))[ \t]*\Z"
+    + "|(?:" + "|".join(re.escape(op) for op in operand_ops if op not in ("=", "~")) + r")[ \t]+\Z",
+    re.U,
+)
+
 # the start of a named function definition (for 'def f(x) => ...')
 named_funcdef_start_re = re.compile(
     r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
@@ -362,6 +373,14 @@ def in_pattern(original, loc):
     return False
 
 
+def line_loc_of(original, loc):
+    """Get the start of the text on the line containing loc, or None if there's none."""
+    line_start, line_end = line_bounds(original, loc)
+    full_line = original[line_start:line_end]
+    text_start = line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t"))
+    return text_start if text_start < line_end else None
+
+
 def is_op_sequence(run):
     """Whether the run of operator characters run is an operator, possibly with unary operators after it (as in '*-')
     or an implicit partial's '.' before it (as in '(.+1)')."""
@@ -371,7 +390,8 @@ def is_op_sequence(run):
 
 
 def closest_op(run):
-    """Get the operator that's one typo away from the run of operator characters run, if there is one: preferring
+    """Get (the operator that's one typo away from the run of operator characters run, which kind of typo it is) or
+    (None, None) if there isn't one, where the kinds are 0 to 3 in order of preference: preferring
     swapped characters (as in '|>*' for '|*>'), then an extra character (as in '|>>' for '|>'), then a wrong one, then a
     missing one, and then the one that starts with more of run."""
     candidates = []
@@ -392,7 +412,10 @@ def closest_op(run):
             n += 1
         return n
     found = [(kind, -common_prefix_len(op), op) for kind, op in candidates if op != run and len(op) >= 2 and op in known_ops]
-    return min(found)[2] if found else None
+    if not found:
+        return None, None
+    kind, _, op = min(found)
+    return op, kind
 
 
 def unknown_op_message(original, endpoint):
@@ -410,7 +433,13 @@ def unknown_op_message(original, endpoint):
     # (custom operators that have been declared are operators)
     if re.search(r"(?:^|[^\w.])operator[ \t]+" + re.escape(run) + "(?![" + re.escape(op_chars) + "])", original, re.U):
         return None
-    op = closest_op(run)
+    op, typo_kind = closest_op(run)
+    # (two operators with nothing between them, as in 'x +/y', unless it looks more like one with swapped or extra
+    #  characters, as in '|>>')
+    if typo_kind is None or typo_kind > 1:
+        for i in range(1, len(run)):
+            if run[:i] in operand_ops and run[:i] != "~" and run[i:] in binary_only_ops:
+                return ("expected an expression between '" + run[:i] + "' and '" + run[i:] + "'", run_start + i, None)
     if op is not None:
         return ("unknown operator '" + run + "' (did you mean '" + op + "'?)", run_start, (run, op))
     return ("unknown operator '" + run + "' (to use it as a custom operator, declare it first with 'operator " + run + "')", run_start, None)
@@ -658,6 +687,53 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     op_match = continuation_end_re.search(stripped_before)
     if op_match and op_match.group(1) != "." and re.search(r"[(\[{,][ \t\x0c]*\Z", stripped_before[:op_match.start(1)]):
         return ("expected an expression before '" + op_match.group(1) + "'", op_match.start(1))
+    #  (including at the start of something meant to be an operator section, as in '(/ 2)' for '(. / 2)')
+    section_match = re.search(r"\(((?:" + "|".join(re.escape(op) for op in binary_only_ops) + r"))[ \t]*\Z", before)
+    if section_match and re.match(r"[ \t]*[^\s)\]}]", after):
+        op = section_match.group(1)
+        return (
+            "expected an expression before '" + op + "' (for an operator section, use '(. " + op + " ...)')",
+            section_match.start(1),
+            (section_match.group(0).rstrip(" \t"), "(. " + op),
+        )
+    #  (and any other operator that has to come after an expression, as in 'x => < 0', 'x + /y', or '=> **2')
+    op_match = binary_only_op_re.match(stripped_after)
+    if op_match and expression_start_re.search(before) and not re.match(r"[ \t]*[)\]}]", stripped_after[op_match.end():]):
+        op = op_match.group(1) or op_match.group(2)
+        prev_op = next((prev_op for prev_op in operand_ops if prev_op != "=" and stripped_before.endswith(prev_op)), None)
+        if prev_op is not None:
+            return ("expected an expression between '" + prev_op + "' and '" + op + "'", len(original) - len(stripped_after))
+        return ("expected an expression before '" + op + "'", len(original) - len(stripped_after))
+
+    # a statement that starts with '=', as in '= 1'
+    if re.match(r"=(?![=>])", strip_line(full_line)) and line_loc_of(original, endpoint) is not None:
+        return ("expected something to assign to before '='", line_loc_of(original, endpoint))
+
+    # nothing before a ',', as in '[, 1]' (where the parser stops either before or after the ',')
+    comma_loc = None
+    if re.search(r"[(\[{][ \t\x0c]*\Z", stripped_before) and re.match(r",(?![ \t\x0c]*[)\]}])", stripped_after):
+        comma_loc = len(original) - len(stripped_after)
+    comma_match = re.search(r"[(\[{][ \t\x0c]*(,)\Z", stripped_before)
+    if comma_match and not re.match(r"[)\]}]", stripped_after):
+        comma_loc = comma_match.start(1)
+    if comma_loc is not None:
+        open_index = unclosed_bracket(original, comma_loc)
+        if open_index is not None and original[open_index] == "(" and def_header_re.search(original[:open_index]):
+            return ("expected a parameter before ','", comma_loc)
+        return ("expected an expression before ','", comma_loc)
+
+    # a function definition without 'def', as in 'f(x):' followed by an indented block
+    def_match = re.match(r"([^\W\d]\w*)\([^()]*\)[ \t]*(?:->[^:]*)?:\Z", strip_comment(strip_line(full_line)), re.U)
+    if def_match and not def_match.group(1) in non_expr_keywords and continued_on_next_line_re.match(original[line_end:]):
+        return ("expected 'def' before '" + def_match.group(1) + "' to define a function", False, (def_match.group(1) + "(", "def " + def_match.group(1) + "("))
+
+    # 'def' without a name, as in 'def (x) = x'
+    if re.match(r"(?:async[ \t]+)?def[ \t]*\([^()]*\)[ \t]*(?:=(?![=>])|:|->)", strip_line(full_line)):
+        return ("expected a function name after 'def'", False)
+
+    # 'from' without 'import', as in 'from typing List'
+    if re.match(r"from[ \t]+\.*[\w.]*[ \t]+\Z", line_before, re.U) and re.match(r"(?!import\b)[^\W\d]", stripped_after, re.U):
+        return ("expected 'import' after the module in 'from ... import ...'", len(original) - len(stripped_after))
 
     # 'addpattern' or 'copyclosure' without 'def', as in 'addpattern f(0) = 1'
     kwd_match = re.match(r"(addpattern|copyclosure)[ \t]+(?!(?:async|def|match|case|addpattern|copyclosure)\b)[^\W\d]\w*[ \t]*[(=]", strip_line(full_line), re.U)
@@ -671,7 +747,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # 'global' or 'nonlocal' without any names
     kwd_match = re.match(r"(global|nonlocal)[ \t]*\Z", strip_comment(line_before))
-    if kwd_match and not strip_comment(original[endpoint:line_end]).strip():
+    if kwd_match and not re.match(r"[^\W\d]", strip_comment(original[endpoint:line_end]).strip(), re.U):
         return ("expected a name after '" + kwd_match.group(1) + "'", False)
 
     # keywords used as names

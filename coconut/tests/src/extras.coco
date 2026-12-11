@@ -493,6 +493,21 @@ duplicate type parameter 'T' (line 1)
         ("copyclosure f() = 1", "expected 'def' after 'copyclosure'"),
         ("print f\"{x}\"", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
         ("print b'a'", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
+        ("f$(x =>  < 0)", "expected an expression between '=>' and '<'"),
+        ("x = 5 |>  |> print", "expected an expression between '|>' and '|>'"),
+        ("y = (x + /x) / 2", "expected an expression between '+' and '/'"),
+        ("x = 1 +/2", "expected an expression between '+' and '/'"),
+        ("def sq(x) = **2", "expected an expression before '**'"),
+        ("match x:\n    case int(n) if  > 0:\n        pass", "expected an expression before '>' (line 2)"),
+        ("x = (/ 2)", "expected an expression before '/' (for an operator section, use '(. / ...)')"),
+        ("= (=> _**2)", "expected something to assign to before '='"),
+        ("x = [[1, 2], [, 4]]", "expected an expression before ','"),
+        ("f(, 10)", "expected an expression before ','"),
+        ("def consume(, keep_last=0): pass", "expected a parameter before ','"),
+        ("outer_func():\n    pass", "expected 'def' before 'outer_func' to define a function"),
+        ("def () = 1", "expected a function name after 'def'"),
+        ("global  += 1", "expected a name after 'global'"),
+        ("from typing  List", "expected 'import' after the module in 'from ... import ...'"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -1658,6 +1673,8 @@ def f[T](x):
         ("x = 1 |>> f\n", ("|>>", "|>")),
         ("x = 1 |>* f\n", ("|>*", "|*>")),
         ("addpattern f(0) = 1\n", ("addpattern", "addpattern def")),
+        ("x = (/ 2)\n", ("(/", "(. /")),
+        ("outer_func():\n    pass\n", ("outer_func(", "def outer_func(")),
         #  (but not when the replacement would be wrong or isn't a simple one)
         ("try:\n    pass\ncatch e:\n    pass\n", None),
         ("xs = [1]\nxs[0]++\n", None),
