@@ -707,6 +707,7 @@ duplicate type parameter 'T' (line 1)
         ("L |> map$(x => total += x) |> list", "only statement lambdas can have statements like 'total += ...' in their body"),
         ("def f(n) =\n    if n == 0:\n        1\n    else:\n        n * f(n-1)", "an assignment function has to end with an expression for it to return, not an 'if' block (use a conditional expression, as in 'if cond then a else b', or 'def f(...):' with 'return') (line 2)"),
         ("class A:\n    def f(self, n) -> int =\n        while n:\n            n -= 1\nx = 1", "not a 'while' block (use 'def f(...):' with 'return') (line 3)"),
+        ("def f(n):\n    if n:\n        return 1\n    else\n        return 2", "expected ':' (line 4)"),
         ("x = if y else 2", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("digits = unfold$(n => if n == 0 else (n % 10, n // 10))", "expected 'then' and a value after the condition (a conditional expression looks like 'if cond then a else b' or 'a if cond else b')"),
         ("sign = x => if x > 0: 1 else: -1", "a conditional expression uses 'then' rather than ':' (as in 'if cond then a else b', or 'a if cond else b')"),
@@ -1957,6 +1958,15 @@ def f[T](x):
         parse('xs = [1, 2]\nmatch [a, "x"] = xs\n')
     assert "use 'match ([...]) = ...'" in collected[0].bare_message, collected
     assert collected[0].suggestion == ('match [a, "x"]', 'match ([a, "x"])'), collected
+    #  (and a function definition without 'def' is a destructuring assignment with a class pattern, so it suggests adding
+    #  the 'def', unless the name is capitalized, like a class)
+    with collect_warnings() as collected:
+        parse("def add(n, m) = n + m\nsquare(n) = n * n\n")
+    assert "to define a function, use 'def square(...) = ...'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("square", "def square"), collected
+    with collect_warnings() as collected:
+        parse("p = 1\nPoint(x, y) = p\n")
+    assert "to define a function" not in collected[0].bare_message, collected
     # (missing commas point at where the ',' should go, or the item that should come after it)
     assert error_of('x = {\n    "a": 1\n    "b": 2,\n}\n').location == (1, 9, 1, 10)
     assert error_of("f(a=1 b=2)\n").location == (0, 6, 0, 6)

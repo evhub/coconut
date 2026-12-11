@@ -1995,6 +1995,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             if lambda_match.group(2):
                 return ("expected an expression after the lambda's ':'", False)
             return ("expected ':' after the lambda's parameters" if lambda_match.group(1).strip() else "expected ':' after 'lambda'", False)
+        # an 'else' block without its ':', as in 'else' followed by an indented block, rather than a conditional
+        #  expression's 'else'
+        if strip_comment(strip_line(full_line)).rstrip(" \t") == "else" and line_loc_of(original, endpoint) is not None:
+            return missing_end_colon_message("else", line_loc_of(original, endpoint) + len("else"))
         message = missing_operand_message(stripped_before)
         if message is not None:
             if continued_on_next_line_re.match(after):

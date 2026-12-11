@@ -9485,6 +9485,29 @@ else:
                     + " destructuring assignment with a list pattern, use 'match ([...]) = ...')"
                 )
                 suggestion = tuple(self.reformat(text, ignore_errors=True) for text in (original[loc:i + 1], "match (" + pattern + ")"))
+        # a function definition without 'def', as in 'square(n) = n * n', is a destructuring assignment with a class
+        #  pattern instead (where capitalized names are more likely to be classes)
+        elif not name[:1].isupper() and re.search(r"(?:^|\n)[ \t" + openindent + closeindent + r"]*\Z", original[:loc]):
+            call_match = re.match(r"[ \t]*\(", original[loc + len(name):]) if original.startswith(name, loc) else None
+            close_index = None
+            if call_match:
+                depth = 0
+                for i in range(loc + len(name) + call_match.end() - 1, len(original)):
+                    if original[i] in "([{":
+                        depth += 1
+                    elif original[i] in ")]}":
+                        depth -= 1
+                        if depth == 0:
+                            close_index = i
+                            break
+                    elif original[i] == "\n":
+                        break
+            if close_index is not None and re.match(r"[ \t]*=(?![=>])", original[close_index + 1:]):
+                message = (
+                    "found undefined name '{name}' ('{name}(...) = ...' without 'def' is a destructuring assignment that matches"
+                    + " against a class named '{name}'; to define a function, use 'def {name}(...) = ...')"
+                ).format(name=name)
+                suggestion = (name, "def " + name)
         self.strict_err_or_warn(
             message,
             original,
