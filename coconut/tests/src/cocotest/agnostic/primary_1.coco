@@ -308,6 +308,13 @@ def primary_test_1() -> bool:
     assert a == 1 == b
     assert count(5) == count(5)
     assert count(5) != count(3)
+    count_from_10 = count(10)
+    assert zip("ab", count_from_10) |> list == [("a", 10), ("b", 11)] == zip("ab", count_from_10) |> list  # (iterating a count doesn't change it)
+    assert count_from_10 == count(10) and count_from_10[0] == 10
+    assert count("a", "b") |> iter |> .$[:3] |> list == ["a", "ab", "abb"]
+    assert count(1.5, 0.5) |> iter |> .$[:3] |> list == [1.5, 2.0, 2.5]
+    assert zip([1, 2], "ab", strict=True) |> list == [(1, "a"), (2, "b")]
+    assert_raises(-> zip([1, 2], "abc", strict=True) |> list, ValueError)
     assert {count(5): True}[count(5)]
     assert (def x -> x)(1) == 1
     assert (def ([x] + xs) -> x, xs) <| range(5) == (0, [1,2,3,4])

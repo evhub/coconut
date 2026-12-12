@@ -449,22 +449,21 @@ zip_longest = itertools.zip_longest if _coconut_sys.version_info >= (3,) else it
         ),
         zip_iter=prepare(
             r'''
-for items in _coconut.iter(_coconut.zip(*self.iters, strict=self.strict) if _coconut_sys.version_info >= (3, 10) else _coconut.zip_longest(*self.iters, fillvalue=_coconut_sentinel) if self.strict else _coconut.zip(*self.iters)):
-    if self.strict and _coconut_sys.version_info < (3, 10) and _coconut.any(x is _coconut_sentinel for x in items):
-        raise _coconut.ValueError("zip(..., strict=True) arguments have mismatched lengths")
-    yield items
+if not self.strict:
+    return _coconut.zip(*self.iters)
+if _coconut_sys.version_info >= (3, 10):
+    return _coconut.zip(*self.iters, strict=True)
+return _coconut_strict_zip_iter(self.iters)
             '''
             if not target else
             r'''
-for items in _coconut.iter(_coconut.zip(*self.iters, strict=self.strict)):
-    yield items
+return _coconut.zip(*self.iters, strict=self.strict)
             '''
             if target_info >= (3, 10) else
             r'''
-for items in _coconut.iter(_coconut.zip_longest(*self.iters, fillvalue=_coconut_sentinel) if self.strict else _coconut.zip(*self.iters)):
-    if self.strict and _coconut.any(x is _coconut_sentinel for x in items):
-        raise _coconut.ValueError("zip(..., strict=True) arguments have mismatched lengths")
-    yield items
+if not self.strict:
+    return _coconut.zip(*self.iters)
+return _coconut_strict_zip_iter(self.iters)
             ''',
             indent=2,
         ),
