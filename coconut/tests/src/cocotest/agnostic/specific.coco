@@ -323,3 +323,17 @@ def py310_spec_test() -> bool:
     ], nested
 
     return True
+
+
+def py314_spec_test() -> bool:
+    """Tests for any py314+ version."""
+    # (on 3.14+, this is string.templatelib.Template, whose constructor rejects even empty **kwargs)
+    Template = type(t"{0}")
+    def returns_built_template(parts) = Template(*parts)
+    assert returns_built_template(("a", "b")).strings == ("ab",)
+    class BuildsTemplates:
+        def build(self, parts) = Template(*parts)
+    assert BuildsTemplates().build(("a",)).strings == ("a",)
+    assert flip(Template)("b", "a").strings == ("ab",)
+    assert (Template ..> .strings)("a") == ("a",)
+    return True

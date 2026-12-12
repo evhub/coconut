@@ -68,6 +68,7 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
         py37_spec_test,
         py38_spec_test,
         py310_spec_test,
+        py314_spec_test,
     )
     if sys.version_info >= (2, 7):
         assert non_py26_test() is True
@@ -85,6 +86,8 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
         assert py38_spec_test() is True
     if sys.version_info >= (3, 10):
         assert py310_spec_test() is True
+    if sys.version_info >= (3, 14):
+        assert py314_spec_test() is True
 
     print_dot()  # .....
     from .suite import suite_test, tco_test

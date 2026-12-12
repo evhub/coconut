@@ -356,7 +356,8 @@ def _coconut_tco(func):
                     call_func = method_func._coconut_tco_func
             elif _coconut.isinstance(call_func, _coconut_base_pattern_func):
                 call_func = call_func._coconut_tco_func
-            result = call_func(*args, **kwargs)  # use 'coconut --no-tco' to clean up your traceback
+            # (some built-ins, like string.templatelib.Template, reject even empty **kwargs)
+            result = call_func(*args, **kwargs) if kwargs else call_func(*args)  # use 'coconut --no-tco' to clean up your traceback
         return result
     tco_code = tail_call_optimized_func.__code__
     func_cell_index = tco_code.co_freevars.index("func")
@@ -799,7 +800,7 @@ class _coconut_base_compose(_coconut_compostion_baseclass):
         else:
             self._coconut_plain_funcs = None
     def __call__(self, *args, **kwargs):
-        arg = self._coconut_func(*args, **kwargs)
+        arg = self._coconut_func(*args, **kwargs) if kwargs else self._coconut_func(*args)
         plain_funcs = self._coconut_plain_funcs
         if plain_funcs is not None:{COMMENT.fast_path_for_compositions_without_star_or_none_aware_pipes}
             for f in plain_funcs:
@@ -3382,10 +3383,10 @@ class flip(_coconut_base_callable):
         return (self.__class__, (self.func, self.nargs))
     def __call__(self, *args, **kwargs):
         if self.nargs is None:
-            return self.func(*args[::-1], **kwargs)
-        if self.nargs == 0:
-            return self.func(*args, **kwargs)
-        return self.func(*(args[self.nargs-1::-1] + args[self.nargs:]), **kwargs)
+            args = args[::-1]
+        elif self.nargs != 0:
+            args = args[self.nargs-1::-1] + args[self.nargs:]
+        return self.func(*args, **kwargs) if kwargs else self.func(*args)
     def __repr__(self):
         return "flip(%r%s)" % (self.func, "" if self.nargs is None else ", " + _coconut.repr(self.nargs))
 class const(_coconut_base_callable):
