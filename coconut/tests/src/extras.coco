@@ -1909,7 +1909,8 @@ line 6''')
     setup(line_numbers=False, target="3.8")
     assert "default=_coconut.typing.Unpack['tuple[int, ...]']" in parse("class Box[*Ts = *tuple[int, ...]]: pass")
     # the Generic base of a class with type parameters goes before its keyword arguments
-    #  (and, below 3.5, which allows only one star arg, into the class's star arg)
+    #  (and, below 3.5, which allows only one star arg, into the class's star arg),
+    #  so the compiled class is valid syntax wherever the running Python can compile code for that target
     for generic_target in ("3.4", "3.8"):
         setup(line_numbers=False, target=generic_target)
         for generic_cls in (
@@ -1918,7 +1919,8 @@ line 6''')
         ):
             generic_cls_py = parse(generic_cls)
             assert "Generic[_coconut_typevar_T_0]" in generic_cls_py, (generic_target, generic_cls_py)
-            compile(generic_cls_py, "<generic class>", "exec")
+            if sys.version_info >= tuple(int(v) for v in generic_target.split(".")):
+                compile(generic_cls_py, "<generic class>", "exec")
     setup(line_numbers=False, target="3.8")
     # a[*b] is a[(*b,)] (PEP 646), except with slices
     assert "a[(*b,)]" in parse("a[*b]")
