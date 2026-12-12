@@ -175,6 +175,7 @@ test-mypy-tests: clean-no-tests
 .PHONY: test-pyright
 test-pyright: export COCONUT_USE_COLOR=TRUE
 test-pyright: clean
+	python -m pytest -q -p no:cacheprovider ./coconut/tests/header_test.py
 	python ./coconut/tests --strict --keep-lines --force --target sys --no-cache --pyright
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py

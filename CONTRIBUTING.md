@@ -134,7 +134,7 @@ The suite is also type checked, with Pyright by `make test` and with MyPy by `ma
 - `extras.coco` uses Coconut's API directly. It holds tests of compile errors and warnings (e.g. `assert_raises(-> parse("..."), CoconutSyntaxError)`), `parse`/`setup`/`cmd`, incremental parsing, the Jupyter kernel, and numpy/pandas/xarray support.
 - `runner.coco` runs the compiled `cocotest` package. `runnable.coco` and `importable.coco` are used for the `coconut-run`, import hook, and `--and` tests.
 - `coconut/tests/main_test.py` holds the Python-level pytest tests. `TestShell` covers command-line behavior and integrations such as MyPy/Pyright output, Jupyter, xonsh, the pytest plugin, and the tutorial. `TestCompilation` compiles and runs the whole suite with different flags. `TestExternal` compiles other projects written in Coconut, and compiles the newest Python's own tests of its syntax as Coconut (`test_cpython`). CLI-level tests go here.
-- `coconut/tests/lsp_test.py` tests the language server, its CLI, and the MCP server. `coconut/tests/constants_test.py` checks `constants.py`.
+- `coconut/tests/lsp_test.py` tests the language server, its CLI, and the MCP server. `coconut/tests/constants_test.py` checks `constants.py`. `coconut/tests/header_test.py` checks the header generated for every target, e.g. that it never looks up public names that user code could shadow.
 
 All the folders under `cocotest/` are compiled into a single `coconut/tests/dest/cocotest` package. To add a new `target_<N>` folder, add a `comp_<N>` function to `main_test.py`, call it from both `run()` and `comp_all()`, and import the new tests in `run_main` in `main.coco`.
 
@@ -142,13 +142,13 @@ When you change `DOCS.md`, run `python -m coconut.lsp.generate_docs`. When you c
 
 ### Makefile Test Targets
 
-Most targets first run `make clean`, then compile the test sources with `python ./coconut/tests <flags>` (which only compiles; see `coconut/tests/__main__.py`), and then run `coconut/tests/dest/runner.py` and `coconut/tests/dest/extras.py`. **These targets never run `main_test.py`, `lsp_test.py`, or `constants_test.py`. Only `make test-all` (pytest) does.** Times are rough: `make test` takes a few minutes on a 4-core Linux machine, and `make test-all` takes 20 to 60 minutes per Python version on CI.
+Most targets first run `make clean`, then compile the test sources with `python ./coconut/tests <flags>` (which only compiles; see `coconut/tests/__main__.py`), and then run `coconut/tests/dest/runner.py` and `coconut/tests/dest/extras.py`. **These targets never run `main_test.py`, `lsp_test.py`, or `constants_test.py`. Only `make test-all` (pytest) does.** (`make test` does also start by running `header_test.py`, which takes about a second and checks the header generated for every target.) Times are rough: `make test` takes a few minutes on a 4-core Linux machine, and `make test-all` takes 20 to 60 minutes per Python version on CI.
 
 | Target | What it does |
 | --- | --- |
-| `make test` | The default while developing. Same as `make test-pyright`: `--target sys`, `--strict --keep-lines --force --no-cache`, and `--pyright`. Use it to test any compiler change. |
+| `make test` | The default while developing. Same as `make test-pyright`: `header_test.py`, then `--target sys`, `--strict --keep-lines --force --no-cache`, and `--pyright`. Use it to test any compiler change. |
 | `make test-tests` | `make test` without `make clean` or `--force`, so only test files that changed are recompiled. Use it only when you've changed nothing but the tests: unchanged test files aren't recompiled with your modified compiler. |
-| `make test-all` | `make clean`, then `pytest --strict-markers -s ./coconut/tests`. Runs all three test files, and is what CI runs. |
+| `make test-all` | `make clean`, then `pytest --strict-markers -s ./coconut/tests`. Runs all four test files, and is what CI runs. |
 | `make test-univ` | Universal target, no MyPy. `make test-univ-tests` skips `--force`, like `test-tests`. |
 | `make test-mypy-univ` | Universal target with `--mypy`. |
 | `make test-mypy` | `make test`, but type checking with `--mypy` (plus `--follow-imports silent --ignore-missing-imports --allow-redefinition`) instead of `--pyright`. `make test-mypy-tests` skips `--force`, like `test-tests`. |
