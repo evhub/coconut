@@ -1978,6 +1978,7 @@ line 6''')
     # annotations are natively lazy on 3.14
     assert "_coconut_lazy_annotate" not in parse("def f(x: int) -> int = x", "block")
     assert "_coconut_lazy_annotate" not in parse("class C:\n    x: int = 1", "block")
+    assert "_coconut_tail_call(g, (t\"{x}\" for x in xs))" in parse('def f(xs) = g(t"{x}" for x in xs)', "block")
 
     setup(line_numbers=False, target="3.11")
     assert parse("a[x, *y]")
@@ -1996,6 +1997,9 @@ type L[T] = list[T]
 def f[T](x):
     return x
 """.strip()
+    # (f-strings compile to f-strings on 3.12+, which tail call optimization then has to look through)
+    assert "_coconut_tail_call(g, (f\"{x}\" for x in xs))" in parse('def f(xs) = g(f"{x}" for x in xs)', "block")
+    assert "_coconut_tail_call(g, [fr\"\\{x}\" for x in xs])" in parse('def f(xs) = g([rf"\\{x}" for x in xs])', "block")
 
     setup(line_numbers=False, target="3.13")
     native_case_data = parse("case data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")

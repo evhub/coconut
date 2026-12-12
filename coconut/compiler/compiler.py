@@ -8332,8 +8332,15 @@ __annotations__["{name}"] = {annotation}
         internal_assert(string.startswith(strwrapper) and string.endswith(unwrapper), "invalid f string item", string)
         string = string[1:-1]
 
+        # an f-string that refers to a normal string has already been compiled (to the literal syntax, on 3.12+),
+        #  as when tail call optimization parses the arguments of a compiled return statement again
+        reftype, ref_data = self.get_ref(None, string)
+        if reftype == "str":
+            return ("t" if is_t else "f") + ("r" if raw else "") + strwrapper + string + unwrapper
+
         # get f string parts
-        strchar, string_parts, exprs = self.get_ref("f_str", string)
+        internal_assert(reftype == "f_str", "wanted f_str reference; got " + str(reftype) + " reference", ref_data)
+        strchar, string_parts, exprs = ref_data
 
         # warn if there are no exprs
         if not exprs:
