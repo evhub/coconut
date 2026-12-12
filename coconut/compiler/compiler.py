@@ -2067,16 +2067,71 @@ class Compiler(Grammar, CompilerSettings):
                     names.add(text)
         return names
 
+    def is_same_from_import(self, original, first_loc, second_loc):
+        """Whether the lines of first_loc and second_loc both import from the same module without 'as',
+        as in 'from typing import TYPE_CHECKING' twice, so that the second just imports the same thing again."""
+        first_match = self.from_import_line_regex.match(original, original.rfind("\n", 0, first_loc) + 1)
+        if first_match is None:
+            return False
+        second_match = self.from_import_line_regex.match(original, original.rfind("\n", 0, second_loc) + 1)
+        return second_match is not None and first_match.group(1) == second_match.group(1)
+
+    def get_string_annotation_names(self, original):
+        """Get the names used in strings that are type annotations in original, as in
+        'def f(x: "Node") -> "Optional[Node]"', 'List["Node"]', 'cast("Node", x)', or 'TypeVar("T", bound="Node")'."""
+        names = set()
+        for str_match in self.string_annotation_regex.finditer(original):
+            try:
+                reftype, data = self.get_ref(None, str_match.group(1))
+            except CoconutInternalException:
+                continue
+            if reftype != "str":
+                continue
+            text, strchar = data
+            if not self.type_expr_regex.match(text):
+                continue
+            # (the string is an annotation if it's in brackets of a subscript, as in 'List["Node"]', the first argument
+            #  of cast or the bound of a TypeVar, or comes after the ':' or '->' of an annotation outside of other brackets)
+            open_bracket = None
+            depth = 0
+            for i in range(str_match.start() - 1, -1, -1):
+                c = original[i]
+                if c in ")]}":
+                    depth += 1
+                elif c in "([{":
+                    if depth == 0:
+                        open_bracket = i
+                        break
+                    depth -= 1
+                elif depth == 0 and c == "\n":
+                    break
+            before = original[:str_match.start()].rstrip()
+            if (
+                open_bracket is not None and original[open_bracket] == "["
+                or before.endswith("->")
+                or before.endswith(":") and (open_bracket is None or original[open_bracket] == "(")
+                or self.type_expr_arg_end_regex.search(before)
+            ):
+                names.update(self.type_expr_name_regex.findall(text))
+        return names
+
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         self.check_other_language_operators(original)
         # only check for unused imports/etc. if we're not keeping state accross parses
         if not keep_state:
-            # (as with pyflakes, imports of names in __all__ are exports rather than unused)
+            # (as with pyflakes, imports of names in __all__ are exports rather than unused, and so are imports
+            #  of dunders like __version__ or __doc__, which are about the module itself)
             exported_names = self.get_all_names(original)
+            string_annotation_names = None
             for name, info in self.name_info.items():
-                # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
-                if info["imported"] and not info["referenced"] and name not in exported_names:
+                if info["imported"] and not info["referenced"] and name not in exported_names and not (name.startswith("__") and name.endswith("__")):
+                    # (names used only in string annotations, as in 'def f() -> "Node"', are used too)
+                    if string_annotation_names is None:
+                        string_annotation_names = self.get_string_annotation_names(original)
+                    if name in string_annotation_names:
+                        continue
+                    # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
                     for loc in info["imported"]:
                         # (a NOQA comment on the first line of the import also counts, and imports like
                         #  'from a import b as b' are explicit re-exports)
@@ -9700,10 +9755,9 @@ else:
                 if err is not None:
                     return err
 
-        is_class_attr = (
-            assign
-            and cls_context
-            and not self.in_method
+        func_context = self.current_parsing_context("func")
+        is_class_attr = assign and cls_context and (
+            not self.in_method
             and (
                 # for classnames, we need special handling for nested classes
                 True if not classname
@@ -9715,6 +9769,14 @@ else:
                 #  - nested class as attribute (immediate parent does NOT have in_method):
                 #       this is a class attr just like any other
                 else True
+            )
+            # the name of a method is a class attr too (but its parsing context is already the method's)
+            or (
+                outer_setname
+                and not classname
+                and func_context is not None
+                and func_context["in_class_body"]
+                and func_context["name"] == name
             )
         )
 
@@ -9767,6 +9829,7 @@ else:
                 imp_loc < loc
                 and not same_line(original, loc, imp_loc)
                 and not self.in_separate_blocks(original, imp_loc, loc)
+                and not self.is_same_from_import(original, imp_loc, loc)
                 for imp_loc in self.name_info[name]["imported"]
             ) and not self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
                 err = self.strict_err_or_warn(

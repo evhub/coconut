@@ -1093,6 +1093,14 @@ line 6''')
     assert_raises(-> parse_with_state("try:\n    from os import sep\nexcept ImportError:\n    pass\nelse:\n    sep = '/'\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
     assert_raises(-> parse_with_state("import sys\nif sys.platform:\n    from os import sep\nsep = '/'\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
     assert_raises(-> parse_with_state("import sys\nfor _ in sys.argv:\n    from os import sep\nelse:\n    sep = '/'\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
+    # (nor by methods, or by the wildcard in patterns, which doesn't bind anything)
+    assert parse_with_state("import copy\nclass A:\n    @property\n    def copy(self) = copy.copy(self)\n")
+    assert parse_with_state("from gettext import gettext as _\ndef f(x):\n    match x:\n        case [_, 1]:\n            return _('one')\n        case _:\n            return _('other')\n")
+    assert_raises(-> parse_with_state("import copy\nclass A:\n    def m(self):\n        def copy() = 1\n        return copy\n"), CoconutStyleError, err_has="assignment shadows imported 'copy'")
+    assert_raises(-> parse_with_state("from gettext import gettext as _\na, _ = 1, 2\nprint(_('x'))\n"), CoconutStyleError, err_has="assignment shadows imported '_'")
+    # (nor by importing the same thing again)
+    assert parse_with_state("from typing import TYPE_CHECKING, cast\nif TYPE_CHECKING:\n    from os import PathLike\nfrom os import sep\nfrom typing import TYPE_CHECKING\nprint(TYPE_CHECKING, cast, sep, PathLike)\n")
+    assert_raises(-> parse_with_state("from os import sep\nfrom posixpath import sep\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
     # (nor by deleting them)
     assert parse_with_state("from string import Formatter as _F\n_formatter = _F()\ndel _F\nimport os, sys\nprint(os, sys)\nif True:\n    del os, (sys)\n")
     # (importing TYPE_CHECKING from typing, or setting it to False, doesn't shadow Coconut's)
@@ -1159,6 +1167,24 @@ line 6''')
     from os import path, sep
     __all__ = ["path"]
     """, "block"), CoconutStyleError, err_has="unused import 'sep'")
+    # (imports used only in string annotations, or of dunders, are used too)
+    parse(d"""
+    from typing import TYPE_CHECKING, List, TypeVar, cast
+    from mod import __version__
+    if TYPE_CHECKING:
+        from os import PathLike, DirEntry
+        from io import StringIO, BytesIO
+        import collections.abc
+    T = TypeVar("T", bound="DirEntry")
+    def f(p: "PathLike[str]", xs: List["BytesIO"]) -> "StringIO | None":
+        return cast("collections.abc.Sized", p)
+    """, "block")
+    assert_raises(-> parse(d"""
+    from typing import TYPE_CHECKING
+    if TYPE_CHECKING:
+        import json
+    fmt = "json"
+    """, "block"), CoconutStyleError, err_has="unused import 'json'")
     try:
         parse(d"""
         1
