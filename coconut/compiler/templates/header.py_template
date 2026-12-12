@@ -1,5 +1,16 @@
-def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None):
-    state = [None, None]
+def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None, submodule=None, parent=None):
+    if submodule is not None and parent is not None:
+        # (for 'lazy import a.b', where parent is what a was before: a lazy module a that hasn't been loaded yet just
+        #  also imports a.b once it is, and a module a that's already imported along with a.b stays as it is)
+        parent_state = _coconut_type(parent).__dict__.get("_coconut_lazy_state")
+        if parent_state is not None:
+            if parent_state[3] == name and parent_state[0] is None and parent_state[1] is None:
+                parent_state[2].append(submodule)
+                return parent
+        elif _coconut.isinstance(parent, _coconut.types.ModuleType) and _coconut.getattr(parent, "__name__", None) == name and submodule in _coconut_sys.modules:
+            return parent
+    # (the module, or the error importing it, the submodules to import along with it, and its name)
+    state = [None, None, [] if submodule is None else [submodule], name]
     def import_module(mod_name):
 {lazy_module_import}
     def load():
@@ -20,6 +31,8 @@ def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None)
                         raise _coconut.ImportError("attempted relative import beyond top-level package")
                     mod_name = package_parts[0] + ("." + mod_name[level:] if mod_name[level:] else "")
                 mod = import_module(mod_name)
+                for submodule_name in state[2]:
+                    import_module(submodule_name)
                 if attr is not None and not _coconut.hasattr(mod, attr):
                     # (as in 'from xml import dom', where the name is a submodule that hasn't been imported yet)
                     try:
@@ -53,6 +66,7 @@ def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None)
     else:
         base = _coconut_type
     class lazy_obj(base):
+        _coconut_lazy_state = state
         def _coconut_lazy_load(cls):
             return load()
         def __getattr__(cls, name):

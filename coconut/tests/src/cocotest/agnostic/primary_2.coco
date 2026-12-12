@@ -819,6 +819,20 @@ def primary_test_2_part_3() -> bool:
     lazy from wsgiref.util import guess_scheme as lazy_guess_scheme
     assert lazy_guess_scheme({}) == "http"
     assert "wsgiref" not in locals()
+    #  ('lazy import a.b' binds a lazy module a that imports a.b too, which never changes a module a that's already imported)
+    import os as eager_os, types as eager_types
+    def lazy_import_os_path():
+        \os = eager_os
+        lazy import \os.path
+        return os
+    assert lazy_import_os_path() is eager_os
+    assert type(eager_os.path) is eager_types.ModuleType
+    lazy import email.mime
+    assert email.message_from_string("a: b")["a"] == "b"
+    assert email.mime.__name__ == "email.mime"
+    lazy import wsgiref
+    lazy import \wsgiref.handlers, \wsgiref.headers
+    assert wsgiref.handlers.BaseHandler and wsgiref.headers.Headers
     # lazy from-imports resolve to the real object at the reference site (#890)
     return primary_test_2_part_4()
 
