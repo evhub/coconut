@@ -519,7 +519,7 @@ class methtest2:
 methtest2.inf_rec_ = returns_ten(methtest2.inf_rec_)  # type: ignore
 
 # (count_calls_func is itself tail call optimized, so tail calls to it have to run it, not what it wraps)
-counted_calls = []
+counted_calls: list[tuple] = []
 def count_calls(func):
     @wraps(func)
     def count_calls_func(*args, **kwargs):
