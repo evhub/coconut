@@ -45,6 +45,7 @@ from coconut.command.util import (
     call_output,
     reload,
     run_cmd,
+    run_file,
 )
 from coconut.compiler.util import (
     get_psf_target,
@@ -61,6 +62,7 @@ from coconut.constants import (
     PY26,
     PY35,
     PY36,
+    PY37,
     PY38,
     PY39,
     PY310,
@@ -2423,6 +2425,22 @@ class TestShell(unittest.TestCase):
                 call_python(["-S", dest_file], assert_output=True)
             finally:
                 shutil.rmtree(lazy_dir)
+
+    if PY37:
+        def test_run_file_bytecode_cache(self):
+            # running a compiled file caches its bytecode, but never runs stale bytecode, even after rewriting the file within the same second
+            cache_dir = tempfile.mkdtemp()
+            try:
+                py_file = os.path.join(cache_dir, "cached.py")
+                for i in range(3):
+                    with univ_open(py_file, "w") as f:
+                        # (the same size every time)
+                        f.write("import sys\nresult = (" + str(i) + ", __name__, sys.modules['__main__'].__dict__ is globals())\n")
+                    assert run_file(py_file)["result"] == (i, "__main__", True)
+                if not sys.dont_write_bytecode:
+                    assert os.listdir(os.path.join(cache_dir, "__pycache__"))
+            finally:
+                shutil.rmtree(cache_dir)
 
     def test_format(self):
         format_dir = tempfile.mkdtemp()

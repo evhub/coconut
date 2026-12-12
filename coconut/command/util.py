@@ -55,6 +55,7 @@ from coconut.util import (
     get_clock_time,
     assert_remove_prefix,
     univ_open,
+    ensure_dir,
 )
 from coconut.constants import (
     WINDOWS,
@@ -64,6 +65,7 @@ from coconut.constants import (
     PY26,
     PY32,
     PY34,
+    PY37,
     fixpath,
     base_dir,
     main_prompt,
@@ -106,6 +108,9 @@ if PY26:
     import imp
 else:
     import runpy
+if PY37:
+    import marshal
+    import importlib.util
 if PY34:
     from importlib import reload
 else:
@@ -342,6 +347,55 @@ def splitname(path):
     return dirpath, name, exts
 
 
+def compile_file_cached(path):
+    """Compile the Python file at path, caching its bytecode as Python does for the modules it imports (but checking
+    the cache against the file's hash rather than its modification time, since Coconut can rewrite a file within the
+    same second), so that files with big headers (as files Coconut compiles on their own have) aren't compiled every time
+    they're run. Requires Python 3.7+ (for hash-based .pyc files)."""
+    with open(path, "rb") as opened:
+        source = opened.read()
+    try:
+        cache_path = importlib.util.cache_from_source(path)
+        source_hash = importlib.util.source_hash(source)
+    except Exception:
+        logger.log_exc()
+        cache_path = source_hash = None
+    if cache_path is not None:
+        try:
+            with open(cache_path, "rb") as opened:
+                cached = opened.read()
+        except OSError:
+            pass
+        else:
+            # hash-based .pyc files (PEP 552) are the magic number, then flags (with bit 0 set),
+            #  then the source hash, then the marshaled code
+            if (
+                cached[:4] == importlib.util.MAGIC_NUMBER
+                and int.from_bytes(cached[4:8], "little") & 0b1
+                and cached[8:16] == source_hash
+            ):
+                try:
+                    return marshal.loads(cached[16:])
+                except Exception:
+                    logger.log_exc()
+    code = compile(source, path, "exec", dont_inherit=True)
+    if cache_path is not None and not sys.dont_write_bytecode:
+        temp_path = cache_path + "." + str(os.getpid()) + ".tmp"
+        try:
+            ensure_dir(os.path.dirname(cache_path))
+            with open(temp_path, "wb") as opened:
+                # flags 0b11 are hash-based (0b1) and checked against the source (0b10)
+                opened.write(importlib.util.MAGIC_NUMBER + (0b11).to_bytes(4, "little") + source_hash + marshal.dumps(code))
+            os.replace(temp_path, cache_path)
+        except Exception:  # (not just OSError, in case the interpreter can't marshal code objects)
+            logger.log_exc()
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+    return code
+
+
 def run_file(path):
     """Run a module from a path and return its variables."""
     if PY26:
@@ -349,6 +403,32 @@ def run_file(path):
         found = imp.find_module(name, [dirpath])
         module = imp.load_module("__main__", *found)
         return vars(module)
+    elif PY37:
+        # run the file as runpy.run_path(path, run_name="__main__") would, but with its bytecode cached
+        code = compile_file_cached(path)
+        module = types.ModuleType(py_str("__main__"))
+        module.__dict__.update({
+            "__file__": path,
+            "__cached__": None,
+            "__loader__": None,
+            "__package__": "",
+            "__spec__": None,
+        })
+        old_main = sys.modules.get("__main__")
+        old_argv0 = sys.argv[0] if sys.argv else None
+        sys.modules["__main__"] = module
+        if sys.argv:
+            sys.argv[0] = path
+        try:
+            exec(code, module.__dict__)
+        finally:
+            if old_main is None:
+                sys.modules.pop("__main__", None)
+            else:
+                sys.modules["__main__"] = old_main
+            if sys.argv:
+                sys.argv[0] = old_argv0
+        return module.__dict__.copy()
     else:
         return runpy.run_path(path, run_name="__main__")
 
