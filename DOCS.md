@@ -183,8 +183,10 @@ dest                destination directory for compiled files (defaults to
                       evaluate type annotations eagerly when they're defined (rather than lazily, as in
                       Python 3.14) and don't wrap type parameter bounds in strings
 --no-infer-variance, --noinfervariance
-                      compile type parameters to TypeVars without infer_variance=True on targets below
-                      3.12, for type checkers that don't support it (implied by --mypy)
+                      compile for type checkers that don't support TypeVars with infer_variance=True
+                      or conditional base classes (implied by --mypy): type parameters compile to
+                      TypeVars without infer_variance=True on targets below 3.12, and classes with
+                      keyword arguments get base classes MyPy can check on Python 2 targets
 -c, --code code       run Coconut passed in as a string (can also be piped into stdin)
 -j, --jobs processes  number of additional processes to use (defaults to 'sys') (0 is no additional
                       processes; 'sys' uses machine default)
@@ -363,6 +365,8 @@ Coconut also supports newer Python syntax on older targets wherever it can, incl
 Likewise, Coconut supports Python 3.16's [`yield from` and `return` in `async` generators](https://peps.python.org/pep-0828/) on every target that supports `async` generators (`--target 3.5` and above, where `3.5` uses the [`async_generator` backport](#backports)). In an `async` generator, `yield from` delegates to an asynchronous iterable, forwarding values sent in with `asend`, exceptions thrown in with `athrow`, and closing with `aclose`, and evaluates to the value that iterable returns, while `return value` ends the generator with a `StopAsyncIteration` whose `value` attribute is the returned value (on `--target 3.5`, the value is only the exception's first argument). Below Python 3.16, `yield from` in an `async` generator compiles to an explicit delegation loop, and an `async` generator that returns a value is wrapped in an object that forwards everything to the underlying generator (so `inspect.isasyncgen` doesn't recognize it).
 
 Similarly, generators can return values (with `return value`, which `yield from` then evaluates to) on every target, including the universal target: below `--target 3.3`, where Python itself can't return values from generators, `return value` compiles to raising a `StopIteration`, and since that's an error on Python 3.7 and above ([PEP 479](https://peps.python.org/pep-0479/)), generator functions that return values are wrapped so that they still do there (any other `StopIteration` raised in a generator is still an error).
+
+Classes can also take keyword arguments on every target, as in `class A(B, metaclass=M, flag=True)`: on Python 2 targets (including the universal target), the class's metaclass creates it with them, once, as in Python 3 (so on Python 3.6 and above, they also go to the `__init_subclass__` of its base classes). On Python 3.2 through 3.6, though, the base classes after the first can't have a more derived metaclass than the first base class (or the given `metaclass`) does.
 
 Finally, while Coconut will try to compile Python-3-specific syntax to its universal equivalent, the following constructs have no equivalent in Python 2, and require the specification of a target of at least `3` to be used:
 
@@ -634,7 +638,7 @@ To distribute your code with checkable type annotations, you'll need to include 
 
 Coconut also has built-in MyPy support. Simply pass `--mypy` to `coconut` to enable MyPy integration, though be careful to pass it only as the last argument, since all arguments after `--mypy` are passed to `mypy`, not Coconut. When compiling files, MyPy errors are reported with the file name and line number of the original Coconut source, followed by the location in the compiled Python in parentheses (and, with MyPy's `--pretty`, which Coconut passes by default, the offending line of Coconut code).
 
-If you run MyPy on compiled code yourself, compile with `--no-infer-variance` (which `--mypy` implies), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12.
+If you run MyPy on compiled code yourself, compile with `--no-infer-variance` (which `--mypy` implies), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12, or the conditional base classes that classes with keyword arguments (e.g. `class A(B, metaclass=M)`) compile to on Python 2 targets (including the default universal target).
 
 ##### Syntax
 

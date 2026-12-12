@@ -222,7 +222,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--no-infer-variance", "--noinfervariance",
     action="store_true",
-    help="compile type parameters to TypeVars without infer_variance=True on targets below 3.12, for type checkers that don't support it (implied by --mypy)",
+    help="compile for type checkers that don't support TypeVars with infer_variance=True or conditional base classes (implied by --mypy): type parameters compile to TypeVars without infer_variance=True on targets below 3.12, and classes with keyword arguments get base classes MyPy can check on Python 2 targets",
 )
 
 arguments.add_argument(

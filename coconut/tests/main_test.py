@@ -821,6 +821,33 @@ wrong: Dict[str, int] = {"a": "b"}  # ERR
 wrong_comp: Dict[str, int] = {k: "v" for k in "ab"}  # ERR
 '''
 
+class_kwargs_snip = '''
+from abc import ABCMeta
+class Base:
+    def __init_subclass__(cls, flag: bool = False, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+    def m(self) -> int:
+        return 1
+class Mixin:
+    def n(self) -> str:
+        return ""
+class Sub(Base, Mixin, metaclass=ABCMeta, flag=True):
+    pass
+x: int = Sub().m()
+s: str = Sub().n()
+b: Base = Sub()
+class Gen[T](Base, metaclass=ABCMeta):
+    def get(self, t: T) -> T:
+        return t
+g: int = Gen[int]().get(1)
+class NoBases(metaclass=ABCMeta):
+    pass
+nb: NoBases = NoBases()
+y: str = Sub().m()  # ERR
+z = Sub().nope  # ERR
+w: str = Gen[int]().get(1)  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -2026,6 +2053,28 @@ class TestShell(unittest.TestCase):
                     assert error_lines == expected_errors, (target_args, error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(pyright_dir)
+
+        def test_class_kwargs_type_checks(self):
+            class_kwargs_dir = tempfile.mkdtemp()
+            try:
+                class_kwargs_coco = os.path.join(class_kwargs_dir, "class_kwargs_test.coco")
+                with open(class_kwargs_coco, "w") as class_kwargs_file:
+                    class_kwargs_file.write(class_kwargs_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(class_kwargs_snip.splitlines()) if "# ERR" in line)
+                # (on the universal target, keyword arguments go to the class's first base class, which type checkers
+                #  should see as just that base class: in a conditional for Pyright and an Annotated for MyPy)
+                for target_args in ([], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(class_kwargs_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", class_kwargs_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"class_kwargs_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"class_kwargs_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(class_kwargs_dir)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()

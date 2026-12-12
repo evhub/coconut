@@ -192,27 +192,62 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def match_class(cls, cls_again):
         """Only ever used by type checkers, for checking the types of the names patterns bind."""
         return cls
-def _coconut_handle_cls_kwargs(**kwargs):
-    """Some code taken from six under the terms of its MIT license."""
-    metaclass = kwargs.pop("metaclass", None)
-    if kwargs and metaclass is None:
-        raise _coconut.TypeError("unexpected keyword argument(s) in class definition: %r" % (kwargs,))
-    def coconut_handle_cls_kwargs_wrapper(cls):
-        if metaclass is None:
-            return cls
-        orig_vars = cls.__dict__.copy()
-        slots = orig_vars.get("__slots__")
-        if slots is not None:
-            if _coconut.isinstance(slots, _coconut.str):
-                slots = [slots]
-            for slots_var in slots:
-                orig_vars.pop(slots_var)
-        orig_vars.pop("__dict__", None)
-        orig_vars.pop("__weakref__", None)
-        if _coconut.hasattr(cls, "__qualname__"):
-            orig_vars["__qualname__"] = cls.__qualname__
-        return metaclass(cls.__name__, cls.__bases__, orig_vars, **kwargs)
-    return coconut_handle_cls_kwargs_wrapper
+class _coconut_cls_kwargs_base{object}:
+    """Stand-in for the first base class of a class with keyword arguments (when compiling for Python 2), which makes the class's metaclass create it with them, once, as Python 3 does. Some code taken from six under the terms of its MIT license."""
+    __slots__ = ("base", "kwargs")
+    def __new__(cls, base, kwargs):
+        if _coconut_sys.version_info < (3, 7):{COMMENT.no_mro_entries_so_only_the_first_base_class_is_known}
+            return cls.temp_base(kwargs, (base,), (base,))
+        self = _coconut.object.__new__(cls)
+        self.base = base
+        self.kwargs = kwargs
+        return self
+    def __mro_entries__(self, orig_bases):
+        orig_bases = _coconut.tuple(self.base if b is self else b for b in orig_bases)
+        return _coconut.types.resolve_bases((self.base,)) + (self.temp_base(self.kwargs, _coconut.types.resolve_bases(orig_bases), (), orig_bases),)
+    @_coconut.classmethod
+    def temp_base(cls, kwargs, bases, replacement, orig_bases=None):
+        """Make a temporary base class whose metaclass creates the class from its real bases (with replacement in place of the temporary base class)."""
+        kwargs = _coconut_py_dict(kwargs)
+        meta = kwargs.pop("metaclass", None)
+        meta_is_cls = meta is None or _coconut.isinstance(meta, _coconut_type)
+        if meta is None:
+            meta = _coconut_type(bases[0]) if bases else _coconut_type
+        winner = meta if meta_is_cls else _coconut_type
+        for b in bases:
+            b_meta = _coconut_type(b)
+            if _coconut.issubclass(winner, b_meta):
+                continue
+            if _coconut.issubclass(b_meta, winner):
+                winner = b_meta
+                continue
+            raise _coconut.TypeError("metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases")
+        if meta_is_cls:
+            meta = winner
+        def real_bases(this_bases):
+            return _coconut.tuple(real_b for b in this_bases for real_b in (replacement if b is temp_base else (b,)))
+        class temp_meta(winner):
+            def __new__(cls, name, this_bases, namespace):
+                bases = real_bases(this_bases)
+                if orig_bases is not None and "__orig_bases__" in namespace:
+                    if _coconut.len(bases) == _coconut.len(orig_bases) and _coconut.all(b is orig_b for b, orig_b in _coconut.zip(bases, orig_bases)):
+                        del namespace["__orig_bases__"]
+                    else:
+                        namespace["__orig_bases__"] = orig_bases
+                return meta(name, bases, namespace, **kwargs)
+            @_coconut.classmethod
+            def __prepare__(cls, name, this_bases, **_):
+                prepare = _coconut.getattr(meta, "__prepare__", None)
+                return _coconut_py_dict() if prepare is None else prepare(name, real_bases(this_bases), **kwargs)
+        temp_base = _coconut_type.__new__(temp_meta, _coconut_py_str("temporary_class"), (), _coconut_py_dict())
+        return temp_base
+class _coconut_handle_cls_kwargs_type{object}:
+    """The type of _coconut_handle_cls_kwargs, where _coconut_handle_cls_kwargs[first_base, keyword_args] gives the first base class of a class with keyword arguments when compiling for Python 2 (which type checkers see as typing.Annotated[first_base, keyword_args])."""
+    __slots__ = ()
+    def __getitem__(self, base_and_kwargs):
+        base, kwargs = base_and_kwargs
+        return _coconut_cls_kwargs_base(base, kwargs)
+_coconut_handle_cls_kwargs = _coconut_handle_cls_kwargs_type()
 def _coconut_handle_cls_stargs(*args):
     temp_names = ["_coconut_base_cls_%s" % (i,) for i in _coconut.range(_coconut.len(args))]
     ns = _coconut_py_dict(_coconut.zip(temp_names, args))

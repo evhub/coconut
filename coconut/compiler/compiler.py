@@ -5786,6 +5786,7 @@ if TYPE_CHECKING:
 
         # handle classlist
         base_classes = []
+        universal_cls_kwargs = None
         if classlist_toks:
             pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, classlist_toks, keep_order=True)
 
@@ -5824,16 +5825,33 @@ if TYPE_CHECKING:
                     star_args = ()
 
                 if kwd_args or dubstar_args:
-                    out = "@_coconut_handle_cls_kwargs(" + join_args(kwd_args, dubstar_args) + ")\n" + out
+                    universal_cls_kwargs = join_args(kwd_args, dubstar_args)
                     kwd_args = dubstar_args = ()
 
-            base_classes.append(join_args(pos_args, star_args, kwd_args, dubstar_args))
+                # (as separate items, so that the class's keyword arguments can go to the first one)
+                base_classes.extend(arg for arg in pos_args if arg)
+
+            else:
+                base_classes.append(join_args(pos_args, star_args, kwd_args, dubstar_args))
 
         if paramdefs and self.target_info < (3, 12):
             base_classes.append(self.get_generic_for_typevars())
 
-        if not classlist_toks and not self.target.startswith("3"):
-            base_classes.append("_coconut.object")
+        if not self.target.startswith("3"):
+            if not classlist_toks or universal_cls_kwargs is not None and not base_classes:
+                base_classes.append("_coconut.object")
+            if universal_cls_kwargs is not None:
+                # the class's keyword arguments go to its first base class, which has its metaclass create it with
+                #  them (once, as Python 3 does), while type checkers see the class's bases as written
+                #  (the first rather than the last since Python 2 calls the first base class's metaclass, though
+                #  that means the keyword arguments are evaluated before the other base classes)
+                first_base = base_classes.pop(0)
+                first_base_with_kwargs = "_coconut_handle_cls_kwargs[" + first_base + ", _coconut.dict(" + universal_cls_kwargs + ")]"
+                # (which MyPy sees as Annotated[first_base, ...], but Pyright doesn't allow
+                #  Annotated base classes, while MyPy doesn't allow conditional ones)
+                if self.infer_variance:
+                    first_base_with_kwargs = "(" + first_base + " if TYPE_CHECKING else " + first_base_with_kwargs + ")"
+                base_classes.insert(0, first_base_with_kwargs)
 
         # backport Python 3.14's lazy annotations
         cls_context = self.current_parsing_context("class")

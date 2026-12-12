@@ -802,7 +802,7 @@ def __call__(self, *args, **kwargs):
         tco_comma="_coconut_tail_call, _coconut_tco, " if not no_tco else "",
         call_set_names_comma="_coconut_call_set_names, " if target_info < (3, 6) else "",
         async_gen_comma="_coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen, " if target_info >= (3, 6) else "",
-        handle_cls_args_comma="_coconut_handle_cls_kwargs, _coconut_handle_cls_stargs, " if not target.startswith("3") else "",
+        handle_cls_args_comma="_coconut_handle_cls_stargs, " if not target.startswith("3") else "",
         async_def_anext=async_def(
             "__anext__",
             async_def=r'''
@@ -1287,6 +1287,17 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
     header_info = tuple_str_of((VERSION, target, strict), add_quotes=True)
     format_dict = process_header_args(which, use_hash, target, no_tco, strict, no_wrap)
 
+    def import_handle_cls_kwargs_from(module):
+        """Import _coconut_handle_cls_kwargs, which type checkers see as Annotated (so that, compiled for MyPy,
+        _coconut_handle_cls_kwargs[first_base, keyword_args] as a base class is just first_base to MyPy)."""
+        if target.startswith("3"):
+            return ""
+        return '''if TYPE_CHECKING:
+    from typing_extensions import Annotated as _coconut_handle_cls_kwargs
+else:
+    from {module} import _coconut_handle_cls_kwargs
+'''.format(module=module)
+
     if which == "initial" or which == "__coconut__":
         header = '''#!/usr/bin/env python{target_major}
 # -*- coding: {default_encoding} -*-
@@ -1350,19 +1361,20 @@ if _coconut_cached__coconut__ is None or getattr(_coconut_cached__coconut__, "_c
         _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
 from __coconut__ import *  # pyright: ignore[reportAssignmentType]
 from __coconut__ import {underscore_imports}
-if _coconut_pop_path:
+{import_handle_cls_kwargs_from_coconut}if _coconut_pop_path:
     _coconut_sys.path.pop(0)
             ''',
             newline=True,
         ).format(
             coconut_file_dir=coconut_file_dir,
+            import_handle_cls_kwargs_from_coconut=import_handle_cls_kwargs_from("__coconut__"),
             **format_dict
         )
 
     if which == "sys":
         header += '''from coconut.__coconut__ import *  # pyright: ignore[reportAssignmentType]
 from coconut.__coconut__ import {underscore_imports}
-'''.format(**format_dict)
+'''.format(**format_dict) + import_handle_cls_kwargs_from("coconut.__coconut__")
 
     # remove coconut_cache_dir from __file__ if it was put there by auto compilation
     header += prepare(

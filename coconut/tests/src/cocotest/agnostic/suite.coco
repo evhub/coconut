@@ -746,6 +746,23 @@ def suite_test_part_3() -> bool:
     assert T.c == 3
     assert T.d == 4
     assert T.e == 5
+    # (the metaclass creates a class with keyword arguments once, with them, as in Python 3)
+    class CountingMeta(type):
+        created = []
+        def __new__(cls, name, bases, namespace, **kwargs):
+            CountingMeta.created.append((name, kwargs))
+            return super(CountingMeta, cls).__new__(cls, name, bases, namespace)
+        def __init__(cls, name, bases, namespace, **kwargs):
+            CountingMeta.created.append(("init " + name, kwargs))
+            super(CountingMeta, cls).__init__(name, bases, namespace)
+    class Counted(clsA, clsB, metaclass=CountingMeta, tag="a")  # type: ignore
+    assert CountingMeta.created == [("Counted", {"tag": "a"}), ("init Counted", {"tag": "a"})]
+    assert type(Counted) is CountingMeta and Counted.__bases__ == (clsA, clsB) and Counted.a == 1 and Counted.b == 2
+    class CountedSub(Counted, tag="b")  # type: ignore
+    assert CountingMeta.created[2:] == [("CountedSub", {"tag": "b"}), ("init CountedSub", {"tag": "b"})]
+    assert type(CountedSub) is CountingMeta and CountedSub.__bases__ == (Counted,)
+    class NoBases(metaclass=CountingMeta)  # type: ignore
+    assert CountingMeta.created[4:] == [("NoBases", {}), ("init NoBases", {})] and NoBases.__bases__ == (object,)
     d1 = {"a": 1}
     assert ret_args_kwargs(*[1], *[2], **d1, **{"b": 2}) == ((1, 2), {"a": 1, "b": 2})
     assert d1 == {"a": 1}

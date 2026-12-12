@@ -125,6 +125,26 @@ def py36_spec_test(tco: bool) -> bool:
     class HasPSpec[**P]
     assert HasPSpec `issubclass` object
 
+    from abc import ABCMeta, abstractmethod
+    class AbstractGen[T](metaclass=ABCMeta):
+        @abstractmethod
+        def get(self, x: T) -> T: ...
+    class ConcreteGen(AbstractGen[int]):
+        def get(self, x: int) -> int = x
+    assert ConcreteGen().get(1) == 1
+    assert type(AbstractGen) is ABCMeta
+    assert_raises(AbstractGen, TypeError)  # type: ignore
+
+    class FlagBase:
+        def __init_subclass__(cls, flag: bool = False, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.flag = flag
+    class FlagMixin:
+        def mixin(self) = "mixin"
+    class FlagSub(FlagBase, FlagMixin, metaclass=ABCMeta, flag=True)
+    assert FlagSub.flag is True and FlagSub().mixin() == "mixin"  # type: ignore
+    assert FlagSub.__bases__ == (FlagBase, FlagMixin) and type(FlagSub) is ABCMeta
+
     data D1[T](x: T, y: T)
     assert D1(10, 20).y == 20
 

@@ -2724,7 +2724,10 @@ def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterable[_T], *, fallback_to_init:
 _coconut_fmap = fmap
 
 
-def _coconut_handle_cls_kwargs(**kwargs: _t.Any) -> _t.Callable[[_T], _T]: ...
+# (_coconut_handle_cls_kwargs[first_base, keyword_args] is only used as the first base class of a class
+#  with keyword arguments, compiled for Python 2 and MyPy, which allows Annotated base classes)
+from typing_extensions import Annotated as _Annotated
+_coconut_handle_cls_kwargs = _Annotated
 
 
 def _coconut_handle_cls_stargs(*args: _t.Any) -> _t.Any: ...
