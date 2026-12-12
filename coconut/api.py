@@ -23,7 +23,6 @@ import sys
 import os.path
 import codecs
 from functools import partial
-from setuptools import PackageFinder
 try:
     from encodings import utf_8
 except ImportError:
@@ -402,33 +401,49 @@ codecs.register(get_coconut_encoding)
 # SETUPTOOLS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-class CoconutPackageFinder(PackageFinder, object):
-    _coconut_compile = None
-
-    @override
-    @classmethod
-    def _looks_like_package(cls, path, _package_name=None):
-        is_coconut_package = any(
-            os.path.isfile(os.path.join(path, "__init__" + ext))
-            for ext in code_exts
-        )
-        if is_coconut_package and cls._coconut_compile is not None:
-            cls._coconut_compile(path)
-        return is_coconut_package
+_package_finders = {}
 
 
-find_packages = CoconutPackageFinder.find
+def _get_package_finder(compile_packages=False):
+    """Get Coconut's subclass of setuptools.PackageFinder that finds Coconut packages (and compiles them if compile_packages).
+    The classes are only made the first time they're needed, so that importing coconut.api doesn't have to import setuptools (which is slow)."""
+    if not _package_finders:
+        from setuptools import PackageFinder
+
+        class CoconutPackageFinder(PackageFinder, object):
+            _coconut_compile = None
+
+            @override
+            @classmethod
+            def _looks_like_package(cls, path, _package_name=None):
+                is_coconut_package = any(
+                    os.path.isfile(os.path.join(path, "__init__" + ext))
+                    for ext in code_exts
+                )
+                if is_coconut_package and cls._coconut_compile is not None:
+                    cls._coconut_compile(path)
+                return is_coconut_package
+
+        class CoconutPackageCompiler(CoconutPackageFinder):
+            _coconut_command = None
+
+            @classmethod
+            def _coconut_compile(cls, path):
+                """Run the Coconut compiler with the given args."""
+                if cls._coconut_command is None:
+                    cls._coconut_command = Command()
+                return cls._coconut_command.cmd_sys([path], interact=False)
+
+        _package_finders[False] = CoconutPackageFinder
+        _package_finders[True] = CoconutPackageCompiler
+    return _package_finders[compile_packages]
 
 
-class CoconutPackageCompiler(CoconutPackageFinder):
-    _coconut_command = None
-
-    @classmethod
-    def _coconut_compile(cls, path):
-        """Run the Coconut compiler with the given args."""
-        if cls._coconut_command is None:
-            cls._coconut_command = Command()
-        return cls._coconut_command.cmd_sys([path], interact=False)
+def find_packages(where=".", exclude=(), include=("*",)):
+    """Like setuptools.find_packages, but finds Coconut packages rather than Python packages."""
+    return _get_package_finder().find(where, exclude, include)
 
 
-find_and_compile_packages = CoconutPackageCompiler.find
+def find_and_compile_packages(where=".", exclude=(), include=("*",)):
+    """Like find_packages, but also compiles the Coconut packages it finds in-place."""
+    return _get_package_finder(compile_packages=True).find(where, exclude, include)

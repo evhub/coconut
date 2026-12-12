@@ -116,39 +116,53 @@ try:
 except ImportError:
     pass
 
-try:
-    import prompt_toolkit
+# prompt_toolkit and pygments are slow to import, so they're only imported once the prompt needs them (see load_prompt_toolkit)
+prompt_toolkit = None
+prompt_toolkit_loaded = False
+
+
+def load_prompt_toolkit():
+    """Import prompt_toolkit and pygments, if not already imported, and return whether they're available."""
+    global prompt_toolkit, prompt_toolkit_loaded, PygmentsLexer, style_from_pygments_cls, FuzzyWordCompleter, AutoSuggestFromHistory, pygments, CoconutLexer
+    if prompt_toolkit_loaded:
+        return prompt_toolkit is not None
+    prompt_toolkit_loaded = True
     try:
-        # prompt_toolkit v2
-        from prompt_toolkit.lexers.pygments import PygmentsLexer
-        from prompt_toolkit.styles.pygments import style_from_pygments_cls
-        from prompt_toolkit.completion import FuzzyWordCompleter
-        from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+        import prompt_toolkit
+        try:
+            # prompt_toolkit v2
+            from prompt_toolkit.lexers.pygments import PygmentsLexer
+            from prompt_toolkit.styles.pygments import style_from_pygments_cls
+            from prompt_toolkit.completion import FuzzyWordCompleter
+            from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+        except ImportError:
+            # prompt_toolkit v1
+            from prompt_toolkit.layout.lexers import PygmentsLexer
+            from prompt_toolkit.styles import style_from_pygments as style_from_pygments_cls
+            from prompt_toolkit.contrib.completers import WordCompleter as FuzzyWordCompleter
+            from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+
+        import pygments
+        import pygments.styles
+
+        from coconut.highlighter import CoconutLexer
     except ImportError:
-        # prompt_toolkit v1
-        from prompt_toolkit.layout.lexers import PygmentsLexer
-        from prompt_toolkit.styles import style_from_pygments as style_from_pygments_cls
-        from prompt_toolkit.contrib.completers import WordCompleter as FuzzyWordCompleter
-        from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+        complain(
+            ImportError(
+                "failed to import prompt_toolkit and/or pygments (run '{python} -m pip install --upgrade prompt_toolkit pygments' to fix)".format(python=sys.executable),
+            ),
+        )
+        prompt_toolkit = None
+    except KeyError:
+        complain(
+            ImportError(
+                "detected outdated pygments version (run '{python} -m pip install --upgrade pygments' to fix)".format(python=sys.executable),
+            ),
+        )
+        prompt_toolkit = None
+    return prompt_toolkit is not None
 
-    import pygments
-    import pygments.styles
 
-    from coconut.highlighter import CoconutLexer
-except ImportError:
-    complain(
-        ImportError(
-            "failed to import prompt_toolkit and/or pygments (run '{python} -m pip install --upgrade prompt_toolkit pygments' to fix)".format(python=sys.executable),
-        ),
-    )
-    prompt_toolkit = None
-except KeyError:
-    complain(
-        ImportError(
-            "detected outdated pygments version (run '{python} -m pip install --upgrade pygments' to fix)".format(python=sys.executable),
-        ),
-    )
-    prompt_toolkit = None
 try:
     import psutil
 except ImportError:
@@ -785,21 +799,33 @@ class Prompt(object):
     # default values
     session = None
     style = None
+    style_set = False
+    history = None
     runner = None
     lexer = None
     suggester = True if prompt_use_suggester else None
 
     def __init__(self, setup_now=False):
-        """Set up the prompt."""
-        if prompt_toolkit is not None:
-            self.set_style(os.getenv(style_env_var, default_style))
-            self.set_history_file(prompt_histfile)
-            if setup_now:
-                self.setup()
+        """Set up the prompt (which only loads prompt_toolkit once it's used, unless setup_now)."""
+        if setup_now:
+            self.setup()
+
+    def load(self):
+        """Load prompt_toolkit and set the default style and history file (unless they've been set already)."""
+        if load_prompt_toolkit():
+            if not self.style_set:
+                self.set_style(os.getenv(style_env_var, default_style))
+            if self.history is None:
+                self.set_history_file(prompt_histfile)
+        elif not self.style_set:
+            self.style = None
+        return prompt_toolkit is not None
 
     def setup(self):
         """Actually initialize the underlying Prompt.
         We do this lazily since it's expensive."""
+        if not self.load():
+            return
         if self.lexer is None:
             self.lexer = PygmentsLexer(CoconutLexer)
         if self.suggester is True:
@@ -807,9 +833,10 @@ class Prompt(object):
 
     def set_style(self, style):
         """Set pygments syntax highlighting style."""
+        self.style_set = True
         if style == "none":
             self.style = None
-        elif prompt_toolkit is None:
+        elif not load_prompt_toolkit():
             raise CoconutException("syntax highlighting requires prompt_toolkit (run 'pip install -U prompt_toolkit' to fix)")
         elif style == "list":
             logger.print("Coconut Styles: none, " + ", ".join(pygments.styles.get_all_styles()))
@@ -843,7 +870,7 @@ class Prompt(object):
         else:
             msg = main_prompt
         # only use prompt_toolkit if we're actually reading from a terminal
-        if self.style is not None and stdin_is_tty():
+        if stdin_is_tty() and self.load() and self.style is not None:
             internal_assert(prompt_toolkit is not None, "without prompt_toolkit cannot highlight style", self.style)
             try:
                 return self.prompt(msg)
@@ -894,13 +921,30 @@ class Runner(object):
         #  defined in it can be pickled (e.g. for process_map) and found by name like normal
         self.main_module = types.ModuleType(py_str("__main__"))
         self.main_module.__dict__.update(self.build_vars(path, init=True))
-        self.vars = self.main_module.__dict__
         self.stored = [] if store else None
+        # running the header in our vars is slow, so it's put off until they're needed (see run_header),
+        #  which they aren't for just running a file (as coconut-run does), since files have their own headers
+        self.header_comp = comp
+        self.file_vars = {}
         if comp is not None:
             self.store(comp.getheader("package:0"))
+
+    @property
+    def vars(self):
+        """The variables code is run in, with the header run in them."""
+        self.run_header()
+        return self.main_module.__dict__
+
+    def run_header(self):
+        """Run the header in our vars, if it hasn't been run yet."""
+        if self.header_comp is not None:
+            comp, self.header_comp = self.header_comp, None
             self.run(comp.getheader("code"), use_eval=False, store=False)
             self.fix_pickle()
-            self.vars[interpreter_compiler_var] = comp
+            self.main_module.__dict__[interpreter_compiler_var] = comp
+            # the variables of files that were run before the header take precedence over it
+            self.main_module.__dict__.update(self.file_vars)
+            self.file_vars = {}
 
     @staticmethod
     def build_vars(path=None, init=False):
@@ -1025,7 +1069,10 @@ class Runner(object):
         logger.log("Running " + repr(path) + "...")
         with self.handling_errors(all_errors_exit):
             module_vars = run_file(path)
-            self.vars.update(module_vars)
+            if self.header_comp is None:
+                self.vars.update(module_vars)
+            else:
+                self.file_vars.update(module_vars)
             self.store("from " + splitname(path)[1] + " import *")
 
     def was_run_code(self, get_all=True):
