@@ -786,6 +786,8 @@ class Compiler(Grammar, CompilerSettings):
         # locations of addpattern defs by function name, so that the functions they redefine can be marked as such
         self.addpattern_def_locs = defaultdict(set)
         self.star_import = False
+        # whether globals() is used in a way that could define names (as in 'globals().update(...)')
+        self.globals_modified = False
         # whether from __future__ import annotations has to be added to the header
         self.future_annotations = False
         # whether the code explicitly does from __future__ import annotations (which turns off lazy annotations)
@@ -9641,6 +9643,13 @@ else:
         else:
             is_new = loc not in self.name_info[name]["referenced"]
             self.name_info[name]["referenced"].add(loc)
+            # globals() and enum.global_enum can define names that undefined name checking can't see
+            #  (as in 'globals().update(...)')
+            if not escaped and (
+                name == "global_enum"
+                or name == "globals" and self.globals_call_modifying_regex.match(original, loc + len(name))
+            ):
+                self.globals_modified = True
 
         # final variable checking (setting final_vars happens at the end)
         final_vars = scope["final_vars"]
@@ -9734,6 +9743,8 @@ else:
             and safe_to_show_warnings
             # if we're creating a class attribute, then we're not actually shadowing anything
             and not is_class_attr
+            # nor if we're deleting the name (as in 'del some_import')
+            and not self.del_target_prefix_regex.search(original, original.rfind("\n", 0, loc) + 1, loc)
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
             if name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
@@ -9943,6 +9954,9 @@ else:
 
         We need outer_ln=self.outer_ln to be put in the partial so we know what
         the outer_ln was when this check was set up."""
+        # names might have been defined by modifying globals()
+        if self.globals_modified:
+            return
         # expr setnames (e.g. comprehension variables) can be added after the name is referenced
         current_context = expr_setnames_context
         while current_context is not None:
@@ -10452,9 +10466,17 @@ else:
             return tokens[0]
 
     def global_check(self, original, loc, tokens):
-        """Check for global statement in --pure mode."""
+        """Check for global statement in --pure mode, and record the names it declares as module-level names."""
         self.pure_error("global statements are disabled in --pure mode", original, loc, noqa_able=True)
         global_stmt, = tokens
+        # (assigning a global name in a function defines it at the module level for undefined name checking)
+        names_match = self.global_names_regex.match(global_stmt)
+        module_scope = self.current_parsing_context("scope")
+        if names_match and module_scope is not None:
+            while module_scope["parent"] is not None:
+                module_scope = module_scope["parent"]
+            if module_scope["all_vars"] is not None:
+                module_scope["all_vars"].update(names_match.group(1).replace(",", " ").split())
         return global_stmt
 
     def nonlocal_check(self, original, loc, tokens):

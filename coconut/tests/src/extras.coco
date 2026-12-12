@@ -1093,6 +1093,8 @@ line 6''')
     assert_raises(-> parse_with_state("try:\n    from os import sep\nexcept ImportError:\n    pass\nelse:\n    sep = '/'\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
     assert_raises(-> parse_with_state("import sys\nif sys.platform:\n    from os import sep\nsep = '/'\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
     assert_raises(-> parse_with_state("import sys\nfor _ in sys.argv:\n    from os import sep\nelse:\n    sep = '/'\nprint(sep)\n"), CoconutStyleError, err_has="assignment shadows imported 'sep'")
+    # (nor by deleting them)
+    assert parse_with_state("from string import Formatter as _F\n_formatter = _F()\ndel _F\nimport os, sys\nprint(os, sys)\nif True:\n    del os, (sys)\n")
     # (importing TYPE_CHECKING from typing, or setting it to False, doesn't shadow Coconut's)
     assert parse_with_state("try:\n    from typing import TYPE_CHECKING\nexcept ImportError:\n    TYPE_CHECKING = False\nprint(TYPE_CHECKING)\n")
     assert_raises(-> parse_with_state("f = (.%2==0)"), CoconutStyleError, err_has="ambiguous operator partial")
@@ -1281,6 +1283,22 @@ line 6''')
     assert_raises(-> parse(d"""
     def f(xss) = [tuple(x for x in xs) for ys in xss]
     """), CoconutStyleError, err_has="undefined name 'xs'")
+    # names assigned under a global declaration in a function are module-level names
+    assert parse(d"""
+    def get() = _cache
+    def init():
+        global _cache
+        _cache = {}
+    """)
+    assert parse("def init():\n    global _a = 1\nprint(_a)\n")
+    # as are module globals like __doc__ and __path__, which can also be assigned
+    assert parse("print(__doc__, __path__, __builtins__, __cached__)\n__path__ = __path__\n")
+    assert_raises(-> parse("print(__dict__)\n"), CoconutStyleError, err_has="undefined name '__dict__'")
+    # and names might be defined by modifying globals(), but not just by reading it
+    assert parse("globals().update(A=1)\nprint(A)\n")
+    assert parse("exec('B = 1', globals())\nprint(B)\n")
+    assert_raises(-> parse("x = globals().get('y')\nprint(C)\n"), CoconutStyleError, err_has="undefined name 'C'")
+    assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
 
     # forward references shouldn't hide actual errors later in the file
     assert_raises(-> parse(d"""

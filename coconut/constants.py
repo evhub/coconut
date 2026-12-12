@@ -907,6 +907,15 @@ python_builtins = (
     '__spec__',
 )
 
+# module globals that are set without being assigned in the module (in packages, in the case of __path__),
+#  which it can also assign without shadowing anything
+python_module_globals = (
+    "__doc__",
+    "__builtins__",
+    "__cached__",
+    "__path__",
+)
+
 python_exceptions = (
     'ArithmeticError', 'AssertionError', 'AttributeError', 'BaseException', 'BaseExceptionGroup', 'BlockingIOError', 'BrokenPipeError', 'BufferError', 'BytesWarning', 'ChildProcessError', 'ConnectionAbortedError', 'ConnectionError', 'ConnectionRefusedError', 'ConnectionResetError', 'DeprecationWarning', 'EOFError', 'EncodingWarning', 'EnvironmentError', 'Exception', 'ExceptionGroup', 'FileExistsError', 'FileNotFoundError', 'FloatingPointError', 'FutureWarning', 'GeneratorExit', 'IOError', 'ImportError', 'ImportWarning', 'IndentationError', 'IndexError', 'InterruptedError', 'IsADirectoryError', 'KeyError', 'KeyboardInterrupt', 'LookupError', 'MemoryError', 'ModuleNotFoundError', 'NameError', 'NotADirectoryError', 'NotImplemented', 'NotImplementedError', 'OSError', 'OverflowError', 'PendingDeprecationWarning', 'PermissionError', 'ProcessLookupError', 'PythonFinalizationError', 'RecursionError', 'ReferenceError', 'ResourceWarning', 'RuntimeError', 'RuntimeWarning', 'StopAsyncIteration', 'StopIteration', 'SyntaxError', 'SyntaxWarning', 'SystemError', 'SystemExit', 'TabError', 'TimeoutError', 'TypeError', 'UnboundLocalError', 'UnicodeDecodeError', 'UnicodeEncodeError', 'UnicodeError', 'UnicodeTranslateError', 'UnicodeWarning', 'UserWarning', 'ValueError', 'Warning', 'WindowsError', 'ZeroDivisionError'
 )
@@ -1167,6 +1176,7 @@ highlight_builtins = coconut_specific_builtins + interp_only_builtins + python_b
 highlight_exceptions = coconut_exceptions + python_exceptions
 all_builtins = frozenset(
     python_builtins
+    + python_module_globals
     + python_exceptions
     + coconut_specific_builtins
     + coconut_exceptions
@@ -1254,7 +1264,7 @@ unshadow_checked_builtins = frozenset((
     "copyright",
     "credits",
     "license",
-))
+) + python_module_globals)
 
 magic_methods = (
     "__fmap__",
