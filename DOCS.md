@@ -4786,7 +4786,7 @@ Coconut's lazy iterator built-ins (`map`, `zip`, `filter`, `reversed`, `enumerat
 
 Additionally, when the iterables they're given support `len` and indexing (e.g. lists, tuples, and ranges), these built-ins support `len`, indexing, slicing, and `reversed` without iterating over everything:
 
-- `map`, `zip`, `zip_longest`, `starmap`, `enumerate`, `reversed`, `cartesian_product`, `groupsof`, and `windowsof`: all of `len`, indexing, slicing, and `reversed` (and Coconut's `map`, `zip`, `starmap`, and `enumerate` support indexing even into iterators, by indexing into each underlying iterable),
+- `map`, `zip`, `zip_longest`, `starmap`, `enumerate`, `reversed`, `cartesian_product`, `groupsof`, and `windowsof`: all of `len`, indexing, slicing, and `reversed` (and Coconut's `map`, `zip`, `zip_longest`, `starmap`, and `enumerate` support indexing even into iterators, by indexing into each underlying iterable),
 - `iterate` and `cycle`: indexing and slicing always, and `len` and `reversed` when _times_ is passed,
 - `count`: indexing and slicing,
 - `multi_enumerate`: indexing, and `len` for [`numpy`](#numpy-integration) arrays,
