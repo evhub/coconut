@@ -2011,7 +2011,11 @@ class _coconut_FunctionMatchErrorContext(_coconut_baseclass):
         self.taken = False
     @classmethod
     def get_contexts(cls):
-        return cls._threadlocal_ns.__dict__.setdefault("contexts", [])
+        ns_dict = cls._threadlocal_ns.__dict__
+        contexts = ns_dict.get("contexts")
+        if contexts is None:
+            contexts = ns_dict["contexts"] = []
+        return contexts
     def __enter__(self):
         self.get_contexts().append(self)
     def __exit__(self, type, value, traceback):
@@ -2019,7 +2023,7 @@ class _coconut_FunctionMatchErrorContext(_coconut_baseclass):
     def __reduce__(self):
         return (self.__class__, (self.exc_class,))
 def _coconut_get_function_match_error():
-    contexts = _coconut_FunctionMatchErrorContext.get_contexts()
+    contexts = _coconut_FunctionMatchErrorContext._threadlocal_ns.__dict__.get("contexts")
     if not contexts:
         return {_coconut_}MatchError
     ctx = contexts[-1]
@@ -2047,21 +2051,33 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
         self.__module__ = _coconut.getattr(func, "__module__", self.__module__)
 {set_qualname_func}
     def __call__(self, *args, **kwargs):
-        for func in self.patterns[:-1]:
-            try:
-                with _coconut_FunctionMatchErrorContext(self.FunctionMatchError):
+        patterns = self.patterns
+        if _coconut.len(patterns) > 1:
+            FunctionMatchError = self.FunctionMatchError
+            contexts = _coconut_FunctionMatchErrorContext.get_contexts()
+            for func in patterns[:-1]:
+                contexts.append(_coconut_FunctionMatchErrorContext(FunctionMatchError))
+                try:
                     return func(*args, **kwargs)
-            except self.FunctionMatchError:
-                pass
-        return self.patterns[-1](*args, **kwargs)
+                except FunctionMatchError:
+                    pass
+                finally:
+                    contexts.pop()
+        return patterns[-1](*args, **kwargs)
     def _coconut_tco_func(self, *args, **kwargs):
-        for func in self.patterns[:-1]:
-            try:
-                with _coconut_FunctionMatchErrorContext(self.FunctionMatchError):
+        patterns = self.patterns
+        if _coconut.len(patterns) > 1:
+            FunctionMatchError = self.FunctionMatchError
+            contexts = _coconut_FunctionMatchErrorContext.get_contexts()
+            for func in patterns[:-1]:
+                contexts.append(_coconut_FunctionMatchErrorContext(FunctionMatchError))
+                try:
                     return func(*args, **kwargs)
-            except self.FunctionMatchError:
-                pass
-        return _coconut_tail_call(self.patterns[-1], *args, **kwargs)
+                except FunctionMatchError:
+                    pass
+                finally:
+                    contexts.pop()
+        return _coconut_tail_call(patterns[-1], *args, **kwargs)
     def __repr__(self):
         return "addpattern(%r)(*%r)" % (self.patterns[0], self.patterns[1:])
     def __reduce__(self):
