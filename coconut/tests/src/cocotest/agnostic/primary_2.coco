@@ -1670,5 +1670,28 @@ cd' == b"abcd"
     assert_raises(-> len(zip([1], iter([1]))), TypeError)
     assert map(abs, iter([-1, -2])) |> list == [1, 2]
     assert zip(iter([1]), [2]) |> list == [(1, 2)]
+    # (indexing and slicing enumerate gives the same positions as enumerating the indexed or sliced items would)
+    for enum_slice in (slice(None, None, -1), slice(None, None, 2), slice(1, None, 2), slice(-10, None), slice(-2, None), slice(None, -2), slice(10, None), slice(3, 0, -2)):
+        expected_enum = list(enumerate(range(5), 10))[enum_slice]
+        assert enumerate(range(5), 10)$[enum_slice] |> list == expected_enum
+        assert enumerate(iter(range(5)), 10)$[enum_slice] |> list == expected_enum
+    assert enumerate(range(5))$[-1] == (4, 4) == enumerate(iter(range(5)))$[-1]
+    assert enumerate(range(5))$[-5] == (0, 0) == enumerate(iter(range(5)))$[-5]
+    assert_raises(-> enumerate(range(5))$[-6], IndexError)
+    assert_raises(-> enumerate(iter(range(5)))$[-6], IndexError)
+    assert enumerate(count())$[10::-4] |> list == [(10, 10), (6, 6), (2, 2)]
+    assert enumerate(count(), 5)$[2:5] |> list == [(7, 2), (8, 3), (9, 4)]
+    assert_raises(-> enumerate(count())$[-1], IndexError)
+    # (count slices with negative steps count down through index 0, and need a start)
+    assert count()$[10::-1] |> list == list(range(10, -1, -1))
+    assert count(5, 2)$[3::-2] |> list == [11, 7]
+    assert count(1.5)$[2::-1] |> list == [3.5, 2.5, 1.5]
+    assert count(3, 0)$[::-1]$[:2] |> list == [3, 3]
+    assert_raises(-> count()$[::-1], IndexError)
+    assert_raises(-> count()$[:5:-1], IndexError)
+    assert_raises(-> count()$[::0], ValueError)
+    # (fmap keeps deques' maxlen)
+    mapped_deque = collections.deque([1, 2, 3], maxlen=5) |> fmap$(.+1)
+    assert type(mapped_deque) is collections.deque and mapped_deque == collections.deque([2, 3, 4]) and mapped_deque.maxlen == 5
 
     return True
