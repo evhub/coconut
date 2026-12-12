@@ -2259,7 +2259,7 @@ def f[T](x):
         from asyncio import run as run_async
         for old_target in ("3.3", "3"):
             setup(line_numbers=False, target=old_target)
-            async_vars = {}
+            async_vars: dict = {}
             coconut_exec("async def f(x) = x\nasync def g(x):\n    return (await f(x)) + 1\n", async_vars)
             assert run_async(async_vars["g"](1)) == 2
         setup(line_numbers=False)
