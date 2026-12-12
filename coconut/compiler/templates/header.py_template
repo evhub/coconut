@@ -2801,7 +2801,7 @@ def _coconut_data_reduce(self):
     if getstate is not None:
         state = getstate()
     else:
-        state = self.__dict__ if cls.__dictoffset__ else None
+        state = _coconut.getattr(self, "__dict__", None){COMMENT.pypy_types_dont_have___dictoffset__}
         if not _coconut.isinstance(state, _coconut.dict) or _coconut.isinstance(state, _coconut.collections.OrderedDict):{COMMENT.subclasses_of_data_types_can_have_instance_dicts_but_on_py2_namedtuples___dict___is_an_OrderedDict_of_their_fields}
             state = None
     if getnewargs is not None:
