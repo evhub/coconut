@@ -380,7 +380,7 @@ def collect_timing_info():
                 attr = getattr(obj, attr_name)
                 if (
                     callable(attr)
-                    and not isinstance(attr, ParserElement)
+                    and not isinstance(attr, (type, ParserElement))  # classes like _literalStringClass must stay classes
                     and not getattr(attr, "_timed", False)
                     and attr_name not in (
                         "__getattribute__",
@@ -397,8 +397,6 @@ def collect_timing_info():
                         "__hash__",
                         "__eq__",
                         "_trim_traceback",
-                        "_ErrorStop",
-                        "_UnboundedCache",
                         "enablePackrat",
                         "enableIncremental",
                         "inlineLiteralsUsing",
@@ -499,8 +497,8 @@ def find_best_ordering(obj, num_perms_to_eval=None):
             sorted(stats_zip, key=lambda u_t_e: (u_t_e[1], -u_t_e[0])),
         ]
         if num_perms_to_eval:
-            max_usage = max(obj.expr_usage_stats)
-            max_time = max(obj.expr_timing_aves)
+            max_usage = max(obj.expr_usage_stats) or 1  # (or 1 to avoid dividing by zero when nothing was used)
+            max_time = max(obj.expr_timing_aves) or 1
             for i in range(1, num_perms_to_eval):
                 a = i / num_perms_to_eval
                 perms_to_eval.append(sorted(
