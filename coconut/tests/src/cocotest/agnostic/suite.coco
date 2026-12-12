@@ -763,6 +763,9 @@ def suite_test_part_3() -> bool:
     assert type(CountedSub) is CountingMeta and CountedSub.__bases__ == (Counted,)
     class NoBases(metaclass=CountingMeta)  # type: ignore
     assert CountingMeta.created[4:] == [("NoBases", {}), ("init NoBases", {})] and NoBases.__bases__ == (object,)
+    class CountedStar(*(clsA, clsB), metaclass=CountingMeta, tag="s")  # type: ignore
+    assert CountingMeta.created[6:] == [("CountedStar", {"tag": "s"}), ("init CountedStar", {"tag": "s"})]
+    assert type(CountedStar) is CountingMeta and CountedStar.a == 1 and CountedStar.b == 2  # type: ignore
     d1 = {"a": 1}
     assert ret_args_kwargs(*[1], *[2], **d1, **{"b": 2}) == ((1, 2), {"a": 1, "b": 2})
     assert d1 == {"a": 1}

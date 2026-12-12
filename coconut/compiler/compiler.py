@@ -10594,15 +10594,15 @@ else:
 
     def star_assign_item_check(self, original, loc, tokens):
         """Check for Python 3 starred assignment."""
-        return self.check_py("3", "starred assignment (use 'match' to produce universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*\s*\w+(?![\w.(\[])"))
+        return self.check_py("3", "starred assignment (prefix the assignment or for loop with 'match' for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*\s*\w+(?![\w.(\[])"))
 
     def star_sep_check(self, original, loc, tokens):
         """Check for Python 3 keyword-only argument separator."""
-        return self.check_py("3", "keyword-only argument separator (use 'match' to produce universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*"))
+        return self.check_py("3", "keyword-only argument separator (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"\*"))
 
     def slash_sep_check(self, original, loc, tokens):
         """Check for Python 3.8 positional-only arguments."""
-        return self.check_py("38", "positional-only argument separator (use 'match' to produce universal code)", original, loc, tokens, syntax_regex=compile_regex(r"/"))
+        return self.check_py("38", "positional-only argument separator (use a pattern-matching function, 'match def', for universal code)", original, loc, tokens, syntax_regex=compile_regex(r"/"))
 
     def async_stmt_check(self, original, loc, tokens):
         """Check for Python 3.5 async for/with."""

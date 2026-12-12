@@ -240,6 +240,23 @@ def py37_spec_test() -> bool:
     assert inv |> (.count += 2) |> (.count -= 1) == Inventory("me", [Item("a")], 1)
     assert [Item("a"), Item("b")] |> map$(.name *= 2) |> list == [Item("aa"), Item("bb")]
     assert_raises(-> inv |> (.[0] = "you"), TypeError)  # type: ignore
+
+    # (starred base classes go to the class's metaclass with its other base classes, as in Python 3)
+    class NeedsName:
+        def __init_subclass__(cls, name: str, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.name = name
+    class NamedMixin
+    class Named(NamedMixin, *(NeedsName,), name="named")  # type: ignore
+    assert Named.name == "named" and Named.__bases__ == (NamedMixin, NeedsName)  # type: ignore
+    StarT = typing.TypeVar("StarT")
+    class StarGeneric(*(typing.Generic[StarT],))  # type: ignore
+    assert StarGeneric.__orig_bases__ == (typing.Generic[StarT],) and StarGeneric[int]  # type: ignore
+    class StarIterable(typing.Iterable[int], *(NamedMixin,)):  # type: ignore
+        def __iter__(self) = iter(())
+    assert NamedMixin in StarIterable.__bases__ and typing.Generic in StarIterable.__bases__
+    class StarPlain(*(NamedMixin,))  # type: ignore
+    assert StarPlain.__bases__ == (NamedMixin,) and "__orig_bases__" not in StarPlain.__dict__
     return True
 
 

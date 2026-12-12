@@ -192,22 +192,31 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def match_class(cls, cls_again):
         """Only ever used by type checkers, for checking the types of the names patterns bind."""
         return cls
-class _coconut_cls_kwargs_base{object}:
-    """Stand-in for the first base class of a class with keyword arguments (when compiling for Python 2), which makes the class's metaclass create it with them, once, as Python 3 does. Some code taken from six under the terms of its MIT license."""
-    __slots__ = ("base", "kwargs")
-    def __new__(cls, base, kwargs):
-        if _coconut_sys.version_info < (3, 7):{COMMENT.no_mro_entries_so_only_the_first_base_class_is_known}
-            return cls.temp_base(kwargs, (base,), (base,))
+class _coconut_cls_bases{object}:
+    """Stand-in for base classes of a class compiled for Python 2 with keyword arguments or starred base classes, which makes the class's metaclass create it from its real base classes, with its keyword arguments, once, as Python 3 does. Some code taken from six under the terms of its MIT license."""
+    __slots__ = ("bases", "kwargs")
+    def __new__(cls, bases, kwargs):
+        if _coconut_sys.version_info < (3, 7):{COMMENT.no_mro_entries_so_only_these_base_classes_are_known}
+            return cls.temp_base(kwargs, bases)
         self = _coconut.object.__new__(cls)
-        self.base = base
+        self.bases = bases
         self.kwargs = kwargs
         return self
+    @property
+    def __bases__(self):{COMMENT.so_issubclass_sees_through_stand_ins_as_typing_expects}
+        return self.bases
     def __mro_entries__(self, orig_bases):
-        orig_bases = _coconut.tuple(self.base if b is self else b for b in orig_bases)
-        return _coconut.types.resolve_bases((self.base,)) + (self.temp_base(self.kwargs, _coconut.types.resolve_bases(orig_bases), (), orig_bases),)
+        stand_ins = [b for b in orig_bases if _coconut.isinstance(b, _coconut_cls_bases)]
+        if stand_ins[0] is not self:{COMMENT.the_first_stand_in_creates_the_class_from_all_of_its_base_classes}
+            return ()
+        kwargs = _coconut_py_dict()
+        for stand_in in stand_ins:
+            kwargs.update(stand_in.kwargs)
+        orig_bases = _coconut.tuple(real_b for b in orig_bases for real_b in (b.bases if _coconut.isinstance(b, _coconut_cls_bases) else (b,)))
+        return (self.temp_base(kwargs, _coconut.types.resolve_bases(orig_bases), orig_bases),)
     @_coconut.classmethod
-    def temp_base(cls, kwargs, bases, replacement, orig_bases=None):
-        """Make a temporary base class whose metaclass creates the class from its real bases (with replacement in place of the temporary base class)."""
+    def temp_base(cls, kwargs, bases, orig_bases=None):
+        """Make a temporary base class whose metaclass creates the class with kwargs from its real base classes: bases, resolved from orig_bases (on Python 3.7+), or else its base classes with bases in place of the temporary base class."""
         kwargs = _coconut_py_dict(kwargs)
         meta = kwargs.pop("metaclass", None)
         meta_is_cls = meta is None or _coconut.isinstance(meta, _coconut_type)
@@ -225,13 +234,15 @@ class _coconut_cls_kwargs_base{object}:
         if meta_is_cls:
             meta = winner
         def real_bases(this_bases):
-            return _coconut.tuple(real_b for b in this_bases for real_b in (replacement if b is temp_base else (b,)))
+            if orig_bases is not None:
+                return bases
+            return _coconut.tuple(real_b for b in this_bases for real_b in (bases if b is temp_base else (b,)))
         class temp_meta(winner):
             def __new__(cls, name, this_bases, namespace):
                 bases = real_bases(this_bases)
-                if orig_bases is not None and "__orig_bases__" in namespace:
+                if orig_bases is not None:
                     if _coconut.len(bases) == _coconut.len(orig_bases) and _coconut.all(b is orig_b for b, orig_b in _coconut.zip(bases, orig_bases)):
-                        del namespace["__orig_bases__"]
+                        namespace.pop("__orig_bases__", None)
                     else:
                         namespace["__orig_bases__"] = orig_bases
                 return meta(name, bases, namespace, **kwargs)
@@ -246,9 +257,14 @@ class _coconut_handle_cls_kwargs_type{object}:
     __slots__ = ()
     def __getitem__(self, base_and_kwargs):
         base, kwargs = base_and_kwargs
-        return _coconut_cls_kwargs_base(base, kwargs)
+        if _coconut.isinstance(base, _coconut_cls_bases):{COMMENT.starred_base_classes}
+            return _coconut_cls_bases(base.bases, kwargs)
+        return _coconut_cls_bases((base,), kwargs)
 _coconut_handle_cls_kwargs = _coconut_handle_cls_kwargs_type()
 def _coconut_handle_cls_stargs(*args):
+    """Stand-in for the starred base classes of a class compiled for Python 2."""
+    if _coconut_sys.version_info >= (3, 7):
+        return _coconut_cls_bases(args, _coconut_py_dict())
     temp_names = ["_coconut_base_cls_%s" % (i,) for i in _coconut.range(_coconut.len(args))]
     ns = _coconut_py_dict(_coconut.zip(temp_names, args))
     _coconut_exec("class _coconut_cls_stargs_base(" + ", ".join(temp_names) + "): pass", ns)
