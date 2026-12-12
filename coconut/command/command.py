@@ -132,6 +132,12 @@ from coconut.typecheck_messages import clean_message
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
 
+# matches the compiled location that map_mypy_line puts at the end of a MyPy message
+mypy_compiled_location_regex = re.compile(r" \(compiled: [^\n]*?:\d+\)")
+
+# matches the error count in MyPy's summary line
+mypy_error_count_regex = re.compile(r"^((?:\x1b\[[0-9;]*m)*Found )(\d+)( errors?)")
+
 # matches ANSI color codes
 ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -1322,6 +1328,11 @@ class Command(object):
                 args += ["-c", code]
             compiled_lines_cache = {}
             unused_ignore_reports = []
+            # (MyPy reports an error in code that the compiled code has twice, such as a case's guard, which type checkers
+            #  are also shown at the start of the case's body (see Matcher.guards_for_type_checkers), twice, at the same
+            #  Coconut line, so identical messages, but for where they are in the compiled code, are only shown once)
+            shown_msgs = set()
+            num_repeated = 0
             for line, is_err in mypy_run(args):
                 line = line.rstrip()
                 if code is None:  # file
@@ -1332,6 +1343,17 @@ class Command(object):
                         unused_ignore_reports.append((location.group("path"), int(location.group("ln")) - 1, line))
                         continue
                     line = self.map_mypy_line(line, compiled_lines_cache)
+                    shown_msg = mypy_compiled_location_regex.sub("", line)
+                    if shown_msg in shown_msgs:
+                        logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
+                        if ": error: " in ansii_escape_regex.sub("", line):
+                            num_repeated += 1
+                        continue
+                    shown_msgs.add(shown_msg)
+                    count_match = mypy_error_count_regex.match(line)
+                    if count_match and num_repeated:
+                        num_errors = int(count_match.group(2)) - num_repeated
+                        line = count_match.group(1) + str(num_errors) + (" error" if num_errors == 1 else " errors") + line[count_match.end():]
                 else:  # interpreter
                     line = "\n".join(self.clean_mypy_message(line.split("\n")))
                 logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)

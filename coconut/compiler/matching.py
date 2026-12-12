@@ -23,7 +23,10 @@ import re
 from contextlib import contextmanager
 from collections import OrderedDict
 
-from coconut._pyparsing import ParseResults
+from coconut._pyparsing import (
+    ParseResults,
+    lineno,
+)
 from coconut.terminal import (
     internal_assert,
     logger,
@@ -95,6 +98,14 @@ def at_most_one_check(conds):
     if len(conds) == 2:
         return "not (" + conds[0] + " and " + conds[1] + ")"
     return "_coconut.sum((" + ", ".join(conds) + ")) <= 1"
+
+
+simple_name_regex = re.compile(r"[^\W\d]\w*\Z", re.U)
+
+
+def is_simple_name(item):
+    """Determine whether the given item to match against is just a name."""
+    return simple_name_regex.match(item) is not None
 
 
 def is_sequence_check(item):
@@ -215,6 +226,35 @@ if TYPE_CHECKING:
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+def group_definite_names(child_group):
+    """Get the names that a child group of a matcher always binds when it succeeds (those that all of its children bind)."""
+    if isinstance(child_group[0], str):
+        child_group = child_group[1:]
+    child_names = [child.definite_names() for child in child_group if not child.never_succeeds]
+    if not child_names:
+        return set()
+    return set.intersection(*child_names)
+
+
+class BoundNames(object):
+    """The names that are bound by the time a child matcher's own checks run: those of its ancestors (whose checks
+    all run before any of their children's) and those that the child groups before it always bind (since each
+    child group only runs once the ones before it have matched)."""
+    __slots__ = ("names", "parent_names", "earlier_child_groups")
+
+    def __init__(self, names, parent_names, earlier_child_groups):
+        self.names = names
+        self.parent_names = parent_names
+        self.earlier_child_groups = earlier_child_groups
+
+    def __contains__(self, name):
+        return (
+            name in self.names
+            or name in self.parent_names
+            or any(name in group_definite_names(group) for group in self.earlier_child_groups)
+        )
+
+
 class Matcher(object):
     """Pattern-matching processor."""
     __slots__ = (
@@ -232,6 +272,8 @@ class Matcher(object):
         "parent_names",
         "old_rule_flags",
         "hidden_from_type_checkers",
+        "never_succeeds",
+        "reset_names",
         "is_child",
         "top_level_matches",
         "match_depth",
@@ -288,6 +330,12 @@ class Matcher(object):
         self.child_groups = []
         self.old_rule_flags = []
         self.hidden_from_type_checkers = False
+        # (set for a child matcher that only ever raises an error, so it doesn't count when working out what names
+        #  its siblings always bind)
+        self.never_succeeds = False
+        # (names that this matcher's children bind but that it checks too, which it has to set to the sentinel itself, so
+        #  that type checkers see them as always bound)
+        self.reset_names = []
         self.is_child = False
         self.top_level_matches = []
         self.match_depth = 0
@@ -295,7 +343,16 @@ class Matcher(object):
 
     def make_child(self):
         """Get an unregistered child matcher object."""
-        child = Matcher(self.comp, self.original, self.loc, self.check_var, self.style, self.name_list, self.names)
+        child = Matcher(
+            self.comp,
+            self.original,
+            self.loc,
+            self.check_var,
+            self.style,
+            self.name_list,
+            # (the child groups made so far are the ones before the child's, which isn't added until all its children are made)
+            BoundNames(self.names, self.parent_names, self.child_groups[:]),
+        )
         child.is_child = True
         return child
 
@@ -309,6 +366,13 @@ class Matcher(object):
                 for name in child.all_names():
                     if name not in names:
                         names.append(name)
+        return names
+
+    def definite_names(self):
+        """Get the names that this matcher always binds when it succeeds."""
+        names = set(self.names)
+        for children in self.child_groups:
+            names.update(group_definite_names(children))
         return names
 
     def branches(self, num_branches):
@@ -582,6 +646,13 @@ if {assign_to} is _coconut_sentinel:
             var_pos = self.names[varname]
             with self.down_to(var_pos):
                 self.add_check(set_name_var + " == " + item)
+        elif any(varname in group_definite_names(children) for children in self.child_groups):
+            # (bound by one of this matcher's child groups, which only run after all of this matcher's own checks,
+            #  so it has to be checked by a new child group, which runs after them)
+            only_child, = self.branches(1)
+            only_child.add_check(set_name_var + " == " + item)
+            if varname not in self.reset_names:
+                self.reset_names.append(varname)
         else:
             self.add_def(set_name_var + " = " + item)
             with self.down_a_level():
@@ -757,6 +828,11 @@ if {assign_to} is _coconut_sentinel:
 
     def match_dict(self, tokens, item):
         """Matches a dictionary."""
+        with self.item_as_name(item) as item:
+            self.match_dict_named(tokens, item)
+
+    def match_dict_named(self, tokens, item):
+        """Matches a dictionary, where item is a name."""
         if len(tokens) == 1:
             matches, rest = tokens[0], None
         else:
@@ -1099,6 +1175,11 @@ if {assign_to} is _coconut_sentinel:
 
     def match_sequence(self, tokens, item):
         """Matches an arbitrary sequence pattern."""
+        with self.item_as_name(item) as item:
+            self.match_sequence_named(tokens, item)
+
+    def match_sequence_named(self, tokens, item):
+        """Matches an arbitrary sequence pattern, where item is a name."""
         internal_assert(len(tokens) >= 1, "invalid sequence match tokens", tokens)
 
         # abc check
@@ -1128,6 +1209,11 @@ if {assign_to} is _coconut_sentinel:
 
     def match_implicit_tuple(self, tokens, item):
         """Matches an implicit tuple."""
+        with self.item_as_name(item) as item:
+            self.match_implicit_tuple_named(tokens, item)
+
+    def match_implicit_tuple_named(self, tokens, item):
+        """Matches an implicit tuple, where item is a name."""
         internal_assert(len(tokens) >= 1, "invalid implicit tuple tokens", tokens)
 
         # abc check
@@ -1370,8 +1456,26 @@ if {assign_to} is _coconut_sentinel:
             else:
                 self.match_class_attr(match, ascii(name), item)
 
+    @contextmanager
+    def item_as_name(self, item):
+        """Give item a name of its own first, if it isn't one already (as for the field of a data type in a nested data
+        pattern), so that it's only computed once and type checkers can narrow it (Pyright, for instance, doesn't narrow
+        indexing into a named tuple, which is what data types are)."""
+        if is_simple_name(item):
+            yield item
+        else:
+            item_var = self.get_temp_var()
+            self.add_def(item_var + " = " + item)
+            with self.down_a_level():
+                yield item_var
+
     def match_class(self, tokens, item):
         """Matches a class PEP-622-style."""
+        with self.item_as_name(item) as item:
+            self.match_class_named(tokens, item)
+
+    def match_class_named(self, tokens, item):
+        """Matches a class PEP-622-style, where item is a name."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
 
@@ -1397,6 +1501,7 @@ if {assign_to} is _coconut_sentinel:
             self_match_matcher.hidden_from_type_checkers = True
         if pos_matches:
             if len(pos_matches) > 1:
+                self_match_matcher.never_succeeds = True
                 self_match_matcher.add_def(
                     handle_indentation(
                         """
@@ -1481,6 +1586,11 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
 
     def match_data(self, tokens, item):
         """Matches a data type."""
+        with self.item_as_name(item) as item:
+            self.match_data_named(tokens, item)
+
+    def match_data_named(self, tokens, item):
+        """Matches a data type, where item is a name."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
@@ -1579,6 +1689,13 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         if cls_name in self_match_types:
             return self.match_class(tokens, item)
 
+        with self.item_as_name(item) as item:
+            self.match_data_or_class_named(tokens, item)
+
+    def match_data_or_class_named(self, tokens, item):
+        """Matches an ambiguous data or class match, where item is a name."""
+        cls_name, matches = tokens
+
         is_data_result_var = self.get_temp_var()
         # (the class goes through a temp var since otherwise pyright would narrow the
         #  class itself to a tuple wherever is_data_result_var was true, even after the match)
@@ -1609,8 +1726,8 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         else:
             if_data.hidden_from_type_checkers = True
 
-        if_data.match_data(tokens, item)
-        if_class.match_class(tokens, item)
+        if_data.match_data_named(tokens, item)
+        if_class.match_class_named(tokens, item)
 
     def match_paren(self, tokens, item):
         """Matches a paren."""
@@ -2021,7 +2138,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             out.append(flag_var + " = False\n")
 
         # set match_set_name_vars to sentinels
-        for name in self.names:
+        for name in list(self.names) + [name for name in self.reset_names if name not in self.names]:
             out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
 
         # type checkers can't tell that the names are always bound when the match succeeds,
@@ -2177,6 +2294,19 @@ if {check_var} and ({old_rule_flags}):
         old_rule_flags.append(child_flag)
         return child_flag
 
+    def guards_for_type_checkers(self, loc=None):
+        """Get code that shows type checkers what the guards tell them about the types of things (e.g. that x is an
+        int after 'if isinstance(x, int)'), to go at the start of the code that runs when the match succeeds (since,
+        at runtime, the guards are only checked once, in the code that sets check_var, which they can't see through).
+
+        The code gets the line number of loc, if passed, or else of the match."""
+        if not self.guards:
+            return ""
+        return self.comp.mark_lines_with_ln(
+            "if TYPE_CHECKING:\n" + openindent + "assert " + paren_join(self.guards, "and") + "\n" + closeindent,
+            lineno(self.loc if loc is None else loc, self.original),
+        )
+
     def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False):
         """Construct code for performing the match then executing stmts."""
         out = []
@@ -2188,5 +2318,9 @@ if {check_var} and ({old_rule_flags}):
             )
         out.append(self.out())
         if stmts is not None:
-            out.append("if " + ("not " if invert else "") + self.check_var + ":" + "\n" + openindent + "".join(stmts) + closeindent)
+            out.append(
+                "if " + ("not " if invert else "") + self.check_var + ":" + "\n" + openindent
+                + ("" if invert else self.guards_for_type_checkers())
+                + "".join(stmts) + closeindent
+            )
         return "".join(out)

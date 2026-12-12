@@ -33,6 +33,62 @@ class SubclassWithNewargs(StarFields):
 data CustomReduce(x):
     def __reduce__(self) = (CustomReduce, (self.x * 10,))
 
+# a name used more than once in a pattern has to be equal each time, including inside class and data patterns
+class RepFoo:
+    __match_args__ = ("x",)
+    def __init__(self, x) -> None:
+        self.x = x
+data RepEq(a, b)
+def repeated_name_match(value, pattern_name):
+    match value:
+        case [RepFoo(a), RepFoo(a)] if pattern_name == "foofoo":
+            return a
+        case [RepFoo(x=a), a] if pattern_name == "kw":
+            return a
+        case [RepEq(a, a), RepFoo(a)] if pattern_name == "eqfoo":
+            return a
+        case [(1, a) | (2, a), a] if pattern_name == "or_same":
+            return a
+        case [RepEq(a, _), [RepFoo(a)]] if pattern_name == "deep":
+            return a
+        case [a, RepEq(RepEq(RepFoo(a), 0), 0)] if pattern_name == "deeper":
+            return a
+    return "no"
+match def repeated_name_func(RepFoo(a), a) = a
+
+# type checkers should be able to narrow the fields of nested data patterns and what case guards check
+class NarrowExpr
+data NarrowEq(a: int, b: int) from NarrowExpr
+data NarrowNot(elem: NarrowExpr) from NarrowExpr
+data NarrowPred(name: str, *args: int) from NarrowExpr
+def show_narrow(expr: NarrowExpr) -> str:
+    match expr:
+        case NarrowEq(a, b):
+            return f"{a + b} = {a} + {b}"
+        case NarrowNot(NarrowEq(a, b)):
+            return f"{a - b} != {a} - {b}"
+        case NarrowNot(elem):
+            return "not " + show_narrow(elem)
+    return "?"
+def same_pred_arity(pattern: NarrowExpr, target: NarrowExpr) -> int:
+    match pattern:
+        case NarrowPred(n, *xs) if isinstance(target, NarrowPred) and target.name == n:
+            return len(target.args) - len(xs)
+    return -1
+def add_if_int(pair: (int | str; int)) -> int:
+    match (a, b) in pair if isinstance(a, int):
+        return a + b
+    return 0
+def target_arity(p: NarrowExpr, target: NarrowExpr) -> int:
+    match def arity(x if isinstance(target, NarrowPred)) = len(target.args)
+    addpattern def arity(x) = -1
+    return arity(p)
+def plus_one_if_int(x: int | str) -> int:
+    case def plus_one:
+        case(y if isinstance(x, int)) = x + y
+        case(y) = 0
+    return plus_one(1)
+
 
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
@@ -1910,5 +1966,48 @@ cd' == b"abcd"
             assert ms == multiset("aab")
         case _:
             assert False
+
+    # repeated names inside class and data patterns
+    assert repeated_name_match([RepFoo(1), RepFoo(1)], "foofoo") == 1
+    assert repeated_name_match([RepFoo(1), RepFoo(2)], "foofoo") == "no"
+    assert repeated_name_match([RepFoo(1), 1], "kw") == 1
+    assert repeated_name_match([RepFoo(1), 2], "kw") == "no"
+    assert repeated_name_match([RepEq(6, 6), RepFoo(6)], "eqfoo") == 6
+    assert repeated_name_match([RepEq(6, 6), RepFoo(7)], "eqfoo") == "no"
+    assert repeated_name_match([RepEq(6, 7), RepFoo(6)], "eqfoo") == "no"
+    assert repeated_name_match([(1, 8), 8], "or_same") == 8
+    assert repeated_name_match([(2, 8), 8], "or_same") == 8
+    assert repeated_name_match([(2, 8), 9], "or_same") == "no"
+    assert repeated_name_match([RepEq(9, 0), [RepFoo(9)]], "deep") == 9
+    assert repeated_name_match([RepEq(9, 0), [RepFoo(10)]], "deep") == "no"
+    assert repeated_name_match([11, RepEq(RepEq(RepFoo(11), 0), 0)], "deeper") == 11
+    assert repeated_name_match([11, RepEq(RepEq(RepFoo(12), 0), 0)], "deeper") == "no"
+    assert repeated_name_func(RepFoo(1), 1) == 1
+    assert_raises(-> repeated_name_func(RepFoo(1), 2), MatchError)
+
+    # nested data patterns and case guards (which type checkers should narrow)
+    assert show_narrow(NarrowNot(NarrowEq(3, 2))) == "1 != 3 - 2"
+    assert show_narrow(NarrowNot(NarrowNot(NarrowEq(1, 2)))) == "not -1 != 1 - 2"
+    assert show_narrow(NarrowEq(1, 2)) == "3 = 1 + 2"
+    assert same_pred_arity(NarrowPred("p", 1), NarrowPred("p", 1, 2)) == 1
+    assert same_pred_arity(NarrowPred("p", 1), NarrowPred("q", 1, 2)) == -1
+    assert same_pred_arity(NarrowPred("p", 1), NarrowEq(1, 2)) == -1
+    assert add_if_int((1, 2)) == 3
+    assert add_if_int(("x", 2)) == 0
+    assert target_arity(NarrowEq(1, 2), NarrowPred("p", 1, 2)) == 2
+    assert target_arity(NarrowEq(1, 2), NarrowEq(1, 2)) == -1
+    assert plus_one_if_int(2) == 3
+    assert plus_one_if_int("x") == 0
+    # (guards are only evaluated once)
+    guard_calls = []
+    def record_guard_call(n):
+        guard_calls.append(n)
+        return True
+    match 5:
+        case n if record_guard_call(n) and n > 0:
+            assert n == 5
+        case _:
+            assert False
+    assert guard_calls == [5]
 
     return True

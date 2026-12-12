@@ -7060,6 +7060,7 @@ raise {raise_from_var}
             + matcher.out()
             # we only include match_to_args_var here because match_to_kwargs_var is modified during matching
             + self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var)
+            + matcher.guards_for_type_checkers()
             # closeindent because the suite will have its own openindent/closeindent
             + closeindent
         )
@@ -7174,6 +7175,12 @@ if not {check_var}:
                     ),
                     lineno(int(case_loc), original),
                 )
+                guards = matcher.guards_for_type_checkers(int(case_loc))
+                if guards:
+                    # (the body is a suite, so it starts with its own indentation, and the guards have to go after it)
+                    body_start = body.index(openindent) + len(openindent)
+                    internal_assert(not body[:body_start - len(openindent)].strip(), "invalid case def body", body)
+                    body = body[:body_start] + guards + body[body_start:]
                 all_case_code.append(before_body + body + after_body)
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
@@ -8143,7 +8150,7 @@ __annotations__["{name}"] = {annotation}
         #  that the code after the cases can only be reached through a case or the exhaustiveness check
         return (
             self.mark_lines_with_ln(matching.build(set_check_var=top, declare_check_var=top) + "if " + check_var + " is True:\n", lineno(loc, original))
-            + openindent + "".join(stmts) + closeindent
+            + openindent + matching.guards_for_type_checkers() + "".join(stmts) + closeindent
         )
 
     def match_case_else_line(self, check_var, original, tokens):
