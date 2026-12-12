@@ -1783,7 +1783,8 @@ cd' == b"abcd"
     match def fme_f(0) = "zero"
     addpattern def fme_f(int(x)) = "int"
     assert fme_f(0) == "zero" and fme_f(3) == "int"
-    assert_raises(-> fme_f("a"), MatchError, err_has="pattern-matching failed for 'addpattern def fme_f(int(x)) = \"int\"' in ('a',)")
+    # (a float, since Python 2 shows the repr of a string with a u prefix)
+    assert_raises(-> fme_f(1.5), MatchError, err_has="pattern-matching failed for 'addpattern def fme_f(int(x)) = \"int\"' in (1.5,)")
     FME: type[MatchError] = getattr(fme_f, "FunctionMatchError")
     fme = FME("def fme_f(0)", (5,))
     assert isinstance(fme, MatchError)
