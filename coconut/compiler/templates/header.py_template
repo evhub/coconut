@@ -518,7 +518,7 @@ def _coconut_is_sized(iterable):
     return _coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sized)
 def _coconut_no_len_error(obj):
     """The TypeError that len() raises for an object that doesn't know its length."""
-    return _coconut.TypeError("object of type " + _coconut.repr(obj.__class__.__name__) + " has no len()")
+    return _coconut.TypeError("object of type '%s' has no len()" % (obj.__class__.__name__,))
 def _coconut_slice_needs_len(index):
     """Whether slicing by index counts from the end or backwards, which needs the length of what's being sliced."""
     return (index.start is not None and index.start < 0) or (index.stop is not None and index.stop < 0) or (index.step is not None and index.step < 0)
