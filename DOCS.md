@@ -4468,7 +4468,7 @@ In Haskell, `fmap(func, obj)` takes a data type `obj` and returns a new data typ
 
 `fmap` can also be used on the built-in objects `str`, `dict`, `list`, `tuple`, `set`, `frozenset`, `bytes`, and `bytearray` as a variant of `map` that returns back an object of the same type.
 
-For `dict`, or any other `collections.abc.Mapping`, `fmap` will map over the mapping's `.items()` instead of the default iteration through its `.keys()`, with the new mapping reconstructed from the mapped over items. _Deprecated: `fmap$(starmap_over_mappings=True)` will `starmap` over the `.items()` instead of `map` over them._
+For `dict`, or any other `collections.abc.Mapping`, `fmap` will map over the mapping's `.items()` instead of the default iteration through its `.keys()`, with the new mapping reconstructed from the mapped over items (keeping the `default_factory` of a `collections.defaultdict`). _Deprecated: `fmap$(starmap_over_mappings=True)` will `starmap` over the `.items()` instead of `map` over them._
 
 For asynchronous iterables, `fmap` is equivalent to
 ```coconut_python

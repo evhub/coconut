@@ -450,7 +450,7 @@ class reiterable(_coconut_has_iter):
                 self.source = None
         return {_coconut_}reversed(self.cache)
     def __len__(self):
-        if self.cache is not None or not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        if self.cache is not None or not _coconut_is_sized(self.iter):
             return _coconut.NotImplemented
         return _coconut.len(self.iter)
     def __contains__(self, elem):
@@ -479,9 +479,12 @@ def _coconut_reiterable_attrs(obj, attr):
         new_iters = _coconut.tuple({_coconut_}reiterable(it) for it in _coconut.getattr(obj, attr))
         _coconut.setattr(obj, attr, new_iters)
     return new_iters
+def _coconut_is_sized(iterable):
+    """Check whether iterable is Sized, quickly for tuples and lists, since checking against the ABC is slow."""
+    return _coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sized)
 def _coconut_get_len(iterable):
     """Get the length of iterable, or None if it doesn't know its length."""
-    if not _coconut.isinstance(iterable, _coconut.abc.Sized):
+    if not _coconut_is_sized(iterable):
         return None
     try:
         iter_len = iterable.__len__()
@@ -551,7 +554,7 @@ def _coconut_iter_getitem(iterable, index):
     Some code taken from more_itertools under the terms of its MIT license.
     """
     obj_iter_getitem = _coconut.getattr(iterable, "__iter_getitem__", None)
-    is_sequence_getitem = obj_iter_getitem is None and _coconut.isinstance(iterable, _coconut.abc.Sequence)
+    is_sequence_getitem = obj_iter_getitem is None and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence))
     if is_sequence_getitem:
         obj_iter_getitem = _coconut.getattr(iterable, "__getitem__", None)
     if obj_iter_getitem is not None:
@@ -1127,7 +1130,7 @@ class scan(_coconut_has_iter):
                 acc = self.func(acc, item)
             yield acc
     def __len__(self):
-        if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        if not _coconut_is_sized(self.iter):
             return _coconut.NotImplemented
         return _coconut.len(self.iter) + (0 if self.initial is _coconut_sentinel else 1)
     __contains__ = _coconut_iter_contains
@@ -1172,7 +1175,7 @@ class reversed(_coconut_has_iter):
     def __reversed__(self):
         return self.iter
     def __len__(self):
-        if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        if not _coconut_is_sized(self.iter):
             return _coconut.NotImplemented
         return _coconut.len(self.iter)
     def __contains__(self, elem):
@@ -1378,10 +1381,16 @@ class map(_coconut_baseclass, _coconut.map):
         return self.func(*(_coconut_iter_getitem(it, index) for it in self.iters))
     def __reversed__(self):
         return self.__class__(self.func, *({_coconut_}reversed(it) for it in self.iters))
-    def __len__(self):
-        if not _coconut.all(_coconut.isinstance(it, _coconut.abc.Sized) for it in self.iters):
+    def __len__(self):{COMMENT.list_calls_this_so_it_must_be_fast}
+        iters = self.iters
+        if _coconut.len(iters) == 1:
+            if _coconut_is_sized(iters[0]):
+                return _coconut.len(iters[0])
             return _coconut.NotImplemented
-        return _coconut.min((_coconut.len(it) for it in self.iters), default=0)
+        for it in iters:
+            if not _coconut_is_sized(it):
+                return _coconut.NotImplemented
+        return _coconut.min([_coconut.len(it) for it in iters], default=0)
     def __repr__(self):
         return "%s(%r, %s)" % (self.__class__.__name__, self.func, ", ".join((_coconut.repr(it) for it in self.iters)))
     def __reduce__(self):
@@ -1591,9 +1600,11 @@ class zip(_coconut_baseclass, _coconut.zip):
     def __reversed__(self):
         return self.__class__(*({_coconut_}reversed(it) for it in self.iters), strict=self.strict)
     def __len__(self):
-        if not _coconut.all(_coconut.isinstance(it, _coconut.abc.Sized) for it in self.iters):
-            return _coconut.NotImplemented
-        return _coconut.min((_coconut.len(it) for it in self.iters), default=0)
+        iters = self.iters
+        for it in iters:
+            if not _coconut_is_sized(it):
+                return _coconut.NotImplemented
+        return _coconut.min([_coconut.len(it) for it in iters], default=0)
     def __repr__(self):
         return "zip(%s%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), ", strict=True" if self.strict else "")
     def __reduce__(self):
@@ -1650,9 +1661,11 @@ class zip_longest(zip):
         n = self.__len__()
         return self.__class__(*({_coconut_}reversed(_coconut.tuple(it) + (self.fillvalue,) * (n - _coconut.len(it))) for it in self.iters), fillvalue=self.fillvalue)
     def __len__(self):
-        if not _coconut.all(_coconut.isinstance(it, _coconut.abc.Sized) for it in self.iters):
-            return _coconut.NotImplemented
-        return _coconut.max((_coconut.len(it) for it in self.iters), default=0)
+        iters = self.iters
+        for it in iters:
+            if not _coconut_is_sized(it):
+                return _coconut.NotImplemented
+        return _coconut.max([_coconut.len(it) for it in iters], default=0)
     def __repr__(self):
         return "zip_longest(%s, fillvalue=%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), _coconut.repr(self.fillvalue))
     def __reduce__(self):
@@ -1709,7 +1722,7 @@ class enumerate(_coconut_baseclass, _coconut.enumerate):
             return self.__class__(_coconut_iter_getitem(self.iter, index), self.start + (0 if index.start is None else index.start if index.start >= 0 else _coconut.len(self.iter) + index.start))
         return (self.start + index, _coconut_iter_getitem(self.iter, index))
     def __len__(self):
-        if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        if not _coconut_is_sized(self.iter):
             return _coconut.NotImplemented
         return _coconut.len(self.iter)
     __contains__ = _coconut_iter_contains
@@ -1870,7 +1883,7 @@ class cycle(_coconut_has_iter):
         else:
             return {_coconut_}map(self.__getitem__, {_coconut_}range(0, _coconut.len(self))[index])
     def __len__(self):
-        if self.times is None or not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        if self.times is None or not _coconut_is_sized(self.iter):
             return _coconut.NotImplemented
         return _coconut.len(self.iter) * self.times
     def __reversed__(self):
@@ -2758,7 +2771,7 @@ If map_using is passed, instead returns map_using(args => function(*args), itera
     def __reversed__(self):
         return self.__class__(self.func, {_coconut_}reversed(self.iter))
     def __len__(self):
-        if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        if not _coconut_is_sized(self.iter):
             return _coconut.NotImplemented
         return _coconut.len(self.iter)
     def __repr__(self):
@@ -2915,6 +2928,10 @@ def fmap(func, obj, **kwargs):
                 return _coconut_amap(func, aiter)
 {handle_bytes}    if _coconut.isinstance(obj, _coconut.abc.Mapping):
         mapped_obj = ({_coconut_}starmap if starmap_over_mappings else {_coconut_}map)(func, obj.items())
+        if _coconut.isinstance(obj, _coconut.collections.defaultdict):{COMMENT.defaultdicts_take_their_default_factory_first}
+            return obj.__class__(obj.default_factory, mapped_obj)
+        if _coconut.isinstance(obj, _coconut.collections.Counter):{COMMENT.counters_would_count_the_items_rather_than_take_them_as_key_value_pairs}
+            return obj.__class__(_coconut_py_dict(mapped_obj))
     else:
         mapped_obj = _coconut_map(func, obj)
     return _coconut_base_makedata(obj.__class__, mapped_obj, from_fmap=True, fallback_to_init=fallback_to_init)
@@ -3012,11 +3029,12 @@ def _coconut_implicit_lambda(func):
 def ident(x, **kwargs):
     """The identity function. Generally equivalent to x => x. Useful in point-free programming.
     Accepts one keyword-only argument, side_effect, which specifies a function to call on the argument before it is returned."""
-    side_effect = kwargs.pop("side_effect", None)
     if kwargs:
-        raise _coconut.TypeError("ident() got unexpected keyword arguments " + _coconut.repr(kwargs))
-    if side_effect is not None:
-        side_effect(x)
+        side_effect = kwargs.pop("side_effect", None)
+        if kwargs:
+            raise _coconut.TypeError("ident() got unexpected keyword arguments " + _coconut.repr(kwargs))
+        if side_effect is not None:
+            side_effect(x)
     return x
 {def_call}
 def safe_call(_coconut_f{comma_slash}, *args, **kwargs):
@@ -3221,10 +3239,19 @@ class _coconut_lifted(_coconut_base_callable):
     def __hash__(self):
         return _coconut.hash((self.__class__, self.apart, self.func, self.func_args, _coconut.frozenset(self.func_kwargs.items())))
     def __call__(self, *args, **kwargs):
+        func_kwargs = self.func_kwargs
         if self.apart:
-            return self.func(*(f(x) for f, x in {_coconut_}zip(self.func_args, args, strict=True)), **_coconut_py_dict((k, self.func_kwargs[k](kwargs[k])) for k in {all_keys}))
-        else:
-            return self.func(*(g(*args, **kwargs) for g in self.func_args), **_coconut_py_dict((k, h(*args, **kwargs)) for k, h in self.func_kwargs.items()))
+            func_args = self.func_args
+            if _coconut.len(func_args) != _coconut.len(args):
+                raise _coconut.ValueError("lift_apart: expected " + _coconut.str(_coconut.len(func_args)) + " positional arguments (one per lifted function) but got " + _coconut.str(_coconut.len(args)))
+            new_args = [f(x) for f, x in _coconut.zip(func_args, args)]
+            if not func_kwargs and not kwargs:
+                return self.func(*new_args)
+            return self.func(*new_args, **_coconut_py_dict((k, func_kwargs[k](kwargs[k])) for k in {all_keys}))
+        new_args = [g(*args, **kwargs) for g in self.func_args]
+        if not func_kwargs:
+            return self.func(*new_args)
+        return self.func(*new_args, **_coconut_py_dict((k, h(*args, **kwargs)) for k, h in func_kwargs.items()))
     def __repr__(self):
         return "lift%s(%r)(%s)" % (("_apart" if self.apart else ""), self.func, ", ".join([_coconut.repr(g) for g in self.func_args] + [k + "=" + _coconut.repr(h) for k, h in self.func_kwargs.items()]))
 class lift(_coconut_base_callable):
@@ -3289,6 +3316,32 @@ def all_equal(iterable, to=_coconut_sentinel):
         elif first_item != item:
             return False
     return True
+def _coconut_mapreduce_options(kwargs):
+    """Get (collection, reduce_func, reduce_func_init, map_using) from the keyword arguments to mapreduce/collectby."""
+    collect_in = kwargs.pop("collect_in", None)
+    reduce_func = kwargs.pop("reduce_func", None if collect_in is None else False)
+    reduce_func_init = kwargs.pop("reduce_func_init", _coconut_sentinel)
+    if reduce_func_init is not _coconut_sentinel and not reduce_func:
+        raise _coconut.TypeError("reduce_func_init requires reduce_func")
+    map_using = kwargs.pop("map_using", None)
+    if kwargs:
+        raise _coconut.TypeError("mapreduce()/collectby() got unexpected keyword arguments " + _coconut.repr(kwargs))
+    collection = collect_in if collect_in is not None else _coconut.collections.defaultdict(_coconut.list) if reduce_func is None else {empty_dict}
+    return collection, reduce_func, reduce_func_init, map_using
+def _coconut_collect_keys_and_values(collection, reduce_func, reduce_func_init, keys_and_values):
+    """Collect (key, value) pairs into collection, as mapreduce/collectby do."""
+    if reduce_func is None:
+        for key, val in keys_and_values:
+            collection[key].append(val)
+    else:
+        for key, val in keys_and_values:
+            old_val = collection.get(key, reduce_func_init)
+            if old_val is not _coconut_sentinel:
+                if reduce_func is False:
+                    raise _coconut.ValueError("mapreduce()/collectby() got duplicate key " + _coconut.repr(key) + " with reduce_func=False")
+                val = reduce_func(old_val, val)
+            collection[key] = val
+    return collection
 def mapreduce(key_value_func, iterable, **kwargs):
     """Map key_value_func over iterable, then collect the values into a dictionary of lists keyed by the keys.
 
@@ -3297,26 +3350,8 @@ def mapreduce(key_value_func, iterable, **kwargs):
 
     If collect_in is passed, collect into it (in place) instead of into a new dictionary.
     """
-    collect_in = kwargs.pop("collect_in", None)
-    reduce_func = kwargs.pop("reduce_func", None if collect_in is None else False)
-    reduce_func_init = kwargs.pop("reduce_func_init", _coconut_sentinel)
-    if reduce_func_init is not _coconut_sentinel and not reduce_func:
-        raise _coconut.TypeError("reduce_func_init requires reduce_func")
-    map_using = kwargs.pop("map_using", _coconut.map)
-    if kwargs:
-        raise _coconut.TypeError("mapreduce()/collectby() got unexpected keyword arguments " + _coconut.repr(kwargs))
-    collection = collect_in if collect_in is not None else _coconut.collections.defaultdict(_coconut.list) if reduce_func is None else {empty_dict}
-    for key, val in map_using(key_value_func, iterable):
-        if reduce_func is None:
-            collection[key].append(val)
-        else:
-            old_val = collection.get(key, reduce_func_init)
-            if old_val is not _coconut_sentinel:
-                if reduce_func is False:
-                    raise _coconut.ValueError("mapreduce()/collectby() got duplicate key " + _coconut.repr(key) + " with reduce_func=False")
-                val = reduce_func(old_val, val)
-            collection[key] = val
-    return collection
+    collection, reduce_func, reduce_func_init, map_using = _coconut_mapreduce_options(kwargs)
+    return _coconut_collect_keys_and_values(collection, reduce_func, reduce_func_init, (_coconut.map if map_using is None else map_using)(key_value_func, iterable))
 def _coconut_parallel_mapreduce(mapreduce_func, map_cls, *args, **kwargs):
     if "map_using" in kwargs:
         raise _coconut.TypeError("redundant map_using argument to process/thread mapreduce/collectby")
@@ -3336,7 +3371,18 @@ def collectby(key_func, iterable, value_func=None, **kwargs):
     If map_using is passed, calculate key_func and value_func by mapping them over
     the iterable using map_using as map. Useful with process_map/thread_map.
     """
-    return {_coconut_}mapreduce(_coconut_lifted(False, _coconut_comma_op, (key_func, {_coconut_}ident if value_func is None else value_func), {empty_dict}), iterable, **kwargs)
+    collection, reduce_func, reduce_func_init, map_using = _coconut_mapreduce_options(kwargs)
+    if map_using is not None:
+        keys_and_values = map_using(_coconut_lifted(False, _coconut_comma_op, (key_func, {_coconut_}ident if value_func is None else value_func), {empty_dict}), iterable)
+    elif value_func is None:
+        if reduce_func is None:
+            for item in iterable:
+                collection[key_func(item)].append(item)
+            return collection
+        keys_and_values = ((key_func(item), item) for item in iterable)
+    else:
+        keys_and_values = ((key_func(item), value_func(item)) for item in iterable)
+    return _coconut_collect_keys_and_values(collection, reduce_func, reduce_func_init, keys_and_values)
 collectby.using_processes = _coconut_partial(_coconut_parallel_mapreduce, collectby, process_map)
 collectby.using_threads = _coconut_partial(_coconut_parallel_mapreduce, collectby, thread_map)
 def _namedtuple_of(**kwargs):

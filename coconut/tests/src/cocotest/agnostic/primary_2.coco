@@ -1628,5 +1628,47 @@ cd' == b"abcd"
     assert max_or_3(-5) == -5 == pickle.loads(pickle.dumps(max_or_3))(-5)
     assert max_or_3(2) == 3 == pickle.loads(pickle.dumps(max_or_3))(2)
     assert max$(?, 3)(-5, key=abs) == -5
+    # (collectby and mapreduce, with and without map_using, collect the same way)
+    collect_kwargs_options: list[dict[str, Any]] = [{}, {"map_using": map}]
+    for collect_kwargs in collect_kwargs_options:
+        assert collectby((.%3), iter(range(7)), **collect_kwargs) == {0: [0, 3, 6], 1: [1, 4], 2: [2, 5]}
+        assert collectby((.%3), range(7), value_func=(.*2), **collect_kwargs) == {0: [0, 6, 12], 1: [2, 8], 2: [4, 10]}
+        assert collectby((.%3), range(7), reduce_func=(+), **collect_kwargs) == {0: 9, 1: 5, 2: 7}
+        assert collectby((.%3), range(7), value_func=const(1), reduce_func=(+), reduce_func_init=10, **collect_kwargs) == {0: 13, 1: 12, 2: 12}
+        assert mapreduce(x => (x % 3, x), range(7), reduce_func=(+), **collect_kwargs) == {0: 9, 1: 5, 2: 7}
+        collected_in: dict[int, int] = {5: 5}
+        assert collectby((.%3), range(3), collect_in=collected_in, **collect_kwargs) is collected_in == {0: 0, 1: 1, 2: 2, 5: 5}
+        assert_raises(-> collectby((.%3), range(4), collect_in={}, **collect_kwargs), ValueError)
+        assert_raises(-> collectby((.%3), range(4), reduce_func_init=0, **collect_kwargs), TypeError)
+        assert_raises(-> collectby((.%3), range(4), unknown_kwarg=0, **collect_kwargs), TypeError)  # type: ignore
+    assert type(collectby((.%3), range(7))) is collections.defaultdict
+    assert type(collectby((.%3), range(7), reduce_func=(+))) is dict
+    # (fmap keeps defaultdicts' default_factory, and maps over Counters' items rather than counting the mapped items)
+    mapped_defaultdict = collectby((.%3), range(7)) |> fmap$(def ((k, v)) => (k, len(v)))
+    assert mapped_defaultdict == {0: 3, 1: 2, 2: 2}
+    assert type(mapped_defaultdict) is collections.defaultdict and mapped_defaultdict.default_factory is list
+    assert collections.Counter("aab") |> fmap$(def ((k, v)) => (k.upper(), v * 2)) == collections.Counter({"A": 4, "B": 2})
+    assert type(collections.Counter("aab") |> fmap$(def ((k, v)) => (k, v))) is collections.Counter
+    assert multiset([1, 1, 2]) |> fmap$(.*2) == multiset([2, 2, 4])
+    # (lifted functions, with and without keyword arguments)
+    assert lift((+))(ident, (.*2))(3) == 9
+    assert lift((x, y=0) => (x, y))((.+1), y=(.*2))(3) == (4, 6)
+    assert lift_apart((+))(ident, (.*2))(3, 4) == 11
+    assert lift_apart((x, y=0) => (x, y))(ident, y=(.*2))(3, y=4) == (3, 8)
+    assert_raises(-> lift_apart((+))(ident, (.*2))(3), ValueError)
+    assert_raises(-> lift_apart((+))(ident, (.*2))(3, 4, 5), ValueError)
+    side_effects: list[int] = []
+    assert ident(2, side_effect=side_effects.append) == 2 and side_effects == [2]
+    assert_raises(-> ident(1, unknown_kwarg=2), TypeError)  # type: ignore
+    # (lengths of maps and zips, which list uses)
+    assert len(map(abs, [1, 2, 3])) == 3 == len(map((+), [1, 2, 3], range(10)))
+    assert len(map((+), [1, 2, 3], (1, 2))) == 2 == len(zip([1, 2], "abc"))
+    assert len(zip()) == 0
+    assert len(zip_longest([1, 2], "abc")) == 3
+    assert_raises(-> len(map(abs, iter([1]))), TypeError)
+    assert_raises(-> len(map((+), [1], iter([1]))), TypeError)
+    assert_raises(-> len(zip([1], iter([1]))), TypeError)
+    assert map(abs, iter([-1, -2])) |> list == [1, 2]
+    assert zip(iter([1]), [2]) |> list == [(1, 2)]
 
     return True
