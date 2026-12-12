@@ -69,11 +69,6 @@ from coconut.constants import (
     const_vars,
     python_op_magic_methods,
     file_directive_flags,
-    specific_targets,
-    targets,
-    pseudo_targets,
-    default_encoding,
-    hash_sep,
     openindent,
     closeindent,
     strwrapper,
@@ -139,11 +134,10 @@ from coconut.constants import (
     max_name_lookbehind,
     max_call_arg_lookbehind,
 )
+from coconut.compiler_settings import CompilerSettings
 from coconut.util import (
     pickle,
     disabled_gc,
-    pickleable_obj,
-    checksum,
     clip,
     literal_lines,
     clean,
@@ -239,7 +233,6 @@ from coconut.compiler.util import (
     StartOfStrGrammar,
     MatchAny,
     CombineToNode,
-    sys_target,
     on_new_python,
     get_vers_for_target,
     extract_line_num_from_comment,
@@ -293,7 +286,6 @@ from coconut.compiler.util import (
     base_keyword,
     enable_incremental_parsing,
     disable_incremental_parsing,
-    get_psf_target,
     move_loc_to_non_whitespace,
     move_endpt_to_non_whitespace,
     move_endpt_before_comments,
@@ -692,7 +684,7 @@ class CompilerMethodCaller(object):
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-class Compiler(Grammar, pickleable_obj):
+class Compiler(Grammar, CompilerSettings):
     """The Coconut compiler."""
     lock = Lock()
     current_compiler = None
@@ -725,68 +717,6 @@ class Compiler(Grammar, pickleable_obj):
         self.setup(*args, **kwargs)
         self.reset()
 
-    # changes here should be reflected in __reduce__, get_cli_args, and in the stub for coconut.api.setup
-    def setup(self, target=None, strict=False, minify=False, line_numbers=True, keep_lines=False, no_tco=False, no_wrap=False, pure=False, infer_variance=True):
-        """Initializes parsing parameters.
-
-        infer_variance makes the TypeVars that type parameters compile to below Python 3.12 infer their
-        variance (infer_variance=True), as type parameters do on 3.12+; --no-infer-variance (implied by
-        --mypy) turns it off, since MyPy doesn't support infer_variance."""
-        if target is None:
-            target = ""
-        else:
-            target = str(target)
-        if len(target) > 1 and target[1] == ".":
-            target = target[:1] + target[2:]
-        if "." in target:
-            raise CoconutException("target Python version must be major.minor, not major.minor.micro")
-        if target == "sys":
-            target = sys_target
-        elif target == "psf":
-            target = get_psf_target()
-        if target in pseudo_targets:
-            target = pseudo_targets[target]
-        if target not in targets:
-            raise CoconutException(
-                "unsupported target Python version " + repr(target),
-                extra="supported targets are: " + ", ".join(repr(t) for t in specific_targets + tuple(pseudo_targets)) + ", 'sys', 'psf'",
-            )
-        logger.log_vars("Compiler args:", locals())
-        self.target = target
-        self.strict = strict
-        self.minify = minify
-        self.line_numbers = line_numbers
-        self.keep_lines = keep_lines
-        self.no_tco = no_tco
-        self.no_wrap = no_wrap
-        self.pure = pure
-        self.infer_variance = infer_variance
-
-    def __reduce__(self):
-        """Get pickling information."""
-        return (self.__class__, (self.target, self.strict, self.minify, self.line_numbers, self.keep_lines, self.no_tco, self.no_wrap, self.pure, self.infer_variance))
-
-    def get_cli_args(self):
-        """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
-        args = ["--target=" + self.target]
-        if self.strict:
-            args.append("--strict")
-        if self.minify:
-            args.append("--minify")
-        if not self.line_numbers:
-            args.append("--no-line-numbers")
-        if self.keep_lines:
-            args.append("--keep-lines")
-        if self.no_tco:
-            args.append("--no-tco")
-        if self.no_wrap:
-            args.append("--no-wrap-types")
-        if self.pure:
-            args.append("--pure")
-        if not self.infer_variance:
-            args.append("--no-infer-variance")
-        return args
-
     def copy(self, snapshot=False):
         """Create a blank copy of the compiler, or a non-blank copy if snapshot=True."""
         if snapshot:
@@ -797,27 +727,6 @@ class Compiler(Grammar, pickleable_obj):
                 self.__reduce__ = old_reduce
         else:
             return copy(self)
-
-    def genhash(self, code, package_level=-1):
-        """Generate a hash from code."""
-        reduce_args = self.__reduce__()[1]
-        logger.log(
-            "Hash args:", {
-                "VERSION": VERSION,
-                "reduce_args": reduce_args,
-                "package_level": package_level,
-            },
-        )
-        return hex(
-            checksum(
-                hash_sep.join(
-                    str(item) for item in (
-                        reduce_args
-                        + (VERSION, package_level, code)
-                    )
-                ).encode(default_encoding),
-            ),
-        )
 
     temp_var_counts = None
     operators = None

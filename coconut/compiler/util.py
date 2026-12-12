@@ -36,7 +36,6 @@ import __future__
 import itertools
 import weakref
 import warnings
-import datetime as dt
 from functools import reduce
 from collections import defaultdict
 from contextlib import contextmanager
@@ -108,8 +107,6 @@ from coconut.constants import (
     supported_py3_vers,
     tabideal,
     embed_on_internal_exc,
-    specific_targets,
-    pseudo_targets,
     reserved_vars,
     packrat_cache_size,
     min_observed_ref_count,
@@ -121,7 +118,6 @@ from coconut.constants import (
     incremental_mode_cache_size,
     default_incremental_cache_size,
     repeatedly_clear_incremental_cache,
-    py_vers_with_eols,
     unwrapper,
     lnwrapper,
     strwrapper,
@@ -962,31 +958,13 @@ def transform(grammar, text, inner=None):
 # TARGETS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-on_new_python = False
-
-raw_sys_target = str(sys.version_info[0]) + str(sys.version_info[1])
-if raw_sys_target in pseudo_targets:
-    sys_target = pseudo_targets[raw_sys_target]
-elif raw_sys_target in specific_targets:
-    sys_target = raw_sys_target
-elif sys.version_info > supported_py3_vers[-1]:
-    sys_target = "".join(str(i) for i in supported_py3_vers[-1])
-    on_new_python = True
-elif sys.version_info < supported_py2_vers[0]:
-    sys_target = "".join(str(i) for i in supported_py2_vers[0])
-elif sys.version_info < (3,):
-    sys_target = "".join(str(i) for i in supported_py2_vers[-1])
-else:
-    sys_target = "".join(str(i) for i in supported_py3_vers[0])
-
-
-def get_psf_target():
-    """Get the oldest PSF-supported Python version target."""
-    now = dt.datetime.now()
-    for ver, eol in py_vers_with_eols:
-        if now < eol:
-            break
-    return pseudo_targets.get(ver, ver)
+# (these are in coconut.compiler_settings so that they can be used without importing the compiler)
+from coconut.compiler_settings import (  # NOQA
+    on_new_python,
+    raw_sys_target,
+    sys_target,
+    get_psf_target,
+)
 
 
 def get_vers_for_target(target):

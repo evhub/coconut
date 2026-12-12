@@ -168,10 +168,13 @@ def load_prompt_toolkit():
     return prompt_toolkit is not None
 
 
-try:
-    import psutil
-except ImportError:
-    psutil = None
+def get_psutil():
+    """Import psutil (which is slow to import, and only needed for --jobs), or return None if it isn't installed."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return psutil
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -309,6 +312,7 @@ def handling_broken_process_pool():
 
 def kill_children():
     """Terminate all child processes."""
+    psutil = get_psutil()
     if psutil is None:
         logger.warn(
             "missing psutil; --jobs may not properly terminate",
@@ -1006,7 +1010,7 @@ class Runner(object):
         #  which they aren't for just running a file (as coconut-run does), since files have their own headers
         self.header_comp = comp
         self.file_vars = {}
-        if comp is not None:
+        if comp is not None and self.stored is not None:
             self.store(comp.getheader("package:0"))
 
     @property
@@ -1021,7 +1025,8 @@ class Runner(object):
             comp, self.header_comp = self.header_comp, None
             self.run(comp.getheader("code"), use_eval=False, store=False)
             self.fix_pickle()
-            self.main_module.__dict__[interpreter_compiler_var] = comp
+            # (comp may be a stand-in that only creates the compiler once it's needed)
+            self.main_module.__dict__[interpreter_compiler_var] = getattr(comp, "compiler", comp)
             # the variables of files that were run before the header take precedence over it
             self.main_module.__dict__.update(self.file_vars)
             self.file_vars = {}
@@ -1167,7 +1172,8 @@ class Runner(object):
 
 def highten_process():
     """Set the current process to high priority."""
-    if high_proc_prio and psutil is not None:
+    psutil = get_psutil() if high_proc_prio else None
+    if psutil is not None:
         try:
             p = psutil.Process()
             if WINDOWS:

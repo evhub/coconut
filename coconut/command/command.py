@@ -40,7 +40,6 @@ from coconut._pyparsing import (
     print_profiling_results,
 )
 
-from coconut.compiler import Compiler
 from coconut.exceptions import (
     CoconutException,
     CoconutSyntaxError,
@@ -121,14 +120,11 @@ from coconut.command.util import (
     get_python_lib,
     update_pyright_config,
 )
-from coconut.compiler.util import (
-    should_indent,
-    rem_comment,
-    paren_change,
-    get_target_info_smart,
-    extract_line_num_from_comment,
+# (the compiler is only imported once it's needed; see Command.comp)
+from coconut.compiler_settings import (
+    CompilerSettings,
+    gethash,
 )
-from coconut.compiler.header import gethash
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
 from coconut.typecheck_messages import clean_message
@@ -153,9 +149,31 @@ type_ignore_comment_regex = re.compile(r"#\s*type:\s*ignore\b")
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+class LazyCompiler(object):
+    """Stands in for a Command's compiler, only creating it (see Command.comp) once something other than its settings is needed."""
+    __slots__ = ("command",)
+
+    def __init__(self, command):
+        self.command = command
+
+    @property
+    def compiler(self):
+        """The compiler this stands in for, creating it if it hasn't been created yet."""
+        return self.command.comp
+
+    def get_cli_args(self):
+        """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
+        return self.command.settings.get_cli_args()
+
+    def __getattr__(self, attr):
+        return getattr(self.command.comp, attr)
+
+
 class Command(object):
     """Coconut command-line interface."""
-    comp = None  # current coconut.compiler.Compiler
+    _comp = None  # the current coconut.compiler.Compiler, once it's needed (see comp)
+    comp_settings = None  # the CompilerSettings to create the compiler with once it's needed (see comp)
+    comp_warm_up_kwargs = None  # how to warm up the compiler once it's created (see warm_up)
     runner = None  # the current Runner
     executor = None  # runs --jobs
     exit_code = 0  # exit status to return
@@ -254,12 +272,37 @@ class Command(object):
         else:
             return func(*args, **kwargs)
 
+    @property
+    def comp(self):
+        """The current coconut.compiler.Compiler (or None before setup), which is only created (and the compiler only
+        imported) once it's needed, since running files that are already compiled (as coconut-run usually does) doesn't need it."""
+        if self._comp is None and self.comp_settings is not None:
+            from coconut.compiler import Compiler
+            self._comp = Compiler(*self.comp_settings.__reduce__()[1])
+            self.comp_settings = None
+            if self.comp_warm_up_kwargs is not None:
+                warm_up_kwargs, self.comp_warm_up_kwargs = self.comp_warm_up_kwargs, None
+                self._comp.warm_up(**warm_up_kwargs)
+        return self._comp
+
+    @property
+    def settings(self):
+        """The CompilerSettings of the current compiler (or None before setup), without creating it (see comp)."""
+        return self.comp_settings if self._comp is None else self._comp
+
     def setup(self, *args, **kwargs):
         """Set parameters for the compiler."""
-        if self.comp is None:
-            self.comp = Compiler(*args, **kwargs)
+        if self._comp is None:
+            self.comp_settings = CompilerSettings(*args, **kwargs)
         else:
-            self.comp.setup(*args, **kwargs)
+            self._comp.setup(*args, **kwargs)
+
+    def warm_up(self, **kwargs):
+        """Warm up the compiler (see Compiler.warm_up) once it's created (see comp)."""
+        if self._comp is None:
+            self.comp_warm_up_kwargs = kwargs
+        else:
+            self._comp.warm_up(**kwargs)
 
     def parse_block(self, code):
         """Compile a block of code for the interpreter."""
@@ -469,7 +512,7 @@ class Command(object):
                 infer_variance=not (args.no_infer_variance or args.mypy is not None),
             )
             if not self.using_jobs:
-                self.comp.warm_up(
+                self.warm_up(
                     streamline=(
                         args.watch
                         or args.profile
@@ -486,7 +529,8 @@ class Command(object):
                 self.set_mypy_args(args.mypy)
             if args.pyright:
                 self.enable_pyright()
-            logger.log_compiler_stats(self.comp)
+            if logger.verbose:
+                logger.log_compiler_stats(self.comp)
 
             # do compilation, keeping track of compiled filepaths
             filepaths = []
@@ -887,7 +931,7 @@ class Command(object):
             else:
                 break
         if package_level < 0:
-            if self.comp.strict:
+            if self.settings.strict:
                 logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
             package_level = 0
         return package_level
@@ -1035,7 +1079,7 @@ class Command(object):
                 compiled = opened.read()
             hashash = gethash(compiled)
             if hashash is not None:
-                newhash = self.comp.genhash(code, package_level)
+                newhash = self.settings.genhash(code, package_level)
                 if hashash == newhash:
                     return True
                 logger.log("old __coconut_hash__", hashash, "!= new __coconut_hash__", newhash)
@@ -1093,6 +1137,7 @@ class Command(object):
 
     def should_indent(self, code):
         """Determine whether the given interpreter input needs more lines."""
+        from coconut.compiler.util import should_indent
         no_strs_code = self.comp.remove_strs(code)
         # (the strings can't be removed if there's an unclosed string)
         return no_strs_code is None or should_indent(no_strs_code)
@@ -1101,6 +1146,7 @@ class Command(object):
         """Determine whether the given multi-line interpreter input might be a complete
         statement that, as in Python's interpreter, doesn't need a blank line to end it
         (i.e. it doesn't need more lines and doesn't open a block)."""
+        from coconut.compiler.util import should_indent, paren_change, rem_comment
         no_strs_code = self.comp.remove_strs(code)
         if no_strs_code is None or should_indent(no_strs_code) or paren_change(no_strs_code) < 0:
             return False
@@ -1202,7 +1248,11 @@ class Command(object):
 
         # set up runner
         if self.runner is None:
-            self.runner = Runner(self.comp, exit=self.exit_runner, store=self.type_checking)
+            self.runner = Runner(
+                None if self.settings is None else LazyCompiler(self),
+                exit=self.exit_runner,
+                store=self.type_checking,
+            )
 
         # pass runner to prompt
         self.prompt.set_runner(self.runner)
@@ -1215,7 +1265,8 @@ class Command(object):
     @property
     def type_checking_version(self):
         """What version of Python to type check against."""
-        return ver_tuple_to_str(get_target_info_smart(self.comp.target, mode="highest"))
+        from coconut.compiler.util import get_target_info_smart
+        return ver_tuple_to_str(get_target_info_smart(self.settings.target, mode="highest"))
 
     def set_mypy_args(self, mypy_args=None):
         """Set MyPy arguments."""
@@ -1308,7 +1359,7 @@ class Command(object):
             if code is not None:
                 logger.warn("--pyright only works on files, not code snippets or at the interpreter (use --mypy instead)")
             if paths and self.type_checking_version.startswith("2"):
-                logger.warn("Pyright can't type check Python 2 code; skipping --pyright for --target " + self.comp.target)
+                logger.warn("Pyright can't type check Python 2 code; skipping --pyright for --target " + self.settings.target)
             elif paths:
                 try:
                     from pyright import run as pyright_run
@@ -1386,6 +1437,7 @@ class Command(object):
         Coconut puts a type: ignore comment on every line that its source line compiles to, so
         it's only unused if every one of those copies is unused, in which case we show it once.
         Takes and returns (compiled path, compiled line index, report) triples."""
+        from coconut.compiler.util import extract_line_num_from_comment
         shown = []
         source_lines = []
         reports_for_source_line = {}
@@ -1409,6 +1461,7 @@ class Command(object):
 
     def coconut_location_for(self, compiled_path, line_ind, compiled_lines_cache):
         """Get the (Coconut source path, Coconut line number) for the given compiled location, or (None, None)."""
+        from coconut.compiler.util import extract_line_num_from_comment
         source_path = self.dest_to_source.get(fixpath(compiled_path)) if compiled_path else None
         if source_path is None:
             return None, None

@@ -66,15 +66,6 @@ from coconut.compiler.util import (
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-def gethash(compiled):
-    """Retrieve a hash from a header."""
-    lines = compiled.splitlines()
-    if len(lines) < 3 or not lines[2].startswith(hash_prefix):
-        return None
-    else:
-        return assert_remove_prefix(lines[2], hash_prefix)
-
-
 def minify_header(compiled):
     """Perform basic minification of the header.
 

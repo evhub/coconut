@@ -34,14 +34,10 @@ from coconut.integrations import embed
 from coconut.tracebacks import use_coconut_tracebacks  # NOQA
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
-from coconut.compiler.util import (
-    enable_incremental_parsing,
-    disable_incremental_parsing,
-)
 from coconut.command.command import Command
 from coconut.command.cli import cli_version
 from coconut.command.util import proc_run_args
-from coconut.compiler import Compiler
+# (the compiler is only imported once it's needed, so that running compiled code doesn't have to import it)
 from coconut.constants import (
     PY34,
     version_tag,
@@ -130,6 +126,7 @@ def collect_warnings():
 
 def use_incremental_parsing(on=True):
     """Turn incremental parsing mode on or off. Returns whether incremental parsing mode is now enabled."""
+    from coconut.compiler.util import enable_incremental_parsing, disable_incremental_parsing
     if on:
         return enable_incremental_parsing(reason="coconut.api.use_incremental_parsing call")
     else:
@@ -359,6 +356,7 @@ if utf_8 is not None:
         def compile_coconut(cls, source):
             """Compile the given Coconut source text."""
             if cls.coconut_compiler is None:
+                from coconut.compiler import Compiler
                 cls.coconut_compiler = Compiler(**coconut_kernel_kwargs)
             return cls.coconut_compiler.parse_sys(source)
 
