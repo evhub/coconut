@@ -177,7 +177,7 @@ class _coconut_Sentinel(_coconut_baseclass):
     __slots__ = ()
     def __reduce__(self):{COMMENT.pickles_as_a_reference_to_the_global_so_unpickling_gives_the_same_object}
         if self is _coconut_sentinel:
-            return "_coconut_sentinel"
+            return _coconut_py_str("_coconut_sentinel"){COMMENT.reduce_must_return_a_native_str_on_py2_rather_than_unicode}
         return (self.__class__, ())
 _coconut_sentinel = _coconut_Sentinel()
 def _coconut_name_to_pickle_by(obj):
@@ -189,7 +189,7 @@ def _coconut_name_to_pickle_by(obj):
     found = module
     for attr in name.split("."):
         found = _coconut.getattr(found, attr, None)
-    return name if found is obj else None
+    return _coconut_py_str(name) if found is obj else None{COMMENT.reduce_must_return_a_native_str_on_py2_rather_than_unicode}
 def _coconut_update_wrapper(wrapper, func):
     """functools.update_wrapper, except that the attributes of a class (which include its methods) aren't copied."""
     try:
