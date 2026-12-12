@@ -2027,6 +2027,20 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(pyright_dir)
 
+    def test_populating_cache_warning_once(self):
+        cache_dir = tempfile.mkdtemp()
+        try:
+            for name in ("first", "second", "third"):
+                with open(os.path.join(cache_dir, name + ".coco"), "w") as coco_file:
+                    coco_file.write("x = 1 |> (.+1)\n")
+            stdout, stderr, retcode = call_output(["coconut", cache_dir, "--force", "--jobs", "0"], color=False)
+            output = "".join(stdout + stderr)
+            assert retcode == 0, output
+            # (compiling a directory with an empty cache shows the warning once, rather than once per file)
+            assert output.count("Populating initial parsing cache") == 1, output
+        finally:
+            shutil.rmtree(cache_dir)
+
     def test_silence_warnings(self):
         warn_dir = tempfile.mkdtemp()
         try:

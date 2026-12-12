@@ -694,6 +694,9 @@ class Compiler(Grammar, CompilerSettings):
     """The Coconut compiler."""
     lock = Lock()
     current_compiler = None
+    # (the warning about populating the parsing cache is shown once per process, rather than for every file compiled,
+    #  and this is on the class since each --jobs job gets its own copy of the compiler)
+    shown_populating_cache_warning = False
 
     preprocs = [
         lambda self: self.prepare,
@@ -2419,7 +2422,8 @@ class Compiler(Grammar, CompilerSettings):
                     cache_path=cache_path,
                     incremental_info=incremental_info,
                 ))
-                if incremental_enabled:
+                if incremental_enabled and not Compiler.shown_populating_cache_warning:
+                    Compiler.shown_populating_cache_warning = True
                     logger.warn("Populating initial parsing cache (initial compilation may take a while; pass --no-cache to disable)...")
         else:
             cache_path = None
