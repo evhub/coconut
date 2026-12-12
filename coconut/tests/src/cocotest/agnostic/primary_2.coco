@@ -1693,5 +1693,28 @@ cd' == b"abcd"
     # (fmap keeps deques' maxlen)
     mapped_deque = collections.deque([1, 2, 3], maxlen=5) |> fmap$(.+1)
     assert type(mapped_deque) is collections.deque and mapped_deque == collections.deque([2, 3, 4]) and mapped_deque.maxlen == 5
+    # (zip, zip_longest, and map indexing, slicing, and reversing agree with doing the same to a list, including for unsized iterables of different lengths)
+    zl_slices = [slice(x, y, z) for x in (None, -5, -1, 1) for y in (None, -5, -1, 2) for z in (None, 2, -1, -2)]
+    for zipper in (zip, zip_longest, map$((,))):
+        for zl_a, zl_b in [(range(3), range(1)), (range(1), range(4))]:
+            zl_expected = zipper(zl_a, zl_b) |> list
+            for zl_mk in (ident, iter, reiterable..iter):
+                for zl_slice in zl_slices:
+                    assert zipper(zl_mk(zl_a), zl_mk(zl_b))$[zl_slice] |> list == zl_expected[zl_slice], (zipper, zl_mk, zl_slice)
+                for zl_i in range(-6, 6):
+                    if -len(zl_expected) <= zl_i < len(zl_expected):
+                        assert zipper(zl_mk(zl_a), zl_mk(zl_b))$[zl_i] == zl_expected[zl_i], (zipper, zl_mk, zl_i)
+                    else:
+                        assert_raises(-> zipper(zl_mk(zl_a), zl_mk(zl_b))$[zl_i], IndexError)
+                if zl_mk is not iter:
+                    assert reversed(zipper(zl_mk(zl_a), zl_mk(zl_b))) |> list == zl_expected[::-1], (zipper, zl_mk)
+    # (wrapping a lazy slice from the end of iterators in another built-in doesn't use up the iterators before they're iterated over)
+    assert starmap((+), zip(iter([1, 2, 3]), iter([4, 5, 6]))$[-2:]) |> list == [7, 9]
+    assert map(abs, zip(iter([1, 2, 3]), iter([4, 5, 6]))$[-2:] |> map$(.[0])) |> list == [2, 3]
+    assert map((+), iter([1, 2, 3]), iter([10]))$[-1:] |> list == [11]
+    # (built-ins that don't know their length say so like len() does)
+    for no_len_obj in (map(abs, iter([1])), zip(iter([1])), zip_longest(iter([1])), enumerate(iter([1])), scan((+), iter([1])), cycle([1])):
+        assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type {type(no_len_obj).__name__!r} has no len()")
+    assert map(abs, iter([-1, -2])) |> list == [1, 2]
 
     return True

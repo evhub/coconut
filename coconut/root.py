@@ -225,6 +225,15 @@ class range(object):
     @property
     def _args(self):
         return self._xrange.__reduce__()[1]
+    @property
+    def start(self):
+        return self._args[0]
+    @property
+    def stop(self):
+        return self._args[1]
+    @property
+    def step(self):
+        return self._args[2]
     def __reduce_ex__(self, protocol):
         return (self.__class__, self._xrange.__reduce_ex__(protocol)[1])
     def __reduce__(self):

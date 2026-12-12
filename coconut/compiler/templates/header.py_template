@@ -451,7 +451,7 @@ class reiterable(_coconut_has_iter):
         return {_coconut_}reversed(self.cache)
     def __len__(self):
         if self.cache is not None or not _coconut_is_sized(self.iter):
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return _coconut.len(self.iter)
     def __contains__(self, elem):
         return elem in self.get_new_iter()
@@ -482,6 +482,18 @@ def _coconut_reiterable_attrs(obj, attr):
 def _coconut_is_sized(iterable):
     """Check whether iterable is Sized, quickly for tuples and lists, since checking against the ABC is slow."""
     return _coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sized)
+def _coconut_no_len_error(obj):
+    """The TypeError that len() raises for an object that doesn't know its length."""
+    return _coconut.TypeError("object of type " + _coconut.repr(obj.__class__.__name__) + " has no len()")
+def _coconut_slice_needs_len(index):
+    """Whether slicing by index counts from the end or backwards, which needs the length of what's being sliced."""
+    return (index.start is not None and index.start < 0) or (index.stop is not None and index.stop < 0) or (index.step is not None and index.step < 0)
+def _coconut_slice_for_len(index, length):
+    """Turn the slice index into one that picks the same indices from the start of anything with at least length items."""
+    positions = _coconut.range(length)[index]
+    if not positions:
+        return _coconut.slice(0, 0)
+    return _coconut.slice(positions.start, positions.stop if positions.stop >= 0 else None, positions.step)
 def _coconut_get_len(iterable):
     """Get the length of iterable, or None if it doesn't know its length."""
     if not _coconut_is_sized(iterable):
@@ -491,6 +503,15 @@ def _coconut_get_len(iterable):
     except _coconut.TypeError:
         return None
     return None if iter_len is _coconut.NotImplemented else iter_len
+def _coconut_get_lens(iterables):
+    """Get the lengths of iterables, or None if any of them doesn't know its length."""
+    iter_lens = []
+    for it in iterables:
+        iter_len = _coconut.len(it) if _coconut.isinstance(it, (_coconut.tuple, _coconut.list)) else _coconut_get_len(it)
+        if iter_len is None:
+            return None
+        iter_lens.append(iter_len)
+    return iter_lens
 def _coconut_count_in(iterable, elem):
     """Count the number of times elem appears in the given reiterable iterable."""
     count_method = _coconut.getattr(iterable, "count", None)
@@ -1131,7 +1152,7 @@ class scan(_coconut_has_iter):
             yield acc
     def __len__(self):
         if not _coconut_is_sized(self.iter):
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return _coconut.len(self.iter) + (0 if self.initial is _coconut_sentinel else 1)
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
@@ -1176,7 +1197,7 @@ class reversed(_coconut_has_iter):
         return self.iter
     def __len__(self):
         if not _coconut_is_sized(self.iter):
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return _coconut.len(self.iter)
     def __contains__(self, elem):
         return elem in self.iter
@@ -1306,7 +1327,7 @@ Additionally supports Cartesian products of numpy arrays."""
         for it in self.iters:
             it_len = _coconut_get_len(it)
             if it_len is None:
-                return _coconut.NotImplemented
+                raise _coconut_no_len_error(self)
             total_len *= it_len
         return total_len ** self.repeat
     def __getitem__(self, index):
@@ -1376,20 +1397,29 @@ class map(_coconut_baseclass, _coconut.map):
         self.iters = iterables
         return self
     def __getitem__(self, index):
+        if _coconut.len(self.iters) > 1 and (_coconut_slice_needs_len(index) if _coconut.isinstance(index, _coconut.slice) else index < 0):{COMMENT.indexing_each_iterable_separately_from_the_end_would_misalign_them_if_they_have_different_lengths_so_index_their_zip}
+            zipped = {_coconut_}zip(*self.iters)[index]
+            if not _coconut.isinstance(index, _coconut.slice):
+                return self.func(*zipped)
+            if _coconut.isinstance(zipped, {_coconut_}zip):
+                return self.__class__(self.func, *zipped.iters)
+            return {_coconut_}starmap(self.func, zipped)
         if _coconut.isinstance(index, _coconut.slice):
             return self.__class__(self.func, *(_coconut_iter_getitem(it, index) for it in self.iters))
         return self.func(*(_coconut_iter_getitem(it, index) for it in self.iters))
     def __reversed__(self):
+        if _coconut.len(self.iters) > 1:
+            return self.__class__(self.func, *{_coconut_}zip(*self.iters).__reversed__().iters)
         return self.__class__(self.func, *({_coconut_}reversed(it) for it in self.iters))
     def __len__(self):{COMMENT.list_calls_this_so_it_must_be_fast}
         iters = self.iters
         if _coconut.len(iters) == 1:
             if _coconut_is_sized(iters[0]):
                 return _coconut.len(iters[0])
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         for it in iters:
             if not _coconut_is_sized(it):
-                return _coconut.NotImplemented
+                raise _coconut_no_len_error(self)
         return _coconut.min([_coconut.len(it) for it in iters], default=0)
     def __repr__(self):
         return "%s(%r, %s)" % (self.__class__.__name__, self.func, ", ".join((_coconut.repr(it) for it in self.iters)))
@@ -1595,15 +1625,38 @@ class zip(_coconut_baseclass, _coconut.zip):
         return self
     def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
+            if not self.strict and _coconut.len(self.iters) > 1 and _coconut_slice_needs_len(index):{COMMENT.slicing_each_iterable_separately_from_the_end_would_misalign_them_if_they_have_different_lengths}
+                iter_lens = _coconut_get_lens(self.iters)
+                if iter_lens is None:
+                    if index.step is not None and index.step < 0:
+                        return _coconut.tuple(self)[index]
+                    return _coconut_iter_getitem_by_iteration(self, index)
+                index = _coconut_slice_for_len(index, _coconut.min(iter_lens))
             return self.__class__(*(_coconut_iter_getitem(it, index) for it in self.iters), strict=self.strict)
+        if index < 0 and not self.strict and _coconut.len(self.iters) > 1:
+            iter_lens = _coconut_get_lens(self.iters)
+            if iter_lens is None:
+                return _coconut_iter_getitem_by_iteration(self, index)
+            index += _coconut.min(iter_lens)
+            if index < 0:
+                raise _coconut.IndexError("zip index out of range")
         return _coconut.tuple(_coconut_iter_getitem(it, index) for it in self.iters)
     def __reversed__(self):
+        if not self.strict and _coconut.len(self.iters) > 1:{COMMENT.reversing_each_iterable_separately_would_misalign_them_if_they_have_different_lengths}
+            iter_lens = _coconut_get_lens(self.iters)
+            if iter_lens is None:
+                reversed_iters = [_coconut.tuple({_coconut_}reversed(it)) for it in self.iters]
+                min_len = _coconut.min([_coconut.len(it) for it in reversed_iters])
+                return self.__class__(*(it[_coconut.len(it) - min_len:] for it in reversed_iters))
+            min_len = _coconut.min(iter_lens)
+            if _coconut.max(iter_lens) != min_len:
+                return self.__class__(*(_coconut_iter_getitem(it, _coconut_slice_for_len(_coconut.slice(None, None, -1), min_len)) for it in self.iters))
         return self.__class__(*({_coconut_}reversed(it) for it in self.iters), strict=self.strict)
     def __len__(self):
         iters = self.iters
         for it in iters:
             if not _coconut_is_sized(it):
-                return _coconut.NotImplemented
+                raise _coconut_no_len_error(self)
         return _coconut.min([_coconut.len(it) for it in iters], default=0)
     def __repr__(self):
         return "zip(%s%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), ", strict=True" if self.strict else "")
@@ -1629,20 +1682,25 @@ class zip_longest(zip):
             raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
         return self
     def __getitem__(self, index):
-        self_len = None
         if _coconut.isinstance(index, _coconut.slice):
-            if self_len is None:
-                self_len = self.__len__()
-                if self_len is _coconut.NotImplemented:
-                    return self_len
-            new_ind = _coconut.slice(index.start + self_len if index.start is not None and index.start < 0 else index.start, index.stop + self_len if index.stop is not None and index.stop < 0 else index.stop, index.step)
-            return self.__class__(*(_coconut_iter_getitem(it, new_ind) for it in self.iters), fillvalue=self.fillvalue)
+            if _coconut_slice_needs_len(index):
+                iter_lens = _coconut_get_lens(self.iters)
+                if index.step is not None and index.step < 0:{COMMENT.reversing_each_iterable_separately_would_misalign_them_since_the_shorter_ones_are_filled_in_at_the_end}
+                    if iter_lens is None:
+                        return _coconut.tuple(self)[index]
+                    return _coconut_iter_getitem_by_iteration(self, index)
+                if iter_lens is None:
+                    return _coconut_iter_getitem_by_iteration(self, index)
+                index = _coconut_slice_for_len(index, _coconut.max(iter_lens, default=0))
+            return self.__class__(*(_coconut_iter_getitem(it, index) for it in self.iters), fillvalue=self.fillvalue)
+        index = _coconut.operator.index(index)
         if index < 0:
-            if self_len is None:
-                self_len = self.__len__()
-                if self_len is _coconut.NotImplemented:
-                    return self_len
-            index += self_len
+            iter_lens = _coconut_get_lens(self.iters)
+            if iter_lens is None:
+                return _coconut_iter_getitem_by_iteration(self, index)
+            index += _coconut.max(iter_lens, default=0)
+            if index < 0:
+                raise _coconut.IndexError("zip_longest index out of range")
         result = []
         got_non_default = False
         for it in self.iters:
@@ -1656,15 +1714,14 @@ class zip_longest(zip):
             raise _coconut.IndexError("zip_longest index out of range")
         return _coconut.tuple(result)
     def __reversed__(self):
-        if not _coconut.all(_coconut.isinstance(it, _coconut.abc.Sized) for it in self.iters):
-            raise _coconut.TypeError("can only reverse a zip_longest of sized iterables")
-        n = self.__len__()
-        return self.__class__(*({_coconut_}reversed(_coconut.tuple(it) + (self.fillvalue,) * (n - _coconut.len(it))) for it in self.iters), fillvalue=self.fillvalue)
+        reversed_iters = [_coconut.tuple({_coconut_}reversed(it)) for it in self.iters]
+        n = _coconut.max([_coconut.len(it) for it in reversed_iters], default=0)
+        return self.__class__(*((self.fillvalue,) * (n - _coconut.len(it)) + it for it in reversed_iters), fillvalue=self.fillvalue)
     def __len__(self):
         iters = self.iters
         for it in iters:
             if not _coconut_is_sized(it):
-                return _coconut.NotImplemented
+                raise _coconut_no_len_error(self)
         return _coconut.max([_coconut.len(it) for it in iters], default=0)
     def __repr__(self):
         return "zip_longest(%s, fillvalue=%s)" % (", ".join((_coconut.repr(it) for it in self.iters)), _coconut.repr(self.fillvalue))
@@ -1740,7 +1797,7 @@ class enumerate(_coconut_baseclass, _coconut.enumerate):
         return (self.start + index, _coconut_iter_getitem(self.iter, index))
     def __len__(self):
         if not _coconut_is_sized(self.iter):
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return _coconut.len(self.iter)
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
@@ -1796,7 +1853,7 @@ class multi_enumerate(_coconut_has_iter):
     def __len__(self):
         if self.is_numpy:
             return self.iter.size
-        return _coconut.NotImplemented
+        raise _coconut_no_len_error(self)
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
     index = _coconut_iter_index
@@ -1910,7 +1967,7 @@ class cycle(_coconut_has_iter):
             return {_coconut_}map(self.__getitem__, {_coconut_}range(0, _coconut.len(self))[index])
     def __len__(self):
         if self.times is None or not _coconut_is_sized(self.iter):
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return _coconut.len(self.iter) * self.times
     def __reversed__(self):
         if self.times is None:
@@ -1961,11 +2018,16 @@ class _coconut_lazy_slice(_coconut_baseclass):
     def __iter__(self):
         if self.length is None:
             if self._from_end():
-                return _coconut.iter(_coconut_iter_getitem_by_iteration(_coconut.iter(self.iter), _coconut.slice(self.start, self.stop, self.step)))
+                return self._iter_from_end()
             return _coconut.itertools.islice(_coconut.iter(self.iter), self.start, self.stop, self.step)
         if self.step > 0:
             return _coconut.itertools.islice(_coconut.iter(self.iter), self.start, self.start + self.length * self.step, self.step)
         return self._iter_backwards()
+    def _iter_from_end(self):
+        """Iterate over a slice relative to the end of iter, waiting to go through iter until the first item is asked for,
+        since e.g. map(f, it$[-2:]) calls iter() on it$[-2:] without ever using the result."""
+        for x in _coconut_iter_getitem_by_iteration(_coconut.iter(self.iter), _coconut.slice(self.start, self.stop, self.step)):
+            yield x
     def _iter_backwards(self):
         """Iterate over a slice with a negative step, which requires storing the elements being sliced."""
         if self.length:
@@ -1974,7 +2036,7 @@ class _coconut_lazy_slice(_coconut_baseclass):
                 yield x
     def __len__(self):
         if self.length is None:
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return self.length
     def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
@@ -2052,7 +2114,7 @@ class iterate(_coconut_baseclass):
                 yield x
     def __len__(self):
         if self.times is None:
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return self.times
     def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
@@ -2201,7 +2263,7 @@ class windowsof(_coconut_has_iter):
     def __len__(self):
         iter_len = _coconut_get_len(self.iter)
         if iter_len is None:
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         if iter_len < self.size:
             return 0 if self.fillvalue is _coconut_sentinel else 1
         num_full_windows = (iter_len - self.size) // self.step + 1
@@ -2262,7 +2324,7 @@ class groupsof(_coconut_has_iter):
     def __len__(self):
         iter_len = _coconut_get_len(self.iter)
         if iter_len is None:
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return (iter_len + self.group_size - 1) // self.group_size
     def __getitem__(self, index):
         self_len = _coconut_get_len(self)
@@ -2798,7 +2860,7 @@ If map_using is passed, instead returns map_using(args => function(*args), itera
         return self.__class__(self.func, {_coconut_}reversed(self.iter))
     def __len__(self):
         if not _coconut_is_sized(self.iter):
-            return _coconut.NotImplemented
+            raise _coconut_no_len_error(self)
         return _coconut.len(self.iter)
     def __repr__(self):
         return "starmap(%r, %s)" % (self.func, _coconut.repr(self.iter))
