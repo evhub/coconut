@@ -15,7 +15,8 @@ from .util import assert_raises
 NUM_THREADS = 8
 
 # (GraalPy 25.1 deadlocks when threads are waiting for a lock and the thread holding it calls time.sleep(0),
-#  so there it sleeps for a moment instead; any lock, any number of threads, with or without Coconut)
+#  so there it sleeps for a moment instead; any lock, any number of threads, with or without Coconut:
+#  https://github.com/oracle/graalpython/issues/1444)
 SWITCH_SLEEP = 1e-6 if platform.python_implementation() == "GraalVM" else 0
 
 
