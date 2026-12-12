@@ -1004,16 +1004,16 @@ if _coconut_sys.version_info >= (3, 4):
     asyncio_From = _coconut_lazy_module("trollius", attr="From")
     asyncio_coroutine = asyncio.coroutine
             ''',
-            if_ge=(
-                asyncio_coroutine_helpers
-                if target_info >= (3, 5) else
-                '''
+            # (even targets 3.5 and above, which compile async functions to native ones, need these, since code compiled
+            #  for older targets can share their header, as with coconut.__coconut__; and they're defined in their own
+            #  namespace, since functions defined here can't see the other names defined here, and so that user code
+            #  can't rebind the names they use)
+            if_ge='''
 _coconut_asyncio_ns = {"types": types, "functools": functools}
 _coconut_exec(''' + repr(asyncio_coroutine_helpers) + ''', _coconut_asyncio_ns)
 asyncio_From, asyncio_Return, asyncio_coroutine = _coconut_asyncio_ns["asyncio_From"], _coconut_asyncio_ns["asyncio_Return"], _coconut_asyncio_ns["asyncio_coroutine"]
 del _coconut_asyncio_ns
-                '''
-            ),
+            ''',
             indent=1,
             initial_newline=True,
         ),

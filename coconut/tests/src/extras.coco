@@ -2243,6 +2243,15 @@ def f[T](x):
         assert parse("import asyncio\nawait asyncio.sleep(0)\n")
         assert "await" in error_of("def f(x):\n    await x\n").bare_message
         setup(line_numbers=False)
+    #  (and async functions compiled for targets below 3.5 still run when they share a newer header, as with coconut_exec)
+    if PY38:
+        from asyncio import run as run_async
+        for old_target in ("3.3", "3"):
+            setup(line_numbers=False, target=old_target)
+            async_vars = {}
+            coconut_exec("async def f(x) = x\nasync def g(x):\n    return (await f(x)) + 1\n", async_vars)
+            assert run_async(async_vars["g"](1)) == 2
+        setup(line_numbers=False)
     #  (as are its warnings, like for 'x is 1', wherever Python gives them)
     import warnings
     with warnings.catch_warnings(record=True) as python_warnings:
