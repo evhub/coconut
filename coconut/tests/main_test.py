@@ -2059,6 +2059,17 @@ class TestShell(unittest.TestCase):
     def test_pipe(self):
         call('echo ' + escape(coconut_snip) + "| coconut -s", shell=True, assert_output=True)
 
+    def test_prompt_style(self):
+        # editors' interpreter integrations (like sublime-coconut's) read the prompt's style before its first input,
+        #  so it has to be the style input will use even though prompt_toolkit is only loaded then
+        from coconut.command.util import Prompt
+        unloaded_prompt = Prompt()
+        loaded_prompt = Prompt()
+        loaded_prompt.load()
+        assert unloaded_prompt.style == loaded_prompt.style
+        unloaded_prompt.set_style("none")
+        assert unloaded_prompt.style is None
+
     def test_code_interact(self):
         call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
 

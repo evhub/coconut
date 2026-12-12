@@ -882,7 +882,7 @@ class Prompt(object):
 
     # default values
     session = None
-    style = None
+    _style = None
     style_set = False
     history = None
     runner = None
@@ -893,6 +893,20 @@ class Prompt(object):
         """Set up the prompt (which only loads prompt_toolkit once it's used, unless setup_now)."""
         if setup_now:
             self.setup()
+
+    @property
+    def style(self):
+        """The pygments style to highlight input with, or None for no highlighting.
+
+        Unless a style has been set, getting it loads prompt_toolkit and the default style, so that code that wraps
+        input (e.g. editors' interpreter integrations) sees the style that input will use."""
+        if not self.style_set:
+            self.load()
+        return self._style
+
+    @style.setter
+    def style(self, style):
+        self._style = style
 
     def load(self):
         """Load prompt_toolkit and set the default style and history file (unless they've been set already)."""
