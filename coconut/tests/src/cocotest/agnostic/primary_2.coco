@@ -1590,5 +1590,43 @@ cd' == b"abcd"
     assert type(copy_module.deepcopy(with_dict)) is SubclassWithDict
     assert copy_module.copy(CustomReduce(1)).x == 10
     assert copy_module.copy(SubclassWithNewargs(1, 2, 3)) == SubclassWithNewargs(1, 2, 3) == pickle.loads(pickle.dumps(SubclassWithNewargs(1, 2, 3)))
+    # (groupsof, windowsof, and cycle don't take anything from their iterables until they're asked for items)
+    taken: list[int] = []
+    def taking_gen():
+        for i in range(10):
+            taken.append(i)
+            yield i
+    windows_iter = iter(windowsof(3, taking_gen()))
+    assert taken == []
+    assert next(windows_iter) == (0, 1, 2) and taken == [0, 1, 2]
+    del taken[:]
+    groups_iter = iter(groupsof(3, taking_gen()))
+    assert taken == []
+    assert next(groups_iter) == (0, 1, 2) and taken == [0, 1, 2]
+    del taken[:]
+    cycle_iter = iter(cycle(reiterable(taking_gen()), 2))
+    assert taken == []
+    assert next(cycle_iter) == 0 and taken == [0]
+    assert list(cycle_iter) == list(range(1, 10)) + list(range(10))
+    for n in range(1, 5):
+        for k in range(9):
+            groups = [tuple(range(k)[i:i + n]) for i in range(0, k, n)]
+            assert groupsof(n, iter(range(k))) |> list == groups
+            assert groupsof(n, iter(range(k)), fillvalue=-1) |> list == [g + (-1,) * (n - len(g)) for g in groups]
+            assert windowsof(n, iter(range(k))) |> list == [tuple(range(k)[i:i + n]) for i in range(k - n + 1)]
+    # (groupsof never compares the items it groups)
+    class EqRaises:
+        def __eq__(self, other) = (raise)(TypeError("EqRaises can't be compared"))
+        __hash__ = object.__hash__
+    eq_raises = EqRaises()
+    assert groupsof(2, [eq_raises] * 3) |> map$(len) |> list == [2, 1]
+    assert scan((+), [1, 2], 0) |> list == [0, 1, 3]
+    assert scan((a, b) => (a, b), [1], None) |> list == [None, (None, 1)]  # type: ignore
+    assert cycle(iter([1, 2]), 2) |> list == [1, 2, 1, 2]
+    # (partials with a missing first argument use any keyword arguments they were given, including after being unpickled)
+    max_or_3 = max$(?, 3, key=abs)
+    assert max_or_3(-5) == -5 == pickle.loads(pickle.dumps(max_or_3))(-5)
+    assert max_or_3(2) == 3 == pickle.loads(pickle.dumps(max_or_3))(2)
+    assert max$(?, 3)(-5, key=abs) == -5
 
     return True

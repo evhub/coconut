@@ -381,14 +381,15 @@ class reiterable(_coconut_has_iter):
     def _iter_cache(self):
         """Iterate over the cached items, caching more as needed."""
         cache = self.cache
-        lock = self.lock
+        acquire = self.lock.acquire
+        release = self.lock.release
         ind = 0
         while True:
-            if ind < _coconut.len(cache):
+            while ind < _coconut.len(cache):{COMMENT.items_cached_by_this_or_other_iterators}
                 yield cache[ind]
                 ind += 1
-                continue
-            with lock:
+            acquire()
+            try:
                 if ind < _coconut.len(cache):
                     continue
                 source = self.source
@@ -399,6 +400,8 @@ class reiterable(_coconut_has_iter):
                     self.source = None
                     return
                 cache.append(item)
+            finally:
+                release()
             yield item
             ind += 1
     def get_new_iter(self):
@@ -692,8 +695,19 @@ class _coconut_compostion_baseclass(_coconut_base_callable):{COMMENT.no_slots_to
         return (self.__class__, (self._coconut_func,) + self._coconut_func_infos)
 class _coconut_base_compose(_coconut_compostion_baseclass):
     __slots__ = ()
+    def __init__(self, func, *func_infos):
+        _coconut_compostion_baseclass.__init__(self, func, *func_infos)
+        if _coconut.all(stars == 0 and not none_aware for f, stars, none_aware in self._coconut_func_infos):
+            self._coconut_plain_funcs = _coconut.tuple(f for f, stars, none_aware in self._coconut_func_infos)
+        else:
+            self._coconut_plain_funcs = None
     def __call__(self, *args, **kwargs):
         arg = self._coconut_func(*args, **kwargs)
+        plain_funcs = self._coconut_plain_funcs
+        if plain_funcs is not None:{COMMENT.fast_path_for_compositions_without_star_or_none_aware_pipes}
+            for f in plain_funcs:
+                arg = f(arg)
+            return arg
         for f, stars, none_aware in self._coconut_func_infos:
             if none_aware and arg is None:
                 return arg
@@ -1078,6 +1092,8 @@ class _coconut_updater(_coconut_base_callable):
             (_coconut.tuple(_coconut.tuple(step) if _coconut.isinstance(step, _coconut.list) else step for step in path), op, value)
             for path, op, value in self.updates
         ))
+_coconut_accumulate_takes_func = _coconut_sys.version_info >= (3, 3)
+_coconut_accumulate_takes_initial = _coconut_sys.version_info >= (3, 8)
 class scan(_coconut_has_iter):
     """Reduce func over iterable, yielding intermediate results,
     optionally starting from initial."""
@@ -1094,6 +1110,13 @@ class scan(_coconut_has_iter):
     def __copy__(self):
         return self.__class__(self.func, self.get_new_iter(), self.initial)
     def __iter__(self):
+        if _coconut_accumulate_takes_func:
+            if self.initial is _coconut_sentinel:
+                return _coconut.itertools.accumulate(self.iter, self.func)
+            if _coconut_accumulate_takes_initial and self.initial is not None:{COMMENT.accumulate_treats_initial_None_as_no_initial}
+                return _coconut.itertools.accumulate(self.iter, self.func, initial=self.initial)
+        return self._iter_scan()
+    def _iter_scan(self):
         acc = self.initial
         if acc is not _coconut_sentinel:
             yield acc
@@ -1828,11 +1851,11 @@ class cycle(_coconut_has_iter):
     def __repr__(self):
         return "cycle(%s, %r)" % (_coconut.repr(self.iter), self.times)
     def __iter__(self):
-        i = 0
-        while self.times is None or i < self.times:
-            for x in self.get_new_iter():
-                yield x
-            i += 1
+        if self.times is None:
+            repeats = _coconut.itertools.repeat(())
+        else:
+            repeats = _coconut.itertools.repeat((), self.times)
+        return _coconut.itertools.chain.from_iterable(_coconut.itertools.starmap(self.get_new_iter, repeats)){COMMENT.gets_each_new_iter_only_once_the_last_one_runs_out}
     def __contains__(self, elem):
         return self.times != 0 and elem in self.get_new_iter()
     def __getitem__(self, index):
@@ -2104,6 +2127,17 @@ class windowsof(_coconut_has_iter):
     def __repr__(self):
         return "windowsof(" + _coconut.repr(self.size) + ", " + _coconut.repr(self.iter) + (", fillvalue=" + _coconut.repr(self.fillvalue) if self.fillvalue is not _coconut_sentinel else "") + (", step=" + _coconut.repr(self.step) if self.step != 1 else "") + ")"
     def __iter__(self):
+        if self.step == 1 and self.fillvalue is _coconut_sentinel:
+            return self._iter_windows()
+        return self._iter_windows_with_step_or_fillvalue()
+    def _iter_windows(self):
+        iters = _coconut.itertools.tee(self.iter, self.size)
+        for i in _coconut.range(1, self.size):
+            for _ in _coconut.itertools.islice(iters[i], i):
+                pass
+        for window in _coconut.zip(*iters):
+            yield window
+    def _iter_windows_with_step_or_fillvalue(self):
         cache = _coconut.collections.deque()
         i = 0
         skip = 0
@@ -2156,6 +2190,7 @@ class windowsof(_coconut_has_iter):
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
     index = _coconut_iter_index
+_coconut_batched = _coconut.getattr(_coconut.itertools, "batched", None)
 class groupsof(_coconut_has_iter):
     """groupsof(n, iterable) splits iterable into groups of size n.
 
@@ -2170,21 +2205,21 @@ class groupsof(_coconut_has_iter):
         self.fillvalue = fillvalue
         return self
     def __iter__(self):
-        iterator = _coconut.iter(self.iter)
-        loop = True
-        while loop:
-            group = []
-            for _ in _coconut.range(self.group_size):
-                try:
-                    group.append(_coconut.next(iterator))
-                except _coconut.StopIteration:
-                    loop = False
-                    break
-            if group:
-                if not loop and self.fillvalue is not _coconut_sentinel:
-                    while _coconut.len(group) < self.group_size:
-                        group.append(self.fillvalue)
-                yield _coconut.tuple(group)
+        if self.fillvalue is not _coconut_sentinel:
+            return _coconut.zip_longest(*[_coconut.iter(self.iter)] * self.group_size, fillvalue=self.fillvalue)
+        if _coconut_batched is not None:
+            return _coconut_batched(self.iter, self.group_size)
+        return self._iter_groups()
+    def _iter_groups(self):
+        missing = _coconut.object()
+        for group in _coconut.zip_longest(*[_coconut.iter(self.iter)] * self.group_size, fillvalue=missing):
+            if group[-1] is missing:
+                group_len = _coconut.len(group) - 1
+                while group[group_len - 1] is missing:
+                    group_len -= 1
+                yield group[:group_len]
+                return
+            yield group
     def __len__(self):
         iter_len = _coconut_get_len(self.iter)
         if iter_len is None:
@@ -2633,7 +2668,7 @@ def addpattern(base_func, *add_funcs, **kwargs):
     return _coconut_partial(_coconut_base_pattern_func, base_func)
 _coconut_addpattern = addpattern
 class _coconut_complex_partial(_coconut_base_callable):
-    __slots__ = ("func", "_argdict", "_arglen", "_pos_kwargs", "_stargs", "keywords", "__name__")
+    __slots__ = ("func", "_argdict", "_arglen", "_pos_kwargs", "_stargs", "keywords", "__name__", "_right_arg")
     def __init__(self, _coconut_func, _coconut_argdict, _coconut_arglen, _coconut_pos_kwargs, *args, **kwargs):
         self.func = _coconut_func
         self._argdict = _coconut_argdict
@@ -2642,6 +2677,10 @@ class _coconut_complex_partial(_coconut_base_callable):
         self._stargs = args
         self.keywords = kwargs
         self.__name__ = _coconut.getattr(_coconut_func, "__name__", None)
+        if _coconut_arglen == 2 and _coconut.len(_coconut_argdict) == 1 and 1 in _coconut_argdict and not _coconut_pos_kwargs and not args:{COMMENT.right_sections_like_dot_plus_1_are_called_much_more_often_than_other_complex_partials_so_they_get_a_fast_path}
+            self._right_arg = _coconut_argdict[1]
+        else:
+            self._right_arg = _coconut_sentinel
     def __reduce__(self):
         return (self.__class__, (self.func, self._argdict, self._arglen, self._pos_kwargs) + self._stargs, {lbrace}"keywords": self.keywords{rbrace})
     def __hash__(self):
@@ -2653,6 +2692,9 @@ class _coconut_complex_partial(_coconut_base_callable):
     def required_nargs(self):
         return self._arglen - _coconut.len(self._argdict) + _coconut.len(self._pos_kwargs)
     def __call__(self, *args, **kwargs):
+        right_arg = self._right_arg
+        if right_arg is not _coconut_sentinel and _coconut.len(args) == 1 and not kwargs and not self.keywords:
+            return self.func(args[0], right_arg)
         callargs = []
         argind = 0
         for i in _coconut.range(self._arglen):
