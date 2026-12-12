@@ -1281,6 +1281,8 @@ _Note: redefining existing Coconut operators using custom operator definition sy
 
 **Coconut:**
 ```coconut
+import math
+
 operator %%
 (%%) = math.remainder
 10 %% 3 |> print
@@ -1296,6 +1298,8 @@ from math import \log10 as (log10)
 
 **Python:**
 ```coconut_python
+import math
+
 print(math.remainder(10, 3))
 
 print(bool(0))
@@ -3491,7 +3495,7 @@ case def <name>:
         <body>
     ...
 ```
-where the patterns in each `case` are checked in sequence until a match is found and the body under that match is executed, or a [`MatchError`](#matcherror) is raised. Each `case(...)` statement is effectively treated as a separate pattern-matching function signature that is checked independently, as if they had each been defined separately and then combined with [`addpattern`](#addpattern).
+where the patterns in each `case` are checked in sequence until a match is found and the body under that match is executed, or a [`MatchError`](#matcherror) is raised. Each `case(...)` statement is effectively treated as a separate pattern-matching function signature that is checked independently, as if they had each been defined separately and then combined with [`addpattern`](#addpattern), except that a `case def` compiles to a single function that checks each case in turn, which makes it several times faster to call than the equivalent series of `addpattern def` functions.
 
 Any individual body can also be defined with [assignment function syntax](#assignment-functions) such that
 ```
@@ -3550,7 +3554,7 @@ A plain `def` replaces a function rather than adding a pattern to it, so Coconut
 
 Type checkers (e.g. via [`--mypy`](#mypy-integration) or [`--pyright`](#pyright-integration)) accept `addpattern def` as an intentional redefinition, without needing options like `--allow-redefinition`. Note that MyPy gives the combined function the type of its first definition, so if you annotate return types, the first definition's return type should cover what every case returns.
 
-For complex multi-pattern functions, it is generally recommended to use [`case def`](#case-functions) over `addpattern def` in most situations.
+For complex multi-pattern functions, it is generally recommended to use [`case def`](#case-functions) over `addpattern def` in most situations, both for readability and because a `case def` is faster to call.
 
 _Deprecated: `addpattern def` will act just like a normal [`match def`](#pattern-matching-functions) if the function has not previously been defined. This will show a [`CoconutWarning`](#coconutwarning) (and type checkers will report the missing function) and is not recommended._
 
