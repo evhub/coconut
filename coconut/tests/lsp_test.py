@@ -690,6 +690,17 @@ def test_pyright_type_checking(project, setting):
         client.close()
 
 
+def test_stubs_parse_as_python_3_7():
+    # jedi before 0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without positional-only
+    #  parameters, so it reads a one-line module-level def f(x, /) -> Name[T]: ... in Coconut's stubs as the annotated
+    #  assignment Name[T]: ..., which makes it fail to complete anything imported from them (e.g. fmap)
+    import re
+    from coconut.constants import base_stub_dir
+    with open(os.path.join(base_stub_dir, "__coconut__", "__init__.pyi"), encoding="utf-8") as stub_file:
+        stub = stub_file.read()
+    assert not re.findall(r"^def .*/\s*\)\s*->\s*[A-Za-z_]\w*\[.*\]:[ \t]*\.\.\.", stub, re.MULTILINE)
+
+
 @pytest.mark.parametrize("checker", ["pyright", "mypy"])
 def test_type_checking_finds_coconut_stubs(tmp_path, checker):
     # the type checkers find Coconut's stubs even if coconut --pyright or --mypy has never installed them,
