@@ -76,6 +76,7 @@ from coconut.constants import (
     reserved_vars,
     func_var,
     untcoable_funcs,
+    tco_unneeded_builtins,
     early_passthrough_wrapper,
     new_operators,
     wildcard,
@@ -3461,6 +3462,8 @@ class Grammar(object):
             + maybeparens(
                 lparen,
                 disallow_keywords(untcoable_funcs, with_suffix="(")
+                # (pipes into built-ins, like xs |> list, compile to calls of the built-in in parentheses)
+                + ~((lparen + any_keyword_in(tco_unneeded_builtins) + rparen | any_keyword_in(tco_unneeded_builtins)) + parens + (rparen | end_marker))
                 + condense(
                     any_of(
                         unsafe_name,

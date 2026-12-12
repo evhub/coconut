@@ -976,11 +976,11 @@ line 6''')
     assert parse_with_state("lambda x: x")
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" in parse_with_state("# coconut: --strict\n", mode="file")
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
-    assert "_coconut_tail_call" not in parse_with_state("# coconut: --no-tco\ndef f(x) = int(x)\n")
-    assert "_coconut_tail_call" in parse_with_state("def f(x) = int(x)\n")
+    assert "_coconut_tail_call" not in parse_with_state("# coconut: --no-tco\ndef f(g, x) = g(x)\n")
+    assert "_coconut_tail_call" in parse_with_state("def f(g, x) = g(x)\n")
     assert_raises(-> parse_with_state("# coconut: --strict --pure\nx = 1\nx = 2\n"), CoconutSyntaxError, err_has="reassignment")
     assert_raises(-> parse_with_state("# coconut: --stric\nx = 1\n"), CoconutSyntaxError, err_has="unsupported flag '--stric'")
-    assert "_coconut_tail_call" not in parse_with_state("#coconut:  --pure   --no-tco \t\ndef f(x) = int(x)\n")
+    assert "_coconut_tail_call" not in parse_with_state("#coconut:  --pure   --no-tco \t\ndef f(g, x) = g(x)\n")
     assert_raises(-> parse_with_state("# coconut: --strict--pure\nx = 1\n"), CoconutSyntaxError, err_has="unsupported flag '--strict--pure'")
     # (comments that aren't made of flags, and directives after the first line of code, aren't directives)
     assert parse_with_state("# coconut: a functional language\nlambda x: x")
@@ -1666,7 +1666,12 @@ line 6''')
     # below 3.9, starred returns get parentheses, but other returns don't, so that TCO still sees through parentheses
     assert "return (*a, *b)" in parse("def f(a, b):\n    return *a, *b", "block")
     assert "_coconut_tail_call(g, x)" in parse("def f(x) = (g(x))", "block")
-    assert "_coconut_tail_call((list), (map)(f, xs))" in parse("def h(xs) = (xs |> map$(f) |> list)", "block")
+    assert "_coconut_tail_call((g), (map)(f, xs))" in parse("def h(xs) = (xs |> map$(f) |> g)", "block")
+    # (tail calls to built-ins, which never make tail calls themselves, aren't tail call optimized)
+    for builtin_tail_call in ("def f(x) = str(abs(x))", "def h(xs) = xs |> map$(f) |> list", "def h(xs) = (len(xs))", "def f(x) = print(x for x in y)"):
+        assert "_coconut_tail_call" not in parse(builtin_tail_call, "block"), builtin_tail_call
+    for tail_call in ("def f(x) = getattr(x, 'g')(1)", "def f(x) = type(x)(1)", "def f(x) = str_of(x)", "def f(x) = (list)(x)(1)"):
+        assert "_coconut_tail_call" in parse(tail_call, "block"), tail_call
     # the fields of pattern-matching data types get the types that their patterns show
     assert '_coconut.typing.NamedTuple("A", [("x", \'int\'), ("b", \'A\'), ("rest", \'_coconut.typing.Tuple[_coconut.typing.Any, ...]\')])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
     assert '_coconut.collections.namedtuple("A", (\'x\', \'y\'))' in parse("match data A(x, (y, _) `isinstance` tuple or [y])", "lenient")
