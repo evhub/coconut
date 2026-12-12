@@ -4182,6 +4182,8 @@ Coconut provides a `recursive_generator` decorator that memoizes and makes [`rei
 2. when called multiple times with arguments that are equal, your function produces the same iterator (your function is stateless), and
 3. your function gets called (usually calls itself) multiple times with the same arguments.
 
+Like a function decorated with `functools.wraps`, a `recursive_generator` function has the `__name__`, `__qualname__`, `__doc__`, and `__module__` of the function it wraps (which is available as `__wrapped__`), and it can be pickled by name.
+
 Importantly, `recursive_generator` also allows the resolution of a [nasty segmentation fault in Python's iterator logic that has never been fixed](http://bugs.python.org/issue14010). Specifically, instead of writing
 ```coconut
 seq = get_elem() :: seq

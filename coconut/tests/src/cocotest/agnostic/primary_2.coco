@@ -1494,5 +1494,20 @@ cd' == b"abcd"
     assert iterate((.+1), 0, times=5).count(3) == 1
     assert_raises(-> iterate((.+1), 0).count(3), TypeError)
     assert unfold(n => None if n > 4 else (n % 2, n + 1), 0).count(1) == 2
+    # (recursive_generator functions look like the functions they wrap, and pickle by name)
+    from .util import fibs
+    assert fibs.__name__ == "fibs"
+    assert fibs.__wrapped__ is fibs.func  # type: ignore
+    assert pickle.loads(pickle.dumps(fibs)) is fibs
+    assert pickle.loads(pickle.dumps(recursive_generator(range)))(2) |> list == [0, 1]
+    # (operator sections and lifted functions can be hashed, e.g. to pass them to memoized functions)
+    assert hash((. + 1)) == hash((. + 1))
+    assert {(. * 2): 1}[(. * 2)] == 1
+    assert len({lift(max)(ident, ident), lift(max)(ident, ident)}) == 1
+    assert hash(zip((1,), (2,), strict=True)) == hash(zip((1,), (2,), strict=True))
+    assert hash(cartesian_product((1, 2), repeat=2)) == hash(cartesian_product((1, 2), repeat=2))
+    # (compositions starting with a class can be compared and pickled)
+    assert (range ..> tuple) == (range ..> tuple)
+    assert pickle.loads(pickle.dumps(range ..> tuple))(2) == (0, 1)
 
     return True

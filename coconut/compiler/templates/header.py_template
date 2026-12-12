@@ -153,7 +153,10 @@ class _coconut_baseclass{object}:
     def __eq__(self, other):
         return self.__class__ is other.__class__ and self.__reduce__() == other.__reduce__()
     def __hash__(self):
-        return _coconut.hash(self.__reduce__())
+        reduced = self.__reduce__()
+        if _coconut.isinstance(reduced, _coconut.tuple) and _coconut.len(reduced) > 2 and _coconut.isinstance(reduced[2], _coconut_py_dict):{COMMENT.make_keyword_attributes_like_repeat_hashable}
+            reduced = reduced[:2] + (_coconut.frozenset(reduced[2].items()),) + reduced[3:]
+        return _coconut.hash(reduced)
     def __setstate__(self, setvars):{COMMENT.fixes_unpickling_with_slots}
         for k, v in setvars.items():
             _coconut.setattr(self, k, v)
@@ -177,6 +180,22 @@ class _coconut_Sentinel(_coconut_baseclass):
             return "_coconut_sentinel"
         return (self.__class__, ())
 _coconut_sentinel = _coconut_Sentinel()
+def _coconut_name_to_pickle_by(obj):
+    """Get the qualified name that obj can be found at, so it can be pickled by name, or None if it can't be found."""
+    name = _coconut.getattr(obj, "__qualname__", None) or _coconut.getattr(obj, "__name__", None)
+    module = _coconut_sys.modules.get(_coconut.getattr(obj, "__module__", None))
+    if name is None or module is None:
+        return None
+    found = module
+    for attr in name.split("."):
+        found = _coconut.getattr(found, attr, None)
+    return name if found is obj else None
+def _coconut_update_wrapper(wrapper, func):
+    """functools.update_wrapper, except that the attributes of a class (which include its methods) aren't copied."""
+    try:
+        _coconut.functools.update_wrapper(wrapper, func, updated=() if _coconut.isinstance(func, _coconut_type) else _coconut.functools.WRAPPER_UPDATES)
+    except _coconut.AttributeError:{COMMENT.on_py2_update_wrapper_requires_func_to_have_all_the_attributes}
+        pass
 def _coconut_get_base_module(obj):
     return obj.__class__.__module__.split(".", 1)[0]
 def _coconut_xarray_to_pandas(obj):
@@ -618,10 +637,7 @@ class _coconut_attritemgetter(_coconut_base_callable):
         return (self.__class__, (self.attr,) + self.is_iter_and_items)
 class _coconut_compostion_baseclass(_coconut_base_callable):{COMMENT.no_slots_to_allow_update_wrapper}{COMMENT.must_use_coconut_attrs_to_avoid_interacting_with_update_wrapper}
     def __init__(self, func, *func_infos):
-        try:
-            _coconut.functools.update_wrapper(self, func)
-        except _coconut.AttributeError:
-            pass
+        _coconut_update_wrapper(self, func)
         if _coconut.isinstance(func, self.__class__):
             self._coconut_func = func._coconut_func
             func_infos = func._coconut_func_infos + func_infos
@@ -2136,10 +2152,11 @@ class groupsof(_coconut_has_iter):
 class recursive_generator(_coconut_base_callable):
     """Decorator that memoizes a generator (or any function that returns an iterator).
     Particularly useful for recursive generators, which may require recursive_generator to function properly."""
-    __slots__ = ("func", "reit_store")
+    __slots__ = ("func", "reit_store", "__dict__")
     def __init__(self, func):
         self.func = func
         self.reit_store = {empty_dict}
+        _coconut_update_wrapper(self, func)
     def __call__(self, *args, **kwargs):
         key = (0, args, _coconut.frozenset(kwargs.items()))
         try:
@@ -2157,7 +2174,7 @@ class recursive_generator(_coconut_base_callable):
     def __repr__(self):
         return "recursive_generator(%r)" % (self.func,)
     def __reduce__(self):
-        return (self.__class__, (self.func,))
+        return _coconut_name_to_pickle_by(self) or (self.__class__, (self.func,)){COMMENT.pickle_by_name_since_func_has_the_same_name_as_this}
 class _coconut_FunctionMatchErrorContext(_coconut_baseclass):
     __slots__ = ("exc_class", "taken")
     _threadlocal_ns = _coconut.threading.local()
@@ -2236,15 +2253,7 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
     def __repr__(self):
         return "addpattern(%r)(*%r)" % (self.patterns[0], self.patterns[1:])
     def __reduce__(self):
-        name = _coconut.getattr(self, "__qualname__", None) or self.__name__
-        module = _coconut_sys.modules.get(self.__module__)
-        if name is not None and module is not None:
-            obj = module
-            for attr in name.split("."):
-                obj = _coconut.getattr(obj, attr, None)
-            if obj is self:{COMMENT.pickle_by_name_since_the_patterns_have_the_same_name_as_this}
-                return name
-        return (self.__class__, _coconut.tuple(self.patterns))
+        return _coconut_name_to_pickle_by(self) or (self.__class__, _coconut.tuple(self.patterns)){COMMENT.pickle_by_name_since_the_patterns_have_the_same_name_as_this}
 def _coconut_mark_as_match(base_func):{COMMENT._coconut_is_match_is_used_above_and_in_main_coco}
     base_func._coconut_is_match = True
     return base_func
@@ -2564,6 +2573,8 @@ class _coconut_complex_partial(_coconut_base_callable):
         self.__name__ = _coconut.getattr(_coconut_func, "__name__", None)
     def __reduce__(self):
         return (self.__class__, (self.func, self._argdict, self._arglen, self._pos_kwargs) + self._stargs, {lbrace}"keywords": self.keywords{rbrace})
+    def __hash__(self):
+        return _coconut.hash((self.__class__, self.func, _coconut.frozenset(self._argdict.items()), self._arglen, self._pos_kwargs, self._stargs, _coconut.frozenset(self.keywords.items())))
     @property
     def args(self):
         return _coconut.tuple(self._argdict.get(i) for i in _coconut.range(self._arglen)) + self._stargs
@@ -3065,6 +3076,8 @@ class _coconut_lifted(_coconut_base_callable):
         self.func_kwargs = func_kwargs
     def __reduce__(self):
         return (self.__class__, (self.apart, self.func, self.func_args, self.func_kwargs))
+    def __hash__(self):
+        return _coconut.hash((self.__class__, self.apart, self.func, self.func_args, _coconut.frozenset(self.func_kwargs.items())))
     def __call__(self, *args, **kwargs):
         if self.apart:
             return self.func(*(f(x) for f, x in {_coconut_}zip(self.func_args, args, strict=True)), **_coconut_py_dict((k, self.func_kwargs[k](kwargs[k])) for k in {all_keys}))
