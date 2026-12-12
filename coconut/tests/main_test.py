@@ -2396,6 +2396,19 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
+    def test_tail_calls_with_cache(self):
+        # a tail call in a conditional expression should be optimized when compiling with the parsing cache too
+        #  (where parsing the call as a return statement could reuse the failed parse of the whole statement)
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "cached_tail_calls.coco")
+            with univ_open(src_file, "w") as f:
+                f.write("def count_down(n) = count_down(n - 1) if n else n\nassert count_down(10000) == 0\n")
+            for _ in range(2):
+                call_coconut([src_file, "--run", "--no-write"])
+        finally:
+            shutil.rmtree(cache_dir)
+
     def test_no_infer_variance(self):
         # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --no-infer-variance
         variance_dir = tempfile.mkdtemp()

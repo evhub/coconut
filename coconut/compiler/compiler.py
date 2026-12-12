@@ -241,6 +241,7 @@ from coconut.compiler.util import (
     count_end,
     paren_change,
     is_lambda_expr,
+    split_tail_ternary,
     ind_change,
     rem_comment,
     split_comment,
@@ -3467,6 +3468,19 @@ else:
             func_code = "".join(raw_lines)
             return func_code, tco, tre, False
 
+        def tail_transform(base):
+            """Apply TRE or TCO to the given return statement.
+            Returns (the transformed statement, or None if neither applies, whether TRE was done)."""
+            if attempt_tre:
+                tre_base = self.post_transform(tre_return_grammar, base)
+                if tre_base is not None:
+                    return tre_base, True
+            if attempt_tco:
+                tco_base = self.post_transform(self.tco_return, base)
+                if tco_base is not None:
+                    return tco_base, False
+            return None, False
+
         # normalize_indent_markers is required for ..._until_level to work
         for line in normalize_indent_markers(raw_lines):
             indent, _body, dedent = split_leading_trailing_indent(line)
@@ -3546,27 +3560,45 @@ else:
                             target="36",
                         )
 
-                # TRE
-                tre_base = None
-                if attempt_tre:
-                    tre_base = self.post_transform(tre_return_grammar, base)
-                    if tre_base is not None:
-                        line = indent + tre_base + comment + dedent
-                        tre = True
-                        # when tco is available, tre falls back on it if the function is changed
-                        tco = not self.no_tco
+                # TRE and TCO
+                if attempt_tre or attempt_tco:
+                    # a conditional expression with tail calls in it, as in 'return f(n - 1) if n else n',
+                    #  becomes an if statement with a return for each value, so that those can be transformed
+                    #  (and since a conditional expression is never a tail call itself, the whole statement
+                    #  is only transformed if it isn't one)
+                    ternary = None
+                    if "else" in base and self.return_regex.match(base):
+                        ternary = split_tail_ternary(assert_remove_prefix(base, "return"))
+                    if ternary is None:
+                        new_base, did_tre = tail_transform(base)
+                    else:
+                        conds_and_vals, last_val = ternary
+                        new_base = None
+                        did_tre = False
+                        new_parts = []
+                        for cond, val in conds_and_vals + [(None, last_val)]:
+                            val_return = "return " + val
+                            val_base, val_tre = tail_transform(val_return)
+                            if val_base is not None:
+                                new_base = True  # (the actual new base is set after the loop)
+                                did_tre = did_tre or val_tre
+                            else:
+                                val_base = val_return
+                            if cond is None:
+                                new_parts.append(val_base)
+                            else:
+                                new_parts.append("if " + cond + ":\n" + openindent + val_base + "\n" + closeindent)
+                        if new_base is not None:
+                            new_base = "".join(new_parts)
 
-                # TCO
-                if (
-                    attempt_tco
-                    # don't attempt tco if tre succeeded
-                    and tre_base is None
-                ):
-                    tco_base = None
-                    tco_base = self.post_transform(self.tco_return, base)
-                    if tco_base is not None:
-                        line = indent + tco_base + comment + dedent
-                        tco = True
+                    if new_base is not None:
+                        line = indent + new_base + comment + dedent
+                        if did_tre:
+                            tre = True
+                            # when tco is available, tre falls back on it if the function is changed
+                            tco = tco or not self.no_tco
+                        else:
+                            tco = True
 
             level += ind_change(dedent)
             lines.append(line)

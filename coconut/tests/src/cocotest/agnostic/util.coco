@@ -437,6 +437,17 @@ addpattern def is_even_(n) = is_odd_(n-1)
 def is_odd_(0) = False
 addpattern def is_odd_(n) = is_even_(n-1)
 
+# (tail calls in conditional expressions)
+def is_even_ternary(n) = True if n == 0 else is_odd_ternary(n - 1)
+def is_odd_ternary(n) = False if n == 0 else is_even_ternary(n - 1)
+def count_down_ternary(n, acc=0) = acc if n == 0 else count_down_ternary(n - 1, acc + 1)
+def collatz_steps(n, steps=0) = (
+    steps if n == 1
+    else collatz_steps(n // 2, steps + 1) if n % 2 == 0
+    else collatz_steps(3 * n + 1, steps + 1)
+)
+def ternary_not_tail(n) = (() => n) if n is None else (n, n + 1) if n > 0 else () if n == 0 else -n
+
 # TCO/TRE tests:
 
 def tco_chain(it) =
@@ -524,7 +535,7 @@ class methtest3:
         if n == 0:
             return acc
         return self.sum_to(n - 1, acc + n)
-    def sum_to_(self, n, acc=0) = self.sum_to_(n - 1, acc + n) if n else acc  # (not a tail call)
+    def sum_to_(self, n, acc=0) = self.sum_to_(n - 1, acc + n) if n else acc
     def inner_sum_to(self, n):
         def sum_to(n, acc=0):
             if n == 0:

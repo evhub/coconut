@@ -208,7 +208,7 @@ def count_down(n):                           # tail calls are optimized, so deep
     return count_down(n - 1)
 ```
 
-Tail call optimization only applies to `return f(...)` where the returned value is directly a call (not `f(...) if c else x` and not `f(...) + 1`). A pattern-matching function that fails to match raises `MatchError`.
+Tail call optimization only applies to `return f(...)` where the returned value is directly a call, or a conditional expression with a call as one of its values (so `def count_down(n) = "done" if n <= 0 else count_down(n - 1)` is optimized too, but `f(...) + 1` isn't). A pattern-matching function that fails to match raises `MatchError`.
 
 ## Data types
 

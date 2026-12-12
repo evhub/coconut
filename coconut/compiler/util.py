@@ -2000,6 +2000,60 @@ def strip_enclosing_parens(inputstr):
     return inputstr
 
 
+# (anything at the top level of an expression that means it isn't just a conditional expression to split)
+tail_ternary_token_regex = compile_regex(r"[()\[\]{}]|,|:=|\b(?:if|else|lambda|for|yield)\b", options=re.U)
+
+
+def split_ternary_once(inputstr):
+    """Split the given (compiled) expression at the top level of a conditional expression.
+    Returns (value if true, condition, value if false) if it's a conditional expression,
+    True if it's a single value with nothing at its top level that could make it not one, and otherwise None."""
+    depth = 0
+    if_ind = None
+    for match in tail_ternary_token_regex.finditer(inputstr):
+        token = match.group()
+        if token in open_chars:
+            depth += 1
+        elif token in close_chars:
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if token == "if" and if_ind is None:
+                if_ind = match.start()
+            elif token == "else" and if_ind is not None:
+                return (
+                    inputstr[:if_ind].strip(),
+                    inputstr[if_ind + len("if"):match.start()].strip(),
+                    inputstr[match.end():].strip(),
+                )
+            else:
+                return None
+    if depth != 0 or if_ind is not None:
+        return None
+    return True
+
+
+def split_tail_ternary(inputstr):
+    """If the given (compiled) expression is a conditional expression, split it into its
+    [(condition, value if true), ...] pairs and its value if all the conditions are false
+    (so 'a if b else c if d else e' gives ([("b", "a"), ("d", "c")], "e")), otherwise return None."""
+    conds_and_vals = []
+    inputstr = inputstr.strip()
+    while True:
+        # (look for a conditional expression inside of parentheses around the whole expression,
+        #  but keep the parentheses on a value, since they might make it a tuple, as in '()')
+        unwrapped = strip_enclosing_parens(inputstr)
+        split = split_ternary_once(unwrapped)
+        if isinstance(split, tuple):
+            if_true, cond, inputstr = split
+            conds_and_vals.append((cond, if_true))
+        elif conds_and_vals and (split is True or unwrapped != inputstr):
+            return conds_and_vals, inputstr
+        else:
+            return None
+
+
 def is_lambda_expr(inputstr):
     """Determine whether the given compiled expression is a (possibly parenthesized) lambda."""
     return re.match(r"lambda\b", strip_enclosing_parens(inputstr)) is not None
