@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import os
 import traceback
 
 from coconut._pyparsing import (
@@ -47,6 +48,35 @@ from coconut.util import (
 # ----------------------------------------------------------------------------------------------------------------------
 
 
+if PY2:
+    class CoconutPy2SyntaxError(SyntaxError):
+        """A SyntaxError whose message can contain non-ASCII characters on Python 2.
+
+        Python 2's unicode() of a SyntaxError calls its __str__, which only handles ASCII, so tracebacks
+        of SyntaxErrors with non-ASCII messages would show '<unprintable SyntaxError object>'."""
+
+        def __unicode__(self):
+            """Get the message, with the file and line as in Python 2's SyntaxError.__str__."""
+            msg = str(self.msg)
+            filename = self.filename if isinstance(self.filename, (py_str, str)) else None
+            lineno = self.lineno if isinstance(self.lineno, int) else None
+            if filename is not None and lineno is not None:
+                return msg + " (" + str(os.path.basename(filename)) + ", line " + str(lineno) + ")"
+            if filename is not None:
+                return msg + " (" + str(os.path.basename(filename)) + ")"
+            if lineno is not None:
+                return msg + " (line " + str(lineno) + ")"
+            return msg
+
+        def __str__(self):
+            """Get the message with non-ASCII characters escaped, as Python 2's traceback module does."""
+            return self.__unicode__().encode("ascii", "backslashreplace")
+
+    _SyntaxError = CoconutPy2SyntaxError
+else:
+    _SyntaxError = SyntaxError
+
+
 class BaseCoconutException(BaseException, pickleable_obj):
     """Coconut BaseException."""
 
@@ -64,7 +94,7 @@ class BaseCoconutException(BaseException, pickleable_obj):
 
     def syntax_err(self):
         """Converts to a SyntaxError."""
-        return SyntaxError(str(self))
+        return _SyntaxError(str(self))
 
     def __str__(self):
         """Get the exception message."""
@@ -284,7 +314,7 @@ class CoconutSyntaxError(CoconutException):
         filename = kwargs.get("filename")
         kwargs["point"] = kwargs["endpoint"] = kwargs["ln"] = kwargs["filename"] = None
 
-        err = SyntaxError(self.message(**kwargs))
+        err = _SyntaxError(self.message(**kwargs))
         if point is not None:
             err.offset = point
         if ln is not None:
