@@ -1820,4 +1820,38 @@ cd' == b"abcd"
         yield (a, b)
     assert list(delegating_to_methods()) == [1, 1, (2, 3)]
 
+    # comparisons with an equals sign in them in parameter defaults
+    eq_a, eq_b = 1, 2
+    def eq_default(x=eq_a == eq_b, y=eq_a != eq_b, z: bool = eq_a <= eq_b, w=eq_a >= eq_b) = (x, y, z, w)
+    assert eq_default() == (False, True, True, False)
+    assert eq_default(w=eq_a==eq_a) == (False, True, True, True)
+    def eq_default_tre(n, acc=eq_a == eq_b):
+        if n == 0:
+            return acc
+        return eq_default_tre(n - 1, not acc)
+    assert eq_default_tre(10001) is True
+    match def eq_default_match(x, y=eq_a == eq_b) = (x, y)
+    assert eq_default_match(1) == (1, False)
+    # match def defaults that start with a constant, and that have statement lambdas in them
+    match def const_start_default(x=1 + 2, y=None or 3, z=1 if eq_a == eq_b else 4, w=1) = (x, y, z, w)
+    assert const_start_default() == (3, 3, 4, 1)
+    match def guarded_default(x, y=1 if x) = y
+    assert guarded_default(1) == 1
+    assert_raises(-> guarded_default(0), MatchError)
+    case def const_start_case_default:
+        case(x=1 + 2) = x
+    assert const_start_case_default() == 3
+    match def stmt_lambda_default(f=(def (x) => x == 1)) = f
+    assert stmt_lambda_default()(1) is True
+    case def stmt_lambda_case_default:
+        case(f=(def (x) => x == 2)) = f
+    assert stmt_lambda_case_default()(2) is True
+    # match def defaults that use the variables of an enclosing function
+    closure_var = 10
+    match def closure_default(x, y=closure_var + x, z=[i * closure_var for i in range(2)]) = (y, z)
+    assert closure_default(1) == (11, [0, 10])
+    match def late_closure_default(x=late_closure_var) = x
+    late_closure_var = 7
+    assert late_closure_default() == 7
+
     return True

@@ -2799,6 +2799,15 @@ class FixPytestNames(ast.NodeTransformer):
         return node
 
 
+def names_in_code(code):
+    """Get the names that the given Python code refers to or assigns to, or None if it can't be parsed."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return None
+    return set(node.id for node in ast.walk(tree) if isinstance(node, ast.Name))
+
+
 def pytest_rewrite_asserts(code, module_name=reserved_prefix + "_pytest_module"):
     """Uses pytest to rewrite the assert statements in the given code."""
     from _pytest.assertion.rewrite import rewrite_asserts  # hidden since it's not always available

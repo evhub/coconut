@@ -1532,7 +1532,9 @@ class Grammar(object):
             )
         )
         match_arg_default = Group(
-            const_atom("const")
+            # (constants are evaluated directly, but only when they're the whole default, as opposed to
+            #  e.g. the 1 in x=1 + 2)
+            const_atom("const") + FollowedBy(comma | rparen)
             | test("expr")
         )
         match_args_list = Group(Optional(
@@ -3531,6 +3533,8 @@ class Grammar(object):
                 | brackets
                 | braces
                 | lambdas
+                # (comparisons with an equals sign in them, as in def f(x=a == b), aren't the end of the default)
+                | regex_item(r"[=!<>]=")
                 | ~comma + ~rparen + ~equals + any_char
             )
         )

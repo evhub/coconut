@@ -48,6 +48,7 @@ from coconut.constants import (
     match_to_kwargs_var,
     strwrapper,
     unwrapper,
+    reserved_prefix,
 )
 from coconut.util import (
     noop_ctx,
@@ -62,6 +63,7 @@ from coconut.compiler.util import (
     tuple_str_of,
     getline,
     compile_regex,
+    names_in_code,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -511,15 +513,50 @@ if {set_name_var} is not _coconut_sentinel:
                         name=name,
                     )
                 )
-            code = self.comp.reformat_post_deferred_code_proc(assign_to + " = " + default_expr)
+            # (including the definitions of any statement lambdas in the default, which can only go in the code to exec)
+            code = self.comp.reformat(assign_to + " = " + default_expr, ignore_errors=False)
+            # the variables of an enclosing function aren't in the function's locals() unless the function itself
+            #  refers to them, so refer to the names in the default here (skipping any that aren't defined, or are
+            #  local variables that aren't set yet, which will get looked up as globals as before)
+            free_names = [
+                name for name in sorted(names_in_code(code) or ())
+                if name != assign_to
+                and name not in self.names
+                and name not in self.parent_names
+                and not name.startswith(reserved_prefix)
+            ]
+            if free_names:
+                add_free_names_code = handle_indentation(
+                    """
+if not TYPE_CHECKING:
+    {set_names}
+                    """,
+                    add_newline=True,
+                ).format(
+                    set_names="".join(
+                        handle_indentation(
+                            """
+try:
+    {vars_var}["{name}"] = {name}
+except _coconut.NameError:
+    pass
+                            """,
+                            add_newline=True,
+                        ).format(vars_var=vars_var, name=name)
+                        for name in free_names
+                    ),
+                )
+            else:
+                add_free_names_code = ""
             self.add_def(handle_indentation("""
 if {assign_to} is _coconut_sentinel:
     {vars_var} = _coconut.globals().copy()
     {vars_var}.update(_coconut.locals())
-    {add_names_code}_coconut_exec({code_str}, {vars_var})
+    {add_free_names_code}{add_names_code}_coconut_exec({code_str}, {vars_var})
     {assign_to} = {vars_var}["{assign_to}"]
             """).format(
                 vars_var=vars_var,
+                add_free_names_code=add_free_names_code,
                 add_names_code="".join(add_names_code),
                 assign_to=assign_to,
                 code_str=self.comp.wrap_str_of(code),
