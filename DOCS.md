@@ -1746,7 +1746,7 @@ Empty() |> depth |> print
 Leaf(5) |> depth |> print
 Node(Leaf(2), Node(Empty(), Leaf(3))) |> depth |> print
 ```
-_Showcases how the combination of data types and match statements can be used to powerful effect to replicate the usage of algebraic data types in other functional programming languages. Note that for `Tree` to be used for each case rather than `Empty`/`Leaf`/`Node`, `Tree` needs to be a `data` type to ensure that [`data` matching rather than `class` matching](#semantics-specification) is performed._
+_Showcases how the combination of data types and match statements can be used to powerful effect to replicate the usage of algebraic data types in other functional programming languages. Note that for `Tree` to be used for each case rather than `Empty`/`Leaf`/`Node`, `Tree` needs to be a `data` type to ensure that [`data` matching rather than `class` matching](#semantics-specification) is performed. For a version that type checkers understand, see [`case data`](#case-data)._
 
 ```coconut
 def duplicate_first([x] + xs as l) =
@@ -2080,6 +2080,8 @@ Subclassing `data` types can be done easily by inheriting from them either in an
 __slots__ = ()
 ```
 which will need to be put in the subclass body before any method or attribute definitions. If you need to inherit magic methods from a base class in your `data` type, such subclassing is the recommended method, as the `data ... from ...` syntax will overwrite any magic methods in the base class with magic methods built for the new `data` type.
+
+Type checkers, however, reject a `data` type that inherits from another `data` type with a different number of fields (e.g. `data Leaf(n) from Tree` where `Tree` is a `data` type with no fields), since the two `tuple` types they derive from conflict (`tuple[Any]` and `tuple[()]`). Inheriting from a normal `class` doesn't have this problem, and for an algebraic data type that type checkers understand, including [checking that matches handle every variant](#exhaustiveness-checking), use [`case data`](#case-data).
 
 Compared to [`namedtuple`s](#anonymous-namedtuples), from which `data` types are derived, `data` types:
 
