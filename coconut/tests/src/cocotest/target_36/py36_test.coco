@@ -193,4 +193,21 @@ def py36_test() -> bool:
 
     loop.close()
     assert get_annotated_global() == 10
+
+    # keyword arguments after ** stay in order, as do the side effects of evaluating them
+    def kwd_names(*args, **kwargs) = list(kwargs)
+    assert kwd_names(**{"a": 1}, b=2) == ["a", "b"]
+    assert kwd_names(b=2, **{"a": 1}) == ["b", "a"]
+    assert kwd_names(*(1,), 2, **{"a": 1}, b=2, **{"c": 3}, d=4) == ["a", "b", "c", "d"]
+    assert kwd_names$(**{"a": 1}, b=2)() == ["a", "b"]
+    assert 1 |> kwd_names$(**{"a": 1}, b=2) == ["a", "b"]
+    class KwdNames:
+        def kwd_names(self, **kwargs) = list(kwargs)
+    assert KwdNames() |> .kwd_names(**{"a": 1}, b=2) == ["a", "b"]
+    evaluated = []
+    def log_eval(x):
+        evaluated.append(x)
+        return x
+    kwd_names(**log_eval({"a": 1}), b=log_eval(2))
+    assert evaluated == [{"a": 1}, 2]
     return True

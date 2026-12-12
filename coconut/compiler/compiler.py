@@ -4349,13 +4349,19 @@ else:
 # HANDLERS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-    def split_function_call(self, original, loc, tokens):
-        """Split into positional arguments and keyword arguments."""
+    def split_function_call(self, original, loc, tokens, keep_order=False):
+        """Split into positional arguments and keyword arguments.
+
+        With keep_order, keyword arguments after double star unpacking stay after it (in dubstar_args) when the target
+        supports that (3.5+), since moving them would change the order they're evaluated in and the order of the **kwargs
+        the function gets (PEP 468)."""
         pos_args = []
         star_args = []
         kwd_args = []
         dubstar_args = []
+        keep_kwd_order = keep_order and self.target_info >= (3, 5)
         for arg in tokens:
+            kwd_dest = dubstar_args if keep_kwd_order and dubstar_args else kwd_args
             argstr = "".join(arg)
             if len(arg) == 1:
                 if kwd_args or dubstar_args:
@@ -4383,7 +4389,7 @@ else:
                 elif arg[0] == "**":
                     dubstar_args.append(argstr)
                 elif arg[1] == "=":
-                    kwd_args.append(arg[0] + "=" + arg[0])
+                    kwd_dest.append(arg[0] + "=" + arg[0])
                 elif arg[0] == "...":
                     shorthand_loc, shorthand_endpoint = self.find_span(original, loc, r"\.\.\.\s*=\s*" + re.escape(arg[1]) + r"(?!\w)")
                     self.strict_err_or_warn(
@@ -4394,9 +4400,9 @@ else:
                         suggestion=("...=" + arg[1], arg[1] + "="),
                         endpoint=shorthand_endpoint,
                     )
-                    kwd_args.append(arg[1] + "=" + arg[1])
+                    kwd_dest.append(arg[1] + "=" + arg[1])
                 else:
-                    kwd_args.append(argstr)
+                    kwd_dest.append(argstr)
             else:
                 raise CoconutInternalException("invalid function call argument", arg)
 
@@ -4411,11 +4417,11 @@ else:
 
     def function_call_handle(self, original, loc, tokens):
         """Enforce properly ordered function parameters."""
-        return "(" + join_args(*self.split_function_call(original, loc, tokens)) + ")"
+        return "(" + join_args(*self.split_function_call(original, loc, tokens, keep_order=True)) + ")"
 
     def methodcaller_call_args_handle(self, original, loc, tokens):
         """Process the arguments of a method call implicit partial like .method(args)."""
-        return join_args(*self.split_function_call(original, loc, tokens))
+        return join_args(*self.split_function_call(original, loc, tokens, keep_order=True))
 
     def get_partial_func(self, args, func):
         """Get the name of the partial function for partially applying the given compiled function to the given
@@ -4447,7 +4453,7 @@ else:
             return "expr", tokens
         elif "partial" in tokens:
             func, args = tokens
-            pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, args)
+            pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, args, keep_order=True)
             return "partial", (func, join_args(pos_args, star_args), join_args(kwd_args, dubstar_args))
         elif "attrgetter" in tokens or "paren attrgetter" in tokens:
             name, args = attrgetter_atom_split(tokens)
