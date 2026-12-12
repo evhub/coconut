@@ -2953,6 +2953,9 @@ class Compiler(Grammar, CompilerSettings):
         opens = []
         # indentation levels at which a return/raise/break/continue statement has ended the current block
         terminal_indents = set()
+        # split_comment(new[-1]), kept up to date as lines are joined onto new[-1] (or None to recompute it),
+        #  since splitting all of new[-1] again for each line of a long bracketed expression would be quadratic
+        last_split = None
 
         for ln in range(1, len(lines) + 1):  # ln is 1-indexed
             line = lines[ln - 1]  # lines is 0-indexed
@@ -2962,20 +2965,27 @@ class Compiler(Grammar, CompilerSettings):
                 if line.strip("\x0c"):
                     self.strict_err("found trailing whitespace", line, len(line), self.adjust(ln))
                 line = line_rstrip
-            last_line, last_comment = split_comment(new[-1]) if new else (None, None)
+            if last_split is None and new:
+                last_split = split_comment(new[-1])
+            last_line, last_comment = last_split if new else (None, None)
 
             if not line or line.lstrip().startswith("#"):  # blank line or comment
                 if opens:  # inside parens
                     skips = addskip(skips, self.adjust(ln))
                 else:
                     new.append(line)
+                    last_split = None
             elif last_line is not None and last_line.endswith("\\"):  # backslash line continuation
                 self.strict_err("found backslash continuation (use parenthetical continuation instead)", new[-1], len(last_line) - 1, self.adjust(ln - 1), endpoint=len(last_line))
                 skips = addskip(skips, self.adjust(ln))
-                new[-1] = last_line[:-1] + non_syntactic_newline + line + last_comment
+                line_base, line_comment = split_comment(line)
+                last_split = (last_line[:-1] + non_syntactic_newline + line_base, line_comment + last_comment)
+                new[-1] = last_split[0] + last_split[1]
             elif opens:  # inside parens
                 skips = addskip(skips, self.adjust(ln))
-                new[-1] = last_line + non_syntactic_newline + line + last_comment
+                line_base, line_comment = split_comment(line)
+                last_split = (last_line + non_syntactic_newline + line_base, line_comment + last_comment)
+                new[-1] = last_split[0] + last_split[1]
             else:
                 # (as in Python, the indentation starts after any form feed at the start of the line)
                 line = line[line.rfind("\x0c", 0, len(line) - len(line.lstrip())) + 1:]
@@ -3008,6 +3018,7 @@ class Compiler(Grammar, CompilerSettings):
                         )
                     raise self.make_err(CoconutSyntaxError, message, line, 0, self.adjust(ln), endpoint=len(check))
                 new.append(line)
+                last_split = None
 
             # handle parentheses/brackets/braces
             line_id = object()
@@ -9345,7 +9356,8 @@ else:
         in_function = bool(self.parsing_context["func"])
         if cls_context is not None:
             in_method, cls_context["in_method"] = cls_context["in_method"], True
-        func_name_match = self.funcdef_name_regex.search(original, loc)
+        # (match, not search, since searching ahead for the next def at every place a function could start is quadratic)
+        func_name_match = self.funcdef_name_regex.match(original, loc)
         try:
             # handles support for function type variables and opens a new scope
             with self.scope_manage():

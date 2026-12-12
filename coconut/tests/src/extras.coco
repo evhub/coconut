@@ -1531,6 +1531,15 @@ line 6''')
         def set_x(self):
             self.x = 1
     """), CoconutStyleError, err_has="mutation")
+    # (a statement lambda isn't a constructor, even if a constructor is defined after it)
+    assert_raises(-> parse(d"""
+    class C:
+        def set_x(self):
+            f = def () -> self.x = 1
+            f()
+        def __init__(self):
+            self.x = 0
+    """), CoconutStyleError, err_has="mutation")
     assert_raises(-> parse("def f(x=[]) = x"), CoconutStyleError, err_has="mutable default")
     assert_raises(-> parse("f = (x={}) => x"), CoconutStyleError, err_has="mutable default")
     # but initializing attributes in constructors, using the results of

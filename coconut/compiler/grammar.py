@@ -3454,7 +3454,12 @@ class Grammar(object):
         ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
 
         # --pure mode checks
-        funcdef_name_regex = compile_regex(r"\bdef\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")
+        # (matched at the start of a function definition, so that statement lambdas get no name)
+        funcdef_name_regex = compile_regex(
+            r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*"  # decorators (and any blank or comment lines between them)
+            + r"(?:(?:match|async|copyclosure|addpattern|yield|case)[^\S\n]+)*"
+            + r"def[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)",
+        )
         mutable_default_regex = compile_regex(
             r"=\s*(?:\[.*\]|\{.*\}|(?:_coconut\.)?(?:collections\.)?(?:list|dict|set|bytearray|deque|defaultdict|OrderedDict|Counter)\(.*\))\s*$",
         )
