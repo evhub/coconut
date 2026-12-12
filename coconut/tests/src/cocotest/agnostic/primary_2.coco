@@ -1405,5 +1405,16 @@ cd' == b"abcd"
     assert OpBox(1) == OpBox(1)
     assert OpBox(1) != OpBox(2)
     assert OpVec.__add__.__name__ == "__add__"
+    # (piping into an operator section compiles to the operator itself)
+    assert 3 |> (.**2) == 9 == (.**2) <| 3
+    assert 3 |> (2 ** .) == 8
+    assert (1 < 3 |> (. < 5)) is False  # (1 < (3 < 5), not 1 < 3 < 5)
+    assert 5 |> (. - 1) |> (10 - .) == 6
+    assert 3 |> (. not in [1, 2]) and not (3 |> (. in [1, 2]))
+    assert [1] |> (. + [2]) |> (2 in .)
+    assert "a" |> (. * 3) == "aaa"
+    assert 4 |> (. % 3) |> (1 << .) == 2
+    assert 3 |> (+)$(1) == 4
+    assert op_a |> (. + op_b) == op_a + op_b
 
     return True

@@ -419,6 +419,35 @@ left_section_ops = (
 )
 
 
+# the compiled operator functions that are exactly their infix operators, so that piping into one of their sections,
+#  as in 3 |> (.**2), can compile to the operator itself, as in ((3) ** (2)), which is faster and which type checkers
+#  type better than the operator function (e.g. operator.pow and operator.lt return Any in typeshed) (not 'and', 'or',
+#  or '??', which would short-circuit their second operand, '@', which isn't syntax on all targets, or 'is' and
+#  'is not', whose operator functions are already typed well and which Python warns about with literals)
+infix_ops_for_funcs = {
+    "_coconut.operator.add": "+",
+    "_coconut_minus": "-",
+    "_coconut.operator.mul": "*",
+    "_coconut.operator.mod": "%",
+    "_coconut.operator.truediv": "/",
+    "_coconut.operator.floordiv": "//",
+    "_coconut.operator.pow": "**",
+    "_coconut.operator.and_": "&",
+    "_coconut.operator.or_": "|",
+    "_coconut.operator.xor": "^",
+    "_coconut.operator.lshift": "<<",
+    "_coconut.operator.rshift": ">>",
+    "_coconut.operator.lt": "<",
+    "_coconut.operator.le": "<=",
+    "_coconut.operator.gt": ">",
+    "_coconut.operator.ge": ">=",
+    "_coconut.operator.eq": "==",
+    "_coconut.operator.ne": "!=",
+    "_coconut_in": "in",
+    "_coconut_not_in": "not in",
+}
+
+
 def left_section_func_for(op, arg):
     """Get the name of the partial function for the left operator section of the given compiled operator function
     and argument (e.g. _coconut.operator.add and 1 for (1+.))."""

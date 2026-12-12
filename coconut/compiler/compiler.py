@@ -195,6 +195,7 @@ from coconut.compiler.grammar import (
     itemgetter_display,
     partial_op_item_handle,
     left_section_func_for,
+    infix_ops_for_funcs,
     left_section_ops,
     partial_arr_concat_handle,
     update_section_item,
@@ -4915,6 +4916,17 @@ else:
                     return "({f})({stars}{x})".format(f=func, stars=star_str, x=subexpr)
                 elif name == "partial":
                     func, partial_args, partial_kwargs = split_item
+                    # (a left operator section, as in 3 |> (2 ** .), whose operator can go in directly)
+                    left_arg = partial_args.strip()
+                    if (
+                        func in infix_ops_for_funcs
+                        and not stars
+                        and not partial_kwargs
+                        and left_arg
+                        and not left_arg.startswith("*")
+                        and len(split_top_level(left_arg, ",")) == 1
+                    ):
+                        return "(({arg}) {op} ({x}))".format(arg=left_arg, op=infix_ops_for_funcs[func], x=subexpr)
                     return "({f})({args})".format(f=func, args=join_args((partial_args, star_str + subexpr, partial_kwargs)))
                 elif name == "attrgetter":
                     attr, method_args = split_item
@@ -4942,6 +4954,9 @@ else:
                     if stars:
                         raise CoconutDeferredSyntaxError("cannot star pipe into operator partial", loc)
                     op, arg = split_item
+                    # (as in 3 |> (.**2), whose operator can go in directly)
+                    if op in infix_ops_for_funcs:
+                        return "(({x}) {op} ({arg}))".format(x=subexpr, op=infix_ops_for_funcs[op], arg=arg)
                     return "({op})({x}, {arg})".format(op=op, x=subexpr, arg=arg)
                 elif name == "await":
                     internal_assert(not split_item, "invalid split await pipe item tokens", split_item)
