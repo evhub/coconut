@@ -6354,6 +6354,15 @@ __slots__ = ()
         ):
             if not defined_before_use(body_code, method_name, unless_def_has=match_first_arg_var):
                 all_extra_stmts += handle_indentation(method_def, add_newline=True)
+        # (pickling and copying use the fields rather than __new__, which may not take them, unless the body customizes them)
+        if not any(defined_before_use(body_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
+            all_extra_stmts += handle_indentation(
+                """
+if not TYPE_CHECKING:
+    __reduce__ = _coconut_data_reduce
+                """,
+                add_newline=True,
+            )
         all_extra_stmts += extra_stmts
         # (the generated statements go with the data line, rather than whatever line comes before them)
         data_ln = lineno(loc, original)

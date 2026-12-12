@@ -21,6 +21,18 @@ def fib_step((a, b)) = (a, (b, a + b))
 def count_up_to_3(n: int?) -> (int; int)? = (0, 1) if n is None else None if n > 3 else (n, n + 1)
 def scale_add(x: int, y: int) -> int = 10 * x + y
 
+# module-level (and thus pickleable) data types whose __new__ doesn't just take their fields
+data StarFields(int(x), *ys)
+data DestructuredFields([a, b], c)
+data BumpsOnNew(x):
+    def __new__(cls, x) = makedata(cls, x + 1)
+class SubclassWithDict(StarFields):
+    pass
+class SubclassWithNewargs(StarFields):
+    def __getnewargs__(self) = (self.x, *self.ys)
+data CustomReduce(x):
+    def __reduce__(self) = (CustomReduce, (self.x * 10,))
+
 
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
@@ -1558,5 +1570,19 @@ cd' == b"abcd"
     assert 2 in fl and fl.count(1) == 1
     assert repr(fl) == "flatten([[1], [2]], 1)"
     assert pickle.loads(pickle.dumps(fl)) |> list == [1, 2]
+    # (data types are copied and pickled by their fields, not by calling __new__ again)
+    for data_obj in (StarFields(1, 2, 3), DestructuredFields([1, 2], 3), BumpsOnNew(1)):
+        assert pickle.loads(pickle.dumps(data_obj)) == data_obj
+        assert pickle.loads(pickle.dumps(data_obj, protocol=0)) == data_obj
+        assert copy.copy(data_obj) == data_obj == copy.deepcopy(data_obj)
+    assert BumpsOnNew(1).x == 2 == copy.copy(BumpsOnNew(1)).x
+    assert copy.copy(StarFields(1, 2, 3)).ys == (2, 3)
+    assert pickle.loads(pickle.dumps(DestructuredFields([1, 2], 3))).a == 1
+    with_dict = SubclassWithDict(1, 2)
+    with_dict.extra = 5  # type: ignore
+    assert pickle.loads(pickle.dumps(with_dict)).extra == 5 == copy.copy(with_dict).extra  # type: ignore
+    assert type(copy.deepcopy(with_dict)) is SubclassWithDict
+    assert copy.copy(CustomReduce(1)).x == 10
+    assert copy.copy(SubclassWithNewargs(1, 2, 3)) == SubclassWithNewargs(1, 2, 3) == pickle.loads(pickle.dumps(SubclassWithNewargs(1, 2, 3)))
 
     return True

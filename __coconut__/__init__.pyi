@@ -2479,6 +2479,11 @@ def datamaker(data_type: _t.Type[_T]) -> _t.Callable[..., _T]:
     ...
 
 
+def _coconut_data_reduce(self: _t.Any) -> _t.Tuple[_t.Any, ...]:
+    """Pickle and copy an object of a Coconut data type by its fields, as makedata does."""
+    ...
+
+
 class multiset(_collections.Counter[_T]):
     """multiset is a version of set that counts the number of times each element is added.
 

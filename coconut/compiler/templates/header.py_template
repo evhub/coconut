@@ -2785,6 +2785,29 @@ def makedata(data_type, *args, **kwargs):
         raise _coconut.TypeError("makedata() got unexpected keyword arguments " + _coconut.repr(kwargs))
     return _coconut_base_makedata(data_type, args, fallback_to_init=fallback_to_init)
 _coconut_makedata = makedata
+def _coconut_data_reduce(self):
+    """Pickle and copy an object of a Coconut data type by its fields, as makedata does, rather than by passing its fields to its __new__ again, which may not take them (e.g. if it pattern-matches on its arguments) or may change them."""
+    cls = self.__class__
+    getnewargs = getstate = None
+    for base in cls.__mro__:{COMMENT.respect_getnewargs_and_getstate_defined_in_subclasses_or_the_data_type_itself}
+        base_dict = _coconut.vars(base)
+        if getnewargs is None and "__getnewargs__" in base_dict:
+            getnewargs = self.__getnewargs__
+        if getstate is None and "__getstate__" in base_dict:
+            getstate = self.__getstate__
+        if "__reduce__" in base_dict:
+            break
+    if getstate is not None:
+        state = getstate()
+    else:
+        state = self.__dict__ if cls.__dictoffset__ else None
+        if not _coconut.isinstance(state, _coconut.dict) or _coconut.isinstance(state, _coconut.collections.OrderedDict):{COMMENT.subclasses_of_data_types_can_have_instance_dicts_but_on_py2_namedtuples___dict___is_an_OrderedDict_of_their_fields}
+            state = None
+    if getnewargs is not None:
+        reduced = (_coconut.copyreg.__newobj__, (cls,) + _coconut.tuple(getnewargs()))
+    else:
+        reduced = (_coconut_base_makedata, (cls, _coconut.tuple(self)))
+    return reduced + (state,) if state else reduced
 {class_amap}
 def fmap(func, obj, **kwargs):
     """fmap(func, obj) creates a copy of obj with func applied to its contents.

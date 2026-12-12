@@ -2045,7 +2045,7 @@ data <name>(<args>) [from <inherits>]:
 
 Coconut allows data fields in `<args>` to have defaults and/or [type annotations](#enhanced-type-annotation) attached to them, and supports a starred parameter at the end to collect extra arguments. As with functions, a type annotation on the starred parameter (e.g. `data Vec(*coords: float)`) gives the type of each extra argument, such that the attribute itself (`coords`) has type `tuple[float, ...]`. Additionally, Coconut allows type parameters to be specified in brackets after `<name>` using Coconut's [type parameter syntax](#type-parameter-syntax).
 
-Writing constructors for `data` types must be done using the `__new__` method instead of the `__init__` method. For helping to easily write `__new__` methods, Coconut provides the [makedata](#makedata) built-in.
+Writing constructors for `data` types must be done using the `__new__` method instead of the `__init__` method. For helping to easily write `__new__` methods, Coconut provides the [makedata](#makedata) built-in. Copying and pickling `data` objects reconstructs them from their fields, as `makedata` does, rather than by calling their `__new__` again, so they work even when `__new__` doesn't take the fields as arguments (as with [pattern-matching `data`](#match-data) like `data Pair([a, b])`) or changes them (unless the `data` type defines its own `__reduce__`, `__reduce_ex__`, or `__getnewargs__`).
 
 Subclassing `data` types can be done easily by inheriting from them either in another `data` statement or a normal Python `class`. If a normal `class` statement is used, making the new subclass immutable will require adding the line
 ```coconut
