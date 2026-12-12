@@ -190,15 +190,16 @@ Pitfalls:
 
 ### Running Every Test Configuration
 
-To save time, many tests only run on some Python versions, platforms, or settings, and some configurations are only reachable through a Makefile target or a constant. `make test` on one Python version misses a lot. For example, `test_no_wrap` and `test_standalone` only exist on Python versions below 3.12, so `make test` (or even `make test-all`) on Python 3.13 never runs the suite with `--no-wrap`.
+To save time, many tests only run on some Python versions, platforms, or settings, and some configurations are only reachable through a Makefile target or a constant. `make test` on one Python version misses a lot. For example, `make test` only runs the suite with `--target sys` and Pyright, so it never runs the suite compiled for the universal target, with `--no-wrap`, or with `--standalone` (which `make test-all` does).
 
 These are the conditions that decide which tests run, with the flag definitions in `coconut/constants.py`:
 
 | Condition | Tests | How to enable | Run by CI? |
 | --- | --- | --- | --- |
 | `COCONUT_TEST_ALL` (on by default except on Windows) | `test_strict_keep_lines`, `test_and`, `test_run_arg`, `test_run_dir`, `test_any_of` (CPython only), `test_jobs_zero` and `test_incremental` (not PyPy), and all of `TestExternal` | `COCONUT_TEST_ALL=TRUE` (or `FALSE` to skip them) | Yes |
-| Python < 3.12 | `test_standalone`, and also `test_no_wrap` on Python 3.5+ | Run pytest with Python 3.11 or older. `make test-no-wrap` works on any version, but there's no Makefile target for `--standalone`. | `test_standalone`: 2.7, 3.7 to 3.11, and all PyPy versions; `test_no_wrap`: the same minus Python 2. `--standalone` is never tested on 3.12+. |
+| Python 3.5+ | `test_no_wrap` (`test_standalone` runs everywhere) | `make test-all`, or `make test-no-wrap` | Every job except Python 2.7 and PyPy 2.7 |
 | Python 3.12+ | `TestExternal.test_bbopt` (compile only, with `COCONUT_TEST_ALL`) | Python 3.12+ | CPython 3.12 to 3.15 |
+| CPython 3.10+ | `TestExternal.test_pyprover` (with `COCONUT_TEST_ALL`), which compiles [pyprover](https://github.com/evhub/pyprover) with `--strict` and runs its tests | CPython 3.10+ | CPython 3.10 to 3.15 |
 | CPython 3, and whether it's the newest Python (`supported_py3_vers[-1]`) | `TestExternal.test_cpython` (with `COCONUT_TEST_ALL`), which tests that Coconut supports the newest Python's syntax. It always sparse-clones the newest Python's tests from CPython (the tag for the running version on the newest Python, otherwise that version's branch, falling back to `main`) and compiles the ones listed in `cpython_test_modules` as Coconut with `--target sys`. On the newest Python, it then runs them with `unittest`, skipping the tests listed in `cpython_tests_not_run` (by test id prefix), which test things Coconut intentionally does differently. On older versions of Python, it instead checks that the only compilation errors are `CoconutTargetError`s (for syntax that requires a newer target) and that everything else compiles to valid Python for that version (other than code that hits bugs in older versions of CPython's compiler, listed in `cpython_compiler_bugs`). A new Python version can break it by adding tests of new syntax, which is the point. | CPython 3, including the newest Python | CPython 3.7 to 3.15 (3.15 runs the tests) |
 | Python 2 or 3 | Python 2 compiles `target_2` and uses `--target 2` in `test_target`. Python 3 compiles `target_3` and runs `test_pickle_main`, `test_target_3_snip`, and `test_pytest_plugin` (which also needs pytest 7+). | Both a Python 2 and a Python 3 interpreter | 2.7, PyPy 2.7, and 3.x |
 | Python 3.5, 3.6, 3.8, 3.11, or 3.14+ | The matching `target_<N>` folder, plus `specific.coco` tests gated on the version. `make test` compiles every folder but only runs those the current Python supports. `target_314` is only MyPy-checked on 3.14+, and `target_2` never is. `test_zipapp` needs 3.5+, and `test_tutorial` needs 3.7+. | The newest Python, plus older ones | 2.7 and 3.7 to 3.15 |
@@ -218,7 +219,7 @@ These are the conditions that decide which tests run, with the flag definitions 
 | Makefile-only compiler settings | The full suite with `--check-untyped-defs`, `--minify`, or `--watch`, or with pure-Python pyparsing (`test-mypy-all`'s `--check-untyped-defs` also checks the suite's own untyped test code, which isn't written to pass it, so it's expected to report errors there; it's for catching type errors in Coconut's generated code) | `make test-mypy-all`, `test-minify`, `test-watch`, `test-purepy` | **No**, except that PyPy jobs use pure-Python pyparsing |
 | `test_computation_graph_pickling` in `constants.py` | Checks that every computation graph action can be pickled, for every handler the suite exercises | Temporarily set it to `True` and run `make test`. `constants_test.py` fails until you set it back. | **No** |
 
-The `.coco` tests also branch on `sys.version_info`, PyPy, and the platform internally, so every extra interpreter tests more code paths. External projects come from GitHub: `test_prelude` and `test_imp_issue` run everywhere `TestExternal` does (except that `test_prelude` doesn't run on PyPy 3), and the pyprover test is commented out.
+The `.coco` tests also branch on `sys.version_info`, PyPy, and the platform internally, so every extra interpreter tests more code paths. External projects come from GitHub: `test_prelude` and `test_imp_issue` run everywhere `TestExternal` does (except that `test_prelude` doesn't run on PyPy 3), and `test_pyprover` and `test_bbopt` run on the versions in the table above.
 
 #### Testing on Multiple Python Versions
 
@@ -256,8 +257,8 @@ To run versions in parallel, give each one its own worktree and `COCONUT_HOME`. 
 
 CI covers every Python version on Linux, so passing CI covers everything above except the rows marked **No**. Before a release, or after a change that could affect one of those configurations, also run:
 
-1. `make test-all` on CI, or locally on Python 3.11 *and* the newest Python, and on PyPy and Python 2.7 if you touched compatibility code. This covers both the below-3.12 side (`test_no_wrap`, `test_standalone`) and the 3.12+ side of the gates.
-2. `make test-mypy`, `make test-easter-eggs`, `make test-purepy`, `make test-minify`, and `make test-no-wrap` (which also covers `--no-wrap` on 3.12+).
+1. `make test-all` on CI, or locally on Python 3.11 *and* the newest Python, and on PyPy and Python 2.7 if you touched compatibility code. This covers both sides of the version gates above.
+2. `make test-mypy`, `make test-easter-eggs`, `make test-purepy`, `make test-minify`, and `make test-no-wrap`.
 3. `pytest --strict-markers -s "coconut/tests/main_test.py::TestShell::test_tutorial"` with `markdown-it-py` installed.
 4. Set `test_computation_graph_pickling = True` in `coconut/constants.py`, run `make test`, and set it back.
 5. Check that `coconut --watch` recompiles files when they change (`make test-watch`).
@@ -293,7 +294,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
     5. Run `make docs` and make sure the local documentation looks good (`docs/index.html`). If `DOCS.md` changed, make sure `python -m coconut.lsp.generate_docs` was run.
     6. Check all the tooling:
         1. Make sure the [`coconut-develop`](https://pypi.org/project/coconut-develop/) package looks good.
-        2. Check changes in [`compiled-cocotest`](https://github.com/evhub/compiled-cocotest), [`pyprover`](https://github.com/evhub/pyprover) (its test in `TestExternal` is commented out), and [`coconut-prelude`](https://github.com/evhub/coconut-prelude).
+        2. Check changes in [`compiled-cocotest`](https://github.com/evhub/compiled-cocotest), [`pyprover`](https://github.com/evhub/pyprover), and [`coconut-prelude`](https://github.com/evhub/coconut-prelude).
         3. Make sure [`sublime-coconut`](https://github.com/evhub/sublime-coconut) (the Sublime Text package and VS Code extension) supports everything new in the release:
             1. Its syntax highlighting (`sublime_coconut/specification.py`, rebuilt into `langs/Coconut.tmLanguage` by `python build.py`) should highlight every new keyword, built-in, operator, and string prefix, and any other new syntax. Its `server/tests/test_grammar.py` checks the built-ins, keywords, and string prefixes against the installed Coconut (its CI runs it against `coconut-develop`), but check other new syntax by hand.
             2. Its bundled language server (used with versions of Coconut that don't have `coconut --lsp`) should have any fixes made to `coconut/lsp/` since the last release, and up-to-date hover docs: run `python scripts/generate_docs.py path/to/coconut/DOCS.md`.

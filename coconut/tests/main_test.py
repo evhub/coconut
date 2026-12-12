@@ -1620,16 +1620,15 @@ def run_cpython_tests(modules):
 
 
 def comp_pyprover(args=[], **kwargs):
-    """Compiles evhub/pyprover."""
+    """Compiles evhub/pyprover (whose Coconut files are compiled in place, for Python 3.10+)."""
     call(["git", "clone", pyprover_git])
-    call_coconut([os.path.join(pyprover, "setup.coco"), "--force"] + args, **kwargs)
-    call_coconut([os.path.join(pyprover, "pyprover-source"), os.path.join(pyprover, "pyprover"), "--force"] + args, **kwargs)
+    call_coconut([os.path.join(pyprover, "pyprover"), "--force", "--target", "3.10", "--no-tco"] + args, **kwargs)
 
 
 def run_pyprover(**kwargs):
-    """Runs pyprover."""
+    """Runs pyprover's tests."""
     call(["pip", "install", "-e", pyprover])
-    call_python([os.path.join(pyprover, "pyprover", "tests.py")], assert_output=True, **kwargs)
+    call(["pytest", "--strict-markers", "-s", os.path.join(pyprover, "pyprover", "tests.py")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
 
 
 def comp_prelude(args=[], **kwargs):
@@ -3053,14 +3052,12 @@ class TestCompilation(unittest.TestCase):
     def test_package(self):
         run(["--package"])
 
-    # TODO: re-allow these once we figure out what's causing the strange unreproducible errors with them on py3.12
-    if not PY312:
-        def test_standalone(self):
-            run(["--standalone"])
+    def test_standalone(self):
+        run(["--standalone"])
 
-        if PY35:
-            def test_no_wrap(self):
-                run(["--no-wrap"])
+    if PY35:
+        def test_no_wrap(self):
+            run(["--no-wrap"])
 
     if TEST_ALL:
         if CPYTHON:
@@ -3113,11 +3110,11 @@ if TEST_ALL:
                     if MYPY and PY38:
                         run_prelude()
 
-        # def test_pyprover(self):
-        #     with using_paths(pyprover):
-        #         comp_pyprover()
-        #         if PY38:
-        #             run_pyprover()
+        if CPYTHON and PY310:  # (pyprover needs Python 3.10+)
+            def test_pyprover(self):
+                with using_paths(pyprover):
+                    comp_pyprover(["--strict"])
+                    run_pyprover()
 
         if PY312:  # reduce test load
 
