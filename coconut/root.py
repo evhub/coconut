@@ -552,4 +552,12 @@ _coconut.types = _types
 import inspect as _inspect
 _coconut.inspect = _inspect
 
-exec(_get_root_header())
+# only the parts of the root header for the running Python are needed here
+#  (on Python 2 and 3.0-3.6, those are just the corresponding halves of the universal header)
+exec(_get_root_header(
+    "311" if _coconut_sys.version_info >= (3, 11)
+    else "39" if _coconut_sys.version_info >= (3, 9)
+    else "37" if _coconut_sys.version_info >= (3, 7)
+    else "3" if not PY2
+    else "2"
+))
