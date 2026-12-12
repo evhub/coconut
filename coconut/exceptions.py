@@ -72,6 +72,10 @@ if PY2:
             """Get the message with non-ASCII characters escaped, as Python 2's traceback module does."""
             return self.__unicode__().encode("ascii", "backslashreplace")
 
+    # (so tracebacks still say SyntaxError, and pickling gives a plain SyntaxError)
+    CoconutPy2SyntaxError.__name__ = SyntaxError.__name__
+    CoconutPy2SyntaxError.__module__ = SyntaxError.__module__
+
     _SyntaxError = CoconutPy2SyntaxError
 else:
     _SyntaxError = SyntaxError
