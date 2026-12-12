@@ -1800,19 +1800,19 @@ class _coconut_scan_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
     def __call__(self: _coconut_scan_partial[_t.Callable[[_T, _S], _T]], iterable: _t.Iterable[_S], initial: _T, /) -> scan[_T]: ...
 
-# (these use the old __name convention for positional-only parameters rather than /, since jedi before 0.18, which
-#  the language server uses below Python 3.9, parses stubs as Python 3.7, without /, so it reads a one-line module-level
-#  def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions of Coconut's built-ins)
+# (the _coconut_ prefix on these parameters keeps user code from passing them by keyword, rather than /, since jedi before
+#  0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without /, so it reads a one-line
+#  module-level def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
 @_t.overload
-def _coconut_builtin_partial(__func: _t.Type[map[_t.Any]], __function: _T) -> _coconut_map_partial[_T]: ...  # type: ignore[overload-overlap]
+def _coconut_builtin_partial(_coconut_func: _t.Type[map[_t.Any]], _coconut_function: _T) -> _coconut_map_partial[_T]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def _coconut_builtin_partial(__func: _t.Type[filter[_t.Any]], __function: _T) -> _coconut_filter_partial[_T]: ...  # type: ignore[overload-overlap]
+def _coconut_builtin_partial(_coconut_func: _t.Type[filter[_t.Any]], _coconut_function: _T) -> _coconut_filter_partial[_T]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def _coconut_builtin_partial(__func: _t.Type[starmap[_t.Any]], __function: _T) -> _coconut_starmap_partial[_T]: ...  # type: ignore[overload-overlap]
+def _coconut_builtin_partial(_coconut_func: _t.Type[starmap[_t.Any]], _coconut_function: _T) -> _coconut_starmap_partial[_T]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def _coconut_builtin_partial(__func: _t.Type[scan[_t.Any]], __function: _T) -> _coconut_scan_partial[_T]: ...  # type: ignore[overload-overlap]
+def _coconut_builtin_partial(_coconut_func: _t.Type[scan[_t.Any]], _coconut_function: _T) -> _coconut_scan_partial[_T]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def _coconut_builtin_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
+def _coconut_builtin_partial(_coconut_func: _t.Callable[..., _T], *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
     """The functools.partial used for a partial of map, filter, starmap, or scan (e.g. map$(.+1)), whose type is one of the
     _coconut_*_partial types above when it's given just its function (and is otherwise a functools.partial whose
     arguments type checkers don't check against func's parameters)."""
