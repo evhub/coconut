@@ -682,6 +682,12 @@ duplicate type parameter 'T' (line 1)
         ("def f:\n    case(0) = 1\n    case(n) = n", "expected 'case' before 'def' (a function made of 'case(...) = ...' lines looks like 'case def f:') (line 1)"),
         ("def my_min[T]:\n    type(x: T, y: T) -> T\n    case(x, y) = min(x, y)", "expected 'case' before 'def' (a function made of 'case(...) = ...' lines looks like 'case def my_min:') (line 1)"),
         ("def f[T] = 1", "expected parameters after the function name (as in 'def f() = ...')"),
+        ("def", "expected a function name after 'def'"),
+        ("def \n  f() = 1", "expected a function name after 'def'"),
+        ("async def", "expected a function name after 'def'"),
+        ("class", "expected a class name after 'class'"),
+        ("def f", "expected parameters after the function name (as in 'def f():')"),
+        ("class A:\n    def g", "expected parameters after the function name (as in 'def g():') (line 2)"),
         ("case data :\n    case Circle(r: float)", "expected a name after 'data' (line 1)"),
         ("case data:\n    case Circle(r)\n    case Square(s)", "expected a name after 'data' (line 1)"),
         ("f x y = x + y", "expected 'def' before 'f' (a function definition looks like 'def f(x, y) = ...')"),
@@ -2087,6 +2093,11 @@ def f[T](x):
     assert "found undefined name 'rest' (to get the field 'rest' of 'Box', use 'this.rest')" in collected[0].bare_message, collected
     assert "found undefined name 'item' (to get the field 'item' of 'Box', use 'this.item')" in collected[1].bare_message, collected
     assert [w.suggestion for w in collected] == [("rest", "this.rest"), ("item", "this.item"), None, None], collected
+    # (with spaces after the method's '(', and an undefined name in a pattern-matching function's guard)
+    with collect_warnings() as collected:
+        parse("data Point(x, y):\n    def norm( self) = (x**2 + y**2)**0.5\ndef fibn( if n < 2) = n\n")
+    assert [w.suggestion for w in collected][:2] == [("x", "self.x"), ("y", "self.y")], collected
+    assert len(collected) == 4, collected
     with collect_warnings() as collected:
         parse("f = (x, y) => print(x); y\ng = def z => print(z); z\nh = w => print(w); x\n")
     assert len(collected) == 2, collected

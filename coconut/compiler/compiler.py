@@ -1723,8 +1723,13 @@ class Compiler(Grammar, CompilerSettings):
             if diagnosis is not None:
                 message, diagnosis_loc, diagnosis_suggestion = diagnosis
                 if diagnosis_suggestion is not None:
-                    # (keeping any spaces at the start, as in ' ->', which reformatting drops)
-                    suggestion = tuple(text[:len(text) - len(text.lstrip(" \t"))] + self.reformat(text, ignore_errors=True) for text in diagnosis_suggestion)
+                    # (keeping any spaces at the start, as in ' ->', which reformatting drops; and leaving out a
+                    #  suggestion that can't be reformatted, rather than failing to report the error)
+                    try:
+                        suggestion = tuple(text[:len(text) - len(text.lstrip(" \t"))] + self.reformat(text, ignore_errors=True) for text in diagnosis_suggestion)
+                    except Exception:
+                        logger.log_exc()
+                        suggestion = None
                 include_causes = False
                 # point at the line the error is about
                 if diagnosis_loc is not None:

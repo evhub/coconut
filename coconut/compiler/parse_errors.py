@@ -372,6 +372,13 @@ method_header_re = re.compile(
 )
 
 
+def method_params_close(stripped, method_match):
+    """Get the index of the ')' that closes the parameters of the method header stripped, matched by method_header_re,
+    or None."""
+    # (the '(' right before the first parameter, which can have whitespace after it, as in 'def f( self)')
+    return closing_bracket(stripped, stripped.rindex("(", 0, method_match.start(1)) + 1, len(stripped))
+
+
 def data_field_method(original, loc, name):
     """If loc is in the body of a method of a data type that has a field named name, as in the 'x' of
     'def norm(self) = (x**2 + y**2)**0.5' in a 'data Point(x, y):', get (the data type's name, the method's
@@ -389,7 +396,7 @@ def data_field_method(original, loc, name):
             if self_name is not None:
                 # (a method of a class inside a method)
                 return None
-            params_close = closing_bracket(stripped, stripped.index("(", method_match.start(1) - 1) + 1, len(stripped))
+            params_close = method_params_close(stripped, method_match)
             # (not in the method's own parameters, as in 'def f(self, n=x)')
             if params_close is None or stripped_start + params_close > loc:
                 return None
@@ -430,7 +437,7 @@ def enclosing_method_self(original, loc):
         method_match = method_header_re.match(stripped)
         if method_match:
             stripped_start = header_start + len(header_line) - len(header_line.lstrip(indent_chars + " \t"))
-            params_close = closing_bracket(stripped, stripped.index("(", method_match.start(1) - 1) + 1, len(stripped))
+            params_close = method_params_close(stripped, method_match)
             # (not in the method's own parameters, as in 'def f(self, n=this)')
             if params_close is None or stripped_start + params_close > loc:
                 return None
@@ -2794,6 +2801,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     # (replacing the space before the '->' too, for 'case 0: "zero"')
                     arrow = stripped_line[len(stripped_line[:arrow_index].rstrip(" \t")):arrow_index + 2]
                     return ("use ':' instead of '->' after a case pattern ('case <pattern>: <result>')", arrow_loc, (arrow, ":"))
+            # (a 'def' or 'class' with nothing after it, which needs a name, not a ':')
+            bare_kwd_match = re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*(def|class)[ \t]*\Z", stripped_line)
+            if bare_kwd_match:
+                kind = "function" if bare_kwd_match.group(1) == "def" else "class"
+                return ("expected a " + kind + " name after '" + bare_kwd_match.group(1) + "'", False)
+            # (a 'def' with a name but no parameters, which needs them, not a ':')
+            bare_name_match = re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\Z", stripped_line, re.U)
+            if bare_name_match:
+                return ("expected parameters after the function name (as in 'def " + bare_name_match.group(1) + "():')", False)
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
                 code_loc = line_loc_of(original, endpoint)
                 if code_loc is None:
