@@ -1445,7 +1445,7 @@ all_reqs = {
 
 # min versions are inclusive
 unpinned_min_versions = {
-    "cPyparsing": (2, 4, 7, 2, 4, 4),
+    "cPyparsing": (2, 4, 7, 2, 4, 6),
     ("pre-commit", "py3"): (4,),
     ("psutil", "py3"): (7,),
     "jupyter": (1, 1),
@@ -1457,7 +1457,7 @@ unpinned_min_versions = {
     "requests": (2, 32),
     ("xarray", "py310"): (2025,),
     ("dataclasses", "py==36"): (0, 8),
-    ("aenum", "py<34"): (3, 1, 17),
+    ("aenum", "py<34"): (3, 1, 18),
     "pydata-sphinx-theme": (0, 24),
     "myst-parser": (5,),
     "sphinxcontrib_applehelp": (2,),

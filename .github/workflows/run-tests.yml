@@ -57,9 +57,6 @@ jobs:
     timeout-minutes: 120
     env:
       PYTHONUNBUFFERED: "1"
-      # (cPyparsing versions before 2.4.7.2.4.5 don't declare that they can run without the GIL,
-      #  so importing them would otherwise re-enable it)
-      PYTHON_GIL: "0"
     steps:
       - uses: actions/checkout@v4
       - name: Setup python
@@ -67,6 +64,7 @@ jobs:
         with:
           python-version: '3.14t'
       - run: python -m pip install -e .[tests]
+      # (checks that importing the compiler, and so cPyparsing, doesn't re-enable the GIL)
       - run: python -c "import sys, coconut.api; assert not sys._is_gil_enabled(), 'the GIL is enabled'"
       - run: make test-univ
   graalpy:

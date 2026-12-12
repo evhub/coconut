@@ -5570,7 +5570,7 @@ As in Python, though, a plain iterator (e.g. a generator, or a [`map`](#enhanced
 
 Code that doesn't mutate shared state is the easiest to make thread-safe. [`data` types](#data) and [`frozendict`s](#frozendict) (as well as tuples and `frozenset`s) are immutable, and [`--pure`](#pure-mode) disallows variable reassignments, so both help with that. Then, to run such code in parallel, use [`thread_map`](#process_map-and-thread_map), which, on free-threaded Python, runs CPU-bound code in parallel without needing to pickle anything.
 
-On free-threaded Python, Python re-enables the GIL when it imports a C extension that doesn't declare that it can run without the GIL. The Coconut compiler uses [cPyparsing](https://github.com/evhub/cpyparsing), which must be a version built for free-threaded Python to keep the GIL disabled when the compiler is imported (e.g. by `coconut-run`, `coconut.api`, or `coconut.__coconut__`). Compiled Coconut code that doesn't import the compiler is unaffected.
+On free-threaded Python, Python re-enables the GIL when it imports a C extension that doesn't declare that it can run without the GIL. The Coconut compiler uses [cPyparsing](https://github.com/evhub/cpyparsing), which declares that it can (in every version Coconut supports, i.e. 2.4.7.2.4.6 and later), so importing the compiler (e.g. by `coconut-run`, `coconut.api`, or `coconut.__coconut__`) keeps the GIL disabled.
 
 #### `process_map` and `thread_map`
 
