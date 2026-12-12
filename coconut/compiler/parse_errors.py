@@ -125,6 +125,14 @@ doubled_op_re = re.compile(r"(?<![-+*/%@&|^~<>=!.:$?\d])(\.\.\.|\*\*|\*|@|:=|\.)
 
 # keywords that can't start an expression (unlike not, lambda, await, and yield)
 non_expr_keywords = tuple(k for k in hard_keywords if k not in ("not", "lambda", "await", "yield", "async"))
+# keywords that start simple statements, which can't go inside expressions, as in 'x = y or return None'
+simple_statement_keywords = ("return", "raise", "assert", "pass", "break", "continue", "del", "import", "global", "nonlocal")
+# where an expression has to go, so that a statement there is inside an expression, as in 'f(x, return)' (but not after
+#  '.', 'def', 'as', or 'import', where a keyword would be a name, as in 'x.return')
+in_expression_re = re.compile(
+    r"(?:[=(\[{,:<>+\-*/%@&|^~!$?]|(?<![\w.])(?:or|and|not|if|else|in|is|await))[ \t\x0c]*\Z",
+    re.U,
+)
 
 # where a name (or an expression) has to go
 name_position_re = re.compile(
@@ -286,6 +294,13 @@ import_names_re = re.compile(r"(?:lazy[ \t]+)?(?:from[ \t]+\.*[\w.]*[ \t]+)?impo
 c_for_re = re.compile(r"for[ \t]*(?:\([^;\n]*|[^;:\n]*);[^;\n]*;")
 # a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds)
 brace_block_re = re.compile(r"(?:if|elif|else|for|while|with|try|except|finally|def|class|match|case)\b[^\n\x0c]*\{[ \t]*(?:\x0c|\Z)")
+# a block in '{...}' on one line, as in 'def f(x) { return x }' or 'else { y }' (but not a set or dict, as in
+#  'for x in {1, 2}')
+one_line_brace_block_re = re.compile(
+    r"(?:(?:if|elif|for|while|with|except|def|class|match|case)\b[^\n\x0c{:]*?(?:[)\]" + unwrapper + r"]|(?<![\w.])(?!(?:in|is|if|else|and|or|not)\b)\w+)|(?:else|try|finally)\b)"
+    + r"([ \t]*\{[ \t]*)([^\n\x0c]*?)[ \t;]*\}\Z",
+    re.U,
+)
 # a one-line block followed by its 'elif', 'else', 'except', or 'finally' on the same line, as in 'if x: a else: b'
 same_line_continuation_re = re.compile(
     r"(?:if|elif|else|for|while|try|except|finally)\b[^\n]*:[ \t]*[^\s#][^\n]*?[^\w.](elif\b|else(?=[ \t]*:)|except\b|finally(?=[ \t]*:))",
@@ -1383,6 +1398,106 @@ def missing_assign_def_message(original, endpoint):
     return ("expected 'def' before '" + def_match.group(1) + "' to define a function", line_loc_of(original, endpoint), (name_and_bracket, "def " + name_and_bracket))
 
 
+def expression_end(text, start):
+    """Find where the expression starting at start ends: before a ',', ';', or unmatched close bracket, the end of the
+    line, or a comment."""
+    depth = 0
+    i = start
+    while i < len(text):
+        c = text[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif c in "\n#;" or c == "," and depth == 0:
+            break
+        i += 1
+    return len(text[:i].rstrip(" \t\x0c"))
+
+
+def statement_in_expression_message(original, word_start, word):
+    """Explain a simple statement keyword like 'return' where an expression has to go, as in 'x = y or return None', or
+    return None if it isn't in an expression."""
+    before_word = original[:word_start]
+    line_start = original.rfind("\n", 0, word_start) + 1
+    stripped_before_word = before_word.rstrip(" \t\x0c")
+    if not strip_line(original[line_start:word_start]).strip() or stripped_before_word.endswith(";"):
+        return None
+    word_end = word_start + len(word)
+    space_after = re.match(r"[ \t]*", original[word_end:]).group(0)
+    # 'return' in a lambda, as in 'x => return x' or 'lambda x: return x', where it can just be left off
+    lambda_match = re.search(r"(?:(=>|->)|(?<![\w.])lambda\b[^:\n]*(:))[ \t]*\Z", before_word, re.U)
+    if lambda_match:
+        if word != "return":
+            return None
+        arrow_start = lambda_match.start(1) if lambda_match.group(1) else lambda_match.start(2)
+        arrow = lambda_match.group(1) or lambda_match.group(2)
+        return (
+            "lambdas return the value of their body, so they don't need 'return' (as in 'x => x + 1')",
+            False,
+            (original[arrow_start:word_end] + space_after, arrow + " "),
+        )
+    if not in_expression_re.search(before_word):
+        return None
+    message = "'" + word + "' starts a statement, so it can't go inside an expression"
+    line_end = line_bounds(original, word_start)[1]
+    line_text = original[line_start:word_start]
+    code_start = line_start + len(line_text) - len(line_text.lstrip(" \t" + openindent + closeindent))
+    # 'cond or return x' or 'cond and return x' as a whole statement, which is 'if not cond: return x' or 'if cond: return
+    #  x' (or, after an assignment, as in 'x = y or return None', which needs the 'if' on its own line)
+    cond_match = re.search(r"(?<![\w.])(or|and)[ \t]*\Z", before_word, re.U)
+    if cond_match:
+        # (after any earlier statement on the same line, as in 'print(x); x or return', where the fix can't be an 'if'
+        #  statement, which has to start its line)
+        line_code_start = code_start
+        code_start += original[code_start:cond_match.start()].rfind(";") + 1
+        code_start += len(original[code_start:cond_match.start()]) - len(original[code_start:cond_match.start()].lstrip(" \t"))
+        assign_match = None
+        for assign_match in re.finditer(r"(?<![=!<>:+\-*/%@&|^~$?])=(?!=)", original[code_start:cond_match.start()]):
+            pass
+        cond_start = code_start + (assign_match.end() if assign_match is not None else 0)
+        cond = original[cond_start:cond_match.start()].strip()
+        if cond and unclosed_bracket(cond, len(cond)) is None:
+            # (as a whole statement, the statement after 'or' or 'and' goes to the end of the line, or to a ';')
+            whole_statement = assign_match is None and unclosed_bracket(original[code_start:word_start], word_start - code_start) is None
+            if whole_statement:
+                stmt = strip_comment(original[word_start:line_end]).split(";", 1)[0].rstrip(" \t\x0c")
+            else:
+                stmt = original[word_start:expression_end(original, word_end)]
+            if cond_match.group(1) == "or":
+                simple_cond = re.match(r"[\w.]+(?:\([^()]*\)|\[[^\[\]]*\])?\Z", cond, re.U)
+                if_stmt = "if not " + (cond if simple_cond else "(" + cond + ")") + ": " + stmt
+            else:
+                if_stmt = "if " + cond + ": " + stmt
+            # (the message can't show strings, which are held elsewhere in the processed source)
+            shown_if_stmt = if_stmt if strwrapper not in if_stmt and len(if_stmt) <= 50 else None
+            if shown_if_stmt is None and strwrapper not in cond and len(cond) <= 30:
+                shown_if_stmt = if_stmt[:len(if_stmt) - len(stmt)] + word + " ..."
+            if whole_statement and "\n" not in stmt:
+                return (
+                    message + " (use '" + (shown_if_stmt or ("if not ...: " if cond_match.group(1) == "or" else "if ...: ") + word + " ...") + "')",
+                    False,
+                    (original[cond_start:word_start + len(stmt)], if_stmt) if cond_start == line_code_start else None,
+                )
+            if word not in ("raise", "assert"):
+                return (message + " (use an 'if' statement" + (", as in '" + shown_if_stmt + "'" if shown_if_stmt else "") + ")", False)
+    # 'raise' and 'assert', which have functions, '(raise)' and '(assert)', that work anywhere an expression can go
+    if word in ("raise", "assert"):
+        arg_start = word_end + len(space_after)
+        arg_end = expression_end(original, arg_start)
+        arg = original[arg_start:arg_end]
+        message += " (use '(" + word + ")(...)', which " + ("raises" if word == "raise" else "asserts") + " its argument, instead)"
+        # (not for 'raise ... from ...' or 'assert cond, msg', whose arguments don't fit '(raise)(exc, from_exc)' as is)
+        if word == "raise" and re.search(r"(?<![\w.])from\b", arg, re.U) or original.startswith(",", arg_end):
+            return (message, False)
+        return (message, False, (original[word_start:arg_end], "(" + word + ")(" + arg + ")"))
+    if re.search(r"(?<![\w.])(?:else|or|and)[ \t]*\Z", before_word, re.U):
+        return (message + " (use an 'if' statement instead)", False)
+    return (message, False)
+
+
 def diagnose_parse_error_message(original, endpoint, get_ln):
     """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
     for diagnose_parse_error, or None (where, instead of whether the message is about the line as a whole,
@@ -2152,6 +2267,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         prev_op = next((prev_op for prev_op in operand_ops if stripped_before_word.endswith(prev_op)), None)
         if prev_op is not None and prev_op not in ("~", "::") and not (prev_op == "->" and word == "def"):
             return ("expected an expression after '" + prev_op + "'", len(before_word))
+    if word_after and word in simple_statement_keywords and not re.match(r"[ \t]*=(?!=)", after[len(word_after):]):
+        message = statement_in_expression_message(original, len(before_word), word)
+        if message is not None:
+            return message
     if word_after and word in non_expr_keywords and name_position_re.search(before_word):
         if re.search(r"(?:->|=>)[ \t]*\Z", before_word) and word not in ("if", "in", "is", "and", "or", "else", "for", "as"):
             return ("'" + word + "' starts a statement, so it needs a statement lambda ('def (args) => ...')", False)
@@ -2523,6 +2642,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("use 'for i in range(start, stop):' instead of a C-style 'for (...; ...; ...)' loop", False)
     if brace_block_re.match(line_code):
         return ("blocks start with ':' and are indented, rather than being in '{...}'", False)
+    brace_match = one_line_brace_block_re.match(line_code)
+    if brace_match:
+        body = brace_match.group(2)
+        return (
+            "blocks start with ':' and are indented, rather than being in '{...}'",
+            False,
+            (line_code[brace_match.start(1):], ": " + body) if body and "{" not in body else None,
+        )
     continuation_match = same_line_continuation_re.match(line_code)
     if continuation_match:
         return ("'" + continuation_match.group(1) + "' has to start a new line, at the same indentation as the block it continues", False)
