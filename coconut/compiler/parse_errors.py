@@ -25,6 +25,7 @@ from coconut.root import *  # NOQA
 
 import re
 import difflib
+import unicodedata
 
 from coconut.constants import (
     openindent,
@@ -32,6 +33,7 @@ from coconut.constants import (
     strwrapper,
     unwrapper,
     reserved_vars,
+    reserved_compiler_symbols,
 )
 from coconut.compiler.util import lineno
 
@@ -43,6 +45,29 @@ indent_chars = openindent + closeindent
 
 # a comment hold at the end of a line
 comment_hold_re = re.compile(r"[ \t]*#\d+" + unwrapper + r"[ \t]*\Z")
+
+# the non-ASCII characters that Coconut's grammar parses (as alternatives to operators, like '\u2192' for '->', or to explain
+#  them, like curly quotes), and the compiler's own markers, which aren't invalid characters in its processed source
+grammar_unicode_chars = (
+    "\xa6\xab\xac\xbb\xd7\xf7\u037e\u03bb\u2018\u2019\u201c\u201d\u2026\u207b\u2191\u2192\u21a4\u21a6\u21d2\u2218\u2229\u222a"
+    + "\u2260\u2264\u2265\u2286\u2287\u228a\u228b\u23e8"
+    + "".join(sym for sym in reserved_compiler_symbols if len(sym) == 1)
+)
+
+
+def invalid_char_message(char):
+    """Get the message for the character char, which can't be in Coconut code outside of strings and comments, as in a
+    symbol or non-breaking space pasted from elsewhere, or None if it can be (or might be part of a name)."""
+    if ord(char) < 128 or char in grammar_unicode_chars:
+        return None
+    category = unicodedata.category(char)
+    # (letters, digits, and combining marks can be in names)
+    if category[0] in "LNM" or category == "Pc":
+        return None
+    if category[0] in "ZC":
+        return "invalid non-printable character U+%04X" % (ord(char),)
+    return "invalid character '%s' (U+%04X)" % (char, ord(char))
+
 
 # operators that need an expression after them (longest first, so the longest match wins)
 operand_ops = tuple(sorted((
@@ -1517,6 +1542,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     stripped_before = before.rstrip(" \t\x0c")
     stripped_after = after.lstrip(" \t\x0c")
 
+    # a character that can't be in code at all, as in a symbol or non-breaking space pasted from elsewhere
+    if stripped_after:
+        char_message = invalid_char_message(stripped_after[0])
+        if char_message is not None:
+            return (char_message, endpoint + len(after) - len(stripped_after))
+
     # a keyword typed twice, as in 'from from typing import List' or 'assert assert x' (except 'not', since 'not not x'
     #  is fine)
     doubled_match = doubled_keyword_re.search(strip_comment(full_line))
@@ -1854,7 +1885,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     stripped_line = strip_line(full_line)
     if (
         re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
-        or re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*\[", stripped_line)
+        or re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*[\[:]", stripped_line)
         or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
     ):
         return ("expected a function name after 'def'", False)

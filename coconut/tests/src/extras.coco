@@ -798,8 +798,17 @@ duplicate type parameter 'T' (line 1)
         ("yield def empty_it():\npass", "expected an indented block after 'def' on line 1"),
         ("ys = (xs map$(x => x + 1) |> list)", "expected ',' or an operator between 'xs' and 'map$(...)'"),
         ("users = [\n    (id=1, =\"Alice\"),\n]", "expected a name before '=' (line 2)"),
+        ("def:\n    pass", "expected a function name after 'def' (line 1)"),
+        ("x = \u2603", "invalid character '\u2603' (U+2603)"),
+        ("x = a \u2013 b", "invalid character '\u2013' (U+2013)"),
+        ("x = 1\u00a0+ 2", "invalid non-printable character U+00A0"),
+        ("if x:\n\u00a0\u00a0\u00a0 pass", "invalid non-printable character U+00A0 (line 2)"),
+        ("y = [1, 2\u3001 3]", "invalid character '\u3001' (U+3001)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
+    # (the compiler's own markers in code are parse errors, not crashes)
+    for bad_code in ("def:0", "x \u24d8 y", "x = 1 \u24d8", "\u22ee"):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError)
     # parse errors in statements that span lines point at the line parsing failed on
     for bad_code, expected_ln in (
         ("match x:\n    case a b c:\n        pass", 2),

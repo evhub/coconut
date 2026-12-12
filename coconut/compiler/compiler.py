@@ -1265,14 +1265,22 @@ class Compiler(Grammar, CompilerSettings):
     def reformat(self, snip, ignore_errors, **kwargs):
         """Post process a preprocessed snippet."""
         with noop_ctx() if ignore_errors else self.complain_on_err():
-            return self.apply_procs(
-                self.reformatprocs,
-                snip,
-                reformatting=True,
-                log=False,
-                ignore_errors=ignore_errors,
-                **kwargs  # no comma for py2
-            )
+            try:
+                return self.apply_procs(
+                    self.reformatprocs,
+                    snip,
+                    reformatting=True,
+                    log=False,
+                    ignore_errors=ignore_errors,
+                    **kwargs  # no comma for py2
+                )
+            except Exception:
+                if not ignore_errors:
+                    raise
+                # (source code being shown, as in an error message, can have what look like the markers for deferred
+                #  code in it, as in a line that starts with 'def:', so show it without processing those)
+                logger.log_exc()
+                return self.reformat_post_deferred_code_proc(snip)
         return snip
 
     def reformat_locs(self, snip, loc, endpt=None, endpt_after_text=False, **kwargs):
@@ -1723,13 +1731,8 @@ class Compiler(Grammar, CompilerSettings):
             if diagnosis is not None:
                 message, diagnosis_loc, diagnosis_suggestion = diagnosis
                 if diagnosis_suggestion is not None:
-                    # (keeping any spaces at the start, as in ' ->', which reformatting drops; and leaving out a
-                    #  suggestion that can't be reformatted, rather than failing to report the error)
-                    try:
-                        suggestion = tuple(text[:len(text) - len(text.lstrip(" \t"))] + self.reformat(text, ignore_errors=True) for text in diagnosis_suggestion)
-                    except Exception:
-                        logger.log_exc()
-                        suggestion = None
+                    # (keeping any spaces at the start, as in ' ->', which reformatting drops)
+                    suggestion = tuple(text[:len(text) - len(text.lstrip(" \t"))] + self.reformat(text, ignore_errors=True) for text in diagnosis_suggestion)
                 include_causes = False
                 # point at the line the error is about
                 if diagnosis_loc is not None:
@@ -4048,7 +4051,7 @@ else:
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
 
             # look for deferred errors
-            while errwrapper in raw_line:
+            while errwrapper in raw_line and unwrapper in raw_line.split(errwrapper, 1)[1]:
                 pre_err_line, err_line = raw_line.split(errwrapper, 1)
                 err_ref, post_err_line = err_line.split(unwrapper, 1)
                 if not ignore_errors:
