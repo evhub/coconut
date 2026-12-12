@@ -21,6 +21,8 @@ indented block, a binary operator with nothing after it, or an operator from ano
 # IMPORTS:
 # -----------------------------------------------------------------------------------------------------------------------
 
+from __future__ import print_function, absolute_import, unicode_literals, division
+
 from coconut.root import *  # NOQA
 
 import re
