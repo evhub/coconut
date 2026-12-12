@@ -191,11 +191,12 @@ def _coconut_name_to_pickle_by(obj):
         found = _coconut.getattr(found, attr, None)
     return _coconut_py_str(name) if found is obj else None{COMMENT.reduce_must_return_a_native_str_on_py2_rather_than_unicode}
 def _coconut_update_wrapper(wrapper, func):
-    """functools.update_wrapper, except that the attributes of a class (which include its methods) aren't copied."""
+    """functools.update_wrapper, except that the attributes of a class (which include its methods) aren't copied, and __wrapped__ is set on Python 2 too."""
     try:
         _coconut.functools.update_wrapper(wrapper, func, updated=() if _coconut.isinstance(func, _coconut_type) else _coconut.functools.WRAPPER_UPDATES)
     except _coconut.AttributeError:{COMMENT.on_py2_update_wrapper_requires_func_to_have_all_the_attributes}
         pass
+    wrapper.__wrapped__ = func{COMMENT.py2_update_wrapper_doesnt_set_wrapped}
 def _coconut_get_base_module(obj):
     return obj.__class__.__module__.split(".", 1)[0]
 def _coconut_xarray_to_pandas(obj):
