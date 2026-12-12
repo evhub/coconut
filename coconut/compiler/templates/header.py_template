@@ -249,6 +249,16 @@ class MatchError(_coconut_baseclass, Exception):
 _coconut_cached_MatchError = None if _coconut_cached__coconut__ is None else getattr(_coconut_cached__coconut__, "MatchError", None)
 if _coconut_cached_MatchError is not None:{patch_cached_MatchError}
     MatchError = _coconut_cached_MatchError
+class _coconut_base_FunctionMatchError(MatchError):
+    """Base class for the MatchErrors that the patterns of an addpattern function raise when they don't match.
+
+    Each pattern that doesn't match raises one, so these skip MatchError.__init__ (which would make every
+    one of them slower to raise) and only fill in .pattern and .value from .args when they're needed."""
+    __init__ = _coconut.Exception.__init__
+    def __getattr__(self, name):
+        if name in ("pattern", "value", "_message"):
+            {_coconut_}MatchError.__init__(self, *self.args[:2])
+        return _coconut.object.__getattribute__(self, name)
 class _coconut_tail_call(_coconut_baseclass):
     __slots__ = ("func", "args", "kwargs")
     def __init__(self, _coconut_func, *args, **kwargs):
@@ -2408,7 +2418,7 @@ def _coconut_get_function_match_error():
 class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_allow_func_attrs}
     _coconut_is_match = True
     def __init__(self, *funcs):
-        self.FunctionMatchError = _coconut_type({py_str_MatchError}, ({_coconut_}MatchError,), {empty_py_dict})
+        self.FunctionMatchError = _coconut_type({py_str_MatchError}, (_coconut_base_FunctionMatchError,), {empty_py_dict})
         self.patterns = []
         self.__doc__ = None
         self.__name__ = None

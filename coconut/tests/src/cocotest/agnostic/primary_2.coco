@@ -1724,4 +1724,24 @@ cd' == b"abcd"
         assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type {type(no_len_obj).__name__!r} has no len()")
     assert map(abs, iter([-1, -2])) |> list == [1, 2]
 
+    # the MatchErrors that addpattern functions' patterns raise skip MatchError.__init__ but still work like MatchErrors
+    match def fme_f(0) = "zero"
+    addpattern def fme_f(int(x)) = "int"
+    assert fme_f(0) == "zero" and fme_f(3) == "int"
+    assert_raises(-> fme_f("a"), MatchError, err_has="pattern-matching failed for 'addpattern def fme_f(int(x)) = \"int\"' in ('a',)")
+    FME: type[MatchError] = getattr(fme_f, "FunctionMatchError")
+    fme = FME("def fme_f(0)", (5,))
+    assert isinstance(fme, MatchError)
+    assert fme.pattern == "def fme_f(0)" and fme.value == (5,)
+    assert str(fme) == "pattern-matching failed for 'def fme_f(0)' in (5,)" == fme.message
+    assert "pattern-matching failed" in repr(fme)
+    assert FME("p", (1,)) == FME("p", (1,)) and hash(FME("p", (1,))) == hash(FME("p", (1,)))
+    fme.pattern = "q"
+    assert fme.pattern == "q"
+    assert_raises(-> getattr(FME("p", (1,)), "not_an_attr"), AttributeError, err_has="not_an_attr")
+    match def fme_g(x if fme_f(x) == "int") = "g int"
+    addpattern def fme_g(x) = "g other"
+    assert fme_g(3) == "g int" and fme_g(0) == "g other"
+    assert_raises(-> fme_g("a"), MatchError, err_has="fme_f(int(x))")  # the guard's own MatchError isn't mistaken for the pattern not matching
+
     return True
