@@ -3236,6 +3236,15 @@ def async_map(
     ...
 
 
+# (dict literals compile to _coconut_mk_dict(((k, v), ...)) and dict comprehensions to
+#  _coconut_mk_dict(_coconut.iter(((k, v) for ...))) when compiling for Python 3.8 or earlier, which this types
+#  as type checkers type dict displays, e.g. {"a": 1} as dict[str, int], rather than as the dict(...) call that
+#  it is at runtime, which Pyright types as dict[Literal['a'], Literal[1]])
+@_t.overload
+def _coconut_mk_dict(items: _t.Tuple[_t.Tuple[_T, _U], ...], /) -> _t.Dict[_T, _U]: ...
+@_t.overload
+def _coconut_mk_dict(items: _t.Iterable[_t.Tuple[_T, _U]], /) -> _t.Dict[_T, _U]: ...
+
 # the compiler passes the class that type checkers should see an anonymous namedtuple as (a generic NamedTuple class
 #  with its fields; see anon_namedtuple_types_code in the compiler) as _coconut_type, which gets its type parameters
 #  from the types of the values of the fields

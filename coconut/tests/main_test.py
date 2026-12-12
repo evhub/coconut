@@ -805,6 +805,22 @@ bd: int = (range ..> filter$((.%2) ..> (.==0)) ..> sum)(0, 5)
 be: List[str] = (filter$(len) ..> list)(["a"])
 '''
 
+pyright_dict_literals_snip = '''
+from typing import Dict
+counts = {"a": 1}
+counts["b"] = 2
+counts["a"] += 1
+zeros = {k: 0 for k in ("x", "y")}
+zeros["z"] = 1
+merged = {**counts, "c": 3}
+merged["d"] = 4
+nested = {"p": {"q": 1}}
+nested["r"] = {"s": 2}
+counts[1] = 2  # ERR
+wrong: Dict[str, int] = {"a": "b"}  # ERR
+wrong_comp: Dict[str, int] = {k: "v" for k in "ab"}  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -1988,6 +2004,26 @@ class TestShell(unittest.TestCase):
                 # an error in a statement lambda's body is only shown once (type checkers see the lambda, not the def)
                 error_msgs = re.findall(r"sections_test\.coco:[0-9]+: error:.*", output)
                 assert len(error_msgs) == len(set(error_msgs)), output
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_dict_literals(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "dict_literals_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_dict_literals_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_dict_literals_snip.splitlines()) if "# ERR" in line)
+                # (dict displays compile to calls below 3.9, which Pyright would otherwise type with the literal types
+                #  of their keys and values, e.g. {"a": 1} as dict[Literal['a'], Literal[1]])
+                for target_args in ([], ["--target", "3.8"], ["--target", "sys"]):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", pyright_coco, "--force", "--no-cache", "--pyright"] + target_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(r"dict_literals_test\.coco:([0-9]+): error:", output))
+                    assert error_lines == expected_errors, (target_args, error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(pyright_dir)
 

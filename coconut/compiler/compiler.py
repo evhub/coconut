@@ -6950,11 +6950,13 @@ raise {raise_from_var}
         err = self.check_nested_async_comp(original, loc, key + ": " + val, comp)
         if err is not None:
             return err
-        # on < 3.9 have to use _coconut.dict since it's different than py_dict
+        # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
+        #  at runtime, and the _coconut.iter, which doesn't do anything to a generator, since otherwise Pyright
+        #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
         if self.target_info >= (3, 9):
             return "{" + key + ": " + val + " " + comp + "}"
         else:
-            return "_coconut.dict(((" + key + "), (" + val + ")) " + comp + ")"
+            return "_coconut_mk_dict(_coconut.iter(((" + key + "), (" + val + ")) " + comp + "))"
 
     def unpack_comp_expr_handle(self, loc, tokens):
         """Process PEP 798 iterable unpacking in list/set/generator comprehensions."""
@@ -8798,11 +8800,13 @@ __annotations__["{name}"] = {annotation}
 
     def make_dict(self, tok_grp):
         """Construct a dictionary literal out of the given group."""
-        # on < 3.9 have to use _coconut.dict since it's different than py_dict
+        # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
+        #  at runtime, but which type checkers see as giving the type of a dict literal, rather than of a call to dict,
+        #  which Pyright would type as, e.g., dict[Literal['a'], Literal[1]] for {"a": 1})
         if self.target_info >= (3, 9):
             return "{" + join_dict_group(tok_grp) + "}"
         else:
-            return "_coconut.dict((" + join_dict_group(tok_grp, as_tuples=True) + "))"
+            return "_coconut_mk_dict((" + join_dict_group(tok_grp, as_tuples=True) + "))"
 
     def dict_literal_handle(self, tokens):
         """Handle {**d1, **d2}."""
