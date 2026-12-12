@@ -1650,8 +1650,9 @@ class TestShell(unittest.TestCase):
     def test_traceback_lines(self):
         # tracebacks from code that's run without being written to a file should still show its lines (#314)
         traceback_snip = "def f(x) =\n    1 / x\nf(0)"
+        #  along with the Coconut source that each line came from
         # (an error in -c code should also make the exit code 1, as with python -c)
-        for expected in ('File "<coconut -c>"', "return 1 / x"):
+        for expected in ('File "<coconut -c>"', "return 1 / x", 'compiled from "<coconut -c>", line 2:', "      1 / x"):
             call(
                 ["coconut", "-c", traceback_snip],
                 check_errors=False,
@@ -1664,7 +1665,7 @@ class TestShell(unittest.TestCase):
             temp_file = os.path.join(temp_dir, "traceback_test.coco")
             with univ_open(temp_file, "w") as opened:
                 opened.write(traceback_snip + "\n")
-            for expected in ("traceback_test.coco>\", line ", "return 1 / x"):
+            for expected in ("traceback_test.coco>\", line ", "return 1 / x", 'traceback_test.coco", line 2:', "      1 / x"):
                 call(
                     ["coconut", temp_file, "--no-write", "--run"],
                     check_errors=False,
@@ -1673,6 +1674,22 @@ class TestShell(unittest.TestCase):
                     assert_output_only_at_end=False,
                 )
             assert "traceback_test.py" not in os.listdir(temp_dir)
+            # tracebacks from compiled files show the Coconut source too, even when compiled into another directory,
+            #  in any program that imports coconut.api
+            dest_dir = os.path.join(temp_dir, "dest")
+            call_coconut([temp_file, dest_dir, "--force"])
+            dest_file = os.path.join(dest_dir, "traceback_test.py")
+            with univ_open(dest_file, "r") as opened:
+                assert "compiled from ../traceback_test.coco by" in opened.read(1024)
+            run_dest_file = "import coconut.api, runpy; runpy.run_path(" + repr(dest_file) + ", run_name='__main__')"
+            for expected in ("traceback_test.py\", line ", "return 1 / x", 'compiled from "' + temp_file + '", line 2:', "      1 / x", 'compiled from "' + temp_file + '", line 3:', "      f(0)"):
+                call_python(
+                    ["-c", run_dest_file],
+                    check_errors=False,
+                    expect_retcode=1,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
         finally:
             shutil.rmtree(temp_dir)
 

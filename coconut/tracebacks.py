@@ -1,0 +1,261 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Claude
+License: Apache 2.0
+Description: Show the Coconut source code that compiled code came from in tracebacks.
+
+Each line of compiled Coconut code ends in a comment giving the line of the Coconut source that it came from
+(e.g. #5 (line in Coconut source)), and the header of a compiled file gives the path to its source (relative
+to the compiled file), so under each frame of compiled Coconut code, tracebacks show where in the Coconut source
+it came from, and that line of the Coconut source, e.g.:
+
+  File "/path/to/demo.py", line 4487, in main
+    (print)((list)((starmap)(safe_div, pairs)))  #5 (line in Coconut source)
+    compiled from "/path/to/demo.coco", line 5:
+      pairs |> starmap$(safe_div) |> list |> print
+
+Importing coconut.api turns this on (see use_coconut_tracebacks).
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import os
+import re
+import sys
+import linecache
+import traceback
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# how many lines at the start of a compiled file to look through for its header comments
+header_comment_lines = 10
+
+compiled_with_coconut_regex = re.compile(r"^# Compiled with Coconut version ")
+compiled_from_source_regex = re.compile(r"^# This file was compiled from (.+?) by the Coconut compiler;")
+
+# the comment at the end of a line of compiled code giving the line of the Coconut source it came from,
+#  which comes after any other comments on the line, and with --keep-lines also gives that line itself
+line_number_comment_regex = re.compile(r"#(\d+) \(line in Coconut source\)\s*$")
+keep_lines_comment_regex = re.compile(r"\s#(\d+): (.*?)\s*$")
+
+frame_line_regex = re.compile(r'^  File "(.*)", line (\d+)')
+
+source_indent = " " * 4
+
+# -----------------------------------------------------------------------------------------------------------------------
+# UTILITIES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def to_text(s):
+    """Convert a native string (bytes on Python 2) to text."""
+    if isinstance(s, py_bytes):
+        return s.decode("utf-8", "replace")
+    return s
+
+
+def to_native(s):
+    """Convert text to a native string (bytes on Python 2), as the traceback module uses."""
+    if PY2:
+        return s.encode("utf-8")
+    return s
+
+
+def getline(filename, lineno):
+    """Get the given line of the given file (as text, or "" if there isn't one)."""
+    return to_text(linecache.getline(filename, lineno))
+
+# -----------------------------------------------------------------------------------------------------------------------
+# SOURCES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# filename that compiled code was run under (that isn't a file, e.g. "<coconut -c>") -> (name to show for its source, its source's lines)
+unwritten_sources = {}
+
+
+def register_coconut_source(compiled_filename, source=None, source_path=None):
+    """Register the Coconut source that the compiled code run under compiled_filename (which isn't a compiled file,
+    e.g. "<coconut -c>", which should also have its compiled code registered with linecache) was compiled from:
+    either the source code itself, or the path to the file it's in (or both)."""
+    if source is None:
+        source_lines = None
+    else:
+        source_lines = to_text(source).splitlines()
+    unwritten_sources[to_text(compiled_filename)] = (to_text(compiled_filename if source_path is None else source_path), source_lines)
+
+
+def get_compiled_file_source(filename):
+    """Get the path to the Coconut source of the given compiled file, "" if it's a compiled file whose source isn't known,
+    or None if it isn't a compiled Coconut file."""
+    is_compiled = False
+    for ln in range(1, header_comment_lines + 1):
+        line = getline(filename, ln)
+        if compiled_with_coconut_regex.match(line):
+            is_compiled = True
+            continue
+        match = compiled_from_source_regex.match(line)
+        if match:
+            rel_source_path = match.group(1)
+            return os.path.normpath(os.path.join(os.path.dirname(filename), *rel_source_path.split("/")))
+    return "" if is_compiled else None
+
+
+def get_coconut_source_line(filename, lineno):
+    """Get (path or name of the Coconut source, line number in it, that line of it or None) for where the given line of
+    compiled code came from in the Coconut source, or None if it isn't a line of compiled Coconut code."""
+    compiled_line = getline(filename, lineno)
+    if not compiled_line:
+        return None
+    kept_line = None
+    match = line_number_comment_regex.search(compiled_line)
+    if match is None:
+        match = keep_lines_comment_regex.search(compiled_line)
+        if match is None:
+            return None
+        kept_line = match.group(2).strip() or None
+    source_ln = int(match.group(1))
+
+    source_lines = None
+    if filename in unwritten_sources:
+        source_name, source_lines = unwritten_sources[filename]
+    else:
+        source_name = get_compiled_file_source(filename)
+        if source_name is None:
+            return None
+
+    source_line = None
+    if source_lines is not None:
+        if 1 <= source_ln <= len(source_lines):
+            source_line = source_lines[source_ln - 1]
+    elif source_name:
+        source_line = getline(source_name, source_ln)
+    if source_line is not None:
+        source_line = source_line.strip() or None
+    if source_line is None:
+        source_line = kept_line
+    return source_name, source_ln, source_line
+
+
+def coconut_source_lines_for(filename, lineno):
+    """Get the lines to show under the given frame of a traceback giving where in the Coconut source it came from
+    (or "" if it isn't a frame of compiled Coconut code)."""
+    try:
+        filename = to_text(filename)
+        source_info = get_coconut_source_line(filename, lineno)
+        if source_info is None:
+            return ""
+        source_name, source_ln, source_line = source_info
+        if source_name:
+            out = source_indent + 'compiled from "' + source_name + '", line ' + str(source_ln)
+        else:
+            out = source_indent + "compiled from line " + str(source_ln) + " of the Coconut source"
+        if source_line is not None:
+            out += ":\n" + source_indent + "  " + to_text(source_line)
+        return to_native(out + "\n")
+    except Exception:
+        # (showing a traceback should never fail because of this)
+        return ""
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# HOOKS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# the functions that use_coconut_tracebacks replaced (or None while it's off)
+original_functions = None
+
+
+def add_coconut_source_lines(formatted_frames):
+    """Add where in the Coconut source each of the given frames formatted by the traceback module came from."""
+    out = []
+    for frame_str in formatted_frames:
+        match = frame_line_regex.match(frame_str)
+        if match is not None:
+            frame_str += coconut_source_lines_for(match.group(1), int(match.group(2)))
+        out.append(frame_str)
+    return out
+
+
+def format_frame_summary(self, frame_summary, *args, **kwargs):
+    """StackSummary.format_frame_summary that also shows where in the Coconut source the frame came from."""
+    out = original_functions["format_frame_summary"](self, frame_summary, *args, **kwargs)
+    if out is not None and frame_summary.lineno is not None:
+        out += coconut_source_lines_for(frame_summary.filename, frame_summary.lineno)
+    return out
+
+
+def format_stack_summary(self, *args, **kwargs):
+    """StackSummary.format that also shows where in the Coconut source each frame came from."""
+    return add_coconut_source_lines(original_functions["format"](self, *args, **kwargs))
+
+
+def format_list(extracted_list):
+    """traceback.format_list that also shows where in the Coconut source each frame came from."""
+    return add_coconut_source_lines(original_functions["format_list"](extracted_list))
+
+
+def print_tb(tb, limit=None, file=None):
+    """traceback.print_tb that also shows where in the Coconut source each frame came from."""
+    if file is None:
+        file = sys.stderr
+    for frame_str in traceback.format_tb(tb, limit):
+        file.write(frame_str)
+
+
+def coconut_excepthook(exc_type, exc_value, exc_tb):
+    """sys.excepthook that prints tracebacks with the traceback module, so they show where in the Coconut source each frame came from
+    (which Python's own sys.excepthook only does on Python 3.13+)."""
+    traceback.print_exception(exc_type, exc_value, exc_tb)
+
+
+def use_coconut_tracebacks(on=True):
+    """Make tracebacks show, under each frame of compiled Coconut code, where in the Coconut source it came from (or stop doing so)."""
+    global original_functions
+    if on:
+        if original_functions is not None:
+            return
+        original_functions = {}
+        StackSummary = getattr(traceback, "StackSummary", None)
+        if StackSummary is not None and hasattr(StackSummary, "format_frame_summary"):  # Python 3.11+
+            original_functions["format_frame_summary"] = StackSummary.format_frame_summary
+            StackSummary.format_frame_summary = format_frame_summary
+        elif StackSummary is not None:  # Python 3.5-3.10
+            original_functions["format"] = StackSummary.format
+            StackSummary.format = format_stack_summary
+        else:  # Python 2 (where traceback.print_tb doesn't use traceback.format_list)
+            original_functions["format_list"] = traceback.format_list
+            traceback.format_list = format_list
+            original_functions["print_tb"] = traceback.print_tb
+            traceback.print_tb = print_tb
+        # (Python's own sys.excepthook only uses the traceback module on Python 3.13+, so we replace it
+        #  below that, unless something else has replaced it already)
+        if sys.version_info < (3, 13) and sys.excepthook is sys.__excepthook__:
+            original_functions["excepthook"] = sys.excepthook
+            sys.excepthook = coconut_excepthook
+    else:
+        if original_functions is None:
+            return
+        StackSummary = getattr(traceback, "StackSummary", None)
+        for name, func in original_functions.items():
+            if name == "excepthook":
+                if sys.excepthook is coconut_excepthook:
+                    sys.excepthook = func
+            elif name in ("format_frame_summary", "format"):
+                setattr(StackSummary, name, func)
+            else:
+                setattr(traceback, name, func)
+        original_functions = None

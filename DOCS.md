@@ -264,7 +264,27 @@ which will quietly compile and run `<source>`, passing any additional arguments 
 
 On Python 3.4+, `coconut-run` will use a `__coconut_cache__` directory to cache the compiled Python. Note that `__coconut_cache__` will always be removed from `__file__`.
 
-Tracebacks from code that Coconut runs without writing it to a file still show each line of the compiled Python that raised, as they would if the compiled Python had been written to a file. That includes a source file run with `--run --no-write`, code passed with `-c` or piped in, and code entered at the interpreter, whose lines are shown under the filenames `<compiled from <source>>`, `<coconut -c>`, `<stdin>`, and `<coconut-input-N>`, respectively. Unless `--no-line-numbers` is passed, each of those lines ends in a `#N (line in Coconut source)` comment giving the line in the Coconut source that it came from. As with `python -c`, an uncaught exception in code passed with `-c` or piped in also makes Coconut's exit status 1 (after running the interpreter, if `--interact` is passed).
+Tracebacks from code that Coconut runs without writing it to a file still show each line of the compiled Python that raised, as they would if the compiled Python had been written to a file. That includes a source file run with `--run --no-write`, code passed with `-c` or piped in, and code entered at the interpreter, whose lines are shown under the filenames `<compiled from <source>>`, `<coconut -c>`, `<stdin>`, and `<coconut-input-N>`, respectively. Unless `--no-line-numbers` is passed, each of those lines ends in a `#N (line in Coconut source)` comment giving the line in the Coconut source that it came from, and, as for all [compiled Coconut code](#tracebacks), that line of the Coconut source is shown under it. As with `python -c`, an uncaught exception in code passed with `-c` or piped in also makes Coconut's exit status 1 (after running the interpreter, if `--interact` is passed).
+
+#### Tracebacks
+
+Whenever [`coconut.api`](#coconut-api) has been imported, which includes running code with the `coconut` command or `coconut-run`, using [automatic compilation](#automatic-compilation), and anything run after `coconut --site-install`, tracebacks show where in the Coconut source each line of compiled Coconut code in them came from, and that line of the Coconut source, under the usual file, line number, and line of the compiled Python. For example:
+```
+Traceback (most recent call last):
+  File "/path/to/demo.py", line 4488, in <module>
+    (print)((list)((starmap)(safe_div, pairs)))  #5 (line in Coconut source)
+    compiled from "/path/to/demo.coco", line 5:
+      pairs |> starmap$(safe_div) |> list |> print
+  File "/path/to/demo.py", line 4483, in safe_div
+    return a / b  #1 (line in Coconut source)
+    compiled from "/path/to/demo.coco", line 1:
+      def safe_div(a, b) = a / b
+ZeroDivisionError: division by zero
+```
+
+To find where each line came from, Coconut uses the `#N (line in Coconut source)` comments that it adds to compiled code unless `--no-line-numbers` is passed, along with the path to the Coconut source that the header of each compiled file gives. That path is relative to the compiled file, so it still works if the Coconut source and the compiled code are moved together. If the Coconut source can't be found, the line from the comment that `--keep-lines` adds is shown instead, if there is one.
+
+Below Python 3.13, where Python's own `sys.excepthook` doesn't use the `traceback` module, importing `coconut.api` also replaces `sys.excepthook`, unless something else already has. To turn all of this off, call [`coconut.api.use_coconut_tracebacks(False)`](#use_coconut_tracebacks).
 
 #### Running Modules
 
@@ -6074,6 +6094,12 @@ If _use\_cache\_dir_ is passed, it will turn on or off the usage of a `__coconut
 **coconut.api.use_coconut_breakpoint**(_on_=`True`)
 
 Switches the [`breakpoint` built-in](https://www.python.org/dev/peps/pep-0553/) which Coconut makes universally available to use [`coconut.embed`](#coconutembed) instead of [`pdb.set_trace`](https://docs.python.org/3/library/pdb.html#pdb.set_trace) (or undoes that switch if `on=False`). This function is called automatically when `coconut.api` is imported.
+
+#### `use_coconut_tracebacks`
+
+**coconut.api.use_coconut_tracebacks**(_on_=`True`)
+
+Makes tracebacks show, under each line of compiled Coconut code in them, where in the Coconut source it came from (or undoes that if `on=False`), as described in [Tracebacks](#tracebacks). This works by patching the [`traceback`](https://docs.python.org/3/library/traceback.html) module, and below Python 3.13 also `sys.excepthook` if nothing else has replaced it. This function is called automatically when `coconut.api` is imported.
 
 #### `find_packages` and `find_and_compile_packages`
 

@@ -46,6 +46,7 @@ from coconut.exceptions import (
     CoconutSyntaxError,
     CoconutInternalException,
 )
+from coconut.tracebacks import register_coconut_source
 from coconut.terminal import (
     logger,
     format_error,
@@ -546,7 +547,7 @@ class Command(object):
 
             # handle extra cli tasks
             if args.code is not None:
-                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True)
+                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True, source=args.code)
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
@@ -556,7 +557,7 @@ class Command(object):
                 logger.log("Reading piped input from stdin...")
                 read_stdin = sys.stdin.read()
                 if read_stdin:
-                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True)
+                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True, source=read_stdin)
                     got_stdin = True
             if args.interact or (
                 interact and not (
@@ -851,7 +852,7 @@ class Command(object):
                     if destpath is None:
                         # run under a filename so that tracebacks show the compiled lines,
                         #  just as they would if the compiled file had been written
-                        self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">")
+                        self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">", source_path=os.path.abspath(codepath))
                     else:
                         self.execute_file(destpath, argv_source_path=codepath)
                 if callback is not None:
@@ -859,6 +860,7 @@ class Command(object):
 
             parse_kwargs = dict(
                 codepath=codepath,
+                destpath=destpath,
                 use_cache=self.use_cache,
             )
             if package is True:
@@ -1080,7 +1082,7 @@ class Command(object):
                     compiled = self.handle_input(code)
                     if compiled:
                         num_inputs += 1
-                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs))
+                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs), source=code)
             except KeyboardInterrupt:
                 logger.printerr("\nKeyboardInterrupt")
 
@@ -1135,12 +1137,17 @@ class Command(object):
             logger.print_exc()
         return None
 
-    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None, register_errors=False):
+    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None, register_errors=False, source=None, source_path=None):
         """Execute compiled code.
 
-        If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1."""
+        If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1.
+        The Coconut source the code was compiled from (or the path to it), if given with a filename,
+        lets tracebacks show the Coconut source that each line of the code came from."""
         self.check_runner()
         if compiled is not None:
+
+            if filename is not None and (source is not None or source_path is not None):
+                register_coconut_source(filename, source=source, source_path=source_path)
 
             if allow_show and self.display:
                 logger.print(compiled)

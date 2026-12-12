@@ -32,6 +32,7 @@ except ImportError:
 from coconut.root import _coconut_exec
 from coconut.util import override
 from coconut.integrations import embed
+from coconut.tracebacks import use_coconut_tracebacks  # NOQA
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
 from coconut.compiler.util import (
@@ -217,6 +218,14 @@ def use_coconut_breakpoint(on=True):
 
 
 use_coconut_breakpoint()
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# TRACEBACKS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# (use_coconut_tracebacks, from coconut.tracebacks, makes tracebacks show where in the Coconut source each frame of compiled code came from)
+use_coconut_tracebacks()
 
 
 # -----------------------------------------------------------------------------------------------------------------------

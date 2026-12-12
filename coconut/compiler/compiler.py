@@ -633,6 +633,18 @@ def dedent_d_string(text, loc, placeholder=None):
     return "\n".join(result_lines)
 
 
+def get_source_path_from(codepath, destpath):
+    """Get the path to the Coconut source codepath from the directory of the compiled file destpath, with / as the separator
+    (or None if either isn't given or there isn't one, e.g. when they're on different drives on Windows)."""
+    if codepath is None or destpath is None:
+        return None
+    try:
+        source_path = os.path.relpath(os.path.abspath(codepath), os.path.dirname(os.path.abspath(destpath)))
+    except ValueError:
+        return None
+    return source_path.replace(os.sep, "/")
+
+
 def get_cache_path(codepath):
     """Get the cache filename to use for the given codepath."""
     code_dir, code_fname = os.path.split(codepath)
@@ -829,6 +841,7 @@ class Compiler(Grammar, pickleable_obj):
         IMPORTANT: When adding anything here, consider whether it should also be added to inner_environment.
         """
         self.filename = filename
+        self.header_source_path = None
         self.outer_ln = None
         self.indchar = None
         self.comments = defaultdict(dictset)
@@ -2488,8 +2501,12 @@ class Compiler(Grammar, pickleable_obj):
         keep_state=False,
         codepath=None,
         use_cache=None,
+        destpath=None,
     ):
-        """Use the parser to parse the inputstring with appropriate setup and teardown."""
+        """Use the parser to parse the inputstring with appropriate setup and teardown.
+
+        If codepath and destpath are given, the header says where the source is relative to the compiled file
+        (which tracebacks use to show the Coconut source that each line of compiled code came from)."""
         # (as in Python, a UTF-8 byte order mark at the start of the code is ignored)
         if inputstring.startswith(byte_order_mark):
             inputstring = inputstring[len(byte_order_mark):]
@@ -2497,6 +2514,7 @@ class Compiler(Grammar, pickleable_obj):
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
         with self.parsing(keep_state, codepath), self.using_file_directives(inputstring, codepath):
+            self.header_source_path = get_source_path_from(codepath, destpath)
             if streamline:
                 self.streamline(parser, inputstring)
             # unpickling must happen after streamlining and must occur in the
@@ -4183,10 +4201,11 @@ else:
     def header_proc(self, inputstring, header="file", initial="initial", use_hash=None, **kwargs):
         """Add the header."""
         pre_header = self.getheader(initial, use_hash=use_hash, polish=False)
-        if self.filename is not None:
+        source = self.header_source_path or self.filename
+        if source is not None:
             pre_header = pre_header.replace(
                 generated_file_comment,
-                generated_file_from_source_comment.format(source=self.filename),
+                generated_file_from_source_comment.format(source=source),
                 1,
             )
         main_header = self.getheader(header, polish=False)
