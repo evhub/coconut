@@ -36,6 +36,7 @@ import re
 import sys
 import linecache
 import traceback
+import threading
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -222,6 +223,40 @@ def coconut_excepthook(exc_type, exc_value, exc_tb):
     traceback.print_exception(exc_type, exc_value, exc_tb)
 
 
+def coconut_thread_excepthook(args):
+    """threading.excepthook that prints tracebacks with the traceback module, so they show where in the Coconut source each frame came from
+    (which Python's own threading.excepthook only does on Python 3.13+). Otherwise the same as Python's own."""
+    if args.exc_type is SystemExit:
+        return
+    if sys.stderr is not None:
+        stderr = sys.stderr
+    elif args.thread is not None:
+        stderr = getattr(args.thread, "_stderr", None)
+        if stderr is None:
+            return
+    else:
+        return
+    if args.thread is not None:
+        name = args.thread.name
+    else:
+        name = threading.get_ident()
+    print("Exception in thread {name}:".format(name=name), file=stderr)
+    stderr.flush()
+    traceback.print_exception(args.exc_type, args.exc_value, args.exc_traceback, file=stderr)
+    stderr.flush()
+
+
+def get_default_thread_excepthook():
+    """Get Python's own threading.excepthook, or None if there isn't one."""
+    default_hook = getattr(threading, "__excepthook__", None)  # Python 3.10+
+    if default_hook is None:
+        try:
+            from _thread import _excepthook as default_hook  # Python 3.8-3.9
+        except ImportError:
+            return None
+    return default_hook
+
+
 def use_coconut_tracebacks(on=True):
     """Make tracebacks show, under each frame of compiled Coconut code, where in the Coconut source it came from (or stop doing so)."""
     global original_functions
@@ -241,11 +276,15 @@ def use_coconut_tracebacks(on=True):
             traceback.format_list = format_list
             original_functions["print_tb"] = traceback.print_tb
             traceback.print_tb = print_tb
-        # (Python's own sys.excepthook only uses the traceback module on Python 3.13+, so we replace it
-        #  below that, unless something else has replaced it already)
+        # (Python's own sys.excepthook and threading.excepthook only use the traceback module on Python 3.13+,
+        #  so we replace them below that, unless something else has replaced them already)
         if sys.version_info < (3, 13) and sys.excepthook is sys.__excepthook__:
             original_functions["excepthook"] = sys.excepthook
             sys.excepthook = coconut_excepthook
+        thread_excepthook = getattr(threading, "excepthook", None)  # Python 3.8+
+        if sys.version_info < (3, 13) and thread_excepthook is not None and thread_excepthook is get_default_thread_excepthook():
+            original_functions["thread_excepthook"] = thread_excepthook
+            threading.excepthook = coconut_thread_excepthook
     else:
         if original_functions is None:
             return
@@ -254,6 +293,9 @@ def use_coconut_tracebacks(on=True):
             if name == "excepthook":
                 if sys.excepthook is coconut_excepthook:
                     sys.excepthook = func
+            elif name == "thread_excepthook":
+                if threading.excepthook is coconut_thread_excepthook:
+                    threading.excepthook = func
             elif name in ("format_frame_summary", "format"):
                 setattr(StackSummary, name, func)
             else:

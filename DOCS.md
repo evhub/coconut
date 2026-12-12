@@ -284,7 +284,7 @@ ZeroDivisionError: division by zero
 
 To find where each line came from, Coconut uses the `#N (line in Coconut source)` comments that it adds to compiled code unless `--no-line-numbers` is passed, along with the path to the Coconut source that the header of each compiled file gives. That path is relative to the compiled file, so it still works if the Coconut source and the compiled code are moved together. If the Coconut source can't be found, the line from the comment that `--keep-lines` adds is shown instead, if there is one.
 
-Below Python 3.13, where Python's own `sys.excepthook` doesn't use the `traceback` module, importing `coconut.api` also replaces `sys.excepthook`, unless something else already has. To turn all of this off, call [`coconut.api.use_coconut_tracebacks(False)`](#use_coconut_tracebacks).
+Below Python 3.13, where Python's own `sys.excepthook` and `threading.excepthook` don't use the `traceback` module, importing `coconut.api` also replaces them, unless something else already has. To turn all of this off, call [`coconut.api.use_coconut_tracebacks(False)`](#use_coconut_tracebacks).
 
 #### Running Modules
 
@@ -6099,7 +6099,7 @@ Switches the [`breakpoint` built-in](https://www.python.org/dev/peps/pep-0553/) 
 
 **coconut.api.use_coconut_tracebacks**(_on_=`True`)
 
-Makes tracebacks show, under each line of compiled Coconut code in them, where in the Coconut source it came from (or undoes that if `on=False`), as described in [Tracebacks](#tracebacks). This works by patching the [`traceback`](https://docs.python.org/3/library/traceback.html) module, and below Python 3.13 also `sys.excepthook` if nothing else has replaced it. This function is called automatically when `coconut.api` is imported.
+Makes tracebacks show, under each line of compiled Coconut code in them, where in the Coconut source it came from (or undoes that if `on=False`), as described in [Tracebacks](#tracebacks). This works by patching the [`traceback`](https://docs.python.org/3/library/traceback.html) module, and below Python 3.13 also `sys.excepthook` and `threading.excepthook` if nothing else has replaced them. This function is called automatically when `coconut.api` is imported.
 
 #### `find_packages` and `find_and_compile_packages`
 

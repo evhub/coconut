@@ -1690,6 +1690,16 @@ class TestShell(unittest.TestCase):
                     assert_output=expected,
                     assert_output_only_at_end=False,
                 )
+            # (including for exceptions raised in threads, which have their own excepthook on Python 3.8+)
+            if sys.version_info >= (3, 8):
+                run_in_thread = "import coconut.api, runpy, threading; thread = threading.Thread(target=runpy.run_path, args=(" + repr(dest_file) + ",)); thread.start(); thread.join()"
+                for expected in ("Exception in thread", 'compiled from "' + temp_file + '", line 2:', "      1 / x"):
+                    call_python(
+                        ["-c", run_in_thread],
+                        check_errors=False,
+                        assert_output=expected,
+                        assert_output_only_at_end=False,
+                    )
         finally:
             shutil.rmtree(temp_dir)
 
