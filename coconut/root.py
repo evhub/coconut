@@ -186,30 +186,9 @@ class range(object):
         return elem in self._xrange
     def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
-            args = _coconut.slice(*self._args)
-            start, stop, step = (args.start if args.start is not None else 0), args.stop, (args.step if args.step is not None else 1)
-            if index.start is None:
-                new_start = start if index.step is None or index.step >= 0 else stop - step
-            elif index.start >= 0:
-                new_start = start + step * index.start
-                if (step >= 0 and new_start >= stop) or (step < 0 and new_start <= stop):
-                    new_start = stop
-            else:
-                new_start = stop + step * index.start
-                if (step >= 0 and new_start <= start) or (step < 0 and new_start >= start):
-                    new_start = start
-            if index.stop is None:
-                new_stop = stop if index.step is None or index.step >= 0 else start - step
-            elif index.stop >= 0:
-                new_stop = start + step * index.stop
-                if (step >= 0 and new_stop >= stop) or (step < 0 and new_stop <= stop):
-                    new_stop = stop
-            else:
-                new_stop = stop + step * index.stop
-                if (step >= 0 and new_stop <= start) or (step < 0 and new_stop >= start):
-                    new_stop = start
-            new_step = step if index.step is None else step * index.step
-            return self.__class__(new_start, new_stop, new_step)
+            start, stop, step = self._args
+            index_start, index_stop, index_step = index.indices(_coconut.len(self._xrange))
+            return self.__class__(start + step * index_start, start + step * index_stop, step * index_step)
         else:
             return self._xrange[index]
     def count(self, elem):
