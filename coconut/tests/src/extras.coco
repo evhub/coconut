@@ -162,6 +162,8 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("[; []]"), CoconutSyntaxError)
     assert_raises(-> parse_with_state("f$()"), CoconutSyntaxError)
     assert_raises(-> parse_with_state("f(**x, y)"), CoconutSyntaxError)
+    assert_raises(-> parse_with_state("f$(*x, ?)"), CoconutSyntaxError, err_has="can't come after star unpacking")
+    assert_raises(-> parse_with_state("f$(?, *x, y, ?)"), CoconutSyntaxError, err_has="can't come after star unpacking")
     assert_raises(-> parse_with_state("def f(x) = return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return' (leave off the 'return', or, to use 'return', define the function with 'def f(...):' instead)")
     assert_raises(-> parse_with_state("def f(x) =\n return x"), CoconutSyntaxError, err_has="an assignment function returns its last expression without 'return'")
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")

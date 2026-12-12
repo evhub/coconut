@@ -1648,6 +1648,8 @@ class Grammar(object):
 
         list_expr = Forward()
         list_expr_ref = testlist_star_namedexpr_tokens
+        set_star_expr = Forward()
+        set_star_expr_ref = testlist_star_namedexpr_tokens
         array_literal_item = (
             attach(comprehension_expr, add_bracks_handle)
             | namedexpr_test + ~comma
@@ -1697,7 +1699,7 @@ class Grammar(object):
             (new_namedexpr_test + FollowedBy(rbrace))("test")
             | (new_namedexpr_testlist_has_comma + FollowedBy(rbrace))("list")
             | (comprehension_expr + FollowedBy(rbrace))("comp")
-            | (testlist_star_namedexpr + FollowedBy(rbrace))("testlist_star_expr")
+            | (set_star_expr + FollowedBy(rbrace))("testlist_star_expr")
         )
         set_literal_ref = lbrace.suppress() + setmaker + rbrace.suppress()
         set_letter_literal_ref = combine(set_letter + lbrace.suppress()) + Optional(setmaker) + rbrace.suppress()

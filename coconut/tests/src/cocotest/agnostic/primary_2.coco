@@ -95,6 +95,15 @@ def primary_test_2() -> bool:
     assert s{1, 2, *(2, 3, 4), *(4, 5)} == s{1, 2, 3, 4, 5}
     assert m{1, 2, *(2, 3, 4), *(4, 5)} == m{1, 2, 2, 3, 4, 4, 5}
     assert {*(1, 2)} == {1, 2}
+    starred_items = [3, 1, 3]
+    assert {*starred_items} == {1, 3} == s{*starred_items} == {*starred_items,}
+    assert {0, *starred_items, *range(2)} == {0, 1, 3}
+    assert {*()} == set() == s{*[]}
+    assert fs{*starred_items, 4} == frozenset((1, 3, 4))
+    assert m{*starred_items}[3] == 2
+    assert (,)(*starred_items, 4) == (3, 1, 3, 4) == (,)(3, *starred_items[1:], 4)
+    assert (,)(*starred_items, 4, *[5], 6, **{}) == (3, 1, 3, 4, 5, 6)
+    assert (,)$(*starred_items, 4)(5) == (3, 1, 3, 4, 5)
     assert cycle(range(3))[:5] |> list == [0, 1, 2, 0, 1] == cycle(range(3)) |> iter |> .$[:5] |> list
     assert cycle(range(2), 2)[:5] |> list == [0, 1, 0, 1] == cycle(range(2), 2) |> iter |> .$[:5] |> list
     assert 2 in cycle(range(3))

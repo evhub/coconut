@@ -381,8 +381,8 @@ def set_to_iterable(tokens):
     elif "list" in tokens or "test" in tokens:
         return "[" + tokens[0] + "]"
     elif "testlist_star_expr" in tokens:
-        # (starred items can already be in a tuple(...) call, so this has to stay as is)
-        return "(" + tokens[0] + ")"
+        # (set_star_expr_handle already makes these iterables)
+        return tokens[0]
     else:
         raise CoconutInternalException("invalid set maker item", tokens[0])
 
@@ -1200,6 +1200,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.unsafe_typedef_or_expr <<= attach(cls.unsafe_typedef_or_expr_ref, cls.method("unsafe_typedef_or_expr_handle"))
         cls.testlist_star_expr <<= attach(cls.testlist_star_expr_ref, cls.method("testlist_star_expr_handle"))
         cls.list_expr <<= attach(cls.list_expr_ref, cls.method("list_expr_handle"))
+        cls.set_star_expr <<= attach(cls.set_star_expr_ref, cls.method("set_star_expr_handle"))
         cls.dict_literal <<= attach(cls.dict_literal_ref, cls.method("dict_literal_handle"))
         cls.new_testlist_star_expr <<= attach(cls.new_testlist_star_expr_ref, cls.method("new_testlist_star_expr_handle"))
         cls.anon_namedtuple <<= attach(cls.anon_namedtuple_ref, cls.method("anon_namedtuple_handle"))
@@ -4401,8 +4402,12 @@ else:
                         arg_span_regex(re.escape(argstr)) + r"(?=[ \t\f]*[,)])",
                     )
                 elif star_args:
-                    # if we've already seen a star arg, convert this pos arg to a star arg
-                    star_args.append("*(" + argstr + ",)")
+                    # if we've already seen a star arg, this pos arg has to stay after it
+                    #  (natively on 3.5+, otherwise by making it a star arg)
+                    if self.target_info >= (3, 5):
+                        star_args.append(argstr)
+                    else:
+                        star_args.append("*(" + argstr + ",)")
                 else:
                     pos_args.append(argstr)
             elif len(arg) == 2:
@@ -5301,6 +5306,16 @@ else:
                 elif trailer[0] == "$[":
                     out = "_coconut_iter_getitem(" + out + ", " + trailer[1] + ")"
                 elif trailer[0] == "$(?":
+                    seen_star = False
+                    for arg in trailer[1]:
+                        if len(arg) == 2 and arg[0] == "*":
+                            seen_star = True
+                        elif seen_star and len(arg) == 1 and arg[0] == "?":
+                            raise CoconutDeferredSyntaxError(
+                                "'?' placeholders in partial application can't come after star unpacking (*args), since their position wouldn't be known",
+                                loc,
+                                r"\$\([^\n]*?\*[^\n]*?,[ \t\f]*(\?)(?=[ \t\f]*[,)])",
+                            )
                     pos_args, star_args, base_kwd_args, dubstar_args = self.split_function_call(original, loc, trailer[1])
 
                     has_question_mark = False
@@ -7145,7 +7160,12 @@ def {name}({match_func_paramdef}):
         """Converts set literals to the right form for the target Python."""
         internal_assert(len(tokens) == 1 and len(tokens[0]) == 1, "invalid set literal tokens", tokens)
         contents, = tokens
-        if self.target_info < (2, 7) or "testlist_star_expr" in contents:
+        if "testlist_star_expr" in contents and self.target_info >= (3, 5):
+            # set_star_expr_handle makes a list literal on 3.5+, so it can just become a set literal
+            items = contents[0]
+            internal_assert(items.startswith("[") and items.endswith("]"), "invalid starred set literal items", items)
+            return "{" + items[1:-1] + "}"
+        elif self.target_info < (2, 7) or "testlist_star_expr" in contents:
             return "_coconut.set(" + set_to_iterable(contents) + ")"
         else:
             return "{" + contents[0] + "}"
@@ -8592,6 +8612,22 @@ __annotations__["{name}"] = {annotation}
     def list_expr_handle(self, original, loc, tokens):
         """Handle non-comprehension list literals."""
         return self.testlist_star_expr_handle(original, loc, tokens, is_list=True)
+
+    def set_star_expr_handle(self, original, loc, tokens):
+        """Handle the items of set literals with starred items, like {a, *b}, making an iterable of them."""
+        # on 3.5+, make a list literal, which set_literal_handle can turn back into a native set literal
+        if self.target_info >= (3, 5):
+            groups, has_star, has_comma = split_star_expr_tokens(tokens)
+            items = []
+            for g in groups:
+                if isinstance(g, list):
+                    items.extend(g)
+                else:
+                    items.append("*" + g)
+            self.internal_assert(items, original, loc, "invalid starred set literal", tokens)
+            return "[" + ", ".join(items) + "]"
+        else:
+            return "(" + self.testlist_star_expr_handle(original, loc, tokens) + ")"
 
     def make_dict(self, tok_grp):
         """Construct a dictionary literal out of the given group."""
