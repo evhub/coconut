@@ -50,4 +50,27 @@ def py3_test() -> bool:
     assert fake_print.call_args_list == [mock.call("HI")]
     with mock.patch("builtins.open", mock.mock_open(read_data="first\nsecond\n")):
         assert first_line("some_file.txt") == "first\n"
+    # async functions compiled for targets below 3.5 run as native coroutines on Python 3.5+
+    import asyncio
+    async def async_double(n):
+        await asyncio.sleep(0)
+        return n * 2
+    async def async_raises():
+        await asyncio.sleep(0)
+        raise ValueError("bad")
+    async def async_main():
+        caught = None
+        try:
+            await async_raises()
+        except ValueError as err:
+            caught = str(err)
+        doubled = await async_double(21)
+        both = await asyncio.gather(async_double(1), async_double(2))
+        piped = await (5 |> async_double)
+        return (doubled, caught, list(both), piped)
+    loop = asyncio.new_event_loop()
+    try:
+        assert loop.run_until_complete(async_main()) == (42, "bad", [2, 4], 10)
+    finally:
+        loop.close()
     return True

@@ -3763,7 +3763,7 @@ else:
                     target="35",
                 )
             else:
-                decorators += "@_coconut.asyncio.coroutine\n"
+                decorators += "@_coconut.asyncio_coroutine\n"
                 # raise StopIteration/Return will only work if we ensure it's a generator
                 force_gen = True
 
@@ -7757,8 +7757,8 @@ def {builder_name}({expr_setnames_str}):
             # we have to wrap the yield here so it doesn't cause the function to be detected as an async generator
             return "(" + self.wrap_passthrough("yield from") + " " + await_expr + ")"
         else:
-            # this yield is fine because we can detect the _coconut.asyncio.From
-            return "(yield _coconut.asyncio.From(" + await_expr + "))"
+            # this yield is fine because we can detect the _coconut.asyncio_From
+            return "(yield _coconut.asyncio_From(" + await_expr + "))"
 
     def unsafe_typedef_handle(self, tokens):
         """Process type annotations without a comma after them."""

@@ -106,6 +106,8 @@ multiprocessing_dummy = _multiprocessing_dummy
 copyreg = _copyreg
 asyncio = _asyncio
 asyncio_Return = StopIteration
+def asyncio_From(awaitable: _t.Any) -> _t.Any: ...
+def asyncio_coroutine(func: _t.Callable[..., _t.Any]) -> _t.Callable[..., _t.Any]: ...
 async_generator = _async_generator
 tstr = _tstr
 pickle = _pickle

@@ -3417,7 +3417,7 @@ class Grammar(object):
         def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
         addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")
 
-        yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio\.From)\b")
+        yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
         async_generator_yield_from_regex = compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
         stmt_lambdef_async_regex = compile_regex(r"\s*(?:(?:match|copyclosure)\s+)*async\b")
 

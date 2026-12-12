@@ -362,6 +362,48 @@ returning_gen_helper = r'''def _coconut_returning_gen(gen_func):
             raise
     return returning_gen_func'''
 
+# async functions compiled for targets below Python 3.5 are generator functions decorated with
+#  _coconut.asyncio_coroutine, which await with yield from (targets 3.3 and 3.4) or yield _coconut.asyncio_From(...)
+#  (earlier targets) and return values by raising _coconut.asyncio_Return (targets below 3.4); before Python 3.5,
+#  those come from asyncio or trollius, while on Python 3.5+, these turn such functions into native coroutine functions
+asyncio_coroutine_helpers = r'''class asyncio_From(object):
+    """What a coroutine compiled for a target below Python 3.3 yields to await something."""
+    __slots__ = ("awaitable",)
+    def __init__(self, awaitable):
+        self.awaitable = awaitable
+class asyncio_Return(StopIteration):
+    """Raised to return a value from a coroutine compiled for a target below Python 3.4."""
+@types.coroutine
+def _coconut_yield_to_loop(value):
+    return (yield value)
+def asyncio_coroutine(gen_func):
+    """Decorator that turns an async function compiled for a target below Python 3.5 into a native coroutine function."""
+    gen_func = types.coroutine(gen_func)
+    @functools.wraps(gen_func)
+    async def coroutine_func(*args, **kwargs):
+        gen = gen_func(*args, **kwargs)
+        resume, arg = gen.send, None
+        while True:
+            try:
+                yielded = resume(arg)
+            except StopIteration as stop:
+                return stop.value
+            except RuntimeError as err:
+                if isinstance(err.__cause__, asyncio_Return):
+                    return err.__cause__.value
+                raise
+            try:
+                if isinstance(yielded, asyncio_From):
+                    arg = await yielded.awaitable
+                else:
+                    arg = await _coconut_yield_to_loop(yielded)
+            except BaseException as err:
+                resume, arg = gen.throw, err
+            else:
+                resume = gen.send
+    return coroutine_func'''
+
+
 def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
     """Create the dictionary passed to str.format in the header."""
     target_info = get_target_info(target)
@@ -951,12 +993,30 @@ def _coconut_trollius_coroutine(func):
         return raise_import_error
 types.ModuleType.__setattr__(asyncio, "coroutine", _coconut_trollius_coroutine)
 asyncio_Return = _coconut_lazy_module("trollius", attr="Return")
+asyncio_From = _coconut_lazy_module("trollius", attr="From")
+asyncio_coroutine = _coconut_trollius_coroutine
             ''',
             if_ge='''
 import asyncio
 asyncio_Return = StopIteration
+asyncio_From = _coconut_lazy_module("trollius", attr="From")
+asyncio_coroutine = getattr(asyncio, "coroutine", None)
             ''',
             indent=1,
+        ) + pycondition(
+            (3, 5),
+            if_ge=(
+                asyncio_coroutine_helpers
+                if target_info >= (3, 5) else
+                '''
+_coconut_asyncio_ns = {"types": types, "functools": functools}
+_coconut_exec(''' + repr(asyncio_coroutine_helpers) + ''', _coconut_asyncio_ns)
+asyncio_From, asyncio_Return, asyncio_coroutine = _coconut_asyncio_ns["asyncio_From"], _coconut_asyncio_ns["asyncio_Return"], _coconut_asyncio_ns["asyncio_coroutine"]
+del _coconut_asyncio_ns
+                '''
+            ),
+            indent=1,
+            initial_newline=True,
         ),
         class_amap=pycondition(
             (3, 3),
