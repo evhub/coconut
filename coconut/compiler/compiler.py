@@ -8056,13 +8056,22 @@ def {builder_name}({expr_setnames_str}):
         else:
             if name.startswith("(") and name.endswith(")"):
                 name = name[1:-1]
-            out = "{name} = {value}{comment}".format(
-                name=name,
-                value=(
-                    value if value is not None else self.any_type_ellipsis()
-                ),
-                comment=self.wrap_type_comment(typedef),
-            )
+            if value is not None:
+                out = name + " = " + value + self.wrap_type_comment(typedef)
+            else:
+                # an annotation without a value doesn't assign anything (so, e.g., a dataclass or NamedTuple field
+                #  annotated that way has no default, and self.x: int doesn't set self.x), so only type checkers
+                #  see the assignment that the type comment needs
+                out = handle_indentation(
+                    '''
+if TYPE_CHECKING:
+    {name} = {ellipsis}{comment}
+                    ''',
+                ).format(
+                    name=name,
+                    ellipsis=self.any_type_ellipsis(),
+                    comment=self.wrap_type_comment(typedef),
+                )
             # (functions don't evaluate or store the annotations of their variables)
             if stores_annotation and self.annotation_scope_kind() != "function":
                 out += "\n" + handle_indentation(

@@ -88,6 +88,13 @@ def plus_one_if_int(x: int | str) -> int:
         case(y if isinstance(x, int)) = x + y
         case(y) = 0
     return plus_one(1)
+class BareAnnotated:
+    x: int
+    def __init__(self) -> None:
+        self.y: int
+def bare_annotated_local_is_unbound() -> bool:
+    a: int
+    return "a" not in locals()
 
 
 def primary_test_2() -> bool:
@@ -2009,5 +2016,10 @@ cd' == b"abcd"
         case _:
             assert False
     assert guard_calls == [5]
+    # (an annotation without a value doesn't assign anything, as in Python, on every target)
+    assert "x" in BareAnnotated.__annotations__
+    assert not hasattr(BareAnnotated, "x")
+    assert not hasattr(BareAnnotated(), "y")
+    assert bare_annotated_local_is_unbound()
 
     return True
