@@ -460,14 +460,14 @@ import pickle
         lazy_module_import=pycondition(
             (2, 7),
             if_lt='''
-import imp
-mod = imp.load_module(name, *imp.find_module(name))
+__import__(mod_name)
+return _coconut_sys.modules[mod_name]
             ''',
             if_ge='''
 import importlib
-mod = importlib.import_module(name)
+return importlib.import_module(mod_name)
             ''',
-            indent=4,
+            indent=2,
         ),
         import_OrderedDict=prepare(
             r'''

@@ -806,6 +806,19 @@ def primary_test_2_part_3() -> bool:
     assert_raises(=> lazy_missing(), ImportError)
     lazy from coconut_nonexistent_test_module4.submodule import missing as lazy_missing2
     assert_raises((def => lazy_missing2.attr = 1), ImportError)
+    # relative lazy imports are resolved against this module's package
+    lazy from . import util as lazy_util
+    lazy from .util import assert_raises as lazy_assert_raises
+    assert lazy_util.assert_raises is lazy_assert_raises is assert_raises
+    lazy from . import coconut_nonexistent_test_module5  # type: ignore
+    assert_raises(=> coconut_nonexistent_test_module5.attr, ImportError, err_has="coconut_nonexistent_test_module5")
+    #  (lazily importing a submodule from a package imports the submodule, as a normal import would)
+    lazy from wsgiref import validate as lazy_wsgiref_validate
+    assert callable(lazy_wsgiref_validate.validator)
+    #  (and importing from a submodule only binds the imported name)
+    lazy from wsgiref.util import guess_scheme as lazy_guess_scheme
+    assert lazy_guess_scheme({}) == "http"
+    assert "wsgiref" not in locals()
     # lazy from-imports resolve to the real object at the reference site (#890)
     return primary_test_2_part_4()
 

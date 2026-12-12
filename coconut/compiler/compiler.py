@@ -6495,16 +6495,22 @@ else:
                 closeindent + "else:",
                 openindent,
             ]
-            fake_mods = (imp_from if imp_from is not None else imp).split(".")
-            for i in range(1, len(fake_mods)):
-                mod_name = ".".join(fake_mods[:i])
-                # (type checkers only see the real import above)
-                out_lines.append(self.ensure_module_or_create_fake(mod_name, type_ignore=False))
+            # (only 'import a.b' binds a.b, which needs a module a to bind it on, while 'from a import b' and
+            #  'import a.b as c' just bind one name)
+            if imp_from is None and imp_as is None:
+                fake_mods = imp.split(".")
+                for i in range(1, len(fake_mods)):
+                    mod_name = ".".join(fake_mods[:i])
+                    # (type checkers only see the real import above)
+                    out_lines.append(self.ensure_module_or_create_fake(mod_name, type_ignore=False))
             bind_to = imp_as if imp_as is not None else imp
-            out_lines.append('{bind_to} = _coconut_lazy_module("{module}"{attr_param})'.format(
+            module = imp_from if imp_from is not None else imp
+            out_lines.append('{bind_to} = _coconut_lazy_module("{module}"{attr_param}{globals_param})'.format(
                 bind_to=bind_to,
-                module=imp_from if imp_from is not None else imp,
+                module=module,
                 attr_param=', attr="' + imp + '"' if imp_from is not None else "",
+                # (relative imports are resolved against the importing module's package)
+                globals_param=", importer_globals=_coconut.globals()" if module.startswith(".") else "",
             ))
             out_lines.append(closeindent)
             return "\n".join(out_lines)

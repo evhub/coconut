@@ -2407,9 +2407,10 @@ lazy import module_name as alias
 lazy from module import name
 lazy from module import name as alias
 lazy from module import name1, name2
+lazy from .sibling_module import name
 ```
 
-When a lazy import is encountered, Coconut creates a proxy object instead of immediately loading the module. The actual import only occurs when the name is first used. For `lazy from module import name`, every use of `name` is compiled to resolve the real object at that point, such that `name` behaves exactly like the imported object (e.g. `name is module.name`), matching the semantics of native lazy imports. Import errors are also deferred—if the module doesn't exist, the `ImportError` will be raised at the point of first use, not at the import statement. Type checkers always see a normal import.
+When a lazy import is encountered, Coconut creates a proxy object instead of immediately loading the module. The actual import only occurs when the name is first used. For `lazy from module import name`, every use of `name` is compiled to resolve the real object at that point, such that `name` behaves exactly like the imported object (e.g. `name is module.name`), matching the semantics of native lazy imports. Import errors are also deferred—if the module doesn't exist, the `ImportError` will be raised at the point of first use, not at the import statement. As with normal imports, relative imports are resolved against the importing module's package, and `lazy from package import name` imports the submodule `package.name` if `package` has no attribute `name`. Type checkers always see a normal import.
 
 When targeting Python 3.15+, Coconut compiles unindented (top-level) lazy imports to native Python lazy imports. Since Python only allows lazy imports at the top level of a module (not inside functions, classes, or `try`/`except` blocks), Coconut still supports lazy imports in those places by compiling indented lazy imports to the same proxy objects used on older targets.
 

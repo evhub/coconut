@@ -1,9 +1,34 @@
-def _coconut_lazy_module(name, on_import=None, attr=None):
+def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None):
     state = [None, None]
+    def import_module(mod_name):
+{lazy_module_import}
     def load():
         if state[0] is None and state[1] is None:
             try:
-{lazy_module_import}
+                mod_name = name
+                if mod_name.startswith("."):
+                    # (a relative import, resolved against the package of the module that has it, as Python does)
+                    level = _coconut.len(mod_name) - _coconut.len(mod_name.lstrip("."))
+                    package = importer_globals.get("__package__")
+                    if package is None:
+                        # (Python 2 only sets __package__ once a module has done a relative import itself)
+                        package = importer_globals["__name__"] if "__path__" in importer_globals else importer_globals["__name__"].rpartition(".")[0]
+                    if not package:
+                        raise _coconut.ImportError("attempted relative import with no known parent package")
+                    package_parts = package.rsplit(".", level - 1)
+                    if _coconut.len(package_parts) < level:
+                        raise _coconut.ImportError("attempted relative import beyond top-level package")
+                    mod_name = package_parts[0] + ("." + mod_name[level:] if mod_name[level:] else "")
+                mod = import_module(mod_name)
+                if attr is not None and not _coconut.hasattr(mod, attr):
+                    # (as in 'from xml import dom', where the name is a submodule that hasn't been imported yet)
+                    try:
+                        import_module(mod_name + "." + attr)
+                    except _coconut.ImportError as err:
+                        if _coconut.getattr(err, "name", None) not in (None, mod_name + "." + attr):
+                            raise
+                    if not _coconut.hasattr(mod, attr):
+                        raise _coconut.ImportError("cannot import name '%s' from '%s'" % (attr, mod_name))
             except _coconut.ImportError as err:
                 state[1] = err
             else:
