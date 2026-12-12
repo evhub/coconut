@@ -1075,11 +1075,13 @@ class multi_enumerate(_coconut_has_iter[_t.Tuple[_t.Tuple[int, ...], _t.Any]]):
         for x in it:
             yield it.multi_index, x
 
-    Also supports len for numpy arrays.
+    Also supports len for numpy arrays and other arrays (those with __array_namespace__).
     """
     def __new__(cls, iterable: _t.Iterable[_t.Any]) -> multi_enumerate: ...
     @property
     def is_numpy(self) -> bool: ...
+    @property
+    def is_array(self) -> bool: ...
     @_t.overload
     def __getitem__(self, index: _SupportsIndex) -> _t.Tuple[_t.Tuple[int, ...], _t.Any]: ...
     @_t.overload

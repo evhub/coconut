@@ -1434,6 +1434,10 @@ all_reqs = {
         ("pandas", "py36"),
         ("xarray", "py310"),
     ),
+    "numpy_tests": (
+        # arrays from a library that only implements the Python array API standard
+        ("array-api-strict", "py310"),
+    ),
     "tests": (
         ("pytest", "py<36"),
         ("pytest", "py>=36;py<38"),
@@ -1456,6 +1460,7 @@ unpinned_min_versions = {
     ("trollius", "py<3;cpy"): (2, 2),
     "requests": (2, 32),
     ("xarray", "py310"): (2025,),
+    ("array-api-strict", "py310"): (2, 6),
     ("dataclasses", "py==36"): (0, 8),
     ("aenum", "py<34"): (3, 1, 18),
     "pydata-sphinx-theme": (0, 24),

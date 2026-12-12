@@ -657,6 +657,8 @@ To allow for better use of [`numpy`](https://numpy.org/) objects in Coconut, all
 
 Additionally, Coconut provides the exact same support for [`pandas`](https://pandas.pydata.org/), [`xarray`](https://docs.xarray.dev/en/stable/), [`pytorch`](https://pytorch.org/), and [`jax.numpy`](https://jax.readthedocs.io/en/latest/jax.numpy.html) objects.
 
+Arrays from any other library that implements the [Python array API standard](https://data-apis.org/array-api/latest/) (that is, arrays with an `__array_namespace__` method, such as [CuPy](https://cupy.dev/) arrays) also work with Coconut's multidimensional array literal and concatenation syntax, `fmap`, `multi_enumerate`, `cartesian_product`, `all_equal`, and implicit coefficients, which use the functions in the array's namespace (e.g. `concat`, `reshape`, and `meshgrid`). That also makes the array API standard the way to give your own array types this support.
+
 #### `xonsh` Support
 
 Coconut integrates with [`xonsh`](https://xon.sh/) to allow the use of Coconut code directly from your command line. To use Coconut in `xonsh`, simply `pip install coconut` should be all you need to enable the use of Coconut syntax in the `xonsh` shell. In some circumstances, in particular depending on the installed `xonsh` version, adding `xontrib load coconut` to your [`xonshrc`](https://xon.sh/xonshrc.html) file might be necessary.
@@ -2927,7 +2929,7 @@ class CanAddAndSub(typing.Protocol, typing.Generic[T, U, V]):
 
 Coconut supports multidimensional array literal and array [concatenation](https://numpy.org/doc/stable/reference/generated/numpy.concatenate.html)/[stack](https://numpy.org/doc/stable/reference/generated/numpy.stack.html) syntax.
 
-By default, all multidimensional array syntax will simply operate on Python lists of lists (or any non-`str` `Sequence`). However, if [`numpy`](#numpy-integration) objects are used, the appropriate `numpy` calls will be made instead. To give custom objects multidimensional array concatenation support, define `type(obj).__matconcat__` (should behave as `np.concat`), `obj.ndim` (should behave as `np.ndarray.ndim`), and `obj.reshape` (should behave as `np.ndarray.reshape`).
+By default, all multidimensional array syntax will simply operate on Python lists of lists (or any non-`str` `Sequence`). However, if [`numpy`](#numpy-integration) objects are used, the appropriate `numpy` calls will be made instead. Arrays that implement the [Python array API standard](#numpy-integration) are supported automatically. To give other custom objects multidimensional array concatenation support, define `type(obj).__matconcat__` (should behave as `np.concat`), `obj.ndim` (should behave as `np.ndarray.ndim`), and `obj.reshape` (should behave as `np.ndarray.reshape`).
 
 As a simple example, 2D matrices can be constructed by separating the rows with `;;` inside of a list literal:
 ```coconut_pycon
@@ -4489,6 +4491,7 @@ Some objects from external libraries are also given special support:
 * For [`numpy`](#numpy-integration) objects, `fmap` will use [`np.vectorize`](https://docs.scipy.org/doc/numpy/reference/generated/numpy.vectorize.html) to produce the result.
 * For [`pandas`](https://pandas.pydata.org/) objects, `fmap` will use [`.apply`](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.apply.html) along the last axis (so row-wise for `DataFrame`'s, element-wise for `Series`'s).
 * For [`xarray`](https://docs.xarray.dev/en/stable/) objects, `fmap` will first convert them into `pandas` objects, apply `fmap`, then convert them back.
+* For other arrays that implement the [Python array API standard](#numpy-integration), `fmap` will call the function on each element (as a zero-dimensional array) and put the results in an array of the same shape.
 
 The behavior of `fmap` for a given object can be overridden by defining an `__fmap__(self, func)` magic method that will be called whenever `fmap` is invoked on that object. Note that `__fmap__` implementations should always satisfy the [Functor Laws](https://wiki.haskell.org/Functor).
 
@@ -4796,7 +4799,7 @@ Additionally, when the iterables they're given support `len` and indexing (e.g. 
 - `map`, `zip`, `zip_longest`, `starmap`, `enumerate`, `reversed`, `cartesian_product`, `groupsof`, and `windowsof`: all of `len`, indexing, slicing, and `reversed` (and Coconut's `map`, `zip`, `zip_longest`, `starmap`, and `enumerate` support indexing even into iterators, by indexing into each underlying iterable),
 - `iterate` and `cycle`: indexing and slicing always, and `len` and `reversed` when _times_ is passed,
 - `count`: indexing and slicing,
-- `multi_enumerate`: indexing, and `len` for [`numpy`](#numpy-integration) arrays,
+- `multi_enumerate`: indexing, and `len` for [`numpy`](#numpy-integration) arrays (and other arrays),
 - `scan`: `len`,
 - `flatten`: `reversed`,
 - `filter`, `takewhile`, `dropwhile`, and `unfold`: none of these, since their lengths aren't known without iterating over them (use [iterator slicing](#iterator-slicing) instead).

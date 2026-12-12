@@ -2759,6 +2759,9 @@ def test_numpy() -> bool:
     enumeration = multi_enumerate(np.array([1, 2;; 3, 4]))
     assert len(enumeration) == 4
     assert enumeration[2] == ((1, 0), 3)
+    assert enumeration[-1] == ((1, 1), 4)
+    assert_raises(-> enumeration[4], IndexError)
+    assert_raises(-> enumeration[-5], IndexError)
     assert list(enumeration) == [((0, 0), 1), ((0, 1), 2), ((1, 0), 3), ((1, 1), 4)]
     for ind, x in multi_enumerate(np.array([1, 2])):
         assert ind `isinstance` tuple, (type(ind), ind)
@@ -2794,6 +2797,55 @@ def test_numpy() -> bool:
     # must come at end; checks no modification
     assert A `np.array_equal` np.array([1, 2;; 3, 4])
     assert B `np.array_equal` np.array([5, 6;; 7, 8])
+    return True
+
+
+def test_array_api() -> bool:
+    """Test arrays from libraries that only implement the Python array API standard."""
+    import importlib
+    try:
+        xp = importlib.import_module("array_api_strict")
+    except ImportError:
+        return True
+    def arr_eq(a, b) -> bool = a.shape == b.shape and bool(xp.all(a == b))
+
+    a = xp.asarray([1, 2])
+    b = xp.asarray([3, 4])
+    m = xp.asarray([1, 2;; 3, 4])
+    assert m `arr_eq` xp.asarray([[1, 2], [3, 4]])
+    assert [a ; b] `arr_eq` xp.asarray([1, 2, 3, 4])
+    assert [a ;; b] `arr_eq` m
+    assert [1, 2 ;; b] `arr_eq` m
+    assert [a ;; 3, 4] `arr_eq` m
+    assert [m ; m] `arr_eq` xp.asarray([1, 2, 1, 2;; 3, 4, 3, 4])
+    assert [a ;;; b].shape == (2, 1, 2)  # type: ignore
+    assert [m ;;; m].shape == (2, 2, 2)  # type: ignore
+
+    enumeration = multi_enumerate(m)
+    assert len(enumeration) == 4
+    assert enumeration |> map$(.[0]) |> list == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    assert enumeration |> map$(.[1] ..> int) |> list == [1, 2, 3, 4]
+    assert enumeration[2] |> .[0] == (1, 0)
+    assert enumeration[2] |> .[1] |> int == 3
+    assert enumeration[-1] |> .[0] == (1, 1)
+    assert_raises(-> enumeration[4], IndexError)
+
+    assert all_equal(xp.asarray([1, 1, 1])) is True
+    assert all_equal(xp.asarray([1, 2, 1])) is False
+    assert all_equal(xp.asarray([1, 2;; 1, 2])) is True
+    assert all_equal(xp.asarray([2, 2]), to=2) is True
+    assert all_equal(xp.asarray([2, 2]), to=3) is False
+    assert all_equal(xp.asarray([])) is True
+
+    assert cartesian_product(a, b) `arr_eq` xp.asarray([1, 3;; 1, 4;; 2, 3;; 2, 4])
+    assert cartesian_product(a, repeat=2) `arr_eq` xp.asarray([1, 1;; 1, 2;; 2, 1;; 2, 2])
+
+    assert 10 m `arr_eq` m * 10
+    assert m 10 `arr_eq` m * 10
+    assert a b `arr_eq` xp.asarray([3, 8])
+
+    assert fmap(-> _ + 1, m) `arr_eq` xp.asarray([2, 3;; 4, 5])
+    assert fmap(-> _ * 2, xp.asarray([])) `arr_eq` xp.asarray([])
     return True
 
 
@@ -3171,6 +3223,7 @@ def test_extras() -> bool:
     print(".", end="")
     if NUMPY and PY310:
         assert test_xarray() is True # ..
+        assert test_array_api() is True
     print(".")  # newline bc we print stuff after this
     assert test_setup_none() is True  # ...
     print(".")  # ditto

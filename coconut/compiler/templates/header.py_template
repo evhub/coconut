@@ -262,6 +262,15 @@ def _coconut_update_wrapper(wrapper, func):
     wrapper.__wrapped__ = func{COMMENT.py2_update_wrapper_doesnt_set_wrapped}
 def _coconut_get_base_module(obj):
     return obj.__class__.__module__.split(".", 1)[0]
+def _coconut_array_namespace(obj):
+    """Get the array API standard namespace of obj, if it's an array API array from a library that doesn't get Coconut's built-in numpy support, else None."""
+    get_namespace = _coconut.getattr(obj.__class__, "__array_namespace__", None)
+    if get_namespace is None or _coconut_get_base_module(obj) in _coconut.numpy_modules:
+        return None
+    return get_namespace(obj)
+def _coconut_array_indices(arr):
+    """Iterate over all the multidimensional indices of the array arr."""
+    return _coconut.itertools.product(*(_coconut.range(n) for n in arr.shape))
 def _coconut_xarray_to_pandas(obj):
     import xarray
     if _coconut.isinstance(obj, xarray.Dataset):
@@ -1377,6 +1386,12 @@ Additionally supports Cartesian products of numpy arrays."""
                 for i, a in _coconut.enumerate(numpy.ix_(*iterables)):
                     arr[..., i] = a
                 return arr.reshape(-1, _coconut.len(iterables))
+            xp = _coconut_array_namespace(iterables[0])
+            if xp is not None and _coconut.all(_coconut_array_namespace(it) is xp for it in iterables):
+                iterables *= repeat
+                dtype = xp.result_type(*iterables)
+                grids = xp.meshgrid(*[xp.astype(a, dtype) for a in iterables], indexing="ij")
+                return xp.reshape(xp.stack(grids, axis=-1), (-1, _coconut.len(iterables)))
         self = _coconut.super({_coconut_}cartesian_product, cls).__new__(cls)
         self.iters = iterables
         self.repeat = repeat
@@ -1881,7 +1896,8 @@ class multi_enumerate(_coconut_has_iter):
     through inner iterables and produces a tuple index representing the index
     in each inner iterable. Supports indexing.
 
-    For numpy arrays, uses np.nditer under the hood and supports len.
+    For numpy arrays, uses np.nditer under the hood and supports len, as it
+    also does for other arrays (those with __array_namespace__).
     """
     __slots__ = ()
     def __repr__(self):
@@ -1893,12 +1909,19 @@ class multi_enumerate(_coconut_has_iter):
     @property
     def is_numpy(self):
         return _coconut_get_base_module(self.iter) in _coconut.numpy_modules
+    @property
+    def is_array(self):
+        return self.is_numpy or _coconut_array_namespace(self.iter) is not None
     def __iter__(self):
         if self.is_numpy:
             it = _coconut.numpy.nditer(self.iter, ["multi_index", "refs_ok"], [["readonly"]])
             for x in it:
                 x, = x.flatten()
                 yield it.multi_index, x
+        elif self.is_array:
+            arr = self.iter
+            for multi_ind in _coconut_array_indices(arr):
+                yield multi_ind, arr[multi_ind]
         else:
             ind = [-1]
             its = [_coconut.iter(self.iter)]
@@ -1916,7 +1939,13 @@ class multi_enumerate(_coconut_has_iter):
                     else:
                         yield _coconut.tuple(ind), x
     def __getitem__(self, index):
-        if self.is_numpy and not _coconut.isinstance(index, _coconut.slice):
+        if self.is_array and not _coconut.isinstance(index, _coconut.slice):
+            index = _coconut.operator.index(index)
+            size = _coconut.len(self)
+            if index < 0:
+                index += size
+            if not 0 <= index < size:
+                raise _coconut.IndexError("multi_enumerate index out of range")
             multi_ind = []
             for i in _coconut.reversed(self.iter.shape):
                 multi_ind.append(index % i)
@@ -1927,6 +1956,11 @@ class multi_enumerate(_coconut_has_iter):
     def __len__(self):
         if self.is_numpy:
             return self.iter.size
+        if self.is_array:
+            size = 1
+            for i in self.iter.shape:
+                size *= i
+            return size
         raise _coconut_no_len_error(self)
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
@@ -3088,6 +3122,11 @@ def fmap(func, obj, **kwargs):
         return jnp.vectorize(func)(obj)
     if obj_module in _coconut.numpy_modules:
         return _coconut.numpy.vectorize(func)(obj)
+    xp = _coconut_array_namespace(obj)
+    if xp is not None:
+        if 0 in obj.shape:
+            return obj
+        return xp.reshape(xp.stack([xp.asarray(func(obj[multi_ind])) for multi_ind in _coconut_array_indices(obj)]), obj.shape)
     obj_aiter = _coconut.getattr(obj, "__aiter__", None)
     if obj_aiter is not None and _coconut_amap is not None:
         try:
@@ -3482,6 +3521,9 @@ def all_equal(iterable, to=_coconut_sentinel):
         elif iterable_module in _coconut.xarray_modules:
             iterable = _coconut_xarray_to_numpy(iterable)
         return not _coconut.len(iterable) or (iterable == (iterable[0] if to is _coconut_sentinel else to)).all()
+    xp = _coconut_array_namespace(iterable)
+    if xp is not None:
+        return not iterable.shape[0] or _coconut.bool(xp.all(iterable == (iterable[0, ...] if to is _coconut_sentinel else to)))
     first_item = to
     for item in iterable:
         if first_item is _coconut_sentinel:
@@ -3576,7 +3618,7 @@ def _coconut_mk_anon_namedtuple(fields, types=None, of_kwargs={empty_dict}, of_a
         return NT
 def _coconut_ndim(arr):
     arr_mod = _coconut_get_base_module(arr)
-    if (arr_mod in _coconut.numpy_modules or _coconut.hasattr(arr.__class__, "__matconcat__")) and _coconut.hasattr(arr, "ndim"):
+    if (arr_mod in _coconut.numpy_modules or _coconut.hasattr(arr.__class__, "__matconcat__") or _coconut.hasattr(arr.__class__, "__array_namespace__")) and _coconut.hasattr(arr, "ndim"):
         return arr.ndim
     if arr_mod in _coconut.xarray_modules:{COMMENT.if_we_got_here_its_a_Dataset_not_a_DataArray}
         return 2
@@ -3600,6 +3642,9 @@ def _coconut_ndim(arr):
 def _coconut_expand_arr(arr, new_dims):
     if (_coconut_get_base_module(arr) in _coconut.numpy_modules or _coconut.hasattr(arr.__class__, "__matconcat__")) and _coconut.hasattr(arr, "reshape"):
         return arr.reshape((1,) * new_dims + arr.shape)
+    xp = _coconut_array_namespace(arr)
+    if xp is not None:
+        return xp.reshape(arr, (1,) * new_dims + _coconut.tuple(arr.shape))
     for _ in _coconut.range(new_dims):
         arr = [arr]
     return arr
@@ -3613,6 +3658,10 @@ def _coconut_concatenate(arrs, axis):
     if _coconut.any(mod in _coconut.pandas_modules for mod in arr_modules):
         import pandas
         return pandas.concat(arrs, axis=axis)
+    for a in arrs:
+        xp = _coconut_array_namespace(a)
+        if xp is not None:
+            return xp.concat([xp.asarray(a) for a in arrs], axis=axis)
     if _coconut.any(mod in _coconut.jax_numpy_modules for mod in arr_modules):
         import jax.numpy
         return jax.numpy.concatenate(arrs, axis=axis)
@@ -3631,8 +3680,8 @@ def _coconut_arr_concat_op(dim, *arrs):
 def _coconut_call_or_coefficient(func, *args):
     if _coconut.callable(func):
         return func(*args)
-    if not _coconut.isinstance(func, (_coconut.int, _coconut.float, _coconut.complex)) and _coconut_get_base_module(func) not in _coconut.numpy_modules:
-        raise _coconut.TypeError("first object in implicit function application and coefficient syntax must be Callable, int, float, complex, or numpy")
+    if not _coconut.isinstance(func, (_coconut.int, _coconut.float, _coconut.complex)) and _coconut_get_base_module(func) not in _coconut.numpy_modules and not _coconut.hasattr(func.__class__, "__array_namespace__"):
+        raise _coconut.TypeError("first object in implicit function application and coefficient syntax must be Callable, int, float, complex, or an array")
     func = func
     for x in args:
         func = func * x{COMMENT.no_times_equals_to_avoid_modification}
