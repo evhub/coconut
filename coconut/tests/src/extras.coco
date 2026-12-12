@@ -437,6 +437,8 @@ duplicate type parameter 'T' (line 1)
         ("def f(x):\n    match x:\n        case 1:\n            pass\n        y = 2\n        case 2:\n            pass", "expected 'case' (the 'match' block on line 2 can only contain 'case' blocks) (line 5)"),
         ("case 1:\n    pass", "'case' has to be inside a 'match value:' block (line 1)"),
         ("if x:\n    case 1:\n        pass", "'case' has to be inside a 'match value:' block (line 2)"),
+        ('case ["say", *words]: pass', "'case' has to be inside a 'match value:' block (line 1)"),
+        ("def f(x):\n    case [a]: return a", "'case' has to be inside a 'match value:' block (line 2)"),
         ("from os import path sep", "expected ',' between imported names"),
         ("from os import (\n    path\n    sep,\n)", "expected ',' between imported names (line 2)"),
         ("x = 0b102", "invalid binary literal '0b102'"),

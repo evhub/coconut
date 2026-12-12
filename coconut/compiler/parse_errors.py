@@ -1477,6 +1477,12 @@ def statement_in_expression_message(original, word_start, word):
     line_end = line_bounds(original, word_start)[1]
     line_text = original[line_start:word_start]
     code_start = line_start + len(line_text) - len(line_text.lstrip(" \t" + openindent + closeindent))
+    # a one-line 'case' block outside of a 'match' block, as in 'case [x]: pass' (which, since 'case' is a soft keyword,
+    #  is otherwise read as an annotation of 'case[x]')
+    if re.match(r"case\b", original[code_start:]) and stripped_before_word.endswith(":"):
+        header = enclosing_header(original, code_start)
+        if header is None or not is_match_header(header[1]):
+            return ("'case' has to be inside a 'match value:' block", code_start)
     # 'cond or return x' or 'cond and return x' as a whole statement, which is 'if not cond: return x' or 'if cond: return
     #  x' (or, after an assignment, as in 'x = y or return None', which needs the 'if' on its own line)
     cond_match = re.search(r"(?<![\w.])(or|and)[ \t]*\Z", before_word, re.U)
