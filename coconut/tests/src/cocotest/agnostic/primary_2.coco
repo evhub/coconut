@@ -1854,4 +1854,28 @@ cd' == b"abcd"
     late_closure_var = 7
     assert late_closure_default() == 7
 
+    # class patterns for subclasses of built-in types that match themselves, as in Python
+    class SubInt(int)
+    class SubDict(dict)
+    match SubInt(3):
+        case int(x):
+            assert x == 3 and type(x) is SubInt
+        case _:
+            assert False
+    match SubInt(4):
+        case SubInt(x):
+            assert x == 4
+        case _:
+            assert False
+    match SubDict(a=1):
+        case SubDict(sub_d):
+            assert sub_d == {"a": 1}
+        case _:
+            assert False
+    match multiset("aab"):
+        case dict(ms):
+            assert ms == multiset("aab")
+        case _:
+            assert False
+
     return True

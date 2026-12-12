@@ -2731,6 +2731,9 @@ def _coconut_handle_cls_stargs(*args: _t.Any) -> _t.Any: ...
 _coconut_self_match_types: _t.Tuple[_t.Type[_t.Any], ...] = (bool, bytearray, bytes, dict, float, frozenset, int, py_int, list, set, str, py_str, tuple)
 
 
+def _coconut_self_match(cls: _t.Any, item: _t.Any) -> bool: ...
+
+
 @_t.overload
 def _coconut_dict_merge(*dicts: _t.Mapping[_T, _U], for_func: bool = False) -> _t.Dict[_T, _U]: ...
 @_t.overload

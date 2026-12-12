@@ -1377,10 +1377,15 @@ if {assign_to} is _coconut_sentinel:
 
         self.add_check("_coconut.isinstance(" + item + ", " + cls_name + ")")
 
+        # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
+        #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
+        self_match_var = self.get_temp_var()
+        self.add_def(self_match_var + " = _coconut_self_match(" + cls_name + ", " + item + ")")
+
         self_match_matcher, other_cls_matcher = self.branches(2)
 
-        # handle instances of _coconut_self_match_types
-        self_match_matcher.add_check("_coconut_type(" + item + ") in _coconut_self_match_types")
+        # handle self-matching classes
+        self_match_matcher.add_check(self_match_var)
         if cls_name not in self_match_types:
             # only built-in types can be self-match types, so type checkers shouldn't consider this
             #  (it would e.g. bind the whole object to the first positional pattern of a data type)
@@ -1401,7 +1406,7 @@ raise _coconut.TypeError("too many positional args in class match (pattern requi
                 self_match_matcher.match(pos_matches[0], item)
 
         # handle all other classes
-        other_cls_matcher.add_check("not _coconut_type(" + item + ") in _coconut_self_match_types")
+        other_cls_matcher.add_check("not " + self_match_var)
         match_args_var = other_cls_matcher.get_temp_var()
         other_cls_matcher.add_def(
             handle_indentation(

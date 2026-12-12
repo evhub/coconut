@@ -3799,4 +3799,11 @@ class dropwhile(_coconut_base_while):
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}
+def _coconut_self_match(cls, item):
+    """Whether a class pattern for cls matches item itself to its one positional pattern, as int(x) does (as in Python, for _coconut_self_match_types and their subclasses that don't define __match_args__, or, when cls isn't a class, as with a tuple of classes, when item's type is one of _coconut_self_match_types)."""
+    if cls in _coconut_self_match_types:
+        return True
+    if _coconut.isinstance(cls, _coconut_type):
+        return _coconut.issubclass(cls, _coconut_self_match_types) and not _coconut.hasattr(cls, "__match_args__")
+    return _coconut_type(item) in _coconut_self_match_types
 TYPE_CHECKING, _coconut_Expected, _coconut_MatchError, _coconut_cartesian_product, _coconut_count, _coconut_cycle, _coconut_enumerate, _coconut_flatten, _coconut_fmap, _coconut_filter, _coconut_groupsof, _coconut_ident, _coconut_lift, _coconut_map, _coconut_mapreduce, _coconut_multiset, _coconut_frozendict, _coconut_range, _coconut_reiterable, _coconut_reversed, _coconut_scan, _coconut_starmap, _coconut_tee, _coconut_windowsof, _coconut_zip, _coconut_zip_longest, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_update_target = False, Expected, MatchError, cartesian_product, count, cycle, enumerate, flatten, fmap, filter, groupsof, ident, lift, map, mapreduce, multiset, frozendict, range, reiterable, reversed, scan, starmap, tee, windowsof, zip, zip_longest, _coconut_partial, _coconut_partial, _coconut_partial, ident{COMMENT.anything_added_here_should_be_copied_to_stub_file}
