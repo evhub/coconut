@@ -317,10 +317,13 @@ def py310_spec_test() -> bool:
         return inner_template()
     nested = outer_template()
     assert nested.strings == ("a{b}c", " outer_z = ", ""), nested
-    assert [(i.value, i.expression, i.conversion, i.format_spec) for i in nested.interpolations] == [
-        (3.14159, " outer_z", "r", ">10.3"),
+    # (Python 3.15 leaves off the space before an expression, where 3.14 and Coconut's backport keep it)
+    assert [(i.value, i.expression.lstrip(), i.conversion, i.format_spec) for i in nested.interpolations] == [
+        (3.14159, "outer_z", "r", ">10.3"),
         (3.14159, "outer_z", None, ".2f"),
     ], nested
+    if sys.version_info < (3, 14):
+        assert nested.interpolations[0].expression == " outer_z", nested
 
     return True
 
@@ -334,6 +337,6 @@ def py314_spec_test() -> bool:
     class BuildsTemplates:
         def build(self, parts) = Template(*parts)
     assert BuildsTemplates().build(("a",)).strings == ("a",)
-    assert flip(Template)("b", "a").strings == ("ab",)
+    assert flip(Template)("b", "a").strings == ("ab",)  # type: ignore  # (MyPy can't match a type[C] value, like Template here, to flip's types)
     assert (Template ..> .strings)("a") == ("a",)
     return True

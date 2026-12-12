@@ -1380,7 +1380,12 @@ if {assign_to} is _coconut_sentinel:
         # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
         #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
         self_match_var = self.get_temp_var()
-        self.add_def(self_match_var + " = _coconut_self_match(" + cls_name + ", " + item + ")")
+        self.add_def(
+            self_match_var + " = _coconut_self_match(" + cls_name + ", " + item + ") "
+            # (declared, since the branches below use it outside the block that sets it, which type checkers
+            #  consider unreachable when the item can't be an instance of cls, as in 'for str(x) in range(10)')
+            + self.comp.wrap_comment(" type: _coconut.bool")
+        )
 
         self_match_matcher, other_cls_matcher = self.branches(2)
 

@@ -841,7 +841,7 @@ def primary_test_2_part_3() -> bool:
     assert email.mime.__name__ == "email.mime"
     lazy import wsgiref
     lazy import \wsgiref.handlers, \wsgiref.headers
-    assert wsgiref.handlers.BaseHandler and wsgiref.headers.Headers
+    assert wsgiref.handlers.BaseHandler.__name__ == "BaseHandler" and wsgiref.headers.Headers.__name__ == "Headers"
     # lazy from-imports resolve to the real object at the reference site (#890)
     return primary_test_2_part_4()
 
