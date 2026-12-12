@@ -5632,7 +5632,7 @@ if TYPE_CHECKING:
         # handle classlist
         base_classes = []
         if classlist_toks:
-            pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, classlist_toks)
+            pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, classlist_toks, keep_order=True)
 
             # check for just inheriting from object
             if (

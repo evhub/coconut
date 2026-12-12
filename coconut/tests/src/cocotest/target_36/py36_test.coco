@@ -210,4 +210,10 @@ def py36_test() -> bool:
         return x
     kwd_names(**log_eval({"a": 1}), b=log_eval(2))
     assert evaluated == [{"a": 1}, 2]
+    class KwdNamesBase:
+        def __init_subclass__(cls, **kwargs):
+            cls.subclass_kwd_names = list(kwargs)
+    class KwdNamesSub(KwdNamesBase, **{"a": 1}, b=2):
+        pass
+    assert KwdNamesSub.subclass_kwd_names == ["a", "b"]  # type: ignore
     return True
