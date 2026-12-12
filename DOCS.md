@@ -591,6 +591,24 @@ def _(coconut_eval, collatz):
     return (square,)
 ```
 
+#### Quarto Support
+
+[Quarto](https://quarto.org/) (the successor to R Markdown, which RStudio and Positron also support) runs the code in a document with a Jupyter kernel, so it can run Coconut code using the [Coconut kernel](#kernel). Set `jupyter: coconut` in the document's front matter and write Coconut code in `{coconut}` code cells. Cells run in order in the same session, so later cells can use what earlier ones define. For example, `quarto render fib.qmd` runs the cells in
+
+````markdown
+---
+title: "Fibonacci"
+jupyter: coconut
+---
+
+```{coconut}
+def fib(n) = n if n < 2 else fib(n-1) + fib(n-2)
+range(10) |> map$(fib) |> list
+```
+````
+
+and puts `[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]` after the code in the rendered document.
+
 #### Type Checking
 
 Coconut supports static type checking, including precise types for all of Coconut's built-ins, with either [Pyright](https://github.com/microsoft/pyright) (the recommended type checker, and the one Coconut itself is tested against first) or [MyPy](http://mypy-lang.org/). To use them, install `coconut[pyright]` or `coconut[mypy]` (or both), then pass `--pyright` or `--mypy`.
