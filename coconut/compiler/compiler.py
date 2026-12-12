@@ -9609,12 +9609,13 @@ else:
         )
 
         # compiled code checks the bare TYPE_CHECKING (since that's all that type checkers like pyright recognize,
-        #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it from typing
-        #  or setting it to False (as in the usual fallback for when typing isn't available) keep it
+        #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it from typing,
+        #  setting it to typing.TYPE_CHECKING, or setting it to False (as in the usual fallback for when typing
+        #  isn't available) keep it
         if assign and not escaped and name == "TYPE_CHECKING" and not self.keeps_type_checking_false(original, loc):
             return local_raise_or_wrap_error(
                 CoconutSyntaxError,
-                "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it from typing or setting it to False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
+                "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it from typing or setting it to typing.TYPE_CHECKING or False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
                 original,
                 loc,
                 endpoint=loc + len(name) if original.startswith(name, loc) else None,
@@ -9737,9 +9738,9 @@ else:
             return name
 
     def keeps_type_checking_false(self, original, loc):
-        """Determine whether the assignment to TYPE_CHECKING at loc is an import of it from typing or setting it to False."""
+        """Determine whether the assignment to TYPE_CHECKING at loc is an import of it from typing or setting it to typing.TYPE_CHECKING or False."""
         line_start = original.rfind("\n", 0, loc) + 1
-        # TYPE_CHECKING = False
+        # TYPE_CHECKING = False (or typing.TYPE_CHECKING)
         if not original[line_start:loc].strip(" \t" + openindent + closeindent) and self.type_checking_false_regex.match(original, loc):
             return True
         # from typing import TYPE_CHECKING (or as TYPE_CHECKING), including in parenthesized multi-line imports

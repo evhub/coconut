@@ -1773,10 +1773,14 @@ line 6''')
     assert parse("from typing import (\n    Any,\n    TYPE_CHECKING,\n)", "block")
     assert parse("try:\n    from typing import TYPE_CHECKING\nexcept ImportError:\n    TYPE_CHECKING = False", "block")
     assert parse("\\TYPE_CHECKING = True", "block")
+    assert parse("import typing\nTYPE_CHECKING = typing.TYPE_CHECKING", "block")
+    assert parse("import typing_extensions\nTYPE_CHECKING = typing_extensions.TYPE_CHECKING", "block")
     for redefinition in (
         "TYPE_CHECKING = True",
         "def f(TYPE_CHECKING) = 1",
         "from foo import TYPE_CHECKING",
+        "TYPE_CHECKING = foo.TYPE_CHECKING",
+        "TYPE_CHECKING = typing.TYPE_CHECKING or True",
         "from typing import Any as TYPE_CHECKING",
         "class C:\n    TYPE_CHECKING = 1",
         "for TYPE_CHECKING in []: pass",
