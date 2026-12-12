@@ -824,27 +824,34 @@ def cached_parse(
         else:
             return parse(grammar, text, inner)
 
-    # only iterate over keys, not items, so we don't mark everything as alive
-    for key in computation_graph_cache:
-        prefix, is_at_end = key
-        if DEVELOP:  # avoid overhead
-            internal_assert(cache_prefixes or is_at_end, "invalid computation graph cache item", key)
-        # the assumption here is that if the prior parse didn't make it to the end,
-        #  then we can freely change the text after the end of where it made it,
-        #  but if it did make it to the end, then we can't add more text after that
-        if (
-            is_at_end and text == prefix
-            or not is_at_end and text.startswith(prefix)
-        ):
-            if scan_string:
-                tokens, start, stop = computation_graph_cache[key]
-            else:
-                tokens = computation_graph_cache[key]
-            if DEVELOP:
-                logger.record_stat("cached_parse", True)
-                logger.log_tag("cached_parse hit", (prefix, text[len(prefix):], tokens))
-            break
-    else:  # no break
+    hit_key = None
+    if cache_prefixes:
+        # only iterate over keys, not items, so we don't mark everything as alive
+        for key in computation_graph_cache:
+            prefix, is_at_end = key
+            # the assumption here is that if the prior parse didn't make it to the end,
+            #  then we can freely change the text after the end of where it made it,
+            #  but if it did make it to the end, then we can't add more text after that
+            if (
+                is_at_end and text == prefix
+                or not is_at_end and text.startswith(prefix)
+            ):
+                hit_key = key
+                break
+    # without cache_prefixes, only parses that made it to the end are stored,
+    #  so the only key that can match is the text itself
+    elif (text, True) in computation_graph_cache:
+        hit_key = (text, True)
+
+    if hit_key is not None:
+        if scan_string:
+            tokens, start, stop = computation_graph_cache[hit_key]
+        else:
+            tokens = computation_graph_cache[hit_key]
+        if DEVELOP:
+            logger.record_stat("cached_parse", True)
+            logger.log_tag("cached_parse hit", (hit_key[0], text[len(hit_key[0]):], tokens))
+    else:
         # disable token evaluation by final() to allow us to get a ComputationNode;
         #  this makes long parses very slow, however, so once a greedy parse action
         #  is hit such that evaluate_tokens gets called, evaluate_tokens will set
