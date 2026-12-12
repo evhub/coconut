@@ -1560,7 +1560,9 @@ cd' == b"abcd"
     # (next() of a reversed object takes items from a separate iterator, as in Python's reversed)
     assert next(od_rev) == 3 and next(od_rev) == 1 and list(od_rev) == [3, 1]
     assert_raises(-> next(od_rev), StopIteration)
-    assert next(reversed({"a": 1, "b": 2})) == "b" and next(reversed([1, 2])) == 2
+    assert next(reversed([1, 2])) == 2
+    if sys.version_info >= (3, 8):  # (dicts can only be reversed on Python 3.8+)
+        assert next(reversed({"a": 1, "b": 2})) == "b"
     assert_raises(-> (x for x in [1, 2])$[-5], IndexError)
     assert reversed([1, 2, 3])$[:0] |> list == []
     assert reversed([1, 2, 3])$[:0:-1] |> list == [1, 2]
