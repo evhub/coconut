@@ -80,6 +80,33 @@ python_name_regex = compile_regex(r"[A-Za-z_]\w*$")
 shadow_subject_regex = compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
 
 
+def exactly_one_check(conds):
+    """Check that exactly one of the given conditions holds."""
+    if len(conds) == 2:
+        # much faster than the sum below
+        return "(" + conds[0] + ") != (" + conds[1] + ")"
+    return "_coconut.sum((" + ", ".join(conds) + ")) == 1"
+
+
+def at_most_one_check(conds):
+    """Check that at most one of the given conditions holds."""
+    if len(conds) == 2:
+        return "not (" + conds[0] + " and " + conds[1] + ")"
+    return "_coconut.sum((" + ", ".join(conds) + ")) <= 1"
+
+
+def is_sequence_check(item):
+    """Check whether item is a collections.abc.Sequence, quickly for tuples and lists (and their subclasses,
+    which are always Sequences), since checking against the ABC itself is slow."""
+    return "(_coconut.isinstance(" + item + ", (_coconut.tuple, _coconut.list)) or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
+
+
+def is_mapping_check(item):
+    """Check whether item is a collections.abc.Mapping, quickly for dicts (and their subclasses,
+    which are always Mappings), since checking against the ABC itself is slow."""
+    return "(_coconut.isinstance(" + item + ", _coconut.dict) or _coconut.isinstance(" + item + ", _coconut.abc.Mapping))"
+
+
 def get_match_names(match):
     """Gets keyword names for the given match."""
     internal_assert(not isinstance(match, str), "invalid match in get_match_names", match)
@@ -608,9 +635,7 @@ if {assign_to} is _coconut_sentinel:
                             # if i < req_len
                             " and ".join('"' + name + '" not in ' + kwargs for name in names),
                             # if i >= req_len
-                            "_coconut.sum((_coconut.len(" + args + ") > " + str(i) + ", "
-                            + ", ".join('"' + name + '" in ' + kwargs for name in names)
-                            + ")) == 1"
+                            exactly_one_check(["_coconut.len(" + args + ") > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
                         )
                         tempvar = self.get_temp_var()
                         self.add_def(
@@ -638,9 +663,7 @@ if {assign_to} is _coconut_sentinel:
                             # if i < req_len
                             None,
                             # if i >= req_len
-                            "_coconut.sum((_coconut.len(" + args + ") > " + str(i) + ", "
-                            + ", ".join('"' + name + '" in ' + kwargs for name in names)
-                            + ")) <= 1"
+                            at_most_one_check(["_coconut.len(" + args + ") > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
                         )
                         tempvar = self.get_temp_var()
                         self.add_def(
@@ -702,7 +725,7 @@ if {assign_to} is _coconut_sentinel:
         else:
             matches, rest = tokens
 
-        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Mapping)")
+        self.add_check(is_mapping_check(item))
 
         if rest is None:
             # self.rule_conflict_warn(
@@ -1042,7 +1065,7 @@ if {assign_to} is _coconut_sentinel:
         internal_assert(len(tokens) >= 1, "invalid sequence match tokens", tokens)
 
         # abc check
-        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Sequence)")
+        self.add_check(is_sequence_check(item))
         # TODO: in Coconut v4, switch to PEP 634 rules and don't match strings here
         self.add_old_rule_check("_coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
@@ -1073,7 +1096,7 @@ if {assign_to} is _coconut_sentinel:
         # abc check
         self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
-        self.add_old_rule_check("not _coconut.isinstance(" + item + ", _coconut.abc.Sequence) or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
         # match sequence
         temp_item_var = self.get_temp_var()
@@ -1088,7 +1111,7 @@ if {assign_to} is _coconut_sentinel:
         # abc check
         self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
-        self.add_old_rule_check("not _coconut.isinstance(" + item + ", _coconut.abc.Sequence) or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
         self.handle_star_sequence(tokens, item)
 
@@ -1464,16 +1487,20 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
             elif star_match is None:
                 # (MyPy doesn't narrow some types, e.g. fixed-length tuples, with hasattr, so __match_args__ goes through getattr)
                 temp_var = self.get_temp_var()
+                # (when there are no more fields than positional patterns, which is the usual case, there are no defaults to
+                #  check, so that's checked first to skip making a generator for _coconut.all)
                 self.add_def(
                     (
-                        '{temp_var} ='
-                        ' _coconut.len({item}) <= _coconut.max({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
+                        '{temp_var} = ('
+                        '_coconut.len({item}) <= {min_len}'
+                        ' if _coconut.len(_coconut.getattr({item}, "__match_args__")) <= {min_len}'
+                        ' else _coconut.len({item}) <= _coconut.len(_coconut.getattr({item}, "__match_args__"))'
                         ' and _coconut.all('
                         'i in _coconut.getattr({item}, "{data_defaults_var}", {{}})'
                         ' and {item}[i] == _coconut.getattr({item}, "{data_defaults_var}", {{}})[i]'
                         ' for i in _coconut.range({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
                         + (' if _coconut.getattr({item}, "__match_args__")[i] not in {name_matches}' if name_matches else '')
-                        + ') if _coconut.hasattr({item}, "__match_args__")'
+                        + ')) if _coconut.hasattr({item}, "__match_args__")'
                         ' else _coconut.len({item}) == {min_len}'
                     ).format(
                         item=item,
