@@ -2245,34 +2245,21 @@ class recursive_generator(_coconut_base_callable):
         return "recursive_generator(%r)" % (self.func,)
     def __reduce__(self):
         return _coconut_name_to_pickle_by(self) or (self.__class__, (self.func,)){COMMENT.pickle_by_name_since_func_has_the_same_name_as_this}
-class _coconut_FunctionMatchErrorContext(_coconut_baseclass):
-    __slots__ = ("exc_class", "taken")
-    _threadlocal_ns = _coconut.threading.local()
-    def __init__(self, exc_class):
-        self.exc_class = exc_class
-        self.taken = False
-    @classmethod
-    def get_contexts(cls):
-        ns_dict = cls._threadlocal_ns.__dict__
-        contexts = ns_dict.get("contexts")
-        if contexts is None:
-            contexts = ns_dict["contexts"] = []
-        return contexts
-    def __enter__(self):
-        self.get_contexts().append(self)
-    def __exit__(self, type, value, traceback):
-        self.get_contexts().pop()
-    def __reduce__(self):
-        return (self.__class__, (self.exc_class,))
+_coconut_function_match_error_ns = _coconut_sys.__dict__.setdefault("_coconut_function_match_error_ns", _coconut.threading.local()){COMMENT.shared_by_every_copy_of_the_header_so_that_patterns_compiled_separately_eg_in_a_library_and_in_the_repl_can_be_combined}
 def _coconut_get_function_match_error():
-    contexts = _coconut_FunctionMatchErrorContext._threadlocal_ns.__dict__.get("contexts")
-    if not contexts:
-        return {_coconut_}MatchError
-    ctx = contexts[-1]
-    if ctx.taken:
-        return {_coconut_}MatchError
-    ctx.taken = True
-    return ctx.exc_class
+    """Get the MatchError for a pattern-matching function to raise if its arguments don't match.
+
+    Each thread has a stack with an entry for each pattern-matching function call in progress: addpattern
+    functions set their entry to their own FunctionMatchError before trying each pattern, and the first
+    pattern-matching function to start then takes it (setting it to None), so that only it, and not any
+    pattern-matching function that it calls, raises an error that makes the addpattern function try its next pattern."""
+    contexts = _coconut_function_match_error_ns.__dict__.get("contexts")
+    if contexts:
+        exc_class = contexts[-1]
+        if exc_class is not None:
+            contexts[-1] = None
+            return exc_class
+    return {_coconut_}MatchError
 class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_allow_func_attrs}
     _coconut_is_match = True
     def __init__(self, *funcs):
@@ -2294,32 +2281,46 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
 {set_qualname_func}
     def __call__(self, *args, **kwargs):
         patterns = self.patterns
-        if _coconut.len(patterns) > 1:
+        last = _coconut.len(patterns) - 1
+        if last:
             FunctionMatchError = self.FunctionMatchError
-            contexts = _coconut_FunctionMatchErrorContext.get_contexts()
-            for func in patterns[:-1]:
-                contexts.append(_coconut_FunctionMatchErrorContext(FunctionMatchError))
-                try:
-                    return func(*args, **kwargs)
-                except FunctionMatchError:
-                    pass
-                finally:
-                    contexts.pop()
-        return patterns[-1](*args, **kwargs)
+            ns_dict = _coconut_function_match_error_ns.__dict__
+            contexts = ns_dict.get("contexts")
+            if contexts is None:
+                contexts = ns_dict["contexts"] = []
+            depth = _coconut.len(contexts)
+            contexts.append(None)
+            try:
+                for i in _coconut.range(last):
+                    contexts[depth] = FunctionMatchError
+                    try:
+                        return patterns[i](*args, **kwargs)
+                    except FunctionMatchError:
+                        pass
+            finally:
+                contexts.pop()
+        return patterns[last](*args, **kwargs)
     def _coconut_tco_func(self, *args, **kwargs):
         patterns = self.patterns
-        if _coconut.len(patterns) > 1:
+        last = _coconut.len(patterns) - 1
+        if last:
             FunctionMatchError = self.FunctionMatchError
-            contexts = _coconut_FunctionMatchErrorContext.get_contexts()
-            for func in patterns[:-1]:
-                contexts.append(_coconut_FunctionMatchErrorContext(FunctionMatchError))
-                try:
-                    return func(*args, **kwargs)
-                except FunctionMatchError:
-                    pass
-                finally:
-                    contexts.pop()
-        return _coconut_tail_call(patterns[-1], *args, **kwargs)
+            ns_dict = _coconut_function_match_error_ns.__dict__
+            contexts = ns_dict.get("contexts")
+            if contexts is None:
+                contexts = ns_dict["contexts"] = []
+            depth = _coconut.len(contexts)
+            contexts.append(None)
+            try:
+                for i in _coconut.range(last):
+                    contexts[depth] = FunctionMatchError
+                    try:
+                        return patterns[i](*args, **kwargs)
+                    except FunctionMatchError:
+                        pass
+            finally:
+                contexts.pop()
+        return _coconut_tail_call(patterns[last], *args, **kwargs)
     def __repr__(self):
         return "addpattern(%r)(*%r)" % (self.patterns[0], self.patterns[1:])
     def __reduce__(self):

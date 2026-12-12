@@ -1875,6 +1875,24 @@ line 6''')
             assert passthrough_vars["f"]() == 1
         setup(line_numbers=False, target="sys")
 
+    # addpattern can combine pattern-matching functions compiled with different copies of the header
+    #  (e.g. a library's functions with ones defined in the interpreter)
+    setup(line_numbers=False, target="sys")
+    separate_vars: dict = {"__name__": "separately_compiled"}
+    exec(parse('match def sep_f(0) = "zero"\nmatch def sep_h(0) = 0\naddpattern def sep_h(1) = 1\n', "file"), separate_vars)
+    match def sep_g(1) = "one"
+    sep_both = addpattern(separate_vars["sep_f"])(sep_g)
+    assert type(separate_vars["sep_h"]) is not type(sep_both)  # (it really has its own header)
+    assert sep_both(0) == "zero" and sep_both(1) == "one"
+    assert_raises(-> sep_both(2), MatchError)
+    sep_rev = addpattern(sep_g)(separate_vars["sep_f"])
+    assert sep_rev(1) == "one" and sep_rev(0) == "zero"
+    assert_raises(-> sep_rev(2), separate_vars["MatchError"])
+    match def sep_k(2) = 2
+    sep_three = addpattern(separate_vars["sep_h"])(sep_k)
+    assert (sep_three(0), sep_three(1), sep_three(2)) == (0, 1, 2)
+    assert_raises(-> sep_three(3), MatchError)
+
     setup(line_numbers=False, target="3.6")
     # below 3.7, annotations are wrapped in strings, which lazy annotations have to look inside for closure variables
     assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in parse("def f(T):\n    def g(x: T) -> T = x\n    return g", "block")
