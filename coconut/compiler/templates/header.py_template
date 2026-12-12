@@ -235,34 +235,40 @@ class _coconut_tail_call(_coconut_baseclass):
         self.kwargs = kwargs
     def __reduce__(self):
         return (self.__class__, (self.func, self.args, self.kwargs))
-_coconut_tco_func_dict = _coconut.weakref.WeakValueDictionary()
 def _coconut_tco(func):
     @_coconut_wraps(func)
     def tail_call_optimized_func(*args, **kwargs):
-        call_func = func
-        while True:{COMMENT.weakrefs_necessary_for_ignoring_functools_wraps_decorators}
-            if _coconut.isinstance(call_func, _coconut_base_pattern_func):
-                call_func = call_func._coconut_tco_func
-            elif _coconut.isinstance(call_func, _coconut.types.MethodType):
-                wkref_func = _coconut_tco_func_dict.get(_coconut.id(call_func.__func__))
-                if wkref_func is call_func.__func__:
-                    if call_func.__self__ is None:
-                        call_func = call_func._coconut_tco_func
-                    else:
-                        call_func = _coconut_partial(call_func._coconut_tco_func, call_func.__self__)
-            else:
-                wkref_func = _coconut_tco_func_dict.get(_coconut.id(call_func))
-                if wkref_func is call_func:
-                    call_func = call_func._coconut_tco_func
-            result = call_func(*args, **kwargs)  # use 'coconut --no-tco' to clean up your traceback
-            if not _coconut.isinstance(result, _coconut_tail_call):
-                return result
+        result = func(*args, **kwargs)  # use 'coconut --no-tco' to clean up your traceback
+        while _coconut.isinstance(result, _coconut_tail_call):
             call_func, args, kwargs = result.func, result.args, result.kwargs
+            # (tail calls to other tail call optimized functions call the functions they wrap here, rather than
+            #  starting another loop; those are exactly the functions with this function's code, and the function
+            #  each one wraps is read from its closure, since decorators that use functools.wraps copy attributes
+            #  like _coconut_tco_func onto their wrappers, which may themselves be tail call optimized)
+            call_type = _coconut_type(call_func)
+            if call_type is _coconut.types.FunctionType:
+                if call_func.__code__ is tco_code:
+                    call_func = call_func.__closure__[func_cell_index].cell_contents
+            elif call_type is _coconut.types.MethodType:
+                method_func = call_func.__func__
+                if _coconut_type(method_func) is _coconut.types.FunctionType and method_func.__code__ is tco_code:
+                    if call_func.__self__ is not None:
+                        args = (call_func.__self__,) + args
+                    call_func = method_func.__closure__[func_cell_index].cell_contents
+                elif _coconut.isinstance(method_func, _coconut_base_pattern_func):
+                    if call_func.__self__ is not None:
+                        args = (call_func.__self__,) + args
+                    call_func = method_func._coconut_tco_func
+            elif _coconut.isinstance(call_func, _coconut_base_pattern_func):
+                call_func = call_func._coconut_tco_func
+            result = call_func(*args, **kwargs)  # use 'coconut --no-tco' to clean up your traceback
+        return result
+    tco_code = tail_call_optimized_func.__code__
+    func_cell_index = tco_code.co_freevars.index("func")
     tail_call_optimized_func._coconut_tco_func = func{COMMENT._coconut_tco_func_attr_is_used_in_main_coco}
     tail_call_optimized_func.__module__ = _coconut.getattr(func, "__module__", None)
     tail_call_optimized_func.__name__ = _coconut.getattr(func, "__name__", None)
     tail_call_optimized_func.__qualname__ = _coconut.getattr(func, "__qualname__", None)
-    _coconut_tco_func_dict[_coconut.id(tail_call_optimized_func)] = tail_call_optimized_func
     return tail_call_optimized_func
 @_coconut_wraps(_coconut.itertools.tee)
 def tee(iterable, n=2):

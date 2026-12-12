@@ -1362,4 +1362,9 @@ def tco_test() -> bool:
     assert hasattr(ret_none, "_coconut_tco_func")
     assert hasattr(tricky_tco, "_coconut_tco_func")
     assert methtest().recurse_n_times(100_000) == "done!"
+    assert counted_countdown(3) == 0
+    assert counted_calls == [(3,), (2,), (1,), (0,)]
+    assert counted_countdown(10_000) == 0
+    assert len(counted_calls) == 4 + 10_001
+    assert pattern_walker().walk(10_000) == "walked"
     return True
