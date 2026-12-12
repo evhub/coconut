@@ -1416,5 +1416,83 @@ cd' == b"abcd"
     assert 4 |> (. % 3) |> (1 << .) == 2
     assert 3 |> (+)$(1) == 4
     assert op_a |> (. + op_b) == op_a + op_b
+    # (iterator built-ins support in/.count()/.index() without using up their iterators)
+    import pickle
+    import copy
+    for mk_it in (
+        -> map((.+1), iter([1, 2, 2])),
+        -> filter((. > 0), iter([2, 3, 3])),
+        -> starmap((+), iter([(1, 1), (1, 2), (2, 1)])),
+        -> scan((+), iter([2, 1, 0])),
+        -> takewhile((. < 9), iter([2, 3, 3, 9, 1])),
+        -> dropwhile((. < 2), iter([0, 2, 3, 3])),
+        -> flatten(iter([iter([2]), iter([3, 3])])),
+        -> flatten(iter([[[2]], [[3], [3]]]), 2),
+        -> cycle(iter([2, 3, 3]), 1),
+    ):
+        it = mk_it()
+        assert 3 in it
+        assert 4 not in it
+        assert it.count(3) == 2
+        assert it.index(3) == 1
+        assert_raises(-> it.index(4), ValueError)
+        assert list(it) == [2, 3, 3]
+        assert list(it) == [2, 3, 3]
+    for it in (zip(iter([1, 2]), "ab"), enumerate(iter("ab"), 1), zip_longest(iter([1, 2]), "a"), multi_enumerate(iter([[1, 2]]))):
+        expected = list(copy.copy(it))
+        assert expected[1] in it
+        assert it.count(expected[1]) == 1
+        assert it.index(expected[1]) == 1
+        assert list(it) == expected
+    # (takewhile and dropwhile are reiterable)
+    tw = takewhile((. < 3), [1, 2, 3, 1])
+    assert list(tw) == [1, 2] == list(tw)
+    assert repr(takewhile(ident, [1])) == "takewhile(" + repr(ident) + ", [1])"
+    assert repr(dropwhile(ident, (1,))) == "dropwhile(" + repr(ident) + ", (1,))"
+    assert pickle.loads(pickle.dumps(dropwhile(ident, [1, 0, 1]))) |> list == [0, 1]
+    assert takewhile(ident, [1, 0]) == takewhile(ident, [1, 0])
+    assert fmap((.*2), takewhile(ident, [1, 2, 0, 3])) |> list == [2, 4]
+    assert reiterable(takewhile(ident, iter([1, 0]))) |> .$[0] == 1
+    assert takewhile(ident, [1]).func is ident
+    # (groupsof, windowsof, and cartesian_product support indexing and reversed)
+    assert groupsof(2, range(5))[1] == (2, 3) == groupsof(2, range(5))[-2]
+    assert groupsof(2, range(5), None)[-1] == (4, None)
+    assert groupsof(2, range(5)) |> reversed |> list == [(4,), (2, 3), (0, 1)]
+    assert groupsof(2, range(5))[::2] |> list == [(0, 1), (4,)]
+    assert_raises(-> groupsof(2, range(5))[3], IndexError)
+    assert windowsof(3, "abcdefg", step=2, fillvalue="")[-1] == ("g", "", "")
+    assert windowsof(2, range(5))[1:3] |> list == [(1, 2), (2, 3)]
+    assert windowsof(2, range(4)) |> reversed |> list == [(2, 3), (1, 2), (0, 1)]
+    assert windowsof(2, range(8), step=3) |> list == [(0, 1), (3, 4), (6, 7)]
+    assert len(windowsof(2, range(8), step=3)) == 3
+    assert windowsof(2, range(8), fillvalue=None, step=3) |> list == [(0, 1), (3, 4), (6, 7)]
+    assert windowsof(2, range(10), fillvalue=None, step=3) |> list == [(0, 1), (3, 4), (6, 7), (9, None)]
+    assert len(windowsof(2, range(10), fillvalue=None, step=3)) == 4
+    assert windowsof(2, range(10), fillvalue=None, step=3)[3] == (9, None)
+    assert cartesian_product("ab", range(3))[4] == ("b", 1) == cartesian_product("ab", range(3))[-2]
+    assert cartesian_product("ab", repeat=2) |> reversed |> list == [("b", "b"), ("b", "a"), ("a", "b"), ("a", "a")]
+    assert cartesian_product("ab", range(3))[1::2] |> list == [("a", 1), ("b", 0), ("b", 2)]
+    assert cartesian_product("aba", range(3)).index(("a", 2)) == 2
+    assert cartesian_product("aba", range(3)).index(("b", 0)) == 3
+    assert_raises(-> cartesian_product("ab", range(3)).index(("c", 0)), ValueError)
+    cp_it = cartesian_product(iter([1, 2]), iter([3]))
+    assert (2, 3) in cp_it
+    assert cp_it[1] == (2, 3)
+    assert list(cp_it) == [(1, 3), (2, 3)]
+    # (bugs fixed while standardizing them)
+    assert len(scan((+), [1, 2, 3], 10)) == 4 == len(list(scan((+), [1, 2, 3], 10)))
+    assert pickle.loads(pickle.dumps(scan((+), [1, 2, 3]))) |> list == [1, 3, 6]
+    assert pickle.loads(pickle.dumps(groupsof(2, [1, 2, 3]))) |> list == [(1, 2), (3,)]
+    assert reversed([1, 2, 1, 3]).index(1) == 1
+    assert cycle([1, 2]).count(3) == 0
+    assert cycle([1, 2]).count(1) == float("inf")
+    assert 1 not in cycle([1, 2], 0)
+    assert_raises(-> cycle([1, 2], 0).index(1), ValueError)
+    assert cycle(iter([1, 2]), 2)[3] == 2
+    assert flatten([(x for x in [1, 2]), [3]]).index(3) == 2
+    assert flatten([1, [2, [1]]], None).count(1) == 2
+    assert iterate((.+1), 0, times=5).count(3) == 1
+    assert_raises(-> iterate((.+1), 0).count(3), TypeError)
+    assert unfold(n => None if n > 4 else (n % 2, n + 1), 0).count(1) == 2
 
     return True

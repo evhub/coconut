@@ -4751,12 +4751,34 @@ depth: 1
 ---
 ```
 
+#### Features of Iterator Built-Ins
+
+Coconut's lazy iterator built-ins (`map`, `zip`, `filter`, `reversed`, `enumerate`, `starmap`, `zip_longest`, `takewhile`, `dropwhile`, `flatten`, `scan`, `count`, `cycle`, `iterate`, `unfold`, `cartesian_product`, `multi_enumerate`, `groupsof`, `windowsof`, `process_map`, and `thread_map`) all return objects, rather than one-shot iterators, that support:
+
+- Iterating over them multiple times. Iterating over one of these objects never changes it, so it gives the same results every time, as long as the iterables it was given can also be iterated over multiple times. (Built-ins that aren't given any iterables, like `count`, `iterate`, and `unfold`, can always be iterated over again.) To make any other iterator reiterable, use [`reiterable`](#reiterable).
+- `in`, `.count()`, and `.index()` (with the same semantics as for lists), none of which use up the object or the iterators it was given.
+- `copy.copy`, which makes the iterators the object was given reiterable, so that both the copy and the original can be iterated over.
+- `repr`, pickling, and `==` and `hash` by the arguments they were given.
+- [`fmap`](#fmap) and [iterator slicing](#iterator-slicing).
+- `bool`, which is always `True` (even when the object is empty, since knowing that would require iterating over it).
+
+Additionally, when the iterables they're given support `len` and indexing (e.g. lists, tuples, and ranges), these built-ins support `len`, indexing, slicing, and `reversed` without iterating over everything:
+
+- `map`, `zip`, `zip_longest`, `starmap`, `enumerate`, `reversed`, `cartesian_product`, `groupsof`, and `windowsof`: all of `len`, indexing, slicing, and `reversed` (and Coconut's `map`, `zip`, `starmap`, and `enumerate` support indexing even into iterators, by indexing into each underlying iterable),
+- `iterate` and `cycle`: indexing and slicing always, and `len` and `reversed` when _times_ is passed,
+- `count`: indexing and slicing,
+- `multi_enumerate`: indexing, and `len` for [`numpy`](#numpy-integration) arrays,
+- `scan`: `len`,
+- `flatten`: `reversed`,
+- `filter`, `takewhile`, `dropwhile`, and `unfold`: none of these, since their lengths aren't known without iterating over them (use [iterator slicing](#iterator-slicing) instead).
+
 #### Enhanced Built-Ins
 
-Coconut's `map`, `zip`, `filter`, `reversed`, and `enumerate` objects are enhanced versions of their Python equivalents that support:
+Coconut's `map`, `zip`, `filter`, `reversed`, and `enumerate` objects are enhanced versions of their Python equivalents that support all of the [features of iterator built-ins](#features-of-iterator-built-ins) above, including:
 
 - The ability to be iterated over multiple times if the underlying iterators can be iterated over multiple times.
   - _Note: This can lead to different behavior between Coconut built-ins and Python built-ins. Use `py_` versions if the Python behavior is necessary._
+- `in`, `.count()`, and `.index()`
 - `reversed`
 - `repr`
 - Optimized normal (and iterator) indexing/slicing (`map`, `zip`, `reversed`, and `enumerate` but not `filter`).
@@ -4973,7 +4995,7 @@ result = itertools.zip_longest(range(5), range(10))
 
 **takewhile**(_predicate_, _iterable_)
 
-Coconut provides `itertools.takewhile` as a built-in under the name `takewhile`. Additionally, unlike `itertools.takewhile`, Coconut's `takewhile` always supports keyword arguments.
+Coconut provides an enhanced version of `itertools.takewhile` as a built-in under the name `takewhile`. Unlike `itertools.takewhile`, Coconut's `takewhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes.
 
 ##### Python Docs
 
@@ -5007,7 +5029,7 @@ negatives = itertools.takewhile(lambda x: x < 0, numiter)
 
 **dropwhile**(_predicate_, _iterable_)
 
-Coconut provides `itertools.dropwhile` as a built-in under the name `dropwhile`. Additionally, unlike `itertools.dropwhile`, Coconut's `dropwhile` always supports keyword arguments.
+Coconut provides an enhanced version of `itertools.dropwhile` as a built-in under the name `dropwhile`. Unlike `itertools.dropwhile`, Coconut's `dropwhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes.
 
 ##### Python Docs
 
@@ -5080,7 +5102,7 @@ flat_it = list(chain.from_iterable(iter_of_iters))
 
 **scan**(_function_, _iterable_[, _initial_])
 
-Coconut provides a modified version of `itertools.accumulate` with opposite argument order as `scan` that also supports `repr`, `len`, and `func`/`iter`/`initial` attributes. `scan` works exactly like [`reduce`](#reduce), except that instead of only returning the last accumulated value, it returns an iterator of all the intermediate values.
+Coconut provides a modified version of `itertools.accumulate` with opposite argument order as `scan` that also supports `repr`, `len`, `in`, `.count()`, `.index()`, and `func`/`iter`/`initial` attributes (along with the other [features of iterator built-ins](#features-of-iterator-built-ins)). `scan` works exactly like [`reduce`](#reduce), except that instead of only returning the last accumulated value, it returns an iterator of all the intermediate values.
 
 ##### Python Docs
 
@@ -5129,6 +5151,8 @@ for x in input_data:
 **count**(_start_=`0`, _step_=`1`)
 
 Coconut provides a modified version of `itertools.count` that supports `in`, normal slicing, optimized iterator slicing, the standard `count` and `index` sequence methods, `repr`, and `start`/`step` attributes as a built-in under the name `count`. If the _step_ parameter is set to `None`, `count` will behave like `itertools.repeat` instead.
+
+Unlike an `itertools.count` iterator, a `count` object is never changed by iterating over it, so every iteration over the same `count` object starts over from _start_ (like a `range`). Use `iter(count(...))` to get a one-shot iterator that remembers where it stopped.
 
 Since `count` supports slicing, `count()[...]` can be used as a version of `range` that can in some cases be more readable. In particular, it is easy to accidentally write `range(10, 2)` when you meant `range(0, 10, 2)`, but it is hard to accidentally write `count()[10:2]` when you mean `count()[:10:2]`.
 
@@ -5208,8 +5232,8 @@ Coconut's `iterate` built-in (like Haskell's `iterate`) produces the infinite it
 `iterate` objects are lazy, computing each element only once it's needed, and support:
 - iterating over them multiple times, with each iteration starting over from _x_ (so _func_ should be pure, since it will be called again each time),
 - efficient indexing and slicing, including [iterator slicing](#iterator-slicing): `iterate(func, x)$[n]` just applies `func` to `x` `n` times without storing anything, and slices are lazy and can be iterated over multiple times,
-- [`fmap`](#fmap), `repr`, pickling, `copy`, `.index()`, and `func`/`x`/`times` attributes,
-- if _times_ is passed, `len`, `reversed` (which, like slicing with a negative step, has to store the elements it reverses), and negative indices.
+- [`fmap`](#fmap), `repr`, pickling, `copy`, `in`, `.index()`, and `func`/`x`/`times` attributes,
+- if _times_ is passed, `len`, `.count()`, `reversed` (which, like slicing with a negative step, has to store the elements it reverses), and negative indices.
 
 Additionally, since they can be iterated over multiple times, [`reiterable`](#reiterable) and [`tee`](#tee) return `iterate` objects unchanged.
 
@@ -5257,7 +5281,7 @@ Where [`iterate`](#iterate) always continues forever (or for a fixed number of s
 `unfold` objects are lazy, calling _func_ only when the next element is needed, and support:
 - iterating over them multiple times, with each iteration starting over from _seed_ (so _func_ should be pure, since it will be called again each time),
 - [iterator slicing](#iterator-slicing), with slices that are lazy and can be iterated over multiple times (though, since the length of an `unfold` isn't known in advance, negative indices and steps work as they do for any other iterator, by going through the whole thing),
-- [`fmap`](#fmap), `repr`, pickling, `copy`, `.index()`, and `func`/`seed` attributes.
+- [`fmap`](#fmap), `repr`, pickling, `copy`, `in`, `.count()`, `.index()`, and `func`/`seed` attributes (though, if the `unfold` never stops, `.count()` never returns, and nor do `in` and `.index()` for elements it never produces).
 
 Since an `unfold` object's length isn't known until it has been iterated over, `unfold` doesn't support `len`, `reversed`, or normal indexing; use iterator slicing instead (e.g. `$[::-1]` to reverse). Additionally, since they can be iterated over multiple times, [`reiterable`](#reiterable) and [`tee`](#tee) return `unfold` objects unchanged.
 
@@ -5295,7 +5319,7 @@ assert list(itertools.islice(fib_gen(), 8)) == [0, 1, 1, 2, 3, 5, 8, 13]
 
 **cartesian\_product**(*_iterables_, _repeat_=`1`)
 
-Coconut provides an enhanced version of `itertools.product` as a built-in under the name `cartesian_product` with added support for `len`, `repr`, `in`, `.count()`, and `fmap`.
+Coconut provides an enhanced version of `itertools.product` as a built-in under the name `cartesian_product` with added support for `len`, indexing, slicing, `reversed`, `repr`, `in`, `.count()`, `.index()`, and `fmap` (`len`, efficient indexing and slicing, and `reversed` require the given iterables to support `len`).
 
 Additionally, `cartesian_product` includes special support for [`numpy`](#numpy-integration) objects, in which case a multidimensional array is returned instead of an iterator.
 
@@ -5346,7 +5370,7 @@ assert list(product(v, v)) == [(1, 1), (1, 2), (2, 1), (2, 2)]
 
 **multi\_enumerate**(_iterable_)
 
-Coconut's `multi_enumerate` enumerates through an iterable of iterables. `multi_enumerate` works like enumerate, but indexes through inner iterables and produces a tuple index representing the index in each inner iterable. Strings and bytes are treated as single items rather than iterated through. Supports indexing.
+Coconut's `multi_enumerate` enumerates through an iterable of iterables. `multi_enumerate` works like enumerate, but indexes through inner iterables and produces a tuple index representing the index in each inner iterable. Strings and bytes are treated as single items rather than iterated through. Supports indexing, `in`, `.count()`, `.index()`, and the other [features of iterator built-ins](#features-of-iterator-built-ins).
 
 For [`numpy`](#numpy-integration) objects, uses [`np.nditer`](https://numpy.org/doc/stable/reference/generated/numpy.nditer.html) under the hood. Also supports `len` for [`numpy`](#numpy-integration) arrays.
 
@@ -5373,7 +5397,7 @@ for i in range(len(array)):
 
 Coconut provides the `groupsof` built-in to split an iterable into groups of a specific length. Specifically, `groupsof(n, iterable)` will split `iterable` into tuples of length `n`, with only the last tuple potentially of size `< n` if the length of `iterable` is not divisible by `n`. If that is not the desired behavior, _fillvalue_ can be passed and will be used to pad the end of the last tuple to length `n`.
 
-Additionally, `groupsof` supports `len` when `iterable` supports `len`.
+Additionally, `groupsof` supports `len`, indexing, slicing, and `reversed` when `iterable` supports `len`, and `in`, `.count()`, `.index()`, and the other [features of iterator built-ins](#features-of-iterator-built-ins) always.
 
 ##### Example
 
@@ -5403,7 +5427,9 @@ if group:
 
 If _size_ is larger than _iterable_, `windowsof` will produce an empty iterable. If that is not the desired behavior, _fillvalue_ can be passed and will be used in place of missing values. Also, if _fillvalue_ is passed and the length of the _iterable_ is not divisible by _step_, _fillvalue_ will be used in that case to pad the last window as well. Note that _fillvalue_ will only ever appear in the last window.
 
-Additionally, `windowsof` supports `len` when `iterable` supports `len`.
+If _step_ is larger than _size_, the items between windows are skipped.
+
+Additionally, `windowsof` supports `len`, indexing, slicing, and `reversed` when `iterable` supports `len`, and `in`, `.count()`, `.index()`, and the other [features of iterator built-ins](#features-of-iterator-built-ins) always.
 
 ##### Example
 

@@ -172,7 +172,9 @@ class _coconut_base_callable(_coconut_baseclass):
 {return_method_of_self}
 class _coconut_Sentinel(_coconut_baseclass):
     __slots__ = ()
-    def __reduce__(self):
+    def __reduce__(self):{COMMENT.pickles_as_a_reference_to_the_global_so_unpickling_gives_the_same_object}
+        if self is _coconut_sentinel:
+            return "_coconut_sentinel"
         return (self.__class__, ())
 _coconut_sentinel = _coconut_Sentinel()
 def _coconut_get_base_module(obj):
@@ -425,21 +427,10 @@ class reiterable(_coconut_has_iter):
         return elem in self.get_new_iter()
     def count(self, elem):
         """Count the number of times elem appears in the iterable."""
-        new_iter = self.get_new_iter()
-        count_method = _coconut.getattr(new_iter, "count", None)
-        if count_method is not None:
-            return count_method(elem)
-        return _coconut.sum(1 for item in new_iter if item is elem or item == elem)
+        return _coconut_count_in(self.get_new_iter(), elem)
     def index(self, elem):
-        """Find the index of elem in the iterable."""
-        new_iter = self.get_new_iter()
-        index_method = _coconut.getattr(new_iter, "index", None)
-        if index_method is not None:
-            return index_method(elem)
-        for ind, item in _coconut.enumerate(new_iter):
-            if item is elem or item == elem:
-                return ind
-        raise _coconut.ValueError("%r is not in %r" % (elem, self))
+        """Find the index of the first occurrence of elem in the iterable."""
+        return _coconut_index_in(self.get_new_iter(), elem, self)
 _coconut.reiterables = (reiterable,) + _coconut.reiterables
 _coconut_reiterable_lock = _coconut.threading.RLock()
 def _coconut_reiterable_attr(obj, attr):
@@ -458,6 +449,42 @@ def _coconut_reiterable_attrs(obj, attr):
         new_iters = _coconut.tuple({_coconut_}reiterable(it) for it in _coconut.getattr(obj, attr))
         _coconut.setattr(obj, attr, new_iters)
     return new_iters
+def _coconut_get_len(iterable):
+    """Get the length of iterable, or None if it doesn't know its length."""
+    if not _coconut.isinstance(iterable, _coconut.abc.Sized):
+        return None
+    try:
+        iter_len = iterable.__len__()
+    except _coconut.TypeError:
+        return None
+    return None if iter_len is _coconut.NotImplemented else iter_len
+def _coconut_count_in(iterable, elem):
+    """Count the number of times elem appears in the given reiterable iterable."""
+    count_method = _coconut.getattr(iterable, "count", None)
+    if count_method is not None:
+        return count_method(elem)
+    return _coconut.sum(1 for item in iterable if item is elem or item == elem)
+def _coconut_index_in(iterable, elem, obj=None):
+    """Find the index of the first occurrence of elem in the given reiterable iterable."""
+    index_method = _coconut.getattr(iterable, "index", None)
+    if index_method is not None:
+        return index_method(elem)
+    for ind, item in _coconut.enumerate(iterable):
+        if item is elem or item == elem:
+            return ind
+    raise _coconut.ValueError("%r is not in %r" % (elem, iterable if obj is None else obj))
+def _coconut_iter_contains(self, elem):
+    """Check whether elem is in the iterable (without using it up)."""
+    return _coconut.any(item is elem or item == elem for item in _coconut.copy.copy(self))
+def _coconut_iter_count(self, elem):
+    """Count the number of times elem appears in the iterable (without using it up)."""
+    return _coconut.sum(1 for item in _coconut.copy.copy(self) if item is elem or item == elem)
+def _coconut_iter_index(self, elem):
+    """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+    for ind, item in _coconut.enumerate(_coconut.copy.copy(self)):
+        if item is elem or item == elem:
+            return ind
+    raise _coconut.ValueError("%r is not in %r" % (elem, self))
 def _coconut_caching_reiterable(iterable):
     """Make iterable reiterable by caching its items, even if it could be copied instead."""
     reit = {_coconut_}reiterable(iterable)
@@ -1022,7 +1049,10 @@ class scan(_coconut_has_iter):
     def __len__(self):
         if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
             return _coconut.NotImplemented
-        return _coconut.len(self.iter)
+        return _coconut.len(self.iter) + (0 if self.initial is _coconut_sentinel else 1)
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 class reversed(_coconut_has_iter):
     __slots__ = ()
     __doc__ = getattr(_coconut.reversed, "__doc__", "<see help(py_reversed)>")
@@ -1054,10 +1084,8 @@ class reversed(_coconut_has_iter):
         return elem in self.iter
     def count(self, elem):
         """Count the number of times elem appears in the reversed iterable."""
-        return self.iter.count(elem)
-    def index(self, elem):
-        """Find the index of elem in the reversed iterable."""
-        return _coconut.len(self.iter) - self.iter.index(elem) - 1
+        return _coconut_count_in(self.iter, elem)
+    index = _coconut_iter_index
     def __fmap__(self, func):
         return self.__class__({_coconut_}map(func, self.iter))
 class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_become_very_innefficient}
@@ -1080,8 +1108,7 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
         if not self._made_reit:
             with _coconut_reiterable_lock:
                 if not self._made_reit:
-                    if self.levels is not None:
-                        self.iter = _coconut_deep_reiterable(self.iter, self.levels)
+                    self.iter = {_coconut_}reiterable(self.iter) if self.levels is None else _coconut_deep_reiterable(self.iter, self.levels)
                     self._made_reit = True
         return self.iter
     def __iter__(self):
@@ -1118,23 +1145,13 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
     def __contains__(self, elem):
         if self.levels == 1:
             return _coconut.any(elem in it for it in self.get_new_iter())
-        raise _coconut.TypeError("flatten.__contains__ only supported for levels=1")
+        return _coconut_iter_contains(self, elem)
     def count(self, elem):
         """Count the number of times elem appears in the flattened iterable."""
-        if self.levels != 1:
-            raise _coconut.ValueError("flatten.count only supported for levels=1")
-        return _coconut.sum(it.count(elem) for it in self.get_new_iter())
-    def index(self, elem):
-        """Find the index of elem in the flattened iterable."""
-        if self.levels != 1:
-            raise _coconut.ValueError("flatten.index only supported for levels=1")
-        ind = 0
-        for it in self.get_new_iter():
-            try:
-                return ind + it.index(elem)
-            except _coconut.ValueError:
-                ind += _coconut.len(it)
-        raise _coconut.ValueError("%r not in %r" % (elem, self))
+        if self.levels == 1:
+            return _coconut.sum(_coconut_count_in(it, elem) for it in self.get_new_iter())
+        return _coconut_iter_count(self, elem)
+    index = _coconut_iter_index
     def __fmap__(self, func):
         if self.levels == 1:
             return self.__class__({_coconut_}map(_coconut_partial({_coconut_}map, func), self.get_new_iter()))
@@ -1183,28 +1200,68 @@ Additionally supports Cartesian products of numpy arrays."""
     @property
     def all_iters(self):
         return _coconut.itertools.chain.from_iterable(_coconut.itertools.repeat(self.iters, self.repeat))
+    def _get_new_all_iters(self):
+        """Tee the underlying iterators, returning them repeated self.repeat times."""
+        return _coconut_reiterable_attrs(self, "iters") * self.repeat
     def __len__(self):
         total_len = 1
         for it in self.iters:
-            if not _coconut.isinstance(it, _coconut.abc.Sized):
+            it_len = _coconut_get_len(it)
+            if it_len is None:
                 return _coconut.NotImplemented
-            total_len *= _coconut.len(it)
+            total_len *= it_len
         return total_len ** self.repeat
+    def __getitem__(self, index):
+        all_iters = self._get_new_all_iters()
+        all_lens = [_coconut_get_len(it) for it in all_iters]
+        if _coconut.any(it_len is None for it_len in all_lens):
+            return _coconut_iter_getitem(_coconut.iter(self), index)
+        total_len = 1
+        for it_len in all_lens:
+            total_len *= it_len
+        if _coconut.isinstance(index, _coconut.slice):
+            return {_coconut_}map(self.__getitem__, _coconut.range(total_len)[index])
+        index = _coconut.operator.index(index)
+        if index < 0:
+            index += total_len
+        if not 0 <= index < total_len:
+            raise _coconut.IndexError("cartesian_product index out of range")
+        items = []
+        for it, it_len in _coconut.zip(_coconut.reversed(all_iters), _coconut.reversed(all_lens)):
+            items.append(_coconut_iter_getitem(it, index % it_len))
+            index //= it_len
+        return _coconut.tuple(_coconut.reversed(items))
+    def __reversed__(self):
+        if _coconut_get_len(self) is None:
+            return _coconut.tuple(_coconut.copy.copy(self))[::-1]
+        return self[::-1]
     def __contains__(self, elem):
-        for e, it in _coconut.zip_longest(elem, self.all_iters, fillvalue=_coconut_sentinel):
+        for e, it in _coconut.zip_longest(elem, self._get_new_all_iters(), fillvalue=_coconut_sentinel):
             if e is _coconut_sentinel or it is _coconut_sentinel or e not in it:
                 return False
         return True
     def count(self, elem):
         """Count the number of times elem appears in the product."""
         total_count = 1
-        for e, it in _coconut.zip_longest(elem, self.all_iters, fillvalue=_coconut_sentinel):
+        for e, it in _coconut.zip_longest(elem, self._get_new_all_iters(), fillvalue=_coconut_sentinel):
             if e is _coconut_sentinel or it is _coconut_sentinel:
                 return 0
-            total_count *= it.count(e)
+            total_count *= _coconut_count_in(it, e)
             if not total_count:
                 return total_count
         return total_count
+    def index(self, elem):
+        """Find the index of the first occurrence of elem in the product."""
+        all_iters = self._get_new_all_iters()
+        all_lens = [_coconut_get_len(it) for it in all_iters]
+        if _coconut.any(it_len is None for it_len in all_lens):
+            return _coconut_iter_index(self, elem)
+        index = 0
+        for e, it, it_len in _coconut.zip_longest(elem, all_iters, all_lens, fillvalue=_coconut_sentinel):
+            if e is _coconut_sentinel or it is _coconut_sentinel or e not in it:
+                raise _coconut.ValueError("%r is not in %r" % (elem, self))
+            index = index * it_len + _coconut_index_in(it, e)
+        return index
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
 class map(_coconut_baseclass, _coconut.map):
@@ -1241,6 +1298,9 @@ class map(_coconut_baseclass, _coconut.map):
         return _coconut.map(self.func, *self.iters)
     def __fmap__(self, func):
         return self.__class__(_coconut_forward_compose(self.func, func), *self.iters)
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 class _coconut_parallel_map_func_wrapper(_coconut_baseclass):
     __slots__ = ("map_cls", "func", "star")
     def __init__(self, map_cls, func, star):
@@ -1352,6 +1412,14 @@ class _coconut_base_parallel_map(map):
     def __fmap__(self, func):
         with self.lock:
             return _coconut.super(_coconut_base_parallel_map, self).__fmap__(func)
+    def __contains__(self, elem):
+        return elem in self.to_tuple()
+    def count(self, elem):
+        """Count the number of times elem appears in the results."""
+        return self.to_tuple().count(elem)
+    def index(self, elem):
+        """Find the index of the first occurrence of elem in the results."""
+        return _coconut_index_in(self.to_tuple(), elem, self)
 class process_map(_coconut_base_parallel_map):
     """Multi-process implementation of map. Requires arguments to be pickleable.
 
@@ -1442,6 +1510,9 @@ class zip(_coconut_baseclass, _coconut.zip):
 {zip_iter}
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 class zip_longest(zip):
     __slots__ = ("fillvalue",)
     __doc__ = getattr(_coconut.zip_longest, "__doc__", "Version of zip that fills in missing values with fillvalue.")
@@ -1516,6 +1587,9 @@ class filter(_coconut_baseclass, _coconut.filter):
         return _coconut.iter(_coconut.filter(self.func, self.iter))
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 class enumerate(_coconut_baseclass, _coconut.enumerate):
     __slots__ = ("iter", "start")
     __doc__ = getattr(_coconut.enumerate, "__doc__", "<see help(py_enumerate)>")
@@ -1543,6 +1617,9 @@ class enumerate(_coconut_baseclass, _coconut.enumerate):
         if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
             return _coconut.NotImplemented
         return _coconut.len(self.iter)
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 class multi_enumerate(_coconut_has_iter):
     """Enumerate an iterable of iterables. Works like enumerate, but indexes
     through inner iterables and produces a tuple index representing the index
@@ -1595,6 +1672,9 @@ class multi_enumerate(_coconut_has_iter):
         if self.is_numpy:
             return self.iter.size
         return _coconut.NotImplemented
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 def _coconut_count_iter(start, step):
     while True:
         yield start
@@ -1649,7 +1729,7 @@ class count(_coconut_baseclass):
     def index(self, elem):
         """Find the index of elem in the count."""
         if elem not in self:
-            raise _coconut.ValueError(_coconut.repr(elem) + " not in " + _coconut.repr(self))
+            raise _coconut.ValueError("%r is not in %r" % (elem, self))
         return (elem - self.start) // self.step if self.step else 0
     def __reversed__(self):
         if not self.step:
@@ -1682,8 +1762,10 @@ class cycle(_coconut_has_iter):
                 yield x
             i += 1
     def __contains__(self, elem):
-        return elem in self.iter
+        return self.times != 0 and elem in self.get_new_iter()
     def __getitem__(self, index):
+        if _coconut_get_len(self.get_new_iter()) is None:
+            return _coconut_iter_getitem(_coconut.iter(self), index)
         if not _coconut.isinstance(index, _coconut.slice):
             if self.times is not None and index // _coconut.len(self.iter) >= self.times:
                 raise _coconut.IndexError("cycle index out of range")
@@ -1702,12 +1784,15 @@ class cycle(_coconut_has_iter):
         return self.__class__({_coconut_}reversed(self.get_new_iter()), self.times)
     def count(self, elem):
         """Count the number of times elem appears in the cycle."""
-        return self.iter.count(elem) * (_coconut.float("inf") if self.times is None else self.times)
+        iter_count = _coconut_count_in(self.get_new_iter(), elem)
+        if self.times is None:
+            return _coconut.float("inf") if iter_count else 0
+        return iter_count * self.times
     def index(self, elem):
-        """Find the index of elem in the cycle."""
-        if elem not in self.iter:
-            raise _coconut.ValueError(_coconut.repr(elem) + " not in " + _coconut.repr(self))
-        return self.iter.index(elem)
+        """Find the index of the first occurrence of elem in the cycle."""
+        if elem not in self:
+            raise _coconut.ValueError("%r is not in %r" % (elem, self))
+        return _coconut_index_in(self.get_new_iter(), elem, self)
 class _coconut_lazy_slice(_coconut_baseclass):
     """A lazy slice of an iterate or unfold object, which can be iterated over multiple times.
 
@@ -1855,12 +1940,14 @@ class iterate(_coconut_baseclass):
         if self.times is None:
             raise _coconut.TypeError(_coconut.repr(self) + " object is not reversible")
         return self[::-1]
+    def count(self, elem):
+        """Count the number of times elem appears in the iterate (requires times to be passed)."""
+        if self.times is None:
+            raise _coconut.TypeError("count() of an infinite iterate requires times to be passed")
+        return _coconut_iter_count(self, elem)
     def index(self, elem):
         """Find the index of the first occurrence of elem in the iterate (if times isn't passed, never returns when elem never appears)."""
-        for i, x in _coconut.enumerate(self):
-            if x == elem:
-                return i
-        raise _coconut.ValueError(_coconut.repr(elem) + " not in " + _coconut.repr(self))
+        return _coconut_iter_index(self, elem)
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
 class unfold(_coconut_baseclass):
@@ -1898,12 +1985,12 @@ class unfold(_coconut_baseclass):
             if start >= 0 and (stop is None or stop >= 0) and step > 0:
                 return _coconut_lazy_slice(self, start, stop, step, None)
         raise _coconut.NotImplementedError{COMMENT.falls_back_to_iterator_slicing_over_self}
+    def count(self, elem):
+        """Count the number of times elem appears in the unfold (never returns if the unfold is infinite)."""
+        return _coconut_iter_count(self, elem)
     def index(self, elem):
-        """Find the index of the first occurrence of elem in the unfold."""
-        for i, x in _coconut.enumerate(self):
-            if x == elem:
-                return i
-        raise _coconut.ValueError(_coconut.repr(elem) + " not in " + _coconut.repr(self))
+        """Find the index of the first occurrence of elem in the unfold (never returns if the unfold is infinite and elem never appears)."""
+        return _coconut_iter_index(self, elem)
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
 _coconut.reiterables = _coconut.reiterables + (iterate, unfold, _coconut_lazy_slice)
@@ -1933,23 +2020,56 @@ class windowsof(_coconut_has_iter):
     def __iter__(self):
         cache = _coconut.collections.deque()
         i = 0
+        skip = 0
         for x in self.iter:
             i += 1
+            if skip:
+                skip -= 1
+                continue
             cache.append(x)
             if _coconut.len(cache) == self.size:
                 yield _coconut.tuple(cache)
-                for _ in _coconut.range(self.step):
-                    cache.popleft()
-        if self.fillvalue is not _coconut_sentinel and (i < self.size or i % self.step != 0):
+                if self.step >= self.size:
+                    cache.clear()
+                    skip = self.step - self.size
+                else:
+                    for _ in _coconut.range(self.step):
+                        cache.popleft()
+        if self.fillvalue is not _coconut_sentinel and (i < self.size or i % self.step != 0 and cache):
             while _coconut.len(cache) < self.size:
                 cache.append(self.fillvalue)
             yield _coconut.tuple(cache)
     def __len__(self):
-        if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        iter_len = _coconut_get_len(self.iter)
+        if iter_len is None:
             return _coconut.NotImplemented
-        if _coconut.len(self.iter) < self.size:
+        if iter_len < self.size:
             return 0 if self.fillvalue is _coconut_sentinel else 1
-        return (_coconut.len(self.iter) - self.size + self.step) // self.step + _coconut.int(_coconut.len(self.iter) % self.step != 0 if self.fillvalue is not _coconut_sentinel else 0)
+        num_full_windows = (iter_len - self.size) // self.step + 1
+        return num_full_windows + _coconut.int(self.fillvalue is not _coconut_sentinel and iter_len % self.step != 0 and iter_len > num_full_windows * self.step)
+    def __getitem__(self, index):
+        self_len = _coconut_get_len(self)
+        if self_len is None:
+            return _coconut_iter_getitem(_coconut.iter(self), index)
+        if _coconut.isinstance(index, _coconut.slice):
+            return {_coconut_}map(self.__getitem__, _coconut.range(self_len)[index])
+        index = _coconut.operator.index(index)
+        if index < 0:
+            index += self_len
+        if not 0 <= index < self_len:
+            raise _coconut.IndexError("windowsof index out of range")
+        start = index * self.step
+        window = _coconut.tuple(_coconut_iter_getitem(self.get_new_iter(), _coconut.slice(start, start + self.size)))
+        if _coconut.len(window) < self.size:{COMMENT.only_the_last_window_when_fillvalue_is_passed}
+            window += (self.fillvalue,) * (self.size - _coconut.len(window))
+        return window
+    def __reversed__(self):
+        if _coconut_get_len(self) is None:
+            return _coconut.tuple(_coconut.copy.copy(self))[::-1]
+        return self[::-1]
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 class groupsof(_coconut_has_iter):
     """groupsof(n, iterable) splits iterable into groups of size n.
 
@@ -1980,9 +2100,33 @@ class groupsof(_coconut_has_iter):
                         group.append(self.fillvalue)
                 yield _coconut.tuple(group)
     def __len__(self):
-        if not _coconut.isinstance(self.iter, _coconut.abc.Sized):
+        iter_len = _coconut_get_len(self.iter)
+        if iter_len is None:
             return _coconut.NotImplemented
-        return (_coconut.len(self.iter) + self.group_size - 1) // self.group_size
+        return (iter_len + self.group_size - 1) // self.group_size
+    def __getitem__(self, index):
+        self_len = _coconut_get_len(self)
+        if self_len is None:
+            return _coconut_iter_getitem(_coconut.iter(self), index)
+        if _coconut.isinstance(index, _coconut.slice):
+            return {_coconut_}map(self.__getitem__, _coconut.range(self_len)[index])
+        index = _coconut.operator.index(index)
+        if index < 0:
+            index += self_len
+        if not 0 <= index < self_len:
+            raise _coconut.IndexError("groupsof index out of range")
+        start = index * self.group_size
+        group = _coconut.tuple(_coconut_iter_getitem(self.get_new_iter(), _coconut.slice(start, start + self.group_size)))
+        if self.fillvalue is not _coconut_sentinel and _coconut.len(group) < self.group_size:
+            group += (self.fillvalue,) * (self.group_size - _coconut.len(group))
+        return group
+    def __reversed__(self):
+        if _coconut_get_len(self) is None:
+            return _coconut.tuple(_coconut.copy.copy(self))[::-1]
+        return self[::-1]
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
     def __repr__(self):
         return "groupsof(" + _coconut.repr(self.group_size) + ", " + _coconut.repr(self.iter) + (", fillvalue=" + _coconut.repr(self.fillvalue) if self.fillvalue is not _coconut_sentinel else "") + ")"
     def __reduce__(self):
@@ -2503,6 +2647,9 @@ If map_using is passed, instead returns map_using(args => function(*args), itera
         return _coconut.iter(_coconut.itertools.starmap(self.func, self.iter))
     def __fmap__(self, func):
         return self.__class__(_coconut_forward_compose(self.func, func), self.iter)
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
 def _coconut_parallel_starmap(map_cls, function, iterable, **kwargs):
     if "map_using" in kwargs:
         raise _coconut.TypeError("redundant map_using argument to starmap.using_processes/starmap.using_threads")
@@ -3251,16 +3398,31 @@ def reduce(function, iterable, initial=_coconut_sentinel):
     if initial is _coconut_sentinel:
         return _coconut.functools.reduce(function, iterable)
     return _coconut.functools.reduce(function, iterable, initial)
-class takewhile(_coconut.itertools.takewhile{comma_object}):
-    __slots__ = ()
-    __doc__ = _coconut.itertools.takewhile.__doc__
+class _coconut_base_while(_coconut_has_iter):
+    __slots__ = ("func",)
     def __new__(cls, predicate, iterable):
-        return _coconut.itertools.takewhile.__new__(cls, predicate, iterable)
-class dropwhile(_coconut.itertools.dropwhile{comma_object}):
+        self = _coconut.super(_coconut_base_while, cls).__new__(cls, iterable)
+        self.func = predicate
+        return self
+    def __repr__(self):
+        return "%s(%r, %s)" % (self.__class__.__name__, self.func, _coconut.repr(self.iter))
+    def __reduce__(self):
+        return (self.__class__, (self.func, self.iter))
+    def __copy__(self):
+        return self.__class__(self.func, self.get_new_iter())
+    __contains__ = _coconut_iter_contains
+    count = _coconut_iter_count
+    index = _coconut_iter_index
+class takewhile(_coconut_base_while):
     __slots__ = ()
-    __doc__ = _coconut.itertools.dropwhile.__doc__
-    def __new__(cls, predicate, iterable):
-        return _coconut.itertools.dropwhile.__new__(cls, predicate, iterable)
+    __doc__ = _coconut.getattr(_coconut.itertools.takewhile, "__doc__", "takewhile(predicate, iterable) yields items from iterable as long as predicate(item) is true.")
+    def __iter__(self):
+        return _coconut.itertools.takewhile(self.func, self.iter)
+class dropwhile(_coconut_base_while):
+    __slots__ = ()
+    __doc__ = _coconut.getattr(_coconut.itertools.dropwhile, "__doc__", "dropwhile(predicate, iterable) skips items from iterable as long as predicate(item) is true, then yields every remaining item.")
+    def __iter__(self):
+        return _coconut.itertools.dropwhile(self.func, self.iter)
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}
