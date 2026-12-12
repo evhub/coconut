@@ -1509,5 +1509,13 @@ cd' == b"abcd"
     # (compositions starting with a class can be compared and pickled)
     assert (range ..> tuple) == (range ..> tuple)
     assert pickle.loads(pickle.dumps(range ..> tuple))(2) == (0, 1)
+    # (Expected errors can be pickled and copied, and their reprs can be evaluated)
+    exp_err = Expected(error=ValueError("bad"))
+    assert pickle.loads(pickle.dumps(exp_err)).error.args == ("bad",)
+    assert copy.copy(exp_err).error is exp_err.error
+    assert copy.deepcopy(exp_err).result is None
+    assert repr(exp_err) == "Expected(error=" + repr(exp_err.error) + ")"
+    assert repr(Expected(1)) == "Expected(result=1, error=None)"
+    assert eval(repr(Expected(1))) == Expected(1)
 
     return True

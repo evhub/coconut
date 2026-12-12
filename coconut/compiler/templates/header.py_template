@@ -2979,6 +2979,12 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")){
         if result is _coconut_sentinel:
             result = None
         return _coconut.tuple.__new__(cls, (result, error))
+    def __getnewargs__(self):{COMMENT.used_by_pickle_and_copy_which_would_otherwise_pass_result_None_with_the_error}
+        return (self.result,) if self.error is None else (_coconut_sentinel, self.error)
+    def __repr__(self):{COMMENT.leave_out_result_None_for_errors_so_that_the_repr_can_be_evaluated}
+        if self.error is None:
+            return "%s(result=%r, error=None)" % (self.__class__.__name__, self.result)
+        return "%s(error=%r)" % (self.__class__.__name__, self.error)
     def __bool__(self):
         return self.error is None
     def __fmap__(self, func):
