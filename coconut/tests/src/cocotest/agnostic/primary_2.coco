@@ -1744,4 +1744,46 @@ cd' == b"abcd"
     assert fme_g(3) == "g int" and fme_g(0) == "g other"
     assert_raises(-> fme_g("a"), MatchError, err_has="fme_f(int(x))")  # the guard's own MatchError isn't mistaken for the pattern not matching
 
+    # generators can return values on every target (on targets below 3.3, Python 3.7+ needs a wrapper because of PEP 479)
+    def returning_gen(n):
+        total = 0
+        while total < n:
+            sent = yield total
+            total += 1 if sent is None else sent
+        return total * 10
+    def delegating_gen(n):
+        returned = yield from returning_gen(n)
+        yield ("returned", returned)
+    assert list(delegating_gen(3)) == [0, 1, 2, ("returned", 30)]
+    rgen = returning_gen(5)
+    assert next(rgen) == 0 and rgen.send(2) == 2 and rgen.send(2) == 4
+    try:
+        rgen.send(2)
+    except StopIteration as stop:
+        assert stop.args == (60,)
+    else:
+        assert False
+    rgen = returning_gen(5)
+    next(rgen)
+    assert_raises(-> rgen.throw(ValueError("boom")), ValueError, err_has="boom")
+    def leaking_gen():
+        yield 1
+        next(iter(()))
+        return 2
+    if sys.version_info >= (3, 7):
+        assert_raises(-> list(leaking_gen()), RuntimeError)  # a StopIteration that's not a return is still an error (PEP 479)
+    class ReturningGens:
+        def meth(self, n):
+            yield n
+            return n + 1
+        @staticmethod
+        def smeth(n):
+            yield n
+            return n + 2
+    def delegating_to_methods():
+        a = yield from ReturningGens().meth(1)
+        b = yield from ReturningGens.smeth(1)
+        yield (a, b)
+    assert list(delegating_to_methods()) == [1, 1, (2, 3)]
+
     return True

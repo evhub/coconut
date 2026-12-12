@@ -3438,11 +3438,12 @@ else:
     def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False):
         """Apply TCO, TRE, async, and generator return universalization to the given function.
 
-        Returns (func_code, whether TCO was done, whether TRE was done, whether an async generator returns a value)."""
+        Returns (func_code, whether TCO was done, whether TRE was done, whether a generator returns a value
+        in a way that needs _coconut_returning_async_gen or _coconut_returning_gen)."""
         lines = []  # transformed lines
         tco = False  # whether tco was done
         tre = False  # whether tre was done
-        async_gen_returns_value = False  # whether an async generator returns a value
+        gen_returns_value = False  # whether a generator returns a value in a way that needs a decorator
         level = 0  # indentation level
         disabled_until_level = None  # whether inside of a disabled block
         func_until_level = None  # whether inside of an inner function
@@ -3509,25 +3510,22 @@ else:
                     #  to _coconut_returning_async_gen, which turns it into the StopAsyncIteration
                     if is_async and is_gen and (3, 6) <= self.target_info < (3, 16) and to_return:
                         line = indent + "yield _coconut_async_gen_return" + to_return + "; return" + comment + dedent
-                        async_gen_returns_value = True
+                        gen_returns_value = True
                         ret_err = None
                     # only use trollius Return when trollius is imported
                     elif is_async and self.target_info < (3, 4):
                         ret_err = "_coconut.asyncio_Return"
-                    # for both coroutines and generators, use StopIteration if return isn't supported
-                    #  (but bare returns are supported in generators on all versions, and raising
-                    #  StopIteration in a generator is an error on Python >= 3.7, so leave those alone)
+                    # for generators, raise StopIteration if return isn't supported (but bare returns
+                    #  are supported in generators on all versions, so leave those alone)
                     elif self.target_info < (3, 3) and to_return:
-                        ret_err = "_coconut.StopIteration"
-                        # warn about Python 3.7 incompatibility on any target with Python 3 support
-                        if not self.target.startswith("2"):
-                            logger.warn_err(
-                                self.make_err(
-                                    CoconutSyntaxWarning,
-                                    "compiled generator return to StopIteration error; this will break on Python >= 3.7 (pass --target sys to fix)",
-                                    original, loc,
-                                ),
-                            )
+                        if self.target.startswith("2"):
+                            ret_err = "_coconut.StopIteration"
+                        # raising StopIteration in a generator is an error on Python >= 3.7 (PEP 479), so on targets
+                        #  that support Python 3, raise _coconut_gen_return (a StopIteration) instead, and decorate the
+                        #  function with _coconut_returning_gen, which turns that error back into returning the value
+                        else:
+                            ret_err = "_coconut_gen_return"
+                            gen_returns_value = True
                     else:
                         ret_err = None
                     if ret_err is not None:
@@ -3573,7 +3571,7 @@ else:
             lines.append(line)
 
         func_code = "".join(lines)
-        return func_code, tco, tre, async_gen_returns_value
+        return func_code, tco, tre, gen_returns_value
 
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
@@ -3800,13 +3798,15 @@ if False:
             else:
                 mock_var = func_store = tre_return_grammar = None
 
-            func_code, tco, tre, _ = self.transform_returns(
+            func_code, tco, tre, gen_returns_value = self.transform_returns(
                 original,
                 loc,
                 raw_lines,
                 tre_return_grammar,
                 is_gen=is_gen,
             )
+            if gen_returns_value:
+                decorators += "@_coconut_returning_gen\n"
 
             if tre:
                 # build mock to handle arg rebinding
