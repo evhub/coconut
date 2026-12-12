@@ -220,6 +220,14 @@ cpython_tests_not_run = (
     "test.test_list.ListTest.test_reversed",
     "test.test_tuple.TupleTest.test_free_after_iterating",
     "test.test_tuple.TupleTest.test_reversed_pickle",
+    # (iterating over a Coconut reversed object always starts again from the end of the iterable as it is
+    #  then, even after next(), and it pickles the iterable it was given, which dict views can't be)
+    "test.test_dict.DictTest.test_reversed",
+    "test.test_dict.DictTest.test_reversed_dict_after_clear_and_restore",
+    "test.test_dict.DictTest.test_reversed_dict_keys_changed_during_iteration",
+    "test.test_dict.DictTest.test_reverseiterator_pickling",
+    "test.test_dict.DictTest.test_reverseitemiterator_pickling",
+    "test.test_dict.DictTest.test_reversevaluesiterator_pickling",
     # importing typing gives Coconut's version of typing, which uses typing_extensions where possible,
     #  so it isn't the typing module (which dataclasses checks for in string annotations like "typing.ClassVar"),
     #  and some of its contents are typing_extensions' versions (e.g. TypeAliasType, which lacks evaluate_value)

@@ -1557,6 +1557,10 @@ cd' == b"abcd"
     assert deque([1, 2, 3])$[1:] |> list == [2, 3]
     od_rev = reversed(OrderedDict([(1, 2), (3, 4)]))
     assert list(od_rev) == [3, 1] == list(od_rev)
+    # (next() of a reversed object takes items from a separate iterator, as in Python's reversed)
+    assert next(od_rev) == 3 and next(od_rev) == 1 and list(od_rev) == [3, 1]
+    assert_raises(-> next(od_rev), StopIteration)
+    assert next(reversed({"a": 1, "b": 2})) == "b" and next(reversed([1, 2])) == 2
     assert_raises(-> (x for x in [1, 2])$[-5], IndexError)
     assert reversed([1, 2, 3])$[:0] |> list == []
     assert reversed([1, 2, 3])$[:0:-1] |> list == [1, 2]

@@ -1111,16 +1111,21 @@ class scan(_coconut_has_iter):
     count = _coconut_iter_count
     index = _coconut_iter_index
 class reversed(_coconut_has_iter):
-    __slots__ = ()
+    __slots__ = ("next_iter",)
     __doc__ = getattr(_coconut.reversed, "__doc__", "<see help(py_reversed)>")
     def __new__(cls, iterable):
         if _coconut.isinstance(iterable, _coconut.range):
             return iterable[::-1]
+        next_iter = None
         if _coconut.getattr(iterable, "__reversed__", None) is not None and not _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):{COMMENT.use_reversed_result_unless_it_is_a_one_shot_iterator_over_a_reiterable}
-            result = _coconut.reversed(iterable)
-            if result is _coconut.NotImplemented or _coconut.iter(result) is not result or _coconut.iter(iterable) is iterable:
-                return result
-        return _coconut.super({_coconut_}reversed, cls).__new__(cls, iterable)
+            next_iter = _coconut.reversed(iterable)
+            if next_iter is _coconut.NotImplemented or _coconut.iter(next_iter) is not next_iter or _coconut.iter(iterable) is iterable:
+                return next_iter
+        elif _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):
+            next_iter = _coconut.reversed(iterable)
+        self = _coconut.super({_coconut_}reversed, cls).__new__(cls, iterable)
+        self.next_iter = next_iter{COMMENT.created_now_as_in_pythons_reversed_so_that_next_sees_the_iterable_as_it_was_when_reversed_was_called}
+        return self
     def __repr__(self):
         return "reversed(%s)" % (_coconut.repr(self.iter),)
     def __reduce__(self):
@@ -1129,7 +1134,15 @@ class reversed(_coconut_has_iter):
         return self.__class__(self.get_new_iter())
     def __iter__(self):
         return _coconut.iter(_coconut.reversed(self.iter))
-    def __getitem__(self, index):
+    def __next__(self):{COMMENT.like_map_zip_and_filter_next_takes_items_from_a_separate_iterator_so_next_of_reversed_of_a_dict_still_gives_its_last_key}
+        next_iter = _coconut.getattr(self, "next_iter", None)
+        if next_iter is None:
+            with _coconut_reiterable_lock:
+                next_iter = _coconut.getattr(self, "next_iter", None)
+                if next_iter is None:
+                    next_iter = self.next_iter = _coconut.iter(_coconut.reversed(self.iter))
+        return _coconut.next(next_iter)
+{reversed_py2_next}    def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
             return _coconut_iter_getitem(self.iter, _coconut.slice(-(index.start + 1) if index.start is not None else None, -(index.stop + 1) if index.stop is not None else None, -(index.step if index.step is not None else 1)))
         return _coconut_iter_getitem(self.iter, -(index + 1))

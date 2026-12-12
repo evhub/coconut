@@ -556,8 +556,8 @@ class reversed(_coconut_has_iter[_Tco]):
     fmap, repr, multiple iteration (when the underlying iterable can be iterated over
     multiple times), and the iter attribute.
 
-    Note that a Coconut reversed object is not itself an iterator; use iter() to get one.
-    Additionally, reversed(range(...)) returns a range, and reversing anything other than a
+    As with Python's reversed, next() takes items from it one at a time (from a separate
+    iterator, so that iterating over it still gives every item). Additionally, reversed(range(...)) returns a range, and reversing anything other than a
     list or a tuple that defines __reversed__ just calls its __reversed__ method (e.g. reversing
     a Coconut map gives back a map). Sequences are always typed as producing a reversed object."""
     @_t.overload
@@ -574,6 +574,7 @@ class reversed(_coconut_has_iter[_Tco]):
     def __len__(self) -> int: ...
     def __contains__(self, elem: object) -> bool: ...
     def __copy__(self) -> reversed[_Tco]: ...
+    def __next__(self) -> _Tco: ...
     def count(self, elem: object) -> int:
         """Count the number of times elem appears in the reversed iterable."""
         ...
