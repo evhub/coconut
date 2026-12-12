@@ -9713,7 +9713,8 @@ else:
         #  besides typing.TYPE_CHECKING), so it has to stay False at runtime, which importing it from typing,
         #  setting it to typing.TYPE_CHECKING, or setting it to False (as in the usual fallback for when typing
         #  isn't available) keep it
-        if assign and not escaped and name == "TYPE_CHECKING" and not self.keeps_type_checking_false(original, loc):
+        keeps_type_checking_false = assign and not escaped and name == "TYPE_CHECKING" and self.keeps_type_checking_false(original, loc)
+        if assign and not escaped and name == "TYPE_CHECKING" and not keeps_type_checking_false:
             return local_raise_or_wrap_error(
                 CoconutSyntaxError,
                 "cannot redefine 'TYPE_CHECKING', since Coconut's compiled code relies on it being False at runtime (importing it from typing or setting it to typing.TYPE_CHECKING or False is fine; use explicit '\\TYPE_CHECKING' syntax if you're sure)",
@@ -9734,7 +9735,8 @@ else:
             # if we're creating a class attribute, then we're not actually shadowing anything
             and not is_class_attr
         ):
-            if name in all_builtins and name not in unshadow_checked_builtins:
+            # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
+            if name in all_builtins and name not in unshadow_checked_builtins and not keeps_type_checking_false:
                 err = self.strict_err_or_warn(
                     "assignment shadows builtin '{name}' (use explicit '\\{name}' syntax when purposefully assigning to builtin names)".format(name=name),
                     original,
@@ -9748,8 +9750,12 @@ else:
             # are on the same line as the current loc, this is the import statement
             # itself, and later imports (e.g. 'def f(): from x import y as f') can't
             # be shadowed by this assignment
+            # (and not for imports that can't have run in the same scope first, as in
+            #  'try: from x import y' / 'except ImportError: y = None')
             if any(
-                imp_loc < loc and not same_line(original, loc, imp_loc)
+                imp_loc < loc
+                and not same_line(original, loc, imp_loc)
+                and not self.in_separate_blocks(original, imp_loc, loc)
                 for imp_loc in self.name_info[name]["imported"]
             ) and not self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
                 err = self.strict_err_or_warn(
@@ -9837,6 +9843,81 @@ else:
             return lazy_get_func + "(" + name + ")"
         else:
             return name
+
+    # which clauses can follow each kind of clause in the same statement such that
+    #  at most one of the two clauses runs
+    exclusive_branch_clauses = {
+        "if": ("elif", "else"),
+        "elif": ("elif", "else"),
+        "try": ("except",),
+        "except": ("except", "else"),
+        "case": ("case", "else"),
+    }
+
+    def in_separate_blocks(self, original, first_loc, second_loc):
+        """Determine whether first_loc and the later second_loc can't both run in the same scope:
+        either they're in different branches of the same if/elif/else, try/except, or match/case
+        statement, or first_loc is in the body of a function or class that second_loc isn't in."""
+        # find each line's indentation depth (using the indentation markers, which don't
+        #  appear inside of brackets) and content up to second_loc's line
+        lines = []
+        first_ln = second_ln = None
+        depth = 0
+        line_start = 0
+        while second_ln is None and line_start <= len(original):
+            line_end = original.find("\n", line_start)
+            if line_end == -1:
+                line_end = len(original)
+            line = original[line_start:line_end]
+            content = line.lstrip(" \t" + openindent + closeindent)
+            indent = line[:len(line) - len(content)]
+            if line_start <= first_loc <= line_end:
+                first_ln = len(lines)
+            if line_start <= second_loc <= line_end:
+                second_ln = len(lines)
+            lines.append((depth + indent.count(openindent) - indent.count(closeindent), content))
+            depth += line.count(openindent) - line.count(closeindent)
+            line_start = line_end + 1
+        if first_ln is None or second_ln is None or first_ln >= second_ln:
+            return False
+
+        def is_stmt(ln):
+            return lines[ln][1] and not lines[ln][1].startswith("#")
+
+        def clause_kind(ln):
+            match = self.branch_clause_regex.match(lines[ln][1])
+            return match.group(1) if match else None
+
+        def enclosing_header(ln):
+            """Get the line of the header of the block that the given line is in."""
+            for header_ln in range(ln - 1, -1, -1):
+                if is_stmt(header_ln) and lines[header_ln][0] < lines[ln][0]:
+                    return header_ln
+            return None
+
+        later_stmts = [ln for ln in range(first_ln + 1, second_ln + 1) if is_stmt(ln)]
+        # first_loc might be in the body of a one-line clause or function on its own line (as in 'if c: from x import y')
+        if clause_kind(first_ln) is not None or self.scope_header_regex.match(lines[first_ln][1]):
+            header_ln = first_ln
+        else:
+            header_ln = enclosing_header(first_ln)
+        # go through each block that first_loc is in, from the innermost out, looking for
+        #  a function or class body that second_loc isn't in, or a later clause of the same
+        #  statement, with no other statements between them, that second_loc is in
+        while header_ln is not None:
+            header_depth = lines[header_ln][0]
+            # once second_loc is in the same block too, no block further out can separate them
+            if all(lines[ln][0] > header_depth for ln in later_stmts):
+                return False
+            if self.scope_header_regex.match(lines[header_ln][1]):
+                return True
+            if all(lines[ln][0] >= header_depth for ln in later_stmts):
+                later_clauses = [ln for ln in later_stmts if lines[ln][0] == header_depth]
+                allowed_clauses = self.exclusive_branch_clauses.get(clause_kind(header_ln), ())
+                if all(clause_kind(ln) in allowed_clauses for ln in later_clauses):
+                    return True
+            header_ln = enclosing_header(header_ln)
+        return False
 
     def keeps_type_checking_false(self, original, loc):
         """Determine whether the assignment to TYPE_CHECKING at loc is an import of it from typing or setting it to typing.TYPE_CHECKING or False."""
