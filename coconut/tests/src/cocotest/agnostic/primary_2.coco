@@ -789,6 +789,14 @@ def primary_test_2_part_3() -> bool:
     assert list(lazy_d) == [1, 2, 3]
     assert isinstance(lazy_d, lazy_deque)
     assert issubclass(type(lazy_d), lazy_deque)
+    # like normally imported ones, functions lazily imported in a class are methods of it, both before and after they're loaded
+    class LazyInClass:
+        lazy from copy import copy as lazy_cls_copy  # type: ignore
+        lazy from collections import OrderedDict as lazy_cls_odict
+    lazy_in_cls = LazyInClass()
+    assert type(lazy_in_cls.lazy_cls_copy()) is LazyInClass is type(lazy_in_cls.lazy_cls_copy())
+    assert type(LazyInClass.lazy_cls_copy(lazy_in_cls)) is LazyInClass
+    assert lazy_in_cls.lazy_cls_odict() == {} == lazy_in_cls.lazy_cls_odict()
 
     # Issue #882: parenthesized match patterns in string captures
     (int -> n882) + "G" = "8G"

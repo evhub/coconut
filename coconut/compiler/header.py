@@ -984,8 +984,8 @@ def _coconut_trollius_coroutine(func):
         return raise_import_error
 types.ModuleType.__setattr__(asyncio, "coroutine", _coconut_trollius_coroutine)
 asyncio_Return = _coconut_lazy_module("trollius", attr="Return")
-asyncio_From = _coconut_lazy_module("trollius", attr="From")
-# (a staticmethod, so that Python 2 doesn't make it an unbound method of _coconut)
+# (staticmethods, so that Python 2 doesn't make them unbound methods of _coconut)
+asyncio_From = staticmethod(_coconut_lazy_module("trollius", attr="From"))
 asyncio_coroutine = staticmethod(_coconut_trollius_coroutine)
             ''',
             if_ge='''

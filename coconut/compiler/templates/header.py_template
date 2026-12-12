@@ -47,9 +47,10 @@ def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None,
             else:
                 state[0] = mod
                 loaded = _coconut.getattr(state[0], attr) if attr is not None else state[0]
+                # (but not the descriptor methods, which lazy objects for 'lazy from' imports always define below)
                 for cls in _coconut_type(loaded).__mro__:
                     for attr_name, attr_val in _coconut.vars(cls).items():
-                        if attr_name.startswith("__") and attr_name.endswith("__") and _coconut.callable(attr_val):
+                        if attr_name.startswith("__") and attr_name.endswith("__") and attr_name not in ("__get__", "__set__", "__delete__", "__set_name__") and _coconut.callable(attr_val):
                             try:
                                 _coconut_type.__setattr__(lazy_obj, attr_name, make_lazy_method(attr_name))
                             except _coconut.Exception:
@@ -84,6 +85,14 @@ def _coconut_lazy_module(name, on_import=None, attr=None, importer_globals=None,
             loaded = load()
             return _coconut.getattr(_coconut_type(loaded), method_name)(loaded, *args, **kwargs)
         return lazy_method
+    if attr is not None:
+        def __get__(cls, obj, objtype=None):
+            # (so that, as with a normal import, a function lazily imported in a class is a method of it, both before
+            #  and after it's loaded)
+            loaded = load()
+            loaded_get = _coconut.getattr(_coconut_type(loaded), "__get__", None)
+            return loaded if loaded_get is None else loaded_get(loaded, obj, objtype)
+        _coconut_type.__setattr__(lazy_obj, "__get__", __get__)
     for method_name in ("__repr__", "__call__", "__or__", "__ror__", "__reduce__", "__reduce_ex__", "__str__", "__hash__", "__format__", "__eq__", "__lt__", "__le__", "__gt__", "__ge__", "__contains__", "__iter__", "__reversed__", "__getitem__", "__setitem__", "__delitem__", "__missing__", "__add__", "__sub__", "__mul__", "__floordiv__", "__truediv__", "__mod__", "__pow__", "__matmul__", "__divmod__", "__neg__", "__pos__", "__abs__", "__invert__", "__and__", "__xor__",  "__lshift__", "__rshift__", "__enter__", "__exit__", "__aiter__", "__await__", "__aenter__", "__aexit__", "__copy__", "__deepcopy__"):
         _coconut_type.__setattr__(lazy_obj, method_name, make_lazy_method(method_name))
     return lazy_obj(_coconut_py_str(name)) if attr is None else lazy_obj(_coconut_py_str(name), (), {{}})
