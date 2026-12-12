@@ -9,7 +9,7 @@ if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any, Iterable
 from importlib import reload  # NOQA
 
-from .util import assert_raises, typed_eq
+from .util import assert_raises, typed_eq, pickle_round_trip
 
 operator !
 from math import factorial as (!)
@@ -1602,6 +1602,18 @@ cd' == b"abcd"
     assert next(reversed([1, 2])) == 2
     if sys.version_info >= (3, 8):  # (dicts can only be reversed on Python 3.8+)
         assert next(reversed({"a": 1, "b": 2})) == "b"
+        # (reversed dict views can be pickled, as in Python, even though dict views can't)
+        rev_vals = reversed({"a": 1, "b": 2, "c": 3}.values())
+        assert pickle_round_trip(rev_vals) |> list == [3, 2, 1]
+        assert next(rev_vals) == 3
+        unpickled_rev_vals = pickle_round_trip(rev_vals)
+        assert next(unpickled_rev_vals) == 2 and list(unpickled_rev_vals) == [3, 2, 1] == list(rev_vals)
+    # (pickling a reversed object keeps where next() is up to, as in Python's reversed, but equality doesn't depend on it)
+    rev_list = reversed([1, 2, 3])
+    assert next(rev_list) == 3
+    unpickled_rev_list = pickle_round_trip(rev_list)
+    assert next(unpickled_rev_list) == 2 and list(unpickled_rev_list) == [3, 2, 1]
+    assert rev_list == reversed([1, 2, 3])
     assert_raises(-> (x for x in [1, 2])$[-5], IndexError)
     assert reversed([1, 2, 3])$[:0] |> list == []
     assert reversed([1, 2, 3])$[:0:-1] |> list == [1, 2]

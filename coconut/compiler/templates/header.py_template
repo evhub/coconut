@@ -1240,6 +1240,7 @@ class scan(_coconut_has_iter):
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
     index = _coconut_iter_index
+_coconut_dict_view_types = ({lbrace}{rbrace}.keys().__class__, {lbrace}{rbrace}.values().__class__, {lbrace}{rbrace}.items().__class__)
 class reversed(_coconut_has_iter):
     __slots__ = ("next_iter",)
     __doc__ = getattr(_coconut.reversed, "__doc__", "<see help(py_reversed)>")
@@ -1260,6 +1261,21 @@ class reversed(_coconut_has_iter):
         return "reversed(%s)" % (_coconut.repr(self.iter),)
     def __reduce__(self):
         return (self.__class__, (self.iter,))
+    def __reduce_ex__(self, protocol):{COMMENT.unlike_reduce_which_equality_uses_pickling_also_keeps_where_next_is_up_to}
+        iterable = self.iter
+        if _coconut.isinstance(iterable, _coconut_dict_view_types):{COMMENT.dict_views_cant_be_pickled_but_a_list_of_their_contents_reverses_the_same_way}
+            iterable = _coconut.list(iterable)
+        next_iter = self.next_iter
+        if next_iter is not None:
+            try:
+                next_iter.__reduce_ex__(protocol)
+            except _coconut.Exception:
+                pass
+            else:
+                return (self.__class__, (iterable,), next_iter)
+        return (self.__class__, (iterable,))
+    def __setstate__(self, next_iter):
+        self.next_iter = next_iter
     def __copy__(self):
         return self.__class__(self.get_new_iter())
     def __iter__(self):

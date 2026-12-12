@@ -223,7 +223,7 @@ cpython_tests_not_run = (
     "test.test_tuple.TupleTest.test_free_after_iterating",
     "test.test_tuple.TupleTest.test_reversed_pickle",
     # (iterating over a Coconut reversed object always starts again from the end of the iterable as it is
-    #  then, even after next(), and it pickles the iterable it was given, which dict views can't be)
+    #  then, even after next() or after being pickled, which pickles a copy of the iterable it was given)
     "test.test_dict.DictTest.test_reversed",
     "test.test_dict.DictTest.test_reversed_dict_after_clear_and_restore",
     "test.test_dict.DictTest.test_reversed_dict_keys_changed_during_iteration",
