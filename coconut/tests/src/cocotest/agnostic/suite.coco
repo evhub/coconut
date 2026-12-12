@@ -730,6 +730,12 @@ def suite_test_part_3() -> bool:
     assert inf_rec(5) == 10 == inf_rec_(5)
     m = methtest2()
     assert m.inf_rec(5) == 10 == m.inf_rec_(5)
+    # (deep enough to need TRE with --no-tco)
+    assert methtest3().sum_to(20000) == 200010000 == methtest3().inner_sum_to(20000)
+    assert methtest3().sum_to_(10) == 55
+    # when self.method isn't the method being run, the tail call calls whatever it is
+    assert methtest3_sub().sum_to(10) == ("sub", 10, 0)
+    assert methtest3.sum_to(methtest3_sub(), 10) == ("sub", 9, 10)
     assert reqs(lazy_client)$[:10] |> list == range(10) |> list == reqs(lazy_client_)$[:10] |> list
     class T(clsA, clsB, *(clsC, clsD), metaclass=Meta, e=5)  # type: ignore
     assert T.a == 1

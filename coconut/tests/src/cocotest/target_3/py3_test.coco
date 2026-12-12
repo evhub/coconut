@@ -73,4 +73,10 @@ def py3_test() -> bool:
         assert loop.run_until_complete(async_main()) == (42, "bad", [2, 4], 10)
     finally:
         loop.close()
+    # tail recursion elimination with keyword-only arguments
+    def kwd_only_sum_to(n, *, acc=0, step=1):
+        if n <= 0:
+            return acc
+        return kwd_only_sum_to(n - step, acc=acc + n)
+    assert kwd_only_sum_to(10) == 55 == kwd_only_sum_to(10, step=1)
     return True

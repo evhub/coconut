@@ -3340,16 +3340,28 @@ class Compiler(Grammar, CompilerSettings):
                 return first_line, rest_of_lines
         return None, block
 
-    def tre_return_handle(self, func_name, func_args, func_store, mock_var, original, loc, tokens):
+    def tre_return_handle(self, func_name, func_args, func_store, mock_var, self_name, original, loc, tokens):
         """Handler for tre_return_grammar."""
         args = ", ".join(tokens)
 
-        # we have to use func_name not func_store here since we use
-        #  this when we fail to verify that func_name is func_store
-        if self.no_tco:
-            tco_recurse = "return " + func_name + "(" + args + ")"
+        # for a method, look up self.method once, and check that it's still the method, bound to self
+        if self_name is None:
+            func_ref = func_name
+            pre_check = ""
+            tre_check = func_name + " is " + func_store
+            check_errs = "_coconut.NameError"
         else:
-            tco_recurse = "return _coconut_tail_call(" + func_name + (", " + args if args else "") + ")"
+            func_ref = self.get_temp_var("tre_method", loc)
+            pre_check = func_ref + " = " + self_name + "." + func_name + "\n"
+            tre_check = func_ref + ".__func__ is " + func_store + " and " + func_ref + ".__self__ is " + self_name
+            check_errs = "(_coconut.NameError, _coconut.AttributeError)"
+
+        # we have to use func_ref not func_store here since we use
+        #  this when we fail to verify that func_ref is func_store
+        if self.no_tco:
+            tco_recurse = "return " + func_ref + "(" + args + ")"
+        else:
+            tco_recurse = "return _coconut_tail_call(" + func_ref + (", " + args if args else "") + ")"
 
         if not func_args or func_args == args:
             tre_recurse = "continue"
@@ -3359,11 +3371,11 @@ class Compiler(Grammar, CompilerSettings):
             tre_recurse = tuple_str_of_str(func_args) + " = " + mock_var + "(" + args + ")" + "\ncontinue"
 
         tre_check_var = self.get_temp_var("tre_check", loc)
-        return handle_indentation(
+        return pre_check + handle_indentation(
             """
 try:
-    {tre_check_var} = {func_name} is {func_store}
-except _coconut.NameError:
+    {tre_check_var} = {tre_check}
+except {check_errs}:
     {tre_check_var} = False
 if {tre_check_var}:
     {tre_recurse}
@@ -3373,21 +3385,24 @@ else:
             add_newline=True,
         ).format(
             tre_check_var=tre_check_var,
-            func_name=func_name,
-            func_store=func_store,
+            tre_check=tre_check,
+            check_errs=check_errs,
             tre_recurse=tre_recurse,
             tco_recurse=tco_recurse,
-            type_ignore=self.type_ignore_comment(),
         )
 
     tre_return_handle.trim_arity = False  # fixes pypy issue
 
-    def tre_return_grammar(self, func_name, func_args, func_store, mock_var=None):
-        """Generate grammar element that matches a string which is just a TRE return statement."""
-        self.tre_func_name <<= base_keyword(func_name).suppress()
+    def tre_return_grammar(self, func_name, func_args, func_store, mock_var=None, self_name=None):
+        """Generate grammar element that matches a string which is just a TRE return statement
+        (of a call to func_name, or of self_name.func_name if self_name is given, for methods)."""
+        if self_name is None:
+            self.tre_func_name <<= base_keyword(func_name).suppress()
+        else:
+            self.tre_func_name <<= (base_keyword(self_name) + self.dot + base_keyword(func_name)).suppress()
         return StartOfStrGrammar(attach(
             self.tre_return_base,
-            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var),
+            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, self_name),
         ))
 
     def detect_is_gen(self, raw_lines):
@@ -3767,20 +3782,42 @@ if False:
 
         # handle normal functions
         else:
+            in_class_body, in_function = annotation_scope
             attempt_tre = (
                 func_name is not None
                 and not is_gen
-                and not in_method
                 and not is_stmt_lambda
                 and not decorators
             )
+            # in a method, TRE turns tail calls of the method on its first argument (self.method(...)) into a loop,
+            #  as long as self.method is still that method, bound to self; this needs a global to store the method in,
+            #  so it's only done in classes that aren't in functions (where the class could be made more than once)
+            tre_self_name = None
+            if attempt_tre and in_class_body:
+                first_arg = pos_only_args[0] if pos_only_args else req_args[0] if req_args else None
+                if (
+                    not in_function
+                    and undotted_name is None
+                    and first_arg is not None
+                    and not has_default(first_arg)
+                ):
+                    tre_self_name = first_arg
+                else:
+                    attempt_tre = False
             if attempt_tre:
-                if func_args and func_args != func_paramdef:
+                if tre_self_name is None:
+                    tre_func_args, tre_func_paramdef = func_args, func_paramdef
+                else:
+                    # (the method's first argument doesn't change)
+                    tre_func_args = ", ".join(arg.strip() for arg in func_args.split(",")[1:])
+                    tre_func_paramdef = ", ".join("".join(arg) for arg in func_arg_tokens[1:])
+                    pos_only_args, req_args = (pos_only_args[1:], req_args) if pos_only_args else (pos_only_args, req_args[1:])
+                if tre_func_args and tre_func_args != tre_func_paramdef:
                     mock_var = self.get_temp_var("mock", loc)
                 else:
                     mock_var = None
                 func_store = self.get_temp_var("recursive_func", loc)
-                tre_return_grammar = self.tre_return_grammar(func_name, func_args, func_store, mock_var)
+                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, tre_self_name)
             else:
                 mock_var = func_store = tre_return_grammar = None
 
@@ -3802,40 +3839,44 @@ if False:
                     # find defaults and replace them with sentinels
                     #  (note that we can't put the original defaults in the actual defaults here,
                     #  since we don't know if func_store will be available at mock definition)
+                    # (each default is looked up by its index in __defaults__, or its name in __kwdefaults__ if it's keyword-only)
                     names_with_defaults = []
+                    num_pos_defaults = 0
                     mock_pos_only_args = []
                     for arg in pos_only_args:
                         if has_default(arg):
                             name, default = arg
                             mock_pos_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append(name)
+                            names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
+                            num_pos_defaults += 1
                         else:
                             mock_pos_only_args.append(arg)
                     mock_default_args = []
                     for name, default in default_args:
                         mock_default_args.append((name, "_coconut_sentinel"))
-                        names_with_defaults.append(name)
+                        names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
+                        num_pos_defaults += 1
                     mock_kwd_only_args = []
                     for name, default in kwd_only_args:
                         if default is None:
                             mock_kwd_only_args.append((name, None))
                         else:
                             mock_kwd_only_args.append((name, "_coconut_sentinel"))
-                            names_with_defaults.append(name)
+                            names_with_defaults.append((name, '__kwdefaults__["' + name + '"]'))
 
                     # create mock def that uses original function defaults
                     mock_paramdef = reconstitute_paramdef(mock_pos_only_args, req_args, mock_default_args, star_arg, mock_kwd_only_args, dubstar_arg)
                     mock_body_lines = []
-                    for i, name in enumerate(names_with_defaults):
+                    for name, default_lookup in names_with_defaults:
                         mock_body_lines.append(
-                            "if {name} is _coconut_sentinel: {name} = {orig_func}.__defaults__[{i}] {type_ignore}".format(
+                            "if {name} is _coconut_sentinel: {name} = {orig_func}.{default_lookup} {type_ignore}".format(
                                 name=name,
                                 orig_func=func_store + ("._coconut_tco_func" if tco else ""),
-                                i=i,
+                                default_lookup=default_lookup,
                                 type_ignore=self.type_ignore_comment(),
                             ),
                         )
-                    mock_body_lines.append("return " + tuple_str_of_str(func_args))
+                    mock_body_lines.append("return " + tuple_str_of_str(tre_func_args))
                     # (the mock's return type is Any so that type checkers keep the declared types of the
                     #  arguments it rebinds, rather than inferring its return type from each call, as Pyright does)
                     mock_def = handle_indentation(
@@ -3888,10 +3929,10 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 func_code_out.append("return None")
                 if "\n" not in dedent:
                     func_code_out.append("\n")
-                func_code_out += [
-                    closeindent, dedent,
-                    func_store, " = ", def_name, "\n",
-                ]
+                func_code_out += [closeindent, dedent]
+                if tre_self_name is not None:
+                    func_code_out.append("global " + func_store + "\n")
+                func_code_out += [func_store, " = ", def_name, "\n"]
                 if trailing_lns:
                     func_code_out += [trailing_lns, "\n"]
                 func_code = "".join(func_code_out)
