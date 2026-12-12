@@ -90,6 +90,7 @@ from coconut.compiler.util import (
     has_assignment_expr,
     has_none_aware_temp_var,
     attach,
+    add_list_spacing,
     fixto,
     addspace,
     condense,
@@ -2698,13 +2699,18 @@ class Grammar(object):
             )
             + end_simple_stmt_item
         )
+        # (a condition and an optional message, or, as per PEP 679, a condition and a message in parentheses, with an
+        #  optional trailing comma)
         assert_stmt = (
             simple_assert_stmt
             | addspace(
                 keyword("assert")
                 - (
-                    lparen.suppress() + testlist + rparen.suppress() + end_simple_stmt_item
-                    | testlist
+                    lparen.suppress()
+                    + attach(test + comma + test + Optional(comma.suppress()), add_list_spacing)
+                    + rparen.suppress()
+                    + end_simple_stmt_item
+                    | attach(test + Optional(comma + test), add_list_spacing)
                 )
             )
         )

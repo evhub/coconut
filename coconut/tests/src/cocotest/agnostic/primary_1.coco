@@ -1410,6 +1410,15 @@ def primary_test_1_part_4() -> bool:
         pass
     else:
         assert False
+    try:
+        assert (
+            1 > 2,
+            "msg",
+        )
+    except AssertionError as err:
+        assert str(err) == "msg"
+    else:
+        assert False
     mut = [0]
     (def -> mut[0] += 1)()
     assert mut[0] == 1

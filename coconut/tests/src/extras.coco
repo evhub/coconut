@@ -439,6 +439,10 @@ duplicate type parameter 'T' (line 1)
         ("if x:\n    case 1:\n        pass", "'case' has to be inside a 'match value:' block (line 2)"),
         ('case ["say", *words]: pass', "'case' has to be inside a 'match value:' block (line 1)"),
         ("def f(x):\n    case [a]: return a", "'case' has to be inside a 'match value:' block (line 2)"),
+        ('assert x > 0, "x is", x', "an 'assert' takes just a condition and an optional message (to show several values in the message, put them in one f-string"),
+        ("def f(x):\n    assert x, 'bad', x  # comment", "an 'assert' takes just a condition and an optional message"),
+        ("assert x,", "an 'assert' can't end with a comma (its message goes after the comma"),
+        ('assert x > 0, "message",', "an 'assert' can't end with a comma"),
         ("from os import path sep", "expected ',' between imported names"),
         ("from os import (\n    path\n    sep,\n)", "expected ',' between imported names (line 2)"),
         ("x = 0b102", "invalid binary literal '0b102'"),
@@ -1685,6 +1689,8 @@ line 6''')
     assert error_point("def f(/, x) = x\n") == (len("def f("), "/")
     assert error_point("def f(*, /, x) = x\n") == (len("def f(*, "), "/")
     assert error_point("def f(x, /, y, /) = x\n") == (len("def f(x, /, y, "), "/")
+    assert error_point('assert x, "a", y\n') == (len('assert x, "a"'), "")
+    assert error_point("assert x > 0, 'm',  # comment\n") == (len("assert x > 0, 'm'"), "")
     # below 3.9, starred returns get parentheses, but other returns don't, so that TCO still sees through parentheses
     assert "return (*a, *b)" in parse("def f(a, b):\n    return *a, *b", "block")
     assert "_coconut_tail_call(g, x)" in parse("def f(x) = (g(x))", "block")

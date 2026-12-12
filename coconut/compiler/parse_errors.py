@@ -1538,6 +1538,31 @@ def statement_in_expression_message(original, word_start, word):
     return (message, False)
 
 
+def assert_commas_message(original, endpoint):
+    """Get (message, loc) for an 'assert' with more than a condition and a message, as in 'assert x > 0, "x is", x', or
+    one that ends with a comma, where the parser stopped at or after the comma that's wrong, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    code = strip_comment(original[line_start:line_end])
+    body_start = len(code) - len(strip_line(code))
+    if not re.match(r"assert\b", code[body_start:]):
+        return None
+    top_code = top_level_text(code)
+    commas = [i for i in range(body_start, len(code)) if top_code[i] == ","]
+    if commas and commas[-1] == len(code) - 1 and endpoint >= line_start + commas[-1]:
+        return (
+            "an 'assert' can't end with a comma (its message goes after the comma, as in 'assert x > 0, \"x must be"
+            + " positive\"')",
+            line_start + commas[-1],
+        )
+    if len(commas) >= 2 and endpoint >= line_start + commas[1]:
+        return (
+            "an 'assert' takes just a condition and an optional message (to show several values in the message, put them"
+            + " in one f-string, as in 'assert x > 0, f\"{x = }, {y = }\"')",
+            line_start + commas[1],
+        )
+    return None
+
+
 def diagnose_parse_error_message(original, endpoint, get_ln):
     """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
     for diagnose_parse_error, or None (where, instead of whether the message is about the line as a whole,
@@ -1596,6 +1621,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # Python 2 syntax that Python 3 removed, as in 'lambda (x, y): x + y' or 'ur"..."'
     message = python2_message(original, endpoint)
+    if message is not None:
+        return message
+
+    # an 'assert' with more than a condition and a message, as in 'assert x > 0, "x is", x', or one ending with a comma
+    message = assert_commas_message(original, endpoint)
     if message is not None:
         return message
 
