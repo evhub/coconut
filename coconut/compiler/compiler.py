@@ -5843,9 +5843,19 @@ if TYPE_CHECKING:
                 base_classes.extend(arg for arg in pos_args if arg)
 
             else:
-                base_classes.append(join_args(pos_args, star_args, kwd_args, dubstar_args))
+                # Generic goes after the other base classes but before any keyword arguments
+                #  (after star args natively on 3.5+, otherwise chained onto the one star arg allowed there)
+                generic_args = []
+                if paramdefs and self.target_info < (3, 12):
+                    generic = self.get_generic_for_typevars()
+                    if star_args and self.target_info < (3, 5):
+                        internal_assert(len(star_args) == 1, "star args not universalized", star_args)
+                        star_args = ["*_coconut.itertools.chain(" + star_args[0][1:] + ", (" + generic + ",))"]
+                    else:
+                        generic_args.append(generic)
+                base_classes.append(join_args(pos_args, star_args, generic_args, kwd_args, dubstar_args))
 
-        if paramdefs and self.target_info < (3, 12):
+        if paramdefs and self.target_info < (3, 12) and not (classlist_toks and self.target.startswith("3")):
             base_classes.append(self.get_generic_for_typevars())
 
         if not self.target.startswith("3"):
