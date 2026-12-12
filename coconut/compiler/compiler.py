@@ -789,6 +789,8 @@ class Compiler(Grammar, CompilerSettings):
         self.future_annotations = False
         # whether the code explicitly does from __future__ import annotations (which turns off lazy annotations)
         self.explicit_future_annotations = False
+        # whether the code has \(...) or \\ passthroughs, whose code doesn't have to be Python (e.g. Cython)
+        self.user_passthrough = False
         self.kept_lines = []
         self.num_lines = 0
         self.original_lines = ()
@@ -2799,6 +2801,7 @@ class Compiler(Grammar, CompilerSettings):
                     line = inputstring[line_start:]
                     source_indent = line[:len(line) - len(line.lstrip(" \t"))]
                     out.append(self.wrap_passthrough(found, multiline, source_indent=source_indent))
+                    self.user_passthrough = True
                     found = None
                     hold = None
                     count = None
@@ -4206,7 +4209,13 @@ else:
         a function) point at the Coconut source when compiling, rather than at the compiled code when it's run."""
         if python_check is None:
             python_check = header != "none"
-        if not python_check or self.outer_ln is not None or not self.compiled_code_runs_here():
+        if (
+            not python_check
+            or self.outer_ln is not None
+            # (passthroughs can be code for something other than Python, like Cython)
+            or self.user_passthrough
+            or not self.compiled_code_runs_here()
+        ):
             return inputstring
         # (the header is left out, since compiling it takes longer than compiling most code, except for
         #  its __future__ imports, which can change what Python accepts)

@@ -2267,6 +2267,9 @@ def f[T](x):
     #  (which found that f-strings and bytes at the start of a file were put before its __future__ imports, as if they were docstrings)
     assert parse('f"{1}"\nx = 1\n', "file")
     assert parse('b"x"\nx = 1\n', "file")
+    #  (but code with passthroughs isn't checked, since they can be code for something other than Python, like Cython)
+    assert "cdef f(x):" in parse("\\\\cdef f(x):\n    return x\n", "file")
+    assert "cdef int y" in parse("x = \\(cdef int y)\n", "file")
     #  (and await at the top level is fine, since modules can be run like notebook cells, e.g. by IPython's %%coconut magic)
     import ast
     if PY38 and hasattr(ast, "PyCF_ALLOW_TOP_LEVEL_AWAIT"):
