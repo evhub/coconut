@@ -1712,6 +1712,13 @@ cd' == b"abcd"
     assert starmap((+), zip(iter([1, 2, 3]), iter([4, 5, 6]))$[-2:]) |> list == [7, 9]
     assert map(abs, zip(iter([1, 2, 3]), iter([4, 5, 6]))$[-2:] |> map$(.[0])) |> list == [2, 3]
     assert map((+), iter([1, 2, 3]), iter([10]))$[-1:] |> list == [11]
+    # (indexing a cycle from before its start or indexing an empty cycle raises IndexError)
+    assert cycle(range(4), 2)$[-8] == 0
+    assert_raises(-> cycle(range(4), 2)$[-9], IndexError)
+    assert_raises(-> cycle(range(4), 2)$[8], IndexError)
+    assert_raises(-> cycle([], 2)$[0], IndexError)
+    assert_raises(-> cycle([])$[0], IndexError)
+    assert cycle([])$[:3] |> list == []
     # (built-ins that don't know their length say so like len() does)
     for no_len_obj in (map(abs, iter([1])), zip(iter([1])), zip_longest(iter([1])), enumerate(iter([1])), scan((+), iter([1])), cycle([1])):
         assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type {type(no_len_obj).__name__!r} has no len()")

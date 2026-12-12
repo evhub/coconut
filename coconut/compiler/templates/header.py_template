@@ -1955,13 +1955,22 @@ class cycle(_coconut_has_iter):
     def __contains__(self, elem):
         return self.times != 0 and elem in self.get_new_iter()
     def __getitem__(self, index):
-        if _coconut_get_len(self.get_new_iter()) is None:
+        iter_len = _coconut_get_len(self.get_new_iter())
+        if iter_len is None:
             return _coconut_iter_getitem_by_iteration(self, index)
         if not _coconut.isinstance(index, _coconut.slice):
-            if self.times is not None and index // _coconut.len(self.iter) >= self.times:
+            if self.times is not None:
+                self_len = iter_len * self.times
+                if index < 0:
+                    index += self_len
+                if not 0 <= index < self_len:
+                    raise _coconut.IndexError("cycle index out of range")
+            elif not iter_len:
                 raise _coconut.IndexError("cycle index out of range")
-            return self.iter[index % _coconut.len(self.iter)]
+            return self.iter[index % iter_len]
         if self.times is None:
+            if not iter_len:
+                return ()
             return {_coconut_}map(self.__getitem__, {_coconut_}count()[index])
         else:
             return {_coconut_}map(self.__getitem__, {_coconut_}range(0, _coconut.len(self))[index])
