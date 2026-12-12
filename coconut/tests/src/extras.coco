@@ -809,6 +809,9 @@ duplicate type parameter 'T' (line 1)
     # (the compiler's own markers in code are parse errors, not crashes)
     for bad_code in ("def:0", "x \u24d8 y", "x = 1 \u24d8", "\u22ee"):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError)
+    # (as are two items with no separator between them in a multidimensional array literal)
+    for bad_code in ("[1;2 match]", "[1 data;2]", "[1, operator 2;;3]", "[f [1;2] ;; [3;4]]", "[() [1;2] ;; [3;4]]"):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError)
     # parse errors in statements that span lines point at the line parsing failed on
     for bad_code, expected_ln in (
         ("match x:\n    case a b c:\n        pass", 2),

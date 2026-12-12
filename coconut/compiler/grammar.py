@@ -1644,10 +1644,10 @@ class Grammar(object):
             | namedexpr_test + ~comma
             | list_expr
         )
-        # require at least one multisemicolon for array_literal to match
+        # require at least one multisemicolon for array_literal to match (with at most one item between separators)
         array_literal_contents = (
-            ZeroOrMore(array_literal_item)
-            + OneOrMore(multisemicolon + ZeroOrMore(array_literal_item))
+            Optional(array_literal_item)
+            + OneOrMore(multisemicolon + Optional(array_literal_item))
         )
         array_literal = attach(
             lbrack.suppress() + array_literal_contents + rbrack.suppress(),
