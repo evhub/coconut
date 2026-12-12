@@ -65,6 +65,7 @@ from coconut._pyparsing import (
     CaselessLiteral,
     Group,
     ParserElement,
+    ParseExpression,
     MatchFirst,
     And,
     StringStart,
@@ -1034,6 +1035,17 @@ assert _value_exc_loc_or_ret == 0, "value must start with exc loc / ret"
 assert _value_useful == -1, "value must end with usefullness obj"
 
 
+def shallow_copy_elem(item):
+    """Copy the given grammar element without copying the elements it contains, which pyparsing's copy
+    method also copies (recursively, for ParseExpressions), though modifying the copy (by adding parse
+    actions or appending alternatives) doesn't modify them."""
+    if isinstance(item, ParseExpression):
+        new_item = ParserElement.copy(item)
+        new_item.exprs = item.exprs[:]
+        return new_item
+    return item.copy()
+
+
 def maybe_copy_elem(item, name):
     """Copy the given grammar element if it's referenced somewhere else."""
     item_ref_count = sys.getrefcount(item) if CPYTHON else float("inf")
@@ -1051,7 +1063,7 @@ def maybe_copy_elem(item, name):
     else:
         if DEVELOP:
             logger.record_stat("maybe_copy_" + name, True)
-        return item.copy()
+        return shallow_copy_elem(item)
 
 
 def hasaction(elem):
