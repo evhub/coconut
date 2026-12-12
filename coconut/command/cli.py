@@ -220,9 +220,16 @@ arguments.add_argument(
 )
 
 arguments.add_argument(
+    "--use-mypy-types", "--usemypytypes",
+    action="store_true",
+    help="compile types in a form that MyPy can check (implied by --mypy): type parameters compile to TypeVars without infer_variance=True on targets below 3.12, partials of built-ins like map$(f) get simpler types, and classes with keyword arguments get base classes that MyPy can check on Python 2 targets",
+)
+
+# (the deprecated name of --use-mypy-types)
+arguments.add_argument(
     "--no-infer-variance", "--noinfervariance",
     action="store_true",
-    help="compile for type checkers that don't support TypeVars with infer_variance=True or conditional base classes (implied by --mypy): type parameters compile to TypeVars without infer_variance=True on targets below 3.12, and classes with keyword arguments get base classes MyPy can check on Python 2 targets",
+    help=argparse.SUPPRESS,
 )
 
 arguments.add_argument(

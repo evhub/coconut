@@ -69,6 +69,7 @@ from coconut.constants import (
     const_vars,
     python_op_magic_methods,
     file_directive_flags,
+    deprecated_file_directive_flags,
     openindent,
     closeindent,
     strwrapper,
@@ -2498,6 +2499,16 @@ class Compiler(Grammar, CompilerSettings):
             if match is None:
                 continue
             for flag in match.group(1).split():
+                if flag in deprecated_file_directive_flags:
+                    new_flag = deprecated_file_directive_flags[flag]
+                    logger.warn_err(CoconutSyntaxWarning(
+                        "deprecated flag " + repr(flag) + " in '# coconut:' file directive (use " + repr(new_flag) + " instead)",
+                        line,
+                        line.index(flag),
+                        ln,
+                        filename=None if codepath is None else os.path.basename(codepath),
+                    ))
+                    flag = new_flag
                 if flag not in file_directive_flags:
                     raise CoconutSyntaxError(
                         "unsupported flag " + repr(flag) + " in '# coconut:' file directive",
@@ -4618,10 +4629,10 @@ else:
         compiled arguments (see partial_func_for).
 
         Partials of built-ins like map (e.g. map$(.+1)) only get the types that check their function against the
-        iterables each call gives when type checkers support infer_variance (i.e. not when compiling for MyPy, for
-        which --mypy implies --no-infer-variance), since MyPy can't solve those types when they're composed (e.g.
+        iterables each call gives when not compiling for MyPy (--use-mypy-types, which --mypy implies), since MyPy
+        can't solve those types when they're composed (e.g.
         making filter$(. > 0) ..> list take an Iterable[Never])."""
-        return partial_func_for(args, func if self.infer_variance else None)
+        return partial_func_for(args, None if self.use_mypy_types else func)
 
     def pipe_item_split(self, original, loc, tokens):
         """Process a pipe item, which could be a partial, an attribute access, a method call, or an expression.
@@ -5849,7 +5860,7 @@ if TYPE_CHECKING:
                 first_base_with_kwargs = "_coconut_handle_cls_kwargs[" + first_base + ", _coconut.dict(" + universal_cls_kwargs + ")]"
                 # (which MyPy sees as Annotated[first_base, ...], but Pyright doesn't allow
                 #  Annotated base classes, while MyPy doesn't allow conditional ones)
-                if self.infer_variance:
+                if not self.use_mypy_types:
                     first_base_with_kwargs = "(" + first_base + " if TYPE_CHECKING else " + first_base_with_kwargs + ")"
                 base_classes.insert(0, first_base_with_kwargs)
 
@@ -9263,7 +9274,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             kwargs += ", default=" + default_type
         # type parameters infer their variance (PEP 695), but MyPy doesn't support infer_variance
         #  (https://github.com/python/mypy/issues/17811), so it's left out when compiling for MyPy
-        if TypeVarFunc == "TypeVar" and self.infer_variance:
+        if TypeVarFunc == "TypeVar" and not self.use_mypy_types:
             kwargs += ", infer_variance=True"
 
         name_loc = int(name_loc)

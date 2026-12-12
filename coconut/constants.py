@@ -527,7 +527,12 @@ file_directive_flags = {
     "--pure": ("pure", True),
     "--no-tco": ("no_tco", True),
     "--no-wrap-types": ("no_wrap", True),
-    "--no-infer-variance": ("infer_variance", False),
+    "--use-mypy-types": ("use_mypy_types", True),
+}
+
+# deprecated flags still allowed in "# coconut: <flags>" directives, mapped to the flags that replace them
+deprecated_file_directive_flags = {
+    "--no-infer-variance": "--use-mypy-types",
 }
 
 op_func_protocols = {

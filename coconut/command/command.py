@@ -338,7 +338,7 @@ class Command(object):
         logger.log("Using [tool.coconut] configuration from", config_file + ":", config)
         if args.target is None and "target" in config:
             args.target = config["target"]
-        for key in ("strict", "pure", "no_tco", "no_wrap_types", "no_infer_variance"):
+        for key in ("strict", "pure", "no_tco", "no_wrap_types", "use_mypy_types"):
             if config.get(key):
                 setattr(args, key, True)
 
@@ -496,6 +496,8 @@ class Command(object):
                 self.apply_project_config(args)
 
             # process general compiler args
+            if args.no_infer_variance:
+                logger.warn("--no-infer-variance is deprecated; use --use-mypy-types instead")
             if args.line_numbers:
                 line_numbers = True
             elif args.no_line_numbers:
@@ -514,8 +516,7 @@ class Command(object):
                 no_tco=args.no_tco,
                 no_wrap=args.no_wrap_types,
                 pure=args.pure,
-                # MyPy doesn't support infer_variance in TypeVars
-                infer_variance=not (args.no_infer_variance or args.mypy is not None),
+                use_mypy_types=args.use_mypy_types or args.no_infer_variance or args.mypy is not None,
             )
             if not self.using_jobs:
                 self.warm_up(

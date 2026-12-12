@@ -2381,7 +2381,9 @@ class TestShell(unittest.TestCase):
         def help_text(action):
             return " ".join((action.help % {"default": action.default, "prog": arguments.prog}).split())
 
-        options = [action for action in arguments._actions if action.option_strings]
+        # (hidden options, like the deprecated names of options, aren't described)
+        import argparse
+        options = [action for action in arguments._actions if action.option_strings and action.help != argparse.SUPPRESS]
         usage_options = re.findall(r"\[(--?[\w-]+)", code_block_after("\n#### Usage\n"))
         assert usage_options == [action.option_strings[0] for action in options], usage_options
 
@@ -2507,19 +2509,39 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
-    def test_no_infer_variance(self):
-        # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --no-infer-variance
+    def test_use_mypy_types(self):
+        # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --use-mypy-types
+        #  (or its deprecated name, --no-infer-variance, or the same in a file directive or the project configuration)
         variance_dir = tempfile.mkdtemp()
         try:
             src_file = os.path.join(variance_dir, "variance.coco")
             dest_file = os.path.join(variance_dir, "variance.py")
             with univ_open(src_file, "w") as f:
                 f.write("class Box[T]:\n    def get(self, x: T) -> T = x\nassert Box().get(1) == 1\n")
-            for extra_args, expect_infer in (([], True), (["--no-infer-variance"], False)):
-                call_coconut([src_file, "--target", "3.8", "--force"] + extra_args)
+            src_code = "class Box[T]:\n    def get(self, x: T) -> T = x\nassert Box().get(1) == 1\n"
+            config_file = os.path.join(variance_dir, "pyproject.toml")
+            for extra_args, directive, config, expect_infer in (
+                ([], "", "", True),
+                (["--use-mypy-types"], "", "", False),
+                (["--no-infer-variance"], "", "", False),
+                ([], "# coconut: --use-mypy-types\n", "", False),
+                ([], "# coconut: --no-infer-variance\n", "", False),
+                ([], "", "use-mypy-types = true\n", False),
+                ([], "", "no-infer-variance = true\n", False),
+            ):
+                with univ_open(src_file, "w") as f:
+                    f.write(directive + src_code)
+                with univ_open(config_file, "w") as f:
+                    f.write("[tool.coconut]\n" + config)
+                deprecated = "no-infer-variance" in str(extra_args) + directive + config
+                call_coconut(
+                    [src_file, "--target", "3.8", "--force"] + extra_args,
+                    assert_output="deprecated" if deprecated else False,
+                    assert_output_only_at_end=False,
+                )
                 with univ_open(dest_file, "r") as f:
                     compiled = f.read()
-                assert ('TypeVar("_coconut_typevar_T_0", infer_variance=True)' in compiled) is expect_infer, (extra_args, compiled)
+                assert ('TypeVar("_coconut_typevar_T_0", infer_variance=True)' in compiled) is expect_infer, (extra_args, directive, config, compiled)
                 if sys.version_info >= (3, 8):
                     call_python([dest_file])
         finally:

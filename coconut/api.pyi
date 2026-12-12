@@ -84,7 +84,8 @@ def setup(
     no_tco: bool = False,
     no_wrap: bool = False,
     pure: bool = False,
-    infer_variance: bool = True,
+    use_mypy_types: bool = False,
+    infer_variance: Optional[bool] = None,  # deprecated (use use_mypy_types=not infer_variance)
     state: Optional[Command] | bool = ...,
 ) -> None:
     """Set up the given state object."""

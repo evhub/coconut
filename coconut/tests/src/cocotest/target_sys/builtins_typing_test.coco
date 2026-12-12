@@ -977,9 +977,9 @@ def syntax_typing_test() -> bool:
         invertible: (~) = 1
         not_addable: (+) = object()  # type: ignore[assignment]
 
-    # partials of map, filter, starmap, and scan are still functools.partials at runtime (type checkers that support
-    #  infer_variance, i.e. not MyPy, give them types that check their function against the iterables each call gives;
-    #  see test_pyright_sections in main_test.py)
+    # partials of map, filter, starmap, and scan are still functools.partials at runtime (without --use-mypy-types, i.e.
+    #  when not compiling for MyPy, type checkers give them types that check their function against the iterables each
+    #  call gives; see test_pyright_sections in main_test.py)
     inc_all = map$(.+1)
     assert inc_all([1, 2]) |> list == [2, 3] and inc_all `isinstance` functools.partial and inc_all.func is map
     assert filter$(bool)([0, 1]) |> list == [1] and filter$(None)([0, 1]) |> list == [1]
