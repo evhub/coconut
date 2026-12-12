@@ -136,6 +136,7 @@ def py36_spec_test(tco: bool) -> bool:
     assert_raises(AbstractGen, TypeError)  # type: ignore
 
     class FlagBase:
+        flag: bool = False
         def __init_subclass__(cls, flag: bool = False, **kwargs):
             super().__init_subclass__(**kwargs)
             cls.flag = flag
@@ -243,6 +244,7 @@ def py37_spec_test() -> bool:
 
     # (starred base classes go to the class's metaclass with its other base classes, as in Python 3)
     class NeedsName:
+        name: str = ""
         def __init_subclass__(cls, name: str, **kwargs):
             super().__init_subclass__(**kwargs)
             cls.name = name

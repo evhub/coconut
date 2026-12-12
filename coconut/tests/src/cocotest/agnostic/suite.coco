@@ -748,7 +748,7 @@ def suite_test_part_3() -> bool:
     assert T.e == 5
     # (the metaclass creates a class with keyword arguments once, with them, as in Python 3)
     class CountingMeta(type):
-        created = []
+        created: list = []
         def __new__(cls, name, bases, namespace, **kwargs):
             CountingMeta.created.append((name, kwargs))
             return super(CountingMeta, cls).__new__(cls, name, bases, namespace)

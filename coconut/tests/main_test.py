@@ -2084,8 +2084,10 @@ class TestShell(unittest.TestCase):
             stdout, stderr, retcode = call_output(["coconut", cache_dir, "--force", "--jobs", "0"], color=False)
             output = "".join(stdout + stderr)
             assert retcode == 0, output
-            # (compiling a directory with an empty cache shows the warning once, rather than once per file)
-            assert output.count("Populating initial parsing cache") == 1, output
+            # (compiling a directory with an empty cache shows the warning once, rather than once per file, or
+            #  not at all where incremental parsing, which the cache is for, isn't supported, as on Python 3.7)
+            from coconut._pyparsing import SUPPORTS_INCREMENTAL
+            assert output.count("Populating initial parsing cache") == (1 if SUPPORTS_INCREMENTAL else 0), output
         finally:
             shutil.rmtree(cache_dir)
 
