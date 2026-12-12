@@ -793,10 +793,12 @@ _coconut_cycle = cycle
 
 
 class _coconut_lazy_slice(_t.Iterable[_Tco]):
-    """A lazy slice of an iterate or unfold object, which can be iterated over multiple times.
+    """A lazy slice of a reiterable, which can be iterated over multiple times.
 
     Gives the elements of iter at indices start, start + step, start + 2*step, ...,
-    either exactly length of them or, if length is None, those before index stop (if not None)."""
+    either exactly length of them or, if length is None, those before index stop (if not None).
+    If length is None, step must be positive, and if start or stop is negative, then the slice is
+    computed anew from a new iterator over iter each time it's iterated over."""
     iter: _t.Iterable[_Tco]
     start: int
     stop: _t.Optional[int]
@@ -812,6 +814,13 @@ class _coconut_lazy_slice(_t.Iterable[_Tco]):
     def __copy__(self) -> _coconut_lazy_slice[_Tco]: ...
     def __hash__(self) -> int: ...
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> map[_U]: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the slice."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the slice."""
+        ...
 
 
 class iterate(_t.Iterable[_T]):
@@ -2434,6 +2443,13 @@ def _coconut_comma_op(*args: _T) -> _t.Tuple[_T, ...]: ...
 @_t.overload
 def _coconut_comma_op(*args: _t.Any) -> _Tuple:
     """Comma operator (,). Equivalent to (*args) -> args."""
+    ...
+
+
+def _coconut_chain_op(*iterables: _t.Iterable[_T]) -> flatten[_T]:
+    """Iterator chaining operator (::). Equivalent to (*iterables) => flatten(iterables).
+
+    Unlike a :: b, (::)(a, b) evaluates its arguments when it's called, rather than lazily."""
     ...
 
 

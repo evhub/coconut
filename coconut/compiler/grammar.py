@@ -1393,7 +1393,7 @@ class Grammar(object):
             | fixto(keyword("and"), "_coconut_bool_and")
             | fixto(keyword("or"), "_coconut_bool_or")
             | fixto(dubquestion, "_coconut_none_coalesce")
-            | fixto(unsafe_dubcolon, "_coconut.itertools.chain")
+            | fixto(unsafe_dubcolon, "_coconut_chain_op")
             | fixto(dollar, "_coconut_partial")
             | fixto(keyword("assert"), "_coconut_assert")
             | fixto(keyword("raise"), "_coconut_raise")

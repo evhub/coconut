@@ -91,6 +91,7 @@ renamed_names = {
     "_coconut_partial": "partial",
     "_coconut_complex_partial": "partial",
     "_coconut_comma_op": "(,)",
+    "_coconut_chain_op": "(::)",
     "_coconut_updater": "update section",
     "_coconut_lru_cache_wrapper": "_lru_cache_wrapper",
     "_coconut_base_compose": "compose",

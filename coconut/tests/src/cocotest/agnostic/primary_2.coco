@@ -1517,5 +1517,46 @@ cd' == b"abcd"
     assert repr(exp_err) == "Expected(error=" + repr(exp_err.error) + ")"
     assert repr(Expected(1)) == "Expected(result=1, error=None)"
     assert eval(repr(Expected(1))) == Expected(1)
+    # (iterator slicing a reiterable gives a reiterable)
+    xs = filter(bool, range(6))
+    xs_slice = xs$[1:3]
+    assert list(xs_slice) == [2, 3] == list(xs_slice)
+    xs_slice = xs$[-2:]
+    assert list(xs_slice) == [4, 5] == list(xs_slice)
+    xs_slice = xs$[1:-1]
+    assert list(xs_slice) == [2, 3, 4] == list(xs_slice)
+    assert xs_slice$[1:] |> list == [3, 4] == xs_slice$[1:] |> list
+    assert xs_slice$[1] == 3 and xs_slice$[-1] == 4
+    assert 3 in xs_slice and 1 not in xs_slice
+    assert repr(xs$[2:]) == repr(xs) + "$[2:]"
+    assert pickle.loads(pickle.dumps(xs$[1:-1])) |> list == [2, 3, 4]
+    set_slice = {1, 2, 3}$[1:]
+    assert len(set_slice) == 2 == len(list(set_slice))  # type: ignore
+    lazy_slice = (| 1, 2, 3 |)$[1:]
+    assert list(lazy_slice) == [2, 3] == list(lazy_slice)
+    assert reiterable(lazy_slice) is lazy_slice and tee(lazy_slice)[1] is lazy_slice
+    me_slice = multi_enumerate([[1, 2]])$[1:]
+    assert list(me_slice) == [((0, 1), 2)] == list(me_slice)
+    windows_slice = windowsof(2, filter(bool, range(5)))$[1:]
+    assert list(windows_slice) == [(2, 3), (3, 4)] == list(windows_slice)
+    reit_slice = reiterable(windowsof(2, iter([1, 2, 3, 4]))$[1:])
+    assert list(reit_slice) == [(2, 3), (3, 4)] == list(reit_slice)
+    from collections import deque
+    assert deque([1, 2, 3])$[1:] |> list == [2, 3]
+    od_rev = reversed(OrderedDict([(1, 2), (3, 4)]))
+    assert list(od_rev) == [3, 1] == list(od_rev)
+    assert_raises(-> (x for x in [1, 2])$[-5], IndexError)
+    assert reversed([1, 2, 3])$[:0] |> list == []
+    assert reversed([1, 2, 3])$[:0:-1] |> list == [1, 2]
+    # ((::) gives a reiterable chain, just like a :: b)
+    chained = (::)([1], (2, 3))
+    assert list(chained) == [1, 2, 3] == list(chained)
+    assert 2 in chained and 4 not in chained
+    assert [[1], [2]] |*> (::) |> list == [1, 2]
+    # (flatten keeps its repr and stays picklable after being searched)
+    fl = flatten([[1], [2]])
+    assert 2 in fl and fl.count(1) == 1
+    assert repr(fl) == "flatten([[1], [2]], 1)"
+    assert pickle.loads(pickle.dumps(fl)) |> list == [1, 2]
 
     return True

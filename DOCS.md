@@ -1118,7 +1118,7 @@ f_into_g = lambda *args, **kwargs: g(f(*args, **kwargs))
 
 Coconut uses a `$` sign right after an iterator before a slice to perform iterator slicing, as in `it$[:5]`. Coconut's iterator slicing works much the same as Python's sequence slicing, and looks much the same as Coconut's partial application, but with brackets instead of parentheses.
 
-Iterator slicing works just like sequence slicing, including support for negative indices and slices, and support for `slice` objects in the same way as can be done with normal slicing. Iterator slicing makes no guarantee, however, that the original iterator passed to it be preserved (to preserve the iterator, use Coconut's [`reiterable`](#reiterable) built-in).
+Iterator slicing works just like sequence slicing, including support for negative indices and slices, and support for `slice` objects in the same way as can be done with normal slicing. Iterator slicing makes no guarantee, however, that the original iterator passed to it be preserved (to preserve the iterator, use Coconut's [`reiterable`](#reiterable) built-in). Slicing anything that can be iterated over multiple times (anything that isn't its own iterator, like a list, a set, or any of Coconut's [iterator built-ins](#features-of-iterator-built-ins) over such things) gives something that can also be iterated over multiple times, and that supports `in`, `.count()`, `.index()`, further iterator slicing, `repr`, and pickling.
 
 Coconut's iterator slicing is very similar to Python's `itertools.islice`, but unlike `itertools.islice`, Coconut's iterator slicing supports negative indices, and will preferentially call an object's `__iter_getitem__` (always used if available) or `__getitem__` (only used if the object is a `collections.abc.Sequence`). Coconut's iterator slicing is also optimized to work well with all of Coconut's built-in objects, only computing the elements of each that are actually necessary to extract the desired slice.
 
@@ -1135,7 +1135,7 @@ _Can't be done without a complicated iterator slicing function and inspection of
 
 ### Iterator Chaining
 
-Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`.
+Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`, and the operator function `(::)` chains the iterables passed to it in the same way (giving a reiterable chain, unlike `itertools.chain`), except that its arguments are evaluated before it's called.
 
 _Note that [lazy lists](#lazy-lists) and [flatten](#flatten) are used under the hood to implement chaining such that `a :: b` is equivalent to `flatten((|a, b|))`._
 
@@ -2526,7 +2526,7 @@ A very common thing to do in functional programming is to make use of function v
 ##### Full List
 
 ```coconut
-(::)        => (itertools.chain)  # will not evaluate its arguments lazily
+(::)        => (*its) => flatten(its)  # like a :: b, but not lazy
 ($)         => (functools.partial)
 (.)         => (getattr)
 (,)         => (*args) => args  # (but pickleable)
@@ -4757,11 +4757,11 @@ depth: 1
 
 Coconut's lazy iterator built-ins (`map`, `zip`, `filter`, `reversed`, `enumerate`, `starmap`, `zip_longest`, `takewhile`, `dropwhile`, `flatten`, `scan`, `count`, `cycle`, `iterate`, `unfold`, `cartesian_product`, `multi_enumerate`, `groupsof`, `windowsof`, `process_map`, and `thread_map`) all return objects, rather than one-shot iterators, that support:
 
-- Iterating over them multiple times. Iterating over one of these objects never changes it, so it gives the same results every time, as long as the iterables it was given can also be iterated over multiple times. (Built-ins that aren't given any iterables, like `count`, `iterate`, and `unfold`, can always be iterated over again.) To make any other iterator reiterable, use [`reiterable`](#reiterable).
+- Iterating over them multiple times. Iterating over one of these objects never changes it, so it gives the same results every time, as long as the iterables it was given can also be iterated over multiple times. (Built-ins that aren't given any iterables, like `count`, `iterate`, and `unfold`, can always be iterated over again. Similarly, unlike Python's `reversed`, Coconut's `reversed` of something like a `dict` can be iterated over again.) To make any other iterator reiterable, use [`reiterable`](#reiterable).
 - `in`, `.count()`, and `.index()` (with the same semantics as for lists), none of which use up the object or the iterators it was given.
 - `copy.copy`, which makes the iterators the object was given reiterable, so that both the copy and the original can be iterated over.
 - `repr`, pickling, and `==` and `hash` by the arguments they were given.
-- [`fmap`](#fmap) and [iterator slicing](#iterator-slicing).
+- [`fmap`](#fmap) and [iterator slicing](#iterator-slicing), where iterator slicing gives a result that can also be iterated over multiple times.
 - `bool`, which is always `True` (even when the object is empty, since knowing that would require iterating over it).
 
 Additionally, when the iterables they're given support `len` and indexing (e.g. lists, tuples, and ranges), these built-ins support `len`, indexing, slicing, and `reversed` without iterating over everything:
