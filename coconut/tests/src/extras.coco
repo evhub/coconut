@@ -1130,6 +1130,20 @@ line 6''')
         assert str(err) == """found unused import 'abc' (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 1)
   import abc
          ^~~|"""
+    # imports of names in __all__ aren't unused, and neither are explicit re-exports like 'from a import b as b' (PEP 484),
+    #  whose 'as' clauses type checkers need to see
+    reexports = parse("from os import path as path\nimport os as os\nimport os.path as os_path\nos_path", "block")
+    assert "from os import path as path" in reexports and "import os as os" in reexports, reexports
+    parse(d"""
+    from os import path, sep, linesep
+    __all__ = ["path"]
+    __all__ += ["sep"]
+    __all__.append("linesep")
+    """, "block")
+    assert_raises(-> parse(d"""
+    from os import path, sep
+    __all__ = ["path"]
+    """, "block"), CoconutStyleError, err_has="unused import 'sep'")
     try:
         parse(d"""
         1

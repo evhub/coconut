@@ -1188,6 +1188,14 @@ def test_source_mapping_roundtrip():
     assert doc.compiled_to_source(cl, cc, word="add") == (1, col, col + 3)
 
 
+def test_reexports_not_unused():
+    # imports like 'from os import path as path' are explicit re-exports (PEP 484), as are imports of names in __all__
+    result = compile_coconut("from os import path as path\nimport sys as sys\nfrom os import sep\n__all__ = ['sep']\nimport json\n")
+    assert result["compiled"] is not None
+    unused = [d["message"] for d in result["diagnostics"] if "unused" in d["message"]]
+    assert unused and all("json" in m for m in unused), unused
+
+
 @pytest.mark.parametrize("code, line, col", [
     ("x = 1\ny = (1 +\nz = 3\n", 1, 4),
     ("def f(x) =\n", 0, None),

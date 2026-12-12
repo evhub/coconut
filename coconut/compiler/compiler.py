@@ -769,7 +769,8 @@ class Compiler(Grammar, CompilerSettings):
         # but always overwrite temp_vars_by_key since they store locs that will be invalidated
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
-        self.name_info = defaultdict(lambda: {"imported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
+        # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484))
+        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -2034,17 +2035,46 @@ class Compiler(Grammar, CompilerSettings):
                 return name_match.span()
         return loc, False
 
+    def get_all_names(self, original):
+        """Get the names in the strings in __all__ assignments (and __all__ += ..., __all__.extend(...), etc.) in original."""
+        names = set()
+        for all_match in re.finditer(r"(?<![\w.])__all__\s*(?:(?::[^=\n]*)?\+?=|\.\s*(?:extend|append)\s*\()", original):
+            # find the end of the statement (strings and comments are placeholders, so the parentheses can just be counted)
+            depth = 0
+            stmt_end = len(original)
+            for i in range(all_match.end(), len(original)):
+                c = original[i]
+                if c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    depth -= 1
+                elif depth <= 0 and (c == ";" or c == "\n" and original[i - 1] != "\\"):
+                    stmt_end = i
+                    break
+            for str_match in re.finditer(re.escape(strwrapper) + r"(\d+)" + re.escape(unwrapper), original[all_match.end():stmt_end]):
+                try:
+                    reftype, data = self.get_ref(None, str_match.group(1))
+                except CoconutInternalException:
+                    continue
+                if reftype == "str":
+                    text, strchar = data
+                    names.add(text)
+        return names
+
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         self.check_other_language_operators(original)
         # only check for unused imports/etc. if we're not keeping state accross parses
         if not keep_state:
+            # (as with pyflakes, imports of names in __all__ are exports rather than unused)
+            exported_names = self.get_all_names(original)
             for name, info in self.name_info.items():
                 # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
-                if info["imported"] and not info["referenced"]:
+                if info["imported"] and not info["referenced"] and name not in exported_names:
                     for loc in info["imported"]:
-                        # (a NOQA comment on the first line of the import also counts)
-                        if self.has_noqa_comment(original, loc):
+                        # (a NOQA comment on the first line of the import also counts, and imports like
+                        #  'from a import b as b' are explicit re-exports)
+                        if self.has_noqa_comment(original, loc) or loc in info["reexported"]:
                             continue
                         name_loc, name_endpoint = self.find_imported_name(original, loc, name)
                         self.strict_err_or_warn("found unused import " + repr(self.reformat(name, ignore_errors=True)), original, name_loc, noqa_able=True, endpoint=name_endpoint)
@@ -6536,8 +6566,11 @@ del _coconut_lazy_parent
                 + (" as " + imp_as if imp_as is not None else "")
             )
 
-    def single_import(self, loc, path, imp_as, type_ignore=False, lazy=False):
-        """Generate import statements from a fully qualified import and the name to bind it to."""
+    def single_import(self, loc, path, imp_as, type_ignore=False, lazy=False, explicit_as=False):
+        """Generate import statements from a fully qualified import and the name to bind it to.
+
+        explicit_as is for imports like 'import a as a' and 'from a import b as b', whose 'as' clauses
+        type checkers take to mark explicit re-exports (PEP 484), so they have to be kept."""
         out = []
 
         parts = path.split("./")  # denotes from ... import ...
@@ -6547,7 +6580,8 @@ del _coconut_lazy_parent
             imp_from, imp = parts
 
         if imp == imp_as:
-            imp_as = None
+            if not explicit_as:
+                imp_as = None
         elif imp.endswith("." + imp_as):
             if imp_from is None:
                 imp_from = ""
@@ -6574,12 +6608,14 @@ del _coconut_lazy_parent
     def universal_import(self, loc, imports, imp_from=None, lazy=False):
         """Generate code for a universal import of imports from imp_from.
         imports = [[imp1], [imp2, as], ...]"""
-        importmap = []  # [((imp | old_imp, imp, version_check), imp_as), ...]
+        importmap = []  # [((imp | old_imp, imp, version_check), imp_as, type_ignore, explicit_as), ...]
         for imps in imports:
             if len(imps) == 1:
                 imp, imp_as = imps[0], imps[0]
+                explicit_as = False
             else:
                 imp, imp_as = imps
+                explicit_as = imp == imp_as and "." not in imp_as
             if imp_from is not None:
                 imp = imp_from + "./" + imp  # marker for from ... import ...
 
@@ -6613,12 +6649,12 @@ del _coconut_lazy_parent
                 paths = (old_imp, imp, version_check)
             else:  # "35" and above can safely use new
                 paths = (imp,)
-            importmap.append((paths, imp_as, type_ignore))
+            importmap.append((paths, imp_as, type_ignore, explicit_as))
 
         stmts = []
-        for paths, imp_as, type_ignore in importmap:
+        for paths, imp_as, type_ignore, explicit_as in importmap:
             if len(paths) == 1:
-                more_stmts = self.single_import(loc, paths[0], imp_as, lazy=lazy)
+                more_stmts = self.single_import(loc, paths[0], imp_as, lazy=lazy, explicit_as=explicit_as)
                 stmts.extend(more_stmts)
             else:
                 old_imp, new_imp, version_check = paths
@@ -6631,9 +6667,9 @@ else:
     {old_imp}
                 """).format(
                         version_check=version_check,
-                        new_imp="\n".join(self.single_import(loc, new_imp, imp_as, lazy=lazy)),
+                        new_imp="\n".join(self.single_import(loc, new_imp, imp_as, lazy=lazy, explicit_as=explicit_as)),
                         # should only type: ignore the old import
-                        old_imp="\n".join(self.single_import(loc, old_imp, imp_as, type_ignore=type_ignore, lazy=lazy)),
+                        old_imp="\n".join(self.single_import(loc, old_imp, imp_as, type_ignore=type_ignore, lazy=lazy, explicit_as=explicit_as)),
                         type_ignore=self.type_ignore_comment(),
                     ),
                 )
@@ -6690,8 +6726,11 @@ else:
                 raise self.make_err(CoconutSyntaxError, "only [from *] import * allowed, not from * import name", original, loc)
             self.syntax_warning("[from *] import * is a Coconut Easter egg and should not be used in production code", original, loc)
             return special_starred_import_handle(imp_all=bool(imp_from))
+        reexported_names = set(imp[0] for imp in imports if len(imp) == 2 and imp[0] == imp[1] and "." not in imp[1])
         for imp_name in imported_names:
             self.name_info[imp_name]["imported"].add(loc)
+            if imp_name in reexported_names:
+                self.name_info[imp_name]["reexported"].add(loc)
             # references to emulated lazy from-imports are resolved at the reference
             #  site (see name_handle), matching native lazy import reification
             if lazy == "emulated" and imp_from is not None:

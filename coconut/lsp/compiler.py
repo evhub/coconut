@@ -490,6 +490,9 @@ def lint_compiled(source, compiled):
         if name and not word_occurrences(src_line, name):
             # name doesn't appear in the source line: compiler-generated, so don't report it
             continue
+        if kind == "UnusedImport" and name and re.search(r"(?<![\w.])" + re.escape(name) + r"\s+as\s+" + re.escape(name) + r"\b", src_line):
+            # imports like 'from a import b as b' are explicit re-exports (PEP 484), as the compiler also knows
+            continue
         if kind == "RedefinedWhileUnused" and (
             re.search(r"\b(addpattern|match|case)\b", src_line)
             or (name and name.startswith("__") and name.endswith("__"))  # e.g. data types' generated methods
