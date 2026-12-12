@@ -32,7 +32,7 @@ Information on every Coconut release is chronicled on the [GitHub releases page]
 
 ### Does Coconut support static type checking?
 
-Yes! Coconut compiles the [newest](https://www.python.org/dev/peps/pep-0526/), [fanciest](https://www.python.org/dev/peps/pep-0484/) type annotation syntax into version-independent type comments which can then by checked using Coconut's built-in [MyPy Integration](./DOCS.md#mypy-integration).
+Yes! Coconut compiles the [newest](https://www.python.org/dev/peps/pep-0695/), [fanciest](https://www.python.org/dev/peps/pep-0484/) type annotation syntax to code that works on your `--target` (as annotations where it supports them, and type comments where it doesn't), with precise types for all of Coconut's built-ins, and its built-in [type checking](./DOCS.md#type-checking) runs [Pyright](./DOCS.md#pyright-integration) (with `--pyright`, the recommended type checker) or [MyPy](./DOCS.md#mypy-integration) (with `--mypy`) on the compiled code, reporting errors in terms of your Coconut code.
 
 ### Help! I tried to write a recursive generator and my Python segfaulted!
 
