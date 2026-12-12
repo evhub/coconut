@@ -66,8 +66,32 @@ def _coconut_super(type=None, object_or_type=None):
     return _coconut_py_super(type, object_or_type)
 {set_super}
 class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
-    import collections, copy, functools, types, itertools, operator, threading, os, warnings, contextlib, traceback, weakref, multiprocessing, inspect
-    from multiprocessing import dummy as multiprocessing_dummy
+    import collections, copy, functools, types, itertools, operator, threading, os, warnings, contextlib, weakref
+    class _coconut_lazy_import(object):
+        """Decorator for a function that imports a module, making it a class attribute that imports the module the first time it's used (and then replaces itself with the module), so that compiled code doesn't have to import modules it never uses when it starts up."""
+        __slots__ = ("load",)
+        def __init__(self, load):
+            self.load = load
+        def __get__(self, obj, objtype=None):
+            mod = self.load()
+            _coconut.setattr(objtype, self.load.__name__, mod)
+            return mod
+    @_coconut_lazy_import
+    def traceback():
+        import traceback
+        return traceback
+    @_coconut_lazy_import
+    def multiprocessing():
+        import multiprocessing
+        return multiprocessing
+    @_coconut_lazy_import
+    def multiprocessing_dummy():
+        from multiprocessing import dummy
+        return dummy
+    @_coconut_lazy_import
+    def inspect():
+        import inspect
+        return inspect
 {maybe_bind_lru_cache}{import_copyreg}
 {import_asyncio}
     async_generator = _coconut_lazy_module("async_generator")

@@ -2401,6 +2401,29 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(variance_dir)
 
+    # (Python 3.4 needs asyncio.coroutine when the header loads, and other implementations may import these modules on their own)
+    if (CPYTHON or PYPY) and (PY35 or PY2):
+        def test_lazy_header_imports(self):
+            # compiled code shouldn't spend time importing modules like asyncio and multiprocessing when it starts up unless it uses them
+            lazy_dir = tempfile.mkdtemp()
+            try:
+                src_file = os.path.join(lazy_dir, "lazy_imports.coco")
+                dest_file = os.path.join(lazy_dir, "lazy_imports.py")
+                with univ_open(src_file, "w") as f:
+                    f.write(
+                        "import sys\n"
+                        "assert 'asyncio' not in sys.modules, 'asyncio was imported on startup'\n"
+                        "assert 'multiprocessing' not in sys.modules, 'multiprocessing was imported on startup'\n"
+                        "assert thread_map((.+1), range(3)) |> list == [1, 2, 3]\n"
+                        "assert 'multiprocessing' in sys.modules\n"
+                        "print('<success>')\n"
+                    )
+                call_coconut([src_file, "--force"])
+                # -S keeps site from importing anything else
+                call_python(["-S", dest_file], assert_output=True)
+            finally:
+                shutil.rmtree(lazy_dir)
+
     def test_format(self):
         format_dir = tempfile.mkdtemp()
         dest_dir = tempfile.mkdtemp()

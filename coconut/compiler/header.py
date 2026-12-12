@@ -997,14 +997,22 @@ asyncio_From = _coconut_lazy_module("trollius", attr="From")
 asyncio_coroutine = _coconut_trollius_coroutine
             ''',
             if_ge='''
-import asyncio
-asyncio_Return = StopIteration
-asyncio_From = _coconut_lazy_module("trollius", attr="From")
-asyncio_coroutine = getattr(asyncio, "coroutine", None)
+@_coconut_lazy_import
+def asyncio():
+    import asyncio
+    return asyncio
             ''',
             indent=1,
         ) + pycondition(
             (3, 5),
+            # (Python 3.4's asyncio.coroutine is the only use of asyncio that can't wait until it's needed)
+            if_lt='''
+if _coconut_sys.version_info >= (3, 4):
+    import asyncio
+    asyncio_Return = StopIteration
+    asyncio_From = _coconut_lazy_module("trollius", attr="From")
+    asyncio_coroutine = asyncio.coroutine
+            ''',
             if_ge=(
                 asyncio_coroutine_helpers
                 if target_info >= (3, 5) else
