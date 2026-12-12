@@ -1167,7 +1167,9 @@ line 6''')
     from os import path, sep
     __all__ = ["path"]
     """, "block"), CoconutStyleError, err_has="unused import 'sep'")
-    # (imports used only in string annotations, or of dunders, are used too)
+    # (imports used only in string annotations, of dunders, or in class bodies, are used too)
+    parse("class A:\n    from textwrap import dedent\nprint(A().dedent)\n", "block")
+    assert_raises(-> parse("class A:\n    def f(self):\n        from textwrap import dedent\n", "block"), CoconutStyleError, err_has="unused import 'dedent'")
     parse(d"""
     from typing import TYPE_CHECKING, List, TypeVar, cast
     from mod import __version__

@@ -770,7 +770,8 @@ class Compiler(Grammar, CompilerSettings):
         # but always overwrite temp_vars_by_key since they store locs that will be invalidated
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
-        # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484))
+        # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
+        #  and of imports in class bodies, which make class attributes)
         self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
@@ -6892,9 +6893,11 @@ else:
             self.syntax_warning("[from *] import * is a Coconut Easter egg and should not be used in production code", original, loc)
             return special_starred_import_handle(imp_all=bool(imp_from))
         reexported_names = set(imp[0] for imp in imports if len(imp) == 2 and imp[0] == imp[1] and "." not in imp[1])
+        # (as with pyflakes, imports in a class body make class attributes, which aren't unused even if the class never refers to them)
+        in_class_body = self.current_parsing_context("class") is not None and not self.in_method
         for imp_name in imported_names:
             self.name_info[imp_name]["imported"].add(loc)
-            if imp_name in reexported_names:
+            if in_class_body or imp_name in reexported_names:
                 self.name_info[imp_name]["reexported"].add(loc)
             # references to emulated lazy from-imports are resolved at the reference
             #  site (see name_handle), matching native lazy import reification
