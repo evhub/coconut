@@ -2110,6 +2110,13 @@ def f[T](x):
         parse("data Point(x, y):\n    def norm( self) = (x**2 + y**2)**0.5\ndef fibn( if n < 2) = n\n")
     assert [w.suggestion for w in collected][:2] == [("x", "self.x"), ("y", "self.y")], collected
     assert len(collected) == 4, collected
+    # (custom operators are shown as written, not as the names they're compiled to)
+    with collect_warnings() as collected:
+        parse("operator <+>\nx = 1 <+> 2\n")
+    assert len(collected) == 1, collected
+    assert "found undefined custom operator '<+>' (define it after declaring it, as in '(<+>) = ...' or 'def a <+> b = ...')" in collected[0].bare_message, collected
+    assert "x = 1 <+> 2" in str(collected[0]) and "_coconut_op" not in str(collected[0]), collected
+    assert_raises(-> parse("operator <+>\nimport <+>\n"), CoconutParseError, err_has="import <+>")
     with collect_warnings() as collected:
         parse("f = (x, y) => print(x); y\ng = def z => print(z); z\nh = w => print(w); x\n")
     assert len(collected) == 2, collected

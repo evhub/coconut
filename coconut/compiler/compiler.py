@@ -329,6 +329,11 @@ from coconut.compiler.header import (
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+# the name a custom operator is replaced with before parsing (with the backticks around it, if any), as in
+#  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 2
+custom_op_name_re = re.compile(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
+
+
 match_func_paramdef = "{match_first_arg_var}=_coconut_sentinel, *{match_to_args_var}, **{match_to_kwargs_var}".format(
     match_first_arg_var=match_first_arg_var,
     match_to_args_var=match_to_args_var,
@@ -1262,8 +1267,18 @@ class Compiler(Grammar, CompilerSettings):
         """Do post-processing that comes after deferred_code_proc."""
         return self.apply_procs(self.reformatprocs[1:], snip, reformatting=True, log=False)
 
-    def reformat(self, snip, ignore_errors, **kwargs):
-        """Post process a preprocessed snippet."""
+    def unmangle_custom_ops(self, code):
+        """Replace the names of custom operators in code (to show it) with the operators themselves, as in '`_coconut_op_U2295`'
+        (what the custom operator '\u2295' is replaced with before parsing) with '\u2295'."""
+        if custom_op_var not in code:
+            return code
+        return custom_op_name_re.sub(lambda match: "".join(chr(int(code_point, 16)) for code_point in match.group(2).split("_U")[1:]), code)
+
+    def reformat(self, snip, ignore_errors, for_display=False, **kwargs):
+        """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
+        than compiled."""
+        if for_display:
+            return self.unmangle_custom_ops(self.reformat(snip, ignore_errors, **kwargs))
         with noop_ctx() if ignore_errors else self.complain_on_err():
             try:
                 return self.apply_procs(
@@ -1289,6 +1304,14 @@ class Compiler(Grammar, CompilerSettings):
         Set endpt_after_text when endpt comes right after the text it ends (rather than pointing at a character)."""
         internal_assert("ignore_errors" not in kwargs, "cannot pass ignore_errors to reformat_locs")
         kwargs["ignore_errors"] = True
+
+        if kwargs.get("for_display"):
+            # (a location at the name of a custom operator, inside the backticks around it, which showing the code
+            #  replaces along with the name, points at its start or end instead)
+            if snip.startswith(custom_op_var, loc) and snip[:loc].endswith("`"):
+                loc -= 1
+            if endpt is not None and snip[endpt:endpt + 1] == "`" and re.search(r"`" + custom_op_var + r"(?:_U[0-9a-f]+)+\Z", snip[:endpt]):
+                endpt += 1
 
         new_snip = self.reformat(snip, **kwargs)
         new_loc = len(self.reformat(snip[:loc], **kwargs))
@@ -1807,7 +1830,7 @@ class Compiler(Grammar, CompilerSettings):
 
         # reformat the snippet and fix error locations to match
         if reformat:
-            snippet, loc_in_snip, endpt_in_snip = self.reformat_locs(snippet, loc_in_snip, endpt_in_snip, endpt_after_text=not is_parse_err)
+            snippet, loc_in_snip, endpt_in_snip = self.reformat_locs(snippet, loc_in_snip, endpt_in_snip, endpt_after_text=not is_parse_err, for_display=True)
             logger.log_loc("reformatted_loc", snippet, loc_in_snip)
             logger.log_loc("reformatted_endpt", snippet, endpt_in_snip)
 
@@ -9582,6 +9605,11 @@ else:
             return
         message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
         suggestion = None
+        # a custom operator that's declared but not defined
+        if name.startswith(custom_op_var + "_U"):
+            message = "found undefined custom operator '{op}' (define it after declaring it, as in '({op}) = ...' or 'def a {op} b = ...')".format(
+                op=self.unmangle_custom_ops(name),
+            )
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', is an assignment to an item of a
         #  variable named 'match' instead, since normal assignment takes precedence
         subscript_match = re.match(r"match[ \t]+\[", original[loc:]) if name == "match" else None
