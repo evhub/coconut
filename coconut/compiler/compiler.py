@@ -4453,6 +4453,16 @@ else:
         """Enforce properly ordered function parameters."""
         return "(" + join_args(*self.split_function_call(original, loc, tokens)) + ")"
 
+    def get_partial_func(self, args, func):
+        """Get the name of the partial function for partially applying the given compiled function to the given
+        compiled arguments (see partial_func_for).
+
+        Partials of built-ins like map (e.g. map$(.+1)) only get the types that check their function against the
+        iterables each call gives when type checkers support infer_variance (i.e. not when compiling for MyPy, for
+        which --mypy implies --no-infer-variance), since MyPy can't solve those types when they're composed (e.g.
+        making filter$(. > 0) ..> list take an Iterable[Never])."""
+        return partial_func_for(args, func if self.infer_variance else None)
+
     def pipe_item_split(self, original, loc, tokens):
         """Process a pipe item, which could be a partial, an attribute access, a method call, or an expression.
 
@@ -4810,7 +4820,7 @@ else:
                 # (a left operator section, e.g. (1+.), since other partials' functions are never bare operator functions)
                 if not kwd_args and func in left_section_ops:
                     return left_section_func_for(func, pos_args) + "(" + join_args(split_item) + ")"
-                return partial_func_for(join_args(split_item[1:])) + "(" + join_args(split_item) + ")"
+                return self.get_partial_func(join_args(split_item[1:]), func) + "(" + join_args(split_item) + ")"
             elif name in ("attrgetter", "paren attrgetter"):
                 return self.attrgetter_atom_handle(loc, item)
             elif name in ("itemgetter", "paren itemgetter"):
@@ -5287,7 +5297,7 @@ else:
                     args = trailer[1][1:-1]
                     if not args:
                         raise CoconutDeferredSyntaxError("a partial application argument is required", loc)
-                    out = partial_func_for(args) + "(" + out + ", " + args + ")"
+                    out = self.get_partial_func(args, out) + "(" + out + ", " + args + ")"
                 elif trailer[0] == "$[":
                     out = "_coconut_iter_getitem(" + out + ", " + trailer[1] + ")"
                 elif trailer[0] == "$(?":
@@ -5335,7 +5345,7 @@ else:
                             raise CoconutDeferredSyntaxError("a non-? partial application argument is required", loc)
                     else:
                         args = join_args([arg for arg in pos_args if arg != "?"], star_args, kwd_args, dubstar_args)
-                        out = partial_func_for(args) + "(" + out + ", " + args + ")"
+                        out = self.get_partial_func(args, out) + "(" + out + ", " + args + ")"
 
                 else:
                     raise CoconutInternalException("invalid special trailer", trailer[0])

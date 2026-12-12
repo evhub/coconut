@@ -1741,6 +1741,80 @@ def _coconut_lambda_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwar
     ...
 
 
+# the types of partials of map, filter, starmap, and scan given just their function (e.g. map$(.+1)), which hold the type of
+#  that function and check it against the iterables each call gives, as map(func, *iterables) etc. do (type checkers'
+#  own support for functools.partial doesn't work for overloaded functions like map given overloaded or generic
+#  functions like str or (.+1), with which pyright made e.g. map$(.+1)([1]) an error)
+class _coconut_partial_of_func(_t.Generic[_Tco]):
+    func: _t.Callable[..., _t.Any]
+    args: _t.Tuple[_t.Any, ...]
+    keywords: _t.Dict[str, _t.Any]
+
+class _coconut_map_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1], _T]], iter1: _t.Iterable[_T1], /, *, strict: bool = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2, _T3], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2, _T3, _T4], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2, _T3, _T4, _T5], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], iter5: _t.Iterable[_T5], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[..., _T]], iter1: _t.Iterable[_t.Any], iter2: _t.Iterable[_t.Any], iter3: _t.Iterable[_t.Any], iter4: _t.Iterable[_t.Any], iter5: _t.Iterable[_t.Any], iter6: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[..., _T]], iter1: _t.Iterable[_t.Any], iter2: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], strict: bool) -> _t.Union[map[_T], starmap[_T]]: ...
+
+class _coconut_filter_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[None], iterable: _t.Iterable[_t.Optional[_T]], /) -> filter[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeIs[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
+    # (what's filtered keeps the type of what's in the iterable, rather than getting the type of func's parameter, as it
+    #  would if this checked one against the other, since self is matched first, which would make e.g. filter$(bool)
+    #  and filter$(nonempty) for a def nonempty(x: Sized) filters of object and Sized)
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_t.Any], object]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+
+class _coconut_starmap_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1], _T]], iterable: _t.Iterable[_t.Tuple[_T1]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1, _T2], _T]], iterable: _t.Iterable[_t.Tuple[_T1, _T2]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1, _T2, _T3], _T]], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1, _T2, _T3, _T4], _T]], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3, _T4]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[..., _T]], iterable: _t.Iterable[_t.Iterable[_t.Any]], /) -> starmap[_T]: ...
+
+class _coconut_scan_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_scan_partial[_t.Callable[[_T, _T], _T]], iterable: _t.Iterable[_T], /) -> scan[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_scan_partial[_t.Callable[[_T, _S], _T]], iterable: _t.Iterable[_S], initial: _T, /) -> scan[_T]: ...
+
+@_t.overload
+def _coconut_builtin_partial(func: _t.Type[map[_t.Any]], function: _T, /) -> _coconut_map_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(func: _t.Type[filter[_t.Any]], function: _T, /) -> _coconut_filter_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(func: _t.Type[starmap[_t.Any]], function: _T, /) -> _coconut_starmap_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(func: _t.Type[scan[_t.Any]], function: _T, /) -> _coconut_scan_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
+    """The functools.partial used for a partial of map, filter, starmap, or scan (e.g. map$(.+1)), whose type is one of the
+    _coconut_*_partial types above when it's given just its function (and is otherwise a functools.partial whose
+    arguments type checkers don't check against func's parameters)."""
+    ...
+
+
 @_t.overload
 def _coconut_iter_getitem(
     iterable: _t.Iterable[_T],

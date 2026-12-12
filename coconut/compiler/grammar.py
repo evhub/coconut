@@ -384,14 +384,31 @@ class ImplicitPartialResult(str):
 lambda_keyword_regex = re.compile(r"\blambda\b")
 
 
-def partial_func_for(args):
-    """Get the name of the partial function for partially applying a function to the given compiled arguments.
+# the built-ins whose partials (e.g. map$(.+1)) compile to _coconut_builtin_partial, which is _coconut_partial at
+#  runtime but which type checkers give types that check the function against the iterables each call gives (where
+#  their own support for functools.partial doesn't work for overloaded functions like map given overloaded or generic
+#  functions like str or (.+1), with which pyright made e.g. map$(.+1)([1]) an error)
+builtin_partial_funcs = (
+    "map",
+    "filter",
+    "starmap",
+    "scan",
+)
+
+
+def partial_func_for(args, func=None):
+    """Get the name of the partial function for partially applying the given compiled function to the given compiled
+    arguments.
 
     Type checkers check functools.partial's arguments against the function's parameters, which gives the parameters
     of a lambda in them the function's type variables before anything has solved them (making e.g. x + 1 in
     map$(x => x + 1) an error), so a partial with a lambda in its arguments uses _coconut_lambda_partial, which is
     _coconut_partial at runtime but whose arguments type checkers don't check against the function's parameters."""
-    return "_coconut_lambda_partial" if lambda_keyword_regex.search(args) else "_coconut_partial"
+    if lambda_keyword_regex.search(args):
+        return "_coconut_lambda_partial"
+    if func in builtin_partial_funcs:
+        return "_coconut_builtin_partial"
+    return "_coconut_partial"
 
 
 # the compiled operator functions whose left operator sections (e.g. (1+.)) compile to _coconut_left_section, which is

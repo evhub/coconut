@@ -781,6 +781,18 @@ class E:
 aq = E.f(1)
 ar: str = repr(E())
 as_ = E().f(1)  # ERR
+at: List[str] = map$(str)([1]) |> list
+au: List[int] = map$(.+1)([1]) |> list
+av: List[str] = map$(.+1)([1]) |> list  # ERR
+aw: List[int] = (map$(.[0]) ..> list)(ps)
+ax: List[int] = map$((+))([1], [2]) |> list
+ay = map$(len)([1])  # ERR
+az: List[int] = (filter$(. > 0) ..> list)([1])
+ba: List[int] = filter$(bool)([1]) |> list
+bb: List[int] = starmap$((+))([(1, 2)]) |> list
+bc: List[int] = scan$((+))([1, 2]) |> list
+bd: int = (range ..> filter$((.%2) ..> (.==0)) ..> sum)(0, 5)
+be: List[str] = (filter$(len) ..> list)(["a"])
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
