@@ -268,6 +268,12 @@ def _coconut_exec(obj, globals=None, locals=None):
         locals = _coconut_sys._getframe(1).f_locals if globals is None else globals
     if globals is None:
         globals = _coconut_sys._getframe(1).f_globals
+    if _coconut.isinstance(obj, _coconut_py_unicode) and "coding" in obj:
+        lines = obj.split("\n", 2)
+        for i in (0, 1):
+            if i < _coconut.len(lines) and "coding" in lines[i] and lines[i].lstrip().startswith("#"):
+                lines[i] = "#"  # Python 2 doesn't allow encoding declarations in unicode source, which Python 3 ignores
+        obj = "\n".join(lines)
     exec(obj, globals, locals)
 import operator as _coconut_operator
 class _coconut_attrgetter(object):

@@ -16,6 +16,8 @@ def non_py26_test() -> bool:
     test2: dict = {}
     exec("b = mod(5, 3)", globals(), test2)
     assert test2["b"] == 2
+    exec("#!/usr/bin/env python\n# -*- coding: utf-8 -*-\nc = 3", test2)  # (which Python 2's exec doesn't allow, given unicode)
+    assert test2["c"] == 3
     assert 5 .bit_length() == 3
     assert 5 .imag == 0
     return True
