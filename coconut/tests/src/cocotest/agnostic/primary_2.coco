@@ -1430,7 +1430,7 @@ cd' == b"abcd"
     assert op_a |> (. + op_b) == op_a + op_b
     # (iterator built-ins support in/.count()/.index() without using up their iterators)
     import pickle
-    import copy
+    import copy as copy_module
     for mk_it in (
         -> map((.+1), iter([1, 2, 2])),
         -> filter((. > 0), iter([2, 3, 3])),
@@ -1451,7 +1451,7 @@ cd' == b"abcd"
         assert list(it) == [2, 3, 3]
         assert list(it) == [2, 3, 3]
     for it in (zip(iter([1, 2]), "ab"), enumerate(iter("ab"), 1), zip_longest(iter([1, 2]), "a"), multi_enumerate(iter([[1, 2]]))):
-        expected = list(copy.copy(it))
+        expected = list(copy_module.copy(it))
         assert expected[1] in it
         assert it.count(expected[1]) == 1
         assert it.index(expected[1]) == 1
@@ -1507,10 +1507,10 @@ cd' == b"abcd"
     assert_raises(-> iterate((.+1), 0).count(3), TypeError)
     assert unfold(n => None if n > 4 else (n % 2, n + 1), 0).count(1) == 2
     # (recursive_generator functions look like the functions they wrap, and pickle by name)
-    from .util import fibs
-    assert fibs.__name__ == "fibs"
-    assert fibs.__wrapped__ is fibs.func  # type: ignore
-    assert pickle.loads(pickle.dumps(fibs)) is fibs
+    from .util import fibs as recursive_fibs
+    assert recursive_fibs.__name__ == "fibs"
+    assert recursive_fibs.__wrapped__ is recursive_fibs.func  # type: ignore
+    assert pickle.loads(pickle.dumps(recursive_fibs)) is recursive_fibs
     assert pickle.loads(pickle.dumps(recursive_generator(range)))(2) |> list == [0, 1]
     # (operator sections and lifted functions can be hashed, e.g. to pass them to memoized functions)
     assert hash((. + 1)) == hash((. + 1))
@@ -1524,8 +1524,8 @@ cd' == b"abcd"
     # (Expected errors can be pickled and copied, and their reprs can be evaluated)
     exp_err = Expected(error=ValueError("bad"))
     assert pickle.loads(pickle.dumps(exp_err)).error.args == ("bad",)
-    assert copy.copy(exp_err).error is exp_err.error
-    assert copy.deepcopy(exp_err).result is None
+    assert copy_module.copy(exp_err).error is exp_err.error
+    assert copy_module.deepcopy(exp_err).result is None
     assert repr(exp_err) == "Expected(error=" + repr(exp_err.error) + ")"
     assert repr(Expected(1)) == "Expected(result=1, error=None)"
     assert eval(repr(Expected(1))) == Expected(1)
@@ -1574,15 +1574,15 @@ cd' == b"abcd"
     for data_obj in (StarFields(1, 2, 3), DestructuredFields([1, 2], 3), BumpsOnNew(1)):
         assert pickle.loads(pickle.dumps(data_obj)) == data_obj
         assert pickle.loads(pickle.dumps(data_obj, protocol=0)) == data_obj
-        assert copy.copy(data_obj) == data_obj == copy.deepcopy(data_obj)
-    assert BumpsOnNew(1).x == 2 == copy.copy(BumpsOnNew(1)).x
-    assert copy.copy(StarFields(1, 2, 3)).ys == (2, 3)
+        assert copy_module.copy(data_obj) == data_obj == copy_module.deepcopy(data_obj)
+    assert BumpsOnNew(1).x == 2 == copy_module.copy(BumpsOnNew(1)).x
+    assert copy_module.copy(StarFields(1, 2, 3)).ys == (2, 3)
     assert pickle.loads(pickle.dumps(DestructuredFields([1, 2], 3))).a == 1
     with_dict = SubclassWithDict(1, 2)
     with_dict.extra = 5  # type: ignore
-    assert pickle.loads(pickle.dumps(with_dict)).extra == 5 == copy.copy(with_dict).extra  # type: ignore
-    assert type(copy.deepcopy(with_dict)) is SubclassWithDict
-    assert copy.copy(CustomReduce(1)).x == 10
-    assert copy.copy(SubclassWithNewargs(1, 2, 3)) == SubclassWithNewargs(1, 2, 3) == pickle.loads(pickle.dumps(SubclassWithNewargs(1, 2, 3)))
+    assert pickle.loads(pickle.dumps(with_dict)).extra == 5 == copy_module.copy(with_dict).extra  # type: ignore
+    assert type(copy_module.deepcopy(with_dict)) is SubclassWithDict
+    assert copy_module.copy(CustomReduce(1)).x == 10
+    assert copy_module.copy(SubclassWithNewargs(1, 2, 3)) == SubclassWithNewargs(1, 2, 3) == pickle.loads(pickle.dumps(SubclassWithNewargs(1, 2, 3)))
 
     return True
