@@ -1184,6 +1184,8 @@ line 6''')
     assert error_span("x = 1 + \\\n    2\n") == (1, "\\")
     assert error_span("x = 1\ny = dict(...=x)\n") == (2, "...=x")
     assert error_span("x = 1\ny = (...=x, a=1)\n") == (2, "...=x")
+    assert error_span("x = 1\ny = .m(...=x)\n") == (2, "...=x")
+    assert error_span("y = .m(x=1, 2)\n") == (1, "2")
     assert error_span("if True:\n\tx = 1\n        y = 2\n")[0] == 3
     # (and so do target errors)
     assert error_span("def f(*, x) = x\n") == (1, "*")

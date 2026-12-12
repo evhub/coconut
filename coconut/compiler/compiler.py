@@ -1128,6 +1128,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.attrgetter_atom <<= attach(cls.attrgetter_atom_tokens, cls.method("attrgetter_atom_handle"))
         cls.itemgetter_atom <<= attach(cls.itemgetter_atom_tokens, cls.method("itemgetter_handle"))
         cls.update_section_arg <<= attach(cls.update_section_tokens, cls.method("update_section_arg_handle"))
+        cls.methodcaller_call_args <<= attach(cls.methodcaller_call_args_ref, cls.method("methodcaller_call_args_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
         cls.f_string_atom <<= attach(cls.f_string_atom_ref, cls.method("string_atom_handle"))
 
@@ -4411,6 +4412,10 @@ else:
     def function_call_handle(self, original, loc, tokens):
         """Enforce properly ordered function parameters."""
         return "(" + join_args(*self.split_function_call(original, loc, tokens)) + ")"
+
+    def methodcaller_call_args_handle(self, original, loc, tokens):
+        """Process the arguments of a method call implicit partial like .method(args)."""
+        return join_args(*self.split_function_call(original, loc, tokens))
 
     def get_partial_func(self, args, func):
         """Get the name of the partial function for partially applying the given compiled function to the given

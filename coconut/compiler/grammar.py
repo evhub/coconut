@@ -1573,8 +1573,14 @@ class Grammar(object):
                 comma,
             )
         )
+        # (processed like function call arguments, so that e.g. name= shorthands work)
+        methodcaller_call_args = Forward()
+        methodcaller_call_args_ref = (
+            Group(attach(comprehension_expr, add_parens_handle)) + FollowedBy(rparen)
+            | tokenlist(Group(call_item), comma)
+        )
         methodcaller_args = (
-            itemlist(condense(call_item), comma)
+            methodcaller_call_args
             | op_item
         )
 
