@@ -8289,15 +8289,15 @@ __annotations__["{name}"] = {annotation}
 
         # handle t-strings
         if is_t:
-            new_text = interleaved_join(string_parts, compiled_exprs)
             if self.target_info >= (3, 14):
                 # Native t-string syntax
+                new_text = interleaved_join(string_parts, compiled_exprs)
                 return "t" + ("r" if raw else "") + self.wrap_str(new_text, strchar)
             else:
-                # Use tstr backport - tstr.t() uses caller's frame for variable lookup
-                # Will raise runtime error if tstr not available (works with universal target)
-                template_str = ("r" if raw else "") + self.wrap_str(new_text, strchar)
-                return "_coconut.tstr.t(" + template_str + ")"
+                # build the Template with the tstr backport from the values of the compiled expressions, rather than
+                #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
+                #  which doesn't have the variables of enclosing functions that only the t-string uses)
+                return self.backport_t_string(original, loc, string_parts, exprs, compiled_exprs, strchar, raw)
 
         else:
             # reconstitute string
@@ -8316,6 +8316,94 @@ __annotations__["{name}"] = {annotation}
                     name + "=(" + self.wrap_passthrough(expr) + ")"
                     for name, expr in zip(names, compiled_exprs)
                 ) + ")"
+
+    def backport_t_string(self, original, loc, string_parts, exprs, compiled_exprs, strchar, raw):
+        """Compile a t-string to a call of the tstr backport's Template.
+
+        string_parts and exprs alternate as in the source, where string_parts end with the { that starts a replacement
+        field (including those nested in format specs) and start with the rest of the field after its expression."""
+        prefix = "r" if raw else ""
+
+        def wrap_lit(text):
+            return prefix + self.wrap_str(text, strchar)
+
+        args = []
+        part_i = 0
+        part = string_parts[0]
+        pos = 0
+        lit = ""
+        while True:
+            # literal text, where {{ and }} are escaped braces
+            while pos < len(part):
+                if part.startswith("{{", pos) or part.startswith("}}", pos):
+                    lit += part[pos]
+                    pos += 2
+                elif part[pos] == "{":
+                    internal_assert(pos == len(part) - 1, "invalid t-string replacement field start", part)
+                    break
+                else:
+                    lit += part[pos]
+                    pos += 1
+            else:
+                internal_assert(part_i == len(string_parts) - 1, "invalid t-string literal text", string_parts)
+                break
+            args.append(wrap_lit(lit))
+            lit = ""
+
+            # a replacement field: its expression, then !conversion and :format_spec until its closing }
+            expr_i = part_i
+            part_i += 1
+            part = string_parts[part_i]
+            pos = 0
+            conversion = "None"
+            if part.startswith("!", pos):
+                conversion = '"' + part[pos + 1] + '"'
+                pos += 2
+            spec_text = ""
+            spec_names = []
+            spec_exprs = []
+            if part.startswith(":", pos):
+                pos += 1
+                while True:
+                    close_i = part.find("}", pos)
+                    open_i = part.find("{", pos)
+                    if open_i == -1 or close_i != -1 and close_i < open_i:
+                        internal_assert(close_i != -1, "unclosed t-string replacement field", string_parts)
+                        spec_text += part[pos:close_i]
+                        pos = close_i
+                        break
+                    # a replacement field nested in the format spec, which goes to format
+                    internal_assert(open_i == len(part) - 1, "invalid t-string nested replacement field start", part)
+                    spec_text += part[pos:open_i]
+                    name = format_var + "_" + str(len(spec_names))
+                    spec_names.append(name)
+                    spec_exprs.append(compiled_exprs[part_i])
+                    part_i += 1
+                    part = string_parts[part_i]
+                    nested_close_i = part.find("}")
+                    internal_assert(nested_close_i != -1, "unclosed t-string nested replacement field", part)
+                    spec_text += "{" + name + part[:nested_close_i] + "}"
+                    pos = nested_close_i + 1
+            internal_assert(part.startswith("}", pos), "invalid t-string replacement field end", part[pos:])
+            pos += 1
+
+            if spec_names:
+                format_spec = wrap_lit(spec_text) + ".format(" + ", ".join(
+                    name + "=(" + expr + ")" for name, expr in zip(spec_names, spec_exprs)
+                ) + ")"
+            else:
+                format_spec = wrap_lit(spec_text)
+            args.append(
+                "_coconut.tstr.Interpolation(("
+                + compiled_exprs[expr_i]
+                # (as in Python, the expression's text doesn't include trailing whitespace)
+                + "), " + self.wrap_str_of(exprs[expr_i].rstrip())
+                + ", " + conversion
+                + ", " + format_spec
+                + ")"
+            )
+        args.append(wrap_lit(lit))
+        return "_coconut.tstr.Template(" + ", ".join(args) + ")"
 
     def t_string_handle(self, original, loc, tokens):
         """Process Python 3.14 template strings."""

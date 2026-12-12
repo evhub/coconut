@@ -307,4 +307,19 @@ def py310_spec_test() -> bool:
         """
     assert rtd_template.strings == ("Hello\\n, ", "!\n")
 
+    # t-strings that are returned (and so tail-call optimized) or that use the variables of enclosing functions
+    def returns_template(ret_x) = t"{ret_x} and {ret_x + 1}"
+    returned = returns_template(2)
+    assert returned.strings == ("", " and ", "") and returned.values == (2, 3), returned
+    def outer_template():
+        outer_z, outer_w, outer_p = 3.14159, 10, 3
+        def inner_template() = t"a{{b}}c{ outer_z !r:>{outer_w}.{outer_p}} {outer_z = :.2f}"
+        return inner_template()
+    nested = outer_template()
+    assert nested.strings == ("a{b}c", " outer_z = ", ""), nested
+    assert [(i.value, i.expression, i.conversion, i.format_spec) for i in nested.interpolations] == [
+        (3.14159, " outer_z", "r", ">10.3"),
+        (3.14159, "outer_z", None, ".2f"),
+    ], nested
+
     return True
