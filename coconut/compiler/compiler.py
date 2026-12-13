@@ -6221,6 +6221,13 @@ if not TYPE_CHECKING:
 
             if argname.startswith("_"):
                 raise CoconutDeferredSyntaxError("data fields cannot start with an underscore", loc, arg_span_regex(r"\*?", argname))
+            if argname in base_args:
+                # (pointing at the second one)
+                raise CoconutDeferredSyntaxError(
+                    "duplicate data field '{name}'".format(name=argname),
+                    loc,
+                    r"[(,][ \t\f]*" + re.escape(argname) + r"(?![\w.])[^\n]*?" + arg_span_regex(r"\*?", argname),
+                )
             if star:
                 internal_assert(default is None, "invalid default in starred data field", default)
                 if i != len(original_args) - 1:

@@ -957,7 +957,14 @@ def unknown_op_message(original, endpoint):
     while run_end < len(original) and original[run_end] in op_chars:
         run_end += 1
     run = original[run_start:run_end]
-    if len(run) < 2 or run in other_language_ops or is_op_sequence(run):
+    # (in an operator function definition, as in 'def (x) +++ (y) = ...', a run is one operator, even if it could be
+    #  several, like '+' and unary '+'s)
+    in_op_def = re.match(
+        r"(?:(?:async|match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+(?:\([^()]*\)|[^\W\d]\w*)[ \t]*\Z",
+        strip_line(original[line_bounds(original, run_start)[0]:run_start]),
+        re.U,
+    )
+    if len(run) < 2 or run in other_language_ops or (is_op_sequence(run) and not in_op_def):
         return None
     if run == "?:":
         return (elvis_message, run_start, (run, "??"))
@@ -968,10 +975,11 @@ def unknown_op_message(original, endpoint):
     star_match = re.match(r"(\*\*?):\Z", run)
     if star_match and is_param_list(original, unclosed_bracket(original, run_start)):
         return ("expected a parameter name after '" + star_match.group(1) + "'", run_start + len(star_match.group(1)), None)
-    op, typo_kind = closest_op(run)
+    # (an operator function definition is defining a new operator, rather than misspelling one)
+    op, typo_kind = (None, None) if in_op_def else closest_op(run)
     # (two operators with nothing between them, as in 'x +/y', unless it looks more like one with swapped or extra
     #  characters, as in '|>>')
-    if typo_kind is None or typo_kind > 1:
+    if not in_op_def and (typo_kind is None or typo_kind > 1):
         for i in range(1, len(run)):
             if run[:i] in operand_ops and run[:i] != "~" and run[i:] in binary_only_ops:
                 return ("expected an expression between '" + run[:i] + "' and '" + run[i:] + "'", run_start + i, None)
@@ -2606,6 +2614,24 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             )
             if message_and_loc is not None:
                 return message_and_loc
+
+    # a plain name as a dict pattern's key, as in 'case {name: value}:' (where keys have to be constants, dotted names, or
+    #  equality checks)
+    if kwd in ("case", "match") and not is_variant:
+        for key_match in re.finditer(r"[{,][ \t]*([^\W\d]\w*)[ \t]*:(?![=:])", full_line, re.U):
+            key, key_loc = key_match.group(1), line_start + key_match.start(1)
+            open_index = unclosed_bracket(original, key_loc)
+            if (
+                key not in ("True", "False", "None")
+                and open_index is not None
+                and original[open_index] == "{"
+                and in_pattern(original, key_loc)
+            ):
+                return (
+                    "a dict pattern's keys can't be plain names like '" + key + "' (use '\"" + key + "\"' for the string key, or '=="
+                    + key + "' for the key that " + key + " holds)",
+                    key_loc,
+                )
 
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):

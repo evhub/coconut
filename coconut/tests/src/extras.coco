@@ -258,6 +258,16 @@ duplicate type parameter 'T' (line 1)
              ^
         """.strip(),
     )
+    assert_raises(
+        -> parse_with_state("data D(x: int, y, x: str = \"\")"),
+        CoconutSyntaxError,
+        err_has=r"""
+duplicate data field 'x' (line 1)
+  data D(x: int, y, x: str = "")
+                    ^~
+        """.strip(),
+    )
+    assert_raises(-> parse_with_state("data D(x, *x)"), CoconutSyntaxError, err_has="duplicate data field 'x'")
     # reassigning a type parameter (e.g. in a comprehension) can't be backported below 3.12
     assert_raises(-> parse_with_state("type Alias[T] = [T for T in range(3)]"), CoconutTargetError, err_has="--target 3.12")
 
@@ -510,6 +520,9 @@ duplicate type parameter 'T' (line 1)
         ("x = 1 !== 2", "unknown operator '!==' (did you mean '!='?)"),
         ("x = 1 <+> 2", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
         ("def (x) <+> (y) = x", "unknown operator '<+>' (to use it as a custom operator, declare it first with 'operator <+>')"),
+        ("def (x) +++ (y) = x", "unknown operator '+++' (to use it as a custom operator, declare it first with 'operator +++')"),
+        ("def x +/ y = x", "unknown operator '+/' (to use it as a custom operator, declare it first with 'operator +/')"),
+        ("match {\"a\": 1}:\n    case {\"b\": 2, a: x} if x:\n        pass", "a dict pattern's keys can't be plain names like 'a' (use '\"a\"' for the string key, or '==a' for the key that a holds)"),
         ("addpattern f(0) = 1", "expected 'def' after 'addpattern' (as in 'addpattern def f(...) = ...')"),
         ("copyclosure f() = 1", "expected 'def' after 'copyclosure'"),
         ("print f\"{x}\"", "strings can't be arguments in implicit function application (use 'print(...)' instead)"),
