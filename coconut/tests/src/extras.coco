@@ -1162,6 +1162,7 @@ line 6''')
         pass"""), CoconutStyleError, err_has="case x:")
     assert_raises(-> parse_with_state("obj."), CoconutStyleError, err_has="getattr")
     assert_raises(-> parse_with_state("def x -> pass, 1"), CoconutStyleError, err_has="statement lambda")
+    assert_raises(-> parse_with_state("f = print\nf(def (x) => x, 1)"), CoconutStyleError, err_has="found statement lambda in a call's arguments with a comma in its last expression")
     assert_raises(-> parse_with_state("abc = f'abc'"), CoconutStyleError, err_has="\n        ^")
     assert_raises(-> parse_with_state('f"{f"{f"infinite"}"}"'), CoconutStyleError, err_has="f-string with no expressions")
     try:
@@ -2339,6 +2340,33 @@ def f[T](x):
     assert len(collected) == 2, collected
     assert "found undefined name 'y' (the ';' ends the lambda '(x, y) => ...', so this 'y' is outside it; for a lambda with more than one statement, use a statement lambda, as in 'def (x, y) => ...; ...')" in collected[0].bare_message, collected
     assert [w.suggestion for w in collected] == [("(x, y) =>", "def (x, y) =>"), None], collected
+    # (a statement lambda's last statement includes any commas after it, which in a call's arguments
+    #  are likely meant to separate the arguments instead)
+    with collect_warnings() as collected:
+        parse("f = print\nxs = [1]\nf(def (x) => x, 3)\nys = xs |> map$(def (x) => print(x); x, x + 1) |> list\nf(sep=def (x) => x, *xs)\nf(\n    def (x) => x + 1,\n    xs,\n)\n")
+    assert len(collected) == 4, collected
+    assert all(
+        "found statement lambda in a call's arguments with a comma in its last expression; the comma is inside the lambda, making what it returns a tuple, rather than separating the call's arguments (wrap the lambda in parentheses" in w.bare_message
+        for w in collected
+    ), collected
+    #  (where a keyword argument becomes part of an assignment)
+    with collect_warnings() as collected:
+        parse("f = print\nf(def (x) => x, sep='')\nf(def (x) => x, 3, end='')\n")
+    assert len(collected) == 2, collected
+    assert "found statement lambda in a call's arguments with ', sep = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than a keyword argument to the call (wrap the lambda in parentheses)" in collected[0].bare_message, collected
+    assert "with ', end = ...' after it" in collected[1].bare_message, collected
+    with collect_warnings() as collected:
+        parse("f = print\nxs = [1, 2]\nf((def (x) => x, 3))\nf(def (x) => (x, 3))\nf((def (x) => x), 3, sep='')\nf(def (x) => (a, b) => a + b + x)\nf(def (x) => assert x, 'msg')\nf(def (x) => xs[0], xs[1] = x, x)\nf(def (x) => y, z = x, x; y + z)\nf(def (x) => x for y, z in [xs])\ng = def (x) => x, 3\nh = [def (x) => x, 3]\n")
+    assert not collected, collected
+    #  (or, where it can't be, is where parsing fails)
+    for lambda_arg_code, lambda_start in (
+        ("xs = [1]\nys = sorted(xs, def (x) => -x, reverse=True)\n", "def (x) =>"),
+        ("f = print\nf(def x => x + 1, sep='')\n", "def x =>"),
+        ("f = print\nkwargs = {}\nf(async def (x) => x, **kwargs)\n", "async def (x) =>"),
+        ("f = print\nf(\n    def (x) => x + 1,\n    sep='',\n)\n", "def (x) =>"),
+    ):
+        assert_raises(-> parse(lambda_arg_code), CoconutParseError, err_has=f"statement lambdas include any commas after them, so one that is followed by another argument has to be wrapped in parentheses (as in '({lambda_start} ...), ...')")
+    assert_raises(-> parse("xs = [def (x) => x + 1, key=2]\n"), CoconutParseError, err_has="parsing failed")
     with collect_warnings() as collected:
         parse("x = 10L\nl = 2\ny = 3l\n")
     assert len(collected) == 1 and "found undefined name 'L' ('10L' multiplies '10' by 'L', since integers can't have an 'L' suffix; use '10')" in collected[0].bare_message, collected

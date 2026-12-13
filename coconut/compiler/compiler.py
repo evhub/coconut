@@ -7557,6 +7557,17 @@ def {name}({match_func_paramdef}):
                 self.strict_err_or_warn("found statement lambda followed by comma; this isn't recommended as it can be unclear whether the comma is inside or outside the lambda (just wrap the lambda in parentheses)", original, loc)
             else:
                 internal_assert(followed_by == "", "invalid stmt_lambdef followed_by", followed_by)
+                # (a statement lambda's last statement includes any commas after it, so in f(def (x) => x, y), the lambda
+                #  returns a tuple and is the call's only argument, and in f(def (x) => x, key=y), it assigns to x and key)
+                if len(stmts_toks) == 2 and self.is_call_arg_position(original, loc, allow_parens=False, allow_newlines=True):
+                    has_comma, kwarg_name = self.stmt_lambdef_arg_commas(original, loc)
+                    if kwarg_name is not None:
+                        # (after an expression, parsing fails at the = or **, which gets its own explanation; see
+                        #  parse_errors.stmt_lambda_arg_message)
+                        if "tests" not in stmts_toks and kwarg_name != "**":
+                            self.strict_err_or_warn("found statement lambda in a call's arguments with ', " + kwarg_name + " = ...' after it; the comma is inside the lambda, making that part of an assignment in the lambda's body, rather than a keyword argument to the call (wrap the lambda in parentheses)", original, loc)
+                    elif has_comma and "tests" in stmts_toks:
+                        self.strict_err_or_warn("found statement lambda in a call's arguments with a comma in its last expression; the comma is inside the lambda, making what it returns a tuple, rather than separating the call's arguments (wrap the lambda in parentheses, or the tuple if a tuple is what's intended)", original, loc)
 
             is_async = False
             add_kwds = []
@@ -7630,12 +7641,15 @@ def {name}({match_func_paramdef}):
     plain_lambda_param_regex = compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
     python_name_regex = compile_regex(r"[A-Za-z_]\w*\Z")
 
-    def is_call_arg_position(self, original, loc):
-        """Determine whether the expression at loc in original is an argument to a call (possibly in parentheses)."""
-        i = self.last_non_space_before(original, loc)
+    def is_call_arg_position(self, original, loc, allow_parens=True, allow_newlines=False):
+        """Determine whether the expression at loc in original is an argument to a call (possibly in parentheses
+        of its own, if allow_parens, and possibly on a new line inside of the call's, if allow_newlines)."""
+        i = self.last_non_space_before(original, loc, skip_newlines=allow_newlines)
         while i >= 0 and original[i] == "(":
             if self.is_call_paren(original, i):
                 return True
+            if not allow_parens:
+                return False
             # (parentheses around the expression)
             i = self.last_non_space_before(original, i)
         if i < 0:
@@ -7666,12 +7680,61 @@ def {name}({match_func_paramdef}):
         return False
 
     @staticmethod
-    def last_non_space_before(text, loc):
-        """Get the index of the last character before loc in text that isn't a space or tab, or -1."""
+    def last_non_space_before(text, loc, skip_newlines=False):
+        """Get the index of the last character before loc in text that isn't a space or tab
+        (or a new line, if skip_newlines), or -1."""
+        skip = " \t\x0c\n" if skip_newlines else " \t\x0c"
         i = loc - 1
-        while i >= 0 and text[i] in " \t\x0c":
+        while i >= 0 and text[i] in skip:
             i -= 1
         return i
+
+    # the brackets, and what can come between or after the commas, in a statement lambda that is an argument to a call
+    stmt_lambdef_arg_tokens_regex = compile_regex(r"[()\[\]{},:;" + openindent + closeindent + r"]|\b(?:lambda|for)\b")
+    # a name and an = after a comma, as in a keyword argument, or a **
+    kwarg_after_regex = compile_regex(r"\s*(?:([^\W\d]\w*)\s*=(?![=>])|(\*\*))")
+
+    def stmt_lambdef_arg_commas(self, original, loc):
+        """For the statement lambda at loc in original, which is an argument to a call and isn't followed by a comma,
+        get whether its last statement has a comma in it that isn't inside of any brackets and the name in the first
+        ', name = ...' in it (or '**' for a ', **...'), if any."""
+        depth = 0
+        in_lambda_params = 0
+        has_comma = False
+        kwarg_name = None
+        for match in self.stmt_lambdef_arg_tokens_regex.finditer(original, loc):
+            tok = match.group()
+            if tok in ("(", "[", "{"):
+                depth += 1
+            elif tok in (")", "]", "}"):
+                depth -= 1
+                # (the end of the call's arguments)
+                if depth < 0:
+                    break
+            elif tok in (openindent, closeindent):
+                break
+            elif depth == 0:
+                # (the lambda is what a generator expression yields; its for clause can have commas of its own)
+                if tok == "for":
+                    break
+                # (only the last statement matters)
+                elif tok == ";":
+                    has_comma = False
+                    kwarg_name = None
+                    in_lambda_params = 0
+                # (the commas in lambda a, b=1: ... separate its parameters)
+                elif tok == "lambda":
+                    in_lambda_params += 1
+                elif tok == ":":
+                    if in_lambda_params:
+                        in_lambda_params -= 1
+                elif not in_lambda_params:
+                    has_comma = True
+                    if kwarg_name is None:
+                        kwarg_match = self.kwarg_after_regex.match(original, match.end())
+                        if kwarg_match:
+                            kwarg_name = kwarg_match.group(1) or kwarg_match.group(2)
+        return has_comma, kwarg_name
 
     def is_call_paren(self, text, paren_index):
         """Determine whether the ( at paren_index in text starts the arguments of a call."""

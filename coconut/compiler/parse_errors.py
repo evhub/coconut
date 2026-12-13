@@ -1299,6 +1299,31 @@ def split_top_level(text, sep):
     return parts
 
 
+stmt_lambda_arg_re = re.compile(r"\s*(?:[^\W\d]\w*\s*=\s*)?((?:(?:async|copyclosure)\s+)*def\b[^,;]*?(?:=>|->))", re.U)
+
+
+def stmt_lambda_arg_message(original, endpoint):
+    """Get the message for parsing stopping at a keyword argument or ** in a call's arguments that comes after
+    an unparenthesized statement lambda, as in 'sorted(xs, def (x) => -x, reverse=True)', or None."""
+    # (the parser stops at a keyword argument's =, and after a **)
+    before = original[:endpoint].rstrip(" \t\x0c")
+    if before.endswith("**"):
+        args_end = len(before) - 2
+    elif re.match(r"[ \t\x0c]*=(?![=>])", original[endpoint:]):
+        args_end = endpoint
+    else:
+        return None
+    open_index = unclosed_bracket(original, args_end)
+    if open_index is None or original[open_index] != "(":
+        return None
+    for arg in split_top_level(original[open_index + 1:args_end], ",")[:-1]:
+        lambda_match = stmt_lambda_arg_re.match(arg)
+        if lambda_match:
+            lambda_start = " ".join(lambda_match.group(1).split())
+            return "statement lambdas include any commas after them, so one that is followed by another argument has to be wrapped in parentheses (as in '(" + lambda_start + " ...), ...')"
+    return None
+
+
 def lambda_params_message(stripped_before, stripped_after):
     """If stripped_before ends with the parameters of a lambda that needs to be a statement lambda, say so."""
     if not stripped_after.startswith(("=>", "->")) or not stripped_before.endswith(")"):
@@ -1787,6 +1812,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     )
     if lambda_arg_match and lambda_arg_match.group(1) not in hard_keywords + reserved_vars:
         return ("statement lambdas can't be arguments in implicit function application (use '" + lambda_arg_match.group(1) + "(...)' instead)", False)
+
+    # a keyword argument or ** after a statement lambda in a call, as in 'sorted(xs, def (x) => -x, reverse=True)'
+    stmt_lambda_message = stmt_lambda_arg_message(original, endpoint)
+    if stmt_lambda_message is not None:
+        return (stmt_lambda_message, False)
 
     # 'def' after the function's name, as in 'plus1 def(x) = x + 1' or 'first def[T](xs: list[T]) -> T:'
     swapped_def_match = re.match(r"([^\W\d]\w*)([ \t]+)def[ \t]*([(\[])", strip_line(full_line), re.U)

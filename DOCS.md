@@ -452,7 +452,7 @@ The style issues which will cause `--strict` to throw an error are:
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
 - `f`-strings with no format expressions in them
-- commas after [statement lambdas](#statement-lambdas) (not recommended as it can be unclear whether the comma is inside or outside the lambda)
+- commas after unparenthesized [statement lambdas](#statement-lambdas), including ones that end up inside of a statement lambda in a call's arguments, as in `f(def (x) => x, y)` (not recommended as it can be unclear whether the comma is inside or outside the lambda)
 - missing new line at end of file
 - trailing whitespace at end of lines
 - use of the Python-style `lambda` statement (use [Coconut's lambda syntax](#lambdas) instead)
@@ -2571,7 +2571,7 @@ Statement lambdas also support implicit lambda syntax such that `def => _` is eq
 
 Additionally, statement lambdas have slightly different scoping rules than normal lambdas. When a statement lambda is inside of an expression with an expression-local variable, such as a normal lambda or comprehension, the statement lambda will capture the value of the variable at the time that the statement lambda is defined (rather than a reference to the overall namespace as with normal lambdas). As a result, while `[=> y for y in range(2)] |> map$(call) |> list` is `[1, 1]`, `[def => y for y in range(2)] |> map$(call) |> list` is `[0, 1]`. This applies to the variables of all the lambdas and comprehensions that the statement lambda is inside of, though since it only captures the values that they have when it is defined, a statement lambda can't use a comprehension variable that is only bound later (e.g. by a subsequent `for` clause). Note that this only works for expression-local variables: to copy the entire namespace at the time of function definition, use [`copyclosure`](#copyclosure-functions) (which can be used with statement lambdas).
 
-Note that statement lambdas have a lower precedence than normal lambdas and thus capture things like trailing commas. To avoid confusion, statement lambdas should always be wrapped in their own set of parentheses.
+Note that statement lambdas have a lower precedence than normal lambdas and thus capture things like trailing commas: `f(def (x) => x, y)` calls `f` with one argument, a function that returns the tuple `(x, y)`, where `f(x => x, y)` calls `f` with two. Coconut will warn about a statement lambda in a call's arguments that includes a comma like that, and a keyword argument after one, as in `sorted(xs, def (x) => -x, reverse=True)`, is a syntax error. To avoid confusion, statement lambdas should always be wrapped in their own set of parentheses, as in `f((def (x) => x), y)`.
 
 Since a statement lambda is compiled to a function definition, type checkers can't give its parameters types from where it's used, as they can for a normal lambda. So when a statement lambda is passed to a call and just returns an expression, type checkers see the equivalent lambda instead, so long as its parameters are plain names (with no type annotations) or [patterns](#pattern-matching-functions) that just destructure sequences into names (like `(i, x)` or `[a, *_]`, but not `[a, *rest]`). Thus, with [Pyright](#type-checking), `pairs |> map$(def ((i, x)) => i * x)` gets `i` and `x` the types of the items in `pairs`, just like `pairs |> starmap$((i, x) => i * x)` does.
 
