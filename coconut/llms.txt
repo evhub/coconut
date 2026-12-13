@@ -323,6 +323,7 @@ assert count() |> map$(.**2) |> takewhile$(.<20) |> list == [0, 1, 4, 9, 16]   #
 it = reiterable(x * 2 for x in range(3))              # reiterable lets you iterate more than once
 assert list(it) == list(it) == [0, 2, 4]
 assert [1, 2, 3] |> fmap$(.*10) == [10, 20, 30]       # fmap preserves the container type
+assert "ab" |> fmap$(.upper()) == "AB"                # (so over a str, the function has to return strs; use map for other results)
 assert {"a": 1} |> fmap$(def ((k, v)) => (k, v + 1)) == {"a": 2}   # (on mappings, fmap maps over items)
 
 # loops without reassignment: iterate(f, seed) is seed, f(seed), f(f(seed)), ... (lazy, and $[n] just applies f n times)

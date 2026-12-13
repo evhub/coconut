@@ -3254,7 +3254,15 @@ def _coconut_base_makedata(data_type, args, from_fmap=False, fallback_to_init=Fa
         return data_type._make(args)
     if _coconut.issubclass(data_type, (_coconut.range, _coconut.abc.Iterator)):
         return args
-    if _coconut.issubclass(data_type, _coconut.str):
+    is_str = _coconut.issubclass(data_type, _coconut.str)
+    if from_fmap and _coconut.issubclass(data_type, _coconut.str_like_types):{COMMENT.fmap_puts_what_the_function_returned_back_together_into_an_object_of_the_same_type_which_these_types_can_only_do_with_strs_or_ints_so_say_that_rather_than_just_raising_whatever_joining_them_does}
+        args = _coconut.tuple(args){COMMENT.done_first_so_that_only_errors_from_putting_the_results_together_are_reworded_not_ones_the_function_raises}
+        try:
+            return "".join(args) if is_str else data_type(args)
+        except _coconut.TypeError as err:
+            err_msg = _coconut.str(err)
+        raise _coconut.TypeError("fmap over " + ("a str" if is_str else data_type.__name__) + " puts what the function returns back together into " + ("a str" if is_str else data_type.__name__) + ", so the function has to return " + ("strs" if is_str else "ints") + " (" + err_msg + "); for other results, use map instead of fmap")
+    if is_str:
         return "".join(args)
     if fallback_to_init or _coconut.issubclass(data_type, _coconut.fmappables):
         return data_type(args)

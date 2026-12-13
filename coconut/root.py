@@ -166,7 +166,7 @@ class bytes(_coconut_py_bytes):
             elif _coconut.isinstance(args[0], _coconut.bytes):
                 return _coconut_py_bytes(args[0])
             else:
-                return b"".join(_coconut.chr(x) for x in args[0])
+                return _coconut_py_bytes(_coconut.bytearray(args[0]))
         else:
             return args[0].encode(*args[1:])
 class range(object):
