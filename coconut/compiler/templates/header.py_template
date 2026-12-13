@@ -360,6 +360,14 @@ class _coconut_Sentinel(_coconut_baseclass):
             return _coconut_py_str("_coconut_sentinel"){COMMENT.reduce_must_return_a_native_str_on_py2_rather_than_unicode}
         return (self.__class__, ())
 _coconut_sentinel = _coconut_Sentinel()
+def _coconut_shared_builtin_subclasshook(cls, other):{COMMENT.code_compiled_separately_eg_a_library_and_the_program_using_it_can_each_have_its_own_copy_of_the_header_and_so_of_each_built_in_type_and_this_makes_isinstance_and_issubclass_treat_every_copy_s_class_for_a_built_in_type_as_that_type}
+    shared_as = cls.__dict__.get("_coconut_shared_as"){COMMENT.only_the_class_the_header_made_has_this_in_its_own_dict_not_subclasses_of_it_and_it_says_which_classes_can_stand_in_for_each_other_so_a_version_of_Coconut_that_changes_what_one_of_these_types_can_do_must_also_change_what_it_is_shared_as}
+    if shared_as is not None:
+        for base in _coconut.getattr(other, "__mro__", ()):
+            if base.__dict__.get("_coconut_shared_as") == shared_as:
+                return True
+    return _coconut.NotImplemented
+_coconut_shared_builtin = _coconut_type(_coconut.abc.Sequence)(_coconut_py_str("_coconut_shared_builtin"), (_coconut.object,), {lbrace}"__slots__": (), "__subclasshook__": _coconut.classmethod(_coconut_shared_builtin_subclasshook){rbrace}){COMMENT.an_abstract_base_class_since_those_are_what_isinstance_asks_and_checking_an_object_of_exactly_the_class_never_gets_as_far_as_asking}
 def _coconut_name_to_pickle_by(obj):
     """Get the qualified name that obj can be found at, so it can be pickled by name, or None if it can't be found."""
     name = _coconut.getattr(obj, "__qualname__", None) or _coconut.getattr(obj, "__name__", None)
@@ -405,6 +413,7 @@ def _coconut_xarray_to_numpy(obj):
 class CoconutWarning(Warning{comma_object}):
     """Exception class used for all Coconut warnings."""
     __slots__ = ()
+CoconutWarning = _coconut_sys.__dict__.setdefault("_coconut_CoconutWarning", CoconutWarning){COMMENT.every_copy_of_the_header_in_this_process_uses_the_CoconutWarning_of_the_first_one_so_that_warning_filters_and_except_clauses_for_it_apply_to_all_of_them_which_can_only_be_done_by_using_the_same_class_since_except_doesnt_ask_subclasshooks}
 _coconut_CoconutWarning = CoconutWarning
 class MatchError(_coconut_baseclass, Exception):
     """Pattern-matching error. Has attributes .pattern, .value, and .message."""{COMMENT.no_slots_to_allow_setattr_below}
@@ -435,9 +444,10 @@ class MatchError(_coconut_baseclass, Exception):
         _coconut_baseclass.__setstate__(self, state)
         if self._message is not None:
             _coconut.Exception.__init__(self, self._message)
-_coconut_cached_MatchError = None if _coconut_cached__coconut__ is None else getattr(_coconut_cached__coconut__, "MatchError", None)
+_coconut_cached_MatchError = _coconut_sys.__dict__.get("_coconut_MatchError", None if _coconut_cached__coconut__ is None else getattr(_coconut_cached__coconut__, "MatchError", None)){COMMENT.every_copy_of_the_header_in_this_process_uses_the_MatchError_of_the_first_one_including_files_compiled_in_standalone_mode_and_the_interpreter_which_arent_in_sys_modules_as___coconut__}
 if _coconut_cached_MatchError is not None:{patch_cached_MatchError}
     MatchError = _coconut_cached_MatchError
+MatchError = _coconut_sys.__dict__.setdefault("_coconut_MatchError", MatchError)
 class _coconut_base_FunctionMatchError(MatchError):
     """Base class for the MatchErrors that the patterns of an addpattern function raise when they don't match.
 
@@ -3272,8 +3282,9 @@ def _coconut_parallel_starmap(map_cls, function, iterable, **kwargs):
     return {_coconut_}starmap(function, iterable, map_using=_coconut_partial(map_cls, **kwargs))
 starmap.using_processes = staticmethod(_coconut_partial(_coconut_parallel_starmap, process_map))
 starmap.using_threads = staticmethod(_coconut_partial(_coconut_parallel_starmap, thread_map))
-class multiset(_coconut.collections.Counter{comma_object}):
+class multiset(_coconut.collections.Counter, _coconut_shared_builtin{comma_object}):
     __slots__ = ()
+    _coconut_shared_as = "multiset"
     __doc__ = getattr(_coconut.collections.Counter, "__doc__", "multiset is a version of set that counts the number of times each element is added.")
     def add(self, item):
         """Add an element to a multiset."""
@@ -3546,7 +3557,7 @@ def safe_call(_coconut_f{comma_slash}, *args, **kwargs):
         return {_coconut_}Expected(_coconut_f(*args, **kwargs))
     except _coconut.Exception as err:
         return {_coconut_}Expected(error=err)
-class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")){comma_object}):
+class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")), _coconut_shared_builtin{comma_object}):
     '''Coconut's Expected built-in is a Coconut data that represents a value
     that may or may not be an error, similar to Haskell's Either.
 
@@ -3604,6 +3615,7 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")){
                 return self.result if self else default
     '''
     __slots__ = ()
+    _coconut_shared_as = "Expected"
     {is_data_var} = True
     __match_args__ = ("result", "error")
     {data_defaults_var} = {lbrace}0: None, 1: None{rbrace}
@@ -3615,10 +3627,10 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")){
     def __mul__(self, other): return _coconut.NotImplemented
     def __rmul__(self, other): return _coconut.NotImplemented
     __ne__ = _coconut.object.__ne__
-    def __eq__(self, other):
-        return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)
+    def __eq__(self, other):{COMMENT.an_Expected_made_by_another_copy_of_the_header_is_equal_to_ours_but_objects_of_a_subclass_are_still_only_equal_to_objects_of_that_same_subclass}
+        return (self.__class__ is other.__class__ or self.__class__ is {_coconut_}Expected and _coconut_type(other).__dict__.get("_coconut_shared_as") == "Expected") and _coconut.tuple.__eq__(self, other)
     def __hash__(self):
-        return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)
+        return _coconut.tuple.__hash__(self) ^ _coconut.hash("Expected" if self.__class__ is {_coconut_}Expected else self.__class__)
     def __new__(cls, result=_coconut_sentinel, error=None):
         if result is not _coconut_sentinel and error is not None:
             raise _coconut.TypeError("Expected cannot have both a result and an error")

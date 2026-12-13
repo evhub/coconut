@@ -346,6 +346,22 @@ Files compiled by the `coconut` command-line utility will vary based on compilat
 
 By default, if the `source` argument to the command-line utility is a file, it will perform standalone compilation on it, whereas if it is a directory, it will recursively search for all `.coco` files and perform package compilation on them. Thus, in most cases, the mode chosen by Coconut automatically will be the right one. But if it is very important that no additional files like `__coconut__.py` be created, for example, then the command-line utility can also be forced to use a specific mode with the `--package` (`-p`) and `--standalone` (`-a`) flags.
 
+##### Using Separately Compiled Code Together
+
+When Coconut code that was compiled separately is used in the same program (for example, a library that was compiled before it was published and the program that imports it), there can be more than one copy of the header, and so more than one copy of each of Coconut's built-ins:
+
+- Packages compiled in package mode by the same version of Coconut, with the same `--target` and the same `--strict` setting, all use the `__coconut__.py` of whichever of them is imported first, and so share all of their built-ins.
+- Packages compiled by different versions of Coconut, or with a different `--target` or `--strict` setting, each use their own `__coconut__.py`. Every file compiled in standalone mode also has its own copy (which includes files run by [`coconut-run`](#coconut-scripts) or `coconut --run` and single files compiled by [automatic compilation](#automatic-compilation)), as does code run in the interpreter (whose built-ins are those in `coconut.__coconut__`).
+
+Coconut makes the built-in types that are passed between such pieces of code work with every copy of the header:
+
+- There is only one [`MatchError`](#matcherror) class and only one [`CoconutWarning`](#coconutwarning) class, so a `MatchError` raised by any of them can be caught by `except MatchError` in any other, and a warning filter for `CoconutWarning` set up by any of them applies to the warnings of all of them.
+- An [`Expected`](#expected), [`multiset`](#multiset), or [`frozendict`](#frozendict) made by one of them is also an instance of the others' `Expected`, `multiset`, or `frozendict`, so `isinstance` checks and class patterns such as `Expected(result)` accept it, as do `Expected`'s own methods (e.g. `.join()`). `Expected`s, `frozendict`s, and `multiset`s made by different copies are equal whenever their contents are (and such `Expected`s and `frozendict`s also hash the same).
+
+Each object is still an object of the class that made it, which is the class it is pickled and copied as, and all of this only applies to the classes themselves, not to subclasses of them: an object of a subclass of one copy's `Expected` is an instance of every copy's `Expected`, but an `Expected` is only an instance of that subclass if it was made by it. Coconut's other built-in types (such as `map`, `count`, or `reiterable`) are different classes in each copy of the header, so an `isinstance` check against one of them only accepts objects made by code that uses the same copy, though such objects can otherwise be used by any Coconut (or Python) code as usual.
+
+The above requires all of the code involved to have been compiled by a version of Coconut newer than 3.3.1. Packages compiled by Coconut 3.3.1 or older only share `MatchError` (not `CoconutWarning`), and only with other packages (not with files compiled in standalone mode or with the interpreter); their `Expected`s, `multiset`s, and `frozendict`s are only instances of their own copy's classes.
+
 #### Compatible Python Versions
 
 While Coconut syntax is based off of the latest Python 3, Coconut code compiled in universal mode (the default `--target`)—and the Coconut compiler itself—should run on any Python version `>= 2.6` on the `2.x` branch or `>= 3.2` on the `3.x` branch (and on [CPython](https://www.python.org/), [PyPy](http://pypy.org/), or [GraalPy](https://www.graalvm.org/python/)).
@@ -4528,11 +4544,11 @@ A `MatchError` is raised when a [destructuring assignment](#destructuring-assign
 
 Additionally, if you are using [view patterns](#match), you might need to raise your own `MatchError` (though you can also just use a destructuring assignment or pattern-matching function definition to do so). To raise your own `MatchError`, just `raise MatchError(pattern, value)` (both arguments are optional).
 
-In some cases where there are multiple Coconut packages installed at the same time, there may be multiple `MatchError`s defined in different packages. Coconut can perform some magic under the hood to make sure that all these `MatchError`s will seamlessly interoperate, but only if all such packages are compiled in [`--package` mode rather than `--standalone` mode](#compilation-modes).
+When Coconut code that was compiled separately is used together (for example, several installed Coconut packages, or a compiled package imported in the interpreter), every copy of Coconut's built-ins uses the same `MatchError` class, so a `MatchError` raised by any of that code can be caught by `except MatchError` in any other. See [Using Separately Compiled Code Together](#using-separately-compiled-code-together) for what else is shared, and for the limits when some of the code was compiled by an older version of Coconut.
 
 #### `CoconutWarning`
 
-`CoconutWarning` is the [`Warning`](https://docs.python.org/3/library/exceptions.html#Warning) subclass used for all runtime Coconut warnings; see [`warnings`](https://docs.python.org/3/library/warnings.html).
+`CoconutWarning` is the [`Warning`](https://docs.python.org/3/library/exceptions.html#Warning) subclass used for all runtime Coconut warnings; see [`warnings`](https://docs.python.org/3/library/warnings.html). As with [`MatchError`](#matcherror), all Coconut code in the same program uses the same `CoconutWarning` class, even when it was [compiled separately](#using-separately-compiled-code-together).
 
 
 ### Generic Built-In Functions

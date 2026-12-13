@@ -2705,6 +2705,188 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(pkg_dir)
 
+    def test_separately_compiled_code(self):
+        # a library and the code using it are compiled separately, with different options, so that each has its own
+        #  copy of Coconut's built-ins, as happens when they're compiled by different versions of Coconut
+        base_dir = tempfile.mkdtemp()
+        try:
+            lib_out, app_out = os.path.join(base_dir, "lib_out"), os.path.join(base_dir, "app_out")
+            sources = {
+                ("lib_src", "sepcomplib", "__init__.coco"): '"""A library that is compiled separately from the code that uses it."""\n',
+                ("lib_src", "sepcomplib", "results.coco"): (
+                    "built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\n"
+                    "def ok(x) = Expected(x)\n"
+                    "def failed() = safe_call(int, 'not a number')\n"
+                    "def table() = frozendict(a=1)\n"
+                    "def bag() = multiset((1, 1, 2))\n"
+                    "def fail_to_match():\n"
+                    "    match {'k': x} = {}\n"
+                    "    return x\n"
+                    "def only_one([x]) = x\n"
+                    "def describe(x):\n"
+                    "    match Expected(result, None) in x:\n"
+                    "        return ('result', result)\n"
+                    "    match Expected(error=err) in x:\n"
+                    "        return ('error', type(err).__name__)\n"
+                    "    return 'not an Expected'\n"
+                    "def kinds(x) = (isinstance(x, Expected), isinstance(x, frozendict), isinstance(x, multiset))\n"
+                    "def same(x, y) = x == y and y == x and not x != y and hash(x) == hash(y)\n"
+                    "def misuse_addpattern() = addpattern(abs)\n"
+                    "def catches_match_error(f, *args):\n"
+                    "    try:\n"
+                    "        f(*args)\n"
+                    "    except MatchError:\n"
+                    "        return True\n"
+                    "    return False\n"
+                ),
+                ("lib_src", "sepcomplib", "more.coco"): "built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\n",
+                ("app_src", "sepcompapp", "__init__.coco"): '"""Code that uses a library that was compiled separately."""\n',
+                ("app_src", "sepcompapp", "later.coco"): "built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\n",
+                ("app_src", "sepcompapp", "checks.coco"): (
+                    "import pickle\n"
+                    "import warnings\n"
+                    "import sepcomplib.results as lib\n"
+                    # modules of each package that are imported after the other package's header was loaded
+                    "import sepcompapp.later as later\n"
+                    "import sepcomplib.more as more\n"
+                    "\n"
+                    "def fail_to_match_here():\n"
+                    "    match {'k': x} = {}\n"
+                    "    return x\n"
+                    "class MyExpected(Expected):\n"
+                    "    __slots__ = ()\n"
+                    "\n"
+                    "def run_checks():\n"
+                    # each package has its own built-ins (so this test tests something), and only one copy of them
+                    "    assert later.built_ins == (Expected, multiset, MatchError, map, CoconutWarning)\n"
+                    "    assert lib.built_ins == more.built_ins\n"
+                    "    assert lib.built_ins[0] is not Expected and lib.built_ins[1] is not multiset and lib.built_ins[3] is not map\n"
+                    # MatchError is the same class everywhere
+                    "    assert lib.built_ins[2] is MatchError\n"
+                    "    assert lib.catches_match_error(fail_to_match_here)\n"
+                    "    for raises, args in ((lib.fail_to_match, ()), (lib.only_one, ((1, 2),))):\n"
+                    "        try:\n"
+                    "            raises(*args)\n"
+                    "        except MatchError as err:\n"
+                    "            assert type(pickle.loads(pickle.dumps(err))) is MatchError\n"
+                    "        else:\n"
+                    "            assert False\n"
+                    # so is CoconutWarning
+                    "    assert lib.built_ins[4] is CoconutWarning\n"
+                    "    with warnings.catch_warnings():\n"
+                    "        warnings.simplefilter('error', CoconutWarning)\n"
+                    "        try:\n"
+                    "            lib.misuse_addpattern()\n"
+                    "        except CoconutWarning:\n"
+                    "            pass\n"
+                    "        else:\n"
+                    "            assert False\n"
+                    # an Expected from either is an Expected to both
+                    "    ok = lib.ok(1)\n"
+                    "    assert type(ok) is lib.built_ins[0]\n"
+                    "    assert isinstance(ok, Expected) and issubclass(type(ok), Expected) and lib.kinds(Expected(1)) == (True, False, False)\n"
+                    "    assert ok == Expected(1) and Expected(1) == ok and not ok != Expected(1) and hash(ok) == hash(Expected(1))\n"
+                    "    assert lib.same(ok, Expected(1)) and not lib.same(ok, Expected(2)) and ok != Expected(2) and Expected(2) != ok\n"
+                    "    assert {ok: 'found'}[Expected(1)] == 'found' and Expected(1) in {ok}\n"
+                    "    match Expected(result, None) in ok:\n"
+                    "        assert result == 1\n"
+                    "    else:\n"
+                    "        assert False, ok\n"
+                    "    assert lib.describe(Expected(2)) == ('result', 2)\n"
+                    "    assert lib.describe(Expected(error=KeyError())) == ('error', 'KeyError')\n"
+                    "    assert lib.describe(safe_call(int, 'x')) == ('error', 'ValueError')\n"
+                    "    failed = lib.failed()\n"
+                    "    assert isinstance(failed, Expected) and not failed and failed != Expected(None)\n"
+                    "    match Expected(error=err) in failed:\n"
+                    "        assert isinstance(err, ValueError)\n"
+                    "    else:\n"
+                    "        assert False, failed\n"
+                    "    assert Expected(ok).join() is ok and Expected(error=ValueError()).or_else(_ -> ok) is ok\n"
+                    "    assert Expected(0).and_then(_ -> ok) is ok and (ok |> fmap$(.+1)) == Expected(2)\n"
+                    # but not everything is an Expected, and subclasses are still their own types
+                    "    assert not isinstance((1, None), Expected) and not isinstance(lib.table(), Expected)\n"
+                    "    assert lib.kinds((1, None)) == (False, False, False) and lib.describe((1, None)) == 'not an Expected'\n"
+                    "    assert ok != (1, None) and (1, None) != ok\n"
+                    "    mine = MyExpected(1)\n"
+                    "    assert lib.kinds(mine) == (True, False, False) and lib.describe(mine) == ('result', 1)\n"
+                    "    assert not isinstance(ok, MyExpected) and not isinstance(Expected(1), MyExpected)\n"
+                    "    assert mine != ok and ok != mine and mine != Expected(1) and Expected(1) != mine and mine == MyExpected(1)\n"
+                    # frozendict and multiset
+                    "    table = lib.table()\n"
+                    "    assert isinstance(table, frozendict) and lib.kinds(frozendict(a=1)) == (False, True, False)\n"
+                    "    assert table == frozendict(a=1) and frozendict(a=1) == table and lib.same(table, frozendict(a=1))\n"
+                    "    assert table != frozendict(a=2) and frozendict(a=2) != table and not lib.same(table, frozendict(a=2))\n"
+                    "    assert {table: 'found'}[frozendict(a=1)] == 'found' and frozendict(table) == table and (table | {'b': 2}) == frozendict(a=1, b=2)\n"
+                    "    assert not isinstance({'a': 1}, frozendict) and lib.kinds({'a': 1}) == (False, False, False)\n"
+                    "    bag = lib.bag()\n"
+                    "    assert isinstance(bag, multiset) and lib.kinds(multiset()) == (False, False, True)\n"
+                    "    assert bag == multiset((1, 1, 2)) and multiset((1, 1, 2)) == bag and bag + multiset((3,)) == multiset((1, 1, 2, 3))\n"
+                    "    assert not isinstance(set(), multiset) and lib.kinds({1: 2}) == (False, False, False)\n"
+                    # every object is still an object of the class that made it, which is what it's pickled as
+                    "    for obj in (ok, failed, table, bag, Expected(1), frozendict(a=1), multiset((1,)), mine):\n"
+                    "        unpickled = pickle.loads(pickle.dumps(obj))\n"
+                    "        assert type(unpickled) is type(obj), (obj, unpickled)\n"
+                    "        assert obj is failed or unpickled == obj, (obj, unpickled)\n"
+                    "    print('<success>')\n"
+                ),
+            }
+            for rel_path, contents in sources.items():
+                if not os.path.isdir(os.path.join(base_dir, *rel_path[:-1])):
+                    os.makedirs(os.path.join(base_dir, *rel_path[:-1]))
+                with univ_open(os.path.join(base_dir, *rel_path), "w") as source_file:
+                    source_file.write(contents)
+            call_coconut([os.path.join(base_dir, "lib_src", "sepcomplib"), os.path.join(lib_out, "sepcomplib"), "--target", "sys", "--no-cache"])
+            call_coconut([os.path.join(base_dir, "app_src", "sepcompapp"), os.path.join(app_out, "sepcompapp"), "--no-cache"])
+            for pkg_dir in (os.path.join(lib_out, "sepcomplib"), os.path.join(app_out, "sepcompapp")):
+                assert os.path.isfile(os.path.join(pkg_dir, "__coconut__.py")), os.listdir(pkg_dir)
+
+            # the two packages used together from Python
+            run_checks = os.path.join(base_dir, "run_checks.py")
+            with univ_open(run_checks, "w") as run_checks_file:
+                run_checks_file.write(
+                    "import sys\n"
+                    "sys.path[:0] = [" + repr(lib_out) + ", " + repr(app_out) + "]\n"
+                    "import sepcompapp.checks\n"
+                    "sepcompapp.checks.run_checks()\n"
+                )
+            call_python([run_checks], assert_output=True)
+
+            # the library used from a file compiled in standalone mode and from the interpreter,
+            #  each of which has a copy of the built-ins that isn't a __coconut__ module
+            uses_lib = (
+                "import sys\n"
+                "sys.path.insert(0, " + repr(lib_out) + ")\n"
+                "import sepcomplib.results as lib\n"
+                "assert lib.built_ins[0] is not Expected and lib.built_ins[2] is MatchError and lib.built_ins[4] is CoconutWarning\n"
+                "def fail_to_match_here():\n"
+                "    match {'k': x} = {}\n"
+                "    return x\n"
+                "assert lib.catches_match_error(fail_to_match_here)\n"
+                "try:\n"
+                "    lib.only_one((1, 2))\n"
+                "except MatchError:\n"
+                "    pass\n"
+                "else:\n"
+                "    assert False\n"
+                "ok = lib.ok(1)\n"
+                "assert isinstance(ok, Expected) and lib.kinds(Expected(1)) == (True, False, False)\n"
+                "assert ok == Expected(1) and Expected(1) == ok and hash(ok) == hash(Expected(1)) and lib.same(ok, Expected(1))\n"
+                "match Expected(result, None) in ok:\n"
+                "    assert result == 1\n"
+                "else:\n"
+                "    assert False, ok\n"
+                "assert lib.describe(Expected(error=KeyError())) == ('error', 'KeyError')\n"
+                "assert isinstance(lib.table(), frozendict) and lib.same(lib.table(), frozendict(a=1)) and lib.kinds(multiset()) == (False, False, True)\n"
+                "print('<success>')\n"
+            )
+            uses_lib_file = os.path.join(base_dir, "uses_lib.coco")
+            with univ_open(uses_lib_file, "w") as uses_lib_source:
+                uses_lib_source.write(uses_lib)
+            call_coconut([uses_lib_file, "--standalone", "--no-cache", "--run"], assert_output=True)
+            call_coconut(["-c", uses_lib], assert_output=True)
+        finally:
+            shutil.rmtree(base_dir)
+
     def test_module_arg(self):
         module_dir = tempfile.mkdtemp()
         try:

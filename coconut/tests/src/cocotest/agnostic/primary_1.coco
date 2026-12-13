@@ -1501,6 +1501,19 @@ def primary_test_1_part_4() -> bool:
     assert err is some_err
     assert Expected(error=TypeError()).map_error(const some_err) == Expected(error=some_err)
     assert Expected(10).map_error(const some_err) == Expected(10)
+    assert Expected(10) != Expected(11) and Expected(10) != Expected(error=some_err) and Expected(None) != Expected(error=some_err)
+    assert Expected(10) != (10, None) and (10, None) != Expected(10) and not Expected(10) == (10, None)
+    assert hash(Expected(10)) == hash(Expected(10)) and hash(Expected(error=some_err)) == hash(Expected(error=some_err))
+    assert {Expected(10): "found"}[Expected(10)] == "found" and Expected(10) in {Expected(10)} and (10, None) not in {Expected(10)}
+    assert isinstance(Expected(10), Expected) and isinstance(Expected(10), tuple) and issubclass(Expected, tuple)
+    assert not isinstance((10, None), Expected) and not isinstance(10, Expected) and not issubclass(tuple, Expected)
+    class SubExpected(Expected):
+        __slots__ = ()
+    assert isinstance(SubExpected(10), Expected) and issubclass(SubExpected, Expected) and not isinstance(Expected(10), SubExpected)
+    assert SubExpected(10) == SubExpected(10) and hash(SubExpected(10)) == hash(SubExpected(10)) and SubExpected(10).result == 10
+    assert SubExpected(10) != Expected(10) and Expected(10) != SubExpected(10) and SubExpected(10) |> fmap$(.+1) == SubExpected(11)
+    assert isinstance(multiset(), multiset) and not isinstance(set(), multiset) and not isinstance(collections.Counter(), multiset)
+    assert isinstance(frozendict(), frozendict) and not isinstance({}, frozendict) and not isinstance(multiset(), frozendict)
     assert repr(process_map((-), range(5))).startswith("process_map(")
 
     with process_map.multiple_sequential_calls():
