@@ -1299,7 +1299,7 @@ def split_top_level(text, sep):
     return parts
 
 
-stmt_lambda_arg_re = re.compile(r"\s*(?:[^\W\d]\w*\s*=\s*)?((?:(?:async|copyclosure)\s+)*def\b[^,;]*?(?:=>|->))", re.U)
+stmt_lambda_arg_re = re.compile(r"\s*(?:[^\W\d]\w*\s*=\s*)?((?:(?:async|copyclosure|match)\s+)*def\b(?:\s*\((?:[^()]|\([^()]*\))*\)|[^;()]*?)\s*(?:(?:->[^;=]*?)?=>|->))", re.U)
 
 
 def stmt_lambda_arg_message(original, endpoint):

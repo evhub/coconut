@@ -2362,6 +2362,9 @@ def f[T](x):
     for lambda_arg_code, lambda_start in (
         ("xs = [1]\nys = sorted(xs, def (x) => -x, reverse=True)\n", "def (x) =>"),
         ("f = print\nf(def x => x + 1, sep='')\n", "def x =>"),
+        ("f = print\nf(def (x, (y, z)=(1, 2)) => x + y + z, sep='')\n", "def (x, (y, z)=(1, 2)) =>"),
+        ("f = print\nf(key=match def ((y, z)) -> int => y + z, sep='')\n", "match def ((y, z)) -> int =>"),
+        ("f = print\nf(def -> 1 + 1, sep='')\n", "def ->"),
         ("f = print\nkwargs = {}\nf(async def (x) => x, **kwargs)\n", "async def (x) =>"),
         ("f = print\nf(\n    def (x) => x + 1,\n    sep='',\n)\n", "def (x) =>"),
     ):
