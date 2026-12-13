@@ -910,6 +910,8 @@ ignore_last_lines_with = (
     "  if x is 1:",
 )
 
+compiled_from_prefix = '    compiled from "'
+
 kernel_installation_msg = (
     "Coconut: Successfully installed Jupyter kernels: '"
     + "', '".join((icoconut_custom_kernel_name,) + icoconut_default_kernel_names) + "'"
@@ -1098,7 +1100,11 @@ def call(
 
     if assert_output_only_at_end:
         last_line = ""
-        for line in reversed(lines):
+        for i in reversed(range(len(lines))):
+            line = lines[i]
+            # (warnings issued by compiled code are followed by where in the Coconut source they came from, and its line)
+            if compiled_from_prefix in line or i > 0 and compiled_from_prefix in lines[i - 1]:
+                continue
             if not any(ignore in line for ignore in ignore_last_lines_with):
                 last_line = line
                 break
