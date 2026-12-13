@@ -1217,6 +1217,22 @@ def suite_test_part_4() -> bool:
         assert err.pattern == "def shape_area_expr(shape: Shape) -> float = match shape:"
     else:
         assert False
+    assert shape_name_block(Circle(1)) == "circle" and shape_name_block(Square(2)) == "square" and shape_name_block(Rect(2, 3)) == "rect"
+    assert shape_name_block.__doc__ == "Get the name of a shape."
+    assert sign_block(5) == "positive" and sign_block(0) == "zero" and sign_block(-5) == "negative"
+    assert count_down_block(10000) == 10000  # tail recursion elimination
+    assert count_down_block.__doc__ == "Count down (with tail recursion elimination)."
+    assert first_or_default_block([None, 1], 2) == 2 and first_or_default_block([3], 2) == 3
+    assert MatchExprBlockKind().kind(1) == "int" and MatchExprBlockKind().kind("a") == "str" and MatchExprBlockKind().kind(None) == "other"
+    assert MatchExprBlockKind.kind.__doc__ == "Get the kind of x."
+    assert nested_match_block([0, 1]) == "zero" == nested_match_block(0) and nested_match_block([1]) == "nonzero" == nested_match_block(2)
+    try:
+        shape_name_block(None)  # type: ignore
+    except MatchError as err:
+        assert err.value is None
+        assert err.pattern == "match shape:"
+    else:
+        assert False
 
     # update sections
     player = UPlayer("p", UPoint(1, 2), 100)

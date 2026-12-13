@@ -191,6 +191,14 @@ follow_block_needs = {
 }
 follow_block_re = re.compile(r"(" + "|".join(follow_block_needs) + r")\b")
 
+# the first line of a definition that is a block, as in 'def g(y):', 'match def g(y):', 'async def g(y):', or 'class A:'
+final_definition_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|yield|case)[ \t]+)*(def|data|class)[ \t]+([^\W\d]\w*)", re.U)
+
+# the first line of a match expression (the processed '<lhs> = match <value>:', 'return match <value>:',
+#  or 'def f(...) = match <value>:'), and where its 'else' goes
+match_expr_header_re = re.compile(r"(?:[^=!<>:]=|(?<![\w.])return)[ \t]*match\b.*:\Z", re.U)
+match_expr_else_message = "the 'else' of a match expression goes inside its 'match' block, at the same indentation as its 'case's"
+
 # the end of a line followed by a more indented line, as when an expression is meant to continue on the next line
 continued_on_next_line_re = re.compile(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n(?:[ \t]*\n)*" + openindent)
 
@@ -2152,6 +2160,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             child = header
             header = enclosing_header(original, header[0])
         block_match = re.match(r"(if|elif|else|for|while|with|try|except|finally|match)\b", strip_line(child[1])) if header is not None and child is not None else None
+        else_loc = child[0] + len(child[1]) - len(strip_line(child[1])) if block_match and block_match.group(1) == "else" else None
+        # (a definition, as in 'def g(y):', 'match def g(y):', or 'class A:', which is likely what was meant to be returned)
+        defn_match = final_definition_re.match(strip_line(child[1])) if header is not None and child is not None else None
+        if defn_match:
+            return (
+                "an assignment function has to end with an expression for it to return, not a '" + defn_match.group(1)
+                + "' block (to return " + defn_match.group(2) + ", end with '" + defn_match.group(2) + "' on a line of its own)",
+                child[0] + len(child[1]) - len(strip_line(child[1])),
+            )
         #  (pointing at where the statement starts, as in its 'if', rather than at its last clause, as in its 'else')
         if block_match and block_match.group(1) in ("elif", "else", "except", "finally"):
             child_indent = indentation_of(child[1])
@@ -2167,9 +2184,19 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             name = assign_def_header_re.match(strip_comment(strip_line(header[1]))).group(1)
             child_loc = child[0] + len(child[1]) - len(strip_line(child[1]))
             if block_match.group(1) == "match":
+                # (a 'match <value>:' block at the end of an assignment function is a match expression, which is what it returns,
+                #  so what's wrong is something about it as a match expression)
+                if is_match_header(child[1]):
+                    if else_loc is not None:
+                        return (match_expr_else_message, else_loc)
+                    return (
+                        "an assignment function has to end with an expression for it to return, or with a match expression"
+                        + " (a 'match <value>:' block of 'case's that each end with an expression)",
+                        child_loc,
+                    )
                 return (
-                    "an assignment function has to end with an expression for it to return, so a 'match' at its end goes on"
-                    + " the 'def' line, as a match expression (as in 'def " + name + "(...) = match ...:')",
+                    "an assignment function has to end with an expression for it to return, not a destructuring"
+                    + " 'match <pattern> in <value>:' block (use 'def " + name + "(...):' with 'return')",
                     child_loc,
                 )
             kwd = block_match.group(1)
@@ -3421,10 +3448,44 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                             return ("the bare 'except:' on line " + str(get_ln(prev_start)) + " has to be the last 'except'", True)
                         if not re.match(r"except\b", prev_code):
                             break
+            # (an 'else' lined up with a match expression, which, since 'else' ends its 'case's, goes with them)
+            if kwd == "else":
+                line_indentation = indentation_of(full_line)
+                for prev_start, prev_line in previous_lines(original, endpoint):
+                    prev_indentation = indentation_of(prev_line)
+                    if prev_indentation < line_indentation:
+                        break
+                    if prev_indentation == line_indentation:
+                        if match_expr_header_re.search(strip_comment(strip_line(prev_line))):
+                            return (match_expr_else_message, True)
+                        break
+                # (and an 'else' lined up with the 'case's of a match statement, which is where a match expression's goes)
+                else_header = enclosing_header(original, endpoint)
+                if else_header is not None and is_match_header(else_header[1]):
+                    return (
+                        "the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'"
+                        + " (only the 'else' of a match expression goes with its 'case's)",
+                        True,
+                    )
             return ("'" + kwd + "' must come right after " + follow_block_needs[kwd] + " at the same indentation", True)
 
         # anything but 'case' blocks in a 'match' block
         header = enclosing_header(original, endpoint)
+        # (a destructuring 'match <pattern> in <value>:' block as the last thing in an assignment function,
+        #  where only a match expression, which has to be made up of 'case's, could go)
+        if (
+            rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line)
+            and header is not None and block_keyword_of(header[1]) == "match" and not is_match_header(header[1])
+            and re.search(r"[^\w.]in\b", top_level_text(strip_comment(strip_line(header[1]))), re.U)
+        ):
+            outer_header = enclosing_header(original, header[0])
+            outer_def = assign_def_header_re.match(strip_comment(strip_line(outer_header[1]))) if outer_header is not None else None
+            if outer_def:
+                return (
+                    "an assignment function has to end with an expression for it to return, not a destructuring"
+                    + " 'match <pattern> in <value>:' block (use 'def " + outer_def.group(1) + "(...):' with 'return')",
+                    header[0] + len(header[1]) - len(strip_line(header[1])),
+                )
         if rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line) and header is not None and is_match_header(header[1]):
             # (a 'default:' case, as in a 'switch' statement from other languages)
             if re.match(r"default[ \t]*:", rest_of_line):
@@ -3474,9 +3535,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         last = next(lines, None)
         if last is not None:
             last_indent_width = indentation_of(last[1])
+            last_sibling = None
             for header_start, header_line in lines:
+                if last_sibling is None and indentation_of(header_line) == last_indent_width:
+                    last_sibling = header_line
                 if indentation_of(header_line) < last_indent_width:
                     if block_keyword_of(header_line) == "def" and strip_comment(strip_line(header_line)).endswith("="):
+                        # (an 'else: <value>' lined up with a 'match' that would otherwise be the match expression that it ends with)
+                        if re.match(r"else\b", strip_line(last[1])) and last_sibling is not None and is_match_header(last_sibling):
+                            return (match_expr_else_message, last[0] + len(last[1]) - len(strip_line(last[1])))
                         return ("the last line of an assignment function ('def f(...) =') must be an expression", False)
                     break
 

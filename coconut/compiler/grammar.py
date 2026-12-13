@@ -108,6 +108,7 @@ from coconut.compiler.util import (
     base_keyword,
     disallow_keywords,
     regex_item,
+    LastIndentedBlock,
     stores_loc_item,
     invalid_syntax,
     skip_to_in_line,
@@ -2992,7 +2993,20 @@ class Grammar(object):
         #  (match expressions must come first, since where statements would greedily parse match as a name)
         implicit_return_suite = attach(return_match_expr | implicit_return_stmt, make_suite_handle)
 
-        math_funcdef_body = condense(ZeroOrMore(~(implicit_return_stmt + dedent) + stmt) - implicit_return_stmt)
+        # the indented body of def f(...) = <body>, which ends with what it returns: an expression, or a match expression,
+        #  which is recognized by its shape alone (a 'match' header followed by an indented block that is the last thing
+        #  in the body), since a match expression can't be backtracked out of once it's been started on, and a match
+        #  statement anywhere else in the body has to stay a match statement
+        # (but not 'match def f(...):' and the like, whose blocks are normal blocks)
+        final_match_expr_shape = (
+            keyword("match")
+            + ~regex_item(r"(?:def|addpattern|yield|copyclosure|data|class|async)\b")
+            + LastIndentedBlock()
+        )
+        math_funcdef_body = condense(
+            ZeroOrMore(~(implicit_return_stmt + dedent) + ~final_match_expr_shape + stmt)
+            - (FollowedBy(final_match_expr_shape) + return_match_expr | implicit_return_stmt)
+        )
         math_funcdef_suite = (
             condense(newline - indent - math_funcdef_body - dedent)
             | implicit_return_suite

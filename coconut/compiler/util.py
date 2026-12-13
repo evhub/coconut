@@ -1630,6 +1630,50 @@ def compile_regex(regex, options=None):
     return re.compile(regex, options)
 
 
+class LastIndentedBlock(Empty):
+    """PyParsing token that matches, without consuming anything, where everything from here up to the end of the
+    indented block that this is in is a single header (which may go over several lines inside of brackets) followed
+    by a single indented block (e.g. where a compound statement is the last statement in the block it's in).
+
+    This scans the text itself, rather than being built out of other parse elements, since those would leave cache
+    entries all the way down the block, and how far the cache's entries reach is how errors tell how far parsing
+    got (see get_highest_parse_loc), which a lookahead that just skips over a block says nothing about."""
+    indent_marker_regex = re.compile("[" + openindent + closeindent + "]", re.U)
+
+    def __init__(self):
+        super(LastIndentedBlock, self).__init__()
+        self.name = "last indented block"
+        self.errmsg = "Expected " + self.name
+        self.mayReturnEmpty = True
+        self.mayIndexError = False
+
+    def find_end(self, instring, loc):
+        """Get whether there is such a block starting at loc and how far in instring that depended on."""
+        level = 0
+        for marker in self.indent_marker_regex.finditer(instring, loc):
+            if marker.group() == openindent:
+                level += 1
+            else:
+                level -= 1
+                # (the header can't be the end of the block that it's in, and the indented block
+                #  has to be directly followed by the end of the block that the header is in)
+                if level <= 0:
+                    return level == 0 and instring.startswith(closeindent, marker.end()), marker.end()
+        return False, len(instring) - 1
+
+    def parseImpl(self, instring, loc, *args, **kwargs):
+        """Check for a header followed by a single indented block up to the end of the current block."""
+        found, furthest_loc = self.find_end(instring, loc)
+        # incremental parsing only reuses results that never looked past where the text changed,
+        #  so it needs to know how far this looked, as the built-in parse elements tell it
+        furthest_locs = getattr(ParserElement, "_furthest_locs", None)
+        if furthest_locs is not None and in_incremental_mode():
+            furthest_locs[instring] = max(furthest_locs[instring], furthest_loc)
+        if not found:
+            raise ParseException(instring, loc, self.errmsg, self)
+        return loc, []
+
+
 def regex_item(regex, options=None):
     """pyparsing.Regex except it always uses unicode."""
     if options is None:

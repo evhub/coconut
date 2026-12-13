@@ -2392,6 +2392,66 @@ class MatchExprKind:
         case str(): "str"
         else: "other"
 
+# (the block of an assignment function can end with a match expression, which is what it returns)
+
+def shape_name_block(shape: Shape) -> str =
+    """Get the name of a shape."""
+    match shape:
+        case Circle(_): "circle"
+        case Square(_): "square"
+        case Rect(_, _): "rect"
+
+def sign_block(x: int) -> str =
+    doubled = x * 2
+    seen = []
+    match doubled:  # not the last thing in the block, so a match statement
+        case 0:
+            seen.append("zero")
+        case _:
+            seen.append("nonzero")
+    match [only] in seen:
+        seen.append(only)
+    match doubled:
+        case n if n > 0:
+            "positive"
+        case 0:
+            zero = seen[1]
+            zero
+        else:
+            negative = "negative"
+            negative
+
+def count_down_block(n: int, acc: int = 0) -> int =
+    """Count down (with tail recursion elimination)."""
+    match n:
+        case 0: acc
+        case _: count_down_block(n - 1, acc + 1)
+
+match def first_or_default_block([x] + _, default) =
+    """Get the first item, or the default if it's None."""
+    match x:
+        case None: default
+        case _: x
+
+class MatchExprBlockKind:
+    def kind(self, x) =
+        """Get the kind of x."""
+        match x:
+            case int(): "int"
+            case str(): "str"
+            else: "other"
+
+def nested_match_block(x) =
+    def inner(y) =
+        match y:
+            case 0: "zero"
+            case _: "nonzero"
+    match x:
+        case [first] + _:
+            inner(first)
+        case _:
+            inner(x)
+
 
 # update sections
 

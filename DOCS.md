@@ -1954,7 +1954,16 @@ where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to mat
 `match` expressions can only be used as an entire value, specifically:
 - as the right-hand side of an assignment (`<var> = match <value>:`, where `<var>` can be any assignment target, such as `a, b` or `obj.attr`),
 - after `return` (`return match <value>:`), or
-- as the body of an [assignment function](#assignment-functions) (`def <name>(<args>) = match <value>:`, including [pattern-matching](#pattern-matching-functions) and [`case`](#case-functions) functions).
+- as the body of an [assignment function](#assignment-functions) (`def <name>(<args>) = match <value>:`, including [pattern-matching](#pattern-matching-functions) and [`case`](#case-functions) functions), or as the last thing in the block of one, in place of its final `<expr>`, which lets a docstring or other statements come first:
+  ```coconut
+  def <name>(<args>) =
+      """<docstring>"""
+      <stmts>
+      match <value>:
+          case <pattern>: <expr>
+          ...
+  ```
+  (only a `match <value>:` block that is the last thing in the block is a `match` expression; anywhere else in the block, it is a `match` statement as usual).
 
 Thus, a `match` expression can't be used inside of a larger expression (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
 
@@ -3502,7 +3511,7 @@ for one-liners or
 ```
 for full functions, where `<name>` is the name of the function, `<args>` are the functions arguments, `<stmts>` are any statements that the function should execute, and `<expr>` is the value that the function should return.
 
-_Note: Assignment function definition can be combined with infix and/or pattern-matching function definition. Additionally, the body of an assignment function can be a [`match` expression](#match-expressions) (`def <name>(<args>) = match <value>:`)._
+_Note: Assignment function definition can be combined with infix and/or pattern-matching function definition. Additionally, the body of an assignment function can be a [`match` expression](#match-expressions) (`def <name>(<args>) = match <value>:`), and the block of one can end with a `match` expression (a `match <value>:` block of `case`s) in place of its final `<expr>`._
 
 ##### Rationale
 

@@ -1155,6 +1155,45 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state("x = match y:\n    case 1: 2\n    else: 3\n    case 2: 4"), CoconutParseError)
     # the else of a match expression goes inside it, unlike the else of a match statement
     assert_raises(-> parse_with_state("x = match y:\n    case 1: 2\nelse: 3"), CoconutParseError)
+    for else_code in (
+        "x = match y:\n    case 1: 2\nelse: 3",
+        "def f(y):\n    return match y:\n        case 1: 2\n    else: 3",
+        "def f(y) = match y:\n    case 1: 2\nelse: 3",
+        "def f(y) =\n    match y:\n        case 1:\n            2\n    else:\n        3",
+        'def f(y) =\n    """doc"""\n    match y:\n        case 1: 2\n    else: 3\nx = 1',
+    ):
+        assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a match expression goes inside its 'match' block, at the same indentation as its 'case's")
+    for else_code in (
+        "match y:\n    case 1:\n        pass\n    else:\n        pass",
+        "def f(y):\n    match y:\n        case 1:\n            return 2\n        else:\n            return 3",
+        "def f(y) =\n    match y:\n        case 1:\n            2\n        else:\n            3\n    y",
+    ):
+        assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'")
+    # the block of an assignment function can end with a match expression (that anything else in it, like a docstring, comes before)
+    for match_block_code in (
+        "def f(y) =\n    match y:\n        case 1: 2\n        case _: 3",
+        'def f(y) =\n    """doc"""\n    match y:\n        case 1:\n            2\n        else:\n            3',
+        "match def f(y) =\n    z = y\n    match z:\n        case 1: 2\n        case _: 3",
+        "class A:\n    def f(self, y) =\n        match y:\n            case 1: 2\n            case _: 3\n    x = 1",
+    ):
+        match_block_compiled = parse_with_state(match_block_code)
+        assert "return 2" in match_block_compiled and "return 3" in match_block_compiled, match_block_compiled
+    # (where a match that isn't the last thing in the block is a match statement, as is a 'match def' or a destructuring match)
+    match_stmt_compiled = parse_with_state("def f(y) =\n    match y:\n        case 1:\n            z = 2\n        case _:\n            z = 3\n    z")
+    assert "z = 2" in match_stmt_compiled and "return z" in match_stmt_compiled and "return 2" not in match_stmt_compiled, match_stmt_compiled
+    assert "return y" in parse_with_state("def f(y) =\n    match def g(z):\n        return z\n    y")
+    assert "return a" in parse_with_state("def f(y) =\n    match [a, b] in y:\n        pass\n    a")
+    for final_block_code, final_block_msg in (
+        ("def f(y) =\n    match y:\n        case 1:\n            z = 2", "match expression case expected expression as last statement"),
+        ("def f(y) =\n    match y:\n        case 1: return 2", "match expression case expected expression"),
+        ("def f(y) =\n    match [a, b] in y:\n        a + b", "not a destructuring 'match <pattern> in <value>:' block (use 'def f(...):' with 'return')"),
+        ("def f(y) =\n    match def g(z):\n        return z", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
+        ("def f(y) =\n    x = 1\n    def g(z):\n        return z\nx = 2", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
+        ("def f(y) =\n    class A:\n        pass", "not a 'class' block (to return A, end with 'A' on a line of its own)"),
+        ("def f(y) =\n    if y:\n        1\n    else:\n        2", "not an 'if' block (use a conditional expression, as in 'if cond then a else b', or 'def f(...):' with 'return')"),
+        ("def f(y) =\n    for z in y:\n        z", "not a 'for' block (use 'def f(...):' with 'return')"),
+    ):
+        assert_raises(-> parse_with_state(final_block_code), CoconutException, err_has=final_block_msg)
     assert_raises(-> parse_with_state("match T(**r, a=x) in t: pass"), CoconutSyntaxError, err_has="double-starred arg must come last")
     assert_raises(-> parse_with_state("match T(*s, **r) in t: pass"), CoconutSyntaxError, err_has="both starred arg and double-starred arg")
     assert parse_with_state("def f(x):\n ${var}", "xonsh") == "def f(x):\n    ${var}\n"
@@ -2688,8 +2727,8 @@ def f[T](x):
     assert multiline_err.bare_message.startswith("parsing failed"), multiline_err.bare_message
     # the line number shouldn't point past the end of the source
     with collect_warnings():
-        trailing_err = error_of("def f(x) =\n    match x:\n        case 1: 1\n")
-    assert "goes on the 'def' line, as a match expression (as in 'def f(...) = match ...:') (line 2)" in str(trailing_err), str(trailing_err)
+        trailing_err = error_of("def f(x) =\n    for y in x:\n        y\n")
+    assert "not a 'for' block (use 'def f(...):' with 'return') (line 2)" in str(trailing_err), str(trailing_err)
     assert trailing_err.line == 1, trailing_err.location
     # (including at the end of a block that's missing)
     assert "(line 1)" in str(error_of("def f():\n")), str(error_of("def f():\n"))
