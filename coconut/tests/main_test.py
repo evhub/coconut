@@ -309,6 +309,33 @@ def excluded(x):  # pragma: no cover
     return x
 """
 
+coverage_branches_snip = """
+def clamp(x):
+    if x > 10:
+        x = 10
+    return x
+
+def describe(p):
+    match p:
+        case (0, 0):
+            return "origin"
+        case (x, 0):
+            return "x-axis"
+        case _:
+            return "other"
+
+def total(n, acc=0):
+    if n == 0:
+        return acc
+    return total(n - 1, acc + n)
+
+data Point(x, y)
+
+def get_x(d):
+    {"x": x} = d
+    return x
+"""
+
 pickle_main_snip = """
 import pickle
 class PickleMainC:
@@ -1817,6 +1844,7 @@ class TestShell(unittest.TestCase):
                     ("never.coco", "def never() =\n    1\n"),
                     ("no_line_numbers.coco", "def no_line_numbers() =\n    1\n"),
                     ("parallel.coco", "def square(x) =\n    x ** 2\n\ndef squares(xs) =\n    process_map(square, xs) |> list\n"),
+                    ("branches.coco", coverage_branches_snip),
                 ):
                     with univ_open(os.path.join(pkg_dir, name), "w") as opened:
                         opened.write(code)
@@ -1881,6 +1909,28 @@ class TestShell(unittest.TestCase):
                 report = "".join(stdout + stderr)
                 assert retcode == 0, report
                 assert "never.coco " in report and "funcs.py" not in report, report
+                # (branch coverage counts the branches of the Coconut source, so the only partial branch here is the if that
+                #  only ever ran its body, not the code Coconut generates for pattern-matching, tail recursion elimination,
+                #  data types, or destructuring assignments)
+                with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
+                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nbranch = True\n")
+                with univ_open(os.path.join(temp_dir, "run_branch_coverage_test.py"), "w") as opened:
+                    opened.write(
+                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x\n"
+                        + "assert clamp(20) == 10\n"
+                        + "assert [describe(p) for p in ((0, 0), (1, 0), (1, 1))] == ['origin', 'x-axis', 'other']\n"
+                        + "assert total(3) == 6\n"
+                        + "assert Point(1, 2).y == 2\n"
+                        + "assert get_x({'x': 1}) == 1\n"
+                    )
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_branch_coverage_test.py"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "report", "-m"], cwd=temp_dir, color=False)
+                report = "".join(stdout + stderr)
+                assert retcode == 0, report
+                branch_rows = [line.split() for line in report.splitlines() if "branches.coco " in line]
+                # (columns: name, statements, missed, branches, partial branches, cover, missing)
+                assert len(branch_rows) == 1 and branch_rows[0][2] == "0" and branch_rows[0][4] == "1" and branch_rows[0][6:] == ["3->5"], report
             finally:
                 shutil.rmtree(temp_dir)
 
