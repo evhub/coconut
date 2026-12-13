@@ -5726,6 +5726,8 @@ Because `process_map` uses multiple processes for its execution, it is necessary
 
 `process_map` supports a `chunksize` argument, which determines how many items are passed to each process at a time. Larger values of _chunksize_ are recommended when dealing with very long iterables. Additionally, in the multi-iterable case, _strict_ can be set to `True` to ensure that all iterables are the same length.
 
+Copying, slicing, reversing, or [`fmap`](#fmap)ping a `process_map` object gives another `process_map` object with the same _chunksize_, _strict_, _stream_, and _ordered_ (or, inside of a `process_map.multiple_sequential_calls` block and without _stream_=`True`, a tuple, just as calling `process_map` there does).
+
 `process_map` is also available as `map.using_processes` (and `thread_map` as `map.using_threads`). For a parallel version of [`starmap`](#starmap), which is useful when the arguments are already grouped into tuples (since `process_map(t => f(*t), pairs)` doesn't work, as lambdas can't be pickled), use `starmap.using_processes` (or `starmap.using_threads`).
 
 _Deprecated: `parallel_map` is available as a deprecated alias for `process_map`. Note that deprecated features are disabled in `--strict` mode._

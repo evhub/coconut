@@ -1388,7 +1388,7 @@ class reversed(_coconut_has_iter):
         next_iter = None
         if _coconut.getattr(iterable, "__reversed__", None) is not None and not _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):{COMMENT.use_reversed_result_unless_it_is_a_one_shot_iterator_over_a_reiterable}
             next_iter = _coconut.reversed(iterable)
-            if next_iter is _coconut.NotImplemented or _coconut.iter(next_iter) is not next_iter or _coconut.iter(iterable) is iterable:
+            if next_iter is _coconut.NotImplemented or _coconut.isinstance(next_iter, _coconut_baseclass) or _coconut.iter(next_iter) is not next_iter or _coconut.iter(iterable) is iterable:{COMMENT.coconuts_own_objects_are_never_one_shot_iterators_and_calling_iter_on_a_parallel_map_would_run_it}
                 return next_iter
         elif _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):
             next_iter = _coconut.reversed(iterable)
@@ -1639,21 +1639,23 @@ class map(_coconut_baseclass, _coconut.map):
         self.func = function
         self.iters = iterables
         return self
+    def _coconut_same_kind(self, function, *iterables):{COMMENT.how_slicing_reversing_copying_and_fmapping_make_their_results__overridden_by_parallel_maps_to_keep_their_options}
+        return self.__class__(function, *iterables)
     def __getitem__(self, index):
         if _coconut.len(self.iters) > 1 and (_coconut_slice_needs_len(index) if _coconut.isinstance(index, _coconut.slice) else index < 0):{COMMENT.indexing_each_iterable_separately_from_the_end_would_misalign_them_if_they_have_different_lengths_so_index_their_zip}
             zipped = {_coconut_}zip(*self.iters)[index]
             if not _coconut.isinstance(index, _coconut.slice):
                 return self.func(*zipped)
             if _coconut.isinstance(zipped, {_coconut_}zip):
-                return self.__class__(self.func, *zipped.iters)
+                return self._coconut_same_kind(self.func, *zipped.iters)
             return {_coconut_}starmap(self.func, zipped)
         if _coconut.isinstance(index, _coconut.slice):
-            return self.__class__(self.func, *(_coconut_iter_getitem(it, index) for it in self.iters))
+            return self._coconut_same_kind(self.func, *(_coconut_iter_getitem(it, index) for it in self.iters))
         return self.func(*(_coconut_iter_getitem(it, index) for it in self.iters))
     def __reversed__(self):
         if _coconut.len(self.iters) > 1:
-            return self.__class__(self.func, *{_coconut_}zip(*self.iters).__reversed__().iters)
-        return self.__class__(self.func, *({_coconut_}reversed(it) for it in self.iters))
+            return self._coconut_same_kind(self.func, *{_coconut_}zip(*self.iters).__reversed__().iters)
+        return self._coconut_same_kind(self.func, *({_coconut_}reversed(it) for it in self.iters))
     def __len__(self):{COMMENT.list_calls_this_so_it_must_be_fast}
         iters = self.iters
         if _coconut.len(iters) == 1:
@@ -1670,11 +1672,11 @@ class map(_coconut_baseclass, _coconut.map):
         return (self.__class__, (self.func,) + self.iters)
     def __copy__(self):
         iters = _coconut_reiterable_attrs(self, "iters")
-        return self.__class__(self.func, *iters)
+        return self._coconut_same_kind(self.func, *iters)
     def __iter__(self):
         return _coconut.map(self.func, *self.iters)
     def __fmap__(self, func):
-        return self.__class__(_coconut_forward_compose(self.func, func), *self.iters)
+        return self._coconut_same_kind(_coconut_forward_compose(self.func, func), *self.iters)
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
     index = _coconut_iter_index
@@ -1738,6 +1740,8 @@ class _coconut_base_parallel_map(map):
     def __reduce__(self):
         with self.lock:
             return (self.__class__, (self.func,) + self.iters, {lbrace}"chunksize": self.chunksize, "strict": self.strict, "stream": self.stream, "ordered": self.ordered{rbrace})
+    def _coconut_same_kind(self, function, *iterables):
+        return self.__class__(function, *iterables, chunksize=self.chunksize, strict=self.strict, stream=self.stream, ordered=self.ordered)
     @staticmethod
     @_coconut.contextlib.contextmanager
     def _shutting_down(pool):

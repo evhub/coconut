@@ -1570,6 +1570,26 @@ def primary_test_2_part_5() -> bool:
     assert next(process_map(record_call_in_this_process, [1, 2])) == 1
     if sys.platform not in ("emscripten", "wasi"):
         assert calls_in_this_process == []
+    # copies, slices, reversals, and fmaps of a parallel map are parallel maps with the same options (and making them doesn't run anything)
+    def map_options(parallel_map) = (parallel_map.chunksize, parallel_map.strict, parallel_map.stream, parallel_map.ordered)
+    del calls_in_this_process[:]
+    for map_func in (process_map, thread_map):
+        with_options = map_func(scale_add, [1, 2, 3], [4, 5, 6], chunksize=2, strict=True, stream=True, ordered=False)
+        for same_kind in (copy(with_options), with_options[1:], with_options$[:2], reversed(with_options), fmap(str, with_options), pickle.loads(pickle.dumps(with_options))):
+            assert same_kind `isinstance` map_func
+            assert map_options(same_kind) == (2, True, True, False)
+        assert copy(with_options) == with_options == pickle.loads(pickle.dumps(with_options))
+        with map_func.multiple_sequential_calls(max_workers=2):
+            assert with_options[1:] |> sorted == [25, 36] == with_options$[1:] |> sorted
+            assert reversed(with_options) |> sorted == [14, 25, 36] == copy(with_options) |> sorted
+            assert fmap(str, with_options) |> sorted == ["14", "25", "36"]
+        recorded = map_func(record_call_in_this_process, [1, 2, 3])
+        for same_kind in (copy(recorded), recorded[1:], reversed(recorded), fmap(str, recorded)):
+            assert same_kind `isinstance` map_func
+            assert map_options(same_kind) == (1, False, False, True)
+    assert calls_in_this_process == []
+    assert thread_map(record_call_in_this_process, [1, 2, 3]) |> reversed |> list == [3, 2, 1]
+    assert calls_in_this_process |> sorted == [1, 2, 3]
 
     # chained exponentiation, which groups right to left (and used to be a parse error)
     two, three = 2, 3
