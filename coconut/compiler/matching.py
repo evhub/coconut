@@ -277,6 +277,7 @@ class Matcher(object):
         "is_child",
         "top_level_matches",
         "match_depth",
+        "include_type_checking_shadow",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -337,6 +338,8 @@ class Matcher(object):
         #  that type checkers see them as always bound)
         self.reset_names = []
         self.is_child = False
+        # (False if whoever uses this matcher shows type checkers type_checking_shadow_stmts itself)
+        self.include_type_checking_shadow = True
         self.top_level_matches = []
         self.match_depth = 0
         self.increment()
@@ -1992,24 +1995,41 @@ except _coconut.Exception as _coconut_view_func_exc:
                 return wildcard, True
             return literal, False
 
-        if "sequence" in tokens:
-            # Python binds starred captures to lists, but Coconut binds them to slices, so they become wildcards
+        if "sequence" in tokens or "star" in tokens:
+            # Python binds a starred capture to a list, which is also what Coconut binds one to in a starred pattern
+            #  and in a pattern made of list literals; in one made of tuple literals it's a tuple, so there it
+            #  becomes a wildcard, as does any capture that isn't just a name
+            num_bound = len(bound)
             elems = []
-            num_captures = 0
+            captures = []
+            seq_types = set()
+            translatable = True
             for group in tokens:
-                if "capture" in group:
-                    num_captures += 1
+                if "capture" in group and len(group) == 1:
+                    captures.append((len(elems), group[0]))
                     elems.append("*" + wildcard)
                 elif "literal" in group:
                     for seq_literal in group:
-                        _, matches = seq_literal
+                        seq_type, matches = seq_literal
+                        seq_types.add(seq_type)
                         for match in matches:
                             elems.append(self.python_pattern(match, bound, class_vars, suppress)[0])
+                elif "elem" in group:
+                    for match in group:
+                        elems.append(self.python_pattern(match, bound, class_vars, suppress)[0])
                 else:
-                    return wildcard, True
-            if num_captures > 1:
+                    translatable = False
+            if not translatable or len(captures) > 1:
+                # (a wildcard doesn't bind any of the names in the patterns that could be translated)
+                del bound[num_bound:]
                 return wildcard, True
+            for capture_ind, capture_match in captures:
+                if "var" in capture_match and ("star" in tokens or seq_types == set(("[",))):
+                    elems[capture_ind] = "*" + self.python_pattern(capture_match, bound, class_vars, suppress)[0]
             return "[" + ", ".join(elems) + "]", False
+
+        if "implicit_tuple" in tokens:
+            return "[" + ", ".join(self.python_pattern(match, bound, class_vars, suppress)[0] for match in tokens) + "]", False
 
         if "dict" in tokens:
             if len(tokens) == 1:
@@ -2083,8 +2103,15 @@ except _coconut.Exception as _coconut_view_func_exc:
         Type checkers lose track of the types of the names bound by Coconut's pattern-matching code,
         so this shows them a match statement that binds those names instead (and binds them to
         Never if it doesn't match, so that it doesn't add anything to their types)."""
-        if self.comp.target_info < (3, 10):
+        match_stmts, _ = self.type_checking_shadow_stmts()
+        if not match_stmts:
             return ""
+        return "if TYPE_CHECKING:\n" + openindent + match_stmts + closeindent
+
+    def type_checking_shadow_stmts(self):
+        """Get (the match statements for type_checking_shadow, the names they bind)."""
+        if self.comp.target_info < (3, 10):
+            return "", []
         bound = []
         match_stmts = []
         for tokens, item in self.top_level_matches:
@@ -2119,9 +2146,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             for cls_name, cls_var in class_vars.items():
                 match_stmt = cls_var + " = _coconut.match_class(" + cls_name + ", " + cls_name + ")\n" + match_stmt
             match_stmts.append(match_stmt)
-        if not match_stmts:
-            return ""
-        return "if TYPE_CHECKING:\n" + openindent + "".join(match_stmts) + closeindent
+        return "".join(match_stmts), bound
 
     def out(self, old_rules_flag=None):
         """Return pattern-matching code assuming check_var starts False.
@@ -2245,7 +2270,7 @@ if {check_var}:
             )
 
         # show type checkers more precise types for the names bound at the top level
-        if not self.is_child:
+        if not self.is_child and self.include_type_checking_shadow:
             out.append(self.type_checking_shadow())
 
         # handle guards

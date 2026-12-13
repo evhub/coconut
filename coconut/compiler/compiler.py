@@ -7828,6 +7828,13 @@ def {name}({match_func_paramdef}):
         matcher = self.get_matcher(original, loc, check_var, name_list=bound_names)
         matcher.match(matches, item_var)
 
+        # type checkers only infer what an unannotated function returns from the argument it's called with when
+        #  the function is simple enough, which the matching code often isn't, so if Python's match statement
+        #  can bind all of the pattern's names, that is all that they get to see of the match function
+        shadow_stmts, shadow_names = matcher.type_checking_shadow_stmts()
+        only_show_shadow = bool(shadow_stmts) and set(bound_names) <= set(shadow_names)
+        matcher.include_type_checking_shadow = not only_show_shadow
+
         match_code = matcher.build()
         match_error = self.pattern_error(original, loc, item_var, check_var)
 
@@ -7846,21 +7853,42 @@ def {name}({match_func_paramdef}):
             bound_tuple = "None"
             unpack = self.get_temp_var("match_comp_dummy", loc)
 
-        funcdef = handle_indentation(
-            """
+        if only_show_shadow:
+            funcdef = handle_indentation(
+                """
+def {func_name}({item_var}):
+    if TYPE_CHECKING:
+        {shadow_stmts}
+    else:
+        {match_code}
+        {match_error}
+    return {bound_tuple}
+                """,
+                add_newline=True,
+            ).format(
+                func_name=func_name,
+                item_var=item_var,
+                shadow_stmts=shadow_stmts.rstrip(),
+                match_code=match_code,
+                match_error=match_error,
+                bound_tuple=bound_tuple,
+            )
+        else:
+            funcdef = handle_indentation(
+                """
 def {func_name}({item_var}):
     {match_code}
     {match_error}
     return {bound_tuple}
-            """,
-            add_newline=True,
-        ).format(
-            func_name=func_name,
-            item_var=item_var,
-            match_code=match_code,
-            match_error=match_error,
-            bound_tuple=bound_tuple,
-        )
+                """,
+                add_newline=True,
+            ).format(
+                func_name=func_name,
+                item_var=item_var,
+                match_code=match_code,
+                match_error=match_error,
+                bound_tuple=bound_tuple,
+            )
 
         # the match function only needs to evaluate the pattern (the result expression and
         #  any other clauses stay in the comprehension), so it doesn't need to close over any

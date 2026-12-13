@@ -769,6 +769,38 @@ b: str = C().pair((1, "a"))  # ERR
 c: int = pair((1, "a")) + C().pair((1, "a"))
 '''
 
+# (lines marked "# ERR" should get Pyright errors, which shows that Pyright knows the types of the names that the patterns bind)
+pyright_match_comps_snip = '''
+from typing import Dict, List, Tuple
+data Pt(x: int, name: str)
+dicts: List[Dict[str, int]] = [{"k": 1}]
+pairs: List[Tuple[int, List[str]]] = [(1, ["a", "b"])]
+pt_lists: List[List[Pt]] = [[Pt(1, "a")]]
+a: List[int] = [v for {"k": v} in dicts]
+b: List[str] = [v for {"k": v} in dicts]  # ERR
+c: List[Tuple[int, str]] = [(i, s) for (i, [s] + _) in pairs]
+d: List[Tuple[str, int]] = [(i, s) for (i, [s] + _) in pairs]  # ERR
+e: List[List[str]] = [ss for (_, [_] + ss) in pairs]
+f: List[List[int]] = [ss for (_, [_] + ss) in pairs]  # ERR
+g: List[List[Pt]] = [rest for [Pt(_, _), *rest] in pt_lists]
+h: List[List[int]] = [rest for [Pt(_, _), *rest] in pt_lists]  # ERR
+i: List[int] = [x for [Pt(x, _)] + _ in pt_lists]
+j: List[str] = [x for [Pt(x, _)] + _ in pt_lists]  # ERR
+k: Dict[int, List[str]] = {n: ss for (n, [_, *ss]) in pairs}
+l: Dict[str, List[str]] = {n: ss for (n, [_, *ss]) in pairs}  # ERR
+m: List[int] = [n for (int() as n, _) in pairs if n > 0]
+n: List[str] = [x.name for Pt(_, _) as x in pt_lists[0]]
+o: List[int] = [x.name for Pt(_, _) as x in pt_lists[0]]  # ERR
+def first_name_and_rest(pts: List[Pt]) -> Tuple[str, List[Pt]]:
+    match [Pt(_, name), *rest] in pts:
+        return name, rest
+    return "", []
+def first_x_and_rest(pts: List[Pt]) -> Tuple[str, List[str]]:
+    match [Pt(x, _)] + rest in pts:
+        return x, rest  # ERR
+    return "", []
+'''
+
 # (type checkers' errors about these should be in terms of the Coconut code)
 type_checker_messages_snip = '''
 case data Shape:
@@ -2194,6 +2226,25 @@ class TestShell(unittest.TestCase):
                 #  return there, but the patterns in the method still shouldn't get errors)
                 univ_error_lines, univ_output = get_error_lines()
                 assert univ_error_lines <= expected_errors, (univ_error_lines, expected_errors, univ_output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_match_comps(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "match_comps_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_match_comps_snip)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                # pattern-matching comprehensions get the types of the names their patterns bind from what they
+                #  iterate over, and the rest of a sequence that a pattern captures is a list of its items
+                error_lines = set(int(ln) for ln in re.findall(r"match_comps_test\.coco:([0-9]+): error:", output))
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_match_comps_snip.splitlines()) if "# ERR" in line)
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(pyright_dir)
 
