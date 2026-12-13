@@ -20,6 +20,8 @@ it came from, and that line of the Coconut source, e.g.:
     compiled from "/path/to/demo.coco", line 5:
       pairs |> starmap$(safe_div) |> list |> print
 
+Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way.
+
 Importing coconut.api turns this on (see use_coconut_tracebacks).
 """
 
@@ -37,6 +39,7 @@ import sys
 import linecache
 import traceback
 import threading
+import warnings
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -246,6 +249,30 @@ def coconut_thread_excepthook(args):
     stderr.flush()
 
 
+def make_coconut_formatwarnmsg_impl(formatwarnmsg_impl):
+    """Wrap the warnings module's _formatwarnmsg_impl (which formats every warning on Python 3.6+) so that it also shows where
+    in the Coconut source the warning came from."""
+    def coconut_formatwarnmsg_impl(msg):
+        """Format a warning the standard way, then show where in the Coconut source it came from."""
+        return formatwarnmsg_impl(msg) + coconut_source_lines_for(msg.filename, msg.lineno)
+    coconut_formatwarnmsg_impl.coconut_wraps = formatwarnmsg_impl
+    return coconut_formatwarnmsg_impl
+
+
+def make_coconut_formatwarning(formatwarning):
+    """Wrap warnings.formatwarning (which formats every warning below Python 3.6) so that it also shows where in the Coconut
+    source the warning came from."""
+    def coconut_formatwarning(message, category, filename, lineno, line=None):
+        """warnings.formatwarning that also shows where in the Coconut source the warning came from."""
+        out = formatwarning(message, category, filename, lineno, line)
+        source_lines = coconut_source_lines_for(filename, lineno)
+        if not isinstance(out, py_bytes):  # (on Python 2, a warning with a unicode message is formatted as unicode)
+            source_lines = to_text(source_lines)
+        return out + source_lines
+    coconut_formatwarning.coconut_wraps = formatwarning
+    return coconut_formatwarning
+
+
 def get_default_thread_excepthook():
     """Get Python's own threading.excepthook, or None if there isn't one."""
     default_hook = getattr(threading, "__excepthook__", None)  # Python 3.10+
@@ -285,6 +312,16 @@ def use_coconut_tracebacks(on=True):
         if sys.version_info < (3, 13) and thread_excepthook is not None and thread_excepthook is get_default_thread_excepthook():
             original_functions["thread_excepthook"] = thread_excepthook
             threading.excepthook = coconut_thread_excepthook
+        # (on Python 3.6+, the warnings module formats every warning with warnings._formatwarnmsg_impl, which it looks up
+        #  on the warnings module each time, so we wrap that rather than replacing warnings.formatwarning, since replacing
+        #  warnings.formatwarning makes the warnings module leave out where objects in ResourceWarnings were allocated)
+        formatwarnmsg_impl = getattr(warnings, "_formatwarnmsg_impl", None)
+        if callable(formatwarnmsg_impl):
+            original_functions["formatwarnmsg_impl"] = formatwarnmsg_impl
+            setattr(warnings, "_formatwarnmsg_impl", make_coconut_formatwarnmsg_impl(formatwarnmsg_impl))
+        elif getattr(warnings.formatwarning, "__module__", None) == "warnings":
+            original_functions["formatwarning"] = warnings.formatwarning
+            warnings.formatwarning = make_coconut_formatwarning(warnings.formatwarning)
     else:
         if original_functions is None:
             return
@@ -296,6 +333,12 @@ def use_coconut_tracebacks(on=True):
             elif name == "thread_excepthook":
                 if threading.excepthook is coconut_thread_excepthook:
                     threading.excepthook = func
+            elif name == "formatwarnmsg_impl":
+                if getattr(getattr(warnings, "_formatwarnmsg_impl", None), "coconut_wraps", None) is func:
+                    setattr(warnings, "_formatwarnmsg_impl", func)
+            elif name == "formatwarning":
+                if getattr(warnings.formatwarning, "coconut_wraps", None) is func:
+                    warnings.formatwarning = func
             elif name in ("format_frame_summary", "format"):
                 setattr(StackSummary, name, func)
             else:

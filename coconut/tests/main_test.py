@@ -1704,6 +1704,17 @@ class TestShell(unittest.TestCase):
                 assert_output=expected,
                 assert_output_only_at_end=False,
             )
+        # (as should warnings issued by compiled code, though only on Python 3.8+, since below that the warnings module
+        #  says code run without a __file__ came from sys.argv[0] rather than from the filename it was compiled with)
+        if sys.version_info >= (3, 8):
+            warning_snip = "import warnings\ndef f(x) =\n    warnings.warn('careful')\n    x\nf(1)"
+            for expected in ("UserWarning: careful", 'compiled from "<coconut -c>", line 3:', "      warnings.warn('careful')"):
+                call(
+                    ["coconut", "-c", warning_snip],
+                    check_errors=False,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
         temp_dir = tempfile.mkdtemp()
         try:
             temp_file = os.path.join(temp_dir, "traceback_test.coco")
@@ -1731,6 +1742,19 @@ class TestShell(unittest.TestCase):
                     ["-c", run_dest_file],
                     check_errors=False,
                     expect_retcode=1,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
+            # (and the same for warnings, which the warnings module formats differently below Python 3.6)
+            warning_file = os.path.join(temp_dir, "warning_test.coco")
+            with univ_open(warning_file, "w") as opened:
+                opened.write("import warnings\nwarnings.warn('careful') |> ident\n")
+            call_coconut([warning_file, dest_dir, "--force"])
+            run_warning_file = "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "warning_test.py")) + ", run_name='__main__')"
+            for expected in ("UserWarning: careful", 'compiled from "' + warning_file + '", line 2:', "      warnings.warn('careful') |> ident"):
+                call_python(
+                    ["-c", run_warning_file],
+                    check_errors=False,
                     assert_output=expected,
                     assert_output_only_at_end=False,
                 )
