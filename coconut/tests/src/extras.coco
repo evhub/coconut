@@ -2192,6 +2192,23 @@ line 6''')
     xs = [1]
     [2] |> xs.extend
     """), CoconutStyleError, err_has="mutating method 'extend'")
+    # (but calling a function of a module that has the name of a mutating method is fine)
+    for module_call_code in (
+        "import vec as V\nV.update(1, [])\n",
+        "import os.path\nos.path.update(1)\n",
+        "import m\n(m.update)(1)\n",
+        "import m as V\ndef f(x):\n    V.update(x)\n    return x\n",
+        "def f(x):\n    import m as V\n    V.update(x)\n    return x\n",
+    ):
+        parse(module_call_code)
+    # (unless it's the method of something that's not an imported module)
+    for mutating_code in (
+        "from m import d\nd.update(1)\n",
+        "import m\nm.d.update(1)\n",
+        "import m as V\nclass A:\n    V = {}\n    V.update(1)\n",
+        "class A:\n    import m as V\n    def f(self):\n        V.update(1)\n",
+    ):
+        assert_raises(-> parse(mutating_code), CoconutStyleError, err_has="mutating method 'update'")
     assert_raises(-> parse(d"""
     xs = [1]
     xs[0] = 2

@@ -5947,12 +5947,32 @@ else:
                     return i + 1
         return None
 
+    def is_imported_module(self, expr):
+        """Determine whether the given (compiled) expression refers to a module imported with 'import mod' (rather than
+        'from pkg import mod') in the scope it's in or one around it, where no scope in between shadows it.
+        (Only used in --pure mode, where the imported name can't be reassigned in its own scope.)"""
+        name = expr.split(".", 1)[0]
+        scope = self.current_parsing_context("scope")
+        in_scope = True
+        while scope is not None:
+            # (the names of a class around the scope aren't visible in it)
+            visible = in_scope or not scope.get("is_class")
+            if visible and expr in scope.get("module_paths", ()):
+                return True
+            # (the names of each scope aren't known here (see get_empty_scope), so it might be shadowed)
+            if scope["all_vars"] is None or (visible and name in scope["all_vars"]):
+                return False
+            scope = scope["parent"]
+            in_scope = False
+        return False
+
     def basic_stmt_handle(self, original, loc, tokens):
         """Process basic statements, checking for in-place mutating method calls in --pure mode."""
         stmt, = tokens
         if self.pure:
             match = self.mutating_method_call_regex.match(stmt)
-            if match:
+            # (calling a function of a module, as in 'import vec as V; V.update(v, x)', mutates no object)
+            if match and not self.is_imported_module(stmt[:match.start("method") - 1].lstrip("(").strip()):
                 err = self.pure_error(
                     "disallowed call to in-place mutating method '{method}' (mutating objects is prohibited in --pure mode; build a new value instead, e.g. with a comprehension or pipeline)".format(method=match.group("method")),
                     original,
@@ -7820,6 +7840,17 @@ else:
             #  site (see name_handle), matching native lazy import reification
             if lazy == "emulated" and imp_from is not None:
                 self.lazy_from_import_locs.setdefault(imp_name, loc)
+        # (for is_imported_module, what 'import a.b' and 'import a.b as c' make refer to modules: 'a' and 'a.b', and 'c')
+        scope = self.current_parsing_context("scope")
+        if imp_from is None and scope is not None:
+            module_paths = scope.setdefault("module_paths", set())
+            for imp in imports:
+                if len(imp) == 2:
+                    module_paths.add(imp[1])
+                else:
+                    path_parts = imp[0].split(".")
+                    for i in range(1, len(path_parts) + 1):
+                        module_paths.add(".".join(path_parts[:i]))
         return self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
 
     def complex_raise_stmt_handle(self, loc, tokens):
