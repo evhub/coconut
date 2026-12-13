@@ -1918,6 +1918,20 @@ line 6''')
     assert "_coconut.match_must_be_total(" in never_match_expr and "y = assert_never(x)  # type: ignore" in never_match_expr
     never_else_expr = parse("def f(x) = match x:\n    case int(n): n\n    else: typing.assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_else_expr and "return typing.assert_never(x)  # type: ignore" in never_else_expr
+    # a final case _: is just another way of writing an else, so the two compile to exactly the same code
+    for else_code, wildcard_code in (
+        ("def f(x):\n    match x:\n        case 0:\n            return 'zero'\n        case int(n) if n > 0:\n            return n\n    else:\n        return x\n", "def f(x):\n    match x:\n        case 0:\n            return 'zero'\n        case int(n) if n > 0:\n            return n\n        case _:\n            return x\n"),
+        ("match x:\n    case 0: y = 1\n    case [a]: y = a\nelse: y = 2\n", "match x:\n    case 0: y = 1\n    case [a]: y = a\n    case _: y = 2\n"),
+        ("y = match x:\n    case 0: 1\n    case [a]:\n        b = a + 1\n        b * 2\n    else: 3\n", "y = match x:\n    case 0: 1\n    case [a]:\n        b = a + 1\n        b * 2\n    case _: 3\n"),
+        ("def f(x) = match x:\n    case [a]: a\n    else:\n        n = len(x)\n        *x, n\n", "def f(x) = match x:\n    case [a]: a\n    case _:\n        n = len(x)\n        *x, n\n"),
+        ("def f(x):\n    return match x:\n        case int(n): n\n        else: assert_never(x)\n", "def f(x):\n    return match x:\n        case int(n): n\n        case _: assert_never(x)\n"),
+        ("def f(x):\n    match x:\n        case int(n):\n            pass\n    else:\n        assert_never(x)\n", "def f(x):\n    match x:\n        case int(n):\n            pass\n        case _:\n            assert_never(x)\n"),
+    ):
+        assert parse(else_code, "lenient") == parse(wildcard_code, "lenient"), (else_code, wildcard_code)
+    # (but not a case _: with a guard, or one that's the only case)
+    assert "_coconut_MatchError" in parse("y = match x:\n    case 0: 1\n    case _ if z: 2\n", "lenient")
+    assert "_coconut_MatchError" not in parse("y = match x:\n    case 0: 1\n    case _: 2\n", "lenient")
+    assert parse("y = match x:\n    case _: 2\n", "lenient")
     # (case def only has to handle everything its signatures accept under --pure)
     assert "_coconut.match_must_handle_case_data(" in parse("case def f:\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
     assert "match_must" not in parse("case def f:\n    case(0) = 1\n", "lenient")

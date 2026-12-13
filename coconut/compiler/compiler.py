@@ -8537,54 +8537,43 @@ __annotations__["{name}"] = {annotation}
                 break
         return loc, None
 
+    def split_wildcard_case(self, cases, default):
+        """Split off a final case _: that has no guard and comes after other cases, which is just another way of
+        writing an else, and is compiled as one, so that the two always do exactly the same thing.
+        Returns (the other cases, the tokens of the case _: or None)."""
+        if default is None and len(cases) > 1:
+            last_case = cases[-1]
+            if len(last_case) == 3 and "var" in last_case[1] and last_case[1][0] == wildcard:
+                return cases[:-1], last_case
+        return cases, None
+
     def match_exhaustiveness_check(self, original, loc, match_var, check_var, cases, default):
-        """Get type-checker-only code checking the exhaustiveness of the given match cases.
-        Returns (code, cases, default, num_checked), with any assert_never in cases or default marked to not be type checked,
-        where the code goes after the first num_checked cases (before a final case _: assert_never(x), which never matches
-        anything the cases before it don't handle if the match is total, so the check has to see what gets to it)."""
+        """Get type-checker-only code checking the exhaustiveness of the given match cases, which goes after all of them.
+        Returns (code, default), with an assert_never in default marked to not be type checked (the default, which
+        includes any final case _:, is never run if the match is total, so the check has to see what gets to it)."""
         total = self.pure
-        cases = list(cases)
-        num_checked = len(cases)
-        case_patterns = []
-        for i, case in enumerate(cases):
-            if len(case) == 3:
-                case_loc, matches, stmts = case
-                cond = None
-            else:
-                case_loc, matches, cond, stmts = case
-            # match x: ... case _: assert_never(x) means the match must be total (and that the check is ours)
-            if (
-                i == len(cases) - 1
-                and len(cases) > 1
-                and default is None
-                and cond is None
-                and "var" in matches
-                and matches[0] == wildcard
-                and self.is_assert_never_code(stmts)
-            ):
-                total = True
-                cases[i] = [case_loc, matches, self.type_ignore_first_line(stmts)]
-                num_checked = i
-                continue
-            case_patterns.append(None if cond else [matches])
+        case_patterns = [
+            # (cases with guards, which have four tokens, can always fail)
+            [case[1]] if len(case) == 3 else None
+            for case in cases
+        ]
         if default is not None:
             if not self.is_assert_never_code(default):
                 # the else handles everything
-                return "", cases, default, num_checked
+                return "", default
+            # match x: ... else: assert_never(x) means the match must be total (and that the check is ours)
             total = True
             default = self.type_ignore_first_line(default)
         # type: ignore on the match line ignores the type errors there, including exhaustiveness errors
         if self.has_type_ignore_comment(original, loc):
-            return "", cases, default, num_checked
+            return "", default
         code = exhaustiveness_check([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, self.wrap_loc(original, loc), unmatched_check_var=check_var)
-        return code or "", cases, default, num_checked
+        return code or "", default
 
-    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code, num_checked):
-        """Build the code for all the given cases, with the given exhaustiveness check code after the first num_checked of them."""
+    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code):
+        """Build the code for all the given cases, with the given exhaustiveness check code after them."""
         out = ""
         for i, case in enumerate(cases):
-            if i == num_checked and exhaustiveness_code:
-                out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
             if i == 0:
                 out += self.match_case_tokens(match_var, check_var, original, case, True)
             else:
@@ -8592,7 +8581,7 @@ __annotations__["{name}"] = {annotation}
                     self.match_case_else_line(check_var, original, case) + openindent
                     + self.match_case_tokens(match_var, check_var, original, case, False) + closeindent
                 )
-        if num_checked == len(cases) and exhaustiveness_code:
+        if exhaustiveness_code:
             out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
         return out
 
@@ -8628,14 +8617,21 @@ __annotations__["{name}"] = {annotation}
             self.internal_assert(block_kwd == "match", original, loc, "invalid case statement keyword", block_kwd)
 
         self.check_unreachable_cases(original, cases, default)
+        cases, wildcard_case = self.split_wildcard_case(cases, default)
+        if wildcard_case is not None:
+            # (the check of whether no earlier case matched gets the case's line number, as it does for any other case)
+            default = (
+                self.mark_lines_with_ln(":\n", lineno(int(wildcard_case[0]), original))
+                + openindent + "".join(wildcard_case[-1]) + closeindent
+            )
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
 
-        exhaustiveness_code, cases, default, num_checked = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, default)
+        exhaustiveness_code, default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, default)
         out = (
             match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, num_checked)
+            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code)
         )
         if default is not None:
             out += "if " + check_var + " is False" + default
@@ -8663,22 +8659,24 @@ __annotations__["{name}"] = {annotation}
             raise CoconutInternalException("invalid match expression tokens", tokens)
         returns = set_result == "return "
         self.check_unreachable_cases(original, cases, default)
+        cases, wildcard_case = self.split_wildcard_case(cases, default)
+        if wildcard_case is not None:
+            default = wildcard_case[-1]
 
-        # the exhaustiveness check gets each body without set_result, so that it can recognize a bare assert_never
         bodies = [self.split_match_expr_body(case[-1]) for case in cases]
-        raw_cases = [list(case[:-1]) + [stmts + result] for case, (stmts, result, _) in zip(cases, bodies)]
+        # the exhaustiveness check gets the default without set_result, so that it can recognize a bare assert_never
         default_body = None if default is None else self.split_match_expr_body(default)
         raw_default = None if default is None else default_body[0] + default_body[1]
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
-        exhaustiveness_code, raw_cases, raw_default, num_checked = self.match_exhaustiveness_check(original, loc, match_var, check_var, raw_cases, raw_default)
+        exhaustiveness_code, raw_default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, raw_default)
 
-        def set_result_in(body, raw_body):
-            """Add set_result to the given body, as possibly changed by the exhaustiveness check."""
+        def set_result_in(body, raw_body=None):
+            """Add set_result to the given body, where raw_body is the body as possibly changed by the exhaustiveness check."""
             stmts, result, end = body
             # the exhaustiveness check only ever changes a bare assert_never result (by adding a type: ignore comment)
-            new_result = raw_body[len(stmts):]
+            new_result = result if raw_body is None else raw_body[len(stmts):]
             # handle return *a, b the same way normal returns do (except around a type: ignore comment)
             if returns and new_result == result:
                 new_result = self.new_testlist_star_expr_handle([result])
@@ -8686,12 +8684,12 @@ __annotations__["{name}"] = {annotation}
             return stmts + set_result + new_result + end
 
         cases = [
-            raw_case[:-1] + [set_result_in(body, raw_case[-1])]
-            for body, raw_case in zip(bodies, raw_cases)
+            list(case[:-1]) + [set_result_in(body)]
+            for case, body in zip(cases, bodies)
         ]
         out = (
             match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, num_checked)
+            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code)
         )
 
         # every case that matches either returns or assigns, so if we

@@ -1867,7 +1867,7 @@ match <value>:
 [else:
     <body>]
 ```
-where `<pattern>` is any `match` pattern, `<value>` is the item to match against, `<cond>` is an optional additional check, and `<body>` is simply code that is executed if the header above it succeeds. Note the absence of an `in` in the `match` statements: that's because the `<value>` in `case <value>` is taking its place. If no `else` is present and no match succeeds, then the `case` statement is simply skipped over as with [`match` statements](#match) (though unlike [destructuring assignments](#destructuring-assignment) and [`match` expressions](#match-expressions)).
+where `<pattern>` is any `match` pattern, `<value>` is the item to match against, `<cond>` is an optional additional check, and `<body>` is simply code that is executed if the header above it succeeds. Note the absence of an `in` in the `match` statements: that's because the `<value>` in `case <value>` is taking its place. If no `else` is present and no match succeeds, then the `case` statement is simply skipped over as with [`match` statements](#match) (though unlike [destructuring assignments](#destructuring-assignment) and [`match` expressions](#match-expressions)). A final `case _:`, as in Python, does exactly what an `else` does (the two compile to the same code).
 
 To compute a value by pattern-matching (e.g. to assign or return it), use a [`match` expression](#match-expressions) instead. To just check whether a value matches a pattern, use [`matches`](#matches).
 
@@ -1947,7 +1947,7 @@ match <value>:
     ...
     [else: <expr>]
 ```
-where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, and `<expr>` is the result of the `match` expression if that case is the first to match. As with [assignment functions](#assignment-functions), each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. If present, the `else` (which, unlike the `else` of a `case` block, goes inside the `match`, after the last case, and can also have a block body) gives the result if no case matches; if there's no `else` and no case matches, a [`MatchError`](#matcherror) is raised.
+where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, and `<expr>` is the result of the `match` expression if that case is the first to match. As with [assignment functions](#assignment-functions), each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _:` gives the result when no other case matches. An `else` (which, unlike the `else` of a `case` block, goes inside the `match`, after the last case, and can also have a block body) is another way of writing the same thing: the two compile to the same code. If there's neither and no case matches, a [`MatchError`](#matcherror) is raised.
 
 `match` expressions can only be used as an entire value, specifically:
 - as the right-hand side of an assignment (`<var> = match <value>:`, where `<var>` can be any assignment target, such as `a, b` or `obj.attr`),
@@ -1956,7 +1956,7 @@ where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to mat
 
 Thus, a `match` expression can't be used inside of a larger expression (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
 
-A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`case data`](#case-data) type that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. An `else` (or a final unguarded catch-all case such as `case _:`) always makes a `match` expression total.
+A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`case data`](#case-data) type that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _:` (or an `else`) always makes a `match` expression total.
 
 ##### Example
 
@@ -1978,7 +1978,7 @@ def respond(command: str) -> str:
     reply = match command.split():
         case ["quit"] | ["exit"]: "Goodbye!"
         case ["say", *words]: " ".join(words)
-        else: "Unknown command"
+        case _: "Unknown command"
     return reply
 
 def describe(x):
@@ -2029,7 +2029,6 @@ def describe(x):
             return f"a positive number with {digits} digits"
         case _:
             return "something else"
-    raise MatchError(x)
 ```
 
 
