@@ -891,6 +891,41 @@ duplicate data field 'x' (line 1)
         else:
             assert False, bad_code
     assert_raises(-> parse_with_state('x = [?, (.x = 1, .y = 2)]'), CoconutParseError, err_has="misplaced '?'")
+    # implicit partials that go on past attributes and then a method call or indexes say what to use instead
+    for bad_code, implicit_lambda in (
+        ("f = .a[0].b", "'(=> _.a[0].b)'"),
+        ("f = (.a[0].b)", "'=> _.a[0].b'"),
+        ("ys = xs |> map$(.a[0].b)", "'=> _.a[0].b'"),
+        ("ys = xs |> .a[0].b |> g", "'(=> _.a[0].b)'"),
+        ("f = .[0].b", "'(=> _[0].b)'"),
+        ("f = .$[0].a", "'(=> _$[0].a)'"),
+        ("f = .a.b(1).c", "'(=> _.a.b(1).c)'"),
+        ("f = .a(1).b(2)", "'(=> _.a(1).b(2))'"),
+        ("f = .a(1)[0]", "'(=> _.a(1)[0])'"),
+        ("f = .a[0](1)", "'(=> _.a[0](1))'"),
+        ('f = .a["x.y"].b', "as in '(=> _.a[0].b)'"),
+        ("x = {\n    1: .a[0].b,\n}", "'(=> _.a[0].b)') (line 2)"),
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="an implicit partial can only be attributes followed by either a method call or indexes",
+        )
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has="use an implicit lambda instead" + (", " if implicit_lambda.startswith("as in") else ": ") + implicit_lambda)
+    # (other errors in and around implicit partials and method chains keep their own explanations)
+    for bad_code in (
+        "f = .a[0 1].b",
+        "f = .a(1 2).b",
+        "y = .a[0] + ",
+        "y = (\n    df\n    .groupby(a)[0].c = 1\n)",
+        "y = (\n    df\n    .groupby(a, =)[0].c\n)",
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutSyntaxError as err:
+            assert "an implicit partial can only be" not in str(err), (bad_code, err)
+        else:
+            assert False, bad_code
     # (but one inside brackets that go over several lines still is)
     assert_raises(-> parse_with_state('x = [\n    y ? 1 : 2,\n]'), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
     # errors about a line point at that line

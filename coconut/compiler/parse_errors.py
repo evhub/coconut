@@ -1688,6 +1688,79 @@ def assert_commas_message(original, endpoint):
     return None
 
 
+# the '.' of an attribute or index implicit partial, as in '.attr', '.[index]' or '.$[index]': one that doesn't
+#  come after something it could be getting an attribute of (including at the end of the line before, as in a
+#  chain of method calls with one call per line, and where anything after a comment counts as that)
+implicit_partial_dot_re = re.compile(r"(?<![\w.)\]}" + unwrapper + r"])(?<![\w.)\]}" + unwrapper + r"][ \t\x0c])\.(?=[^\W\d]|\$?\[)", re.U)
+expr_end_re = re.compile(r"[\w.)\]}" + unwrapper + r"][ \t\x0c]*\Z", re.U)
+implicit_partial_name_re = re.compile(r"\.[^\W\d]\w*", re.U)
+
+
+def implicit_partial_group_end(text, start):
+    """Get the index after the (...), [...] or $[...] that starts at text[start], or None if there isn't one."""
+    open_index = start + 1 if text.startswith("$[", start) else start
+    if open_index >= len(text) or text[open_index] not in "([":
+        return None
+    close_index = closing_bracket(text, open_index + 1, len(text))
+    return None if close_index is None else close_index + 1
+
+
+def unsupported_implicit_partial_message(original, endpoint):
+    """Explain an implicit partial with more after it than implicit partials support, as in '.a[0].b' or
+    '.a(x).b(y)' (only attributes followed by either a method call or indexes work), if that's where the parser
+    stopped, as (message, where it stops being supported, suggestion), or else None."""
+    line_start = max(original.rfind("\n", 0, endpoint), original.rfind("\x0c", 0, endpoint)) + 1
+    line_ends = [end for end in (original.find("\n", endpoint), original.find("\x0c", endpoint)) if end != -1]
+    line = original[line_start:min(line_ends) if line_ends else len(original)]
+    for dot_match in implicit_partial_dot_re.finditer(line):
+        dot = dot_match.start()
+        if expr_end_re.search(original, 0, line_start + dot):
+            continue
+        # what's supported: attributes, then one method call or any number of indexes
+        end = dot
+        while True:
+            name_match = implicit_partial_name_re.match(line, end)
+            if not name_match:
+                break
+            end = name_match.end()
+        if end == dot:
+            end += 1
+        if end > dot + 1 and line.startswith("(", end):
+            end = implicit_partial_group_end(line, end)
+        else:
+            while end is not None and line.startswith(("[", "$["), end):
+                end = implicit_partial_group_end(line, end)
+        if end is None:
+            continue
+        # what isn't: anything more after that
+        chain_end = end
+        while chain_end is not None:
+            name_match = implicit_partial_name_re.match(line, chain_end)
+            next_end = name_match.end() if name_match else implicit_partial_group_end(line, chain_end)
+            if next_end is None:
+                break
+            chain_end = next_end
+        # (where the parser has to have stopped in that, rather than at some other error before it)
+        if chain_end == end or not end <= endpoint - line_start <= chain_end:
+            continue
+        chain = line[dot:chain_end]
+        lambda_body = "_" + (chain if implicit_partial_name_re.match(chain) else chain[1:])
+        in_parens = line[:dot].rstrip(" \t").endswith("(") and line[chain_end:].lstrip(" \t").startswith(")")
+        implicit_lambda = "=> " + lambda_body if in_parens else "(=> " + lambda_body + ")"
+        # (strings and comments are only placeholders here, so they can't be shown in the message)
+        if strwrapper in chain or unwrapper in chain:
+            shown_chain, shown_lambda = "", ", as in '(=> _.a[0].b)'"
+        else:
+            shown_chain, shown_lambda = ", not '" + chain + "'", ": '" + implicit_lambda + "'"
+        return (
+            "an implicit partial can only be attributes followed by either a method call or indexes (as in '.a.b(x)' or '.a.b[0][1]')"
+            + shown_chain + " (use an implicit lambda instead" + shown_lambda + ")",
+            line_start + end,
+            (chain, implicit_lambda),
+        )
+    return None
+
+
 def diagnose_parse_error_message(original, endpoint, get_ln):
     """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
     for diagnose_parse_error, or None (where, instead of whether the message is about the line as a whole,
@@ -3294,6 +3367,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         name_loc = line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t"))
         name, annotation = annotation_match.group(1), annotation_match.group(3)
         return ("expected ':' before the type annotation of '" + name + "'", name_loc + annotation_match.end(1), (name + annotation_match.group(2) + annotation, name + ": " + annotation))
+
+    # an implicit partial that goes on past what implicit partials support, as in '.a[0].b'
+    partial_message = unsupported_implicit_partial_message(original, endpoint)
+    if partial_message is not None:
+        return partial_message
 
     # two expressions with nothing between them, as in 'xs map$(f)'
     #  (last, since words from other languages, as in 'function f(x):', have better explanations)
