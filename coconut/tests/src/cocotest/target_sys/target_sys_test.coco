@@ -211,8 +211,16 @@ def asyncio_test() -> bool:
         )
 
     loop = asyncio.new_event_loop()
-    loop.run_until_complete(main())
-    loop.close()
+    # (before 3.6, asyncio.sleep, gather, etc. use the current event loop, not the one that's running them)
+    set_loop = sys.version_info < (3, 6)
+    if set_loop:
+        asyncio.set_event_loop(loop)
+    try:
+        loop.run_until_complete(main())
+    finally:
+        loop.close()
+        if set_loop:
+            asyncio.set_event_loop(None)
 
     return True
 
