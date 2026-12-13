@@ -3484,7 +3484,7 @@ The call can also be written as a [pipe](#pipes) or an [infix call](#infix-funct
 
 Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern).
 
-Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. Tail recursion elimination isn't done on decorated functions or methods.
+Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. Tail recursion elimination isn't done on decorated functions or methods (other than with [`@recursive`](#checking-for-tail-recursion-elimination-with-recursive), which is compiled away and makes it a compile error for any of a function's recursion not to be turned into a loop).
 
 ##### Example
 
@@ -3523,6 +3523,36 @@ Tail call optimization will be turned off if you pass the `--no-tco` command-lin
 This is because tail recursion elimination is usually faster than doing nothing, while other types of tail call optimization are usually slower than doing nothing.
 Tail recursion elimination results in a big performance win because Python has a fairly large function call overhead. By unwinding a recursive function, far fewer function calls need to be made.
 When the `--no-tco` flag is disabled, Coconut will attempt to do all types of tail call optimizations, handling non-recursive tail calls, split pattern-matching functions, mutual recursion, and tail recursion. When the `--no-tco` flag is enabled, Coconut will no longer perform any tail call optimizations other than tail recursion elimination.
+
+#### Checking for Tail Recursion Elimination with `recursive`
+
+Decorating a function with the built-in `@recursive` decorator asks the compiler to check that tail recursion elimination turns _all_ of the function's recursion into a loop, so that it can never hit Python's maximum recursion depth. The function then only compiles if
+
+1. tail recursion elimination is done on it at all: it isn't a generator or an `async` function, has no other decorators (including `@staticmethod` and `@classmethod`), isn't an [`addpattern def`](#addpattern-functions) function or extended by one (put all of its patterns in one [`case def`](#case-functions) instead), and isn't defined with a dotted name or as a method of a class that's defined inside of a function,
+2. it calls itself at least once, and
+3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda, inner function, or [`where`](#where) statement, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, or inner function in the same function (see [below](#tail-recursion-elimination-and-python-lambdas)).
+
+Otherwise, compilation fails with an error that points at the use of the function that isn't turned into a loop (or at the reason tail recursion elimination isn't done) and says what to do instead. For a method, its recursion is calling itself on its first argument, as in `return self.method(...)`. Looking up an attribute of the function, as in `f.calls += 1`, doesn't count as a use of it.
+
+Since tail recursion elimination is also done with [`--no-tco`](#--no-tco-flag), so is the check. A function that passes the check compiles to the same code as it would without `@recursive`: nothing of the decorator is left in the compiled code, so it has no runtime cost. As with all tail recursion elimination, a tail call is only turned into a loop iteration while the function's name (or `self.method`) still refers to the function being run, so rebinding the name afterwards (as in `f = memoize()(f)`) or overriding the method in a subclass makes those calls ordinary calls again.
+
+Only a decorator that is exactly `@recursive` is checked, and only where `recursive` means the built-in: if `recursive` is assigned, imported, or taken as an argument in the scope that the function is defined in or a scope around it, `@recursive` means whatever `recursive` is there. At runtime, `recursive` is just the identity function, so calling it yourself, as in `recursive(func)`, or using it in a way that the compiler can't see, as in `@(recursive)`, just returns `func` without checking anything.
+
+##### Example
+
+**Coconut:**
+```coconut
+@recursive
+def sum_to(n, acc=0) = acc if n <= 0 else sum_to(n - 1, acc + n)
+assert sum_to(10000) == 50005000
+
+# @recursive
+# def sum_to(n) = 0 if n <= 0 else n + sum_to(n - 1)
+# would be a compile error, since the call of sum_to isn't a tail call
+```
+
+**Python:**
+_Can't be done without rewriting the function as a loop by hand._
 
 #### Tail Recursion Elimination and Python lambdas
 
@@ -4333,6 +4363,12 @@ class B(A):
 
 **Python:**
 _Can't be done without a long decorator definition. The full definition of the decorator in Python can be found in the Coconut header._
+
+#### `recursive`
+
+**recursive**(_func_)
+
+Decorator that has the compiler check that [tail recursion elimination](#tail-call-optimization) turns all of the decorated function's recursion into a loop, failing compilation otherwise; see [Checking for Tail Recursion Elimination with `recursive`](#checking-for-tail-recursion-elimination-with-recursive). The decorator is compiled away, and at runtime, `recursive(func)` just returns `func`.
 
 #### `recursive_generator`
 

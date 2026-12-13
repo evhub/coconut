@@ -2530,6 +2530,167 @@ line 6''')
     ):
         assert "continue" in parse("def f(num, vals):\n    x = " + runs_right_away + "\n    return f(num - 1, x)\n", "block"), runs_right_away
     assert "continue" in parse("def f(num, vals):\n    for val in vals:\n        pass\n    return f(num - 1, vals)\n", "block")
+    # @recursive has the compiler refuse to compile a function unless all of its recursion is turned into a loop
+    #  (and nothing of it is left in the compiled code)
+    def recursive_func(*body_lines) = "@recursive\ndef f(n, xs=()):\n" + "".join("    " + line + "\n" for line in body_lines)
+    for recursive_code in (
+        recursive_func("if n <= 0:", "    return xs", "return f(n - 1, xs + (n,))"),
+        recursive_func("return xs if n <= 0 else f(n - 1, xs + (n,))"),
+        recursive_func("return f(n=n - 1) if n else f(*xs) if xs else f(**{'n': 0}) if n is None else n"),
+        recursive_func("return (n - 1, xs) |*> f if n else n - 1 |> f if xs else xs"),
+        recursive_func("try:", "    xs[n]", "except IndexError:", "    return f(n - 1, xs)", "else:", "    return xs"),
+        recursive_func("with xs:", "    pass", "for x in xs:", "    pass", "return f(n - 1, [x for x in xs]) if n else xs"),
+        recursive_func("if n:", "    return f(n - 1, xs)", "g = -> xs", "return g"),
+        recursive_func('"""f(n) calls f."""', 'print(f"f({n})", "f(n - 1)", f=n)  # f(n - 1)', "return f(n - 1) if n else 'f'"),
+        recursive_func("f.calls += 1", "return f(n - 1) if n else f.__name__"),
+        "@recursive\ndef f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + n)\n",
+        "@recursive\ndef f(n, acc=0) =\n    if n <= 0:\n        return acc\n    f(n - 1, acc + n)\n",
+        "@recursive\nmatch def f(n `isinstance` int, acc=0) = acc if n <= 0 else f(n - 1, acc + n)\n",
+        "@recursive\ncase def f:\n    case(0, acc=0) = acc\n    case(n, acc=0) = f(n - 1, acc + n)\n",
+        "@recursive\ndef n `f` acc = acc if n <= 0 else (n - 1) `f` (acc + n)\n",
+        "operator \u2295\n@recursive\ndef n \u2295 acc = acc if n <= 0 else (n - 1) \u2295 (acc + n)\n",
+        "@ recursive  # checked\n# and\n\n@recursive\ndef f(n) = f(n - 1) if n else 0\n",
+        "def outer(step):\n    @recursive\n    def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + step)\n    return f\n",
+        "def outer(step):\n    @recursive\n    copyclosure def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + step)\n    return f\n",
+        "class A:\n    @recursive\n    def f(self, n, acc=0):\n        if n <= 0:\n            return acc\n        return self.f(n - 1, acc + n)\n",
+        "class A:\n    class B:\n        @recursive\n        def f(self, n) = n - 1 |> self.f if n else self\n",
+        "data A(x):\n    @recursive\n    def f(self, n, acc=0) = acc if n <= 0 else self.f(n - 1, acc + self.x)\n",
+        "class A:\n    def g(self, step):\n        @recursive\n        def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + step)\n        return f\n",
+    ):
+        for recursive_setup in (
+            {"target": "3.8"},
+            {"target": "3.8", "strict": True},
+            {"target": "3.8", "no_tco": True},
+            {"target": "2.7"},
+            {"target": "sys"},
+            {"target": "3.8", "line_numbers": True, "keep_lines": True},
+        ):
+            setup(**recursive_setup)
+            recursive_out = parse(recursive_code, "block")
+            assert "while True:" in recursive_out and "continue" in recursive_out, (recursive_setup, recursive_out)
+            recursive_out_code = "\n".join(line.split("#")[0] for line in recursive_out.splitlines())
+            assert "recursive" not in recursive_out_code.replace("_coconut_recursive_func", ""), (recursive_setup, recursive_out)
+            assert ("_coconut_tail_call" in recursive_out) is ("no_tco" not in recursive_setup), (recursive_setup, recursive_out)
+    setup(line_numbers=False, target="3.8")
+    assert parse("@recursive  # checked\n# and\n\ndef f(n) = f(n - 1) if n else 0\n", "block").startswith("# checked\n# and\n\n@_coconut_tco\ndef f(n):\n")
+
+    def recursive_err(code):
+        """Get (the message, the line, and the text that it points at) of the error that @recursive raises for the given code."""
+        try:
+            parse(code, "block")
+        except CoconutSyntaxError as err:
+            assert not isinstance(err, CoconutParseError), err
+            err_message, err_source, err_point, err_ln, _, err_endpoint = err.args[:6]
+            assert err_message.startswith("'@recursive' "), err_message
+            assert err.location is not None and err.location[0] == err_ln - 1, (err.location, err_ln)
+            return err_message, err_ln, err_source[err_point:err_endpoint]
+        assert False, code
+    all_of_recursion = "'@recursive' requires all of the recursion of 'f' to be turned into a loop, which is only done for tail calls of it, as in 'return f(...)', but "
+    not_tail_call = "this call isn't a tail call, since its result isn't returned as it is (pass whatever is still to be done with the result along as an argument instead, e.g. as an accumulator)"
+    not_called = "here 'f' is used without being called (whatever gets hold of it this way, as in 'map(f, xs)', can call it without that call being turned into a loop iteration)"
+    in_inner_func = "this use of it is in a function defined inside of 'f', where it isn't a tail call of 'f'"
+    no_tre = "'@recursive' requires tail recursion elimination, which "
+    for recursive_code, recursive_message, recursive_ln, recursive_points_at in (
+        # every use that the function makes of itself has to be a tail call
+        (recursive_func("if n <= 0:", "    return 0", "return 1 + f(n - 1)"), all_of_recursion + not_tail_call, 5, "f(n - 1)"),
+        (recursive_func("f(n - 1)", "return 0"), all_of_recursion + not_tail_call, 3, "f(n - 1)"),
+        (recursive_func("return f(n - 1, f(n - 2)) if n else 0"), all_of_recursion + not_tail_call, 3, "f(n - 2)"),
+        (recursive_func("return f(n - 1) if f(n - 2) else 0"), all_of_recursion + not_tail_call, 3, "f(n - 2)"),
+        (recursive_func("return (f(n - 1) if n > 5 else 1 +", "    f(n - 2) if n else 0)"), all_of_recursion + not_tail_call, 4, "f(n - 2)"),
+        (recursive_func("x = n - 2 |> f", "return n - 1 |> f if n else x"), all_of_recursion + not_tail_call, 3, "f"),
+        (recursive_func("match [x] + y in f(n - 2):", "    pass", "return f(n - 1) if n else 0"), all_of_recursion + not_tail_call, 3, "f(n - 2)"),
+        (recursive_func('x = f"{n}{f(n - 2)}"', "return f(n - 1) if n else 0"), all_of_recursion + not_tail_call, 3, 'x = f"{n}{f(n - 2)}"'),
+        (recursive_func("return sum(map(f, xs)) if xs else 0"), all_of_recursion + not_called, 3, "f"),
+        (recursive_func("return f$(n - 1)(xs) if n else 0"), all_of_recursion + not_called, 3, "f"),
+        (recursive_func("g = f", "return g(n - 1) if n else 0"), all_of_recursion + not_called, 3, "f"),
+        (recursive_func("return f.__call__(n - 1) if n else 0"), all_of_recursion + not_called, 3, "f"),
+        (recursive_func("def g() = f(n - 1)", "return g() if n else 0"), all_of_recursion + in_inner_func, 3, "f(n - 1)"),
+        (recursive_func("g = def (x) -> f(x - 1)", "return g(n) if n else 0"), all_of_recursion + in_inner_func, 3, "f(x - 1)"),
+        (recursive_func("g = -> f(n - 1)", "return g() if n else 0"), all_of_recursion + "this use of it is in a lambda, where it isn't a tail call of 'f'", 3, "f(n - 1)"),
+        (recursive_func("return f(m) if n else 0 where:", "    m = n - 1"), all_of_recursion + "this use of it is in a 'where' statement, where tail calls aren't turned into loop iterations (assign the variables in statements of their own before it instead)", 3, "f(m)"),
+        (recursive_func("x = \\(f(n - 2))", "return f(n - 1) if n else 0"), all_of_recursion + "this use of it is in code that is passed through to Python as it is, where tail calls aren't turned into loop iterations", 3, "x = f(n - 2)"),
+        # and one that is turned into a loop iteration
+        (recursive_func("try:", "    return f(n - 1) if n else 0", "except ValueError:", "    return 0"), all_of_recursion + "this tail call is in a 'try' block, where tail calls aren't turned into loop iterations, since the block isn't done until the call returns (move the call out of the 'try' block)", 4, "f(n - 1)"),
+        (recursive_func("with xs:", "    return f(n - 1) if n else 0"), all_of_recursion + "this tail call is in a 'with' block, where tail calls aren't turned into loop iterations, since the block isn't done until the call returns (move the call out of the 'with' block)", 4, "f(n - 1)"),
+        (recursive_func("for x in xs:", "    return f(n - 1)", "return 0"), all_of_recursion + "this tail call is in a 'for' loop, where tail calls aren't turned into loop iterations (return the call after the loop instead)", 4, "f(n - 1)"),
+        (recursive_func("while n:", "    if xs:", "        return f(n - 1)", "return 0"), all_of_recursion + "this tail call is in a 'while' loop, where tail calls aren't turned into loop iterations (return the call after the loop instead)", 5, "f(n - 1)"),
+        (recursive_func("g = -> n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a lambda (on line 3) in the same function, where tail calls aren't turned into loop iterations, since the lambda could go on using the variables that the loop gives new values (move the lambda into another function, or make the tail call before it)", 4, "f(n - 1, xs + (g,))"),
+        (recursive_func("return f(n - 1, xs + (-> n,)) if n else xs"), all_of_recursion + "this tail call comes after a lambda (on line 3) in the same function", 3, "f(n - 1, xs + (-> n,))"),
+        (recursive_func("g = (n for _ in xs)", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a generator expression (on line 3) in the same function", 4, "f(n - 1, xs + (g,))"),
+        (recursive_func("def g() = n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a nested function (on line 3) in the same function", 4, "f(n - 1, xs + (g,))"),
+        (recursive_func("g = def (x) -> x + n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a nested function (on line 3) in the same function", 4, "f(n - 1, xs + (g,))"),
+        ("@recursive\ndef n `f` acc = acc if n <= 0 else 1 + ((n - 1) `f` acc)\n", all_of_recursion + not_tail_call, 2, "f"),
+        ("operator \u2295\n@recursive\ndef n \u2295 acc = acc if n <= 0 else 1 + ((n - 1) \u2295 acc)\n", "'@recursive' requires all of the recursion of '\u2295' to be turned into a loop, which is only done for tail calls of it, as in 'return (\u2295)(...)', but " + not_tail_call, 3, "\u2295"),
+        ("@recursive\ncase def f:\n    case(0, acc=0) = acc\n    case(n, acc=0 if n < 0) = -f(-n, acc)\n    case(n, acc=0) = f(n - 1, acc + 1)\n", all_of_recursion + not_tail_call, 4, "f(-n, acc)"),
+        # (for a method, its recursion is calling itself on its first argument)
+        ("class A:\n    @recursive\n    def f(self, n):\n        return 1 + self.f(n - 1) if n else 0\n", all_of_recursion.replace("return f(", "return self.f(") + not_tail_call, 4, "self.f(n - 1)"),
+        ("class A:\n    @recursive\n    def f(self, n):\n        return max(map(self.f, range(n))) if n else 0\n", all_of_recursion.replace("return f(", "return self.f(") + not_called.replace("'f'", "'self.f'").replace("map(f,", "map(self.f,"), 4, "self.f"),
+        ("class A:\n    @recursive\n    def f(self, n):\n        return A.f(self, n - 1) if n else 0\n", "'@recursive' method 'f' never calls itself on its first argument, as in 'return self.f(...)', which is the only recursion of a method that is turned into a loop", 3, "f"),
+        # there has to be recursion
+        (recursive_func("return n"), "'@recursive' function 'f' never calls itself, so it has no recursion to turn into a loop (remove '@recursive')", 2, "f"),
+        # and tail recursion elimination has to be something that's done on the function
+        (recursive_func("yield n", "return f(n - 1)"), no_tre + "isn't done on generators (functions with 'yield' in them)", 2, "f"),
+        ("@recursive\nyield def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on generators (functions with 'yield' in them)", 2, "f"),
+        ("@recursive\nasync def f(n):\n    return f(n - 1)\n", no_tre + "isn't done on async functions", 2, "f"),
+        ("@memoize()\n@recursive\ndef f(n):\n    return f(n - 1) if n else 0\n", no_tre + "isn't done on decorated functions (decorate a function that calls this one instead)", 1, "@memoize()"),
+        ("@recursive\n@memoize()\ndef f(n):\n    return f(n - 1) if n else 0\n", no_tre + "isn't done on decorated functions (decorate a function that calls this one instead)", 2, "@memoize()"),
+        ("class A:\n    @staticmethod\n    @recursive\n    def f(n):\n        return A.f(n - 1) if n else 0\n", no_tre + "isn't done on static methods and class methods (do the recursion in a function outside of the class, and call that)", 2, "@staticmethod"),
+        ("match def f(0) = 0\n@recursive\naddpattern def f(n) = f(n - 1)\n", no_tre + "isn't done on 'addpattern def' functions (put all of the patterns of 'f' in one 'case def f:' instead)", 3, "f"),
+        ("@recursive\nmatch def f(0) = 0\naddpattern def f(n) = f(n - 1)\n", no_tre + "doesn't turn the recursion of functions that 'addpattern def' adds patterns to (as on line 3) into a loop, since their calls of themselves go through all of the patterns (put all of the patterns of 'f' in one 'case def f:' instead)", 2, "f"),
+        ("def outer():\n    class A:\n        @recursive\n        def f(self, n):\n            return self.f(n - 1) if n else 0\n    return A\n", no_tre + "isn't done on methods of classes that are defined inside of a function", 4, "f"),
+        ("class A:\n    @recursive\n    def f(*args):\n        return args[0].f(*args[1:])\n", no_tre + "isn't done on methods without a first positional argument to call themselves on", 3, "f"),
+        ("class A: pass\n@recursive\ndef A.f(self, n):\n    return self.f(n - 1) if n else 0\n", no_tre + "can't be relied on for functions defined with a dotted name (define 'f' in the body of its class instead)", 3, "A.f"),
+    ):
+        for recursive_setup in ({"target": "3.8"}, {"target": "3.8", "strict": True}, {"target": "3.8", "no_tco": True}, {"target": "sys"}, {"target": "3.12"}):
+            setup(line_numbers=False, **recursive_setup)
+            recursive_err_message, recursive_err_ln, recursive_err_points_at = recursive_err(recursive_code)
+            assert recursive_err_message.startswith(recursive_message), (recursive_setup, recursive_err_message, recursive_message)
+            assert recursive_err_message == recursive_message or "(on line 3) in the same function" in recursive_message, (recursive_setup, recursive_err_message, recursive_message)
+            assert (recursive_err_ln, recursive_err_points_at) == (recursive_ln, recursive_points_at), (recursive_setup, recursive_code, recursive_err_ln, recursive_err_points_at)
+    setup(line_numbers=False, target="3.8")
+    # (a function that reuses its own name inside of itself isn't what its name means there; without the computation graph,
+    #  the names that a scope assigns aren't known exactly, so this, and a recursive of your own, aren't checked for)
+    if USE_COMPUTATION_GRAPH:
+        for recursive_code in ("@recursive\ndef f(f, n):\n    return f(f, n - 1) if n else 0\n", "@recursive\ndef f(n):\n    f = print\n    return f(n - 1) if n else 0\n"):
+            assert recursive_err(recursive_code) == ("'@recursive' function 'f' also uses 'f' as the name of one of its own arguments or variables, so 'f' inside of it doesn't have to be the function", 2, "f")
+    # only a decorator that is exactly @recursive, on a function, and where recursive is the built-in, is checked and
+    #  compiled away: anything else means what it means in Python, where recursive(func) is func
+    not_tail_recursive = "def f(n):\n    return 1 + f(n - 1) if n else 0\n"
+    recursive_err("@recursive\n" + not_tail_recursive)
+    for recursive_decorated in (
+        "@(recursive)\n" + not_tail_recursive,
+        "@recursive\nclass A:\n    pass\n",
+        "@recursive\ndata A(x)\n",
+        "import mod\n@mod.recursive\n" + not_tail_recursive,
+        "def recursive(func) = func\n@recursive\n" + not_tail_recursive,
+        "@recursive\n" + not_tail_recursive + "def recursive(func) = func\n",
+        "from mod import recursive\n@recursive\n" + not_tail_recursive,
+        "import mod as recursive\n@recursive\n" + not_tail_recursive,
+        "\\recursive = ident\n@recursive\n" + not_tail_recursive,
+        "class recursive:\n    pass\n@recursive\n" + not_tail_recursive,
+        "def outer(recursive):\n    @recursive\n    " + not_tail_recursive.replace("\n", "\n    ") + "return f\n",
+        "def outer():\n    @recursive\n    " + not_tail_recursive.replace("\n", "\n    ") + "recursive = ident\n    return f\n",
+        "def outer():\n    global recursive\n    recursive = ident\n@recursive\n" + not_tail_recursive,
+        "class A:\n    recursive = staticmethod(ident)\n    @recursive\n    def f(self, n):\n        return 1 + self.f(n - 1) if n else 0\n",
+    ):
+        recursive_out = parse(recursive_decorated, "block")
+        assert "@recursive\n" in recursive_out or "_coconut_decorator_0 = (recursive)\n" in recursive_out or "@mod.recursive\n" in recursive_out, recursive_out
+        assert "while True:" not in recursive_out, recursive_out
+    # (the recursive of another function, or of a class around the function, isn't the function's)
+    if USE_COMPUTATION_GRAPH:
+        for recursive_checked in (
+            "def other(recursive=True):\n    return recursive\nprint(recursive=other())\n@recursive\n" + not_tail_recursive,
+            "class A:\n    recursive = True\n    def g(self):\n        @recursive\n        " + not_tail_recursive.replace("\n", "\n        ") + "return f\n",
+        ):
+            assert recursive_err(recursive_checked)[0] == all_of_recursion + not_tail_call
+    # a recursive that earlier code defined stays what later code that is compiled with it means
+    setup(line_numbers=False, target="3.8")
+    assert_raises(-> parse("@recursive\n" + not_tail_recursive, "block", keep_internal_state=True), CoconutSyntaxError, err_has="'@recursive' requires")
+    parse("def recursive(func) = func\n", "block", keep_internal_state=True)
+    assert "@recursive\n" in parse("@recursive\n" + not_tail_recursive, "block", keep_internal_state=True)
+    assert_raises(-> parse("@recursive\n" + not_tail_recursive, "block"), CoconutSyntaxError, err_has="'@recursive' requires")
+    assert recursive(ident) is ident
+    assert pickle.loads(pickle.dumps(recursive)) is recursive
     # the fields of pattern-matching data types get the types that their patterns show
     assert '_coconut.typing.NamedTuple("A", [("x", \'int\'), ("b", \'A\'), ("rest", \'_coconut.typing.Tuple[_coconut.typing.Any, ...]\')])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
     assert '_coconut.collections.namedtuple("A", (\'x\', \'y\'))' in parse("match data A(x, (y, _) `isinstance` tuple or [y])", "lenient")

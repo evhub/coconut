@@ -1336,6 +1336,16 @@ def recursive_generator(func: _t.Callable[_P, _t.Iterable[_T]]) -> _t.Callable[_
 recursive_iterator = recursive_generator
 
 
+def recursive(func: _Tfunc) -> _Tfunc:
+    """Decorator that asserts that tail recursion elimination turns all of a function's recursion into a loop.
+
+    The check is done at compile time: a function definition decorated with exactly '@recursive' is only
+    compiled if every use that the function makes of itself is a tail call that is turned into a loop
+    iteration, so that it can't run into Python's recursion limit. Nothing is left of the decorator in
+    the compiled code, and calling recursive(func) yourself just returns func."""
+    ...
+
+
 # Coconut's override is presented to type checkers as typing_extensions.override (as documented),
 #  which is what makes MyPy/Pyright check that an overridden method actually exists. Note that
 #  both MyPy and Pyright special-case override by its fully-qualified name (discarding its declared

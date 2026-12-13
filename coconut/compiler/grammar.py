@@ -3680,10 +3680,16 @@ class Grammar(object):
 
         # --pure mode checks
         # (matched at the start of a function definition, so that statement lambdas get no name)
-        funcdef_name_regex = compile_regex(
-            r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*"  # decorators (and any blank or comment lines between them)
+        # the decorators of a function definition (and any blank or comment lines between them)
+        funcdef_decorators_regex = compile_regex(r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*")
+        funcdef_start_regex = compile_regex(
+            funcdef_decorators_regex.pattern
             + r"(?:(?:match|async|copyclosure|addpattern|yield|case)[^\S\n]+)*"
-            + r"def(?:[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
+            + r"def\b",
+        )
+        funcdef_name_regex = compile_regex(
+            funcdef_start_regex.pattern
+            + r"(?:[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
             # (or, as in 'def (<op>)(a, b):' and 'case def (<op>):', the function of a custom operator, which is a name
             #  in the processed code)
             + r"|[^\S\n]*\([^\S\n]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[^\S\n]*\)[^\S\n]*[(\[:])",

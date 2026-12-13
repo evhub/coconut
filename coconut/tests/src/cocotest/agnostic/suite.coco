@@ -748,6 +748,32 @@ def suite_test_part_3() -> bool:
     assert tre_piper().pipe(20000) == 20000 == tre_piper().infix(20000)
     assert tre_gen_exprs(3) |> map$(list) |> list == [[3], [2], [1]]
     assert tre_list_comps(20000)[:2] == ([20000], [19999])
+    assert rec_sum_to(20000) == 200010000 == rec_case(20000)
+    assert rec_sum_to.__name__ == "rec_sum_to" and rec_sum_to.__doc__ == "Add up the numbers up to n." == rec_case.__doc__
+    assert pickle_round_trip(rec_sum_to) is rec_sum_to
+    assert rec_count_down(20000) == "done"
+    assert rec_count_down.__name__ == "rec_count_down"
+    assert rec_collatz(27) == 111
+    assert rec_match(20000) == 20000 == rec_pipe(20000) == 20000 `rec_infix` 0
+    assert_raises(-> rec_match("abc"), MatchError)
+    assert rec_swap(1, 2, 20001) == (2, 1)
+    assert rec_try(-20000) == 20000
+    assert rec_strs("f", 20000) == "f"
+    assert rec_methods().sum_to(20000) == 200010000
+    assert rec_methods.sum_to.__name__ == "sum_to" and rec_methods.sum_to.__doc__ == "Add up the numbers up to n."
+    assert rec_methods().count_down(20000) `isinstance` rec_methods
+    # (the recursion of a method is only a loop as long as the method isn't overridden)
+    assert rec_methods_sub().sum_to(10) == ("sub", 10, 0)
+    assert rec_methods.sum_to(rec_methods_sub(), 10) == ("sub", 9, 10)
+    assert rec_data(5).add(20000) == 20005
+    assert rec_nested(2)(20000) == 40000
+    assert rec_nested(2).__name__ == "loop" and rec_nested(2).__doc__ == "Add up n steps."
+    assert rec_copyclosure(3)(20000) == 60000
+    # at runtime, recursive just returns what it's given
+    assert recursive(ident) is ident
+    assert pickle_round_trip(recursive) is recursive
+    assert "tail recursion elimination" in recursive.__doc__
+    assert rec_dynamic is rec_not_tail and rec_dynamic(10) == 10
     assert methtest3.sum_to(methtest3_sub(), 10) == ("sub", 9, 10)
     assert reqs(lazy_client)$[:10] |> list == range(10) |> list == reqs(lazy_client_)$[:10] |> list
     class T(clsA, clsB, *(clsC, clsD), metaclass=Meta, e=5)  # type: ignore

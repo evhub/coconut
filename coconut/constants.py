@@ -1132,6 +1132,7 @@ coconut_specific_builtins = (
     "thread_map",
     "addpattern",
     "recursive_generator",
+    "recursive",
     "fmap",
     "starmap",
     "reiterable",

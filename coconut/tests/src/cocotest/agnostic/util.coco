@@ -603,6 +603,82 @@ def tre_list_comps(num, lists=()):
     nums = [num * mult for mult, _ in [(1, None)]]
     return tre_list_comps(num - 1, lists + (nums,))
 
+# functions whose recursion @recursive has the compiler check is all turned into a loop
+@recursive
+def rec_sum_to(n, acc=0):
+    """Add up the numbers up to n."""
+    if n <= 0:
+        return acc
+    return rec_sum_to(n - 1, acc + n)
+@recursive  # (a comment on the decorator's line)
+# (and a comment between it and the function)
+
+def rec_count_down(n) = "done" if n <= 0 else rec_count_down(n - 1)
+@recursive
+def rec_collatz(n, steps=0) =
+    if n == 1:
+        return steps
+    rec_collatz(n // 2 if n % 2 == 0 else 3 * n + 1, steps + 1)
+@recursive
+match def rec_match(n `isinstance` int, acc=0) = acc if n <= 0 else rec_match(n - 1, acc + 1)
+@recursive
+case def rec_case:
+    """Add up the numbers up to n."""
+    case(0, acc=0) = acc
+    case(n, acc=0) = rec_case(n - 1, acc + n)
+@recursive
+def rec_swap(a, b, n) = (a, b) if n <= 0 else rec_swap(b=a, a=b, n=n - 1)
+@recursive
+def rec_pipe(n, acc=0) = acc if n <= 0 else (n - 1, acc + 1) |*> rec_pipe
+@recursive
+def n `rec_infix` acc = acc if n <= 0 else (n - 1) `rec_infix` (acc + 1)
+@recursive
+def rec_try(n, acc=0):
+    try:
+        if n < 0:
+            raise ValueError()
+    except ValueError:
+        return rec_try(-n, acc)
+    else:
+        if n == 0:
+            return acc
+    return rec_try(n - 1, acc + 1)
+@recursive
+def rec_strs(f, n, acc=""):
+    """rec_strs(f, 0) doesn't call rec_strs."""
+    if n <= 0:
+        return f"{acc}{f}"  # rec_strs(f, n - 1) isn't called here either
+    return rec_strs(f=f, n=n - 1, acc="" + acc)
+class rec_methods:
+    @recursive
+    def sum_to(self, n, acc=0):
+        """Add up the numbers up to n."""
+        if n <= 0:
+            return acc
+        return self.sum_to(n - 1, acc + n)
+    @recursive
+    def count_down(self, n) = self if n <= 0 else n - 1 |> self.count_down
+class rec_methods_sub(rec_methods):
+    def sum_to(self, n, acc=0) = ("sub", n, acc)
+data rec_data(base):
+    @recursive
+    def add(self, n, acc=0) = self.base + acc if n <= 0 else self.add(n - 1, acc + 1)
+def rec_nested(step):
+    @recursive
+    def loop(n, acc=0):
+        """Add up n steps."""
+        if n <= 0:
+            return acc
+        return loop(n - 1, acc + step)
+    return loop
+def rec_copyclosure(step):
+    @recursive
+    copyclosure def loop(n, acc=0) = acc if n <= 0 else loop(n - 1, acc + step)
+    return loop
+# (recursive called as a function, rather than written as a decorator, just returns what it's given, unchecked)
+def rec_not_tail(n) = 0 if n <= 0 else 1 + rec_not_tail(n - 1)
+rec_dynamic = recursive(rec_not_tail)
+
 # (count_calls_func is itself tail call optimized, so tail calls to it have to run it, not what it wraps)
 counted_calls: typing.List[tuple] = []  # (typing.List since list[tuple] fails at runtime below 3.9 with --no-wrap)
 def count_calls(func):

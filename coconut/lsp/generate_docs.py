@@ -70,6 +70,7 @@ EXTRA_KEYS = {
     "Lazy Lists": ["(|", "|)"],
     "Alternative Ternary Operator": ["if then else"],
     "Tail Call Optimization": ["tco"],
+    "Checking for Tail Recursion Elimination with `recursive`": ["recursive"],
     "`match for`": ["match for"],
     "`match` Expressions": ["match expression"],
     "`matches`": ["matches"],

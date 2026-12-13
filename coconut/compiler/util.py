@@ -2323,6 +2323,46 @@ def stores_scope(line):
     return False
 
 
+lambda_regex = compile_regex(r"\blambda\b")
+
+
+def in_lambda(line, index):
+    """Determine whether the given index in a line of compiled code is inside of a lambda."""
+    for lambda_match in lambda_regex.finditer(line, 0, index):
+        depth = 0
+        in_body = False
+        for c in line[lambda_match.end():index]:
+            if c in open_chars:
+                depth += 1
+            elif c in close_chars:
+                depth -= 1
+                # (the lambda ends where the brackets it's in do)
+                if depth < 0:
+                    break
+            elif depth == 0:
+                if c == ":":
+                    in_body = True
+                # (or at a comma after its arguments)
+                elif c == "," and in_body:
+                    break
+        else:
+            return True
+    return False
+
+
+def is_called_at(code, start, end):
+    """Determine whether what is at code[start:end] in the given compiled code is called right there,
+    including in parentheses of its own, which is what a pipe into it or an infix call of it is compiled to."""
+    after = code[end:].lstrip()
+    if after.startswith("("):
+        return True
+    return (
+        after.startswith(")")
+        and after[1:].lstrip().startswith("(")
+        and code[:start].rstrip().endswith("(")
+    )
+
+
 def is_plain_positional_args(args, num_args):
     """Determine whether the given (compiled) arguments of a call are just num_args positional arguments,
     with no keyword or starred arguments."""
