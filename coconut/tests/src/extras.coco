@@ -926,6 +926,36 @@ duplicate data field 'x' (line 1)
             assert "an implicit partial can only be" not in str(err), (bad_code, err)
         else:
             assert False, bad_code
+    # more than one update in an update section says how to chain them
+    for bad_code, chained in (
+        ("f = (.x = 1, .y = 2)", ": '(.x = 1) ..> (.y = 2)'"),
+        ("p2 = p |> (.x = 1, .y = 2)", ": '(.x = 1) ..> (.y = 2)'"),
+        ("ps |> map$(.x = 1, .y = 2)", ": '(.x = 1) ..> (.y = 2)'"),
+        ("f = (.x += 1, .[0] = 2,)", ": '(.x += 1) ..> (.[0] = 2)'"),
+        ("f = (.a.b[0] = g(1, 2), .c ??= 3, .d |>= h)", ": '(.a.b[0] = g(1, 2)) ..> (.c ??= 3) ..> (.d |>= h)'"),
+        ("f = (.x = a == b, .y = (1, 2))", ": '(.x = a == b) ..> (.y = (1, 2))'"),
+        ('f = (.x = "a", .y = 2)', ", as in '(.x = 1) ..> (.y = 2)'"),
+        ("f = (.x = 1,\n     .y = 2)", ", as in '(.x = 1) ..> (.y = 2)'"),
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="an update section only makes one update (to make several, chain update sections with '..>'" + chained + ")",
+        )
+    # (and anything else after an update section's value says that a tuple needs parentheses)
+    for bad_code in (
+        "f = (.x = 1, 2)",
+        "f = (.x = 1, y = 2)",
+        "f = (.x = 1, .y)",
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="expected ')' after the update section's value (a tuple as the value needs its own parentheses, as in '(.x = (1, 2))')",
+        )
+    # (where other things with a comma after an '=' keep their own explanations)
+    assert_raises(-> parse_with_state("y = (a = 1, b)"), CoconutParseError, err_has="an anonymous namedtuple needs a name for every item")
+    assert_raises(-> parse_with_state("f(x = 1, 2)"), CoconutSyntaxError, err_has="positional arguments must come before keyword arguments")
     # (but one inside brackets that go over several lines still is)
     assert_raises(-> parse_with_state('x = [\n    y ? 1 : 2,\n]'), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
     # errors about a line point at that line

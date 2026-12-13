@@ -1761,6 +1761,46 @@ def unsupported_implicit_partial_message(original, endpoint):
     return None
 
 
+# the start of an update section's contents, as in '.attr = value' or '.[index] += value', up to its operator
+#  (an assignment, so not '==', '!=' or '=>')
+update_section_start_re = re.compile(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)[^=]*(?<![=!])=(?![=>])", re.U)
+
+
+def looks_like_update(text):
+    """Whether text looks like the contents of an update section, as in '.attr = value'."""
+    return bool(update_section_start_re.match(top_level_text(text)))
+
+
+def multiple_updates_message(original, endpoint):
+    """Explain a ',' after the value of an update section, as in '(.x = 1, .y = 2)' or '(.x = 1, 2)' (an update
+    section makes one update, and a tuple value needs its own parentheses), if that's where the parser stopped,
+    as (message, where the ',' is) or (message, that, suggestion), or else None."""
+    comma_loc = endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c"))
+    if not original.startswith(",", comma_loc):
+        return None
+    open_loc = unclosed_bracket(original, endpoint)
+    if open_loc is None or original[open_loc] != "(" or not looks_like_update(original[open_loc + 1:endpoint]):
+        return None
+    close_loc = closing_bracket(original, comma_loc, len(original))
+    if close_loc is None or original[close_loc] != ")":
+        return None
+    contents = original[open_loc + 1:close_loc]
+    updates = [part.strip(" \t\x0c") for part in split_top_level(contents, ",")]
+    if updates and not updates[-1]:
+        updates.pop()
+    if len(updates) > 1 and all(looks_like_update(update) for update in updates):
+        chained = " ..> ".join("(" + update + ")" for update in updates)
+        message = "an update section only makes one update (to make several, chain update sections with '..>'"
+        # (there's no one line to show or replace if the updates are on several)
+        if "\x0c" in contents:
+            return (message + ", as in '(.x = 1) ..> (.y = 2)')", comma_loc)
+        # (strings and comments are only placeholders here, so they can't be shown in the message)
+        if strwrapper in contents or unwrapper in contents:
+            return (message + ", as in '(.x = 1) ..> (.y = 2)')", comma_loc, (contents, chained))
+        return (message + ": '" + chained + "')", comma_loc, (contents, chained))
+    return ("expected ')' after the update section's value (a tuple as the value needs its own parentheses, as in '(.x = (1, 2))')", comma_loc)
+
+
 def diagnose_parse_error_message(original, endpoint, get_ln):
     """Get (message, whether the message is about the line as a whole) or (message, that, suggestion)
     for diagnose_parse_error, or None (where, instead of whether the message is about the line as a whole,
@@ -3367,6 +3407,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         name_loc = line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t"))
         name, annotation = annotation_match.group(1), annotation_match.group(3)
         return ("expected ':' before the type annotation of '" + name + "'", name_loc + annotation_match.end(1), (name + annotation_match.group(2) + annotation, name + ": " + annotation))
+
+    # more than one update in an update section, as in '(.x = 1, .y = 2)'
+    updates_message = multiple_updates_message(original, endpoint)
+    if updates_message is not None:
+        return updates_message
 
     # an implicit partial that goes on past what implicit partials support, as in '.a[0].b'
     partial_message = unsupported_implicit_partial_message(original, endpoint)
