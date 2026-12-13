@@ -2984,16 +2984,21 @@ class Grammar(object):
 
         where_suite = keyword("where").suppress() - full_suite
 
+        # (the items of where statements are handled as soon as they're parsed, so they have to make sure that their
+        #  where comes next: any statement that can't be parsed as anything else is tried as a where statement, so the
+        #  start of a line with a syntax error in it, such as the 'a.b' of an 'a.b(...)', would otherwise be handled as
+        #  the item of one, as if it were all of the statement, with the errors and warnings that it would get as such;
+        #  see unparsed_stmt_start for the errors that the start of such a line does get)
         where_stmt = Forward()
         where_item = Forward()
-        where_item_ref = unsafe_simple_stmt_item
+        where_item_ref = unsafe_simple_stmt_item + FollowedBy(keyword("where"))
         where_stmt_ref = where_item + where_suite
 
         # <lhs> = where:
         #     <stmts>
         #     <result expr>
         block_where_item = Forward()
-        block_where_item_ref = Group(assignlist)
+        block_where_item_ref = Group(assignlist) + FollowedBy(equals + keyword("where") + colon)
         block_where_result = condense(new_testlist_star_expr + newline)
         block_where_stmt = Forward()
         # (where_stmt_handle gives the main statement its line number)
@@ -3074,11 +3079,15 @@ class Grammar(object):
         )
         implicit_return_where = Forward()
         implicit_return_where_item = Forward()
-        implicit_return_where_item_ref = implicit_return
+        implicit_return_where_item_ref = implicit_return + FollowedBy(keyword("where"))
         implicit_return_where_ref = implicit_return_where_item + where_suite
+        # (see unparsed_stmt_start)
+        unparsed_implicit_return_start = Forward()
+        unparsed_implicit_return_start_ref = implicit_return
         implicit_return_stmt = (
             condense(implicit_return + newline)
             | implicit_return_where
+            | unparsed_implicit_return_start + ~always_match
         )
         # the body of def f(...) = <body> when it starts on the same line
         #  (match expressions must come first, since where statements would greedily parse match as a name)
@@ -3467,6 +3476,14 @@ class Grammar(object):
             + (newline | endline_semicolon)
         )
 
+        # when a statement can't be parsed, as much of the start of it as can be parsed gets handled anyway, for the
+        #  syntax errors that only the handlers find (such as the '?' with nothing after it in 'y = x ? 1 : 2', which
+        #  explain what's wrong better than an error for where parsing stopped would), and then never matches
+        #  (unparsed_stmt_start_manage turns off the style checks for it, since what could be parsed isn't necessarily
+        #  what the statement is: the 'a.b' of an 'a.b(...)' with a syntax error in the '...' is no expression statement)
+        unparsed_stmt_start = Forward()
+        unparsed_stmt_start_ref = unsafe_simple_stmt_item
+
         anything_stmt = Forward()
         stmt <<= final(
             compound_stmt
@@ -3478,6 +3495,8 @@ class Grammar(object):
             | return_match_expr_stmt  # return match <value>: <cases with results>
             | where_stmt  # slows down parsing when put before simple_stmt
             | block_where_stmt  # lhs = where: <body with last stmt as result>
+            # only reached by what can't be parsed as a statement, to find a better syntax error for it
+            | unparsed_stmt_start + ~always_match
             # at the very end as a fallback case for the anything parser
             | anything_stmt
         )

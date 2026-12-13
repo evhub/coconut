@@ -818,6 +818,7 @@ class Compiler(Grammar, CompilerSettings):
         self.add_code_before_ignore_names = {}
         self.remaining_original = None
         self.shown_warnings = set()
+        self.deferred_errs = {}
         if not keep_state:
             self.computation_graph_caches = defaultdict(staledict)
         self.parsing_context = defaultdict(list)
@@ -838,6 +839,7 @@ class Compiler(Grammar, CompilerSettings):
         num_lines, self.num_lines = self.num_lines, 0
         remaining_original, self.remaining_original = self.remaining_original, None
         shown_warnings, self.shown_warnings = self.shown_warnings, set()
+        deferred_errs, self.deferred_errs = self.deferred_errs, {}
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
         try:
             with self.add_to_parsing_context({
@@ -857,6 +859,7 @@ class Compiler(Grammar, CompilerSettings):
             self.num_lines = num_lines
             self.remaining_original = remaining_original
             self.shown_warnings = shown_warnings
+            self.deferred_errs = deferred_errs
             self.parsing_context = parsing_context
 
     @contextmanager
@@ -1003,6 +1006,18 @@ class Compiler(Grammar, CompilerSettings):
             cls.block_where_stmt_ref,
             cls.method("block_where_stmt_handle"),
             cls.method("where_stmt_manage"),
+            include_in_packrat_context=False,
+        )
+
+        # the start of a statement that can't be parsed is only handled for its syntax errors
+        cls.unparsed_stmt_start <<= manage(
+            cls.unparsed_stmt_start_ref,
+            cls.method("unparsed_stmt_start_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.unparsed_implicit_return_start <<= manage(
+            cls.unparsed_implicit_return_start_ref,
+            cls.method("unparsed_stmt_start_manage"),
             include_in_packrat_context=False,
         )
 
@@ -1481,8 +1496,14 @@ class Compiler(Grammar, CompilerSettings):
             self.syntax_warning(msg, original, loc, **kwargs)
 
     def pure_error(self, msg, original, loc, **kwargs):
-        """If in pure mode, raise an error or warn depending on strict mode."""
+        """If in pure mode, warn, or in strict mode get an error for the handler to return (None means carry on).
+
+        The error has to be returned rather than raised (see deferred_error) since handlers also run for code
+        with a syntax error after it in the same statement, such as the item of a where statement, or a statement
+        lambda, which have to be handled before the rest of the statement is parsed: an error that got raised
+        there would be reported instead of the syntax error."""
         if self.pure:
+            kwargs.setdefault("raise_err_func", self.deferred_error)
             return self.strict_err_or_warn(msg, original, loc, pure_err=True, **kwargs)
 
     @contextmanager
@@ -1623,6 +1644,21 @@ class Compiler(Grammar, CompilerSettings):
             return ExceptionNode(error_maker)
         else:
             raise error_maker()
+
+    def deferred_error(self, errtype, message, original, loc, **kwargs):
+        """Make an error (as with make_err) for a handler to return, such that the error
+        is only raised once the statement that the handler ran for has been parsed.
+
+        The error is made right away, so that it's about the code that has been parsed so far, and, for code that
+        gets handled more than once, only the first time, which is also when its warning would have been shown."""
+        key = (errtype, message, loc)
+        err = self.deferred_errs.get(key)
+        if err is None:
+            err = self.deferred_errs[key] = self.make_err(errtype, message, original, loc, **kwargs)
+        if USE_COMPUTATION_GRAPH:
+            return ExceptionNode(lambda: err)
+        else:
+            return self.wrap_error(lambda: err)
 
     def type_ignore_comment(self):
         """Get a "type: ignore" comment."""
@@ -5348,12 +5384,14 @@ else:
                 and func_name.rsplit(".", 1)[-1] in pure_mutation_ok_methods
             )
             if not is_constructor_init:
-                self.pure_error(
+                err = self.pure_error(
                     "disallowed mutation of an attribute or item (mutating objects is prohibited in --pure mode; make an updated copy instead, e.g. with an update section such as 'obj |> (.attr = x)')",
                     original,
                     loc,
                     noqa_able=True,
                 )
+                if err is not None:
+                    return err
         return self.item_handle(original, loc, tokens)
 
     def param_default_handle(self, original, loc, tokens):
@@ -5368,13 +5406,15 @@ else:
             while bracket_loc < len(original) and (original[bracket_loc].isalnum() or original[bracket_loc] in "_."):
                 bracket_loc += 1
             default_endpoint = self.bracket_end(original, bracket_loc)
-            self.pure_error(
+            err = self.pure_error(
                 "disallowed mutable default argument (it would be shared across calls; use an immutable default like a tuple or None instead)",
                 original,
                 loc if default_endpoint is None else default_loc,
                 noqa_able=True,
                 endpoint=default_endpoint,
             )
+            if err is not None:
+                return err
         return default
 
     def bracket_end(self, original, loc):
@@ -5397,12 +5437,14 @@ else:
         if self.pure:
             match = self.mutating_method_call_regex.match(stmt)
             if match:
-                self.pure_error(
+                err = self.pure_error(
                     "disallowed call to in-place mutating method '{method}' (mutating objects is prohibited in --pure mode; build a new value instead, e.g. with a comprehension or pipeline)".format(method=match.group("method")),
                     original,
                     loc,
                     noqa_able=True,
                 )
+                if err is not None:
+                    return err
         return stmt
 
     methodcaller_literal_arg_regex = compile_regex(
@@ -9863,6 +9905,21 @@ else:
         }):
             yield
 
+    @contextmanager
+    def unparsed_stmt_start_manage(self, original, loc, item):
+        """Manage the handling of the part of a statement that could be parsed when the statement couldn't be, which
+        is only handled for the syntax errors in it: what could be parsed isn't necessarily what's there (e.g. the
+        'a.b' of an 'a.b(...)' with a syntax error in the '...' is no expression statement), so no style errors, no
+        warnings, and no names are to come of it."""
+        # (a warning that doesn't get shown here shouldn't count as shown)
+        shown_warnings, self.shown_warnings = self.shown_warnings, self.shown_warnings.copy()
+        try:
+            with self.disable_checks():
+                with logger.collect_warnings():
+                    yield
+        finally:
+            self.shown_warnings = shown_warnings
+
     def where_stmt_handle(self, original, loc, tokens):
         """Process where statements."""
         main_stmt, body_stmts = tokens
@@ -11158,7 +11215,9 @@ else:
 
     def global_check(self, original, loc, tokens):
         """Check for global statement in --pure mode, and record the names it declares as module-level names."""
-        self.pure_error("global statements are disabled in --pure mode", original, loc, noqa_able=True)
+        err = self.pure_error("global statements are disabled in --pure mode", original, loc, noqa_able=True)
+        if err is not None:
+            return err
         global_stmt, = tokens
         # (assigning a global name in a function defines it at the module level for undefined name checking)
         names_match = self.global_names_regex.match(global_stmt)
@@ -11172,7 +11231,9 @@ else:
 
     def nonlocal_check(self, original, loc, tokens):
         """Check for Python 3 nonlocal statement."""
-        self.pure_error("nonlocal statements are disabled in --pure mode", original, loc, noqa_able=True)
+        err = self.pure_error("nonlocal statements are disabled in --pure mode", original, loc, noqa_able=True)
+        if err is not None:
+            return err
         return self.check_py("3", "nonlocal statement", original, loc, tokens, syntax_regex=compile_regex(r"nonlocal\b"))
 
     def star_assign_item_check(self, original, loc, tokens):
