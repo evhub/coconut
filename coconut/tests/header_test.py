@@ -26,6 +26,11 @@ import types
 import collections
 import unittest
 
+try:
+    from collections import abc
+except ImportError:
+    abc = collections
+
 from coconut.root import _wasm_methodcaller_extras
 from coconut.constants import (
     CPYTHON,
@@ -136,22 +141,25 @@ class TestHeader(unittest.TestCase):
                     "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that __coconut__/__init__.pyi doesn't declare: {names}"
                 ).format(target=target, no_tco=no_tco, names=not_declared)
 
-    def test_generic_mock_as_base_class(self):
+    def test_generic_mock(self):
         # what the header uses as typing.Generic on Python 3.4 and earlier when typing_extensions isn't installed
         header = getheader("file", use_hash=None, target="27", no_tco=False, strict=False, no_wrap=False)
         mock_code = re.search(r'^([ \t]*)if not hasattr\(typing, "Generic"\):\n(?:\1[ \t]+.*\n)+', header, re.M)
         assert mock_code, "the header for target '27' has no mock of typing.Generic"
         indent = mock_code.group(1)
         typing = types.ModuleType(str("typing"))
-
-        class _coconut(object):
-            object = object
-        exec("".join(line[len(indent):] for line in mock_code.group().splitlines(True)), {"typing": typing, "_coconut": _coconut})
-        generic_base = typing.Generic["T", "U"]
-        assert generic_base is not object
+        exec("".join(line[len(indent):] for line in mock_code.group().splitlines(True)), {
+            "typing": typing,
+            "abc": abc,
+            "object": object,
+            "_coconut_type": type,
+            "_coconut_py_str": str,
+            "_coconut_py_dict": dict,
+        })
+        assert typing.Generic["T", "U"] is not object
 
         # generic classes and data types get typing.Generic[...] as a base class before object (and a namedtuple)
-        class GenericClass(generic_base, object):
+        class GenericClass(typing.Generic["T", "U"], object):
             pass
 
         class GenericData(collections.namedtuple("GenericData", "x y"), typing.Generic["T"], object):
@@ -161,6 +169,22 @@ class TestHeader(unittest.TestCase):
             pass
         assert GenericData(1, 2).y == 2
         assert issubclass(GenericSubclass, GenericClass)
+
+        # generic classes can be subscripted, as the variants of a generic case data type do with their base class
+        class Variant(collections.namedtuple("Variant", "x"), GenericClass["T", "U"], object):
+            __slots__ = ()
+        assert isinstance(Variant(1), GenericClass)
+        assert isinstance(GenericClass[int, str](), GenericClass)
+
+        # and can also be abstract base classes
+        class GenericSequence(abc.Sequence, typing.Generic["T"], object):
+            def __getitem__(self, index):
+                return (1, 2)[index]
+
+            def __len__(self):
+                return 2
+        assert list(GenericSequence()) == [1, 2]
+        assert list(GenericSequence["T"]()) == [1, 2]
 
     # (PyPy's operator.methodcaller is already written in Python, which is what the replacement checks for)
     if CPYTHON and not PY2:

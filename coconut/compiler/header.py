@@ -1080,15 +1080,12 @@ if not hasattr(typing, "TypeVar"):
     typing.TypeVar = TypeVar
     TypeVar = staticmethod(TypeVar)
 if not hasattr(typing, "Generic"):
-    class Generic_mock{object}:
-        """Runtime mock of typing.Generic for Python 3.4 and earlier."""
-        __slots__ = ()
-        class Generic_base{object}:
-            """Runtime mock of typing.Generic[...] for Python 3.4 and earlier (its own class, since object can't be listed as a base class twice)."""
-            __slots__ = ()
-        def __getitem__(self, vars):
-            return self.Generic_base
-    typing.Generic = Generic_mock()
+    class Generic_meta(_coconut_type(abc.Sequence)):
+        """Metaclass of the runtime mock of typing.Generic for Python 3.4 and earlier, which makes it and generic classes subscriptable
+        (and, as in Python 3.5 and 3.6, is an abc.ABCMeta, so that generic classes can also be abstract base classes)."""
+        def __getitem__(cls, params):
+            return cls
+    typing.Generic = Generic_meta(_coconut_py_str("Generic"), (object,), _coconut_py_dict(__slots__=(), __doc__="Runtime mock of typing.Generic for Python 3.4 and earlier."))
             '''.format(**format_dict),
             indent=1,
         ),
