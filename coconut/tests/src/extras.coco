@@ -1980,6 +1980,11 @@ line 6''')
                 def bar(self):
                     super = 1
     """), CoconutStyleError, err_has="shadows builtin")
+    # (recursive, which is a common name for a flag, can be reused without '\recursive')
+    assert parse(d"""
+    def walk(path, recursive=False) = (path, recursive)
+    recursive = True
+    """)
 
     setup(line_numbers=False, strict=True, target="sys")
     assert_raises(-> parse_with_state("await f x"), CoconutParseError)

@@ -1285,6 +1285,7 @@ pure_mutation_ok_methods = (
 #  or uncommon enough that assigning to them shouldn't warn about shadowing a builtin
 unshadow_checked_builtins = frozenset((
     "override",  # Coconut's, which is fine to replace with typing.override
+    "recursive",  # Coconut's, which is a common name for a flag (and where it's reassigned, @recursive just means what it is there)
     "frozendict",  # 3.15
     "sentinel",  # 3.15
     "ImportCycleError",  # 3.15
