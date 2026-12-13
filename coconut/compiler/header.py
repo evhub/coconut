@@ -492,18 +492,14 @@ _coconut_lazy_pattern_calls[_coconut.types.AsyncGeneratorType] = _coconut_lazy_p
 # (the same as lazy_gen_pattern_helpers, for Pythons below 3.3, where generators can't return values or yield from)
 old_lazy_gen_pattern_helpers = r'''def _coconut_gen_pattern_call(func, i, gen, args, kwargs):
     """Call an addpattern function whose ith pattern returned the generator gen without having matched its arguments yet."""
+    # (below 3.3, a StopIteration that a generator doesn't catch just ends the generator and is passed on as it is, which is also how
+    #  generators return values there, by its arguments or, for trollius coroutines, by raising a subclass, so none are caught here)
     FunctionMatchError = func.FunctionMatchError
     patterns = func.patterns
     last = _coconut.len(patterns) - 1
-    lazy = True
     while True:
         try:
             item = _coconut_pattern_first_step(FunctionMatchError, gen.send, None)
-        except _coconut.StopIteration as stop:
-            # (a StopIteration with arguments is how generators return values below 3.3)
-            if stop.args:
-                raise
-            return
         except FunctionMatchError:
             status = 0
             while not status:
@@ -512,20 +508,18 @@ old_lazy_gen_pattern_helpers = r'''def _coconut_gen_pattern_call(func, i, gen, a
                     status, gen = 1, patterns[last](*args, **kwargs)
                 else:
                     status, gen = _coconut_try_pattern(FunctionMatchError, patterns[i], args, kwargs)
-            lazy = status == 2 and _coconut.isinstance(gen, _coconut.types.GeneratorType)
-            if lazy:
+            if status == 2 and _coconut.isinstance(gen, _coconut.types.GeneratorType):
                 continue
+            started = False
+        else:
+            started = True
         break
-    if not lazy:
-        gen = _coconut.iter(gen)
-        while True:
-            try:
-                item = _coconut.next(gen)
-            except _coconut.StopIteration as stop:
-                if stop.args:
-                    raise
-                return
-            yield item
+    if not started:
+        if not _coconut.isinstance(gen, _coconut.types.GeneratorType):
+            for item in gen:
+                yield item
+            return
+        item = _coconut.next(gen)
     while True:
         try:
             sent = yield item
@@ -533,19 +527,9 @@ old_lazy_gen_pattern_helpers = r'''def _coconut_gen_pattern_call(func, i, gen, a
             gen.close()
             raise
         except _coconut.BaseException:
-            try:
-                item = gen.throw(*_coconut_sys.exc_info())
-            except _coconut.StopIteration as stop:
-                if stop.args:
-                    raise
-                return
+            item = gen.throw(*_coconut_sys.exc_info())
         else:
-            try:
-                item = gen.send(sent)
-            except _coconut.StopIteration as stop:
-                if stop.args:
-                    raise
-                return
+            item = gen.send(sent)
 _coconut_lazy_pattern_calls[_coconut.types.GeneratorType] = _coconut_gen_pattern_call'''
 
 returning_gen_helper = r'''def _coconut_returning_gen(gen_func):
