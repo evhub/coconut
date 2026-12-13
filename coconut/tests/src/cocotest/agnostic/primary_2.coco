@@ -2370,10 +2370,12 @@ cd' == b"abcd"
     assert (. <.. .$[0])(. * 2)(count(5)) == 10
     assert (.$[0])(count(5)) == 5 == (. $ [0])(count(5))
     assert (. $ 5)(count)()$[0] == 5
-    assert (ident |> .__call__(1 + .))(2) == 3 == (.__call__(1 + .))(ident)(2)
-    assert (ident |> .__call__(2 ** .))(3) == 8 == (.__call__(. ** 3))(ident)(2)
-    assert (ident |> .__call__(.[0] = 5))([1, 2]) == [5, 2] == (.__call__(.[0] = 5))(ident)([1, 2])
-    assert (ident |> .__call__(str ..> .))(len)(123) == 3
+    data SectionArgHolder(x):
+        def apply(self, f) = f(self.x)
+    assert (SectionArgHolder(2) |> .apply(1 + .)) == 3 == (.apply(1 + .))(SectionArgHolder(2))
+    assert (SectionArgHolder(3) |> .apply(2 ** .)) == 8 == (.apply(. ** 3))(SectionArgHolder(2))
+    assert (SectionArgHolder([1, 2]) |> .apply(.[0] = 5)) == [5, 2] == (.apply(.[0] = 5))(SectionArgHolder([1, 2]))
+    assert (SectionArgHolder(len) |> .apply(str ..> .))(123) == 3
 
     # fmap over a str or bytes says what's wrong when what the function returns can't be put back together into one
     assert fmap(.upper(), "ab") `typed_eq` "AB"
