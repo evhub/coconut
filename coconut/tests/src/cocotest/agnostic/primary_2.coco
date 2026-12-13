@@ -19,6 +19,7 @@ from math import factorial as (!)
 def next_digit(n: int) -> (int; int)? = None if n == 0 else (n % 10, n // 10)
 def fib_step((a, b)) = (a, (b, a + b))
 def count_up_to_3(n: int?) -> (int; int)? = (0, 1) if n is None else None if n > 3 else (n, n + 1)
+def count_from_none(n: int?) -> int = 0 if n is None else n + 1
 def scale_add(x: int, y: int) -> int = 10 * x + y
 
 # module-level (and thus pickleable) data types whose __new__ doesn't just take their fields
@@ -1353,7 +1354,7 @@ def primary_test_2_part_4() -> bool:
     assert doubles$[:5] |> list == [1, 2, 4, 8, 16] == doubles[:5] |> list
     assert doubles$[10] == 1024 == doubles[10]
     assert doubles |> iter |> .$[:3] |> list == [1, 2, 4] == doubles |> iter |> .$[:3] |> list  # iterating again starts over
-    assert doubles.func(3) == 6 and doubles.x == 1 and doubles.times is None
+    assert doubles.func(3) == 6 and doubles.seed == 1 and doubles.times is None
     assert repr(doubles) == "iterate(" + repr(doubles.func) + ", 1)"
     doubles_slice = doubles[2:10:3]
     assert doubles_slice |> list == [4, 32, 256] == doubles_slice |> list == doubles$[2:10:3] |> list
@@ -1390,6 +1391,14 @@ def primary_test_2_part_4() -> bool:
     assert repr(plus_threes) == "iterate(" + repr(plus_threes.func) + ", 0, times=4)"
     assert iterate(ident, 0, times=0) |> list == [] == iterate(ident, 0, times=0)$[::-1] |> list
     assert iterate(ident, 0, times=1) |> list == [0]
+    # iterate without a seed starts from None
+    assert iterate(count_from_none)$[:3] |> list == [None, 0, 1] == iterate(count_from_none, None)$[:3] |> list
+    assert iterate(count_from_none).seed is None and repr(iterate(count_from_none)) == "iterate(" + repr(count_from_none) + ")"
+    assert iterate(count_from_none, times=3) |> list == [None, 0, 1] == iterate(count_from_none, times=3) |> reversed |> reversed |> list
+    assert repr(iterate(count_from_none, times=3)) == "iterate(" + repr(count_from_none) + ", times=3)"
+    assert iterate(count_from_none, seed=5, times=2) |> list == [5, 6] == iterate(func=count_from_none, seed=5)$[:2] |> list
+    assert pickle.loads(pickle.dumps(iterate(count_from_none, times=3))) |> list == [None, 0, 1]
+    assert_raises(-> iterate(count_from_none, x=0), TypeError)  # type: ignore
     # iterate is efficient and lazy
     assert iterate((.+1), 0)$[10**6] == 10**6  # just applies (.+1) a million times without storing anything
     assert iterate((.+1), 0)$[10**6:]$[0] == 10**6

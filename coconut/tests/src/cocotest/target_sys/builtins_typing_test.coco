@@ -64,6 +64,7 @@ def int_gen(n: int) -> Iterator[int]:
     yield from range(n)
 def next_digit(n: int) -> Optional[Tuple[int, int]] = None if n == 0 else (n % 10, n // 10)
 def digit_str_from_none(n: Optional[int]) -> Optional[Tuple[str, int]] = None if n == 0 else (str((n or 1234) % 10), (n or 1234) // 10)
+def count_from_none(n: Optional[int]) -> int = 0 if n is None else n + 1
 if TYPE_CHECKING:
     async def ainc(x: int) -> int = x + 1
     async def ashow(x: int) -> str = str(x)
@@ -271,7 +272,7 @@ def iterator_builtins_typing_test() -> bool:
     assert cy[3] == 2
     assert reversed(cy) |> list == [2, 1, 2, 1]
 
-    # iterate (whose type comes from func: T -> T and x: T)
+    # iterate (whose type comes from func: T -> T and seed: T, or from func: T? -> T without a seed, which starts from None)
     itr = iterate(inc, 0)
     if TYPE_CHECKING:
         assert_type(itr, iterate[int])
@@ -281,20 +282,28 @@ def iterator_builtins_typing_test() -> bool:
         assert_type(itr[1:][0], int)
         assert_type(len(itr[:3]), int)
         assert_type(itr.func, Callable[[int], int])
-        assert_type(itr.x, int)
+        assert_type(itr.seed, int)
         assert_type(itr.times, Optional[int])
         assert_type(iterate(to_upper, "a", times=3), iterate[str])
         assert_type(reversed(iterate(inc, 0, 3))[0], int)
         assert_type(itr.index(3), int)
         assert_type(fmap(show, itr), map[str])
         assert_type(reiterable(itr), iterate[int])
+        assert_type(iterate(count_from_none), iterate[Optional[int]])
+        assert_type(iterate(count_from_none, times=3)[0], Optional[int])
+        assert_type(iterate(count_from_none, None), iterate[Optional[int]])
+        assert_type(iterate(count_from_none, seed=5), iterate[int])
+        assert_type(iterate(count_from_none).seed, Optional[int])
+        iterate(inc)  # type: ignore[arg-type]
         iterate(show, 0)  # type: ignore[arg-type]
         iterate(inc, "a")  # type: ignore[arg-type]
-        iterate(inc, 0, times="3")  # type: ignore[arg-type]
+        iterate(inc, 0, times="3")  # type: ignore[call-overload]
     assert itr[5] == 5 == itr$[5]
     assert itr[1:]$[:3] |> list == [1, 2, 3]
     assert iterate(to_upper, "a", times=3) |> list == ["a", "A", "A"]
     assert reversed(iterate(inc, 0, 3)) |> list == [2, 1, 0]
+    assert iterate(count_from_none)$[:3] |> list == [None, 0, 1] == iterate(count_from_none, times=3) |> list
+    assert iterate(count_from_none, seed=5)$[1] == 6
     assert fmap(show, itr)$[2] == "2"
 
     # unfold (whose type comes from func: S -> (T; S)?)

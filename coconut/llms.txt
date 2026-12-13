@@ -320,7 +320,7 @@ assert list(it) == list(it) == [0, 2, 4]
 assert [1, 2, 3] |> fmap$(.*10) == [10, 20, 30]       # fmap preserves the container type
 assert {"a": 1} |> fmap$(def ((k, v)) => (k, v + 1)) == {"a": 2}   # (on mappings, fmap maps over items)
 
-# loops without reassignment: iterate(f, x) is x, f(x), f(f(x)), ... (lazy, and $[n] just applies f n times)
+# loops without reassignment: iterate(f, seed) is seed, f(seed), f(f(seed)), ... (lazy, and $[n] just applies f n times)
 assert iterate((.*2), 1)$[10] == 1024
 assert iterate((.*2), 1) |> dropwhile$(.<=1000) |> .$[0] == 1024
 # unfold(f, seed): f(state) returns (value, next_state) to continue or None to stop

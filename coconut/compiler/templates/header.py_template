@@ -2327,17 +2327,18 @@ class _coconut_sized_lazy_slice(_coconut_lazy_slice):
             return _coconut.itertools.islice(_coconut.iter(self.iter), self.start, stop, self.step)
         return _coconut.map(self.iter.__getitem__, _coconut.range(self.start, stop, self.step))
 class iterate(_coconut_baseclass):
-    """iterate(func, x) returns the infinite iterator x, func(x), func(func(x)), ...
+    """iterate(func, seed) returns the infinite iterator seed, func(seed), func(func(seed)), ...
+    (starting from None if no seed is passed).
 
     If times is passed, only the first times elements are produced (so func is called times - 1 times),
     which additionally enables len, reversed, and negative indices.
 
-    Iterating over an iterate object again starts over from x, so func should be pure.
-    Indexing and slicing are efficient: iterate(func, x)$[n] just applies func n times."""
-    __slots__ = ("func", "x", "times")
-    def __init__(self, func, x, times=None):
+    Iterating over an iterate object again starts over from seed, so func should be pure.
+    Indexing and slicing are efficient: iterate(func, seed)$[n] just applies func n times."""
+    __slots__ = ("func", "seed", "times")
+    def __init__(self, func, seed=None, times=None):
         self.func = func
-        self.x = x
+        self.seed = seed
         if times is None:
             self.times = None
         else:
@@ -2345,14 +2346,14 @@ class iterate(_coconut_baseclass):
             if self.times < 0:
                 raise _coconut.ValueError("iterate: times cannot be negative")
     def __reduce__(self):
-        return (self.__class__, (self.func, self.x, self.times))
+        return (self.__class__, (self.func, self.seed, self.times))
     def __copy__(self):
-        return self.__class__(self.func, self.x, self.times)
+        return self.__class__(self.func, self.seed, self.times)
     def __repr__(self):
-        return "iterate(%r, %s%s)" % (self.func, _coconut.repr(self.x), "" if self.times is None else ", times=%r" % (self.times,))
+        return "iterate(%r%s%s)" % (self.func, "" if self.seed is None else ", " + _coconut.repr(self.seed), "" if self.times is None else ", times=%r" % (self.times,))
     def __iter__(self):
         func = self.func
-        x = self.x
+        x = self.seed
         if self.times is None:
             while True:
                 yield x
@@ -2392,7 +2393,7 @@ class iterate(_coconut_baseclass):
         if index < 0 or self.times is not None and index >= self.times:
             raise _coconut.IndexError("iterate index out of range")
         func = self.func
-        x = self.x
+        x = self.seed
         for _ in _coconut.itertools.repeat(None, index):
             x = func(x)
         return x

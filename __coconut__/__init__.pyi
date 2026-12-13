@@ -825,22 +825,31 @@ class _coconut_lazy_slice(_t.Iterable[_Tco]):
 
 
 class iterate(_t.Iterable[_T]):
-    """iterate(func, x) returns the infinite iterator x, func(x), func(func(x)), ...
+    """iterate(func, seed) returns the infinite iterator seed, func(seed), func(func(seed)), ...
+    (starting from None if no seed is passed).
 
     If times is passed, only the first times elements are produced (so func is called times - 1 times),
     which additionally enables len, reversed, and negative indices.
 
-    Iterating over an iterate object again starts over from x, so func should be pure.
-    Indexing and slicing are efficient: iterate(func, x)$[n] just applies func n times."""
+    Iterating over an iterate object again starts over from seed, so func should be pure.
+    Indexing and slicing are efficient: iterate(func, seed)$[n] just applies func n times."""
     func: _t.Callable[[_T], _T]
-    x: _T
+    seed: _T
     times: _t.Optional[int]
+    @_t.overload
     def __new__(
         cls,
         func: _t.Callable[[_T], _T],
-        x: _T,
+        seed: _T,
         times: _t.Optional[_SupportsIndex] = None,
     ) -> iterate[_T]: ...
+    @_t.overload
+    def __new__(
+        cls,
+        func: _t.Callable[[_t.Optional[_T]], _T],
+        seed: None = None,
+        times: _t.Optional[_SupportsIndex] = None,
+    ) -> iterate[_t.Optional[_T]]: ...
     def __iter__(self) -> _t.Iterator[_T]: ...
     def __len__(self) -> int: ...
     @_t.overload

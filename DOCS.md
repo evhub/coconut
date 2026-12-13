@@ -5331,21 +5331,21 @@ print(list(islice(cycle(range(2)), 4)))
 
 #### `iterate`
 
-**iterate**(_func_, _x_, _times_=`None`)
+**iterate**(_func_, _seed_=`None`, _times_=`None`)
 
-Coconut's `iterate` built-in (like Haskell's `iterate`) produces the infinite iterator `x, func(x), func(func(x)), ...`. If _times_ is passed, `iterate` instead stops after its first _times_ elements, such that `func` is called `times - 1` times.
+Coconut's `iterate` built-in (like Haskell's `iterate`) produces the infinite iterator `seed, func(seed), func(func(seed)), ...`, starting from `None` if no _seed_ is passed. If _times_ is passed, `iterate` instead stops after its first _times_ elements, such that `func` is called `times - 1` times.
 
-`iterate` is the idiomatic way to write a loop that repeatedly updates some state without reassigning any variables: write the update as a function from one state to the next, then take what you need from `iterate` with [iterator slicing](#iterator-slicing), [`takewhile`](#takewhile)/[`dropwhile`](#dropwhile), or Coconut's other iterator built-ins (see the examples below). Since `iterate` is infinite unless _times_ is passed, make sure to only consume as much of it as you need (e.g. `iterate(func, x)$[:n] |> list`, not `iterate(func, x) |> list`).
+`iterate` is the idiomatic way to write a loop that repeatedly updates some state without reassigning any variables: write the update as a function from one state to the next, then take what you need from `iterate` with [iterator slicing](#iterator-slicing), [`takewhile`](#takewhile)/[`dropwhile`](#dropwhile), or Coconut's other iterator built-ins (see the examples below). Since `iterate` is infinite unless _times_ is passed, make sure to only consume as much of it as you need (e.g. `iterate(func, seed)$[:n] |> list`, not `iterate(func, seed) |> list`).
 
 `iterate` objects are lazy, computing each element only once it's needed, and support:
-- iterating over them multiple times, with each iteration starting over from _x_ (so _func_ should be pure, since it will be called again each time),
-- efficient indexing and slicing, including [iterator slicing](#iterator-slicing): `iterate(func, x)$[n]` just applies `func` to `x` `n` times without storing anything, and slices are lazy and can be iterated over multiple times,
-- [`fmap`](#fmap), `repr`, pickling, `copy`, `in`, `.index()`, and `func`/`x`/`times` attributes,
+- iterating over them multiple times, with each iteration starting over from _seed_ (so _func_ should be pure, since it will be called again each time),
+- efficient indexing and slicing, including [iterator slicing](#iterator-slicing): `iterate(func, seed)$[n]` just applies `func` to `seed` `n` times without storing anything, and slices are lazy and can be iterated over multiple times,
+- [`fmap`](#fmap), `repr`, pickling, `copy`, `in`, `.index()`, and `func`/`seed`/`times` attributes,
 - if _times_ is passed, `len`, `.count()`, `reversed` (which, like slicing with a negative step, has to store the elements it reverses), and negative indices.
 
 Additionally, since they can be iterated over multiple times, [`reiterable`](#reiterable) and [`tee`](#tee) return `iterate` objects unchanged.
 
-Iterating over `iterate(func, x)` takes time proportional to the number of elements produced. Note that this is not true of the naive recursive definition `def iterate(func, x) = (x,) :: iterate(func, func(x))`, which builds up a chain of nested iterators that makes reaching the _n_th element take time proportional to _n_², such that, for example, it takes seconds just to get to the 20,000th element.
+Iterating over `iterate(func, seed)` takes time proportional to the number of elements produced. Note that this is not true of the naive recursive definition `def iterate(func, seed) = (seed,) :: iterate(func, func(seed))`, which builds up a chain of nested iterators that makes reaching the _n_th element take time proportional to _n_², such that, for example, it takes seconds just to get to the 20,000th element.
 
 ##### Example
 
