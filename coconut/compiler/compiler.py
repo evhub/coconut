@@ -230,6 +230,7 @@ from coconut.compiler.util import (
     isolated_packrat_cache,
     anchor_col,
     ExceptionNode,
+    LaterExceptionNode,
     ComputationNode,
     StartOfStrGrammar,
     MatchAny,
@@ -293,6 +294,7 @@ from coconut.compiler.util import (
     move_endpt_before_comments,
     handle_and_manage,
     manage,
+    final,
     current_alternatives,
     are_alternatives,
     sub_all,
@@ -818,6 +820,7 @@ class Compiler(Grammar, CompilerSettings):
         self.add_code_before_ignore_names = {}
         self.remaining_original = None
         self.shown_warnings = set()
+        self.stmt_warnings = None
         self.deferred_errs = {}
         if not keep_state:
             self.computation_graph_caches = defaultdict(staledict)
@@ -839,6 +842,7 @@ class Compiler(Grammar, CompilerSettings):
         num_lines, self.num_lines = self.num_lines, 0
         remaining_original, self.remaining_original = self.remaining_original, None
         shown_warnings, self.shown_warnings = self.shown_warnings, set()
+        stmt_warnings, self.stmt_warnings = self.stmt_warnings, None
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
         try:
@@ -859,6 +863,7 @@ class Compiler(Grammar, CompilerSettings):
             self.num_lines = num_lines
             self.remaining_original = remaining_original
             self.shown_warnings = shown_warnings
+            self.stmt_warnings = stmt_warnings
             self.deferred_errs = deferred_errs
             self.parsing_context = parsing_context
 
@@ -1008,6 +1013,9 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("where_stmt_manage"),
             include_in_packrat_context=False,
         )
+
+        # the warnings for a statement are only shown once it's been evaluated without errors
+        cls.stmt <<= final(cls.stmt_ref, manager=cls.method("stmt_warnings_manage"))
 
         # the start of a statement that can't be parsed is only handled for its syntax errors
         cls.unparsed_stmt_start <<= manage(
@@ -1447,7 +1455,11 @@ class Compiler(Grammar, CompilerSettings):
         """
         key = (message, loc)
         if key not in self.shown_warnings:
-            logger.warn_err(self.make_err(CoconutSyntaxWarning, message, original, loc, **kwargs))
+            warning = self.make_err(CoconutSyntaxWarning, message, original, loc, **kwargs)
+            if self.stmt_warnings is None:
+                logger.warn_err(warning)
+            else:
+                self.stmt_warnings.append(warning)
             self.shown_warnings.add(key)
 
     def get_comment_at(self, original, loc):
@@ -1655,7 +1667,7 @@ class Compiler(Grammar, CompilerSettings):
         if err is None:
             err = self.deferred_errs[key] = self.make_err(errtype, message, original, loc, **kwargs)
         if USE_COMPUTATION_GRAPH:
-            return ExceptionNode(lambda: err)
+            return LaterExceptionNode(lambda: err)
         else:
             return self.wrap_error(lambda: err)
 
@@ -9867,6 +9879,27 @@ else:
             },
         }):
             yield
+
+    @contextmanager
+    def stmt_warnings_manage(self, original, loc, tokens):
+        """Manage the final evaluation of a statement such that the warnings from handling it are only shown if
+        it doesn't turn out to have a syntax error in it (as in 'xs[0] = .a[0 1]' with --pure, where the mutation
+        is found before the missing comma), since a statement with a syntax error in it just gets that error.
+
+        (The warnings of the statements in a statement's body are shown when those statements are evaluated.)"""
+        shown_warnings = self.shown_warnings.copy()
+        stmt_warnings, self.stmt_warnings = self.stmt_warnings, []
+        try:
+            yield
+        except CoconutException:
+            # (a warning that doesn't get shown here shouldn't count as shown)
+            self.shown_warnings = shown_warnings
+            raise
+        else:
+            for warning in self.stmt_warnings:
+                logger.warn_err(warning)
+        finally:
+            self.stmt_warnings = stmt_warnings
 
     @contextmanager
     def unparsed_stmt_start_manage(self, original, loc, item):

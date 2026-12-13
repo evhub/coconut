@@ -2260,6 +2260,8 @@ line 6''')
     handled_start_codes = (
         ("xs = [1]\nxs[0] = y ? 1 : 2\n", "use 'a if cond else b' instead of 'cond ? a : b'"),
         ("xs = [1]\nxs[0] = .a[0 1].b\n", "expected ',' or an operator between '0' and '1'"),
+        ("xs = [1]\nxs[0] = .a[0 1]\n", "expected ',' or an operator between '0' and '1'"),
+        ("xs = [1]\nxs[0] = a[0 1]\n", "expected ',' or an operator between '0' and '1'"),
         ("def f(xs, x) = xs.append(x) ?: 0\n", "use '??' instead of '?:'"),
         ("def f(xs, x) =\n    y = xs.a ? 1 : 2\n    y\n", "use 'a if cond else b' instead of 'cond ? a : b'"),
     )

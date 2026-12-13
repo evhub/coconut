@@ -159,17 +159,25 @@ indexable_evaluated_tokens_types = (ParseResults, list, tuple)
 def evaluate_all_tokens(all_tokens, expand_inner=True, **kwargs):
     """Recursively evaluate all the tokens in all_tokens."""
     all_evaluated_toks = []
+    later_exc_node = None
     for toks in all_tokens:
         evaluated_toks = evaluate_tokens(toks, **kwargs)
         # if we're a final parse, ExceptionNodes will just be raised, but otherwise, if we see any, we need to
         #  short-circuit the computation and return them, since they imply this parse contains invalid syntax
         if isinstance(evaluated_toks, ExceptionNode):
+            # (except that the rest still gets evaluated after an error that a syntax error in it should win over)
+            if isinstance(evaluated_toks, LaterExceptionNode):
+                if later_exc_node is None:
+                    later_exc_node = evaluated_toks
+                continue
             return None, evaluated_toks
         elif expand_inner and isinstance(evaluated_toks, MergeNode):
             all_evaluated_toks = ParseResults(all_evaluated_toks)
             all_evaluated_toks += evaluated_toks  # use += to avoid an unnecessary copy
         else:
             all_evaluated_toks.append(evaluated_toks)
+    if later_exc_node is not None:
+        return None, later_exc_node
     return all_evaluated_toks, None
 
 
@@ -520,6 +528,13 @@ class ExceptionNode(object):
         raise self.exception_maker()
 
 
+class LaterExceptionNode(ExceptionNode):
+    """An ExceptionNode for an error that isn't a syntax error, such as those of --pure, which a syntax error in
+    the same statement should be reported instead of: what comes after it still gets evaluated, so that any syntax
+    error found by handling it is raised first."""
+    __slots__ = ()
+
+
 class CombineToNode(Combine, pickleable_obj):
     """Modified Combine to work with the computation graph."""
     __slots__ = ()
@@ -635,10 +650,30 @@ def final_evaluate_tokens(tokens):
 final_evaluate_tokens.enabled = True
 
 
-def final(item):
-    """Collapse the computation graph upon parsing the given item."""
+def final(item, manager=None):
+    """Collapse the computation graph upon parsing the given item (inside manager(original, loc, tokens) if given)."""
     # evaluate_tokens expects a computation graph, so we just call add_action directly
-    return add_action(trace(item), final_evaluate_tokens)
+    if manager is None:
+        return add_action(trace(item), final_evaluate_tokens)
+    return add_action(trace(item), ManagedFinalEvaluator(manager))
+
+
+class ManagedFinalEvaluator(pickleable_obj):
+    """A parse action that does final_evaluate_tokens inside of manager(original, loc, tokens) (see final)."""
+    __slots__ = ("manager",)
+
+    def __init__(self, manager):
+        self.manager = manager
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.manager,))
+
+    def __call__(self, original, loc, tokens):
+        if not final_evaluate_tokens.enabled:  # handled by cached_parse
+            return tokens
+        with self.manager(original, loc, tokens):
+            return final_evaluate_tokens(tokens)
 
 
 def defer(item):

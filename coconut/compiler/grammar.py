@@ -3556,7 +3556,7 @@ class Grammar(object):
         unparsed_stmt_start_ref = unsafe_simple_stmt_item
 
         anything_stmt = Forward()
-        stmt <<= final(
+        stmt_ref = (
             compound_stmt
             | simple_stmt  # includes destructuring
             | cases_stmt  # must be after destructuring due to ambiguity
