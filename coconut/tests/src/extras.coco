@@ -2169,14 +2169,20 @@ line 6''')
         ("def f(x):\n    match x:\n        case (a, a):\n            return a\n", "a"),
         ("def f(x):\n    match x:\n        case ((a, 1) | (1, a), a):\n            return a\n", "a"),
         ("def f(x):\n    match x:\n        case (a, _) and (_, a):\n            return a\n", "a"),
-        # (by an assignment expression, even one in a pattern or a guard)
-        ("def f(x):\n    match x:\n        case [a] if (n := a):\n            return n\n        case (a, _) if (n := a):\n            return n\n", "n"),
-        ("def f(x):\n    match x:\n        case (n := len) -> 1:\n            return n\n        case (n := str) -> '':\n            return n\n", "n"),
         # (in different branches of an if)
         ("def f(c):\n    if c:\n        a = 1\n    else:\n        a = 2\n    return a\n", "a"),
         ("def f(c, x):\n    if c:\n        match x:\n            case [a]:\n                return a\n    else:\n        match x:\n            case [a]:\n                return a\n", "a"),
     ):
         assert_raises(-> parse(reassigning_code), CoconutStyleError, err_has=f"disallowed reassignment of variable '{reassigned}'")
+    # (by an assignment expression, even one in a pattern or a guard; these
+    #  need --target 3.8, which the sys target isn't when running on Python 2)
+    setup(line_numbers=False, strict=True, pure=True, target="3.8")
+    for reassigning_code in (
+        "def f(x):\n    match x:\n        case [a] if (n := a):\n            return n\n        case (a, _) if (n := a):\n            return n\n",
+        "def f(x):\n    match x:\n        case (n := len) -> 1:\n            return n\n        case (n := str) -> '':\n            return n\n",
+    ):
+        assert_raises(-> parse(reassigning_code), CoconutStyleError, err_has="disallowed reassignment of variable 'n'")
+    setup(line_numbers=False, strict=True, pure=True, target="sys")
     # mutation is disallowed in pure mode
     assert_raises(-> parse(d"""
     xs = [1]

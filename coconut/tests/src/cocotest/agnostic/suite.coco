@@ -772,7 +772,7 @@ def suite_test_part_3() -> bool:
     # at runtime, recursive just returns what it's given
     assert recursive(ident) is ident
     assert pickle_round_trip(recursive) is recursive
-    assert "tail recursion elimination" in recursive.__doc__
+    assert recursive.__doc__ is not None and "tail recursion elimination" in recursive.__doc__
     assert rec_dynamic is rec_not_tail and rec_dynamic(10) == 10
     assert methtest3.sum_to(methtest3_sub(), 10) == ("sub", 9, 10)
     assert reqs(lazy_client)$[:10] |> list == range(10) |> list == reqs(lazy_client_)$[:10] |> list
