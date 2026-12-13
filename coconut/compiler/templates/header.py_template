@@ -286,7 +286,12 @@ class _coconut_baseclass{object}:
     def __reduce_ex__(self, _):
         return self.__reduce__()
     def __eq__(self, other):
-        return self.__class__ is other.__class__ and self.__reduce__() == other.__reduce__()
+        if self.__class__ is not other.__class__:
+            return False
+        try:
+            return self.__reduce__() == other.__reduce__()
+        except _coconut.Exception:{COMMENT.things_that_cant_be_compared_like_two_numpy_arrays_just_arent_equal}
+            return False
     def __hash__(self):
         reduced = self.__reduce__()
         try:

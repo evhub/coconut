@@ -2989,6 +2989,18 @@ def test_numpy() -> bool:
     C = np.array([19, 22;; 43, 50])
 
     assert isinstance(np.array([1, 2]) |> fmap$(.+1), np.ndarray)
+    # (functions and iterators that hold arrays can be hashed and compared, where comparing two different
+    #  arrays raises an error rather than giving a bool, so they're only equal when it's the same array)
+    add_A, add_B = (. + A), (. + B)
+    assert add_A == (. + A) != add_B and hash(add_A) == hash((. + A))
+    assert add_A != (. + np.array([1, 2;; 3, 4]))
+    assert len({add_A, add_B, (. + A)}) == 2 and {add_A: 1, add_B: 2}[add_B] == 2
+    assert (.x = A) == (.x = A) != (.x = B) and len({(.x = A), (.x = B)}) == 2
+    assert const(A) != const(B) and (add_A ..> add_B) != (add_A ..> add_A)
+    assert map(ident, A) == map(ident, A) != map(ident, B) and len({map(ident, A), map(ident, B)}) == 2
+    @memoize()
+    def call_on_1(func) = func(1)
+    assert np.all(call_on_1(add_A) == A + 1) and np.all(call_on_1(add_B) == B + 1)
     assert np.all(fmap(-> _ + 1, np.arange(3)) == np.array([1, 2, 3]))  # type: ignore
     assert np.array([1, 2;; 3, 4]).shape == (2, 2)
     assert [

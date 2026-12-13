@@ -1843,6 +1843,19 @@ cd' == b"abcd"
     @memoize()
     def call_on_1(func) = func(1)
     assert call_on_1((. in [1, 2])) is True and call_on_1(const([1]) ..> (. + [2])) == [1, 2]
+    # (and comparing them never raises either: if what they hold can't be compared, they're just not equal)
+    class CantCompare:
+        def __eq__(self, other):
+            raise ValueError("ambiguous")
+    cant_1, cant_2 = CantCompare(), CantCompare()
+    assert (. + cant_1) == (. + cant_1) != (. + cant_2)
+    assert (.x = cant_1) == (.x = cant_1) != (.x = cant_2)
+    assert const(cant_1) == const(cant_1) != const(cant_2)
+    assert ident$(?, cant_1) ..> const(cant_1) != ident$(?, cant_2) ..> const(cant_1)
+    assert zip([cant_1], [1]) == zip([cant_1], [1]) != zip([cant_2], [1])
+    assert len({(. + cant_1), (. + cant_2), (. + cant_1)}) == 2
+    assert {(.x = cant_1): 1, (.x = cant_2): 2}[(.x = cant_2)] == 2
+    assert call_on_1(const(cant_1)) is cant_1 and call_on_1(const(cant_2)) is cant_2
     # (compositions starting with a class can be compared and pickled)
     assert (range ..> tuple) == (range ..> tuple)
     assert pickle.loads(pickle.dumps(range ..> tuple))(2) == (0, 1)
