@@ -1750,6 +1750,10 @@ class Grammar(object):
         typedef_trailer = Forward()
         typedef_or_expr = Forward()
 
+        # what comes after the operator of a left operator section, as in (x |> .): the operand before
+        #  such an operator ends there, even where it otherwise couldn't end right before that operator
+        section_end = dot + rparen
+
         simple_trailer = any_of(
             condense(dot + unsafe_name),
             condense(lbrack + subscriptlist + rbrack),
@@ -1758,7 +1762,7 @@ class Grammar(object):
         call_trailer = (
             function_call
             | invalid_syntax(dollar + questionmark, "'?' must come before '$' in None-coalescing partial application")
-            | Group(dollar + ~lparen + ~lbrack)  # keep $ for item_handle
+            | Group(dollar + ~lparen + ~lbrack + ~section_end)  # keep $ for item_handle
         )
         known_trailer = typedef_trailer | (
             Group(condense(dollar + lbrack) + subscriptgroup + rbrack.suppress())  # $[
@@ -2041,14 +2045,15 @@ class Grammar(object):
             use_adaptive=False,
         )
         comp_pipe_item = Forward()
+        # (the ~section_ends are what let a left operator section's operand end before its operator, as in (f ..> .))
         comp_pipe_item_ref = (
-            OneOrMore(none_coalesce_expr + comp_pipe_op) + (
+            OneOrMore(none_coalesce_expr + comp_pipe_op + ~section_end) + (
                 # lambdef must come first
                 lambdef | none_coalesce_expr
             )
         )
         comp_pipe_expr = (
-            none_coalesce_expr + ~comp_pipe_op
+            none_coalesce_expr + ~(comp_pipe_op + ~section_end)
             | comp_pipe_item
         )
 
@@ -2069,22 +2074,25 @@ class Grammar(object):
         )
         pipe_namedexpr_partial = lparen.suppress() + setname + (colon_eq + dot + rparen).suppress()
 
+        # (the ~section_end is what lets a left operator section's operand end before its operator, as in (x |> f |> .))
+        pipe_item_op = pipe_op + ~section_end
+
         # make sure to keep these three definitions in sync
         pipe_item = (
             # we need the pipe_op since any of the atoms could otherwise be the start of an expression
-            labeled_group(keyword("await"), "await") + pipe_op
-            | labeled_group(partial_atom_tokens, "partial") + pipe_op
+            labeled_group(keyword("await"), "await") + pipe_item_op
+            | labeled_group(partial_atom_tokens, "partial") + pipe_item_op
             # itemgetter must come before attrgetter
-            | labeled_group(itemgetter_atom_tokens, "itemgetter") + pipe_op
-            | labeled_group(attrgetter_atom_tokens, "attrgetter") + pipe_op
-            | labeled_group(paren_itemgetter_atom_tokens, "paren itemgetter") + pipe_op
-            | labeled_group(paren_attrgetter_atom_tokens, "paren attrgetter") + pipe_op
-            | labeled_group(partial_op_atom_tokens, "op partial") + pipe_op
-            | labeled_group(update_section_atom_tokens, "update") + pipe_op
-            | labeled_group(partial_arr_concat_tokens, "arr concat partial") + pipe_op
-            | labeled_group(pipe_namedexpr_partial, "namedexpr") + pipe_op
+            | labeled_group(itemgetter_atom_tokens, "itemgetter") + pipe_item_op
+            | labeled_group(attrgetter_atom_tokens, "attrgetter") + pipe_item_op
+            | labeled_group(paren_itemgetter_atom_tokens, "paren itemgetter") + pipe_item_op
+            | labeled_group(paren_attrgetter_atom_tokens, "paren attrgetter") + pipe_item_op
+            | labeled_group(partial_op_atom_tokens, "op partial") + pipe_item_op
+            | labeled_group(update_section_atom_tokens, "update") + pipe_item_op
+            | labeled_group(partial_arr_concat_tokens, "arr concat partial") + pipe_item_op
+            | labeled_group(pipe_namedexpr_partial, "namedexpr") + pipe_item_op
             # expr must come at end
-            | labeled_group(comp_pipe_expr, "expr") + pipe_op
+            | labeled_group(comp_pipe_expr, "expr") + pipe_item_op
         )
         pipe_augassign_item = (
             # should match pipe_item but with pipe_op -> end_simple_stmt_item and no expr
@@ -2121,7 +2129,7 @@ class Grammar(object):
         normal_pipe_expr = Forward()
         normal_pipe_expr_tokens = OneOrMore(pipe_item) + last_pipe_item
         pipe_expr = (
-            comp_pipe_expr + ~pipe_op
+            comp_pipe_expr + ~pipe_item_op
             | normal_pipe_expr
         )
 
