@@ -1574,11 +1574,13 @@ def primary_test_2_part_5() -> bool:
     def map_options(parallel_map) = (parallel_map.chunksize, parallel_map.strict, parallel_map.stream, parallel_map.ordered)
     del calls_in_this_process[:]
     for map_func in (process_map, thread_map):
-        with_options = map_func(scale_add, [1, 2, 3], [4, 5, 6], chunksize=2, strict=True, stream=True, ordered=False)
+        # (tuples, so that a pickled copy is equal too: lists that aren't the same list never are)
+        with_options = map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False)
         for same_kind in (copy(with_options), with_options[1:], with_options$[:2], reversed(with_options), fmap(str, with_options), pickle.loads(pickle.dumps(with_options))):
             assert same_kind `isinstance` map_func
             assert map_options(same_kind) == (2, True, True, False)
         assert copy(with_options) == with_options == pickle.loads(pickle.dumps(with_options))
+        assert map_func(scale_add, [1, 2, 3], chunksize=2) != map_func(scale_add, [1, 2, 3], chunksize=2)
         with map_func.multiple_sequential_calls(max_workers=2):
             assert with_options[1:] |> sorted == [25, 36] == with_options$[1:] |> sorted
             assert reversed(with_options) |> sorted == [14, 25, 36] == copy(with_options) |> sorted
