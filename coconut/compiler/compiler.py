@@ -302,7 +302,7 @@ from coconut.compiler.util import (
     final,
     current_alternatives,
     are_alternatives,
-    sub_all,
+    rename_names,
     same_line,
     is_same_bracket_level,
     has_nested_async_comp,
@@ -783,6 +783,8 @@ class Compiler(Grammar, CompilerSettings):
         self.refs = []
         # the compiled expressions of the f-strings that are compiled to f-strings, by the reference to their string (see unhide_code)
         self.f_str_exprs = {}
+        # and the parts of their strings around those expressions (see rename_where_names)
+        self.f_str_parts = {}
         self.skips = []
         self.docstring = ""
         # need to keep temp_var_counts in interpreter to avoid overwriting typevars
@@ -1607,7 +1609,9 @@ class Compiler(Grammar, CompilerSettings):
     def wrap_compiled_f_str(self, strchar, string_parts, compiled_exprs):
         """Wrap the text of a format string that is compiled to one, keeping track of its compiled expressions."""
         wrapped = self.wrap_str(interleaved_join(string_parts, compiled_exprs), strchar)
-        self.f_str_exprs[wrapped[len(strwrapper):-len(unwrapper)]] = compiled_exprs
+        index = wrapped[len(strwrapper):-len(unwrapper)]
+        self.f_str_exprs[index] = compiled_exprs
+        self.f_str_parts[index] = string_parts
         return wrapped
 
     hidden_code_regex = compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|\\\\?)([0-9]+)" + re.escape(unwrapper))
@@ -10670,10 +10674,6 @@ else:
         if not where_assigns:
             return out
 
-        name_regexes = {
-            name: compile_regex(r"\b" + name + r"\b")
-            for name in where_assigns
-        }
         name_replacements = {
             name: self.get_temp_var(("where", name), loc)
             for name in where_assigns
@@ -10688,12 +10688,46 @@ else:
         while early_passthrough_wrapper in out:
             out = self.base_passthrough_repl(out, wrap_char=early_passthrough_wrapper)
 
-        out = sub_all(out, name_regexes, name_replacements)
+        out = self.rename_where_names(out, name_replacements)
 
         # keep the final newline outside of the passthrough so that the next statement
         #  starts on its own line (otherwise e.g. a following function definition breaks)
         internal_assert(out.endswith("\n"), "invalid where statement output", out)
         return self.wrap_passthrough(out[:-1], early=True) + "\n"
+
+    def rename_where_names(self, code, renames):
+        """Rename the names of a where statement in its compiled code (see rename_names), including in the
+        expressions of the f-strings in it, which the code only refers to."""
+        out = []
+        last_end = 0
+        for marker in self.hidden_code_regex.finditer(code):
+            wrap_char, index = marker.groups()
+            if wrap_char == strwrapper:
+                # an f-string compiled to an f-string (3.12+)
+                if index not in self.f_str_exprs:
+                    continue
+                exprs = self.f_str_exprs[index]
+                new_exprs = [self.rename_where_names(expr, renames) for expr in exprs]
+                if new_exprs == exprs:
+                    continue
+                _, strchar = self.get_ref("str", index)
+                new_marker = self.wrap_compiled_f_str(strchar, self.f_str_parts[index], new_exprs)
+            elif wrap_char == "\\" and self.format_arg_regex.search(code, 0, marker.start()):
+                # an expression of an f-string compiled to a format call
+                text = self.get_ref("passthrough", index)
+                internal_assert(not isinstance(text, tuple), "f-string expressions don't need reindenting", text)
+                new_text = self.rename_where_names(text, renames)
+                if new_text == text:
+                    continue
+                new_marker = self.wrap_passthrough(new_text)
+            else:
+                continue
+            out.append(code[last_end:marker.start()])
+            out.append(new_marker)
+            last_end = marker.end()
+        out.append(code[last_end:])
+        # (references are only numbers, so renaming after replacing them is fine)
+        return rename_names("".join(out), renames)
 
     def block_where_stmt_handle(self, original, loc, tokens):
         """Process block where statements (<lhs> = where: <stmts> <result expr>)."""

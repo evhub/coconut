@@ -501,6 +501,22 @@ def primary_test_2_part_2() -> bool:
         b = c where:
             c = a + 1
     assert uses_outer_where() == 3
+    # where statements only rename their names where they're used as names: not attributes, keyword argument
+    #  names, or strings (but they do in the expressions of f-strings, and in parameters along with their uses)
+    class HasItems:
+        items = 5
+    def where_attrs(d, o) = (list(items), items, o.items, getattr(o, "items")) where:
+        items = d.items()
+    assert where_attrs({"a": 1}, HasItems()) == ([("a", 1)], d{"a": 1}.items(), 5, 5)
+    def where_kwargs() = (dict(sep=sep), "-".join(sep * 2 for _ in range(1)), lambda_sep(1), [sep_default()]) where:
+        sep = "|"
+        lambda_sep = (a, sep=sep) => sep
+        def sep_default(sep=sep) = sep * 2
+    assert where_kwargs() == ({"sep": "|"}, "||", "|", ["||"])
+    def where_f_strings(o) = (f"{sep}{sep!s}{o.items}", f"{sep:>{width}}") where:
+        sep = "|"
+        width = 3
+    assert where_f_strings(HasItems()) == ("||5", "  |")
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)
