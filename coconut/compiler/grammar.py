@@ -119,7 +119,6 @@ from coconut.compiler.util import (
     any_char,
     any_len_perm,
     any_len_perm_at_least_one,
-    boundary,
     compile_regex,
     always_match,
     caseless_literal,
@@ -3799,12 +3798,6 @@ class Grammar(object):
             - lparen.suppress()
             - parameters_tokens
             - rparen.suppress()
-        )
-
-        stores_scope = boundary + (
-            keyword("lambda")
-            # match comprehensions but not for loops
-            | ~indent + ~dedent + any_char + keyword("for") + unsafe_name + keyword("in")
         )
 
         just_a_string = StartOfStrGrammar(string_atom + end_marker)

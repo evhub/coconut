@@ -3524,7 +3524,7 @@ When the `--no-tco` flag is disabled, Coconut will attempt to do all types of ta
 
 #### Tail Recursion Elimination and Python lambdas
 
-Coconut does not perform tail recursion elimination in functions that utilize lambdas or inner functions. This is because of the way that Python handles lambdas.
+Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, or inner function in the same function (or on the same line as one). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions, which are evaluated right away, don't get in the way. This is because of the way that Python handles lambdas.
 
 Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
 
@@ -3538,7 +3538,7 @@ x = 2         # Directly alter the values in the namespace enclosing foo
 print(foo())  # 2 (!)
 ```
 
-Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on any function with a lambda or inner function.
+Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on anything that comes after a lambda, generator expression, or inner function.
 
 
 ### Assignment Functions

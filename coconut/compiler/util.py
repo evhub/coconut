@@ -133,6 +133,7 @@ from coconut.constants import (
     keep_if_unchanged_parse_name_prefix,
     incremental_use_hybrid,
     test_computation_graph_pickling,
+    gen_expr_consuming_builtins,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -2259,6 +2260,77 @@ def split_tail_ternary(inputstr):
             return conds_and_vals, inputstr
         else:
             return None
+
+
+# (the brackets and keywords that decide whether a line of compiled code stores its scope)
+stores_scope_token_regex = compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
+# what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
+#  (including a built-in in parentheses, which is what piping into it compiles to, and the calls that set and dict
+#  comprehensions compile to on targets that need them)
+gen_expr_consumer_regex = compile_regex(
+    r"(?:(?<![\w.])(?:_coconut\.)?(?:" + "|".join(gen_expr_consuming_builtins) + r")"
+    + r"|(?<![\w.)\]}])\((?:" + "|".join(gen_expr_consuming_builtins) + r")\)"
+    + r"|(?<![\w.])_coconut_multiset"
+    + r"|(?<![\w.])_coconut_mk_dict\(_coconut\.iter"
+    + r"|\.join)[ \t]*$",
+    options=re.U,
+)
+
+
+def stores_scope(line):
+    """Determine whether the given line of compiled code has anything in it that keeps a reference to the scope
+    it's in to use later: a lambda, or a generator expression that isn't used up right away by the call it's in,
+    as in 'sum(x for x in xs)' (list, set, and dict comprehensions are run right away too, so they don't count,
+    and neither do for loops)."""
+    open_groups = []
+    gen_exprs = []
+    for match in stores_scope_token_regex.finditer(line):
+        token = match.group()
+        if token == "lambda":
+            return True
+        elif token in open_chars:
+            open_groups.append({
+                "open": token,
+                "start": match.start(),
+                "has_for": False,
+                "parent": open_groups[-1] if open_groups else None,
+            })
+        elif token in close_chars:
+            if open_groups:
+                open_groups.pop()
+        # (a for that isn't in any brackets is a for loop's)
+        elif open_groups:
+            group = open_groups[-1]
+            if group["open"] == "(" and not group["has_for"]:
+                gen_exprs.append(group)
+            group["has_for"] = True
+    for gen_expr in gen_exprs:
+        before = line[:gen_expr["start"]]
+        # the only argument of a call that uses it up, as in 'sum(x for x in xs)'
+        if gen_expr_consumer_regex.search(before):
+            continue
+        # a positional argument of one, as in 'max((x for x in xs), default=0)'
+        call = gen_expr["parent"]
+        if (
+            call is not None
+            and call["open"] == "("
+            and not call["has_for"]
+            and before.rstrip().endswith(("(", ","))
+            and gen_expr_consumer_regex.search(line[:call["start"]])
+        ):
+            continue
+        return True
+    return False
+
+
+def is_plain_positional_args(args, num_args):
+    """Determine whether the given (compiled) arguments of a call are just num_args positional arguments,
+    with no keyword or starred arguments."""
+    arg_list = [arg for arg in split_at_top_level(args, ",")[0] if arg.strip()]
+    return len(arg_list) == num_args and not any(
+        arg.lstrip().startswith("*") or find_top_level_assign(arg) != -1
+        for arg in arg_list
+    )
 
 
 def is_lambda_expr(inputstr):

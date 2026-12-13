@@ -559,6 +559,32 @@ class methtest3:
 class methtest3_sub(methtest3):
     def sum_to(self, n, acc=0) = ("sub", n, acc)
 
+# tail calls with keyword and starred arguments
+def tre_swap(a, b, n):
+    if n <= 0:
+        return (a, b)
+    return tre_swap(b=a, a=b, n=n - 1)
+def tre_star(a, b, n):
+    if n <= 0:
+        return (a, b)
+    args = (b, a, n - 1)
+    return tre_star(*args)
+def tre_dubstar(a, b, n) = (a, b) if n <= 0 else tre_dubstar(**{"a": b, "b": a, "n": n - 1})
+class tre_swapper:
+    def swap(self, a, b, n) = (a, b) if n <= 0 else self.swap(b=a, a=b, n=n - 1)
+
+# generator expressions go on using the function's variables, so tail calls after them can't reuse those
+def tre_gen_exprs(num, gens=()):
+    if num == 0:
+        return gens
+    gen = (num * mult for mult, _ in [(1, None)])
+    return tre_gen_exprs(num - 1, gens + (gen,))
+def tre_list_comps(num, lists=()):
+    if num == 0:
+        return lists
+    nums = [num * mult for mult, _ in [(1, None)]]
+    return tre_list_comps(num - 1, lists + (nums,))
+
 # (count_calls_func is itself tail call optimized, so tail calls to it have to run it, not what it wraps)
 counted_calls: typing.List[tuple] = []  # (typing.List since list[tuple] fails at runtime below 3.9 with --no-wrap)
 def count_calls(func):

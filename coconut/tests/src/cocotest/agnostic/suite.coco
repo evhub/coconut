@@ -741,6 +741,10 @@ def suite_test_part_3() -> bool:
     assert ternary_not_tail(2) == (2, 3) and callable(ternary_not_tail(None)) and ternary_not_tail(0) == () and ternary_not_tail(-1) == 1
     # when self.method isn't the method being run, the tail call calls whatever it is
     assert methtest3_sub().sum_to(10) == ("sub", 10, 0)
+    assert tre_swap(1, 2, 20001) == (2, 1) == tre_star(1, 2, 20001)
+    assert tre_dubstar(1, 2, 20001) == (2, 1) == tre_swapper().swap(1, 2, 20001)
+    assert tre_gen_exprs(3) |> map$(list) |> list == [[3], [2], [1]]
+    assert tre_list_comps(20000)[:2] == ([20000], [19999])
     assert methtest3.sum_to(methtest3_sub(), 10) == ("sub", 9, 10)
     assert reqs(lazy_client)$[:10] |> list == range(10) |> list == reqs(lazy_client_)$[:10] |> list
     class T(clsA, clsB, *(clsC, clsD), metaclass=Meta, e=5)  # type: ignore

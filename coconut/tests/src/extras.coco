@@ -2472,6 +2472,52 @@ line 6''')
         assert "_coconut_tail_call" not in parse(builtin_tail_call, "block"), builtin_tail_call
     for tail_call in ("def f(x) = getattr(x, 'g')(1)", "def f(x) = type(x)(1)", "def f(x) = str_of(x)", "def f(x) = (list)(x)(1)"):
         assert "_coconut_tail_call" in parse(tail_call, "block"), tail_call
+    # tail recursion elimination rebinds a function's arguments directly when a tail call just passes all of them by position,
+    #  and otherwise (keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError)
+    #  binds them the way the function does
+    tre_plain_out = parse("def f(a, b):\n    return f(b, a + 1)\n", "block")
+    assert "(a, b,) = (b, a + 1,)" in tre_plain_out and "_coconut_mock" not in tre_plain_out, tre_plain_out
+    for tre_args in ("b=a, a=b", "*a", "**a", "a", "a, b, a", "a, *b"):
+        tre_mock_out = parse("def f(a, b):\n    return f(" + tre_args + ")\n", "block")
+        assert "(a, b,) = _coconut_mock_0(" + tre_args + ")" in tre_mock_out, tre_mock_out
+        assert "def _coconut_mock_0(a, b):" in tre_mock_out, tre_mock_out
+    tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
+    assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
+    assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
+    # lambdas and generator expressions go on using a function's variables, so tail calls after one aren't turned into a loop,
+    #  but list, set, and dict comprehensions are done with them by then, and so are generator expressions that
+    #  built-ins like sum use up
+    for stores_scope in (
+        "(num * val for val in vals)",
+        "(num * val for val, _ in vals)",
+        "[(val for val in vals)]",
+        "{val: (num for _ in val) for val in vals}",
+        "map(g, (val for val in vals))",
+        "g(val for val in vals)",
+        "vals.sum(val for val in vals)",
+        "tuple((num for _ in val) for val in vals)",
+        "max(vals, key=(val for val in vals))",
+        "g(sum)(val for val in vals)",
+        "lambda: num",
+        "[lambda: val for val in vals]",
+    ):
+        assert "continue" not in parse("def f(num, vals):\n    x = " + stores_scope + "\n    return f(num - 1, x)\n", "block"), stores_scope
+    for runs_right_away in (
+        "[num * val for val in vals]",
+        "{val: num for val, _ in vals}",
+        "{num * val for val in vals}",
+        "f{num * val for val in vals}",
+        "m{num * val for val in vals}",
+        "(vals, [val for val in vals])",
+        "sum(num * val for val, _ in vals)",
+        "max((num * val for val in vals), default=0)",
+        "', '.join(str(val) for val in vals)",
+        "next(val for val in vals if val > num)",
+        "(val for val in vals) |> tuple",
+        "tuple(tuple(num for _ in val) for val in vals)",
+    ):
+        assert "continue" in parse("def f(num, vals):\n    x = " + runs_right_away + "\n    return f(num - 1, x)\n", "block"), runs_right_away
+    assert "continue" in parse("def f(num, vals):\n    for val in vals:\n        pass\n    return f(num - 1, vals)\n", "block")
     # the fields of pattern-matching data types get the types that their patterns show
     assert '_coconut.typing.NamedTuple("A", [("x", \'int\'), ("b", \'A\'), ("rest", \'_coconut.typing.Tuple[_coconut.typing.Any, ...]\')])' in parse("match data A(int(x), b `isinstance` A, *rest)", "lenient")
     assert '_coconut.collections.namedtuple("A", (\'x\', \'y\'))' in parse("match data A(x, (y, _) `isinstance` tuple or [y])", "lenient")

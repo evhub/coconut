@@ -244,6 +244,8 @@ from coconut.compiler.util import (
     paren_change,
     is_lambda_expr,
     split_tail_ternary,
+    stores_scope,
+    is_plain_positional_args,
     ind_change,
     rem_comment,
     split_comment,
@@ -3574,7 +3576,7 @@ class Compiler(Grammar, CompilerSettings):
                 return first_line, rest_of_lines
         return None, block
 
-    def tre_return_handle(self, func_name, func_args, func_store, mock_var, self_name, original, loc, tokens):
+    def tre_return_handle(self, func_name, func_args, func_store, mock_var, always_mock, self_name, original, loc, tokens):
         """Handler for tre_return_grammar."""
         args = ", ".join(tokens)
 
@@ -3597,12 +3599,15 @@ class Compiler(Grammar, CompilerSettings):
         else:
             tco_recurse = "return _coconut_tail_call(" + func_ref + (", " + args if args else "") + ")"
 
-        if not func_args or func_args == args:
+        if func_args == args:
             tre_recurse = "continue"
-        elif mock_var is None:
-            tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(args) + "\ncontinue"
+        # the arguments can only be rebound directly if they're exactly the function's positional arguments; anything else
+        #  (defaults, keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError) goes
+        #  through the mock, which binds the arguments the way the function does
+        elif always_mock or not is_plain_positional_args(args, len(func_args.split(",")) if func_args else 0):
+            tre_recurse = (tuple_str_of_str(func_args) + " = " if func_args else "") + mock_var + "(" + args + ")" + "\ncontinue"
         else:
-            tre_recurse = tuple_str_of_str(func_args) + " = " + mock_var + "(" + args + ")" + "\ncontinue"
+            tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(args) + "\ncontinue"
 
         tre_check_var = self.get_temp_var("tre_check", loc)
         return pre_check + handle_indentation(
@@ -3627,16 +3632,19 @@ else:
 
     tre_return_handle.trim_arity = False  # fixes pypy issue
 
-    def tre_return_grammar(self, func_name, func_args, func_store, mock_var=None, self_name=None):
+    def tre_return_grammar(self, func_name, func_args, func_store, mock_var, always_mock=False, self_name=None):
         """Generate grammar element that matches a string which is just a TRE return statement
-        (of a call to func_name, or of self_name.func_name if self_name is given, for methods)."""
+        (of a call to func_name, or of self_name.func_name if self_name is given, for methods).
+
+        The arguments of the call are bound with mock_var if always_mock or they aren't just the function's
+        positional arguments."""
         if self_name is None:
             self.tre_func_name <<= base_keyword(func_name).suppress()
         else:
             self.tre_func_name <<= (base_keyword(self_name) + self.dot + base_keyword(func_name)).suppress()
         return StartOfStrGrammar(attach(
             self.tre_return_base,
-            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, self_name),
+            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name),
         ))
 
     def detect_is_gen(self, raw_lines):
@@ -3742,7 +3750,7 @@ else:
 
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
-            if attempt_tre and self.cached_match_in("transform_returns", self.stores_scope, line):
+            if attempt_tre and stores_scope(base):
                 attempt_tre = False
 
             # attempt tco/tre/async universalization
@@ -4089,12 +4097,12 @@ if False:
                     tre_func_args = ", ".join(arg.strip() for arg in func_args.split(",")[1:])
                     tre_func_paramdef = ", ".join("".join(arg) for arg in func_arg_tokens[1:])
                     pos_only_args, req_args = (pos_only_args[1:], req_args) if pos_only_args else (pos_only_args, req_args[1:])
-                if tre_func_args and tre_func_args != tre_func_paramdef:
-                    mock_var = self.get_temp_var("mock", loc)
-                else:
-                    mock_var = None
+                # (the mock is only defined if a tail call ends up using it, which they all do if the arguments
+                #  can't just be rebound, i.e. if any of them has a default, is starred, or is keyword-only)
+                mock_var = self.get_temp_var("mock", loc)
+                always_mock = bool(tre_func_args) and tre_func_args != tre_func_paramdef
                 func_store = self.get_temp_var("recursive_func", loc)
-                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, tre_self_name)
+                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name)
             else:
                 mock_var = func_store = tre_return_grammar = None
 
@@ -4110,7 +4118,7 @@ if False:
 
             if tre:
                 # build mock to handle arg rebinding
-                if mock_var is None:
+                if not compile_regex(r"\b" + mock_var + r"\b").search(func_code):
                     mock_def = ""
                 else:
                     # find defaults and replace them with sentinels

@@ -673,6 +673,24 @@ untcoable_funcs = (
     r"_coconut_matches(_builder)?_[0-9]+",
 )
 
+# calls of these built-ins with a generator expression use it up before they return, so the generator expression
+#  can't go on to use its function's variables after tail recursion elimination has given them new values
+gen_expr_consuming_builtins = (
+    "all",
+    "any",
+    "dict",
+    "frozenset",
+    "list",
+    "max",
+    "min",
+    "next",
+    "reduce",
+    "set",
+    "sorted",
+    "sum",
+    "tuple",
+)
+
 # tail calls to these built-ins aren't tail call optimized, since they never return a tail call themselves, so it would
 #  only slow them down (calls of what they return, as in 'return getattr(self, name)(node)', still are)
 tco_unneeded_builtins = (
