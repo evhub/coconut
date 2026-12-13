@@ -1314,9 +1314,12 @@ Some example syntaxes for defining custom operators once declared:
 def x <op> y: ...
 def <op> x = ...
 match def (x) <op> (y): ...
+def (<op>)(x, y): ...
 (<op>) = ...
 from module import name as (<op>)
 ```
+
+The `def (<op>)(<params>)` form defines the operator's function like any other function, with the [operator function](#operator-functions) `(<op>)` for its name. It takes everything that a function definition with a normal name takes: an ordinary parameter list (with defaults, `*args`, `**kwargs`, and type annotations), a return type, [type parameters](#type-parameter-syntax) (as in `def (<op>)[T](x: T, y: T) -> T:`), decorators, an `=` for an [assignment function](#assignment-functions), and the `match`, `addpattern`, `async`, `yield`, and `copyclosure` keywords, as well as `case def (<op>):` for a [`case` function](#case-functions). Only a custom operator that has already been declared can be defined this way (and, in a class body, [Python's own operators](#defining-python-operators)); Coconut's other operator functions, such as `(|>)`, can't be redefined.
 
 And some example syntaxes for using custom operators:
 ```
@@ -1395,6 +1398,15 @@ class Vec:
     def -self = ...             # def __neg__(self)
 ```
 The left operand is always the first parameter (normally `self`), so `def self + other` defines `__add__`, and unary operators are written prefix, as in `def -self` (`__neg__`), `def +self` (`__pos__`), and `def ~self` (`__invert__`). The binary operators that can be defined this way are `+`, `-`, `*`, `@`, `/`, `//`, `%`, `**`, `<<`, `>>`, `&`, `^`, `|`, `<`, `<=`, `>`, `>=`, `==`, and `!=` (and their [Unicode alternatives](#unicode-alternatives)). Since these are normal method definitions, all the usual forms work, including [assignment functions](#assignment-functions), type annotations (as in `def self @ (other: Vec) -> float:`), and [pattern-matching functions](#pattern-matching-functions) with `match def` and `addpattern def`. To define reflected (`__radd__`) or in-place (`__iadd__`) methods, or methods for other operators, use their normal names.
+
+As with [custom operators](#custom-operators), such a method can also be written as a definition of the operator function, with an ordinary parameter list:
+```coconut
+class Vec:
+    def (+)(self, other) = ...  # def __add__(self, other)
+    def (-)(self) = ...         # def __neg__(self)
+    def (-)(self, other) = ...  # def __sub__(self, other)
+```
+There, the number of parameters that arguments can be passed to positionally is what determines the magic method: one for a unary operator and two for a binary operator (so `*args` isn't allowed, but parameters with defaults and keyword-only parameters are). `def (**)(self, other, mod=None)`, with a third parameter for the modulus of the three-argument `pow`, defines `__pow__` too. Everything else that a method definition can have works as usual, except that `case def` isn't supported (use `match def` and `addpattern def`).
 
 ##### Example
 

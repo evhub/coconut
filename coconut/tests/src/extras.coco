@@ -247,6 +247,50 @@ case def f[T]:
     assert_raises(-> parse("class A:\n    def f(self):\n        def a + b = 1\n        return a"), CoconutSyntaxError, err_has="directly in a class body")
     assert_raises(-> parse("class A:\n    def a ~ b = 1"), CoconutSyntaxError, err_has="can't define '~' with 2 operand(s)")
     assert_raises(-> parse("class A:\n    def a - = 1"), CoconutSyntaxError, err_has="operand only on its left")
+    #  (the same with the operator function for the name and an ordinary parameter list, 'def (+)(a, b):', where
+    #  how many parameters can be passed positionally says which magic method it is)
+    for op_method_def, magic_method_def in (
+        ("def (+)(self, other) = 1", "def __add__(self, other) = 1"),
+        ("def (+)(self) = 1", "def __pos__(self) = 1"),
+        ("def (-)(self, other=None):\n        return 1", "def __sub__(self, other=None):\n        return 1"),
+        ("def ( - ) (self) -> int = 1", "def __neg__ (self) -> int = 1"),
+        ("def (~)[T](self: T) -> T = self", "def __invert__[T](self: T) -> T = self"),
+        ("def (==)(self, other: object) -> bool:\n        \"\"\"Docstring.\"\"\"\n        return True", "def __eq__(self, other: object) -> bool:\n        \"\"\"Docstring.\"\"\"\n        return True"),
+        ("def (\u2260)(self, other, **kwargs) = True", "def __ne__(self, other, **kwargs) = True"),
+        ("@staticmethod\n    def (@)(a, b) = 1", "@staticmethod\n    def __matmul__(a, b) = 1"),
+        ("yield def (>>)(self, other) = 1", "yield def __rshift__(self, other) = 1"),
+        # (__pow__ is the one that can have a third parameter)
+        ("def (**)(self, other, mod=None) = 1", "def __pow__(self, other, mod=None) = 1"),
+    ):
+        assert parse("class A:\n    " + op_method_def, "block") == parse("class A:\n    " + magic_method_def, "block"), op_method_def
+    for op_method_def, magic_method in (
+        ("match def (*)(self, int(k)) = 1\n    addpattern def (*)(self, str(k)) = 2", "__mul__"),
+        ("match def (-)(self) = 1", "__neg__"),
+        ("def (**)(self, int(n)) = 1", "__pow__"),
+        ("def (<)(self, /, (a, b), *, key=None) = 1", "__lt__"),
+    ):
+        assert "def " + magic_method + "(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs)" in parse("class A:\n    " + op_method_def, "block"), op_method_def
+    assert_raises(-> parse("def (+)(a, b) = 1"), CoconutSyntaxError, err_has="(as in 'def (+)(a, b):') defines the operator's magic method, so it can only be used directly in a class body (use 'operator' to define a new operator)")
+    assert_raises(-> parse("class A:\n    def f(self):\n        match def (+)(a, b) = 1\n        return a"), CoconutSyntaxError, err_has="directly in a class body")
+    assert_raises(-> parse("class A:\n    def (~)(a, b) = 1"), CoconutSyntaxError, err_has="can't define '~' with 2 parameter(s)")
+    assert_raises(-> parse("class A:\n    def (+)() = 1"), CoconutSyntaxError, err_has="can't define '+' with 0 parameter(s)")
+    assert_raises(-> parse("class A:\n    def (+)(self, *others) = 1"), CoconutSyntaxError, err_has="can't define '+' with a starred parameter")
+    assert_raises(-> parse("class A:\n    match def (+)(self, a, b) = 1"), CoconutSyntaxError, err_has="can't define '+' with 3 parameter(s)")
+    assert_raises(-> parse("class A:\n    def (**)(self, a, b, c) = 1"), CoconutSyntaxError, err_has="can't define '**' with 4 parameter(s)")
+    assert_raises(-> parse("class A:\n    case def (+):\n        case(self, other) = 1"), CoconutSyntaxError, err_has="'case def' can't define the Python operator '+' (use 'match def (+)(...)', and 'addpattern def (+)(...)' for each further pattern, directly in a class body)")
+    #  (an operator function that isn't a Python operator's or a custom operator's can't be defined)
+    for undefinable_op in ("|>", "..", "and", "is not", "::", "??", "$", ",", "."):
+        assert_raises(-> parse("def (" + undefinable_op + ")(x, y) = x"), CoconutSyntaxError, err_has="can't define the operator '" + undefinable_op + "' (a 'def' can only define a custom operator, declared with 'operator <op>', or, directly in a class body, one of the Python operators ")
+    assert_raises(-> parse("class A:\n    addpattern def ( |> )[T](x: T, f) = f(x)"), CoconutSyntaxError, err_has="can't define the operator '|>'")
+    assert_raises(-> parse("case def (..):\n    case(f, g) = f"), CoconutSyntaxError, err_has="can't define the operator '..'")
+    #  (nor can an operator that hasn't been declared, or a name that isn't one)
+    assert_raises(-> parse("def (<->)(x, y) = x"), CoconutSyntaxError, err_has="unknown operator '<->' (to define it as a custom operator, declare it first with 'operator <->')")
+    assert_raises(-> parse("match def (+++)(x, y):\n    return x\noperator +++"), CoconutSyntaxError, err_has="unknown operator '+++'")
+    assert_raises(-> parse("def (plus)(x, y) = x"), CoconutSyntaxError, err_has="'plus' isn't an operator, so there is no '(plus)' to define (for a function named 'plus', leave out the parentheses; for a custom operator, declare it first with 'operator plus')")
+    #  (and one without its parameters isn't a function definition without its name)
+    assert_raises(-> parse("class A:\n    def (+) = 1"), CoconutParseError, err_has="expected parameters after the operator function (as in 'def (+)(...) = ...')")
+    assert_raises(-> parse("operator <+>\ndef (<+>):\n    pass"), CoconutParseError, err_has="expected parameters after the operator function (as in 'def (<+>)(...):')")
+    assert_raises(-> parse("def (x) = x"), CoconutParseError, err_has="expected a function name after 'def'")
     assert_raises(-> parse_with_state("type HasIn = (in)"), CoconutSyntaxError, err_has="not supported")
 
     assert_raises(
@@ -1477,8 +1521,14 @@ line 6''')
     assert "__all__ = ['f', \"_coconut_op_U24_U24\"]" in parse("from ops import f\nfrom ops import operator $$\n__all__ = ['f', ($$).__name__]\n", "block")
     parse("from ops import operator $$\nprint(($$).__name__)\n", "block")
     # (redefining an imported custom operator is reported in terms of the operator, with what to do about it)
-    for redefine_op in ("def (a) $$ (b) = a", "($$) = print", "from ops import dollars as ($$)"):
+    for redefine_op in ("def (a) $$ (b) = a", "def ($$)(a, b) = a", "($$) = print", "from ops import dollars as ($$)"):
         assert_raises(-> parse("from ops import operator $$\n" + redefine_op + "\n", "block"), CoconutStyleError, err_has="assignment shadows imported custom operator '$$' (to redefine it instead, remove the import and declare it with 'operator $$') (remove --strict")
+    #  (unless it's as a method, which is an attribute of its class like any other method, and doesn't replace the operator)
+    parse("from ops import operator $$\nclass A:\n    def ($$)(self, other) = self $$ other\n", "block")
+    assert_raises(-> parse("operator $$\nclass A:\n    def ($$)(self, other) = self\nx = 1 $$ 2\n", "block"), CoconutStyleError, err_has="found undefined custom operator '$$'")
+    #  (and a 'def (<op>)(...)' that replaces the one right before it is reported like one of any other function)
+    assert_raises(-> parse("operator $$\ndef ($$)(0, y) = y\ndef ($$)(x, y) = x\n", "block"), CoconutStyleError, err_has="this 'def' replaces the '($$)' defined right before it on line 2")
+    parse("operator $$\ndef ($$)(0, y) = y\naddpattern def ($$)(x, y) = x\n", "block")
     # (any other way of importing a custom operator says what the one way is)
     for bad_op_import in (
         "from ops import operator $$, operator %%",
@@ -2714,6 +2764,48 @@ def f[T](x):
     assert not collected, collected
     assert_raises(-> parse("x = (_coconut_op_U24).__name__\n"), CoconutSyntaxError, err_has="variable names cannot start with reserved prefix '_coconut'")
     assert_raises(-> parse("operator <+>\nmatch (<+>).__name__ in 'x':\n    pass\n"), CoconutParseError)
+    # ('def (<op>)(a, b):' defines a custom operator's function like any other function, with the operator function
+    #  for its name)
+    with collect_warnings() as collected:
+        for op_func_def in (
+            "def {name}(x, y) = x + y",
+            "def {name}(x, y):\n    return x + y",
+            "def {name}() = 1",
+            "def {name}(x, y=1, *zs, **kws) -> int = x",
+            "def {name}[T](x: T, y: T) -> T:\n    \"\"\"Docstring.\"\"\"\n    return x",
+            "@staticmethod\n@(f -> f)\ndef {name}(x, y) = x",
+            "yield def {name}(x, y) = x",
+            "copyclosure def {name}(x, y) = x",
+            "def {name}(x, y) = z where:\n    z = x",
+            "def f():\n    def {name}(x, y) = x\n    return 1",
+            "class A:\n    def {name}(self, other) = self",
+        ):
+            for op_func in ("(<+>)", "( <+> )"):
+                assert (
+                    parse("operator <+>\n" + op_func_def.format(name=op_func), "block")
+                    == parse(op_func_def.format(name="op_func"), "block").replace("op_func", "_coconut_op_U3c_U2b_U3e")
+                ), (op_func_def, op_func)
+        #  (as does a pattern-matching one)
+        for op_func_def in (
+            "match def (<+>)(int(x), y if y) = x",
+            "def (<+>)(int(x), y) = x",
+            "addpattern def (<+>)(x, y) = y",
+            "case def (<+>):\n    case(x, 0) = x\n    case(x, y) = y",
+        ):
+            op_func_parsed = parse("operator <+>\n(<+>) = min\n" + op_func_def, "block")
+            assert "def _coconut_op_U3c_U2b_U3e(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs)" in op_func_parsed, op_func_def
+            assert "_coconut_FunctionMatchError('" + op_func_def.split("\n")[0] + "', " in op_func_parsed or op_func_def.startswith("case"), op_func_def
+            assert ("_coconut_addpattern(_coconut_op_U3c_U2b_U3e)" in op_func_parsed) is op_func_def.startswith("addpattern"), op_func_def
+        #  (which is the function that every use of the operator calls)
+        assert parse("operator <+>\ndef (<+>)(x, y) = x\na = 1 <+> 2\nb = (<+>)(1, 2)\nc = (. <+> 2)\na <+>= 3\n", "block").count("_coconut_op_U3c_U2b_U3e") == 5
+    assert not collected, collected
+    #  (so, like any other, one that replaces the one right before it is warned about)
+    with collect_warnings() as collected:
+        parse("operator <+>\ndef (<+>)(0, y) = y\ndef ( <+> )(x, y) = x\n")
+    assert len(collected) == 1, collected
+    assert "this 'def' replaces the '(<+>)' defined right before it on line 2 (to add a pattern to the pattern-matching function '(<+>)' instead, use 'addpattern def (<+>)(...)', or put all of its patterns in one 'case def')" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("def ( <+> )", "addpattern def (<+>)"), collected
+    assert "\n  def ( <+> )(x, y) = x\n" in str(collected[0]), collected
     with collect_warnings() as collected:
         parse("f = (x, y) => print(x); y\ng = def z => print(z); z\nh = w => print(w); x\n")
     assert len(collected) == 2, collected

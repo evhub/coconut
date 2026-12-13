@@ -36,6 +36,7 @@ from coconut.constants import (
     unwrapper,
     reserved_vars,
     reserved_compiler_symbols,
+    custom_op_var,
 )
 from coconut.compiler.util import lineno
 
@@ -2360,6 +2361,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # 'def' or 'class' without a name, as in 'def (x) = x', 'def [T](x: T) = x', 'case def:', or 'class (A):' (or
     #  'case data:')
     stripped_line = strip_line(full_line)
+    #  (unless what's in the parentheses is an operator, as in 'def (<+>) = ...' or, in a class, 'def (+):', which
+    #  is an operator function definition without its parameters; a declared custom operator is its function's name)
+    op_def_match = re.match(
+        r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*(def[ \t]*\([ \t]*(?:[^\s\w()\[\]{},:;'\"`#\\]+|" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\))[ \t]*(=(?![=>])|:|->)",
+        stripped_line,
+        re.U,
+    )
+    if op_def_match:
+        example = op_def_match.group(1) + "(...)" + (" = ..." if op_def_match.group(2) == "=" else ":")
+        return ("expected parameters after the operator function (as in '" + example + "')", False)
     if (
         re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
         or re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*[\[:]", stripped_line)

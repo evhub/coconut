@@ -1643,6 +1643,37 @@ cd' == b"abcd"
         __hash__ = None  # type: ignore
     assert OpBox(1) == OpBox(1)
     assert OpBox(1) != OpBox(2)
+    #  (as does a definition of the operator function, 'def (+)(self, other):', with an ordinary parameter list)
+    class OpPair:
+        def __init__(self, a, b):
+            self.a, self.b = a, b
+        def (+)(self, other) = OpPair(self.a + other.a, self.b + other.b)
+        def (-)(self) = OpPair(-self.a, -self.b)
+        def (-)(self, other):
+            """Docstring."""
+            return self + -other
+        def (~)(self) -> OpPair = OpPair(self.b, self.a)
+        def (==)(self, other) -> bool = isinstance(other, OpPair) and (self.a, self.b) == (other.a, other.b)
+        def (!=)(self, other) = not (self == other)
+        match def (*)(self, int(k)) = OpPair(self.a * k, self.b * k)
+        addpattern def (*)(self, OpPair(a=a, b=b)) = self.a * a + self.b * b
+        def (**)(self, n, mod=None) = OpPair(pow(self.a, n, mod), pow(self.b, n, mod))
+        def (<)(self, other=None) = other is None or self.a < other.a
+        __hash__ = None  # type: ignore
+    pair_a, pair_b = OpPair(1, 2), OpPair(3, 4)
+    assert pair_a + pair_b == OpPair(4, 6)
+    assert -pair_a == OpPair(-1, -2)
+    assert pair_b - pair_a == OpPair(2, 2)
+    assert ~pair_a == OpPair(2, 1)
+    assert pair_a != pair_b and not (pair_a != pair_a)
+    assert pair_a * 2 == OpPair(2, 4)
+    assert pair_a * pair_b == 11
+    assert_raises(-> pair_a * "2", MatchError)
+    assert pair_b ** 2 == OpPair(9, 16)
+    assert pow(pair_b, 2, 5) == OpPair(4, 1)
+    assert pair_a < pair_b and not (pair_b < pair_a)
+    assert OpPair.__sub__.__doc__ == "Docstring."
+    assert (OpPair.__add__.__name__, OpPair.__neg__.__name__, OpPair.__eq__.__name__) == ("__add__", "__neg__", "__eq__")
     assert OpVec.__add__.__name__ == "__add__"
     # (piping into an operator section compiles to the operator itself)
     assert 3 |> (.**2) == 9 == (.**2) <| 3

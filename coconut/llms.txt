@@ -459,7 +459,7 @@ Some syntax is there for you to recognize in existing code rather than to reach 
 - `(a := b := 1)` chains assignment expressions.
 - `\(code)`, and any line starting with `\\`, is passed through to the compiled Python untouched (for Cython and the like).
 - `match def f(...)` and `match data D(...)` spell out the `match` that's implied whenever a function's parameters or a data type's fields are patterns.
-- Custom operators can be unary (`def <op> x = ...`), imported (`from module import operator <op>`, one operator per line with nothing else in the import), and used in place (`x <op>= y`). To export one in `__all__`, list `(<op>).__name__`, which compiles to the string literal of the name its function is stored under.
+- Custom operators can be unary (`def <op> x = ...`), defined by naming the operator function with a normal parameter list (`def (<op>)(x, y=0, *rest) -> int = ...`, after `operator <op>`; in a class body, `def (+)(self, other) = ...` likewise defines `__add__`, and `def (-)(self) = ...` defines `__neg__`), imported (`from module import operator <op>`, one operator per line with nothing else in the import), and used in place (`x <op>= y`). To export one in `__all__`, list `(<op>).__name__`, which compiles to the string literal of the name its function is stored under.
 - Operators have Unicode alternatives (U+2192 for `->`, U+21D2 for `=>`, U+21A6 for `|>`, U+2218 for `..`, U+2260 for `!=`, U+00D7 for `*`, U+03BB for `lambda`, and so on); write the ASCII forms.
 
 ## Async

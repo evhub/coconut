@@ -1180,6 +1180,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.unsafe_anything_stmt <<= attach(cls.unsafe_anything_stmt_ref, cls.method("xonsh_passthrough_handle"))
         cls.unsafe_xonsh_command <<= attach(cls.unsafe_xonsh_command_ref, cls.method("xonsh_passthrough_handle"))
         cls.funcname_typeparams <<= attach(cls.funcname_typeparams_tokens, cls.method("funcname_typeparams_handle"))
+        cls.op_funcname_typeparams <<= attach(cls.op_funcname_typeparams_tokens, cls.method("funcname_typeparams_handle"))
 
         # standard handlers of the form name <<= attach(name_ref, method("name_handle"))
         cls.term <<= attach(cls.term_ref, cls.method("term_handle"))
@@ -1198,6 +1199,11 @@ class Compiler(Grammar, CompilerSettings):
         cls.op_match_funcdef <<= attach(cls.op_match_funcdef_ref, cls.method("op_match_funcdef_handle"))
         cls.python_op_funcdef <<= attach(cls.python_op_funcdef_ref, cls.method("python_op_funcdef_handle"))
         cls.python_op_match_funcdef <<= attach(cls.python_op_match_funcdef_ref, cls.method("python_op_match_funcdef_handle"))
+        cls.python_op_name_funcdef <<= attach(cls.python_op_name_funcdef_ref, cls.method("python_op_name_funcdef_handle"))
+        cls.python_op_name_match_funcdef <<= attach(cls.python_op_name_match_funcdef_ref, cls.method("python_op_name_match_funcdef_handle"))
+        # (greedy, since nothing that goes on from there is a function definition)
+        cls.undefinable_op_funcdef <<= attach(cls.undefinable_op_funcdef_ref, cls.method("undefinable_op_funcdef_handle"), greedy=True)
+        cls.undefinable_op_case_funcdef <<= attach(cls.undefinable_op_case_funcdef_ref, cls.method("undefinable_op_funcdef_handle"), greedy=True)
         cls.base_case_funcdef <<= attach(cls.base_case_funcdef_ref, cls.method("base_case_funcdef_handle"))
         cls.case_funcdef_case <<= manage(
             cls.case_funcdef_case_ref,
@@ -7328,22 +7334,53 @@ raise {raise_from_var}
             name_tokens.append(cond)
         return self.name_match_funcdef_handle(original, loc, name_tokens)
 
-    def python_op_magic_method(self, loc, op, left_args, right_args):
-        """Get the magic method that operator definition syntax for a Python operator defines."""
+    def python_op_magic_method(self, loc, op, left_args, right_args, params=None):
+        """Get the magic method that operator definition syntax for a Python operator defines: 'def a + b:', with the
+        given operands on the left and right of the operator, or, with params, 'def (+)(a, b):', where params is
+        the tokens of the parameters (None if they couldn't be split)."""
+        named = left_args is None
         func_context = self.current_parsing_context("func")
         if func_context is None or not func_context["in_class_body"]:
             raise CoconutDeferredSyntaxError(
-                "operator definition syntax for a Python operator (as in 'def a {op} b:') defines the operator's magic method, so it can only be used directly in a class body (use 'operator' to define a new operator)".format(op=op),
+                "operator definition syntax for a Python operator (as in '{example}') defines the operator's magic method, so it can only be used directly in a class body (use 'operator' to define a new operator)".format(
+                    example="def ({op})(a, b):".format(op=op) if named else "def a {op} b:".format(op=op),
+                ),
                 loc,
             )
-        num_args = len(left_args) + len(right_args)
-        if not right_args or num_args not in python_op_magic_methods or op not in python_op_magic_methods[num_args]:
+        if not named:
+            num_args = len(left_args) + len(right_args)
+            operands = "an operand only on its left" if left_args and not right_args else "{n} operand(s)".format(n=num_args)
+            if not right_args:
+                num_args = None
+        elif params is None:
+            # (if there's just one method that it could be, it's that one)
+            possible_num_args = [n for n in python_op_magic_methods if op in python_op_magic_methods[n]]
+            num_args = possible_num_args[0] if len(possible_num_args) == 1 else None
+            operands = "these parameters"
+        else:
+            # (the operands are the parameters that positional arguments can be passed to)
+            num_args = 0
+            for param in params:
+                if param[0] == "*" and len(param) > 1:
+                    num_args = None
+                    break
+                elif param[0] == "*" or param[0] == "**":
+                    break
+                elif param[0] != "/":
+                    num_args += 1
+            operands = "a starred parameter" if num_args is None else "{n} parameter(s)".format(n=num_args)
+            # (__pow__ is the one binary operator method with a third parameter, for pow(base, exp, mod))
+            if op == "**" and num_args == 3:
+                num_args = 2
+        if num_args not in python_op_magic_methods or op not in python_op_magic_methods[num_args]:
             raise CoconutDeferredSyntaxError(
-                "can't define '{op}' with {operands} (supported: {binary} with two operands, and {unary} with one, as in 'def -self:')".format(
+                "can't define '{op}' with {operands} (supported: {binary} with two {operand}s, and {unary} with one, as in '{example}')".format(
                     op=op,
-                    operands="an operand only on its left" if left_args and not right_args else "{n} operand(s)".format(n=num_args),
+                    operands=operands,
                     binary=" ".join(python_op_magic_methods[2]),
                     unary=" ".join(python_op_magic_methods[1]),
+                    operand="parameter" if named else "operand",
+                    example="def (-)(self):" if named else "def -self:",
                 ),
                 loc,
             )
@@ -7360,6 +7397,51 @@ raise {raise_from_var}
         left_args, op, right_args = tokens[:3]
         magic_method = self.python_op_magic_method(loc, op, left_args, right_args)
         return self.op_match_funcdef_handle(original, loc, [left_args, magic_method, right_args] + list(tokens[3:]))
+
+    def python_op_name_funcdef_handle(self, original, loc, tokens):
+        """Process operator definitions for Python operators that name the operator function (def (+)(a, b):)."""
+        op, type_params, params = tokens
+        magic_method = self.python_op_magic_method(loc, op, None, None, self.split_params(params))
+        return self.funcname_typeparams_handle([magic_method] + list(type_params)) + params
+
+    def python_op_name_match_funcdef_handle(self, original, loc, tokens):
+        """Process pattern-matching operator definitions for Python operators that name the operator function (match def (+)(a, b):)."""
+        op, type_params, matches = tokens[:3]
+        magic_method = self.python_op_magic_method(loc, op, None, None, matches)
+        return self.name_match_funcdef_handle(original, loc, [self.funcname_typeparams_handle([magic_method] + list(type_params)), matches] + list(tokens[3:]))
+
+    def undefinable_op_funcdef_handle(self, original, loc, tokens):
+        """Raise the error for a definition of an operator function that isn't one that can be defined,
+        as in 'def (|>)(x, f):' or, without an 'operator <->' before it, 'def (<->)(x, y):'."""
+        op_group, = tokens
+        open_loc = original.index("(", loc)
+        # (the operator as it was written)
+        op = " ".join(original[open_loc + 1:original.index(")", open_loc)].split())
+        python_ops = " ".join(list(python_op_magic_methods[2]) + [unary for unary in python_op_magic_methods[1] if unary not in python_op_magic_methods[2]])
+        if "Python operator" in op_group:
+            message = "'case def' can't define the Python operator '{op}' (use 'match def ({op})(...)', and 'addpattern def ({op})(...)' for each further pattern, directly in a class body)"
+        elif "name" in op_group:
+            message = "'{op}' isn't an operator, so there is no '({op})' to define (for a function named '{op}', leave out the parentheses; for a custom operator, declare it first with 'operator {op}')"
+        elif "undeclared operator" in op_group and not self.existing_operator_regex.match(op):
+            message = "unknown operator '{op}' (to define it as a custom operator, declare it first with 'operator {op}')"
+        else:
+            message = "can't define the operator '{op}' (a 'def' can only define a custom operator, declared with 'operator <op>', or, directly in a class body, one of the Python operators {python_ops})"
+        raise CoconutDeferredSyntaxError(message.format(op=op, python_ops=python_ops), open_loc)
+
+    def split_params(self, params):
+        """Split the compiled parameters of a function definition, in their parentheses, into the tokens
+        of each of them (see split_args_list), or None if they can't be split."""
+        # (on targets without annotations, the annotations will have been replaced by markers for the type comments)
+        bare_params = self.word_regex.sub(lambda m: "" if m.group(0) in self.add_code_before else m.group(0), params)
+        bare_params = bare_params.replace(non_syntactic_newline, " ")
+        try:
+            split_func_tokens = self.cached_try_parse("split_params", self.split_func, "def _" + bare_params)
+        except ParseBaseException:
+            return None
+        if split_func_tokens is None:
+            return None
+        _, func_arg_tokens = split_func_tokens
+        return func_arg_tokens
 
     def base_case_funcdef_handle(self, original, loc, tokens):
         """Process case def function definitions."""
@@ -7529,16 +7611,9 @@ def {name}({match_func_paramdef}):
         """Get a type-checker-only function checking that the cases of a case def handle
         everything that the given type signature says they do (just the case data variants
         it says they do, unless in --pure mode)."""
-        # (on targets without annotations, the annotations will have been replaced by markers for the type comments)
-        bare_params = self.word_regex.sub(lambda m: "" if m.group(0) in self.add_code_before else m.group(0), typed_params)
-        bare_params = bare_params.replace(non_syntactic_newline, " ")
-        try:
-            split_func_tokens = self.cached_try_parse("case_def_exhaustiveness_check", self.split_func, "def _" + bare_params)
-        except ParseBaseException:
-            split_func_tokens = None
-        if split_func_tokens is None:
+        func_arg_tokens = self.split_params(typed_params)
+        if func_arg_tokens is None:
             return None
-        _, func_arg_tokens = split_func_tokens
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
         if default_args or star_arg is not None or kwd_only_args or dubstar_arg is not None or any(has_default(arg) for arg in pos_only_args):
             return None
@@ -9929,7 +10004,7 @@ else:
             with self.scope_manage():
                 with self.add_to_parsing_context({
                     "func": {
-                        "name": func_name_match.group(1) if func_name_match else None,
+                        "name": (func_name_match.group(1) or func_name_match.group(2)) if func_name_match else None,
                         "in_class_body": in_class_body,
                         "in_function": in_function,
                         "is_async": is_async,
@@ -10731,10 +10806,20 @@ else:
     def check_redefined_func(self, original, loc, funcdef):
         """Warn on an undecorated function definition that replaces the definition of the same name right before it,
         as in 'def fact(n) = n * fact(n - 1)' after 'def fact(0) = 1'."""
-        def_match = re.match(r"(?:async[ \t]+)?((?:match[ \t]+)?def[ \t]+([^\W\d]\w*))[ \t]*[(\[]", original[loc:], re.U)
+        # (the name, or, as in 'def (<op>)(a, b):', the function of a custom operator, which is a name in the processed code)
+        def_match = re.match(
+            r"(?:async[ \t]+)?((?:match[ \t]+)?def(?:[ \t]+([^\W\d]\w*)|[ \t]*\([ \t]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\)))[ \t]*[(\[]",
+            original[loc:],
+            re.U,
+        )
         if not def_match:
             return
         name = def_match.group(2)
+        if name is None:
+            name = "(" + def_match.group(3) + ")"
+            name_regex = r"[ \t]*\([ \t]*" + re.escape(def_match.group(3)) + r"[ \t]*\)"
+        else:
+            name_regex = r"[ \t]+" + re.escape(name)
         line_start = original.rfind("\n", 0, loc) + 1
         line_end = original.find("\n", loc)
         if line_end == -1:
@@ -10756,7 +10841,7 @@ else:
             return
         prev_start, prev_line = prev_stmt
         prev_match = re.match(
-            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure)[ \t]+)*)def[ \t]+" + re.escape(name) + r"[ \t]*([(\[].*)",
+            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure)[ \t]+)*)def" + name_regex + r"[ \t]*([(\[].*)",
             strip_comment(strip_line(prev_line)),
             re.U,
         )

@@ -256,6 +256,19 @@ case def <>:
     case(x, y if x > y) = True
     case(x, y) = False
 
+# (operator functions defined like any other functions, with the operator function for the name)
+operator <+>
+def (<+>)(x, y=10, *rest) = x + y + sum(rest)
+
+operator <%>
+match def (<%>)(int(x), int(y)) = x % y
+addpattern def (<%>)(str(s), args) = s % args
+
+operator <~>
+case def (<~>):
+    case(x, y if x == y) = True
+    case(x, y) = False
+
 # Type aliases:
 if sys.version_info >= (3, 5) or TYPE_CHECKING:
     type list_or_tuple = list | tuple

@@ -5,6 +5,8 @@ if TYPE_CHECKING:
 
 from .util import mod, assert_raises  # NOQA
 
+operator <^>
+
 
 def non_py26_test() -> bool:
     """Tests for any non-py26 version."""
@@ -169,6 +171,12 @@ def py36_spec_test(tco: bool) -> bool:
     def duplicate[T](x: T) -> (T; T) = x, y where:
         y: T = x
     assert duplicate(10) == (10, 10)
+
+    def (<^>)[T](x: T, y: T) -> T:
+        """Whichever of them is truthy."""
+        return x or y
+    assert 0 <^> 2 == 2 == (<^>)(2, 0) == (. <^> 0)(2)
+    assert (<^>).__doc__ == "Whichever of them is truthy."
 
     class HasStr[T <: str]:
         def __init__(self, x: T):

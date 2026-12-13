@@ -15,6 +15,9 @@ from .util import operator “
 from .util import operator ”
 from .util import operator !
 from .util import operator <>
+from .util import operator <+>
+from .util import operator <%>
+from .util import operator <~>
 
 operator lol
 operator ++
@@ -1163,6 +1166,19 @@ def suite_test_part_4() -> bool:
     assert min(1, 2) == 1 == my_min(1, 2)
     assert min([1, 2]) == 1 == my_min([1, 2])
     assert 3 <> 4
+    # (operator functions defined with 'def (<op>)(...)')
+    assert 1 <+> 2 == 3 == (<+>)(1, 2) == (1 <+> .)(2) == (. <+> 2)(1)
+    assert (<+>)(1) == 11 == (1 <+>)
+    assert (<+>)(1, 2, 3, 4) == 10
+    assert reduce((<+>), [1, 2, 3]) == 6
+    op_total = 1
+    op_total <+>= 2
+    assert op_total == 3
+    assert (<+>).__name__ == "_coconut_op_U3c_U2b_U3e" == getattr((<+>), "__name__")
+    assert 5 <%> 3 == 2 == (<%>)(5, 3)
+    assert "%s!" <%> "hi" == "hi!" == ("%s!" <%> .)("hi")
+    assert_raises(-> 1.5 <%> 2, MatchError)
+    assert 1 <~> 1 and not (1 <~> 2)
     assert stt([[1], [1,2], [1]]) == [({1}, s{}), ({2}, s{}), (s{}, {2}), (s{}, {1})]
 
     qsorts = [qsort1, qsort2, qsort3, qsort4, qsort5, qsort6, qsort7, qsort8]

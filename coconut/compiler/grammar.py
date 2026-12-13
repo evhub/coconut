@@ -84,6 +84,8 @@ from coconut.constants import (
     reserved_prefix,
     custom_op_var,
     update_op_funcs,
+    reserved_compiler_symbols,
+    reserved_command_symbols,
 )
 from coconut.compiler.util import (
     combine,
@@ -1094,6 +1096,9 @@ class Grammar(object):
         base_name_regex += r"(?![0-9])\w+\b(?![{" + strwrapper + r"])"
         base_name = regex_item(base_name_regex)
 
+        # the name that a custom operator's function is stored under (which operator_proc replaces the operator with)
+        custom_op_name = regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+\b")
+
         refname = Forward()
         expr_setname = Forward()
         final_setname = Forward()
@@ -1760,7 +1765,7 @@ class Grammar(object):
         custom_op_name_str = Forward()
         custom_op_name_str_ref = (
             lparen.suppress()
-            + regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+\b")
+            + custom_op_name
             + rparen.suppress()
             + dot.suppress()
             + regex_item(r"__name__\b").suppress()
@@ -2438,7 +2443,7 @@ class Grammar(object):
             | dotted_imp_name
         )
         # from <module> import operator <op>, which operator_proc leaves in place with <op> replaced by its name
-        imp_operator_name = keyword("operator").suppress() + FollowedBy(regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+\b")) + setname
+        imp_operator_name = keyword("operator").suppress() + FollowedBy(custom_op_name) + setname
         from_import_item = Group(
             imp_operator_name
             | unsafe_imp_name + imp_as
@@ -2828,7 +2833,18 @@ class Grammar(object):
 
         funcname_typeparams = Forward()
         funcname_typeparams_tokens = dotted_outer_setname + Optional(type_params)
-        name_funcdef = condense(funcname_typeparams + parameters)
+        # 'def (<op>)(a, b):' defines the function of the custom operator <op> like any other function, with the
+        #  operator function for its name (and any type parameters after that, as in 'def (<op>)[T](a: T, b: T):')
+        op_funcname_typeparams = Forward()
+        op_funcname_typeparams_tokens = (
+            lparen.suppress()
+            + FollowedBy(custom_op_name + rparen)
+            + outer_setname
+            + rparen.suppress()
+            + Optional(type_params)
+        )
+        any_funcname_typeparams = funcname_typeparams | op_funcname_typeparams
+        name_funcdef = condense(any_funcname_typeparams + parameters)
         op_tfpdef = unsafe_typedef_default | condense(setname + Optional(param_default))
         op_funcdef_arg = setname | condense(lparen.suppress() + op_tfpdef + rparen.suppress())
         op_funcdef_name = unsafe_backtick.suppress() + funcname_typeparams + unsafe_backtick.suppress()
@@ -2865,11 +2881,40 @@ class Grammar(object):
         )
         python_op_funcdef = Forward()
         python_op_funcdef_ref = Group(Optional(op_funcdef_arg)) + python_op_funcdef_op + Group(Optional(op_funcdef_arg))
+        # 'def (+)(a, b):' is 'def a + b:' with a normal parameter list
+        paren_python_op = lparen.suppress() + python_op_funcdef_op + rparen.suppress()
+        python_op_name_funcdef = Forward()
+        python_op_name_funcdef_ref = paren_python_op + Group(Optional(type_params)) + parameters
+        # (nothing else in the place of the operator function is something that a def can define: neither another
+        #  operator function, nor an operator or a name that hasn't been declared as a custom operator)
+        undeclared_op = regex_item(
+            r"[^\s\w\\" + "".join(re.escape(sym) for sym in reserved_compiler_symbols + reserved_command_symbols if len(sym) == 1) + r"]+",
+        )
+        undefinable_op = (
+            labeled_group(base_op_item + rparen.suppress(), "operator function")
+            | labeled_group(undeclared_op + rparen.suppress(), "undeclared operator")
+            | labeled_group(~custom_op_name + base_name + rparen.suppress(), "name")
+        )
+        undefinable_op_funcdef = Forward()
+        undefinable_op_funcdef_ref = (
+            lparen.suppress()
+            + ~(python_op_funcdef_op + rparen)
+            + undefinable_op
+            + (lparen | lbrack).suppress()
+        )
+        # (and a case def can't define a Python operator either, since which one it is depends on how many
+        #  parameters there are)
+        undefinable_op_case_funcdef = Forward()
+        undefinable_op_case_funcdef_ref = (
+            lparen.suppress()
+            + (labeled_group(python_op_funcdef_op + rparen.suppress(), "Python operator") | undefinable_op)
+            + (colon | lbrack).suppress()
+        )
 
         return_typedef = Forward()
         return_typedef_ref = arrow.suppress() + typedef_test
         end_func_colon = return_typedef + colon.suppress() | colon
-        base_funcdef = name_funcdef | op_funcdef | python_op_funcdef
+        base_funcdef = name_funcdef | op_funcdef | python_op_funcdef | python_op_name_funcdef | undefinable_op_funcdef
         funcdef = addspace(keyword("def") + condense(base_funcdef + end_func_colon + nocolon_suite))
 
         name_match_funcdef = Forward()
@@ -2884,11 +2929,27 @@ class Grammar(object):
                 ) | interior_name_match
             )
         ))
-        name_match_funcdef_ref = keyword("def").suppress() + funcname_typeparams + lparen.suppress() + match_args_list + match_guard + rparen.suppress()
+        name_match_funcdef_ref = keyword("def").suppress() + any_funcname_typeparams + lparen.suppress() + match_args_list + match_guard + rparen.suppress()
         op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + op_funcdef_name + op_match_funcdef_arg + match_guard
         python_op_match_funcdef = Forward()
         python_op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + python_op_funcdef_op + op_match_funcdef_arg + match_guard
-        base_match_funcdef = name_match_funcdef | op_match_funcdef | python_op_match_funcdef
+        python_op_name_match_funcdef = Forward()
+        python_op_name_match_funcdef_ref = (
+            keyword("def").suppress()
+            + paren_python_op
+            + Group(Optional(type_params))
+            + lparen.suppress()
+            + match_args_list
+            + match_guard
+            + rparen.suppress()
+        )
+        base_match_funcdef = (
+            name_match_funcdef
+            | op_match_funcdef
+            | python_op_match_funcdef
+            | python_op_name_match_funcdef
+            | keyword("def").suppress() + undefinable_op_funcdef
+        )
         func_suite = (
             (
                 newline.suppress()
@@ -3099,6 +3160,8 @@ class Grammar(object):
             + Group(
                 funcname_typeparams_tokens
                 | op_funcdef_name_tokens
+                | op_funcname_typeparams_tokens
+                | undefinable_op_case_funcdef
             )
             + colon.suppress()
             - newline.suppress()
@@ -3522,7 +3585,10 @@ class Grammar(object):
         funcdef_name_regex = compile_regex(
             r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*"  # decorators (and any blank or comment lines between them)
             + r"(?:(?:match|async|copyclosure|addpattern|yield|case)[^\S\n]+)*"
-            + r"def[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)",
+            + r"def(?:[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
+            # (or, as in 'def (<op>)(a, b):' and 'case def (<op>):', the function of a custom operator, which is a name
+            #  in the processed code)
+            + r"|[^\S\n]*\([^\S\n]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[^\S\n]*\)[^\S\n]*[(\[:])",
         )
         mutable_default_regex = compile_regex(
             r"=\s*(?:\[.*\]|\{.*\}|(?:_coconut\.)?(?:collections\.)?(?:list|dict|set|bytearray|deque|defaultdict|OrderedDict|Counter)\(.*\))\s*$",
