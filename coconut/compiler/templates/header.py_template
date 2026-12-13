@@ -1648,6 +1648,21 @@ class _coconut_base_parallel_map(map):
     def __reduce__(self):
         with self.lock:
             return (self.__class__, (self.func,) + self.iters, {lbrace}"chunksize": self.chunksize, "strict": self.strict, "stream": self.stream, "ordered": self.ordered{rbrace})
+    @staticmethod
+    @_coconut.contextlib.contextmanager
+    def _shutting_down(pool):
+        try:
+            yield
+        except:
+            pool.terminate()
+            raise
+        else:
+            # (once all of a pool's work is done, its workers are left to exit on their own, so they can clean up first (e.g. so that coverage.py can save which lines they ran), but a stream might not have been used up, so pools that streamed are terminated)
+            if _coconut.getattr(pool, "_coconut_streamed", False):
+                pool.terminate()
+            else:
+                pool.close()
+                pool.join()
     @classmethod
     @_coconut.contextlib.contextmanager
     def multiple_sequential_calls(cls, max_workers=None):
@@ -1655,16 +1670,16 @@ class _coconut_base_parallel_map(map):
         if cls._get_pool_stack()[-1] is None:
             cls._get_pool_stack()[-1] = cls._make_pool(max_workers)
             try:
-                yield
+                with cls._shutting_down(cls._get_pool_stack()[-1]):
+                    yield
             finally:
-                cls._get_pool_stack()[-1].terminate()
                 cls._get_pool_stack()[-1] = None
         elif max_workers is not None:
             cls._get_pool_stack().append(cls._make_pool(max_workers))
             try:
-                yield
+                with cls._shutting_down(cls._get_pool_stack()[-1]):
+                    yield
             finally:
-                cls._get_pool_stack()[-1].terminate()
                 cls._get_pool_stack().pop()
         else:
             yield
@@ -1692,8 +1707,10 @@ class _coconut_base_parallel_map(map):
             return self.result
     def to_stream(self):
         """Stream the map operation, yielding results one at a time."""
-        if self._get_pool_stack()[-1] is None:
+        pool = self._get_pool_stack()[-1]
+        if pool is None:
             raise _coconut.RuntimeError("cannot stream outside of " + self.__class__.__name__ + ".multiple_sequential_calls context")
+        pool._coconut_streamed = True
         return self._execute_map()
     def __iter__(self):
         if self.stream:

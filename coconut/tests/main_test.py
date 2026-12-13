@@ -1810,15 +1810,22 @@ class TestShell(unittest.TestCase):
                     ("funcs.coco", coverage_snip),
                     ("never.coco", "def never() =\n    1\n"),
                     ("no_line_numbers.coco", "def no_line_numbers() =\n    1\n"),
+                    ("parallel.coco", "def square(x) =\n    x ** 2\n\ndef squares(xs) =\n    process_map(square, xs) |> list\n"),
                 ):
                     with univ_open(os.path.join(pkg_dir, name), "w") as opened:
                         opened.write(code)
                 with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
-                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\n")
+                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nparallel = True\nconcurrency = multiprocessing\n")
                 with univ_open(os.path.join(temp_dir, "run_coverage_test.py"), "w") as opened:
                     opened.write(
-                        "from coverage_test_pkg.funcs import safe_div, fact\nassert safe_div(1, 2) == 0.5\nassert fact(3) == 6\n"
-                        + "from coverage_test_pkg.no_line_numbers import no_line_numbers\nassert no_line_numbers() == 1\n"
+                        "from coverage_test_pkg.funcs import safe_div, fact\n"
+                        + "from coverage_test_pkg.no_line_numbers import no_line_numbers\n"
+                        + "from coverage_test_pkg.parallel import squares\n"
+                        + "if __name__ == '__main__':\n"
+                        + "    assert safe_div(1, 2) == 0.5\n"
+                        + "    assert fact(3) == 6\n"
+                        + "    assert no_line_numbers() == 1\n"
+                        + "    assert squares(range(4)) == [0, 1, 4, 9]\n"
                     )
                 call_coconut([pkg_dir, "--force"])
                 call_coconut([os.path.join(pkg_dir, "no_line_numbers.coco"), "--force", "--no-line-numbers"])
@@ -1828,8 +1835,11 @@ class TestShell(unittest.TestCase):
                 # (files compiled with --no-line-numbers can't be measured in terms of their Coconut source, so they're measured as
                 #  Python, with a warning saying why)
                 assert "with --no-line-numbers" in run_output and "(coconut-no-line-numbers)" in run_output, run_output
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "combine"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
                 # (lines are reported as lines of the Coconut source, the compiled files aren't reported as never having run,
-                #  Coconut source files that never ran are, and lines can be excluded with comments as usual)
+                #  Coconut source files that never ran are, lines can be excluded with comments as usual, and the lines that
+                #  process_map runs in its worker processes are counted, since it lets them exit on their own once they're done)
                 stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "report", "-m"], cwd=temp_dir, color=False)
                 report = "".join(stdout + stderr)
                 assert retcode == 0, report
@@ -1842,8 +1852,11 @@ class TestShell(unittest.TestCase):
                     ("__coconut__.py", False),
                     ("no_line_numbers.py ", True),
                     ("no_line_numbers.coco", False),
+                    ("parallel.coco ", True),
                 ):
                     assert (expected in report) is should_appear, (expected, report)
+                parallel_rows = [line for line in report.splitlines() if "parallel.coco " in line]
+                assert len(parallel_rows) == 1 and parallel_rows[0].split()[2] == "0", report
                 # (and HTML reports highlight the Coconut source as Coconut)
                 stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "html", "-d", "htmlcov"], cwd=temp_dir, color=False)
                 assert retcode == 0, "".join(stdout + stderr)
