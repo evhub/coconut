@@ -941,6 +941,104 @@ z = Sub().nope  # ERR
 w: str = Gen[int]().get(1)  # ERR
 '''
 
+# (lines marked "# ERR" should get errors from both type checkers on every target)
+generic_data_snip = '''
+import typing
+data Pair[A, B](x: A, y: B)
+case data Maybe[A]:
+    case Nothing()
+    case Just(x: A)
+case data Either[A, B]:
+    case Left(a: A)
+    case Right(b: B)
+    def is_left(self) -> bool = self `isinstance` Left
+case data Num[N <: int]:
+    case Zero()
+    case Some(n: N, label: str)
+data WithDefault[A](x: A, n: int = 0):
+    def get(self) -> A = self.x
+data Starred[A](first: int, *rest: A)
+data Partly[A](x: A, untyped)
+data Odd[T](cls: T, count: int, index: str)
+case data Tree[A]:
+    case Leaf(value: A)
+    case Node(left: Tree[A], right: Tree[A])
+def tree_sum(t: Tree[int]) -> int:
+    match t:
+        case Leaf(v):
+            return v
+        case Node(l, r):
+            return tree_sum(l) + tree_sum(r)
+    raise TypeError(t)
+def maybe_get(m: Maybe[int]) -> int:
+    match m:
+        case Just(x):
+            return x
+        case Nothing():
+            return 0
+    raise TypeError(m)
+def left_or(e: Either[int, str], default: int) -> int:
+    match e:
+        case Left(a):
+            return a
+        case Right(_):
+            return default
+    raise TypeError(e)
+p = Pair(1, "a")
+p_typed: Pair[int, str] = p
+px: int = p.x
+py: str = p.y
+p0: int = p[0]
+unpacked_x, unpacked_y = p
+unpacked: str = unpacked_y
+replaced: Pair[int, str] = p._replace(x=2)
+as_dict: typing.Dict[str, typing.Any] = p._asdict()
+fields: typing.Tuple[str, ...] = Pair._fields
+as_tuple: typing.Tuple[int, str] = p
+j = Just(1)
+j_typed: Just[int] = j
+jx: int = j.x
+m1: Maybe[int] = Just(1)
+m2: Maybe[int] = Nothing()
+e1: Either[int, str] = Left(1)
+e2: Either[int, str] = Right("a")
+is_left: bool = e1.is_left()
+s = Some(True, "one")
+s_typed: Some[bool] = s
+sn: bool = s.n
+z: Num[bool] = Zero()
+w = WithDefault("a")
+w_typed: WithDefault[str] = w
+wx: str = w.get()
+wn: int = w.n
+st = Starred(1, "a", "b")
+st_rest: typing.Tuple[str, ...] = st.rest
+st_first: int = st.first
+pt = Partly(1, 2)
+ptx: int = pt.x
+pt_untyped: str = pt.untyped
+odd = Odd([1], 2, "3")
+odd_cls: typing.List[int] = odd.cls
+odd_count: int = odd.count
+odd_index: str = odd.index
+tr: Tree[int] = Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+total: int = tree_sum(tr) + maybe_get(m1) + maybe_get(m2) + left_or(e1, 0) + left_or(e2, 5)
+bad1: Maybe[int] = Just("a")  # ERR
+bad2: Num[int] = Some("a", "b")  # ERR
+bad3: Pair[int, str] = Pair("a", "b")  # ERR
+bad4 = Pair(1)  # ERR
+p.x = 3  # ERR
+bad5: Tree[int] = Node(Leaf("a"), Leaf(1))  # ERR
+bad6 = Some(1, 2)  # ERR
+bad7: str = p.x  # ERR
+bad8: int = p[1]  # ERR
+bad9: str = j.x  # ERR
+bad10: int = w.get()  # ERR
+bad11: str = odd.count  # ERR
+bad12: typing.Tuple[int, ...] = st.rest  # ERR
+bad13: str = maybe_get(Just("a"))  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -2318,6 +2416,29 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"class_kwargs_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(class_kwargs_dir)
+
+        def test_generic_data_type_checks(self):
+            generic_data_dir = tempfile.mkdtemp()
+            try:
+                generic_data_coco = os.path.join(generic_data_dir, "generic_data_test.coco")
+                with open(generic_data_coco, "w") as generic_data_file:
+                    generic_data_file.write(generic_data_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(generic_data_snip.splitlines()) if "# ERR" in line)
+                # (type checkers have to be shown the fields of a generic data type differently on different targets:
+                #  below 3.6, there are no variable annotations to write a generic NamedTuple with, and below 3, no
+                #  annotations at all, though only MyPy checks the type comments used instead, as Pyright skips Python 2)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(generic_data_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", generic_data_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"generic_data_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"generic_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(generic_data_dir)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()

@@ -124,6 +124,19 @@ npt = _npt  # Fake, like typing
 
 # only used in type comments in compiled code (which are never evaluated), so these don't exist at runtime
 from typing_extensions import TypeGuard as TypeGuard
+from typing_extensions import Self as _Self
+class data_fields:
+    """What the classes that type checkers see the fields of generic data types as coming from have in addition
+    to those fields, namely everything else that a NamedTuple has.
+
+    Only used in code that only type checkers see, so it doesn't exist at runtime."""
+    _fields: _t.ClassVar[_t.Tuple[str, ...]]
+    _field_defaults: _t.ClassVar[_t.Dict[str, _t.Any]]
+    @classmethod
+    def _make(cls, iterable: _t.Iterable[_t.Any]) -> _Self: ...
+    def _asdict(self) -> _t.Dict[str, _t.Any]: ...
+    def _replace(self, **kwargs: _t.Any) -> _Self: ...
+    def __replace__(self, **kwargs: _t.Any) -> _Self: ...
 zip_longest = _zip_longest
 
 numpy_modules: _t.Any = ...

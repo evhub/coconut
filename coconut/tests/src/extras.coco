@@ -2813,6 +2813,140 @@ line 6''')
     assert "_coconut_decorator_0 = (ident if True else None)\n@_coconut_decorator_0\n@_coconut.case_data_named(_coconut_py_str('Opt'))\nclass _coconut_case_data_Opt(_coconut.case_data, _coconut.typing.Generic[" in complex_decorated_case_data, complex_decorated_case_data
     assert_raises(-> parse("@deco\ncase data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="case data must have at least one case (line 2)")
     assert_raises(-> parse("@deco\n@deco\ncase data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has="written as 'case <name>(<fields>)', not 'data <name>(<fields>)' (line 4)")
+    # generic data types with typed fields get their fields from a generic class, since the functional NamedTuple
+    #  that other data types inherit from can't be generic (see test_generic_data_type_checks in main_test.py
+    #  for the type checking itself); below 3.6, where a NamedTuple class can't be written, type checkers
+    #  see a tuple class that declares the fields itself
+    generic_data_src = "data Pair[A, B](x: A, y: B = None)\n"
+    setup(line_numbers=False, target="")
+    univ_generic_data = parse(generic_data_src, "lenient")
+    assert """if TYPE_CHECKING:
+    class _coconut_data_fields_Pair(_coconut.typing.Tuple['_coconut_typevar_A_0', '_coconut_typevar_B_0'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+        __match_args__ = ('x', 'y')
+        def __new__(cls,
+            x,  # type: _coconut_typevar_A_0
+            y  # type: _coconut_typevar_B_0
+            ):
+            return _coconut.tuple.__new__(cls)
+        @_coconut.property
+        def x(self):  # type: (...) -> _coconut_typevar_A_0
+            raise _coconut.NotImplementedError()
+        @_coconut.property
+        def y(self):  # type: (...) -> _coconut_typevar_B_0
+            raise _coconut.NotImplementedError()
+else:
+    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+        __slots__ = ()
+class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.object):
+""" in univ_generic_data, univ_generic_data
+    # (the data type's own __new__ is what has the defaults)
+    assert """    def __new__(cls,
+        x,  # type: _coconut_typevar_A_0
+        y=None  # type: _coconut_typevar_B_0
+        ):
+        return _coconut.tuple.__new__(cls, (x, y))
+""" in univ_generic_data, univ_generic_data
+    # only generic data types with typed fields need the class
+    for other_data_src in (
+        "data P(x: int, y: str = '')\n",
+        "data P[T](x, y)\n",
+        "data P[T]()\n",
+        "data P(x, y)\n",
+    ):
+        other_data = parse(other_data_src, "lenient")
+        assert "_coconut_data_fields_" not in other_data, other_data
+        assert "_coconut.data_fields" not in other_data, other_data
+    univ_case_data = parse("case data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
+    assert """if TYPE_CHECKING:
+    class _coconut_data_fields_Some(_coconut.typing.Tuple['_coconut_typevar_T_0'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):
+        __match_args__ = ('x',)
+        def __new__(cls,
+            x  # type: _coconut_typevar_T_0
+            ):
+            return _coconut.tuple.__new__(cls)
+        @_coconut.property
+        def x(self):  # type: (...) -> _coconut_typevar_T_0
+            raise _coconut.NotImplementedError()
+else:
+    class _coconut_data_fields_Some(_coconut.typing.NamedTuple("Some", [("x", '_coconut_typevar_T_0')]), _coconut.typing.Generic[_coconut_typevar_T_0]):
+        __slots__ = ()
+class Some(_coconut_data_fields_Some[_coconut_typevar_T_0], _coconut_case_data_Opt[_coconut_typevar_T_0], _coconut.case_data_variant, _coconut.object):
+""" in univ_case_data, univ_case_data
+    assert 'class Nada(_coconut.collections.namedtuple("Nada", ()), _coconut_case_data_Opt[_coconut_typevar_T_0], _coconut.case_data_variant, _coconut.object):' in univ_case_data, univ_case_data
+    assert "_coconut_data_fields_Nada" not in univ_case_data
+    # a field named cls means the constructor's own cls needs another name, and a field that replaces one of
+    #  tuple's methods is no more an error than it is for a NamedTuple made by calling it
+    odd_data_src = "data Odd[T](cls: T, count: int, index)\n"
+    univ_odd_data = parse(odd_data_src, "lenient")
+    assert """        def __new__(_cls,
+            cls,  # type: _coconut_typevar_T_0
+            count,  # type: int
+            index  # type: _coconut.typing.Any
+            ):
+            return _coconut.tuple.__new__(_cls)
+        @_coconut.property
+        def cls(self):  # type: (...) -> _coconut_typevar_T_0
+            raise _coconut.NotImplementedError()
+        @_coconut.property
+        def count(self):  # type: ignore
+            return self[1]
+        @_coconut.property
+        def index(self):  # type: ignore
+            return self[2]
+""" in univ_odd_data, univ_odd_data
+    # MyPy only applies an ignore comment on a function's first line to its type comment if that comes on the next line
+    setup(line_numbers=False, target="", use_mypy_types=True)
+    mypy_univ_odd_data = parse(odd_data_src, "lenient")
+    assert """        @_coconut.property
+        def cls(self):
+# type: (...) -> _coconut_typevar_T_0
+            raise _coconut.NotImplementedError()
+        @_coconut.property
+        def count(self):  # type: ignore
+# type: (...) -> int
+            raise _coconut.NotImplementedError()
+""" in mypy_univ_odd_data, mypy_univ_odd_data
+    assert "_coconut.typing.Tuple['_coconut_typevar_T_0', 'int', '_coconut.typing.Any'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in mypy_univ_odd_data
+    # 3.5 has annotations, but not variable annotations
+    setup(line_numbers=False, target="3.5")
+    py35_generic_data = parse(generic_data_src, "lenient")
+    assert """if TYPE_CHECKING:
+    class _coconut_data_fields_Pair(_coconut.typing.Tuple['_coconut_typevar_A_0', '_coconut_typevar_B_0'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+        __match_args__ = ('x', 'y')
+        def __new__(cls, x: '_coconut_typevar_A_0', y: '_coconut_typevar_B_0'):
+            return _coconut.tuple.__new__(cls)
+        @_coconut.property
+        def x(self) -> '_coconut_typevar_A_0':
+            raise _coconut.NotImplementedError()
+        @_coconut.property
+        def y(self) -> '_coconut_typevar_B_0':
+            raise _coconut.NotImplementedError()
+else:
+    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+        __slots__ = ()
+class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+""" in py35_generic_data, py35_generic_data
+    py35_odd_data = parse(odd_data_src, "lenient")
+    assert "def __new__(_cls, cls: '_coconut_typevar_T_0', count: 'int', index: '_coconut.typing.Any'):\n            return _coconut.tuple.__new__(_cls)\n" in py35_odd_data, py35_odd_data
+    assert "def count(self) -> 'int':  # type: ignore\n            raise _coconut.NotImplementedError()\n" in py35_odd_data, py35_odd_data
+    # the class that only type checkers see always has its types in strings, as it needs them to be to refer to the data type itself
+    setup(line_numbers=False, target="3.5", no_wrap=True)
+    no_wrap_rec_data = parse("data Rec[T](x: T, rest: Rec[T] | None)\n", "lenient")
+    assert "class _coconut_data_fields_Rec(_coconut.typing.Tuple['_coconut_typevar_T_0', '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):" in no_wrap_rec_data, no_wrap_rec_data
+    assert "def rest(self) -> '_coconut.typing.Union[Rec[_coconut_typevar_T_0], None]':" in no_wrap_rec_data, no_wrap_rec_data
+    assert """class _coconut_data_fields_Rec(_coconut.typing.NamedTuple("Rec", [("x", _coconut_typevar_T_0), ("rest", _coconut.typing.Union[Rec[_coconut_typevar_T_0], None])]), _coconut.typing.Generic[_coconut_typevar_T_0]):""" in no_wrap_rec_data, no_wrap_rec_data
+    # from 3.6, they see a NamedTuple class
+    setup(line_numbers=False, target="3.8")
+    assert """if TYPE_CHECKING:
+    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple, _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+        x: '_coconut_typevar_A_0'
+        y: '_coconut_typevar_B_0'
+else:
+    class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+        __slots__ = ()
+class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
+""" in parse(generic_data_src, "lenient")
+    assert "        cls: '_coconut_typevar_T_0'\n        count: 'int'  # type: ignore\n        index: '_coconut.typing.Any'  # type: ignore\n" in parse(odd_data_src, "lenient")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"
     assert "_coconut.match_must_handle_case_data(_coconut.case_data_leftover(" in parse(two_cases, "lenient")
@@ -2948,6 +3082,34 @@ line 6''')
     assert "class C(_coconut.object):  #5 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
     assert "_coconut_call_set_names(C)  #6 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
     assert "z = 1  #8 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
+    # (and each line of a data type's constructor, where every typed argument gets a line of its own for its type comment
+    #  on targets that may not have annotations, since that line is where type checkers report what's wrong with the type)
+    data_new_line_numbers_out = parse("x = 1\ndata Pair[A](\n    x: A,\n    y: int = 1,\n)\ndata P(x: int, y: str = '')\nz = 1\n", "lenient")
+    for expected in (
+        """        def __new__(cls,  #2 (line in Coconut source)
+            x,  # type: _coconut_typevar_A_0  #2 (line in Coconut source)
+            y  # type: int  #2 (line in Coconut source)
+            ):  #2 (line in Coconut source)
+            return _coconut.tuple.__new__(cls)  #2 (line in Coconut source)
+        @_coconut.property  #2 (line in Coconut source)
+        def x(self):  # type: (...) -> _coconut_typevar_A_0  #2 (line in Coconut source)
+            raise _coconut.NotImplementedError()  #2 (line in Coconut source)
+""",
+        """    def __new__(cls,  #2 (line in Coconut source)
+        x,  # type: _coconut_typevar_A_0  #2 (line in Coconut source)
+        y=1  # type: int  #2 (line in Coconut source)
+        ):  #2 (line in Coconut source)
+        return _coconut.tuple.__new__(cls, (x, y))  #2 (line in Coconut source)
+""",
+        """    def __new__(cls,  #6 (line in Coconut source)
+        x,  # type: int  #6 (line in Coconut source)
+        y=''  # type: str  #6 (line in Coconut source)
+        ):  #6 (line in Coconut source)
+        return _coconut.tuple.__new__(cls, (x, y))  #6 (line in Coconut source)
+""",
+        "z = 1  #7 (line in Coconut source)",
+    ):
+        assert expected in data_new_line_numbers_out, (expected, data_new_line_numbers_out)
     # (the code that tail recursion elimination adds around a function's body gets the line number of the function's
     #  first line, since it runs when the function is defined or called, and that of its tail calls gets theirs, even in
     #  the last case of a case def, rather than that of the line after them)
@@ -3059,6 +3221,20 @@ line 6''')
         assert isinstance(replaced_Circle(1), replaced_Shape) and replaced_Shape.__subclasses__() == [replaced_Circle, replaced_case_data_vars["Square"]]
         # (so one that doesn't return a class is an error once the first variant is defined, as with any base class)
         assert_raises(-> exec(parse("@(cls -> 1)\ncase data Shape:\n    case Circle(r)\n", "exec"), {}), TypeError)
+        # generic data types with typed fields work the same on every target (below 3.6, their fields come from an extra class at runtime too)
+        for generic_data_target in ("", "3.5", "sys"):
+            setup(line_numbers=False, target=generic_data_target)
+            generic_data_vars: dict = {}
+            exec(parse("data Pair[A, B](x: A, y: B = None):\n    def swap(self) = Pair(self.y, self.x)\ncase data Opt[T]:\n    case Some(x: T)\n    case Nada()\n    def get(self, default=None) = self.x if self `isinstance` Some else default\ndata Odd[T](cls: T, count: int, index)\n", "exec"), generic_data_vars)
+            generic_Pair, generic_Some, generic_Nada, generic_Odd = generic_data_vars["Pair"], generic_data_vars["Some"], generic_data_vars["Nada"], generic_data_vars["Odd"]
+            assert generic_Pair(1, "a") == generic_Pair[int, str](x=1, y="a") == generic_Pair(1, "a").swap().swap() != (1, "a"), generic_data_target
+            assert generic_Pair(1) == generic_Pair(1, None) and generic_Pair(1, 2)._replace(y=3).y == 3 and generic_Pair._fields == ("x", "y"), generic_data_target
+            assert repr(generic_Pair(1, 2)) == "Pair(x=1, y=2)" and tuple(generic_Pair(1, 2)) == (1, 2) and not hasattr(generic_Pair(1, 2), "__dict__"), generic_data_target
+            assert_raises(-> setattr(generic_Pair(1, 2), "x", 3), AttributeError)
+            assert generic_Some(1).get() == 1 and generic_Nada().get(2) == 2 and generic_Some[int](1) == generic_Some(1) != generic_Pair(1), generic_data_target
+            assert isinstance(generic_Some(1), generic_data_vars["Opt"]) and generic_Some(1) != (1,) and repr(generic_Nada()) == "Nada()", generic_data_target
+            assert generic_Odd(1, 2, 3) |> (o -> (o.cls, o.count, o.index)) == (1, 2, 3) == tuple(generic_Odd(cls=1, count=2, index=3)), generic_data_target
+        setup(line_numbers=False, target="sys")
         # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
         #  (see also shadowed_builtins_test.coco)
         shadowed_vars: dict = {}
