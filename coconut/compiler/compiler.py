@@ -8074,13 +8074,13 @@ raise {raise_from_var}
         """Process operator definitions for Python operators that name the operator function (def (+)(a, b):)."""
         op, type_params, params = tokens
         magic_method = self.python_op_magic_method(loc, op, None, None, self.split_params(params))
-        return self.funcname_typeparams_handle([magic_method] + list(type_params)) + params
+        return self.funcname_typeparams_handle(original, loc, [magic_method] + list(type_params)) + params
 
     def python_op_name_match_funcdef_handle(self, original, loc, tokens):
         """Process pattern-matching operator definitions for Python operators that name the operator function (match def (+)(a, b):)."""
         op, type_params, matches = tokens[:3]
         magic_method = self.python_op_magic_method(loc, op, None, None, matches)
-        return self.name_match_funcdef_handle(original, loc, [self.funcname_typeparams_handle([magic_method] + list(type_params)), matches] + list(tokens[3:]))
+        return self.name_match_funcdef_handle(original, loc, [self.funcname_typeparams_handle(original, loc, [magic_method] + list(type_params)), matches] + list(tokens[3:]))
 
     def undefinable_op_funcdef_handle(self, original, loc, tokens):
         """Raise the error for a definition of an operator function that isn't one that can be defined,
