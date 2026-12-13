@@ -3743,7 +3743,7 @@ Coconut supports significantly enhanced destructuring assignment, similar to Pyt
 ```coconut
 [match] <pattern> = <value>
 ```
-where `<value>` is any expression and `<pattern>` is defined by Coconut's [`match` statement](#match). The `match` keyword at the beginning is optional, but is sometimes necessary to disambiguate destructuring assignment from normal assignment, which will always take precedence. (As a result, `match [a, b] = xs` is normal assignment to an item of a variable named `match`; with the `match` keyword, a list pattern goes in parentheses, as in `match ([a, b]) = xs`.) Coconut's destructuring assignment is equivalent to a match statement that follows the syntax:
+where `<value>` is any expression and `<pattern>` is defined by Coconut's [`match` statement](#match). The `match` keyword at the beginning is optional, but is sometimes necessary to disambiguate destructuring assignment from normal assignment, which will always take precedence. (As a result, `match [a, b] = xs` is normal assignment to an item of a variable named `match`; write `:match [a, b] = xs` instead, where the [colon makes `match` the keyword](#handling-keywordvariable-name-overlap).) Coconut's destructuring assignment is equivalent to a match statement that follows the syntax:
 ```coconut
 match <pattern> in <value>:
     pass

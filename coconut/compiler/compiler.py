@@ -10218,7 +10218,8 @@ else:
                 op=self.unmangle_custom_ops(name),
             )
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', is an assignment to an item of a
-        #  variable named 'match' instead, since normal assignment takes precedence
+        #  variable named 'match' instead, since anything that's valid Python keeps its Python meaning; ':match'
+        #  always means the keyword
         subscript_match = re.match(r"match[ \t]+\[", original[loc:]) if name == "match" else None
         if subscript_match:
             depth = 0
@@ -10235,9 +10236,9 @@ else:
                 pattern = original[loc + subscript_match.end() - 1:i + 1]
                 message = (
                     "found undefined name 'match' ('match [...] = ...' assigns to an item of a variable named 'match', so for"
-                    + " destructuring assignment with a list pattern, use 'match ([...]) = ...')"
+                    + " destructuring assignment with a list pattern, use ':match [...] = ...')"
                 )
-                suggestion = tuple(self.reformat(text, ignore_errors=True) for text in (original[loc:i + 1], "match (" + pattern + ")"))
+                suggestion = tuple(self.reformat(text, ignore_errors=True) for text in (original[loc:i + 1], ":match " + pattern))
         # a function definition without 'def', as in 'square(n) = n * n', is a destructuring assignment with a class
         #  pattern instead (where capitalized names are more likely to be classes, and keywords that can be names, like
         #  'case', are more likely to be misplaced keywords)

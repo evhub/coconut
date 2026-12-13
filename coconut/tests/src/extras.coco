@@ -2267,11 +2267,14 @@ def f[T](x):
         with collect_warnings() as collected:
             parse(match_var_code)
         assert not collected, (match_var_code, collected)
-    #  (and 'match [a, b] = xs' assigns to an item of such a variable, so it suggests parenthesizing the list pattern)
+    #  (and 'match [a, b] = xs' assigns to an item of such a variable, so it suggests ':match', which is always the keyword)
     with collect_warnings() as collected:
         parse('xs = [1, 2]\nmatch [a, "x"] = xs\n')
-    assert "use 'match ([...]) = ...'" in collected[0].bare_message, collected
-    assert collected[0].suggestion == ('match [a, "x"]', 'match ([a, "x"])'), collected
+    assert "use ':match [...] = ...'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ('match [a, "x"]', ':match [a, "x"]'), collected
+    with collect_warnings() as collected:
+        parse('# coconut: --strict\nxs = [1, 2]\n:match [a, b] = xs\nprint(a, b)\n')
+    assert not collected, collected
     #  (and a function definition without 'def' is a destructuring assignment with a class pattern, so it suggests adding
     #  the 'def', unless the name is capitalized, like a class)
     with collect_warnings() as collected:
