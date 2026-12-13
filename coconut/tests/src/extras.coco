@@ -2468,7 +2468,7 @@ def f[T](x):
         ("x = 1\ny = x ? 1 : 2\n", None),
     ):
         suggestion_err = error_of(bad_code)
-        assert suggestion_err.suggestion == suggestion, (bad_code, suggestion_err.suggestion)
+        assert suggestion_err.suggestion == suggestion, (bad_code, suggestion_err.suggestion, suggestion_err.bare_message, suggestion_err.location)
         assert pickle.loads(pickle.dumps(suggestion_err)).suggestion == suggestion
     #  (as do warnings, like those for deprecated syntax)
     for deprecated_code, suggestion in (

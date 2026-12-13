@@ -1963,7 +1963,10 @@ class Compiler(Grammar, CompilerSettings):
         try:
             return diagnose_parse_error(original, clip(endpoint, max=len(original)), get_ln_func(self.adjust, original))
         except Exception:
-            # (a bug here shouldn't hide the actual parse error)
+            # (a bug here shouldn't hide the actual parse error, except in develop, where it should be found and fixed,
+            #  rather than just showing up as an error that's missing its explanation)
+            if DEVELOP:
+                raise
             logger.log_exc()
             return None
 
