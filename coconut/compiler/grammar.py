@@ -103,7 +103,6 @@ from coconut.compiler.util import (
     longest,
     disable_inside,
     disable_outside,
-    final,
     split_trailing_indent,
     split_leading_indent,
     collapse_indents,

@@ -2576,20 +2576,22 @@ line 6''')
         "data A(x):\n    @recursive\n    def f(self, n, acc=0) = acc if n <= 0 else self.f(n - 1, acc + self.x)\n",
         "class A:\n    def g(self, step):\n        @recursive\n        def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + step)\n        return f\n",
     ):
+        # (target, strict, no_tco, line_numbers and keep_lines)
         for recursive_setup in (
-            {"target": "3.8"},
-            {"target": "3.8", "strict": True},
-            {"target": "3.8", "no_tco": True},
-            {"target": "2.7"},
-            {"target": "sys"},
-            {"target": "3.8", "line_numbers": True, "keep_lines": True},
+            ("3.8", False, False, False),
+            ("3.8", True, False, False),
+            ("3.8", False, True, False),
+            ("2.7", False, False, False),
+            ("sys", False, False, False),
+            ("3.8", False, False, True),
         ):
-            setup(**recursive_setup)
+            recursive_target, recursive_strict, recursive_no_tco, recursive_line_numbers = recursive_setup
+            setup(target=recursive_target, strict=recursive_strict, no_tco=recursive_no_tco, line_numbers=recursive_line_numbers, keep_lines=recursive_line_numbers)
             recursive_out = parse(recursive_code, "block")
             assert "while True:" in recursive_out and "continue" in recursive_out, (recursive_setup, recursive_out)
             recursive_out_code = "\n".join(line.split("#")[0] for line in recursive_out.splitlines())
             assert "recursive" not in recursive_out_code.replace("_coconut_recursive_func", ""), (recursive_setup, recursive_out)
-            assert ("_coconut_tail_call" in recursive_out) is ("no_tco" not in recursive_setup), (recursive_setup, recursive_out)
+            assert ("_coconut_tail_call" in recursive_out) is (not recursive_no_tco), (recursive_setup, recursive_out)
     setup(line_numbers=False, target="3.8")
     assert parse("@recursive  # checked\n# and\n\ndef f(n) = f(n - 1) if n else 0\n", "block").startswith("# checked\n# and\n\n@_coconut_tco\ndef f(n):\n")
 
@@ -2660,8 +2662,10 @@ line 6''')
         ("class A:\n    @recursive\n    def f(*args):\n        return args[0].f(*args[1:])\n", no_tre + "isn't done on methods without a first positional argument to call themselves on", 3, "f"),
         ("class A: pass\n@recursive\ndef A.f(self, n):\n    return self.f(n - 1) if n else 0\n", no_tre + "can't be relied on for functions defined with a dotted name (define 'f' in the body of its class instead)", 3, "A.f"),
     ):
-        for recursive_setup in ({"target": "3.8"}, {"target": "3.8", "strict": True}, {"target": "3.8", "no_tco": True}, {"target": "sys"}, {"target": "3.12"}):
-            setup(line_numbers=False, **recursive_setup)
+        # (target, strict, no_tco)
+        for recursive_setup in (("3.8", False, False), ("3.8", True, False), ("3.8", False, True), ("sys", False, False), ("3.12", False, False)):
+            recursive_target, recursive_strict, recursive_no_tco = recursive_setup
+            setup(line_numbers=False, target=recursive_target, strict=recursive_strict, no_tco=recursive_no_tco)
             recursive_err_message, recursive_err_ln, recursive_err_points_at = recursive_err(recursive_code)
             assert recursive_err_message.startswith(recursive_message), (recursive_setup, recursive_err_message, recursive_message)
             assert recursive_err_message == recursive_message or "(on line 3) in the same function" in recursive_message, (recursive_setup, recursive_err_message, recursive_message)
