@@ -12,8 +12,9 @@ Description: The Coconut code formatter (coconut --format, python -m coconut.for
 
 The formatter only changes layout (and deprecated syntax that has a direct replacement): it
 re-indents blocks with four spaces (and the contents of brackets that end their lines), normalizes
-the spacing around operators, commas, brackets, and comments, removes trailing whitespace, and
-normalizes blank lines (as in PEP 8 and Black). It splits pipelines with two or more pipes so that
+the spacing around operators (including custom operators, which it finds the same way the compiler
+does), commas, brackets, and comments, removes trailing whitespace, and normalizes blank lines (as in
+PEP 8 and Black). It splits pipelines with two or more pipes so that
 each step is on its own line, in parentheses, and splits lines that are 120 characters or longer (or
 the line-length in [tool.coconut], or --line-length) the way Black does (adding parentheses and
 trailing commas where needed); otherwise, it doesn't wrap or join lines. As in Black, it leaves the lines from a
@@ -51,6 +52,9 @@ from coconut.constants import (
     specific_targets,
     default_format_line_length,
     byte_order_mark,
+    delimiter_symbols,
+    comment_chars,
+    new_operators,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -73,6 +77,9 @@ explicit_prefix_keywords = frozenset(reserved_vars + allow_explicit_keyword_vars
 # token kinds
 NAME = "name"
 CUSTOM_OP = "custom op"
+# a custom operator along with the = after it, as in x <op>= y
+CUSTOM_AUGASSIGN = "custom op assignment"
+custom_op_kinds = (CUSTOM_OP, CUSTOM_AUGASSIGN)
 KEYWORD = "keyword"
 NUMBER = "number"
 STRING = "string"
@@ -130,6 +137,10 @@ builtin_ops = frozenset(
     + tuple(op + "=" for op in _augmentable)
     + ("...", "==", "!=", "<=", ">=", "->", "=>", ":=", "??", "?.", "&:", "::", "**", "//", "<<", ">>", "<>")
 )
+max_builtin_op_len = max(len(op) for op in builtin_ops)
+# what can start an operand of an infix function or custom operator, besides names, numbers, strings, and brackets
+operand_start_ops = frozenset(unary_signs) | unary_only_ops | atom_ops
+operand_start_keywords = frozenset(("await", "def", "async") + lambda_keywords)
 
 name_regex = re.compile(r"\\?[^\W\d]\w*", re.U)
 number_regex = re.compile(
@@ -143,7 +154,32 @@ whitespace_regex = re.compile(r"[ \t\x0c]+")
 # string prefixes (including Coconut's d for dedented strings)
 string_prefix_regex = re.compile(r"[rRbBuUfFtTdD]{1,4}\Z")
 string_prefix_before_regex = re.compile(r"(?<!\w)[rRbBuUfFtTdD]{1,4}\Z", re.U)
-custom_op_regex = re.compile(r"(?:^|[^\w.])operator[ \t]+(\S+)", re.U)
+word_char_regex = re.compile(r"\w", re.U)
+# where strings, comments, passthroughs, and infix functions in backticks can start
+literal_start_regex = re.compile(r"[\"'#`\\]")
+# what a line of code is replaced with where it has a string, comment, or passthrough to find the custom operators in it
+#  (a character that none of them can be made of)
+literal_mask = '"'
+
+# custom operators are found the same way the compiler finds them (in Compiler.operator_proc), line by line:
+#  'operator <op>' and 'from <module> import operator <op>' lines declare <op> for the lines after them
+operator_stmt_regex = re.compile(r":?operator\b(?=\s)(.*)", re.U)
+_spaces = r"[ \t\x0c]*"
+_import_name = r"\\?(?![0-9])\w+\b"
+from_import_operator_regex = re.compile(
+    _spaces + r"from\b" + _spaces
+    + r"(?:(?:\." + _spaces + r")*" + _import_name + r"(?:" + _spaces + r"\.(?!\.)" + _spaces + _import_name + r")*|(?:\." + _spaces + r")+)"
+    + _spaces + r"import\b" + _spaces + operator_stmt_regex.pattern,
+    re.U,
+)
+#  and a declared operator is one wherever it comes after the start of the line, whitespace, a word boundary, or a
+#  delimiter and before whitespace, a word boundary, the end of the line, or a delimiter
+custom_op_delimiters = frozenset(delimiter_symbols)
+_any_delimiter = "|".join(re.escape(sym) for sym in delimiter_symbols)
+custom_op_before = r"(^|\s|(?<!\\)\b|" + _any_delimiter + r")"
+custom_op_after = r"(?=\s|\b|$|" + _any_delimiter + r")"
+# the operators that can't be declared as custom operators (the same as the compiler's Grammar.existing_operator_regex)
+existing_operator_regex = re.compile(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$", re.U)
 
 # what statements that define functions and classes start with
 def_keywords = frozenset(("def", "class", "data"))
@@ -317,23 +353,165 @@ def scan_passthrough(code, i, line=False):
     return len(code) if line else None
 
 
-def custom_operators(code):
-    """Get the custom operators that code declares or imports (with 'operator <op>')."""
-    ops = set()
-    for match in custom_op_regex.finditer(code):
-        op = match.group(1)
-        if op.endswith(","):
-            op = op[:-1]
-        if op:
-            ops.add(op)
-    return ops
+def mask_literals(code):
+    """Get code with each character of its strings (after their prefixes), comments (after the #), and passthroughs
+    (after the backslashes they start with) replaced by literal_mask, which is what the compiler looks for custom
+    operators in (it takes all of those out first, leaving delimiters where they were)."""
+    out = []
+    done = 0
+    i = 0
+    while True:
+        match = literal_start_regex.search(code, i)
+        if match is None:
+            break
+        i = match.start()
+        c = code[i]
+        start = i
+        if c == "#":
+            start = i + 1
+            end = code.find("\n", i)
+            if end == -1:
+                end = len(code)
+        elif c == "`":
+            # (the tokenizer doesn't look for strings in infix functions in backticks)
+            end = code.find("`", i + 1)
+            i = i + 1 if end == -1 or "\n" in code[i:end] else end + 1
+            continue
+        elif c == "\\":
+            next_c = code[i + 1:i + 2]
+            if next_c == "(":
+                start = i + 1
+                end = scan_passthrough(code, i)
+            elif next_c == "\\":
+                start = i + 2
+                end = scan_passthrough(code, i, line=True)
+            else:
+                i += 1
+                continue
+        else:
+            prefix_match = string_prefix_before_regex.search(code, max(0, i - 4), i)
+            end = scan_string(code, i, prefix_match.group(0) if prefix_match else "")
+        if end is None:
+            # (unclosed, which the tokenizer raises an error for)
+            break
+        out.append(code[done:start])
+        out.append(literal_mask * (end - start))
+        done = i = end
+    out.append(code[done:])
+    return "".join(out)
+
+
+class CustomOperators(object):
+    """Finds the custom operators in lines of code (with their strings, comments, and passthroughs masked) the same way
+    the compiler does (in Compiler.operator_proc), so that what the formatter takes to be a custom operator is always
+    just what the compiler does."""
+
+    def __init__(self):
+        # (operator, the regexes for its uses as [(regex, whether it's for <op>=)]) for each declared operator,
+        #  in the order they were declared
+        self.declared = []
+        self.names = set()
+
+    @staticmethod
+    def declaration(line):
+        """Get the (start, end) of the operator that line declares, with operator <op> or
+        from <module> import operator <op>, or None if it doesn't declare one."""
+        base = line
+        for comment_char in comment_chars:
+            base = base.split(comment_char, 1)[0]
+        stripped = base.lstrip()
+        match = operator_stmt_regex.match(stripped)
+        offset = len(base) - len(stripped)
+        if match is None:
+            match = from_import_operator_regex.match(base)
+            offset = 0
+            if match is None:
+                return None
+        rest = match.group(1)
+        op = rest.strip()
+        # (as in the compiler, 'operator = 1', 'operator' on its own, and 'operator x \\' aren't declarations)
+        if not op or op.endswith("\\") or any_whitespace_regex.search(op):
+            return None
+        start = offset + match.start(1) + len(rest) - len(rest.lstrip())
+        return start, start + len(op)
+
+    def declare(self, op):
+        """Declare op as a custom operator for the lines after this."""
+        if op in self.names:
+            return
+        self.names.add(op)
+        escaped = re.escape(op)
+        # (in the order the compiler tries them in)
+        regexes = [(re.compile(r"(\(\s*)" + escaped + r"\s*\)", re.U), False)]
+        # x <op>= y, unless <op>= is already an operator (e.g. for !, since != is)
+        if not existing_operator_regex.match(op + "="):
+            regexes.append((re.compile(custom_op_before + escaped + r"=(?!=)", re.U), True))
+        regexes.append((re.compile(custom_op_before + escaped + custom_op_after, re.U), False))
+        self.declared.append((op, regexes))
+
+    def uses(self, line):
+        """Get the (start, end, whether it's <op>= rather than <op>) of each use of a declared custom operator in line."""
+        found = {}
+        # the index of the = of each <op>= found so far, to the index the <op> starts at
+        equals = {}
+        for op, regexes in self.declared:
+            if op not in line:
+                continue
+            for regex, in_place in regexes:
+                # (if <op>= was itself declared as an operator, that takes precedence)
+                if in_place and op + "=" in self.names:
+                    continue
+                chars = None
+                for match in regex.finditer(line):
+                    start = match.end(1)
+                    end = start + len(op)
+                    # (an operator that starts with the = of an <op>= found before makes that just an <op>)
+                    if start in equals:
+                        found[equals.pop(start)] = (start, False)
+                    if in_place:
+                        equals[end] = start
+                    found[start] = (end + 1 if in_place else end, in_place)
+                    # as in the compiler, where each operator is replaced by its function's name in backticks before
+                    #  the next one is looked for, nothing that's found can be part of another operator
+                    if chars is None:
+                        chars = list(line)
+                    chars[start:end] = "`" * len(op)
+                if chars is not None:
+                    line = "".join(chars)
+        return [(start, end, in_place) for start, (end, in_place) in sorted(found.items())]
+
+
+def find_custom_operators(code):
+    """Get {index of its first character: (index after its last character, CUSTOM_OP or CUSTOM_AUGASSIGN)} for each
+    custom operator in code (where it's declared, and everywhere it's used on the lines after that)."""
+    found = {}
+    # (a quick check, since most code doesn't declare any custom operators)
+    if "operator" not in code:
+        return found
+    operators = CustomOperators()
+    pos = 0
+    for line in mask_literals(code).split("\n"):
+        declaration = operators.declaration(line)
+        if declaration is not None:
+            start, end = declaration
+            found[pos + start] = (pos + end, CUSTOM_OP)
+            op = line[start:end]
+            # (the compiler doesn't allow delimiters in operators, so there's nothing to find on the lines after a
+            #  declaration of one that has any, and strings and comments, which are masked with one, are never operators)
+            if not any(sym in op for sym in delimiter_symbols):
+                operators.declare(op)
+        elif operators.declared:
+            for start, end, in_place in operators.uses(line):
+                found[pos + start] = (pos + end, CUSTOM_AUGASSIGN if in_place else CUSTOM_OP)
+        pos += len(line) + 1
+    return found
 
 
 def tokenize(code):
     """Split Coconut code (with only \\n newlines) into tokens."""
-    custom_ops = custom_operators(code) - builtin_ops
-    ops = builtin_ops | custom_ops
-    max_op_len = max(len(op) for op in ops)
+    custom_ops = find_custom_operators(code)
+    custom_op_starts = sorted(custom_ops)
+    next_custom_op = 0
     tokens = []
     open_brackets = []
     ws = ""
@@ -342,12 +520,22 @@ def tokenize(code):
         c = code[i]
         start = i
         kind = None
+        # where the next custom operator after this token starts, if there is one
+        limit = None
 
         if c in " \t\x0c":
             ws_match = whitespace_regex.match(code, i)
             ws += ws_match.group(0)
             i = ws_match.end()
             continue
+
+        while next_custom_op < len(custom_op_starts) and custom_op_starts[next_custom_op] < i:
+            next_custom_op += 1
+        if next_custom_op < len(custom_op_starts):
+            limit = custom_op_starts[next_custom_op]
+
+        if limit == i:
+            i, kind = custom_ops[i]
 
         elif c == "\n":
             kind = NEWLINE
@@ -449,17 +637,20 @@ def tokenize(code):
                     kind = KEYWORD if name_match.group(0) in hard_keywords else NAME
             else:
                 kind = OP
-                for length in range(max_op_len, 0, -1):
-                    if code[i:i + length] in ops:
-                        if code[i:i + length] in custom_ops:
-                            kind = CUSTOM_OP
-                            # in-place custom operators (x <op>= y)
-                            if code[i + length:i + length + 1] == "=" and code[i + length + 1:i + length + 2] != "=":
-                                length += 1
+                for length in range(max_builtin_op_len, 0, -1):
+                    if code[i:i + length] in builtin_ops:
                         i += length
                         break
                 else:
                     i += 1
+
+        # (only strings, comments, passthroughs, and infix functions in backticks can go past where a custom operator
+        #  starts, since the compiler doesn't look for custom operators in the first three, and the tokenizer keeps the
+        #  last together)
+        if limit is not None and start < limit < i and kind not in (STRING, COMMENT, PASSTHROUGH, LINE_PASSTHROUGH) and c != "`":
+            i = limit
+            if code[start:i] == ":":
+                kind = COLON
 
         text = code[start:i]
         if kind == OPEN:
@@ -570,8 +761,33 @@ def is_atom_end(tok):
         return False
     return (
         tok.kind in (NAME, NUMBER, STRING, PASSTHROUGH, CLOSE)
-        or tok.role in ("atom", "postfix", "placeholder")
+        or tok.role in ("atom", "postfix", "placeholder", "custom postfix")
     )
+
+
+def is_operand_start(tok):
+    """Whether tok can start an operand of an infix function or custom operator."""
+    if tok is None:
+        return False
+    return (
+        tok.kind in (NAME, NUMBER, STRING, PASSTHROUGH, OPEN, DOT)
+        or tok.kind == KEYWORD and tok.text in operand_start_keywords
+        or tok.kind == OP and tok.text in operand_start_ops
+    )
+
+
+def custom_op_stays(a, b):
+    """Whether, with no whitespace between tokens a and b, any custom operator among them would still be one (see
+    custom_op_before and custom_op_after)."""
+    before, after = a.text[-1], b.text[0]
+    at_word_boundary = bool(word_char_regex.match(before)) != bool(word_char_regex.match(after))
+    if b.kind in custom_op_kinds and not (before in custom_op_delimiters or at_word_boundary and before != "\\"):
+        return False
+    if a.kind == CUSTOM_OP and not (after in custom_op_delimiters or at_word_boundary):
+        return False
+    if a.kind == CUSTOM_AUGASSIGN and after == "=":
+        return False
+    return True
 
 
 class Formatter(object):
@@ -917,7 +1133,7 @@ class Formatter(object):
                 has_slice = True
             elif tok.kind in (DOT, OPEN, KEYWORD) or tok.text in ("$", ":="):
                 is_complex = True
-            elif tok.kind == CUSTOM_OP or tok.kind == OP and not (tok.text in unary_signs and not is_atom_end(prev) and prev.text != "?"):
+            elif tok.kind in custom_op_kinds or tok.kind == OP and not (tok.text in unary_signs and not is_atom_end(prev) and prev.text != "?"):
                 is_complex = True
             prev = tok
         return has_slice and is_complex
@@ -947,8 +1163,17 @@ class Formatter(object):
             return "keyword"
         if kind in (NAME, NUMBER, STRING, PASSTHROUGH, LINE_PASSTHROUGH):
             return "atom"
-        if kind in (OPEN, CLOSE, COMMA, SEMI, CUSTOM_OP):
+        if kind in (OPEN, CLOSE, COMMA, SEMI):
             return kind
+        if kind == CUSTOM_AUGASSIGN:
+            return "binary"
+        if kind == CUSTOM_OP:
+            # custom operators work like infix functions, which can also be called on just what's before
+            #  them, just what's after them, or nothing (and one that comes right after another, as in
+            #  x <op> <op> y, isn't taken to be between two operands, so that it keeps its spacing)
+            if is_atom_end(prev) and prev.kind != CUSTOM_OP:
+                return "binary" if is_operand_start(nxt) else "custom postfix"
+            return "custom prefix" if is_operand_start(nxt) else "atom"
         if kind == COLON:
             if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords:
                 return "keyword prefix"
@@ -1078,17 +1303,27 @@ class Formatter(object):
             return False
         return j >= len(tokens) or tokens[j].kind not in (OPEN, DOT) and tokens[j].text not in ("$", "?", "?.")
 
-    @staticmethod
-    def spacing(a, b):
+    @classmethod
+    def spacing(cls, a, b):
         """Get the whitespace that goes between tokens a and b (PRESERVE to keep what was there)."""
+        sep = cls.usual_spacing(a, b)
+        # (whitespace next to a custom operator is only taken out if it's still a custom operator without it)
+        if sep == "" and b.ws and a is not None and (a.kind in custom_op_kinds or b.kind in custom_op_kinds) and not custom_op_stays(a, b):
+            return " "
+        return sep
+
+    @staticmethod
+    def usual_spacing(a, b):
+        """Get the whitespace that usually goes between tokens a and b (PRESERVE to keep what was there)."""
         if a is None:
             return ""
         if b.kind == COMMENT:
             return "  "
         if b.kind == BACKSLASH:
             return " "
-        if a.kind == CUSTOM_OP or b.kind == CUSTOM_OP:
-            # (custom operators can be prefix, postfix, or infix, which their spacing can decide)
+        if b.role == "custom postfix" or a.role == "custom prefix" or a.kind == CUSTOM_OP and b.kind == CUSTOM_OP:
+            # (a custom operator that's called on just what's before it or just what's after it keeps its spacing
+            #  on that side, as in x! and !x, or 100 log10, and so do custom operators that are next to each other)
             return PRESERVE
         if a.role == "keyword prefix":
             return ""
@@ -1152,6 +1387,33 @@ class Formatter(object):
                     tok.sep = ""
                 elif tok.sep is PRESERVE:
                     tok.sep = " " if tok.ws else ""
+
+    def keep_custom_operators(self):
+        """Leave the spacing of each line as it was if its new spacing would change what's a custom operator in it
+        (or make it declare one), since that depends on what's around it: after 'operator ++', the +s in 'a -++ b'
+        are unary operators, but those in 'a - ++b' would be the custom operator."""
+        def custom_ops(tokens):
+            return [(tok.kind, tok.text) for tok in tokens if tok.kind in custom_op_kinds]
+        if not any(tok.kind in custom_op_kinds or tok.kind == NAME and tok.text == "operator" for tok in self.tokens):
+            return
+        respaced = "\n".join(
+            "".join((tok.ws if k == 0 or line.verbatim else tok.sep) + tok.text for k, tok in enumerate(line.tokens))
+            for line in self.lines
+        )
+        try:
+            new_tokens = tokenize(respaced)
+        except CoconutFormatError:
+            return
+        new_lines = [[]]
+        for tok in new_tokens:
+            if tok.kind == NEWLINE:
+                new_lines.append([])
+            else:
+                new_lines[-1].append(tok)
+        for line, new_line in zip(self.lines, new_lines):
+            if custom_ops(line.tokens) != custom_ops(new_line):
+                for tok in line.tokens:
+                    tok.sep = tok.ws
 
     # -------------------------------------------------------------------------------------------------------------------
     # BLANK LINES:
@@ -1249,6 +1511,7 @@ class Formatter(object):
         self.find_statements()
         self.assign_roles()
         self.resolve_spacing()
+        self.keep_custom_operators()
         # (after the spacing, since lines lined up with something in an earlier line move along with it)
         self.set_indentation()
         self.set_blank_lines()
@@ -1416,6 +1679,8 @@ class PipelineSplitter(object):
                 if tok.kind in (COMMA, SEMI, COLON, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH, COMMENT):
                     return None
                 if tok.kind in (NAME, KEYWORD) and tok.text in lower_than_pipe_words:
+                    return None
+                if tok.kind == CUSTOM_AUGASSIGN:
                     return None
                 if tok.kind == OP:
                     if tok.text in lower_than_pipe_ops or tok.text.endswith("=") and tok.text not in ("==", "!="):
@@ -1813,7 +2078,10 @@ class LineWrapper(object):
                 elif tok.kind == STRING:
                     if prev is not None and prev.kind == STRING:
                         priority = string_priority
-                elif tok.kind == CUSTOM_OP or tok.kind == OP and len(text) > 2 and text.startswith("`") and text.endswith("`"):
+                elif tok.kind == CUSTOM_OP:
+                    if tok.role == "binary":
+                        priority = custom_op_priority
+                elif tok.kind == OP and len(text) > 2 and text.startswith("`") and text.endswith("`"):
                     if is_atom_end(prev):
                         priority = custom_op_priority
                 elif tok.kind == OP and tok.role == "binary":
@@ -1894,7 +2162,10 @@ class LineWrapper(object):
             return None
         assigns = self.top_level_indices(
             tokens,
-            lambda tok: tok.kind == OP and (tok.text == "=" and tok.role == "binary" or tok.text in augmented_assign_ops),
+            lambda tok: (
+                tok.kind == OP and (tok.text == "=" and tok.role == "binary" or tok.text in augmented_assign_ops)
+                or tok.kind == CUSTOM_AUGASSIGN
+            ),
         )
         if not assigns:
             return None

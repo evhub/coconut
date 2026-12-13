@@ -4034,6 +4034,108 @@ def test_formatter() -> bool:
         target_verifier = Verifier(target)
         assert target_verifier.same(code, formatted), (target, code, formatted)
         assert not target_verifier.same(code, changed), (target, code, changed)
+    # custom operators are single tokens wherever the compiler takes them to be operators (on the lines after the one that
+    #  declares them), with spaces around them when they're between two operands, and nothing warns about them
+    for code, formatted in (
+        ("operator .&.\n\ndef (x: int) .&. (y: int) -> int =\n    x & y\n", "operator .&.\n\ndef (x: int) .&. (y: int) -> int =\n    x & y\n"),
+        (
+            "operator   .&.   #and\ndef (x:int).&.(y:int=1)->int=x&y\nz = a.&.b .&.c\nf = ( .&. )\ng = ( . .&. 1 ),(1 .&. .)\n(.&.)=f\ns = f'{a.&.b}'.&.'.&.'\n",
+            "operator .&.  # and\ndef (x: int) .&. (y: int = 1) -> int = x & y\nz = a .&. b .&. c\nf = (.&.)\ng = (. .&. 1), (1 .&. .)\n(.&.) = f\ns = f'{a.&.b}' .&. '.&.'\n",
+        ),
+        (
+            "operator <$>\nmatch def ([x,y])<$>((z,w))=x\naddpattern def (x)<$>(y)=x  # type: ignore\nmatch x<$>y in v:\n  pass\n",
+            "operator <$>\nmatch def ([x, y]) <$> ((z, w)) = x\naddpattern def (x) <$> (y) = x  # type: ignore\nmatch x <$> y in v:\n    pass\n",
+        ),
+        #  (operators that are called on one operand, or none, keep their spacing)
+        ("operator !\nx = ! 1  !  2\ny = 0 !\nz = ( ! )\nw = f( ! , !x , x! )\ndef !x = x\n", "operator !\nx = ! 1 ! 2\ny = 0 !\nz = (!)\nw = f(!, !x, x!)\ndef !x = x\n"),
+        #  (as do operators that are next to each other)
+        ("operator !\nx = a  !  !  b\ny = a! !b\n", "operator !\nx = a ! ! b\ny = a! !b\n"),
+        ("operator \u201c\noperator \u201d\nx = \u201c'abc'\u201d   \u201c10\u201d\n", "operator \u201c\noperator \u201d\nx = \u201c'abc'\u201d \u201c10\u201d\n"),
+        #  (operators that are names, and Unicode operators)
+        ("operator log10\nx=100 log10\ny=log10 100\nz=1 log10 2\n\\log10=1\n", "operator log10\nx = 100 log10\ny = log10 100\nz = 1 log10 2\n\\log10 = 1\n"),
+        ("operator \u2295\nx = a\u2295b\n", "operator \u2295\nx = a \u2295 b\n"),
+        #  (only after they're declared, including by importing them, and not by strings or comments)
+        ("x = a+++b\noperator +++\ny = a+++b\n", "x = a + ++b\noperator +++\ny = a +++ b\n"),
+        ("from  .m  import  operator  <$>\nfrom .. import operator -->\nx = a<$>b-->c\n", "from .m import operator <$>\nfrom .. import operator -->\nx = a <$> b --> c\n"),
+        ("s = '''\noperator .&.\n'''\n# operator .&.\nx = a.b&c.d\n", "s = '''\noperator .&.\n'''\n# operator .&.\nx = a.b & c.d\n"),
+        #  (and a variable named operator doesn't declare anything)
+        ("import operator\noperator = [operator.add(1,2)]\nx=operator [ 0 ]\ny = f(a = 1)\n", "import operator\noperator = [operator.add(1, 2)]\nx = operator [0]\ny = f(a=1)\n"),
+        #  (an operator that's the start of another)
+        ("operator <$\noperator <$>\nx = a<$b<$>c\ny = (<$)(1, 2) |> (<$>)$(3)\n", "operator <$\noperator <$>\nx = a <$ b <$> c\ny = (<$)(1, 2) |> (<$>)$(3)\n"),
+        #  (x <op>= y, unless <op>= is itself an operator)
+        ("operator +++\nx+++=1\nxs[0]  +++=  f(1)\n", "operator +++\nx +++= 1\nxs[0] +++= f(1)\n"),
+        ("operator >>>\nx>>>=1\noperator >>>=\ny = x>>>=1>>>2\n", "operator >>>\nx >>>= 1\noperator >>>=\ny = x >>>= 1 >>> 2\n"),
+        ("operator !\nx = a!=b\n", "operator !\nx = a != b\n"),
+        #  (whitespace is kept where the operator wouldn't be one without it, or something else would become one with it)
+        ("operator !\nx = f( k = !a )\ny = (|  !a, b !  |)\n", "operator !\nx = f(k= !a)\ny = (| !a, b ! |)\n"),
+        ("operator ++\nx = a -++ b\ny = a ++b\n", "operator ++\nx = a -++ b\ny = a ++ b\n"),
+        ("operator = [1]\noperator [ 0 ]\n", "operator = [1]\noperator [ 0 ]\n"),
+        #  (pipelines, and lines that are left as they are)
+        ("operator <$>\nr = a<$>b |> f |> g\nr <$>= a |> f |> g\n", "operator <$>\nr = (\n    a <$> b\n    |> f\n    |> g\n)\nr <$>= a |> f |> g\n"),
+        (
+            "operator .&.\n# fmt: off\nx  =  a.&.b\noperator .|.\n# fmt: on\ny  =  a.&.b.|.c\nz=a.&.b  # fmt: skip\n",
+            "operator .&.\n# fmt: off\nx  =  a.&.b\noperator .|.\n# fmt: on\ny = a .&. b .|. c\nz=a.&.b  # fmt: skip\n",
+        ),
+    ):
+        with collect_warnings() as collected:
+            assert format_code(code) == formatted, (code, format_code(code), formatted)
+            assert format_code(formatted) == formatted, (formatted, format_code(formatted))
+        assert not collected, (code, collected)
+    for code, formatted in (
+        ("operator <$>\nresult = first_value <$> second_value <$> third_val\n", "operator <$>\nresult = (\n    first_value\n    <$> second_value\n    <$> third_val\n)\n"),
+        ("operator <$>\nresult = some_function(first <$> second, third <$> fourth)\n", "operator <$>\nresult = some_function(\n    first <$> second, third <$> fourth\n)\n"),
+        ("operator <$>\nresult <$>= some_function(first, second, third_one)\n", "operator <$>\nresult <$>= some_function(\n    first, second, third_one\n)\n"),
+    ):
+        with collect_warnings() as collected:
+            assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
+            assert format_code(formatted, line_length=40) == formatted, (formatted, format_code(formatted, line_length=40))
+        assert not collected, (code, collected)
+    for code, line_ranges, formatted in (
+        ("operator .&.\nx=a.&.b\ny=a.&.b\noperator .|.\nz=a.|.b\n", [(3, 3)], "operator .&.\nx=a.&.b\ny = a .&. b\noperator .|.\nz=a.|.b\n"),
+        ("operator .&.\nx=a.&.b\ny=a.&.b\noperator .|.\nz=a.|.b\n", [(5, 5)], "operator .&.\nx=a.&.b\ny=a.&.b\noperator .|.\nz = a .|. b\n"),
+    ):
+        with collect_warnings() as collected:
+            assert format_code(code, line_ranges=line_ranges) == formatted, (code, line_ranges, format_code(code, line_ranges=line_ranges))
+        assert not collected, (code, collected)
+    # the formatter finds the same custom operators in the same places as the compiler does
+    from coconut.formatter import tokenize, custom_op_kinds, existing_operator_regex
+    assert existing_operator_regex.pattern == Compiler.existing_operator_regex.pattern
+    op_comp = Compiler()
+    for code in (
+        "operator .&.\nx = a.&.b .&. c..&.d\ny = (.&.)(. .&. 1)(1.&.2)\nx .&.= y.&.=z\n",
+        "operator <$\noperator <$>\nx = a<$>b <$ c<$>d<$e <$>= f <$= g <$>== h\n",
+        "operator ~~\noperator ~~x\nx = a ~~x b ~~ x\n",
+        "operator ~~x\noperator ~~\nx = a ~~x b ~~ x\n",
+        "operator +y\noperator x+\nz = a x+y b\n",
+        "operator x+\noperator +y\nz = a x+y b\n",
+        "operator +++\noperator =!\nx = a +++=! b\nx +++= b\n",
+        "operator >>>=\noperator >>>\nx = a>>>=b>>>c\nx >>>= 1\noperator !\ny = a!=b!c ! =d\n",
+        "operator log10\nx = 100log10 log10 (log10)log10\ny = x.log10 \\log10 log10x xlog10\n",
+        "x = a+++b\noperator +++\ny = a+++b -+++c - +++ d$+++\nfrom .m import operator ---\nz = a---b\n",
+        "operator ++\nx = [++a,b++;++;(++)]\ny = (| ++a |) + (|++a|)\nz = {a++:++}\n",
+        "operator \u2295\nx = a\u2295b\u2295=c\n",
+        "x = (\noperator !?\n)\ny = a !? b\n:operator <?>\nz = a <?> b\n",
+        "operator   <+>   # declares <+>\nx = a<+>b  # a<+>b\nfrom a . b import  operator  <->  # too\ny = a<->b\n",
+        "operator <+>\nx = a<+>'<+>'<+>f'{a<+>b}'<+>\\(a<+>b)\n\\\\ a<+>b\ny = a <+> \\\n  <+>b\n",
+    ):
+        op_comp.reset()
+        processed = op_comp.operator_proc(op_comp.passthrough_proc(op_comp.str_proc(op_comp.prepare(code))))
+        compiler_ops = [
+            ("".join(chr(int(char, 16)) for char in name.split("_U")[1:]), bool(in_place))
+            for name, in_place in re.findall(r"`?_coconut_op((?:_U[0-9a-f]+)+)(`=)?", processed)
+        ]
+        formatter_ops = []
+        line_start = ""
+        for tok in tokenize(code):
+            if tok.kind == "newline":
+                line_start = ""
+                continue
+            # (the compiler takes out operator <op> lines, but not from <module> import operator <op> lines)
+            if tok.kind in custom_op_kinds and line_start not in ("operator ", ": operator "):
+                in_place = tok.kind != custom_op_kinds[0]
+                formatter_ops.append((tok.text[:-1] if in_place else tok.text, in_place))
+            line_start += tok.text + " "
+        assert formatter_ops == compiler_ops, (code, formatter_ops, compiler_ops)
     return True
 
 
