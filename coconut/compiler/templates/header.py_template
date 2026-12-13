@@ -2519,7 +2519,7 @@ class groupsof(_coconut_has_iter):
         self = _coconut.super({_coconut_}groupsof, cls).__new__(cls, iterable)
         self.group_size = _coconut.operator.index(n)
         if self.group_size < 1:
-            raise _coconut.ValueError("group size must be >= 1; not %r" % (self.group_size,))
+            raise _coconut.ValueError("groupsof: group size must be >= 1; not %r" % (self.group_size,))
         self.fillvalue = fillvalue
         return self
     def __iter__(self):

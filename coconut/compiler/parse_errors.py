@@ -257,6 +257,10 @@ section_start_re = re.compile(
     re.U,
 )
 max_quoted_section_len = 20
+# an operator section with both of its operands left out, as in '(.+.)' or '(. * .)', meant as an operator function
+both_operands_section_re = re.compile(
+    r"(\([ \t]*\.[ \t]*(\*\*|//|<<|>>|<=|>=|==|!=|[-+*/%@&|^<>]|(?:and|or|in|is[ \t]+not|is|not[ \t]+in)\b)[ \t]*\.[ \t]*\))"
+)
 
 name_or_close_re = r"([^\W\d]\w*|[)\]])"
 implicit_string_arg_re = re.compile(name_or_close_re + r"[ \t]+\Z", re.U)
@@ -2376,6 +2380,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         and not re.search(r"[=!<>:+\-*/%&|^@~.]\Z", stripped_before)
     ):
         return ("use '==' to check for equality in a condition (or ':=' to assign a value and check it)", False)
+
+    # an operator section with both operands left out, as in '(.+.)', for an operator function like '(+)'
+    for both_match in both_operands_section_re.finditer(full_line):
+        if both_match.start() <= endpoint - line_start <= both_match.end():
+            op_func = "(" + re.sub(r"[ \t]+", " ", both_match.group(2)) + ")"
+            return (
+                "an operator function with both operands left out is written '" + op_func + "', not '" + both_match.group(1) + "'",
+                line_start + both_match.start(),
+                (both_match.group(1), op_func),
+            )
 
     # operators that don't exist, like '|>>' or an undeclared custom operator
     unknown_op = unknown_op_message(original, endpoint)
