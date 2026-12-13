@@ -743,6 +743,9 @@ def suite_test_part_3() -> bool:
     assert methtest3_sub().sum_to(10) == ("sub", 10, 0)
     assert tre_swap(1, 2, 20001) == (2, 1) == tre_star(1, 2, 20001)
     assert tre_dubstar(1, 2, 20001) == (2, 1) == tre_swapper().swap(1, 2, 20001)
+    assert tre_pipe(20000) == 20000 == tre_star_pipe(20000) == tre_infix(20000)
+    assert tre_back_pipe(20000) == "done"
+    assert tre_piper().pipe(20000) == 20000 == tre_piper().infix(20000)
     assert tre_gen_exprs(3) |> map$(list) |> list == [[3], [2], [1]]
     assert tre_list_comps(20000)[:2] == ([20000], [19999])
     assert methtest3.sum_to(methtest3_sub(), 10) == ("sub", 9, 10)

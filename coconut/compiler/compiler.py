@@ -3639,9 +3639,11 @@ else:
         The arguments of the call are bound with mock_var if always_mock or they aren't just the function's
         positional arguments."""
         if self_name is None:
-            self.tre_func_name <<= base_keyword(func_name).suppress()
+            func_ref = base_keyword(func_name)
         else:
-            self.tre_func_name <<= (base_keyword(self_name) + self.dot + base_keyword(func_name)).suppress()
+            func_ref = base_keyword(self_name) + self.dot + base_keyword(func_name)
+        # (a call written as a pipe or an infix call, as in 'return x |> f', is compiled to '(f)(x)')
+        self.tre_func_name <<= (func_ref | self.lparen + func_ref + self.rparen).suppress()
         return StartOfStrGrammar(attach(
             self.tre_return_base,
             partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name),

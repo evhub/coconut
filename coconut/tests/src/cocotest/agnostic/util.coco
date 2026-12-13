@@ -573,6 +573,24 @@ def tre_dubstar(a, b, n) = (a, b) if n <= 0 else tre_dubstar(**{"a": b, "b": a, 
 class tre_swapper:
     def swap(self, a, b, n) = (a, b) if n <= 0 else self.swap(b=a, a=b, n=n - 1)
 
+# tail calls written as pipes and infix calls
+def tre_pipe(n, acc=0) = acc if n <= 0 else n - 1 |> tre_pipe$(acc=acc + 1)
+def tre_star_pipe(n, acc=0):
+    if n <= 0:
+        return acc
+    return (n - 1, acc + 1) |*> tre_star_pipe
+def tre_back_pipe(n) = "done" if n <= 0 else tre_back_pipe <| n - 1
+def tre_infix(n, acc=0):
+    if n <= 0:
+        return acc
+    return (n - 1) `tre_infix` (acc + 1)
+class tre_piper:
+    def pipe(self, n, acc=0) = acc if n <= 0 else (n - 1, acc + 1) |*> self.pipe
+    def infix(self, n, acc=0):
+        if n <= 0:
+            return acc
+        return (n - 1) `self.infix` (acc + 1)
+
 # generator expressions go on using the function's variables, so tail calls after them can't reuse those
 def tre_gen_exprs(num, gens=()):
     if num == 0:

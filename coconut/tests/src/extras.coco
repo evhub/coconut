@@ -2484,6 +2484,18 @@ line 6''')
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
+    # a tail call of the function itself that is written as a pipe or an infix call is turned into a loop just the same
+    for tre_pipe_call, tre_pipe_rebind in (
+        ("a - 1 |> f", "(a,) = (a - 1,)"),
+        ("f <| a - 1", "(a,) = (a - 1,)"),
+        ("(a - 1,) |*> f", "(a,) = _coconut_mock_0(*(a - 1,))"),
+        ("{'a': a - 1} |**> f", "(a,) = _coconut_mock_0(**"),
+    ):
+        tre_pipe_out = parse("def f(a):\n    return " + tre_pipe_call + "\n", "block")
+        assert tre_pipe_rebind in tre_pipe_out and "continue" in tre_pipe_out, tre_pipe_out
+    assert "(a, b,) = (b, (a + 1),)" in parse("def f(a, b):\n    return b `f` (a + 1)\n", "block")
+    assert "(a,) = (a - 1,)" in parse("class A:\n    def f(self, a):\n        return a - 1 |> self.f\n", "block")
+    assert "continue" not in parse("def f(a):\n    return a - 1 |> g\n", "block")
     # lambdas and generator expressions go on using a function's variables, so tail calls after one aren't turned into a loop,
     #  but list, set, and dict comprehensions are done with them by then, and so are generator expressions that
     #  built-ins like sum use up
