@@ -3044,6 +3044,30 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert 'TypeVar("_coconut_typevar_T_0")' in parse("class Box[T]: pass")
     setup(line_numbers=False, target="3.8")
     assert "default=_coconut.typing.Unpack['tuple[int, ...]']" in parse("class Box[*Ts = *tuple[int, ...]]: pass")
+    # the body of a method can use its type parameters (as on 3.12+), so the type variables for them go before its class
+    #  rather than in the class body, as do those of a class in another class's body (and of its methods), out to a scope
+    #  that isn't a class body (see also py36_spec_test and test_method_type_params_type_check in main_test.py)
+    assert parse("class Box:\n    class Inner[U]:\n        def get[T](self, x: T) -> U = x\n", "lenient").startswith(
+        '_coconut_typevar_U_0 = _coconut.typing.TypeVar("_coconut_typevar_U_0", infer_variance=True)\n'
+        + '_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\n'
+        + "class Box():\n    class Inner(_coconut.typing.Generic[_coconut_typevar_U_0]):\n        def get(self, x: _coconut_typevar_T_0) -> _coconut_typevar_U_0:\n"
+    )
+    assert parse("def f():\n    class Box:\n        def get[T](self, x: T) -> T = x\n    return Box\n", "lenient").startswith(
+        'def f():\n    _coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\n    class Box():\n'
+    )
+    # (including those of case defs, data types, and case data variants, which are defined beside their case data)
+    assert parse("class A:\n    case def f[T]:\n        type(self, x: T) -> T\n        case(self, x) = x\n", "lenient").startswith('_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\nclass A():\n')
+    assert parse("data D(x):\n    def get[T](self, y: T) -> T = y\n", "lenient").startswith('_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\nclass D(')
+    assert parse("case data C[A]:\n    case S(x: A):\n        def get[T](self, y: T) -> T = y\n    def get2[T](self, y: T) -> T = y\n", "lenient").startswith(
+        '_coconut_typevar_A_0 = _coconut.typing.TypeVar("_coconut_typevar_A_0", infer_variance=True)\n'
+        + '_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\n'
+        + '_coconut_typevar_T_1 = _coconut.typing.TypeVar("_coconut_typevar_T_1", infer_variance=True)\n'
+        + "class _coconut_case_data_C("
+    )
+    # (but not if their bounds, constraints, or defaults use names that the class body defines, which only it can see)
+    in_class_bound = parse("class A:\n    class Inner: pass\n    def m[T <: Inner](self, x: T) -> T = x\n    class B[U: (Inner, int)]: pass\n", "lenient")
+    assert "    class Inner():\n        pass\n    _coconut_typevar_T_0 = _coconut.typing.TypeVar(\"_coconut_typevar_T_0\", bound='Inner', infer_variance=True)\n" in in_class_bound, in_class_bound
+    assert "\n    _coconut_typevar_U_0 = _coconut.typing.TypeVar(\"_coconut_typevar_U_0\", 'Inner', 'int', infer_variance=True)\n    class B(" in in_class_bound, in_class_bound
     # the Generic base of a class with type parameters goes before its keyword arguments
     #  (and, below 3.5, which allows only one star arg, into the class's star arg),
     #  so the compiled class is valid syntax wherever the running Python can compile code for that target
@@ -3387,6 +3411,22 @@ class C(_coconut_data_fields_C, _coconut.object):
             assert [cls.__name__ for cls in starred_D.__mro__[:3]] == ["D", "D", "tuple"] and [cls.__name__ for cls in starred_U.__mro__[:3]] == ["U", "U", "tuple"], generic_data_target
             assert sum(starred_Seq(1, 2, 3)) == 6 and len(starred_Seq[int](1, 2)) == 2 and starred_Seq(1, 2).items == (1, 2) and repr(starred_Seq(1)) == "Seq(*items=(1,))", generic_data_target
             assert starred_G(1, "a", "b").rest == ("a", "b") and list(starred_G[str](1, "a")) == [1, "a"] and tuple(starred_U(1, 2)) == (1, 2) == starred_U(1, 2).items, generic_data_target
+            # (and the bodies of methods can use their type parameters on every target)
+            method_typevar_vars: dict = {}
+            exec(parse("""
+class Box:
+    def get[T](self, x: T) -> T = (T, x)[1]
+    class Inner[U]:
+        def pair[V](self, u: U, v: V) -> (U; V) = (U, V) and (u, v)
+data D(x):
+    def tv[T](self, y: T) -> T = (T, y)[1]
+def local():
+    class Local:
+        def tv[T](self, y: T) -> T = (T, y)[1]
+    return Local
+""".strip(), "exec"), method_typevar_vars)
+            assert method_typevar_vars["Box"]().get(1) == 1 and method_typevar_vars["Box"].Inner().pair(1, "a") == (1, "a"), generic_data_target
+            assert method_typevar_vars["D"](1).tv(2) == 2 and method_typevar_vars["local"]()().tv(3) == 3, generic_data_target
         setup(line_numbers=False, target="sys")
         # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
         #  (see also shadowed_builtins_test.coco)

@@ -6484,11 +6484,11 @@ if TYPE_CHECKING:
         out = ""
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-        if paramdefs:
-            if self.target_info >= (3, 12):
+        if self.target_info >= (3, 12):
+            if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
-            else:
-                out += "".join(paramdefs)
+        else:
+            out += self.class_typevar_defs("".join(paramdefs))
 
         out += decorators + "class " + name
 
@@ -6798,12 +6798,12 @@ if not TYPE_CHECKING:
 
         # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12)
         native_params = typevar_code = ""
-        if paramdefs:
-            if self.target_info >= (3, 12):
+        if self.target_info >= (3, 12):
+            if paramdefs:
                 native_params = "[" + ", ".join(paramdefs) + "]"
-            else:
-                # (which go with the case data line, rather than with the first decorator's line)
-                typevar_code = self.mark_lines_with_ln("".join(paramdefs), lineno(data_loc, original))
+        else:
+            # (which go with the case data line, rather than with the first decorator's line)
+            typevar_code = self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), lineno(data_loc, original)))
         param_args = self.get_type_param_args(paramdefs)
         params_subscript = "[" + ", ".join(param_args) + "]" if param_args else ""
 
@@ -6872,7 +6872,7 @@ if not TYPE_CHECKING:
                 variant_args,
                 base_name + params_subscript + ", _coconut.case_data_variant",
                 variant_stmts,
-            ], generic_args=param_args)
+            ], generic_args=param_args, is_variant=True)
             # (with decorators, every line before the data type's body already has its line number)
             out.append(variant_def if variant_decorators else with_ln(variant_def, int(variant_loc)))
 
@@ -6898,11 +6898,13 @@ if not TYPE_CHECKING:
         """Process data blocks."""
         return self.make_datadef(original, loc, tokens)
 
-    def make_datadef(self, original, loc, tokens, generic_args=None):
+    def make_datadef(self, original, loc, tokens, generic_args=None, is_variant=False):
         """Create a data type from data block tokens.
 
         generic_args are the type parameters (as subscript arguments) that the data type is generic in
-        (by default, those of its own type parameters), which its fields' types can refer to."""
+        (by default, those of its own type parameters), which its fields' types can refer to.
+
+        is_variant is whether it's a case data variant, which is made in the handler for its case data."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -7118,7 +7120,7 @@ if not TYPE_CHECKING:
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def, is_variant=is_variant)
 
     def get_type_param_args(self, paramdefs):
         """Get the arguments to subscript a generic class with for the given type parameter definitions."""
@@ -7358,8 +7360,10 @@ if not TYPE_CHECKING:
             data_loc = next_newline + 1
         return data_loc
 
-    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def=""):
+    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", is_variant=False):
         """Create a data class definition from the given components.
+
+        is_variant is whether it's a case data variant, whose type variables are handled by its case data.
 
         IMPORTANT: Any changes to assemble_data must be reflected in the
         definition of Expected in header.py_template.
@@ -7370,12 +7374,14 @@ if not TYPE_CHECKING:
         #  (the generated code before the class body goes with the data line, rather than whatever line comes before it)
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
         out = []
-        if paramdefs:
-            # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
-            if self.target_info >= (3, 12):
+        # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
+        if self.target_info >= (3, 12):
+            if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
-            else:
-                out += [self.mark_lines_with_ln("".join(paramdefs), data_ln)]
+        elif not is_variant:
+            out += [self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), data_ln))]
+        else:
+            internal_assert(not paramdefs, "case data variant with its own type parameters", paramdefs)
         out += [
             self.mark_lines_with_ln(fields_def, data_ln),
             decorators,
@@ -8200,6 +8206,8 @@ def {name}{typed_params}{typed_ret}
             raise CoconutDeferredSyntaxError("case def with no case patterns", loc, header_span_regex)
         if type_param_code and not all_type_defs:
             raise CoconutDeferredSyntaxError("type parameters in case def but no type cases", loc, header_span_regex)
+        if type_param_code and self.hoist_method_typevar_defs(original, loc, type_param_code):
+            type_param_code = ""
 
         if len(all_type_defs) > 1:
             all_type_defs.append(handle_indentation("""
@@ -10281,7 +10289,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                     for callback in popped_ctx["callbacks"]:
                         callback()
 
-    def funcname_typeparams_handle(self, tokens):
+    def funcname_typeparams_handle(self, original, loc, tokens):
         """Handle function names with type parameters."""
         if len(tokens) == 1:
             name, = tokens
@@ -10291,10 +10299,75 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
             if self.target_info >= (3, 12):
                 return name + "[" + ", ".join(paramdefs) + "]"
-            else:
-                return self.add_code_before_marker_with_replacement(name, "".join(paramdefs), add_spaces=False)
+            typevar_defs = "".join(paramdefs)
+            if self.hoist_method_typevar_defs(original, loc, typevar_defs):
+                return name
+            return self.add_code_before_marker_with_replacement(name, typevar_defs, add_spaces=False)
 
     funcname_typeparams_handle.ignore_one_token = True
+
+    def hoist_method_typevar_defs(self, original, loc, typevar_defs):
+        """If the function being defined is a method (i.e. defined directly in a class body), have the given definitions
+        of the type variables for its type parameters go before its class (see class_typevar_defs) and return True
+        (where loc is in the line that they then go with, rather than with the class line)."""
+        func_context = self.current_parsing_context("func")
+        if func_context is None or not func_context["in_class_body"]:
+            return False
+        func_scope = self.current_parsing_context("scope")
+        if not self.can_hoist_typevar_defs_out_of(func_scope["parent"], self.new_typevar_referenced_names()):
+            return False
+        cls_context = self.current_parsing_context("class")
+        internal_assert(cls_context is not None, "method outside of a class", typevar_defs)
+        self.add_hoisted_typevar_defs(cls_context, self.mark_lines_with_ln(typevar_defs, lineno(loc, original)), self.new_typevar_referenced_names())
+        return True
+
+    def class_typevar_defs(self, own_typevar_defs=""):
+        """Get the definitions of the type variables that go before the current class on targets below 3.12: those for its
+        own type parameters (own_typevar_defs), followed by those for the type parameters of its methods and of the classes
+        in its body.
+
+        A type variable defined in a class body wouldn't be visible in the bodies of the methods of that class (where
+        type parameters are on 3.12+), so the type variables of a class that is directly in the body of another class
+        go before that other class too (and so on, out to a scope that isn't a class body), and aren't returned."""
+        cls_stack = self.parsing_context["class"]
+        internal_assert(cls_stack, "class_typevar_defs called outside of a class")
+        all_defs = []
+        if own_typevar_defs:
+            all_defs.append((own_typevar_defs, self.new_typevar_referenced_names()))
+        all_defs += cls_stack[-1].get("hoisted_typevar_defs", [])
+        if len(cls_stack) < 2 or cls_stack[-2]["in_method"]:
+            return "".join(typevar_defs for typevar_defs, _ in all_defs)
+        outer_class_scope = self.current_parsing_context("scope")["parent"]
+        staying_defs = []
+        for typevar_defs, referenced_names in all_defs:
+            if self.can_hoist_typevar_defs_out_of(outer_class_scope, referenced_names):
+                self.add_hoisted_typevar_defs(cls_stack[-2], typevar_defs, referenced_names)
+            else:
+                staying_defs.append(typevar_defs)
+        return "".join(staying_defs)
+
+    def add_hoisted_typevar_defs(self, cls_context, typevar_defs, referenced_names):
+        """Have the given definitions of type variables go before the class with the given parsing context."""
+        hoisted_defs = cls_context.setdefault("hoisted_typevar_defs", [])
+        if (typevar_defs, referenced_names) not in hoisted_defs:
+            hoisted_defs.append((typevar_defs, referenced_names))
+
+    def new_typevar_referenced_names(self):
+        """Get the names that the bounds, constraints, and defaults of the type parameters of the current scope look up."""
+        typevar_info = self.current_parsing_context("typevars")
+        if typevar_info is None:
+            return frozenset()
+        return frozenset(
+            name
+            for _, typevar_name in typevar_info["new_typevars"]
+            for name in typevar_info["referenced_names"].get(typevar_name, ())
+        )
+
+    def can_hoist_typevar_defs_out_of(self, class_scope, referenced_names):
+        """Whether definitions of type variables whose bounds, constraints, and defaults look up referenced_names can go
+        before the class whose body has the given scope, rather than in that body, which they can't if they look up names
+        that the class body defines (which type parameters can do on 3.12+, but which aren't visible outside of it)."""
+        return class_scope is None or class_scope["all_vars"] is None or not (referenced_names & class_scope["all_vars"])
 
     def type_param_handle(self, original, loc, tokens):
         """Compile a type param into an assignment."""
@@ -10311,6 +10384,8 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         if len(toks) >= 2 and isinstance(toks[-2], str) and toks[-2] in ("=", "=unstarred"):
             default = toks.pop()
             starred_default = toks.pop() == "="
+        # (the bound, constraints, and default, if any)
+        referenced_typedefs = [default] if default is not None else []
 
         if "TypeVar" in tokens:
             TypeVarFunc = "TypeVar"
@@ -10322,6 +10397,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                 # raw_bound is for >=3.12, so it is for_py_typedef, but args is for <3.12, so it isn't
                 raw_bound = self.wrap_typedef(bound, for_py_typedef=True)
                 args = ", bound=" + self.wrap_typedef(bound, for_py_typedef=False)
+                referenced_typedefs.append(bound)
         elif "TypeVar constraint" in tokens:
             TypeVarFunc = "TypeVar"
             bound_op_type = "constraint"
@@ -10331,6 +10407,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             #  (including a single constraint, which needs a trailing comma to stay a tuple)
             raw_bound = "(" + ", ".join(self.wrap_typedef(c, for_py_typedef=True) for c in constraints) + ("," if len(constraints) == 1 else "") + ")"
             args = ", " + ", ".join(self.wrap_typedef(c, for_py_typedef=False) for c in constraints)
+            referenced_typedefs.extend(constraints)
         elif "TypeVarTuple" in tokens:
             TypeVarFunc = "TypeVarTuple"
             name_loc, name = toks
@@ -10407,6 +10484,11 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                 typevar_info["all_typevars"][name] = temp_name
                 typevar_info["new_typevars"].append((TypeVarFunc, temp_name))
                 typevar_info["typevar_locs"][name] = name_loc
+                typevar_info["referenced_names"][temp_name] = frozenset(
+                    referenced_name
+                    for typedef in referenced_typedefs
+                    for referenced_name in get_annotation_names(self.reformat(typedef, ignore_errors=True))
+                )
                 name = temp_name
 
         # TypeVar doesn't allow a single constraint (which type parameters do), so we set it afterwards
@@ -10635,6 +10717,8 @@ else:
                 "all_typevars": {} if prev_typevar_info is None else prev_typevar_info["all_typevars"].copy(),
                 "new_typevars": [],
                 "typevar_locs": {},
+                # the names that the bounds, constraints, and defaults of each of new_typevars look up
+                "referenced_names": {},
             },
         }):
             yield
@@ -10685,6 +10769,11 @@ else:
                 if outer_scope is not None and outer_scope["all_vars"] is not None and variant_scope["all_vars"] is not None:
                     variant_scope["all_vars"].update(outer_scope["all_vars"])
                 yield
+                # the variants are made in the handler for the case data block, so the type variables
+                #  that go before them (see class_typevar_defs) go before the case data block
+                if outer_class is not None:
+                    for typevar_defs, referenced_names in self.current_parsing_context("class").get("hoisted_typevar_defs", ()):
+                        self.add_hoisted_typevar_defs(outer_class, typevar_defs, referenced_names)
         finally:
             if outer_scope is not None:
                 scope_stack.append(outer_scope)

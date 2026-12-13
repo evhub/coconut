@@ -201,6 +201,16 @@ def py36_spec_test(tco: bool) -> bool:
         return newf
     assert mk_repeat(+)(3, 1, 2) == 7  # type: ignore  # (MyPy can't pass an object with an overloaded __call__ as a Concatenate[T, P])
 
+    # the bodies of methods can use their type parameters (and those of their classes, even in other classes' bodies)
+    from typing import cast, Tuple
+    class MethodTypeParams:
+        def get[T](self, x: T) -> T:
+            y: T = x
+            return cast(T, y)
+        class Inner[U]:
+            def pair[V](self, u: U, v: V) -> (U; V) = cast(Tuple[U, V], (u, v))
+    assert MethodTypeParams().get(1) == 1 and MethodTypeParams.Inner[int]().pair(1, "a") == (1, "a")
+
     return True
 
 

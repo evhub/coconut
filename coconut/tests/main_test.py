@@ -1144,6 +1144,66 @@ bad11: typing.Tuple[str, ...] = s  # ERR
 bad12: int = m.rest  # ERR
 '''
 
+# (as in generic_data_snip, "# ERR" lines should get errors from both type checkers)
+method_typevar_snip = '''
+import typing
+class Box:
+    def get[B](self, x: B) -> B = typing.cast(B, x)
+    def block[B](self, x: B) -> typing.List[B]:
+        y: typing.List[B] = [x]
+        return y
+    @staticmethod
+    def static[S](x: S) -> S = typing.cast(S, x)
+    @classmethod
+    def clsm[C](cls, x: C) -> C = typing.cast(C, x)
+    def bounded[N <: int](self, x: N) -> N = typing.cast(N, x)
+    case def cased[U]:
+        type(self, x: U) -> U
+        case(self, x) = typing.cast(U, x)
+    def nested[O](self, x: O) -> O:
+        def inner[I](y: I) -> typing.Tuple[O, I] = typing.cast(typing.Tuple[O, I], (x, y))
+        return inner(1)[0]
+    class Inner:
+        def get[B](self, x: B) -> B = typing.cast(B, x)
+class Outer:
+    class Gen[V]:
+        def __init__(self, v: V) -> None:
+            self.v = v
+        def get(self) -> V = typing.cast(V, self.v)
+        def pair[W](self, w: W) -> typing.Tuple[V, W] = typing.cast(typing.Tuple[V, W], (self.v, w))
+    data D[V](v: V):
+        def get(self) -> V = typing.cast(V, self.v)
+        def other[W](self, w: W) -> W = typing.cast(W, w)
+    class Item:
+        pass
+    def item[T <: Item](self, x: T) -> T = x
+case data C[V]:
+    case S(v: V):
+        def get_s[W](self, w: W) -> W = typing.cast(W, w)
+    case N()
+    def get_c[W](self, w: W) -> W = typing.cast(W, w)
+def outer() -> None:
+    class Local:
+        def get[B](self, x: B) -> typing.List[B]:
+            z: typing.List[B] = [x]
+            return z
+    ok: int = Local().get(1)[0]
+    bad0: str = Local().get(1)[0]  # ERR
+b = Box()
+ok1: int = b.get(1) + b.block(1)[0] + Box.static(1) + Box.clsm(1) + b.bounded(True) + b.cased(1) + b.nested(1) + Box.Inner().get(1)
+ok2: typing.Tuple[str, int] = Outer.Gen("a").pair(1)
+ok3: int = Outer.Gen(1).get() + Outer.D(1).get() + Outer.D(1).other(1) + S(1).get_s(1) + N().get_c(1)
+ok4: Outer.Item = Outer().item(Outer.Item())
+bad1: str = b.get(1)  # ERR
+bad2: str = Outer.Gen(1).get()  # ERR
+bad3: str = Outer.D(1).other(2)  # ERR
+bad4 = b.bounded("a")  # ERR
+bad5: str = S(1).get_s(2)  # ERR
+bad6: str = b.cased(1)  # ERR
+bad7: typing.Tuple[str, str] = Outer.Gen("a").pair(1)  # ERR
+bad8 = Outer().item(1)  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -2570,6 +2630,27 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"starred_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(starred_data_dir)
+
+        def test_method_type_params_type_check(self):
+            method_typevar_dir = tempfile.mkdtemp()
+            try:
+                method_typevar_coco = os.path.join(method_typevar_dir, "method_typevar_test.coco")
+                with open(method_typevar_coco, "w") as method_typevar_file:
+                    method_typevar_file.write(method_typevar_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(method_typevar_snip.splitlines()) if "# ERR" in line)
+                # (the bodies of methods can use their type parameters, and those of classes in other classes' bodies, on every target)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(method_typevar_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", method_typevar_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"method_typevar_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"method_typevar_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(method_typevar_dir)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()
