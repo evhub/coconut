@@ -1689,7 +1689,7 @@ cd' == b"abcd"
     assert repr(takewhile(ident, [1])) == "takewhile(" + repr(ident) + ", [1])"
     assert repr(dropwhile(ident, (1,))) == "dropwhile(" + repr(ident) + ", (1,))"
     assert pickle.loads(pickle.dumps(dropwhile(ident, [1, 0, 1]))) |> list == [0, 1]
-    assert takewhile(ident, [1, 0]) == takewhile(ident, [1, 0])
+    assert takewhile(ident, (1, 0)) == takewhile(ident, (1, 0)) != takewhile(ident, (1, 1))
     assert fmap((.*2), takewhile(ident, [1, 2, 0, 3])) |> list == [2, 4]
     assert reiterable(takewhile(ident, iter([1, 0]))) |> .$[0] == 1
     assert takewhile(ident, [1]).func is ident
@@ -1749,82 +1749,117 @@ cd' == b"abcd"
     assert len({lift(max)(ident, ident), lift(max)(ident, ident)}) == 1
     assert hash(zip((1,), (2,), strict=True)) == hash(zip((1,), (2,), strict=True))
     assert hash(cartesian_product((1, 2), repeat=2)) == hash(cartesian_product((1, 2), repeat=2))
-    # (and that's true whatever they were given, including things that can't be hashed themselves, which
-    #  are left out of the hash, such that equal objects still have equal hashes)
-    def make_always_hashable() = [
-        (. + [1]),
-        (. in [1, 2]),
-        (. not in {1, 2}),
-        ([1] + .),
-        ident$(?, [2]),
-        dict$(?, a=[1]),
-        max$(?, *[[1], [2]]),
-        ident$([1]),
-        dict$(a=[1]),
-        (. + [1]) ..> (. + [2]),
-        (. + [1]) <.. (. + [2]),
-        (. + [1]) ..?> (. + [2]),
-        (,) ..*> max$(?, [1]),
-        ((. + [1]) ..> (.x = [1])) ..> (ident$(?, [2]) <.. const([3])),
-        (.x = [1]),
-        (.[[0]] = 1),
-        (.[1:] = [1]),
-        (.a.b[0].c = {"k": [1]}),
-        (.x += [1]),
-        (.x |>= (. + [1])),
-        .a[1:],
-        .a[[0, 1]],
-        .a.b[1:2, ::3],
-        .[1:],
-        .$[1:],
-        .append([1]),
-        .a.b([1]),
-        const([1]),
-        const({"a": [1]}),
-        const(bytearray(b"a")),
-        const(slice(1, [2])),
-        const((1, (2, [3]), {4})),
-        flip((. + [1]), 2),
-        lift(max)((. + [1]), (. + [2])),
-        lift(dict)(a=(. + [1])),
-        lift_apart(max)((. + [1]), const([1])),
-        (. |> (. + [1])),
-        ([1] |> .),
-        (. <| [1]),
-        ident$(side_effect=(. + [1])),
-        map((. + [1]), [1, 2]),
-        map$((. + [1])),
-        zip([1], [2]),
-        zip_longest([1], [2, 3], fillvalue=[0]),
-        filter((. in [1]), [1, 2]),
-        enumerate([1, 2]),
-        starmap(max, [[1, 2]]),
-        reversed([1, 2]),
-        scan((+), [1, 2]),
-        cycle([1, 2]),
-        flatten([[1], [2]]),
-        groupsof(2, [1, 2, 3]),
-        windowsof(2, [1, 2, 3]),
-        cartesian_product([1], [2]),
-        multi_enumerate([[1]]),
-        iterate((. + [1]), [0]),
-        takewhile((. in [1]), [1, 2]),
-        dropwhile((. in [1]), [1, 2]),
-        MatchError("pattern", [1]),
+    # (and that's true whatever they were given: something that can't be hashed, like a list, can change, so it
+    #  only ever counts as equal to itself, just like a default argument of a normal function)
+    def make_always_hashable(one, two, one_two, k_one) = [
+        (. + one),
+        (. in one),
+        (. not in one_two),
+        (one + .),
+        ident$(?, two),
+        dict$(?, a=one),
+        max$(?, *[one, two]),
+        ident$(one),
+        dict$(a=one),
+        (. + one) ..> (. + two),
+        (. + one) <.. (. + two),
+        (. + one) ..?> (. + two),
+        (,) ..*> max$(?, one),
+        ((. + one) ..> (.x = one)) ..> (ident$(?, two) <.. const(one)),
+        (.x = one),
+        (.[one] = 1),
+        (.[1:] = one),
+        (.a.b[0].c = k_one),
+        (.x += one),
+        (.x |>= (. + one)),
+        .a[one],
+        .a.b[1:2, one],
+        .[one],
+        .$[one],
+        .append(one),
+        .a.b(one),
+        const(one),
+        const(k_one),
+        const(slice(1, one)),
+        const((1, (2, one), one_two)),
+        flip((. + one), 2),
+        lift(max)((. + one), (. + two)),
+        lift(dict)(a=(. + one)),
+        lift_apart(max)((. + one), const(one)),
+        (. |> (. + one)),
+        (one |> .),
+        (. <| one),
+        ident$(side_effect=(. + one)),
+        map((. + one), one),
+        map$((. + one)),
+        zip(one, two),
+        zip_longest(one, two, fillvalue=one),
+        filter((. in one), one),
+        enumerate(one),
+        starmap(max, one),
+        reversed(one),
+        scan((+), one),
+        cycle(one),
+        flatten(one),
+        groupsof(2, one),
+        windowsof(2, one),
+        cartesian_product(one, two),
+        multi_enumerate(one),
+        iterate((. + one), one),
+        takewhile((. in one), one),
+        dropwhile((. in one), one),
+        MatchError("pattern", one),
     ]
+    held_by_both = ([1], [2], {1, 2}, {"k": [1]})
     num_equal_hashables = 0
-    for hashable_1, hashable_2 in zip(make_always_hashable(), make_always_hashable(), strict=True):
+    for hashable_1, hashable_2, hashable_3 in zip(
+        make_always_hashable(*held_by_both),
+        make_always_hashable(*held_by_both),
+        make_always_hashable([1], [2], {1, 2}, {"k": [1]}),
+        strict=True,
+    ):
         assert hash(hashable_1) == hash(hashable_1), hashable_1
+        assert hashable_1 == hashable_1 and not (hashable_1 != hashable_1), hashable_1
         assert hashable_1 in {hashable_1} and {hashable_1: 1}[hashable_1] == 1, hashable_1
+        assert hashable_1 != hashable_3 and not (hashable_1 == hashable_3), hashable_1
+        assert hashable_3 not in {hashable_1} and len({hashable_1, hashable_3}) == 2, hashable_1
+        # (the ones that are just Python's own functools.partial and operator.itemgetter/methodcaller objects only ever equal themselves)
         if hashable_1 == hashable_2:
             num_equal_hashables += 1
             assert hash(hashable_1) == hash(hashable_2), hashable_1
             assert hashable_2 in {hashable_1} and {hashable_1: 1}[hashable_2] == 1, hashable_1
     assert num_equal_hashables >= 40, num_equal_hashables
-    assert (. in [1, 2]) == (. in [1, 2]) != (. in [1, 3])
-    assert (.x = [1]) == (.x = [1]) != (.x = [2])
-    assert const([1]) == const([1]) != const([2])
-    assert len({(. + [1]) ..> (.x = [1]), (. + [1]) ..> (.x = [1]), (. + [1]) ..> (.x = [2])}) == 2
+    some_list = [1, 2]
+    assert (. in some_list) == (. in some_list) != (. in [1, 2])
+    assert (.x = some_list) == (.x = some_list) != (.x = [1, 2])
+    assert const(some_list) == const(some_list) != const([1, 2])
+    assert map(ident, some_list) == map(ident, some_list) != map(ident, [1, 2])
+    assert zip(some_list, some_list) == zip(some_list, some_list) != zip(some_list, [1, 2])
+    assert len({(. + some_list) ..> (.x = some_list), (. + some_list) ..> (.x = some_list), (. + some_list) ..> (.x = [1, 2])}) == 2
+    assert len({map(ident, some_list), map(ident, some_list), map(ident, [1, 2])}) == 2
+    # (anything that can be hashed is compared with ==)
+    assert (. in (1, 2)) == (. in (1, 2)) != (. in (1, 3))
+    assert (.x = (1,)) == (.x = (1,)) != (.x = (2,))
+    assert const(frozenset((1,))) == const(frozenset((1,))) != const({1})
+    assert map(ident, (1, 2)) == map(ident, (1, 2)) != map(ident, (1, 3))
+    assert zip(range(2), "ab") == zip(range(2), "ab") != zip(range(2), "ab", strict=True)
+    assert max$(?, 1, key=ident) == max$(?, 1, key=ident) != max$(?, 1, default=ident)
+    assert max$(?, 1, key=ident, default=0) == max$(?, 1, default=0, key=ident) != max$(?, 1, key=ident, default=1)
+    assert lift(dict)(a=ident, b=const(1)) == lift(dict)(b=const(1), a=ident) != lift(dict)(a=const(1), b=ident)
+    # (and tuples and slices can't change, so it's what's in them that counts)
+    assert (. + (1, some_list)) == (. + (1, some_list)) != (. + (1, [1, 2]))
+    assert hash((. + (1, some_list))) == hash((. + (1, some_list)))
+    a_from_1, also_a_from_1, a_from_2 = .a[1:], .a[1:], .a[2:]
+    assert a_from_1 == also_a_from_1 != a_from_2 and hash(a_from_1) == hash(also_a_from_1)
+    a_b_slices, also_a_b_slices, other_a_b_slices = .a.b[1:2, ::3], .a.b[1:2, ::3], .a.b[1:2, ::4]
+    assert a_b_slices == also_a_b_slices != other_a_b_slices and hash(a_b_slices) == hash(also_a_b_slices)
+    a_some_list, also_a_some_list, a_other_list = .a[1:, some_list], .a[1:, some_list], .a[1:, [1, 2]]
+    assert a_some_list == also_a_some_list != a_other_list and hash(a_some_list) == hash(also_a_some_list)
+    assert (.[1:] = 0) == (.[1:] = 0) != (.[2:] = 0) and hash((.[1:] = 0)) == hash((.[1:] = 0))
+    assert (.a.b[0] = 1) != (.a["b"][0] = 1) != (.a.b = 1) != (.["a"].b = 1)
+    assert const(slice(1, some_list)) == const(slice(1, some_list)) != const(slice(1, [1, 2]))
+    for always_hashable in (.[1:], .$[1:], .a[1:], const(bytearray(b"a")), const(slice(1, 2))):
+        assert hash(always_hashable) == hash(always_hashable) and always_hashable in {always_hashable}, always_hashable
     # (so their hashes don't change when something they hold does)
     seen_so_far: list[int] = []
     not_seen = (. not in seen_so_far)
@@ -1848,11 +1883,13 @@ cd' == b"abcd"
         def __eq__(self, other):
             raise ValueError("ambiguous")
     cant_1, cant_2 = CantCompare(), CantCompare()
+    cants = (cant_1,)
     assert (. + cant_1) == (. + cant_1) != (. + cant_2)
     assert (.x = cant_1) == (.x = cant_1) != (.x = cant_2)
     assert const(cant_1) == const(cant_1) != const(cant_2)
     assert ident$(?, cant_1) ..> const(cant_1) != ident$(?, cant_2) ..> const(cant_1)
-    assert zip([cant_1], [1]) == zip([cant_1], [1]) != zip([cant_2], [1])
+    assert zip(cants, (1,)) == zip(cants, (1,)) != zip((cant_2,), (1,))
+    assert zip((cant_1,), (1,)) == zip((cant_1,), (1,))
     assert len({(. + cant_1), (. + cant_2), (. + cant_1)}) == 2
     assert {(.x = cant_1): 1, (.x = cant_2): 2}[(.x = cant_2)] == 2
     assert call_on_1(const(cant_1)) is cant_1 and call_on_1(const(cant_2)) is cant_2
@@ -1908,14 +1945,15 @@ cd' == b"abcd"
         unpickled_rev_vals = pickle_round_trip(rev_vals)
         assert next(unpickled_rev_vals) == 2 and list(unpickled_rev_vals) == [3, 2, 1] == list(rev_vals)
     # (pickling a reversed object keeps where next() is up to, as in Python's reversed, but equality doesn't depend on it)
-    rev_list = reversed([1, 2, 3])
+    rev_source = [1, 2, 3]
+    rev_list = reversed(rev_source)
     assert next(rev_list) == 3
     unpickled_rev_list = pickle_round_trip(rev_list)
     if sys.version_info >= (3,):
         assert next(unpickled_rev_list) == 2 and list(unpickled_rev_list) == [3, 2, 1]
     else:  # (CPython 2's own reverse iterators can't be pickled, so there the unpickled reversed starts over)
         assert next(unpickled_rev_list) in (2, 3) and list(unpickled_rev_list) == [3, 2, 1]
-    assert rev_list == reversed([1, 2, 3])
+    assert rev_list == reversed(rev_source) != reversed([1, 2, 3])
     assert_raises(-> (x for x in [1, 2])$[-5], IndexError)
     assert reversed([1, 2, 3])$[:0] |> list == []
     assert reversed([1, 2, 3])$[:0:-1] |> list == [1, 2]

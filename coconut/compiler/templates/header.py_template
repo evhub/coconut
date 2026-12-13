@@ -173,7 +173,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     reiterables = abc.Sequence, abc.Mapping, abc.Set
     fmappables = list, tuple, dict, set, frozenset, bytes, bytearray
     abc.Sequence.register(collections.deque)
-    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, str, sum, super, tuple, vars, zip, repr, print{comma_bytearray}, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}{comma_bytearray}, StopAsyncIteration
+    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, print{comma_bytearray}, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}{comma_bytearray}, StopAsyncIteration
     str_like_types = str, bytes, bytearray
     class case_data{object}:
         """Base class of the base classes of all case data types."""
@@ -269,37 +269,74 @@ def _coconut_handle_cls_stargs(*args):
     ns = _coconut_py_dict(_coconut.zip(temp_names, args))
     _coconut_exec("class _coconut_cls_stargs_base(" + ", ".join(temp_names) + "): pass", ns)
     return ns["_coconut_cls_stargs_base"]
-def _coconut_hashable(obj, items=False):{COMMENT.what_to_hash_in_place_of_obj_so_hash_never_raises__unhashable_parts_are_left_out_since_they_can_change}
-    if items:
-        return _coconut.frozenset((k, _coconut_hashable(v)) for k, v in obj.items())
-    try:
-        _coconut.hash(obj)
-    except (_coconut.TypeError, _coconut.ValueError):
-        if _coconut.isinstance(obj, _coconut.tuple):
-            return _coconut.tuple(_coconut_hashable(x) for x in obj)
-        if _coconut.isinstance(obj, _coconut.slice):{COMMENT.slices_cant_change_but_are_only_hashable_on_3_12_plus}
-            return (_coconut.slice, _coconut_hashable(obj.start), _coconut_hashable(obj.stop), _coconut_hashable(obj.step))
-        return _coconut.NotImplemented
-    return obj
+def _coconut_parts_hash(parts):{COMMENT.the_hash_that_goes_with_coconut_parts_eq__which_hashes_each_part_exactly_once_so_that_hashing_objects_nested_in_each_other_is_linear}
+    hashes = []
+    for part in parts:
+        if part.__class__ is _coconut.tuple:
+            hashes.append(_coconut_parts_hash(part))
+            continue
+        try:
+            hashes.append(_coconut.hash(part))
+        except (_coconut.TypeError, _coconut.ValueError):{COMMENT.hashing_a_writable_memoryview_is_a_ValueError}
+            if _coconut.isinstance(part, _coconut.slice):{COMMENT.slices_are_only_hashable_on_3_12_plus}
+                hashes.append(_coconut_parts_hash((_coconut.slice, part.start, part.stop, part.step)))
+            else:
+                hashes.append(_coconut.id(part))
+    return _coconut.hash(_coconut.tuple(hashes))
+def _coconut_parts_eq(parts, other_parts):{COMMENT.whether_two_objects_made_of_these_parts_will_always_behave_the_same__a_part_that_cant_be_hashed_can_change_so_it_only_ever_equals_itself__like_a_default_argument_of_a_normal_function__except_that_tuples_and_slices_cant_change_so_its_whats_in_them_that_counts}
+    if _coconut.len(parts) != _coconut.len(other_parts):
+        return False
+    for part, other_part in _coconut.zip(parts, other_parts):
+        if part is other_part:
+            continue
+        if part.__class__ is _coconut.tuple or other_part.__class__ is _coconut.tuple:
+            if part.__class__ is not other_part.__class__ or not _coconut_parts_eq(part, other_part):
+                return False
+            continue
+        if not _coconut.isinstance(part, _coconut_baseclass):{COMMENT.which_can_always_be_hashed}
+            try:
+                _coconut.hash(part)
+                _coconut.hash(other_part)
+            except (_coconut.TypeError, _coconut.ValueError):
+                if not (_coconut.isinstance(part, _coconut.slice) and _coconut.isinstance(other_part, _coconut.slice) and _coconut_parts_eq((part.start, part.stop, part.step), (other_part.start, other_part.stop, other_part.step))):
+                    return False
+                continue
+        if part != other_part:
+            return False
+    return True
 class _coconut_baseclass{object}:
     __slots__ = ("__weakref__",)
     def __reduce_ex__(self, _):
         return self.__reduce__()
+    def _coconut_parts(self):{COMMENT.everything_that_makes_this_object_what_it_is_as_a_flat_tuple__which_is_what_eq_and_hash_go_by__or_None_to_go_by_identity}
+        reduced = self.__reduce__()
+        if not _coconut.isinstance(reduced, _coconut.tuple):{COMMENT.pickled_by_name_as_the_global_that_it_is}
+            return None
+        parts = (reduced[0],) + _coconut.tuple(reduced[1])
+        if _coconut.len(reduced) > 2:
+            state = reduced[2]
+            if _coconut.isinstance(state, _coconut_py_dict):{COMMENT.keyword_attributes_like_the_repeat_of_cartesian_product}
+                for k in _coconut.sorted(state):
+                    parts += (k, state[k])
+            else:
+                parts += (state,)
+            parts += reduced[3:]
+        return parts
     def __eq__(self, other):
+        if self is other:
+            return True
         if self.__class__ is not other.__class__:
             return False
         try:
-            return self.__reduce__() == other.__reduce__()
-        except _coconut.Exception:{COMMENT.things_that_cant_be_compared_like_two_numpy_arrays_just_arent_equal}
+            parts = self._coconut_parts()
+            return parts is not None and _coconut_parts_eq(parts, other._coconut_parts())
+        except _coconut.Exception:{COMMENT.things_that_cant_be_compared_just_arent_equal}
             return False
     def __hash__(self):
-        reduced = self.__reduce__()
-        try:
-            if _coconut.isinstance(reduced, _coconut.tuple) and _coconut.len(reduced) > 2 and _coconut.isinstance(reduced[2], _coconut_py_dict):{COMMENT.make_keyword_attributes_like_repeat_hashable}
-                return _coconut.hash(reduced[:2] + (_coconut.frozenset(reduced[2].items()),) + reduced[3:])
-            return _coconut.hash(reduced)
-        except (_coconut.TypeError, _coconut.ValueError):{COMMENT.hashing_a_writable_memoryview_is_a_ValueError}
-            return _coconut.hash(_coconut_hashable(reduced))
+        parts = self._coconut_parts()
+        if parts is None:
+            return _coconut.id(self)
+        return _coconut_parts_hash(parts)
     def __setstate__(self, setvars):{COMMENT.fixes_unpickling_with_slots}
         for k, v in setvars.items():
             _coconut.setattr(self, k, v)
@@ -865,6 +902,11 @@ class _coconut_attritemgetter(_coconut_base_callable):
         return "." + (self.attr or "") + "".join(("$" if is_iter else "") + "[" + _coconut.repr(item) + "]" for is_iter, item in self.is_iter_and_items)
     def __reduce__(self):
         return (self.__class__, (self.attr,) + self.is_iter_and_items)
+    def _coconut_parts(self):
+        parts = [self.__class__, self.attr]
+        for is_iter_and_item in self.is_iter_and_items:
+            parts += is_iter_and_item
+        return parts
 class _coconut_compostion_baseclass(_coconut_base_callable):{COMMENT.no_slots_to_allow_update_wrapper}{COMMENT.must_use_coconut_attrs_to_avoid_interacting_with_update_wrapper}
     def __init__(self, func, *func_infos):
         _coconut_update_wrapper(self, func)
@@ -884,6 +926,11 @@ class _coconut_compostion_baseclass(_coconut_base_callable):{COMMENT.no_slots_to
         self._coconut_func_infos = _coconut.tuple(self._coconut_func_infos)
     def __reduce__(self):
         return (self.__class__, (self._coconut_func,) + self._coconut_func_infos)
+    def _coconut_parts(self):
+        parts = [self.__class__, self._coconut_func]
+        for func_info in self._coconut_func_infos:
+            parts += func_info
+        return parts
 class _coconut_base_compose(_coconut_compostion_baseclass):
     __slots__ = ()
     def __init__(self, func, *func_infos):
@@ -1278,17 +1325,17 @@ class _coconut_updater(_coconut_base_callable):
         )
     def __reduce__(self):
         return (self.__class__, self.updates)
-    def __hash__(self):
-        try:
-            return _coconut.hash(_coconut.tuple(
-                (_coconut.tuple(_coconut.tuple(step) if _coconut.isinstance(step, _coconut.list) else step for step in path), op, value)
-                for path, op, value in self.updates
-            ))
-        except (_coconut.TypeError, _coconut.ValueError):
-            return _coconut.hash(_coconut.tuple(
-                (_coconut.tuple(_coconut_hashable(_coconut.tuple(step) if _coconut.isinstance(step, _coconut.list) else step) for step in path), op, _coconut_hashable(value))
-                for path, op, value in self.updates
-            ))
+    def _coconut_parts(self):
+        parts = [self.__class__]
+        for path, op, value in self.updates:
+            parts.append(_coconut.len(path))
+            for step in path:
+                if _coconut.isinstance(step, _coconut.list):{COMMENT.an_index_rather_than_an_attribute}
+                    parts += (True, step[0])
+                else:
+                    parts += (False, step)
+            parts += (op, value)
+        return parts
 _coconut_accumulate_takes_func = _coconut_sys.version_info >= (3, 3)
 _coconut_accumulate_takes_initial = _coconut_sys.version_info >= (3, 8)
 class scan(_coconut_has_iter):
@@ -3106,11 +3153,16 @@ class _coconut_complex_partial(_coconut_base_callable):
             self._right_arg = _coconut_sentinel
     def __reduce__(self):
         return (self.__class__, (self.func, self._argdict, self._arglen, self._pos_kwargs) + self._stargs, {lbrace}"keywords": self.keywords{rbrace})
-    def __hash__(self):
-        try:
-            return _coconut.hash((self.__class__, self.func, _coconut.frozenset(self._argdict.items()), self._arglen, self._pos_kwargs, self._stargs, _coconut.frozenset(self.keywords.items())))
-        except (_coconut.TypeError, _coconut.ValueError):
-            return _coconut.hash((self.__class__, _coconut_hashable(self.func), _coconut_hashable(self._argdict, items=True), self._arglen, self._pos_kwargs, _coconut_hashable(self._stargs), _coconut_hashable(self.keywords, items=True)))
+    def _coconut_parts(self):
+        argdict, keywords = self._argdict, self.keywords
+        parts = [self.__class__, self.func, self._arglen, self._pos_kwargs, _coconut.len(argdict), _coconut.len(self._stargs)]
+        for i in (_coconut.sorted(argdict) if _coconut.len(argdict) > 1 else argdict):
+            parts += (i, argdict[i])
+        parts += self._stargs
+        if keywords:
+            for k in _coconut.sorted(keywords):
+                parts += (k, keywords[k])
+        return parts
     @property
     def args(self):
         return _coconut.tuple(self._argdict.get(i) for i in _coconut.range(self._arglen)) + self._stargs
@@ -3664,11 +3716,14 @@ class _coconut_lifted(_coconut_base_callable):
         self.func_kwargs = func_kwargs
     def __reduce__(self):
         return (self.__class__, (self.apart, self.func, self.func_args, self.func_kwargs))
-    def __hash__(self):
-        try:
-            return _coconut.hash((self.__class__, self.apart, self.func, self.func_args, _coconut.frozenset(self.func_kwargs.items())))
-        except (_coconut.TypeError, _coconut.ValueError):
-            return _coconut.hash((self.__class__, self.apart, _coconut_hashable(self.func), _coconut_hashable(self.func_args), _coconut_hashable(self.func_kwargs, items=True)))
+    def _coconut_parts(self):
+        func_kwargs = self.func_kwargs
+        parts = [self.__class__, self.apart, self.func, _coconut.len(self.func_args)]
+        parts += self.func_args
+        if func_kwargs:
+            for k in _coconut.sorted(func_kwargs):
+                parts += (k, func_kwargs[k])
+        return parts
     def __call__(self, *args, **kwargs):
         func_kwargs = self.func_kwargs
         if self.apart:

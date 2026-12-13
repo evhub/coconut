@@ -251,6 +251,7 @@ reversed = _builtins.reversed
 set = _builtins.set
 setattr = _builtins.setattr
 slice = _builtins.slice
+sorted = _builtins.sorted
 str = _builtins.str
 sum = _builtins.sum
 super = _builtins.super
