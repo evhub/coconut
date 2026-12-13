@@ -36,6 +36,14 @@ else:
 
 import pytest
 
+# (coverage.py only supports plugins with its C tracer)
+try:
+    from coverage.tracer import CTracer  # NOQA
+except ImportError:
+    coverage_ctracer_installed = False
+else:
+    coverage_ctracer_installed = True
+
 from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file
 from coconut.terminal import (
     logger,
@@ -281,6 +289,26 @@ match data Point(int(x), int(y))
 def norm(Point(x, y)) = abs(x) + abs(y)
 Point(3, -4) |> norm |> print
 """
+coverage_snip = """
+def safe_div(a, b):
+    if b == 0:
+        return None
+    return a / b
+
+match def fact(0) = 1
+addpattern def fact(n is int if n > 0) = n * fact(n - 1)
+
+def unused(x):
+    y = (
+        x
+        |> (.+1)
+    )
+    return y
+
+def excluded(x):  # pragma: no cover
+    return x
+"""
+
 pickle_main_snip = """
 import pickle
 class PickleMainC:
@@ -1770,6 +1798,62 @@ class TestShell(unittest.TestCase):
                     )
         finally:
             shutil.rmtree(temp_dir)
+
+    if coverage_ctracer_installed:
+        def test_coverage_plugin(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                pkg_dir = os.path.join(temp_dir, "coverage_test_pkg")
+                os.mkdir(pkg_dir)
+                for name, code in (
+                    ("__init__.coco", ""),
+                    ("funcs.coco", coverage_snip),
+                    ("never.coco", "def never() =\n    1\n"),
+                    ("no_line_numbers.coco", "def no_line_numbers() =\n    1\n"),
+                ):
+                    with univ_open(os.path.join(pkg_dir, name), "w") as opened:
+                        opened.write(code)
+                with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
+                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\n")
+                with univ_open(os.path.join(temp_dir, "run_coverage_test.py"), "w") as opened:
+                    opened.write(
+                        "from coverage_test_pkg.funcs import safe_div, fact\nassert safe_div(1, 2) == 0.5\nassert fact(3) == 6\n"
+                        + "from coverage_test_pkg.no_line_numbers import no_line_numbers\nassert no_line_numbers() == 1\n"
+                    )
+                call_coconut([pkg_dir, "--force"])
+                call_coconut([os.path.join(pkg_dir, "no_line_numbers.coco"), "--force", "--no-line-numbers"])
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_coverage_test.py"], cwd=temp_dir, color=False)
+                run_output = "".join(stdout + stderr)
+                assert retcode == 0, run_output
+                # (files compiled with --no-line-numbers can't be measured in terms of their Coconut source, so they're measured as
+                #  Python, with a warning saying why)
+                assert "with --no-line-numbers" in run_output and "(coconut-no-line-numbers)" in run_output, run_output
+                # (lines are reported as lines of the Coconut source, the compiled files aren't reported as never having run,
+                #  Coconut source files that never ran are, and lines can be excluded with comments as usual)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "report", "-m"], cwd=temp_dir, color=False)
+                report = "".join(stdout + stderr)
+                assert retcode == 0, report
+                for expected, should_appear in (
+                    ("funcs.coco ", True),
+                    ("   4, 11-15", True),
+                    ("   4, 11-15, ", False),
+                    ("never.coco ", True),
+                    ("funcs.py", False),
+                    ("__coconut__.py", False),
+                    ("no_line_numbers.py ", True),
+                    ("no_line_numbers.coco", False),
+                ):
+                    assert (expected in report) is should_appear, (expected, report)
+                # (and HTML reports highlight the Coconut source as Coconut)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "html", "-d", "htmlcov"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
+                html_files = [name for name in os.listdir(os.path.join(temp_dir, "htmlcov")) if name.endswith("funcs_coco.html")]
+                assert len(html_files) == 1, html_files
+                with univ_open(os.path.join(temp_dir, "htmlcov", html_files[0]), "r") as opened:
+                    html = opened.read()
+                assert '<span class="key">addpattern</span>' in html, html
+            finally:
+                shutil.rmtree(temp_dir)
 
     # (on Python 2, Coconut's pickle is cPickle, which can't find the substitute __main__ module)
     if not PY2:

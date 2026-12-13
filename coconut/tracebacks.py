@@ -102,12 +102,18 @@ def register_coconut_source(compiled_filename, source=None, source_path=None):
     unwritten_sources[to_text(compiled_filename)] = (to_text(compiled_filename if source_path is None else source_path), source_lines)
 
 
-def get_compiled_file_source(filename):
+def get_compiled_file_source(filename, header_lines=None):
     """Get the path to the Coconut source of the given compiled file, "" if it's a compiled file whose source isn't known,
-    or None if it isn't a compiled Coconut file."""
+    or None if it isn't a compiled Coconut file. If header_lines is given, it should be the first lines of the file
+    (at least header_comment_lines of them, if it has that many), which are otherwise read with linecache."""
     is_compiled = False
     for ln in range(1, header_comment_lines + 1):
-        line = getline(filename, ln)
+        if header_lines is None:
+            line = getline(filename, ln)
+        elif ln <= len(header_lines):
+            line = to_text(header_lines[ln - 1])
+        else:
+            break
         if compiled_with_coconut_regex.match(line):
             is_compiled = True
             continue

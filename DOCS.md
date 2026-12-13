@@ -861,6 +861,22 @@ pytest_plugins = ["coconut.pytest_plugin"]
 ```
 to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files. The plugin requires `pytest` 7 or later.
 
+#### `coverage` Support
+
+Coconut includes a [`coverage.py`](https://coverage.readthedocs.io/) plugin that measures and reports the coverage of compiled Coconut code in terms of the Coconut source it was compiled from. To enable it, add it to the plugins in your `coverage.py` configuration, e.g. in `.coveragerc`:
+```ini
+[run]
+plugins = coconut.coverage_plugin
+```
+or in `pyproject.toml`:
+```toml
+[tool.coverage.run]
+plugins = ["coconut.coverage_plugin"]
+```
+Then run `coverage run` on your (compiled) code as usual, and `coverage report`, `coverage html`, and the rest report on your Coconut source files, with the lines of each that ran, using the same `#N (line in Coconut source)` comments and source paths in the headers of compiled files as [tracebacks](#tracebacks) do (so files compiled with `--no-line-numbers` are measured and reported as Python instead, with a warning that `disable_warnings = coconut-no-line-numbers` turns off). HTML reports highlight the Coconut source as Coconut. Coconut source files in the `source` directories that never ran are reported too, while the compiled files themselves and Coconut's `__coconut__.py` header module aren't, and comments like `# pragma: no cover` exclude lines of Coconut code as they do lines of Python. The plugin works whether the compiled files are next to their Coconut source (as the [`pytest` plugin](#pytest-support) compiles them), compiled elsewhere, or compiled by [automatic compilation](#automatic-compilation), but it only measures which lines ran, not which branches were taken.
+
+`coverage.py` only supports plugins with its C tracer, which only CPython has, so the plugin makes `coverage.py` use it (on Python 3.14+, `coverage.py` uses `sys.monitoring` by default) unless the `core` option, or the `COVERAGE_CORE` environment variable, says otherwise.
+
 
 ## Operators
 

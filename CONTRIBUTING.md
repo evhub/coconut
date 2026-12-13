@@ -107,6 +107,7 @@ Top level:
 - `exceptions.py`, `terminal.py` (`logger`, used for all console output), `util.py`, and `highlighter.py` (Pygments lexers).
 - `project_config.py`: the `[tool.coconut]` table in `pyproject.toml`.
 - `pytest_plugin.py`: the opt-in `pytest -p coconut.pytest_plugin` plugin.
+- `tracebacks.py`: shows the Coconut source line under each frame of compiled code in tracebacks and warnings (turned on when `coconut.api` is imported). `coverage_plugin.py`: the opt-in `coverage.py` plugin that reports coverage in terms of Coconut source lines, using the same line mapping.
 - `llms.txt`: the AI guide that `coconut --ai-docs` prints.
 - `command/`: the command-line tool. `command.py` holds `Command`, whose `start` method is the CLI entry point. `cli.py` defines the arguments. `util.py` has `Prompt`, `Runner`, stub installation, and subprocess helpers. `mypy.py` and `watch.py` implement `--mypy` and `--watch`, and `resources/zcoconut.pth` is used by `--site-install`.
 - `compiler/`: `compiler.py` (`Compiler`, which inherits the grammar from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, which compiles all pattern matching), `exhaustiveness.py` (exhaustiveness checks of pattern matching that only type checkers see), `header.py` and `templates/header.py_template` (the header), and `util.py` (PyParsing utilities and the computation graph).
@@ -212,6 +213,7 @@ These are the conditions that decide which tests run, with the flag definitions 
 | `NUMPY`: CPython 2.7 or 3.4+ | The numpy tests in `extras.coco`, plus pandas (3.6+) and xarray (3.10+) | CPython | CPython |
 | `CPYTHON` or `PYPY` | cPyparsing is only installed on CPython, so PyPy uses pure-Python `pyparsing` and never uses incremental parsing or the parse cache. PyPy also compiles with `--jobs 0` and takes different branches in the `.coco` tests. | PyPy 2 and 3 | Yes |
 | `WINDOWS` | Turns off `COCONUT_TEST_ALL` (by default), `MYPY`, `test_xontrib`, `test_jupyter_console`, and `test_import_hook_preserves_stdin` | Windows | **No**: `.appveyor.yml` still exists, but AppVeyor hasn't run a build since March 2024 |
+| `coverage` installed with its C tracer (`coverage.tracer.CTracer` importable, which needs CPython) | `test_coverage_plugin` (`coverage.py` only supports plugins with its C tracer) | `.[tests]` on CPython 3.11+ | CPython 3.11 to 3.15 |
 | `markdown_it` importable | The interactive tutorial part of `test_tutorial` (otherwise silently skipped) | `pip install markdown-it-py` (included in `.[docs]` and `.[dev]`) | **No**: `.[tests]` doesn't include it |
 | Running from a source checkout | `test_tutorial` needs `HELP.md`. `lsp_test.py`'s plugin and docs checks need `.claude-plugin/` and `DOCS.md`. | A git checkout | Yes |
 | `COCONUT_TEST_VERBOSE` or `COCONUT_TEST_TRACE` | `test_verbose` (`--verbose`) or `test_trace` (`--trace`) | Set the variable to `TRUE` | **No** |

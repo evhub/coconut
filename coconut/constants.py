@@ -1459,6 +1459,7 @@ all_reqs = {
         ("pytest", "py>=38"),
         "pexpect",
         "pytest_remotedata",  # fixes a pytest error
+        ("coverage", "py>=311"),
     ),
 }
 
@@ -1472,6 +1473,7 @@ unpinned_min_versions = {
     ("futures", "py<3"): (3, 4),
     ("argparse", "py<27"): (1, 4),
     "pexpect": (4,),
+    ("coverage", "py>=311"): (7, 18),
     ("trollius", "py<3;cpy"): (2, 2),
     "requests": (2, 32),
     ("xarray", "py310"): (2025,),
