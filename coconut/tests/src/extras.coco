@@ -1999,6 +1999,18 @@ line 6''')
     assert "w = [1,]  #5 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     # (and a type: ignore never ends up on a line of its own)
     assert not re.search(r"^\s*# type: ignore", parse("class H:\n    pass\ndef H.m(self, x):\n    return x\ndef H.n(self) = 1  # type: ignore\n", "lenient"), re.M)
+    # code generated after a class's body (e.g. to backport lazy annotations) gets the line number of its last line
+    #  of code, rather than of a blank line or comment after it, while the next statement keeps its own
+    class_end_line_numbers_out = parse("class C:\n    x: D\n\n# c\nclass D:\n    pass\nz = 1\n", "lenient")
+    assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())  #2 (line in Coconut source)" in class_end_line_numbers_out, class_end_line_numbers_out
+    assert "class D():  #5 (line in Coconut source)" in class_end_line_numbers_out, class_end_line_numbers_out
+    setup(line_numbers=True, target="")
+    # (as does the code that calls __set_name__ on targets below 3.6)
+    set_names_line_numbers_out = parse("data P(x):\n    def f(self) = 1\n\n# c\nclass C:\n    y = 1\n\nz = 1\n", "lenient")
+    assert "_coconut_call_set_names(P)  #2 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
+    assert "class C(_coconut.object):  #5 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
+    assert "_coconut_call_set_names(C)  #6 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
+    assert "z = 1  #8 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
     setup(line_numbers=False, target="3.8")
 
     if sys.version_info >= (3,):

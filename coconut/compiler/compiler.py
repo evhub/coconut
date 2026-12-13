@@ -1648,9 +1648,18 @@ class Compiler(Grammar, CompilerSettings):
             for line in code.split("\n")
         )
 
-    def last_ln_in(self, code, start_ln):
-        """Get the last line number in the given compiled code that starts at start_ln (including inside of deferred functions)."""
-        return max([start_ln] + [int(ln) for ln in self.ln_number_regex.findall(self.with_raw_funcdefs(code))])
+    def last_ln_in(self, code, start_ln, code_lines_only=False):
+        """Get the last line number in the given compiled code that starts at start_ln (including inside of deferred functions)
+        (or, if code_lines_only, the last line number of a line with code on it, rather than of e.g. a blank line or comment after it)."""
+        code = self.with_raw_funcdefs(code)
+        if not code_lines_only:
+            return max([start_ln] + [int(ln) for ln in self.ln_number_regex.findall(code)])
+        last_ln = start_ln
+        for line in code.splitlines():
+            lns = self.ln_number_regex.findall(line)
+            if lns and self.ln_number_regex.sub("", line).strip(" \t" + openindent + closeindent):
+                last_ln = max([last_ln] + [int(ln) for ln in lns])
+        return last_ln
 
     def mark_first_line_with_ln(self, code, ln):
         """Give the first line of the given generated code the given line number.
@@ -5890,8 +5899,11 @@ if TYPE_CHECKING:
             # type checkers don't need to see this, but they don't allow any statements other than
             #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
             #  (which some versions of MyPy only respect on the first line of a multi-line if)
-            # (this goes with the last line of the class, rather than getting the next line's number and comments)
-            last_ln_marker = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original)))
+            # (this goes with the last line of code in the class, rather than getting the next line's number and comments,
+            #  then goes back to the class's last line, including any blank lines and comments after its code, which the
+            #  next statement's line number follows from)
+            last_ln_marker = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original), code_lines_only=True))
+            back_to_last_ln = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original)))
             if any("TypedDict" in base or "NamedTuple" in base for base in base_classes):
                 lazy_annotate_stmt = (
                     "if not TYPE_CHECKING: " + self.type_ignore_comment() + last_ln_marker + "\n"
@@ -5899,7 +5911,7 @@ if TYPE_CHECKING:
                 )
             else:
                 lazy_annotate_stmt = "if not TYPE_CHECKING: " + lazy_annotate_call + last_ln_marker
-            body = add_stmt_to_end_of_block(body, lazy_annotate_stmt)
+            body = add_stmt_to_end_of_block(body, lazy_annotate_stmt + "\n" + back_to_last_ln)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -5909,9 +5921,15 @@ if TYPE_CHECKING:
         out += "(" + joined_bases + ")" + body
 
         # add override detection
-        #  (which goes with the last line of the class, rather than getting the next line's number and comments)
+        #  (which goes with the last line of code in the class, rather than getting the next line's number and comments,
+        #  then goes back to the class's last line, including any blank lines and comments after its code, which the
+        #  next statement's line number follows from)
         if self.target_info < (3, 6):
-            out += "_coconut_call_set_names(" + name + ")" + self.wrap_line_number(self.last_ln_in(body, lineno(loc, original))) + "\n"
+            class_ln = lineno(loc, original)
+            out += (
+                "_coconut_call_set_names(" + name + ")" + self.wrap_line_number(self.last_ln_in(body, class_ln, code_lines_only=True)) + "\n"
+                + self.wrap_line_number(self.last_ln_in(body, class_ln)) + "\n"
+            )
 
         return out
 
@@ -6624,9 +6642,14 @@ if not TYPE_CHECKING:
         out.append(closeindent)
 
         # add override detection
-        #  (which goes with the last line of the data type, rather than getting the next line's number and comments)
+        #  (which goes with the last line of code in the data type, rather than getting the next line's number and comments,
+        #  then goes back to the data type's last line, as for classes)
         if self.target_info < (3, 6):
-            out += ["_coconut_call_set_names(", name, ")", self.wrap_line_number(self.last_ln_in("".join(out), data_ln)), "\n"]
+            data_code = "".join(out)
+            out += [
+                "_coconut_call_set_names(", name, ")", self.wrap_line_number(self.last_ln_in(data_code, data_ln, code_lines_only=True)), "\n",
+                self.wrap_line_number(self.last_ln_in(data_code, data_ln)), "\n",
+            ]
 
         return "".join(out)
 
