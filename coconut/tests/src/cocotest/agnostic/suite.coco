@@ -1463,6 +1463,20 @@ def suite_test_part_4() -> bool:
     assert (.players[0].pos[1]) == (.players[0].pos[1]) != (.players[0].pos[0])
     assert pickle_round_trip(.players[0].pos[1]) == (.players[0].pos[1])
     assert repr(.players[0].pos[1]) == ".players[0] ..> .pos[1]"
+    # (as do update sections with paths like that)
+    assert team |> (.players[0].pos.x += 10) |> .players[0].pos == UPoint(11, 2)
+    assert team |> (.players[1].pos[1] = 0) |> .players == [team.players[0], UPlayer("q", UPoint(3, 0), 50)]
+    assert team |> (.tags["a"][0] *= 2) |> .tags == {"a": ["xx", "y"]}
+    assert team |> (.[1][0].hp -= 1) |> .players[0].hp == 99
+    assert [team] |> (.[0].players[1].pos.y |>= (. + 1)) |> .[0].players[1].pos == UPoint(3, 5)
+    assert {"t": [team]} |> (.["t"][0].tags["a"] ::= ["z"]) |> .["t"][0].tags["a"] |> list == ["x", "y", "z"]
+    assert (team,) |> (.[0].players[-1].name += "u") |> .[0].players[1].name == "qu"
+    assert (.players[0].pos.x = 0) ..> (.players[0].pos.y = 0) <| team |> .players[0].pos == UPoint(0, 0)
+    assert [team] |> map$(.players[0].pos.x -= 1) |> list == [team |> (.players[0].pos.x = 0)]
+    assert pickle_round_trip((.players[0].pos.x = 5))(team) == team |> (.players[0].pos.x = 5) != team
+    assert (.players[0].pos.x = 5) == (.players[0].pos.x = 5) != (.players[0].pos.y = 5)
+    assert repr((.players[0].pos.x += 1)) == "(.players[0].pos.x += 1)"
+    assert None |?> (.players[0].pos.x = 5) is None
     assert team == UTeam("t", [UPlayer("p", UPoint(1, 2), 100), UPlayer("q", UPoint(3, 4), 50)], {"a": ["x", "y"]})
 
     # must come at end

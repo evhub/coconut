@@ -1056,6 +1056,51 @@ duplicate data field 'x' (line 1)
                 assert unwanted not in str(err), (bad_code, err)
         else:
             assert False, bad_code
+    # the path of an update section can only be attributes and indexes
+    for bad_code, bad_path in (
+        ("f = (.a.m(x).b = 1)", "not method calls (as in '.a.m(x).b'), since an updated copy can't replace what a method returns"),
+        ("f = (.m() = 1)", "not method calls (as in '.m()')"),
+        ("f = (.a[0].m(1) += 1)", "not method calls (as in '.a[0].m(1)')"),
+        ("f = (.a[0].m(1)[2].b |>= g)", "not method calls (as in '.a[0].m(1)[2].b')"),
+        ("f = (.a.m() ??= 1)", "not method calls (as in '.a.m()')"),
+        ("f = (.a.m() ..>= g)", "not method calls (as in '.a.m()')"),
+        ("ys = xs |> map$(.a.m(x).b = 1)", "not method calls (as in '.a.m(x).b')"),
+        ("y = x |> (.a.m(x).b = 1)", "not method calls (as in '.a.m(x).b')"),
+        ('f = (.a["k"].m() = 1)', "not method calls (as in '.a.m(x).b')"),
+        ("f = (.$[0] = 1)", "not iterator indexes (as in '.$[0]'), since an updated copy can't replace an item of an iterator (for an item of a sequence, use '[...]' instead of '$[...]')"),
+        ("f = (.a$[0].b += 1)", "not iterator indexes (as in '.a$[0].b')"),
+        ("f = (.a[0]$[1:] ::= xs)", "not iterator indexes (as in '.a[0]$[1:]')"),
+        ("ys = xs |> map$(.a$[0] = 1)", "not iterator indexes (as in '.a$[0]')"),
+        ('f = (.a["k"]$[0] = 1)', "not iterator indexes (as in '.a$[0]')"),
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="the path of an update section can only be attributes and indexes (as in '(.a[0].b = 1)'), " + bad_path,
+        )
+    # (and an update section needs its own parentheses, unless it's a statement, where it's an assignment without its object)
+    for bad_code, parenthesized in (
+        ("y = x |> .a = 7", "'(.a = ...)'"),
+        ("y = x |> .a[0].b = 7", "'(.a[0].b = ...)'"),
+        ("y = x |> .[0].a += 7", "'(.[0].a += ...)'"),
+        ("y = x |> .a[0].b ..>= g", "'(.a[0].b ..>= ...)'"),
+        ("f = .a[0].b = 7", "'(.a[0].b = ...)'"),
+        ("f = [.a[0] = 1]", "'(.a[0] = ...)'"),
+        ('y = x |> .a["k"] = 7', "'(.x = 1)'"),
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has="an update section needs its own parentheses, as in " + parenthesized)
+    for bad_code in (
+        ".a = 7",
+        ".a.b = 7",
+        ".a[0] = 7",
+        ".a[0].b += 7",
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has="expected an object before '.a' (to set an attribute, use 'obj.a = ...')")
+    assert_raises(
+        -> parse_with_state("class A:\n    def f(self):\n        .a[0].b = 7"),
+        CoconutParseError,
+        err_has="expected an object before '.a' (as in 'self.a')",
+    )
     # more than one update in an update section says how to chain them
     for bad_code, chained in (
         ("f = (.x = 1, .y = 2)", ": '(.x = 1) ..> (.y = 2)'"),
@@ -3624,6 +3669,10 @@ def f[T](x):
         ("f = (.a[0].b ..> .)", "f = (_coconut_lambda_partial(_coconut_forward_compose, ((lambda _coconut_obj: _coconut_obj.a[0].b) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\")))))"),
         ("f = (. ..> .[0].a)", 'f = (_coconut_complex_partial(_coconut_forward_compose, {1: ((lambda _coconut_obj: _coconut_obj[0].a) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter(None, (False, (0))), _coconut.operator.attrgetter("a")))}, 2, ()))'),
         ("g = 1\nf = map$(.[0].a)", 'f = _coconut_lambda_partial(map, ((lambda _coconut_obj: _coconut_obj[0].a) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter(None, (False, (0))), _coconut.operator.attrgetter("a"))))'),
+        # an update section's path can be any chain of attributes and indexes too
+        ("f = (.a[0].b = 1)", 'f = (_coconut_updater((("a", [0], "b"), "=", 1)))'),
+        ("g = 1\nf = (.[0].a[g][1:].b |>= g)", 'f = (_coconut_updater((([0], "a", [g], [_coconut.slice(1, None)], "b"), "|>=", g)))'),
+        ("g = 1\nf = g |> (.a[0].b[1].c += 1)", 'f = _coconut_update(g, (("a", [0], "b", [1], "c"), "+=", 1), _coconut_check=((lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.a[0].b[1].c)((_coconut_upd_obj.a[0].b[1].c) + (1)),)) if TYPE_CHECKING else None))'),
     ):
         assert last_compiled_line(mixed_partial) == mixed_compiled, (mixed_partial, last_compiled_line(mixed_partial))
     assert_raises(-> parse("g = 1\nf = g |*> .a[0].b"), CoconutSyntaxError, err_has="cannot star pipe into attribute access, method call, or item getting")

@@ -1895,6 +1895,61 @@ def looks_like_update(text):
     return bool(update_path_start_re.match(top_text) and assign_eq_re.search(top_text))
 
 
+# the rest of an assignment operator from somewhere in it, as in '=', '+=' or '|>=' (or the '=' of '+=' or '>=' of '|>=')
+rest_of_assign_op_re = re.compile(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*" + assign_eq)
+# the start of an assignment operator at the end of some text, as in the '+' of '+=' or '..>' of '..>='
+start_of_assign_op_re = re.compile(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*[ \t\x0c]*\Z")
+
+
+def update_path_message(original, endpoint):
+    """Explain an assignment to an implicit partial, as in '.a.m(x).b = 1' or '.a$[0] = 1' (the path of an update section
+    can only be attributes and indexes) or 'obj |> .a[0].b = 1' (an update section needs its own parentheses), if the
+    parser stopped at the assignment's operator, as (message, where the error is), or else None."""
+    op_match = rest_of_assign_op_re.match(original, endpoint)
+    if not op_match:
+        return None
+    path_end = start_of_assign_op_re.search(original, 0, endpoint).start()
+    line_start, _ = line_bounds(original, path_end)
+    line = original[line_start:path_end]
+    for dot_match in implicit_partial_dot_re.finditer(line):
+        dot = dot_match.start()
+        if expr_end_re.search(original, 0, line_start + dot):
+            continue
+        steps = implicit_partial_steps(line, dot)
+        if not steps or steps[-1][1] != len(line) or implicit_partial_supported(steps) != len(steps):
+            continue
+        path = line[dot:]
+        # (strings and comments are only placeholders here, so they can't be shown in the message)
+        showable = strwrapper not in path and unwrapper not in path
+        kinds = [kind for kind, _ in steps]
+        for kind, what, example, why in (
+            ("call", "method calls", ".a.m(x).b", "an updated copy can't replace what a method returns"),
+            (
+                "iter index", "iterator indexes", ".a$[0]",
+                "an updated copy can't replace an item of an iterator (for an item of a sequence, use '[...]' instead of '$[...]')",
+            ),
+        ):
+            if kind in kinds:
+                # (pointing at the method or the iterator index, where a method's name is the step before its call)
+                step = kinds.index(kind) - (kind == "call")
+                step_start = line_start + (steps[step - 1][1] if step else dot + (kind != "call"))
+                return (
+                    "the path of an update section can only be attributes and indexes (as in '(.a[0].b = 1)'), not " + what
+                    + " (as in '" + (path if showable else example) + "'), since " + why,
+                    step_start + len(original[step_start:]) - len(original[step_start:].lstrip(" \t")),
+                )
+        # (right after an open parenthesis is where an update section goes, so that's some other error)
+        open_loc = unclosed_bracket(original, line_start + dot)
+        if open_loc is not None and original[open_loc] == "(" and not original[open_loc + 1:line_start + dot].strip(" \t\x0c"):
+            return None
+        op = original[path_end:op_match.end()].strip(" \t\x0c")
+        return (
+            "an update section needs its own parentheses, as in '(" + (path + " " + op + " ..." if showable else ".x = 1") + ")'",
+            line_start + dot,
+        )
+    return None
+
+
 def right_section_message(original, open_loc, op_loc, op, op_end=None):
     """Get the message for the binary operator op at op_loc that has nothing before it but the '(' at open_loc, as in
     '(|> f)' or '(/ 2)', which is probably meant to be the operator section '(. |> f)' or '(. / 2)'."""
@@ -2368,8 +2423,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected something to assign to before '='", line_loc_of(original, endpoint))
 
     # an assignment to an attribute without its object, as in '.x = 1' (in a method, for 'self.x = 1')
+    #  (or to an item of it, as in '.x[0] = 1')
     attr_assign_match = re.match(
-        r"\.([^\W\d]\w*)(?:\.[^\W\d]\w*)*[ \t]*(?:(?:\+|-|\*\*|\*|//|/|%|@|&|\||\^|<<|>>|\?\?|\|>|::|\.\.)?=(?![=>])|:(?!=))",
+        r"\.([^\W\d]\w*)(?:\.[^\W\d]\w*|\[[^\[\]]*\])*[ \t]*(?:(?:\+|-|\*\*|\*|//|/|%|@|&|\||\^|<<|>>|\?\?|\|>|::|\.\.)?=(?![=>])|:(?!=))",
         strip_line(full_line),
         re.U,
     )
@@ -2381,6 +2437,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*\([ \t]*self\b", strip_line(header[1]), re.U):
             return ("expected an object before '" + attr + "' (as in 'self" + attr + "')", line_loc_of(original, endpoint), (attr, "self" + attr))
         return ("expected an object before '" + attr + "' (to set an attribute, use 'obj" + attr + " = ...')", line_loc_of(original, endpoint))
+
+    # any other assignment to an implicit partial, as in 'obj |> .x = 1' (an update section without its parentheses)
+    #  or '(.m().x = 1)' (an update section with a method call in its path)
+    message = update_path_message(original, endpoint)
+    if message is not None:
+        return message
 
     # an operator right before 'where', as in 'x = a + where:'
     where_match = re.search(r"(\S)[ \t]+where[ \t]*:[ \t]*\Z", strip_comment(stripped_before))
