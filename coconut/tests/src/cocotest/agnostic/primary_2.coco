@@ -1211,6 +1211,40 @@ def primary_test_2_part_4() -> bool:
         with thread_map.multiple_sequential_calls(max_workers=2):
             assert thread_map(abs, [-1, -2]) |> list == [1, 2]
 
+    # where there are no processes or threads (e.g. in the browser), process_map and thread_map run in the calling thread
+    class no_pool_process_map(process_map):
+        __slots__ = ()
+        @classmethod
+        def _make_pool(cls, max_workers=None):
+            raise ImportError("no processes here")
+    class no_pool_thread_map(thread_map):
+        __slots__ = ()
+        @staticmethod
+        def _make_pool(max_workers=None):
+            raise RuntimeError("can't start new thread")
+    real_platform = sys.platform
+    sys.platform = "emscripten"
+    try:
+        serial_calls = []
+        def serial_double(x):
+            serial_calls.append(x)
+            return x * 2
+        serial_map = no_pool_process_map(serial_double, [1, 2, 3])
+        assert serial_calls == []
+        assert serial_map |> list == [2, 4, 6] == serial_map |> list
+        assert serial_calls == [1, 2, 3]
+        assert no_pool_thread_map((+), [1, 2], [3, 4]) |> list == [4, 6]
+        assert no_pool_process_map((x, y) => no_pool_thread_map((.+y), [x]) |> list, [1, 2], [10, 20], strict=True) |> list == [[11], [22]]
+        assert_raises(-> no_pool_process_map((+), [1, 2], [10], strict=True) |> list, ValueError)
+        with no_pool_thread_map.multiple_sequential_calls(max_workers=2):
+            assert no_pool_thread_map(serial_double, (5, 6)) |> tuple == (10, 12)
+            assert no_pool_thread_map(abs, [-1, -2], stream=True) |> list == [1, 2]
+            assert no_pool_thread_map(abs, [-1, -2], ordered=False) |> sorted == [1, 2]
+    finally:
+        sys.platform = real_platform
+    assert_raises(-> no_pool_thread_map(abs, [-1]) |> list, RuntimeError)
+    assert_raises(-> no_pool_process_map(abs, [-1]) |> list, ImportError)
+
     # bare returns in generators (which used to compile to raise StopIteration() on old targets)
     def bare_return_gen(x):
         if not x:

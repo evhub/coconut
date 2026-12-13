@@ -25,6 +25,7 @@ import traceback
 from coconut.integrations import embed
 from coconut.constants import (
     CPYTHON,
+    WASM,
     PY34,
     NUMPY,
     IPY,
@@ -76,6 +77,11 @@ def get_base_req(req, include_extras=True):
     return req
 
 
+# C extensions can't be installed on WebAssembly (e.g. with Pyodide's micropip in the browser), which is CPython
+not_wasm_check_str = "sys_platform!='emscripten' and sys_platform!='wasi'"
+wasm_check_str = "sys_platform=='emscripten' or sys_platform=='wasi'"
+
+
 def process_mark(mark):
     """Get the check string and whether it currently applies for the given mark."""
     assert not mark.startswith("py2"), "confusing mark; should be changed: " + mark
@@ -118,6 +124,9 @@ def process_mark(mark):
     elif mark == "windows":
         check_str = "os_name=='nt'"
         holds_now = WINDOWS
+    elif mark == "notwasm":
+        check_str = not_wasm_check_str
+        holds_now = not WASM
     elif mark.startswith("mark"):
         check_str = None
         holds_now = True
@@ -281,11 +290,11 @@ if PURE_PYTHON:
     requirements += get_reqs("purepython")
 elif supports_env_markers:
     # modern method
-    extras[":platform_python_implementation=='CPython'"] = get_reqs("cpython")
-    extras[":platform_python_implementation!='CPython'"] = get_reqs("purepython")
+    extras[":platform_python_implementation=='CPython' and " + not_wasm_check_str] = get_reqs("cpython")
+    extras[":platform_python_implementation!='CPython' or " + wasm_check_str] = get_reqs("purepython")
 else:
     # old method
-    if CPYTHON:
+    if CPYTHON and not WASM:
         requirements += get_reqs("cpython")
     else:
         requirements += get_reqs("purepython")

@@ -424,6 +424,37 @@ except ImportError:
     ExceptionGroup = BaseExceptionGroup = you_need_to_install_exceptiongroup()
 '''
 
+# CPython 3.13.0-3.14.7 register operator.methodcaller's tp_clear with the wrong C signature, which is a fatal
+#  error on WebAssembly (e.g. in Pyodide) when the garbage collector clears one in a reference cycle, so there
+#  (.method(args)) uses this instead (which only replaces the built-in one, not another pure-Python one)
+_wasm_methodcaller_extras = '''if _coconut_sys.platform in ("emscripten", "wasi") and (3, 13) <= _coconut_sys.version_info < (3, 14, 8):
+    import operator as _coconut_operator
+    if _coconut_getattr(_coconut_operator.methodcaller.__call__, "__code__", None) is None:
+        class _coconut_methodcaller(object):
+            __slots__ = ("_name", "_args", "_kwargs")
+            __doc__ = _coconut_operator.methodcaller.__doc__
+            def __init__(*args, **kwargs):
+                if _coconut.len(args) < 2:
+                    raise _coconut.TypeError("methodcaller needs at least one argument, the method name")
+                self = args[0]
+                if not _coconut.isinstance(args[1], _coconut.str):
+                    raise _coconut.TypeError("method name must be a string")
+                self._name = args[1]
+                self._args = args[2:]
+                self._kwargs = kwargs
+            def __call__(self, obj):
+                return _coconut.getattr(obj, self._name)(*self._args, **self._kwargs)
+            def __repr__(self):
+                return "operator.methodcaller(" + ", ".join([_coconut.repr(self._name)] + [_coconut.repr(arg) for arg in self._args] + [k + "=" + _coconut.repr(v) for k, v in self._kwargs.items()]) + ")"
+            def __reduce__(self):
+                if not self._kwargs:
+                    return (self.__class__, (self._name,) + self._args)
+                return (_coconut_functools.partial(self.__class__, self._name, **self._kwargs), self._args)
+        _coconut_methodcaller.__module__ = "operator"
+        _coconut_methodcaller.__name__ = _coconut_methodcaller.__qualname__ = "methodcaller"
+        _coconut_operator.methodcaller = _coconut_methodcaller
+'''
+
 # exception classes added since Python 2, as aliases of their base classes on Pythons that don't have them,
 #  in order of the Python version that added them (the base classes of the OSError subclasses are
 #  EnvironmentError because before Python 3.3, OSError and IOError were separate subclasses of it)
@@ -521,6 +552,9 @@ dict.items = _coconut_OrderedDict.viewitems
     if (3,) <= version_info < (3, 11):
         header += r'''if _coconut_sys.version_info < (3, 11):
 ''' + _indent(_py3_before_py311_extras)
+
+    if (3,) <= version_info < (3, 15):
+        header += _wasm_methodcaller_extras
 
     header += _new_exceptions_header(version_info)
 

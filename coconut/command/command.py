@@ -78,6 +78,7 @@ from coconut.constants import (
     error_color_code,
     jupyter_console_commands,
     base_default_jobs,
+    WASM,
     create_package_retries,
     default_use_cache_dir,
     coconut_cache_dir,
@@ -1045,6 +1046,10 @@ class Command(object):
             if jobs < 0:
                 raise CoconutException("--jobs must be an integer >= 0 or 'sys'")
             self.jobs = jobs
+        if WASM and self.jobs not in (0, 1, None):
+            if self.jobs != "sys":
+                logger.warn("got --jobs {jobs} but this platform (WebAssembly) has no processes; disabling --jobs".format(jobs=self.jobs))
+            self.jobs = 0
         logger.log("Jobs:", self.jobs)
         if profile and self.jobs != 0:
             raise CoconutException("--profile incompatible with --jobs {jobs}".format(jobs=jobs))

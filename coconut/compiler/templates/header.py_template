@@ -1627,11 +1627,27 @@ class _coconut_parallel_map_func_wrapper(_coconut_baseclass):
             raise
         finally:
             assert self.map_cls._get_pool_stack().pop() is None, "internal process_map/thread_map error {report_this_text}"
+class _coconut_serial_pool(_coconut_baseclass):{COMMENT.stands_in_for_a_process_or_thread_pool_where_there_are_no_processes_or_threads}
+    __slots__ = ("_coconut_streamed",)
+    def imap(self, func, iterable, chunksize=1):
+        return _coconut.map(func, iterable)
+    imap_unordered = imap
+    def terminate(self):
+        pass
+    close = join = terminate
 class _coconut_base_parallel_map(map):
     __slots__ = ("result", "chunksize", "strict", "stream", "ordered", "lock")
     @classmethod
     def _get_pool_stack(cls):
         return cls._threadlocal_ns.__dict__.setdefault("pool_stack", [None])
+    @classmethod
+    def _new_pool(cls, max_workers=None):
+        if _coconut_sys.platform not in ("emscripten", "wasi"):
+            return cls._make_pool(max_workers)
+        try:{COMMENT.webassembly_has_no_processes_and_usually_no_threads_either_eg_in_pyodide}
+            return cls._make_pool(max_workers)
+        except (_coconut.ImportError, _coconut.RuntimeError):
+            return _coconut_serial_pool()
     def __new__(cls, function, *iterables, **kwargs):
         self = _coconut.super(_coconut_base_parallel_map, cls).__new__(cls, function, *iterables)
         self.lock = _coconut.threading.RLock()
@@ -1668,14 +1684,14 @@ class _coconut_base_parallel_map(map):
     def multiple_sequential_calls(cls, max_workers=None):
         """Context manager that causes nested calls to use the same pool."""
         if cls._get_pool_stack()[-1] is None:
-            cls._get_pool_stack()[-1] = cls._make_pool(max_workers)
+            cls._get_pool_stack()[-1] = cls._new_pool(max_workers)
             try:
                 with cls._shutting_down(cls._get_pool_stack()[-1]):
                     yield
             finally:
                 cls._get_pool_stack()[-1] = None
         elif max_workers is not None:
-            cls._get_pool_stack().append(cls._make_pool(max_workers))
+            cls._get_pool_stack().append(cls._new_pool(max_workers))
             try:
                 with cls._shutting_down(cls._get_pool_stack()[-1]):
                     yield
@@ -1772,7 +1788,7 @@ class process_map(_coconut_base_parallel_map):
         return _coconut.multiprocessing.Pool(max_workers)
     def _execute_map(self):
         # without fork, workers can't find interactively-defined functions and the pool would hang
-        start_methods = self._start_methods()
+        start_methods = None if _coconut.isinstance(self._get_pool_stack()[-1], _coconut_serial_pool) else self._start_methods()
         if (
             start_methods is not None
             and "fork" not in start_methods

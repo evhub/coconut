@@ -70,6 +70,8 @@ else:
 version_tuple = tuple(VERSION.split("."))
 
 WINDOWS = os.name == "nt"
+# (WebAssembly, e.g. Pyodide in the browser, where C extensions can't be installed and there are no processes or threads)
+WASM = sys.platform in ("emscripten", "wasi")
 PYPY = platform.python_implementation() == "PyPy"
 CPYTHON = platform.python_implementation() == "CPython"
 PY26 = sys.version_info < (2, 7)
@@ -1049,7 +1051,8 @@ oserror_retcode = 127
 kilobyte = 1024
 min_stack_size_kbs = 160
 
-base_default_jobs = "sys" if not PY26 else 0
+# (WebAssembly platforms, e.g. Pyodide, have no processes)
+base_default_jobs = "sys" if not PY26 and not WASM else 0
 
 # the formatter splits lines that are this many characters or longer, unless set with --line-length or [tool.coconut]
 default_format_line_length = 120
@@ -1339,7 +1342,7 @@ all_reqs = {
     "main": (
         ("argparse", "py<27"),
         ("psutil", "py>=27;py<3"),
-        ("psutil", "py3"),
+        ("psutil", "py3;notwasm"),
         ("futures", "py<3"),
         ("backports.functools-lru-cache", "py<3"),
         ("prompt_toolkit", "py<3"),
@@ -1467,7 +1470,7 @@ all_reqs = {
 unpinned_min_versions = {
     "cPyparsing": (2, 4, 7, 2, 4, 8),
     ("pre-commit", "py3"): (4,),
-    ("psutil", "py3"): (7,),
+    ("psutil", "py3;notwasm"): (7,),
     "jupyter": (1, 1),
     "types-backports": (0, 1),
     ("futures", "py<3"): (3, 4),

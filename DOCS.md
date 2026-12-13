@@ -24,7 +24,7 @@ Though Coconut syntax is primarily based on that of Python, other languages that
 
 #### Try It Out
 
-If you want to try Coconut in your browser, check out the [online interpreter](https://cs121-team-panda.github.io/coconut-interpreter). Note, however, that it may be running an outdated version of Coconut.
+If you want to try Coconut in your browser, use the playground on [Coconut's website](http://coconut-lang.org/#playground), which runs the latest released version of Coconut (see [In the Browser](#in-the-browser) for how to do the same on your own page).
 
 
 ## Installation
@@ -73,6 +73,21 @@ brew install coconut
 ```
 
 _Note: Coconut's Homebrew formula may not always be up-to-date with the latest version of Coconut._
+
+#### In the Browser
+
+Coconut runs in the browser using [Pyodide](https://pyodide.org/), where it can be installed with Pyodide's [`micropip`](https://micropip.pyodide.org/):
+```coconut_python
+import micropip
+await micropip.install("coconut")
+```
+after which [`coconut.api`](#coconut-api) works as usual, including [`coconut_exec`](#coconut_exec) and [`coconut_eval`](#coconut_eval) for running Coconut code, [`parse`](#parse) for compiling it, [`cmd`](#cmd) for compiling files in Pyodide's file system, and [automatic compilation](#automatic-compilation) for importing `.coco` files. Code that was compiled ahead of time runs there too, without needing Coconut to be installed.
+
+Some things to be aware of:
+
+- Coconut uses the pure-Python [`pyparsing`](https://github.com/pyparsing/pyparsing) version 2 there (rather than [`cPyparsing`](https://github.com/evhub/cpyparsing), so compiling is slower), which can't be installed alongside the newer `pyparsing` that some of Pyodide's packages (such as `matplotlib`) require: `micropip` refuses to install Coconut once a newer `pyparsing` has been loaded, and if Coconut is installed first, those packages fail to import. To use such a package from Coconut code in the browser, compile the code ahead of time instead, since running compiled code doesn't need `pyparsing` (or Coconut).
+- Browsers have no terminals or subprocesses, so the interpreter and anything that runs another program (such as [`--mypy` and `--pyright`](#type-checking)) aren't available, and `--jobs` is ignored.
+- There are no processes or threads either, so [`process_map` and `thread_map`](#process_map-and-thread_map) (and everything based on them, such as `collectby.using_threads`) call the function in the calling thread instead, one item at a time.
 
 #### Optional Dependencies
 
@@ -5692,6 +5707,8 @@ Once all of a process pool's work is done, its worker processes are left to exit
 Coconut provides a `multithreading`-based version of [`process_map`](#process_map-and-thread_map) under the name `thread_map`. `thread_map` and `thread_map.multiple_sequential_calls` behave identically to `process_map` except that they use multithreading instead of multiprocessing. As a result, on [free-threaded Python](#thread-safety-and-free-threaded-python), `thread_map` is the best way to parallelize CPU-bound tasks, since, unlike `process_map`, it doesn't need to pickle its arguments or start new processes. With the Global Interpreter Lock, however, only one thread can run Python code at a time, so there `thread_map` is primarily useful only for IO-bound tasks.
 
 `process_map` and `thread_map` objects are thread-safe: if multiple threads iterate over the same one at once, the map is still only computed once.
+
+On platforms that have no processes or threads, namely WebAssembly builds of Python such as [Pyodide](#in-the-browser), `process_map` and `thread_map` call the function in the calling thread instead, one item at a time, so that code that uses them still works there (in which case `process_map`'s arguments don't have to be pickleable).
 
 _Deprecated: `concurrent_map` is available as a deprecated alias for `thread_map`. Note that deprecated features are disabled in `--strict` mode._
 

@@ -24,6 +24,7 @@ import os
 import re
 import unittest
 
+from coconut.root import _wasm_methodcaller_extras
 from coconut.constants import (
     CPYTHON,
     specific_targets,
@@ -133,6 +134,70 @@ class TestHeader(unittest.TestCase):
                     "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that __coconut__/__init__.pyi doesn't declare: {names}"
                 ).format(target=target, no_tco=no_tco, names=not_declared)
 
+
+    # (PyPy's operator.methodcaller is already written in Python, which is what the replacement checks for)
+    if CPYTHON and not PY2:
+        def test_wasm_methodcaller(self):
+            import functools
+            import operator
+            import pickle
+
+            class _coconut(object):
+                len, TypeError, isinstance, str, getattr, repr = len, TypeError, isinstance, str, getattr, repr
+
+            def run_extras(platform, version_info):
+                class fake_sys(object):
+                    pass
+                fake_sys.platform, fake_sys.version_info = platform, version_info
+                exec(_wasm_methodcaller_extras, {
+                    "_coconut_sys": fake_sys,
+                    "_coconut_getattr": getattr,
+                    "_coconut_functools": functools,
+                    "_coconut": _coconut,
+                })
+
+            builtin_methodcaller = operator.methodcaller
+            # only the WebAssembly Pythons whose built-in methodcaller crashes get the replacement
+            for platform, version_info in (
+                ("linux", (3, 13, 2)),
+                ("emscripten", (3, 12, 7)),
+                ("emscripten", (3, 14, 8)),
+                ("wasi", (3, 15, 0)),
+            ):
+                run_extras(platform, version_info)
+                assert operator.methodcaller is builtin_methodcaller, (platform, version_info)
+            try:
+                for platform, version_info in (
+                    ("emscripten", (3, 13, 2)),
+                    ("emscripten", (3, 14, 2)),
+                    ("wasi", (3, 14, 7)),
+                ):
+                    operator.methodcaller = builtin_methodcaller
+                    run_extras(platform, version_info)
+                    methodcaller = operator.methodcaller
+                    assert methodcaller is not builtin_methodcaller, (platform, version_info)
+                    # another header (each standalone file has its own) keeps the first one's replacement
+                    run_extras(platform, version_info)
+                    assert operator.methodcaller is methodcaller, (platform, version_info)
+
+                    assert (methodcaller.__module__, methodcaller.__name__) == ("operator", "methodcaller")
+                    assert methodcaller.__doc__ == builtin_methodcaller.__doc__
+                    for args, kwargs, obj, result in (
+                        (("upper",), {}, "a", "A"),
+                        (("split", ","), {}, "a,b", ["a", "b"]),
+                        (("format", 1), {"x": 2}, "{} {x}", "1 2"),
+                    ):
+                        caller = methodcaller(*args, **kwargs)
+                        assert caller(obj) == result == builtin_methodcaller(*args, **kwargs)(obj)
+                        assert repr(caller) == repr(builtin_methodcaller(*args, **kwargs))
+                        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+                            unpickled = pickle.loads(pickle.dumps(caller, protocol))
+                            assert type(unpickled) is methodcaller and unpickled(obj) == result
+                    for bad_args in ((), (1,)):
+                        with self.assertRaises(TypeError):
+                            methodcaller(*bad_args)
+            finally:
+                operator.methodcaller = builtin_methodcaller
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
