@@ -75,7 +75,7 @@ coconut
 ```
 and you should see something like
 ```coconut
-Coconut Interpreter vX.X.X:
+Coconut Interpreter vX.X.X (Python X.X):
 (enter 'exit()' or press Ctrl-D to end)
 >>>
 ```

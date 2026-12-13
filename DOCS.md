@@ -658,10 +658,10 @@ Sometimes, a type checker will not know how to handle certain Coconut constructs
 Coconut even supports `--mypy` (though not `--pyright`) in the interpreter, which will intelligently scan each new line of code, in the context of previous lines, for newly-introduced MyPy errors. For example:
 ```coconut_pycon
 >>> a: str = count()[0]
-<string>:14: error: Incompatible types in assignment (expression has type "int", variable has type "str")
+<string>:14: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
 >>> reveal_type(a)
 0
-<string>:19: note: Revealed type is 'builtins.unicode'
+<string>:19: note: Revealed type is "str"
 ```
 _For more information on `reveal_type`, see [`reveal_type` and `reveal_locals`](#reveal_type-and-reveal_locals)._
 
@@ -5905,11 +5905,11 @@ When using static type analysis tools integrated with Coconut such as [Pyright](
 **Coconut:**
 ```coconut_pycon
 > coconut --mypy
-Coconut Interpreter vX.X.X:
+Coconut Interpreter vX.X.X (Python X.X):
 (enter 'exit()' or press Ctrl-D to end)
->>> reveal_type(fmap)
-<function fmap at 0x00000239B06E2040>
-<string>:17: note: Revealed type is 'def [_T, _U] (func: def (_T`-1) -> _U`-2, obj: typing.Iterable[_T`-1]) -> typing.Iterable[_U`-2]'
+>>> reveal_type([1, 2, 3] |> fmap$(.+1))
+[2, 3, 4]
+<string>:17: note: Revealed type is "list[int]"
 >>>
 ```
 
