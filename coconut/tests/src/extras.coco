@@ -3907,6 +3907,13 @@ def test_formatter() -> bool:
         ("\x0cx=1\nif x:\n\x0c  y=2\n", "x = 1\nif x:\n    y = 2\n"),
         ("import os\ndef f():\n    pass\nx = 1\n\n\n\n\ny = 2\n", "import os\n\n\ndef f():\n    pass\n\n\nx = 1\n\n\ny = 2\n"),
         ("def f(x) = x\ndef g(x) = x\n", "def f(x) = x\ndef g(x) = x\n"),
+        #  (definitions of operator functions are definitions too)
+        (
+            "operator <+>\nx = 1\ndef (x) <+> (y):\n    return x\ndef <+> x:\n    return x\nmatch def (a) `plus` (b) =\n    a\ny = 2\n",
+            "operator <+>\nx = 1\n\n\ndef (x) <+> (y):\n    return x\n\n\ndef <+> x:\n    return x\n\n\nmatch def (a) `plus` (b) =\n    a\n\n\ny = 2\n",
+        ),
+        ("operator <+>\nclass A:\n    def (self) <+> (other):\n        return self\n    x = 1\n", "operator <+>\n\n\nclass A:\n    def (self) <+> (other):\n        return self\n\n    x = 1\n"),
+        ("operator <+>\ndef (x) <+> (y) = x\ndef <+> x = x\ndef (a) `plus` (b) = a\n", "operator <+>\ndef (x) <+> (y) = x\ndef <+> x = x\ndef (a) `plus` (b) = a\n"),
         ("if True:\n  x = [\n      1,\n  ]\n", "if True:\n    x = [\n        1,\n    ]\n"),
         # (the contents of a bracket that ends its line are indented one level, or two in a line that opens a block,
         #  unless its closing bracket is on a line of its own, while other continuation lines keep their alignment)
@@ -4037,7 +4044,7 @@ def test_formatter() -> bool:
     # custom operators are single tokens wherever the compiler takes them to be operators (on the lines after the one that
     #  declares them), with spaces around them when they're between two operands, and nothing warns about them
     for code, formatted in (
-        ("operator .&.\n\ndef (x: int) .&. (y: int) -> int =\n    x & y\n", "operator .&.\n\ndef (x: int) .&. (y: int) -> int =\n    x & y\n"),
+        ("operator .&.\n\ndef (x: int) .&. (y: int) -> int =\n    x & y\n", "operator .&.\n\n\ndef (x: int) .&. (y: int) -> int =\n    x & y\n"),
         (
             "operator   .&.   #and\ndef (x:int).&.(y:int=1)->int=x&y\nz = a.&.b .&.c\nf = ( .&. )\ng = ( . .&. 1 ),(1 .&. .)\n(.&.)=f\ns = f'{a.&.b}'.&.'.&.'\n",
             "operator .&.  # and\ndef (x: int) .&. (y: int = 1) -> int = x & y\nz = a .&. b .&. c\nf = (.&.)\ng = (. .&. 1), (1 .&. .)\n(.&.) = f\ns = f'{a.&.b}' .&. '.&.'\n",

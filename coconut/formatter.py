@@ -1426,7 +1426,11 @@ class Formatter(object):
         i = 0
         while i < len(tokens) and tokens[i].text in def_modifiers:
             i += 1
-        return i + 1 < len(tokens) and tokens[i].text in def_keywords and tokens[i + 1].kind == NAME
+        if i + 1 >= len(tokens) or tokens[i].text not in def_keywords:
+            return False
+        # (def always starts a definition, including of an operator function, as in def (x) <op> (y): and def <op> x:,
+        #  while class and data, which can also be names, only do when they're followed by a name)
+        return tokens[i + 1].kind == NAME or tokens[i].kind == KEYWORD and tokens[i].text == "def"
 
     def set_blank_lines(self):
         """Work out how many blank lines go before each statement."""
