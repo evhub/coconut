@@ -2011,6 +2011,66 @@ line 6''')
     assert "class C(_coconut.object):  #5 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
     assert "_coconut_call_set_names(C)  #6 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
     assert "z = 1  #8 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
+    # (the code that tail recursion elimination adds around a function's body gets the line number of the function's
+    #  first line, since it runs when the function is defined or called, and that of its tail calls gets theirs, even in
+    #  the last case of a case def, rather than that of the line after them)
+    tre_line_numbers_out = parse("case def rec:\n    case(0) = True\n    case(n) = rec(n - 1)\n\n# c\ndef tre(n):\n    if not n:\n        return True\n    return tre(n - 1)\n\nz = 1\n", "lenient")
+    for expected in (
+        "return _coconut_tail_call(rec, n - 1)  #3 (line in Coconut source)",
+        "_coconut_recursive_func_0 = rec  #1 (line in Coconut source)",
+        "while True:  #6 (line in Coconut source)",
+        "_coconut_tre_check_0 = tre is _coconut_recursive_func_1  #9 (line in Coconut source)",
+        "return None  #6 (line in Coconut source)",
+        "_coconut_recursive_func_1 = tre  #6 (line in Coconut source)",
+        "z = 1  #11 (line in Coconut source)",
+    ):
+        assert expected in tre_line_numbers_out, (expected, tre_line_numbers_out)
+    # (as does the code that backports lazy annotations for a function)
+    setup(line_numbers=True, target="3.8")
+    lazy_def_line_numbers_out = parse("def f(x: int) -> int:\n    return x\n\n# c\nz = 1\n", "lenient")
+    assert "if not TYPE_CHECKING: _coconut_lazy_annotate_def(f)  #1 (line in Coconut source)" in lazy_def_line_numbers_out, lazy_def_line_numbers_out
+    assert "z = 1  #5 (line in Coconut source)" in lazy_def_line_numbers_out, lazy_def_line_numbers_out
+    # (as does the other code generated around definitions: the code after a data type's docstring, the pass after an
+    #  addpattern function (which goes with the def, like the rest of the def statement), and the code that defines a
+    #  copyclosure function)
+    def_line_numbers_out = parse(
+        'data A:\n    """doc"""\n\ndata B(x: int)\n\nclass C:\n    match def f(self, 0) = 1\n    addpattern def f(self, x):\n        return 2\ndef g():\n    x = 1\n    copyclosure def inner() = x\n    return inner\n\nz = 1\n',
+        "lenient",
+    )
+    for expected in (
+        """class B(_coconut.typing.NamedTuple("B", [("x", 'int')])):  #4 (line in Coconut source)""",
+        "class C():  #6 (line in Coconut source)",
+        "        pass  #8 (line in Coconut source)",
+        """        _coconut_func_vars_0 = {"inner": inner}  #12 (line in Coconut source)""",
+        """    inner = _coconut_func_vars_0["inner"]  #12 (line in Coconut source)""",
+        "    return inner  #13 (line in Coconut source)",
+        "z = 1  #15 (line in Coconut source)",
+    ):
+        assert expected in def_line_numbers_out, (expected, def_line_numbers_out)
+    # (the pattern-matching code of a match def goes with the def even after a docstring, and the body of a decorated data
+    #  type goes with its data line, rather than with its first decorator's, which match data's error doesn't show either)
+    match_def_line_numbers_out = parse('match def f(0):\n    """doc"""\n    return (\n        1)\n\n@ident\n# c\nmatch data M(int() as y)\nz = 1\n', "lenient")
+    for expected in (
+        "    _coconut_FunctionMatchError = _coconut_get_function_match_error()  #1 (line in Coconut source)",
+        "        raise _coconut_FunctionMatchError('match def f(0):', _coconut_match_args)  #1 (line in Coconut source)",
+        "    return (1)  #3 (line in Coconut source)",
+        "    __slots__ = ()  #8 (line in Coconut source)",
+        "            raise _coconut_FunctionMatchError('match data M(int() as y)', _coconut_match_args)  #8 (line in Coconut source)",
+        "z = 1  #9 (line in Coconut source)",
+    ):
+        assert expected in match_def_line_numbers_out, (expected, match_def_line_numbers_out)
+    # (and the typed fields of data types go with their data line, as in case data)
+    setup(line_numbers=True, target="3.12")
+    case_data_line_numbers_out = parse("case data T[X]:\n    case L(v: X)\n    case N(l: T[X])\n\nz = 1\n", "lenient")
+    for expected in (
+        "class _coconut_data_fields_L[X](_coconut.typing.NamedTuple):  #2 (line in Coconut source)",
+        "    v: 'X'  #2 (line in Coconut source)",
+        "class L[X](_coconut_data_fields_L[X], _coconut_case_data_T[X], _coconut.case_data_variant):  #2 (line in Coconut source)",
+        "    l: 'T[X]'  #3 (line in Coconut source)",
+        "class N[X](_coconut_data_fields_N[X], _coconut_case_data_T[X], _coconut.case_data_variant):  #3 (line in Coconut source)",
+        "z = 1  #5 (line in Coconut source)",
+    ):
+        assert expected in case_data_line_numbers_out, (expected, case_data_line_numbers_out)
     setup(line_numbers=False, target="3.8")
 
     if sys.version_info >= (3,):

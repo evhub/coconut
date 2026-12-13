@@ -3677,6 +3677,12 @@ else:
                             new_base = "".join(new_parts)
 
                     if new_base is not None:
+                        # (otherwise all but the last line of a transformed return that spans multiple lines would get the
+                        #  line number after the one before it, which isn't the return's if it's e.g. the last case of a case def)
+                        if "\n" in new_base:
+                            return_lns = self.ln_number_regex.findall(comment)
+                            if return_lns:
+                                new_base = self.mark_lines_with_ln(new_base, int(return_lns[0]))
                         line = indent + new_base + comment + dedent
                         if did_tre:
                             tre = True
@@ -4010,6 +4016,7 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     )
 
                 # assemble tre'd function
+                def_ln = lineno(loc, original)
                 comment, rest = split_leading_comments(func_code)
                 indent, base, dedent = split_leading_trailing_indent(rest, max_indents=1)
                 base, base_dedent = split_trailing_indent(base)
@@ -4026,9 +4033,14 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     found_lns.append(match.group(0))
                     return match.group(0) if len(found_lns) == 1 else ""
 
+                func_last_ln = self.last_ln_in(base, def_ln)
                 base = base[:last_line_start] + self.ln_marker_regex.sub(keep_first_ln, base[last_line_start:])
                 trailing_lns = "".join(found_lns[1:])
 
+                # the code that's added around the function's body goes with the first line of the function,
+                #  since it runs when the function is defined or called, rather than with whatever line comes
+                #  before or after it (e.g. a docstring, or the blank line after the function)
+                def_ln_marker = self.wrap_line_number(def_ln)
                 func_code_out = [
                     comment,
                     indent,
@@ -4036,22 +4048,22 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                 if docstring is not None:
                     func_code_out += [docstring, "\n"]
                 func_code_out += [
-                    mock_def,
-                    "while True:\n",
+                    self.mark_lines_with_ln(mock_def, def_ln),
+                    "while True:", def_ln_marker, "\n",
                     openindent,
                     base, base_dedent,
                 ]
                 if "\n" not in base_dedent:
                     func_code_out.append("\n")
-                func_code_out.append("return None")
+                func_code_out += ["return None", def_ln_marker]
                 if "\n" not in dedent:
                     func_code_out.append("\n")
                 func_code_out += [closeindent, dedent]
                 if tre_self_name is not None:
-                    func_code_out.append("global " + func_store + "\n")
-                func_code_out += [func_store, " = ", def_name, "\n"]
-                if trailing_lns:
-                    func_code_out += [trailing_lns, "\n"]
+                    func_code_out += ["global ", func_store, def_ln_marker, "\n"]
+                func_code_out += [func_store, " = ", def_name, def_ln_marker, "\n"]
+                # (so that the lines after the function go back to the right line numbers)
+                func_code_out += [trailing_lns, self.wrap_line_number(func_last_ln), "\n"]
                 func_code = "".join(func_code_out)
 
             if tco:
@@ -4065,14 +4077,17 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
         lazy_annotations = None if is_match_func or in_class_body or func_name is None else self.def_lazy_annotations(def_stmt)
         if lazy_annotations is not None:
             closure_names = self.annotation_closure_names(lazy_annotations) if in_function else []
-            # (this goes with the last line of the function, so the lines after it keep the right line numbers)
+            # (this goes with the first line of the function, since it runs when the function is defined, followed by
+            #  a line that goes back to the function's last line number, so the lines after it keep the right line numbers)
             lazy_annotate_stmt = self.mark_lines_with_ln(
                 "if not TYPE_CHECKING: _coconut_lazy_annotate_def("
                 + func_name
                 + (", None, " + self.closure_dict_str(closure_names) if closure_names else "")
                 + ")\n",
-                max([lineno(loc, original)] + [int(ln) for ln in self.ln_number_regex.findall(def_stmt + func_code)]),
-            )
+                lineno(loc, original),
+            ) + self.wrap_line_number(
+                max([lineno(loc, original)] + [int(ln) for ln in self.ln_number_regex.findall(self.with_raw_funcdefs(def_stmt + func_code))]),
+            ) + "\n"
 
         # handle typed case def functions (must happen before decorators are cleared out)
         type_code = None
@@ -4156,17 +4171,22 @@ if {temp_var} is not None:
             #  so we put addpattern functions inside an always-true if (which changes nothing at runtime);
             #  the trailing pass keeps MyPy from treating the if as a conditional overload, since its
             #  overload merging crashes on a later redefinition of a decorated function of the same name
+            #  (the pass goes with the def's line, like the rest of the def statement, rather than getting the next line's number
+            #  or the function's last line's, which would make that line look like it goes on to the next statement, after which
+            #  the next line gets its own number again)
             if addpattern:
                 def_code = handle_indentation(
                     """
 if True:
     {def_code}
-    pass
+    pass{def_ln_marker}
                     """,
                     add_newline=True,
                 ).format(
                     def_code=def_code,
+                    def_ln_marker=self.wrap_loc(original, loc),
                 )
+                def_code = self.back_to_last_line_number(def_code, original, loc)
             out.append(def_code)
 
         # handle copyclosure functions and type_code
@@ -4178,9 +4198,11 @@ if True:
                 func_from_vars = call_decorators(decorators, func_from_vars)
                 decorators = ""
             code = "".join(out)
-            out = [
-                handle_indentation(
-                    '''
+            # (the generated code goes with the first line of the function, rather than the generated lines after the
+            #  function getting the next line's number, after which the next line gets its own number again)
+            def_ln = lineno(loc, original)
+            before_code, after_code = handle_indentation(
+                '''
 if TYPE_CHECKING:
     {type_code}
     {vars_var} = {{"{def_name}": {def_name}}}
@@ -4189,16 +4211,26 @@ else:
     {vars_var}.update(_coconut.locals())
     _coconut_exec({code_str}, {vars_var})
 {func_name} = {func_from_vars}{dotted_assign_comment}
-                    ''',
-                    add_newline=True,
-                ).format(
-                    func_name=func_name,
-                    def_name=def_name,
-                    vars_var=vars_var,
-                    type_code=code if type_code is None else type_code,
-                    code_str=self.wrap_str_of(self.reformat_post_deferred_code_proc(code)),
-                    func_from_vars=func_from_vars,
-                    dotted_assign_comment=dotted_assign_comment,
+                ''',
+                add_newline=True,
+            ).split("{type_code}")
+            out = [
+                self.back_to_last_line_number(
+                    self.mark_lines_with_ln(before_code, def_ln)
+                    + self.mark_first_line_with_ln(code if type_code is None else type_code, def_ln)
+                    + self.mark_lines_with_ln(
+                        after_code.format(
+                            func_name=func_name,
+                            def_name=def_name,
+                            vars_var=vars_var,
+                            code_str=self.wrap_str_of(self.reformat_post_deferred_code_proc(code)),
+                            func_from_vars=func_from_vars,
+                            dotted_assign_comment=dotted_assign_comment,
+                        ),
+                        def_ln,
+                    ),
+                    original,
+                    loc,
                 ),
             ]
         elif type_code:
@@ -5959,7 +5991,8 @@ if TYPE_CHECKING:
             matcher.add_guard(cond)
 
         matching = matcher.out()
-        pattern_error = self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var)
+        # (the error shows the data line, rather than the first decorator's line)
+        pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if re.search(r"\bcls\b", matching + pattern_error) else "cls"
         extra_stmts = handle_indentation(
@@ -6533,6 +6566,20 @@ else:
             if not isinstance(stmt, str) or not stmt.isdigit()
         ))
 
+    def get_data_loc(self, original, loc, decorators):
+        """Get the location of the start of the data line of the data type definition at loc, which is at its first decorator if it
+        has any, in which case the data line is the line after the last line of its decorators (as the class line is)."""
+        if not decorators:
+            return loc
+        start_ln = lineno(loc, original)
+        data_loc = loc
+        for _ in range(self.last_ln_in(decorators, start_ln) + 1 - start_ln):
+            next_newline = original.find("\n", data_loc)
+            if next_newline == -1:
+                break
+            data_loc = next_newline + 1
+        return data_loc
+
     def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def=""):
         """Create a data class definition from the given components.
 
@@ -6542,15 +6589,17 @@ else:
         if match_args_differ:
             self.starred_data_type_names.add(name)
         # create class
+        #  (the generated code before the class body goes with the data line, rather than whatever line comes before it)
+        data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
         out = []
         if paramdefs:
             # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
             if self.target_info >= (3, 12):
                 name += "[" + ", ".join(paramdefs) + "]"
             else:
-                out += ["".join(paramdefs)]
+                out += [self.mark_lines_with_ln("".join(paramdefs), data_ln)]
         out += [
-            fields_def,
+            self.mark_lines_with_ln(fields_def, data_ln),
             decorators,
             "class ",
             name,
@@ -6564,7 +6613,10 @@ else:
         if not self.target.startswith("3"):
             out.append(", _coconut.object")
         out += [
-            "):\n",
+            "):",
+            # (with decorators, the line after them is already the data line)
+            "" if decorators else self.wrap_line_number(data_ln),
+            "\n",
             openindent,
         ]
 
@@ -6612,7 +6664,6 @@ if not TYPE_CHECKING:
             )
         all_extra_stmts += extra_stmts
         # (the generated statements go with the data line, rather than whatever line comes before them)
-        data_ln = lineno(loc, original)
         all_extra_stmts = self.mark_lines_with_ln(all_extra_stmts, data_ln)
 
         # manage docstring
@@ -6621,7 +6672,8 @@ if not TYPE_CHECKING:
             out += [all_extra_stmts]
             rest = stmts[0]
         elif "docstring" in stmts and len(stmts) == 1:
-            out += [stmts[0], all_extra_stmts]
+            # (the generated statements go back to the data line, so the docstring's last line comes after them again)
+            out += [stmts[0], all_extra_stmts, self.wrap_line_number(self.last_ln_in(stmts[0], data_ln)), "\n"]
         elif "complex" in stmts and len(stmts) == 2:
             stmts_loc, body = stmts
             out += [all_extra_stmts]
@@ -7115,8 +7167,11 @@ raise {raise_from_var}
         out += self.pattern_error(original, loc, match_to_var, match_check_var)
         return out
 
-    def name_match_funcdef_handle(self, original, loc, tokens):
-        """Process match defs. Result must be passed to insert_docstring_handle."""
+    def name_match_funcdef_handle(self, original, loc, tokens, mark_ln=True):
+        """Process match defs. Result must be passed to insert_docstring_handle.
+
+        Unless mark_ln is False (for code whose lines all get the same line number, e.g. statement lambdas), the pattern-matching
+        code is marked with the def's line number."""
         if len(tokens) == 2:
             func, matches = tokens
             cond = None
@@ -7142,6 +7197,9 @@ raise {raise_from_var}
             # closeindent because the suite will have its own openindent/closeindent
             + closeindent
         )
+        # (it comes after the docstring if there is one, so it wouldn't otherwise get the def's line number)
+        if mark_ln:
+            after_docstring = self.mark_lines_with_ln(after_docstring, lineno(loc, original))
         return before_colon, after_docstring
 
     def op_match_funcdef_handle(self, original, loc, tokens):
@@ -7511,7 +7569,7 @@ def {name}({match_func_paramdef}):
                 funcdef = "def " + name + params + colon + "\n" + body
             else:
                 match_tokens = [name] + list(params)
-                before_colon, after_docstring = self.name_match_funcdef_handle(original, loc, match_tokens)
+                before_colon, after_docstring = self.name_match_funcdef_handle(original, loc, match_tokens, mark_ln=False)
                 funcdef = (
                     before_colon
                     + colon

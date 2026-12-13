@@ -769,6 +769,9 @@ def tco_return_handle(tokens):
         return "return _coconut_tail_call(" + tokens[0] + ", " + ", ".join(tokens[1:]) + ")"
 
 
+ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
+
+
 def join_match_funcdef(tokens):
     """Join the pieces of a pattern-matching function together."""
     if len(tokens) == 3:
@@ -781,6 +784,12 @@ def join_match_funcdef(tokens):
     # after_docstring and body are their own self-contained suites, but we
     # expect them to both be one suite, so we have to join them together
     after_docstring, dedent = split_trailing_indent(after_docstring)
+    if docstring is not None:
+        # after_docstring has the def's line number, so the body has to go back to the docstring's
+        #  (otherwise lines in the body without their own line numbers would get the def's next line's)
+        docstring_lns = [int(ln) for ln in ln_number_regex.findall(docstring)]
+        if docstring_lns:
+            after_docstring += "\n" + lnwrapper + str(max(docstring_lns)) + unwrapper
     indent, body = split_leading_indent(body)
     indentation = collapse_indents(dedent + indent)
     return (
@@ -3452,7 +3461,7 @@ class Grammar(object):
         method_kind_decorator_regex = compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
         assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
         ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
-        ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
+        ln_number_regex = ln_number_regex
 
         # --pure mode checks
         # (matched at the start of a function definition, so that statement lambdas get no name)

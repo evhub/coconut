@@ -2169,7 +2169,7 @@ def outer_func_3():
     funcs = []
     for x in range(5):
         class inner_cls
-        @staticmethod
+        @staticmethod  # pyright: ignore[reportAttributeAccessIssue]
         copyclosure def inner_cls.inner_func() = x
         funcs.append(inner_cls.inner_func)  # pyright: ignore[reportAttributeAccessIssue]
     return funcs
