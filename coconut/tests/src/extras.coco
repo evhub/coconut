@@ -1722,6 +1722,17 @@ line 6''')
         return simplify
     class Later: pass
     """)
+    # (nor does the same import inside of two different functions shadow anything)
+    with collect_warnings() as collected:
+        assert parse(d"""
+        def f():
+            from os import path
+            return path
+        def g():
+            from os import path
+            return path
+        """)
+    assert not collected, collected
     assert_raises(-> parse(d"""
     import abc
     abc: int = 1
