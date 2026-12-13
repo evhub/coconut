@@ -1282,10 +1282,11 @@ class scan(_coconut_has_iter):
         return self.__class__(self.func, self.get_new_iter(), self.initial)
     def __iter__(self):
         if _coconut_accumulate_takes_func:
+            func_args = () if self.func is _coconut.operator.add else (self.func,){COMMENT.accumulate_adds_natively_when_not_given_a_func}
             if self.initial is _coconut_sentinel:
-                return _coconut.itertools.accumulate(self.iter, self.func)
+                return _coconut.itertools.accumulate(self.iter, *func_args)
             if _coconut_accumulate_takes_initial and self.initial is not None:{COMMENT.accumulate_treats_initial_None_as_no_initial}
-                return _coconut.itertools.accumulate(self.iter, self.func, initial=self.initial)
+                return _coconut.itertools.accumulate(self.iter, *func_args, initial=self.initial)
         return self._iter_scan()
     def _iter_scan(self):
         acc = self.initial
