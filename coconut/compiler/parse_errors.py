@@ -1412,6 +1412,93 @@ def diagnose_parse_error(original, endpoint, get_ln):
     return message, line_loc if about_line else None, suggestion
 
 
+def plain_param(param):
+    """Whether param, a parameter in a function definition, is a normal parameter (a name with an optional
+    annotation and default, '*args', '**kwargs', '/', or '*') rather than a pattern."""
+    param = param.strip(" \t\x0c")
+    return not param or param in ("/", "*") or re.match(r"\*{0,2}[^\W\d]\w*[ \t\x0c]*(?:[:=]|\Z)", param, re.U) is not None
+
+
+def annotated_pattern_param_message(original, endpoint):
+    """Get the message (with where it should point and its suggestion) for a type annotation on a parameter of a
+    pattern-matching function, as in 'match def f(x: int) = x', 'def f((a, b), n: int) = a', or 'case(x: int) = x' in
+    a 'case def', or None. Such parameters are patterns, which can't have annotations: a pattern that matches
+    instances of the type checks it instead (and a 'case def' can declare its types with a 'type(...)' line).
+
+    The parser stops at the annotation's ':', or, if every parameter up to there could be a normal function's, as in
+    'def f(n: int, (a, b)) = a', at the first parameter that's a pattern."""
+    after = original[endpoint:]
+    loc = endpoint + len(after) - len(after.lstrip(" \t\x0c"))
+    line_start, line_end = line_bounds(original, endpoint)
+    open_index = unclosed_bracket(original[line_start:loc], loc - line_start)
+    if open_index is None:
+        return None
+    open_index += line_start
+    close_index = closing_bracket(original, loc, line_end)
+    if original[open_index] != "(" or close_index is None:
+        return None
+    before_params = strip_line(original[line_start:open_index])
+    def_match = re.match(
+        r"((?:(?:async|match|addpattern|copyclosure|yield|case)[ \t]+)*)def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[[^\[\]]*\][ \t]*)?\Z",
+        before_params,
+        re.U,
+    )
+    in_case = def_match is None and re.match(r"case[ \t]*\Z", before_params) is not None and in_case_def(original, endpoint)
+    if def_match is None and not in_case:
+        return None
+    params_text = original[open_index + 1:close_index]
+    top_params = top_level_text(params_text)
+    params = [(match.start(), match.end()) for match in re.finditer(r"[^,]+", top_params)]
+    loc_index = loc - open_index - 1
+    if original.startswith(":", loc) and not original.startswith(":=", loc):
+        colon_index = loc_index
+    else:
+        # (the parser only got past an annotation if the parameter it stopped at is the first one that's a pattern)
+        colon_index = None
+        for param_start, param_end in params:
+            if param_start <= loc_index < param_end:
+                if params_text[param_start:loc_index].strip(" \t\x0c") or plain_param(params_text[param_start:param_end]):
+                    return None
+                break
+            annotated_match = re.match(r"[ \t\x0c]*\*{0,2}[^\W\d]\w*[ \t\x0c]*(:)(?!=)", params_text[param_start:param_end], re.U)
+            if annotated_match and colon_index is None:
+                colon_index = param_start + annotated_match.start(1)
+        else:
+            return None
+        if colon_index is None:
+            return None
+    # (the parameter that the annotation is on: its name or pattern, and its annotation, which ends at its default)
+    param_start, param_end = [(start, end) for start, end in params if start <= colon_index < end][0]
+    annotation_end = top_params.find("=", colon_index, param_end)
+    if annotation_end == -1:
+        annotation_end = param_end
+    name = params_text[param_start:colon_index].strip(" \t\x0c")
+    annotation = params_text[colon_index + 1:annotation_end].strip(" \t\x0c")
+    if not name or not annotation:
+        return None
+    # (without 'match' or 'addpattern', it's only a pattern-matching function, and so this is only what's wrong with it,
+    #  if one of its parameters is a pattern)
+    if (
+        not in_case
+        and not re.search(r"\b(?:match|addpattern|case)\b", def_match.group(1))
+        and all(plain_param(params_text[start:end]) for start, end in params)
+    ):
+        return None
+    what = "a 'case def' case's patterns" if in_case else "the parameters of a pattern-matching function are patterns, which"
+    suggestion = None
+    if re.match(r"[^\W\d]\w*\Z", name, re.U) and name not in hard_keywords and re.match(r"[^\W\d][\w.]*\Z", annotation, re.U):
+        instance_pattern = class_instance_pattern(annotation, name)
+        advice = "use '" + instance_pattern + "' to match an instance of '" + annotation + "' and call it '" + name + "'"
+        suggestion = (params_text[param_start:annotation_end].strip(" \t\x0c"), instance_pattern)
+        if in_case:
+            advice = "put them in a 'type(...) -> <type>' line in the 'case def', or " + advice
+    elif in_case:
+        advice = "put them in a 'type(...) -> <type>' line in the 'case def'"
+    else:
+        advice = "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class"
+    return (what + " can't have type annotations (" + advice + ")", open_index + 1 + colon_index, suggestion)
+
+
 def missing_assign_def_message(original, endpoint):
     """Get the message (with its suggestion) for an assignment or one-line function definition without 'def',
     as in 'f(x, /) = x', 'f(x: int) = x', or 'f(x) -> int: ...', or None. With '=', only parameters that can't be
@@ -1669,6 +1756,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         when_match = re.search(r"[ \t]when[ \t]", top_level_text(pattern))
         if when_match:
             return ("use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:')", False, ("when", "if"))
+
+    # a type annotation on a parameter of a pattern-matching function, as in 'match def f(x: int) = x'
+    message = annotated_pattern_param_message(original, endpoint)
+    if message is not None:
+        return message
 
     # a '?' placeholder in a normal call, as in 'f(?, 1)', rather than in partial application
     if re.match(r"\?[ \t\x0c]*[,)]", original[endpoint:]):
