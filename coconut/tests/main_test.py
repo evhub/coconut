@@ -941,7 +941,8 @@ z = Sub().nope  # ERR
 w: str = Gen[int]().get(1)  # ERR
 '''
 
-# (lines marked "# ERR" should get errors from both type checkers on every target)
+# (lines marked "# ERR" should get errors from both type checkers on every target, and lines marked "# MYPY" only
+#  from MyPy, which doesn't infer the variance of a data type's type parameters, and so treats them all as invariant)
 generic_data_snip = '''
 import typing
 data Pair[A, B](x: A, y: B)
@@ -1037,6 +1038,28 @@ bad10: int = w.get()  # ERR
 bad11: str = odd.count  # ERR
 bad12: typing.Tuple[int, ...] = st.rest  # ERR
 bad13: str = maybe_get(Just("a"))  # ERR
+bad14: Either[int, str] = Left("a")  # ERR
+data Box[A](x: A):
+    def has(self, y: A) -> bool = self.x == y
+data Handler[A](f: A -> None)
+data Out[A](x: A):
+    def get(self) -> A = self.x
+    def map[B](self, f: A -> B) -> Out[B] = Out(f(self.x))
+nothing: Maybe[typing.Never] = Nothing()
+box_has: bool = Box(1).has(2)
+mapped: Out[str] = Out(1).map(str)
+def never_as_int() -> Maybe[int] = nothing  # MYPY
+def bool_as_int(m: Maybe[bool]) -> Maybe[int] = m  # MYPY
+def just_bool_as_int(j: Just[bool]) -> Just[int] = j  # MYPY
+def pair_up(p: Pair[bool, bool]) -> Pair[int, object] = p  # MYPY
+def out_up(o: Out[bool]) -> Out[int] = o  # MYPY
+def handler_down(h: Handler[int]) -> Handler[bool] = h  # MYPY
+def bad_maybe(m: Maybe[object]) -> Maybe[int] = m  # ERR
+def bad_just(j: Just[object]) -> Just[int] = j  # ERR
+def bad_pair(p: Pair[int, object]) -> Pair[int, int] = p  # ERR
+def bad_box_up(b: Box[bool]) -> Box[int] = b  # ERR
+def bad_box_down(b: Box[int]) -> Box[bool] = b  # ERR
+def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
 '''
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
@@ -2424,9 +2447,10 @@ class TestShell(unittest.TestCase):
                 with open(generic_data_coco, "w") as generic_data_file:
                     generic_data_file.write(generic_data_snip)
                 expected_errors = set(i + 1 for i, line in enumerate(generic_data_snip.splitlines()) if "# ERR" in line)
+                expected_mypy_errors = expected_errors | set(i + 1 for i, line in enumerate(generic_data_snip.splitlines()) if "# MYPY" in line)
                 # (type checkers have to be shown the fields of a generic data type differently on different targets:
-                #  below 3.6, there are no variable annotations to write a generic NamedTuple with, and below 3, no
-                #  annotations at all, though only MyPy checks the type comments used instead, as Pyright skips Python 2)
+                #  type parameters are native from 3.12, and for MyPy, there are no variable annotations to write a generic
+                #  NamedTuple with below 3.6, and below 3, no annotations at all, so type comments are used instead)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(generic_data_dir, ".mypy_cache")]):
                         stdout, stderr, retcode = call_output(
@@ -2435,7 +2459,8 @@ class TestShell(unittest.TestCase):
                         )
                         output = "".join(stdout + stderr)
                         error_lines = set(int(ln) for ln in re.findall(r"generic_data_test\.coco:([0-9]+): error:", output))
-                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        expected_error_lines = expected_mypy_errors if "--mypy" in checker_args else expected_errors
+                        assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
                         assert not re.search(r"generic_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(generic_data_dir)

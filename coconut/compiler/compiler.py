@@ -7147,26 +7147,36 @@ if not TYPE_CHECKING:
             class_name = base_name
             generic = "_coconut.typing.Generic" + params_subscript
 
-        # a generic NamedTuple can only be defined with the class syntax, which needs variable annotations,
-        #  so below 3.6, type checkers have to see a tuple class that declares the fields itself instead
-        if self.target_info >= (3, 6):
+        # type parameters infer their variance, and a type checker that gives every NamedTuple a __replace__ that takes
+        #  its fields (as Pyright does from Python 3.13) counts that against them, which makes every type parameter of
+        #  a NamedTuple invariant, so type checkers see a tuple class that declares the fields itself instead (see
+        #  make_data_fields_class); the exception is MyPy, which treats the type parameters of data types as invariant
+        #  either way, and so sees a NamedTuple, with its more precise _replace and _fields, wherever one can be generic:
+        #  that takes the class syntax, which needs variable annotations, which there are none of below 3.6
+        if self.use_mypy_types and self.target_info >= (3, 6):
             type_checking_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
+            runtime_is_type_checking_def = self.target_info >= (3, 12)
         else:
             type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln)
+            runtime_is_type_checking_def = False
 
-        if self.target_info >= (3, 12):
+        if runtime_is_type_checking_def:
             fields_def = type_checking_def
         else:
-            # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
-            #  a generic subclass of a functional NamedTuple stands in for it
+            if self.target_info >= (3, 12):
+                runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
+            else:
+                # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
+                #  a generic subclass of a functional NamedTuple stands in for it
+                runtime_def = "".join([
+                    "class ", base_name, "(", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), ", ", generic, "):\n",
+                    openindent, "__slots__ = ()\n", closeindent,
+                ])
             fields_def = "".join([
                 "if TYPE_CHECKING:\n",
                 openindent, type_checking_def, closeindent,
                 "else:\n",
-                openindent,
-                "class ", base_name, "(", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), ", ", generic, "):\n",
-                openindent, "__slots__ = ()\n", closeindent,
-                closeindent,
+                openindent, runtime_def, closeindent,
             ])
         return fields_def, base_name + params_subscript
 
