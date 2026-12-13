@@ -1473,6 +1473,9 @@ line 6''')
     for use_op in ("x = 1 $$ 2", "x = ($$)", "x = (. $$ 1)", "x = (1 $$ .)", "x = $$ 1", "x = 1 $$", "x = 1\nx $$= 2", "__all__ = ['_coconut_op_U24_U24']"):
         parse("from ops import operator $$\n" + use_op + "\n", "block")
     assert_raises(-> parse("operator $$\nx = 1\nx $$= 2\n", "block"), CoconutStyleError, err_has="found undefined custom operator '$$'")
+    #  (and so is naming it, as in an __all__ that exports it)
+    assert "__all__ = ['f', \"_coconut_op_U24_U24\"]" in parse("from ops import f\nfrom ops import operator $$\n__all__ = ['f', ($$).__name__]\n", "block")
+    parse("from ops import operator $$\nprint(($$).__name__)\n", "block")
     # (redefining an imported custom operator is reported in terms of the operator, with what to do about it)
     for redefine_op in ("def (a) $$ (b) = a", "($$) = print", "from ops import dollars as ($$)"):
         assert_raises(-> parse("from ops import operator $$\n" + redefine_op + "\n", "block"), CoconutStyleError, err_has="assignment shadows imported custom operator '$$' (to redefine it instead, remove the import and declare it with 'operator $$') (remove --strict")
@@ -2001,8 +2004,11 @@ line 6''')
     assert "a[_coconut.tuple(_coconut.itertools.chain((x,), y))]" in parse("a[x, *y]")
     assert parse("from io import BytesIO", mode="lenient") == "from io import BytesIO"
     assert_raises(-> parse("def f(*, x=None) = x"), CoconutTargetError, err_has="\n        ^")
+    # (the name of a custom operator's function is the same plain string literal on every target)
+    assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
 
     setup(line_numbers=False, target="3")
+    assert '__all__ = ["plus", "_coconut_op_U3c_U2b_U3e"]' in parse('operator <+>\n__all__ = ["plus", (<+>).__name__]\n', "block")
     assert parse(d"""
     async def async_map_test() =
         for async_map in (async_map_0, async_map_1, async_map_2, async_map_3, async_map_4):
@@ -2676,6 +2682,38 @@ def f[T](x):
         "\"Deprecated use of 'addpattern def (<+>)' with no pre-existing '(<+>)' function (use 'match def (<+>)' for the first definition",
     ):
         assert shown_op_code in custom_op_messages, (shown_op_code, custom_op_messages)
+    # ((<op>).__name__ is the name of a custom operator's function, as a string literal, wherever it's read,
+    #  whether or not the operator is defined)
+    with collect_warnings() as collected:
+        for op_name_code, op_name_compiled in (
+            ("__all__ = ['plus', (<+>).__name__, ( \u2295 ).__name__]", "__all__ = ['plus', \"_coconut_op_U3c_U2b_U3e\", \"_coconut_op_U2295\"]"),
+            ("__all__ += [\n    (<+>)\n    .__name__,\n]", "__all__ += [\"_coconut_op_U3c_U2b_U3e\",]"),
+            ("x = (<+>).__name__.upper()", "x = \"_coconut_op_U3c_U2b_U3e\".upper()"),
+            ("x = print((<+>).__name__, (<+>))", "x = print(\"_coconut_op_U3c_U2b_U3e\", (_coconut_op_U3c_U2b_U3e))"),
+            ("x = f'{(<+>).__name__}!'", "(\"_coconut_op_U3c_U2b_U3e\")"),
+            ("x = globals()[(<+>).__name__]", "x = globals()[\"_coconut_op_U3c_U2b_U3e\"]"),
+            ("match ==(<+>).__name__ in 'x':\n    pass", " == \"_coconut_op_U3c_U2b_U3e\":"),
+            # (anything else is the attribute of the function, like what's assigned to or deleted)
+            ("(<+>).__name__ = 'plus'", "(_coconut_op_U3c_U2b_U3e).__name__ = 'plus'"),
+            ("(<+>).__name__ += 'plus'", "(_coconut_op_U3c_U2b_U3e).__name__ += 'plus'"),
+            ("x = (<+>).__name__ = (<+>).__name__", "x = (_coconut_op_U3c_U2b_U3e).__name__ = \"_coconut_op_U3c_U2b_U3e\""),
+            ("del (<+>).__name__", "del (_coconut_op_U3c_U2b_U3e).__name__"),
+            ("for (<+>).__name__ in 'ab':\n    pass", "for (_coconut_op_U3c_U2b_U3e).__name__ in 'ab':"),
+            ("x = (<+>).__name__x", "x = (_coconut_op_U3c_U2b_U3e).__name__x"),
+            ("x = (<+>).__name__2", "x = (_coconut_op_U3c_U2b_U3e).__name__2"),
+            ("x = (<+>).__qualname__", "x = (_coconut_op_U3c_U2b_U3e).__qualname__"),
+            ("x = ((<+>)).__name__", "x = ((_coconut_op_U3c_U2b_U3e)).__name__"),
+            ("x = (<+>)$(1).__name__", "x = _coconut_partial((_coconut_op_U3c_U2b_U3e), 1).__name__"),
+            ("x = (+).__name__", "x = (_coconut.operator.add).__name__"),
+            ("x = print(<+>).__name__", "x = print(_coconut_op_U3c_U2b_U3e).__name__"),
+            ("x = print (<+>).__name__", "x = print(_coconut_op_U3c_U2b_U3e).__name__"),
+        ):
+            op_name_parsed = parse("operator <+>\noperator \u2295\n(<+>) = min\n" + op_name_code + "\n", "block")
+            assert op_name_compiled in op_name_parsed, (op_name_code, op_name_parsed)
+        assert parse("operator <+>\nx = (<+>).__name__\n", "block") == "x = \"_coconut_op_U3c_U2b_U3e\"\n"
+    assert not collected, collected
+    assert_raises(-> parse("x = (_coconut_op_U24).__name__\n"), CoconutSyntaxError, err_has="variable names cannot start with reserved prefix '_coconut'")
+    assert_raises(-> parse("operator <+>\nmatch (<+>).__name__ in 'x':\n    pass\n"), CoconutParseError)
     with collect_warnings() as collected:
         parse("f = (x, y) => print(x); y\ng = def z => print(z); z\nh = w => print(w); x\n")
     assert len(collected) == 2, collected

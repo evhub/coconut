@@ -1160,6 +1160,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.update_section_arg <<= attach(cls.update_section_tokens, cls.method("update_section_arg_handle"))
         cls.methodcaller_call_args <<= attach(cls.methodcaller_call_args_ref, cls.method("methodcaller_call_args_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
+        cls.custom_op_name_str <<= attach(cls.custom_op_name_str_ref, cls.method("custom_op_name_str_handle"))
         cls.f_string_atom <<= attach(cls.f_string_atom_ref, cls.method("string_atom_handle"))
 
         # handle all keyword funcdefs with keyword_funcdef_handle
@@ -8859,6 +8860,21 @@ __annotations__["{name}"] = {annotation}
         if "@(" not in code:
             return self.unmangle_custom_ops(code)
         return self.compile_xonsh_substitutions(original, loc, code)
+
+    def custom_op_name_str_handle(self, original, loc, tokens):
+        """Process (<op>).__name__ for a custom operator <op>: the name of the operator's function, as a string literal.
+
+        The name is known when compiling, so that it's what the operator is always found under (also where its function
+        is one that was defined under another name, as in '(<op>) = f'), and what tools that read the code rather than
+        run it see (as type checkers do with the names in __all__)."""
+        op_name, = tokens
+        if op_name not in self.operators:
+            # (not an operator, but such a name written out, which is a name like any other, or an error about it)
+            name = self.name_handle(original, original.find(op_name, loc), [op_name])
+            return "(" + name + ").__name__" if isinstance(name, str) else name
+        # (naming the operator uses it, as far as its import is concerned, but doesn't need its function to be defined)
+        self.name_info[op_name]["referenced"].add(loc)
+        return self.wrap_str(op_name, '"')
 
     def f_string_handle(self, original, loc, tokens, is_t=False):
         """Process Python 3.6 format strings and Python 3.14 template strings."""

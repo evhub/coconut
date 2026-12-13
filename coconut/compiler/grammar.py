@@ -1754,6 +1754,18 @@ class Grammar(object):
             | paren_atom
             | passthrough_atom
         )
+        # (<op>).__name__ for a custom operator <op>, which is the name of the operator's function as a string;
+        #  it's only an atom of an expression, where it's read, not of what's assigned to or deleted, where
+        #  it's the attribute of the function, like any other
+        custom_op_name_str = Forward()
+        custom_op_name_str_ref = (
+            lparen.suppress()
+            + regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+\b")
+            + rparen.suppress()
+            + dot.suppress()
+            + regex_item(r"__name__\b").suppress()
+        )
+        expr_atom = custom_op_name_str | atom
 
         typedef_trailer = Forward()
         typedef_or_expr = Forward()
@@ -1822,14 +1834,14 @@ class Grammar(object):
         )
 
         trailer_atom = Forward()
-        trailer_atom_ref = atom + ZeroOrMore(trailer)
+        trailer_atom_ref = expr_atom + ZeroOrMore(trailer)
         atom_item <<= (
             trailer_atom
             | implicit_partial_atom
         )
 
         no_partial_trailer_atom = Forward()
-        no_partial_trailer_atom_ref = atom + ZeroOrMore(no_partial_trailer)
+        no_partial_trailer_atom_ref = expr_atom + ZeroOrMore(no_partial_trailer)
         partial_atom_tokens = no_partial_trailer_atom + partial_trailer_tokens
 
         # must be kept in sync with expr_assignlist block below

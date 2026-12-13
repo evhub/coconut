@@ -1341,6 +1341,15 @@ from <module> import operator <op>
 ```
 which both declares `<op>` in the importing module and imports its definition. Like an `operator` statement, it must be a top-level line of its own, so each operator needs its own import (without `as`, parentheses, or other names). As with any other import, Coconut warns if the imported operator is never used (unless the line has a `# NOQA` comment).
 
+A custom operator's function is stored in its module under a name that Coconut generates from the operator, which is what `from <module> import *` has to find in `__all__` to import the operator's definition. To get that name, use `(<op>).__name__`, which Coconut compiles to the name as a string literal (so type checkers can read an `__all__` written with it):
+```coconut
+operator <+>
+def x <+> y = ...
+
+__all__ = ["some_function", (<+>).__name__]
+```
+Since it names the operator rather than whatever function it is defined as, it gives the same name for an operator defined as an existing function (e.g. `(<+>) = some_function`), and doesn't need the operator to be defined at all. Only exactly `(<op>).__name__` is that name; anywhere else, including as the target of an assignment, `__name__` is the normal attribute of the function.
+
 Custom operators will often need to be surrounded by whitespace (or parentheses when used as an operator function) to be parsed correctly.
 
 If a custom operator that is also a valid name is desired, you can use a backslash before the name to get back the name instead using Coconut's [keyword/variable disambiguation syntax](#handling-keywordvariable-name-overlap).
