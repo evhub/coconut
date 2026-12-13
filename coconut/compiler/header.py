@@ -1083,8 +1083,11 @@ if not hasattr(typing, "Generic"):
     class Generic_mock{object}:
         """Runtime mock of typing.Generic for Python 3.4 and earlier."""
         __slots__ = ()
+        class Generic_base{object}:
+            """Runtime mock of typing.Generic[...] for Python 3.4 and earlier (its own class, since object can't be listed as a base class twice)."""
+            __slots__ = ()
         def __getitem__(self, vars):
-            return _coconut.object
+            return self.Generic_base
     typing.Generic = Generic_mock()
             '''.format(**format_dict),
             indent=1,

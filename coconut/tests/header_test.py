@@ -22,6 +22,8 @@ from coconut.root import *  # NOQA
 
 import os
 import re
+import types
+import collections
 import unittest
 
 from coconut.root import _wasm_methodcaller_extras
@@ -134,6 +136,31 @@ class TestHeader(unittest.TestCase):
                     "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that __coconut__/__init__.pyi doesn't declare: {names}"
                 ).format(target=target, no_tco=no_tco, names=not_declared)
 
+    def test_generic_mock_as_base_class(self):
+        # what the header uses as typing.Generic on Python 3.4 and earlier when typing_extensions isn't installed
+        header = getheader("file", use_hash=None, target="27", no_tco=False, strict=False, no_wrap=False)
+        mock_code = re.search(r'^([ \t]*)if not hasattr\(typing, "Generic"\):\n(?:\1[ \t]+.*\n)+', header, re.M)
+        assert mock_code, "the header for target '27' has no mock of typing.Generic"
+        indent = mock_code.group(1)
+        typing = types.ModuleType(str("typing"))
+
+        class _coconut(object):
+            object = object
+        exec("".join(line[len(indent):] for line in mock_code.group().splitlines(True)), {"typing": typing, "_coconut": _coconut})
+        generic_base = typing.Generic["T", "U"]
+        assert generic_base is not object
+
+        # generic classes and data types get typing.Generic[...] as a base class before object (and a namedtuple)
+        class GenericClass(generic_base, object):
+            pass
+
+        class GenericData(collections.namedtuple("GenericData", "x y"), typing.Generic["T"], object):
+            __slots__ = ()
+
+        class GenericSubclass(GenericClass, typing.Generic["V"], object):
+            pass
+        assert GenericData(1, 2).y == 2
+        assert issubclass(GenericSubclass, GenericClass)
 
     # (PyPy's operator.methodcaller is already written in Python, which is what the replacement checks for)
     if CPYTHON and not PY2:
