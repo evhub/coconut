@@ -293,6 +293,8 @@ from coconut.compiler.util import (
     move_endpt_before_comments,
     handle_and_manage,
     manage,
+    current_alternatives,
+    are_alternatives,
     sub_all,
     same_line,
     is_same_bracket_level,
@@ -10278,13 +10280,21 @@ else:
         # pure variable checking (setting pure_vars happens at the end)
         if self.pure:
             pure_vars = scope["pure_vars"]
+            # names bound in different alternatives, such as the patterns of different cases of
+            #  one match block or different patterns of one or pattern, don't reassign each other
+            #  (which only goes for the names that the patterns bind, not for the targets of assignment
+            #  expressions inside of the patterns, which get assigned even if the pattern doesn't match)
+            name_alternatives = () if self.namedexpr_op_regex.match(original, loc + len(name)) else current_alternatives()
             if (
                 assign
                 and not escaped
                 and not expr_setname
                 and safe_to_show_warnings
-                and name in pure_vars
-                and pure_vars[name] != loc  # allow reassign in same loc (speculative parsing duplicate)
+                and any(
+                    prev_loc != loc  # allow reassign in same loc (speculative parsing duplicate)
+                    and not are_alternatives(prev_alternatives, name_alternatives)
+                    for prev_loc, prev_alternatives in pure_vars.get(name, {}).items()
+                )
             ):
                 err = self.pure_error(
                     # (there's no explicit syntax to bypass the check for a custom operator's function)
@@ -10424,7 +10434,7 @@ else:
             #  so we need this to avoid false positives
             and name != wildcard
         ):
-            pure_vars[name] = loc
+            pure_vars.setdefault(name, {})[loc] = name_alternatives
 
         if name == "exec":
             if self.target.startswith("3"):

@@ -267,7 +267,7 @@ def evaluate_tokens(tokens, **kwargs):
         if isinstance(tokens, (str, bool)) or tokens is None:
             return tokens
 
-        elif isinstance(tokens, (ComputationNode, SideEffectNode)):
+        elif isinstance(tokens, (ComputationNode, ManagedNode, SideEffectNode)):
             result = tokens.evaluate()
             if is_final and isinstance(result, ExceptionNode):
                 result.evaluate()
@@ -470,6 +470,40 @@ class SideEffectNode(object):
         """Call the stored function to get the result."""
         self.side_effect()
         return self.result
+
+
+class ManagedNode(pickleable_obj):
+    """A node in the computation graph that evaluates its tokens inside of the context manager
+    manager(original, loc, node), for managers that have to be active whenever the tokens they
+    manage get evaluated (as with manage_evaluation) rather than while they get parsed (as with manage)."""
+    __slots__ = ("manager", "original", "loc", "tokens")
+
+    def __init__(self, manager, original, loc, tokens):
+        self.manager = manager
+        self.original = original
+        self.loc = loc
+        self.tokens = tokens
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.manager, self.original, self.loc, self.tokens))
+
+    def evaluate(self):
+        """Evaluate the managed tokens inside of the manager."""
+        using_original = self.original if ComputationNode.override_original is None else ComputationNode.override_original
+        with self.manager(using_original, self.loc + ComputationNode.add_to_loc, self):
+            evaluated_toks = evaluate_tokens(self.tokens)
+        # a single token without any names is used as it is, just as if the manager wasn't there, rather than
+        #  merged into the outer tokens (returning a list makes evaluate_tokens do that), since merging turns
+        #  the outer tokens' new toklist into a ParseResults, which evaluate_tokens then reuses as the value of
+        #  any name for all of the outer tokens, making those tokens contain themselves
+        if (
+            isinstance(evaluated_toks, ParseResults)
+            and len(evaluated_toks._ParseResults__toklist) == 1
+            and not evaluated_toks._ParseResults__tokdict
+        ):
+            return evaluated_toks._ParseResults__toklist
+        return evaluated_toks
 
 
 class ExceptionNode(object):
@@ -1517,6 +1551,81 @@ def manage(item, manager, include_in_packrat_context, greedy=True, packrat_nesti
 def handle_and_manage(item, handler, manager, **kwargs):
     """Attach a handler and a manager to the given parse item."""
     return manage(attach(item, handler), manager, **kwargs)
+
+
+def manage_evaluation(item, manager):
+    """Attach a manager to the given parse item that is entered whenever the item's tokens are evaluated.
+
+    Unlike manage, this doesn't evaluate the item's tokens as soon as the item is parsed, so the handlers
+    inside of the item still run in the same order relative to the handlers outside of it as without the manager."""
+    if USE_COMPUTATION_GRAPH:
+        return add_action(item, partial(ManagedNode, manager))
+    # without the computation graph, tokens are evaluated as they're parsed
+    else:
+        return Wrap(item, manager, include_in_packrat_context=False)
+
+
+# the sets of alternatives that are currently being evaluated, innermost last, each as
+#  [loc of the set, loc of the alternative in the set that is currently being evaluated (or None)]
+alternatives_stack = []
+
+
+@contextmanager
+def alternatives_manage(original, loc, item):
+    """Manage a set of alternatives (see alternatives)."""
+    alternatives_stack.append([loc, None])
+    try:
+        yield
+    finally:
+        alternatives_stack.pop()
+
+
+@contextmanager
+def alternative_manage(original, loc, item):
+    """Manage one alternative in the innermost set of alternatives (see alternative)."""
+    if alternatives_stack:
+        alternatives_set = alternatives_stack[-1]
+        outer_alternative, alternatives_set[1] = alternatives_set[1], loc
+        try:
+            yield
+        finally:
+            alternatives_set[1] = outer_alternative
+    else:
+        yield
+
+
+def alternatives(item):
+    """Mark the given item as a set of alternatives, each marked with alternative, only one of which ends
+    up being used (e.g. the patterns of the cases in a match block, or the patterns in an or pattern), such
+    that a name bound in one alternative isn't a rebinding of the same name bound in another (see
+    current_alternatives and are_alternatives)."""
+    return manage_evaluation(item, alternatives_manage)
+
+
+def alternative(item):
+    """Mark the given item as one alternative in the set of alternatives that it is inside of (see alternatives)."""
+    return manage_evaluation(item, alternative_manage)
+
+
+def current_alternatives():
+    """Get which alternative of which sets of alternatives is currently being evaluated,
+    outermost first, as a tuple of (loc of the set, loc of the alternative)."""
+    return tuple(
+        (set_loc, alternative_loc)
+        for set_loc, alternative_loc in alternatives_stack
+        if alternative_loc is not None
+    )
+
+
+def are_alternatives(first_alternatives, second_alternatives):
+    """Determine whether two places, each given by its current_alternatives(), are in different alternatives
+    of the same set of alternatives, such that only one of the two can end up being used."""
+    for (first_set, first_alternative), (second_set, second_alternative) in zip(first_alternatives, second_alternatives):
+        if first_set != second_set:
+            return False
+        if first_alternative != second_alternative:
+            return True
+    return False
 
 
 def disable_inside(item, *elems, **kwargs):

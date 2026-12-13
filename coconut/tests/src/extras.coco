@@ -1946,6 +1946,82 @@ line 6''')
     x = 1
     \x = 2
     """)
+    # the patterns of the cases of one match block are alternatives, as are the patterns
+    #  of one or pattern, so they can bind the same names without reassigning them
+    assert parse(d"""
+    data Left(a)
+    def fm(f, g, x):
+        match x:
+            case Left(a):
+                return Left(f(a))
+            case (*init, a, b) if isinstance(x, tuple):
+                return (*init, f(a), g(b))
+            case {"k": a, **rest} | {"j": a, **rest}:
+                return (a, rest)
+            case (int() as a) or (str() as a) or [a]:
+                return a
+            case "x" + a:
+                match a:
+                    case [c] + tail:
+                        return (c, tail)
+                    case (c, *tail):
+                        return (c, tail)
+        return None
+    """)
+    assert parse(d"""
+    def f(x) = match x:
+        case [a]: a
+        case (a, b): a + b
+    def g(x):
+        y = match x:
+            case "a" + rest: rest
+            case (str -> rest): rest
+        return y
+    (a, 1) | (1, a) = (1, 2)
+    match (2, 1):
+        case [b]:
+            print(b)
+        case (b, _):
+            print(b)
+    """)
+    with collect_warnings() as collected:
+        assert parse(d"""
+        def f(x):
+            cases x:
+                match [a]:
+                    return a
+                match (a, b):
+                    return a + b
+            return None
+        """)
+    assert len(collected) == 1 and "deprecated cases keyword" in collected[0].bare_message, collected
+    # but everything else that binds a name again is still a reassignment
+    for reassigning_code, reassigned in (
+        # (in the body of the case that bound it)
+        ("def f(x):\n    match x:\n        case [a]:\n            a = a + 1\n            return a\n", "a"),
+        # (in the body of another case)
+        ("def f(x):\n    match x:\n        case [a]:\n            return a\n        case _:\n            a = 1\n            return a\n", "a"),
+        ("def f(x):\n    match x:\n        case 1:\n            y = 1\n        case _:\n            y = 2\n    return y\n", "y"),
+        # (before or after the match)
+        ("def f(x):\n    a = 1\n    match x:\n        case [b]:\n            return b\n        case (a, b):\n            return a\n", "a"),
+        ("def f(x):\n    match x:\n        case [a]:\n            pass\n        case (a, _):\n            pass\n    a = 2\n    return a\n", "a"),
+        ("match 1:\n    case [a]:\n        pass\n    case (a, _):\n        pass\na = 2\n", "a"),
+        # (in another match, whether after this one or inside of it)
+        ("def f(x):\n    match x:\n        case [a]:\n            pass\n    match x:\n        case [a]:\n            pass\n", "a"),
+        ("def f(x):\n    match x:\n        case [a]:\n            match a:\n                case [a]:\n                    return a\n", "a"),
+        ("def f(x):\n    match x:\n        case 1:\n            match x:\n                case [a]:\n                    return a\n        case (a, _):\n            return a\n", "a"),
+        # (twice in the same pattern)
+        ("def f(x):\n    match x:\n        case (a, a):\n            return a\n", "a"),
+        ("def f(x):\n    match x:\n        case ((a, 1) | (1, a), a):\n            return a\n", "a"),
+        ("def f(x):\n    match x:\n        case (a, _) and (_, a):\n            return a\n", "a"),
+        # (by an assignment expression, even one in a pattern or a guard)
+        ("def f(x):\n    match x:\n        case [a] if (n := a):\n            return n\n        case (a, _) if (n := a):\n            return n\n", "n"),
+        ("def f(x):\n    match x:\n        case (n := len) -> 1:\n            return n\n        case (n := str) -> '':\n            return n\n", "n"),
+        # (in different branches of an if)
+        ("def f(c):\n    if c:\n        a = 1\n    else:\n        a = 2\n    return a\n", "a"),
+        ("def f(c, x):\n    if c:\n        match x:\n            case [a]:\n                return a\n    else:\n        match x:\n            case [a]:\n                return a\n", "a"),
+    ):
+        assert_raises(-> parse(reassigning_code), CoconutStyleError, err_has=f"disallowed reassignment of variable '{reassigned}'")
     # mutation is disallowed in pure mode
     assert_raises(-> parse(d"""
     xs = [1]

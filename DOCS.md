@@ -474,7 +474,7 @@ To hide particular warnings without adding `# NOQA` comments, pass `--silence-wa
 If the `--pure` flag is enabled, Coconut will enforce functional programming norms on the code being compiled. These checks are compatible with `--strict` mode—when both are enabled, violations become errors instead of warnings. Like `--strict`, these checks can usually be disabled on a line-by-line basis by adding `# NOQA` or `# noqa` comments.
 
 The following are disallowed in `--pure` mode:
-- variable reassignment (all variables are implicitly [`final`](#final))
+- variable reassignment (all variables are implicitly [`final`](#final)), where the patterns of the different `case`s of one [`match`](#match) block (or of one [`match` expression](#match-expressions)), and the different patterns of one `|`/`or` pattern, can bind the same names, since only one of them ends up binding them (assigning to such a name anywhere else, including in the body of a `case`, is still a reassignment)
 - `global` and `nonlocal` statements
 - mutating attributes or items, e.g. `obj.attr = x`, `xs[i] = x`, `xs[i] += x`, or `del d[k]` (except for initializing attributes of `self`/`cls` in constructors such as `__init__`, `__new__`, and `__post_init__`)
 - calling in-place mutating methods of built-in types as statements, e.g. `xs.append(x)`, `xs.sort()`, or `d.update(other)` (using the result of such a call, as with persistent data structures whose methods return new objects, is fine)

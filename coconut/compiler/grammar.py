@@ -128,6 +128,8 @@ from coconut.compiler.util import (
     any_of,
     StartOfStrGrammar,
     tuple_str_of,
+    alternatives,
+    alternative,
 )
 
 
@@ -2625,9 +2627,11 @@ class Grammar(object):
             | base_match
         )
 
-        matchlist_bar_or = isinstance_match + OneOrMore(bar.suppress() + isinstance_match)
+        # (only one of the patterns in an or pattern ends up binding its names)
+        bar_or_alternative = alternative(isinstance_match)
+        matchlist_bar_or = bar_or_alternative + OneOrMore(bar.suppress() + bar_or_alternative)
         bar_or_match = (
-            labeled_group(matchlist_bar_or, "or")
+            alternatives(labeled_group(matchlist_bar_or, "or"))
             | isinstance_match
         )
 
@@ -2645,8 +2649,9 @@ class Grammar(object):
             labeled_group(matches_base_match + OneOrMore(keyword("is").suppress() + negable_atom_item), "isinstance_is")
             | matches_base_match
         )
+        matches_bar_or_alternative = alternative(matches_isinstance_match)
         matches_bar_or_match = (
-            labeled_group(matches_isinstance_match + OneOrMore(bar.suppress() + matches_isinstance_match), "or")
+            alternatives(labeled_group(matches_bar_or_alternative + OneOrMore(bar.suppress() + matches_bar_or_alternative), "or"))
             | matches_isinstance_match
         )
         matches_pattern <<= (
@@ -2666,9 +2671,10 @@ class Grammar(object):
             | as_match
         )
 
-        matchlist_kwd_or = and_match + OneOrMore(keyword("or").suppress() + and_match)
+        kwd_or_alternative = alternative(and_match)
+        matchlist_kwd_or = kwd_or_alternative + OneOrMore(keyword("or").suppress() + kwd_or_alternative)
         kwd_or_match = (
-            labeled_group(matchlist_kwd_or, "or")
+            alternatives(labeled_group(matchlist_kwd_or, "or"))
             | and_match
         )
 
@@ -2678,6 +2684,9 @@ class Grammar(object):
             | labeled_group(matchlist_tuple_items, "implicit_tuple")
             | match
         )
+        # the pattern of one case in a block of cases, where only one of the cases' patterns ends up binding its names
+        #  (the block of cases has to be marked with alternatives)
+        case_pattern = alternative(many_match)
 
         else_stmt = condense(keyword("else") - suite)
         # (with no line numbers in between, the code that comes before the body of a full_suite or func_suite
@@ -2705,26 +2714,26 @@ class Grammar(object):
         case_match_co_syntax = Group(
             (keyword("match") | keyword("case")).suppress()
             + stores_loc_item
-            + many_match
+            + case_pattern
             + Optional(keyword("if").suppress() + namedexpr_test)
             - full_suite
         )
         # (match_case_tokens gives the code for each case its line number)
         cases_stmt_co_syntax = (
             (keyword("cases") | keyword("case")) + testlist_star_namedexpr + colon.suppress() + newline.suppress()
-            + indent.suppress() + Group(OneOrMore(case_match_co_syntax))
+            + indent.suppress() + alternatives(Group(OneOrMore(case_match_co_syntax)))
             + dedent.suppress() + Optional(keyword("else").suppress() + suite)
         )
         case_match_py_syntax = Group(
             keyword("case").suppress()
             + stores_loc_item
-            + many_match
+            + case_pattern
             + Optional(keyword("if").suppress() + namedexpr_test)
             - full_suite
         )
         cases_stmt_py_syntax = (
             keyword("match") + testlist_star_namedexpr + colon.suppress() + newline.suppress()
-            + indent.suppress() + Group(OneOrMore(case_match_py_syntax))
+            + indent.suppress() + alternatives(Group(OneOrMore(case_match_py_syntax)))
             + dedent.suppress() + Optional(keyword("else").suppress() - suite)
         )
         cases_stmt = Forward()
@@ -3032,7 +3041,7 @@ class Grammar(object):
         match_expr_case = Group(
             keyword("case").suppress()
             + stores_loc_item
-            + many_match
+            + case_pattern
             + match_guard
             - colon.suppress()
             - match_expr_body
@@ -3043,7 +3052,7 @@ class Grammar(object):
             + colon.suppress()
             + newline.suppress()
             + indent.suppress()
-            - Group(OneOrMore(match_expr_case))
+            - alternatives(Group(OneOrMore(match_expr_case)))
             - Optional(keyword("else").suppress() - colon.suppress() - match_expr_body)
             - dedent.suppress()
         )
@@ -3746,6 +3755,8 @@ class Grammar(object):
         type_expr_arg_end_regex = compile_regex(r"(?<![\w.])(?:cast[ \t]*\(|bound[ \t]*=)\Z")
         # (the text before a name being deleted, as in 'del a, (b, c)', up to that name)
         del_target_prefix_regex = compile_regex(r"(?<![\w.\\])del\b[\w \t,()\[\]]*\Z", re.U)
+        # (matched right after a name to tell whether it's the target of an assignment expression)
+        namedexpr_op_regex = compile_regex(r"[ \t]*:=")
         # (the headers of blocks with their own scope)
         scope_header_regex = compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|yield)[ \t]+)*(?:def|class|data)\b")
         type_checking_false_regex = compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;])", re.M)
