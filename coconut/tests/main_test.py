@@ -44,7 +44,7 @@ except ImportError:
 else:
     coverage_ctracer_installed = True
 
-from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file
+from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file, get_ai_docs
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -60,6 +60,7 @@ from coconut.compiler.util import (
 )
 from coconut.constants import (
     ai_docs_file,
+    ai_docs_newest_python_marker,
     LSP,
     WINDOWS,
     PYPY,
@@ -80,6 +81,9 @@ from coconut.constants import (
     reverse_any_of_env_var,
     supported_py2_vers,
     supported_py3_vers,
+    coconut_specific_builtins,
+    coconut_exceptions,
+    magic_methods,
     icoconut_default_kernel_names,
     icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
@@ -2582,13 +2586,40 @@ class TestShell(unittest.TestCase):
             assert "setuptools" not in pyodide_packages, pyodide_packages
 
     def test_ai_docs(self):
-        # (the guide mentions exception names, so don't check for errors in its text)
-        call(["coconut", "--ai-docs"], assert_output="Common pitfalls", assert_output_only_at_end=False, check_errors=False)
-        # all the code examples in the AI guide should actually work
+        # the guide says which Python is the newest whose syntax Coconut supports, which is filled in from supported_py3_vers
         with univ_open(ai_docs_file, "r") as ai_docs:
-            guide = ai_docs.read()
-        code_blocks = re.findall(r"```coconut\n(.*?)```", guide, re.DOTALL)
-        assert code_blocks, guide
+            raw_guide = ai_docs.read()
+        assert ai_docs_newest_python_marker in raw_guide, raw_guide[:1000]
+        assert not re.search(r"Python 3\.\d+ code is valid Coconut", raw_guide), raw_guide[:1000]
+        guide = get_ai_docs()
+        assert ai_docs_newest_python_marker not in guide, guide[:1000]
+        newest_python_claim = "All valid Python {}.{} code is valid Coconut".format(*newest_python)
+        assert newest_python_claim in guide, guide[:1000]
+        # every Coconut built-in and special method should at least be mentioned in the guide (other than Python's own
+        #  built-ins that Coconut backports, the py_ versions of built-ins, which the guide describes
+        #  together, and names that are for compiled code's own use)
+        unmentioned = [
+            name for name in coconut_specific_builtins + coconut_exceptions + magic_methods
+            if name not in ("breakpoint", "help")
+            and not name.startswith("py_")
+            and (name.startswith("__") or not name.startswith("_"))
+            and not re.search(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", guide)
+        ]
+        assert not unmentioned, "the AI guide (coconut/llms.txt) doesn't mention these built-ins: " + repr(unmentioned)
+        assert "`py_map`" in guide, guide[:1000]
+        # (the guide mentions exception names, so don't check for errors in its text)
+        for expected in (newest_python_claim, "Common pitfalls"):
+            call(["coconut", "--ai-docs"], assert_output=expected, assert_output_only_at_end=False, check_errors=False)
+        # all the code examples in the AI guide should actually work
+        #  (other than, on older Pythons, those in blocks that start with a comment saying they require a newer one)
+        all_code_blocks = re.findall(r"```coconut\n(.*?)```", guide, re.DOTALL)
+        assert all_code_blocks, guide
+        code_blocks = []
+        for block in all_code_blocks:
+            requires = re.match(r"# requires Python (\d+)\.(\d+)\+\n", block)
+            if requires is None or sys.version_info >= (int(requires.group(1)), int(requires.group(2))):
+                code_blocks.append(block)
+        assert len(code_blocks) >= len(all_code_blocks) - 1, (len(code_blocks), len(all_code_blocks))
         guide_dir = tempfile.mkdtemp()
         try:
             guide_coco = os.path.join(guide_dir, "ai_guide_examples.coco")

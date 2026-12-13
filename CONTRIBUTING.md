@@ -108,7 +108,7 @@ Top level:
 - `project_config.py`: the `[tool.coconut]` table in `pyproject.toml`.
 - `pytest_plugin.py`: the opt-in `pytest -p coconut.pytest_plugin` plugin.
 - `tracebacks.py`: shows the Coconut source line under each frame of compiled code in tracebacks and warnings (turned on when `coconut.api` is imported). `coverage_plugin.py`: the opt-in `coverage.py` plugin that reports coverage in terms of Coconut source lines, using the same line mapping.
-- `llms.txt`: the AI guide that `coconut --ai-docs` prints.
+- `llms.txt`: the AI guide that `coconut --ai-docs` prints. `{newest_python}` in it stands for the newest version of Python whose syntax Coconut supports, which `coconut.util.get_ai_docs` fills in from `supported_py3_vers` in `constants.py`.
 - `command/`: the command-line tool. `command.py` holds `Command`, whose `start` method is the CLI entry point. `cli.py` defines the arguments. `util.py` has `Prompt`, `Runner`, stub installation, and subprocess helpers. `mypy.py` and `watch.py` implement `--mypy` and `--watch`, and `resources/zcoconut.pth` is used by `--site-install`.
 - `compiler/`: `compiler.py` (`Compiler`, which inherits the grammar from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, which compiles all pattern matching), `exhaustiveness.py` (exhaustiveness checks of pattern matching that only type checkers see), `header.py` and `templates/header.py_template` (the header), and `util.py` (PyParsing utilities and the computation graph).
 - `icoconut/`: the Jupyter kernel (`root.py`, `embed.py`, `__main__.py`, and the kernel specs).
@@ -139,7 +139,7 @@ The suite is also type checked, with Pyright by `make test` and with MyPy by `ma
 
 All the folders under `cocotest/` are compiled into a single `coconut/tests/dest/cocotest` package. To add a new `target_<N>` folder, add a `comp_<N>` function to `main_test.py`, call it from both `run()` and `comp_all()`, and import the new tests in `run_main` in `main.coco`.
 
-When you change `DOCS.md`, run `python -m coconut.lsp.generate_docs`. When you change syntax, keep the examples in `HELP.md` and `coconut/llms.txt` working, since tests run both.
+When you change `DOCS.md`, run `python -m coconut.lsp.generate_docs`. When you change syntax, keep the examples in `HELP.md` and `coconut/llms.txt` working, since tests run both. `test_ai_docs` runs the guide's examples on every supported version of Python, so start a code block that can't run on all of them with a `# requires Python X.Y+` line (at most one block may be skipped that way).
 
 ### Makefile Test Targets
 

@@ -62,7 +62,6 @@ from coconut.constants import (
     icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
     icoconut_custom_kernel_dir,
-    ai_docs_file,
     icoconut_old_kernel_names,
     exit_chars,
     verbose_mypy_args,
@@ -89,6 +88,7 @@ from coconut.constants import (
 )
 from coconut.util import (
     univ_open,
+    get_ai_docs,
     ver_tuple_to_str,
     install_custom_kernel,
     update_old_kernel_file,
@@ -471,8 +471,7 @@ class Command(object):
             if args.tutorial:
                 launch_tutorial()
             if args.ai_docs:
-                with univ_open(ai_docs_file, "r") as ai_docs:
-                    print(ai_docs.read())
+                print(get_ai_docs())
             if args.site_uninstall:
                 self.site_uninstall()
             if args.site_install:

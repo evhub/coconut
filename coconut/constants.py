@@ -264,6 +264,9 @@ supported_py3_vers = (
     (3, 15),
 )
 
+# the newest version of Python whose syntax Coconut supports (all valid code for that version is valid Coconut)
+newest_py3_ver_str = ".".join(str(num) for num in supported_py3_vers[-1])
+
 # must be in ascending order and kept up-to-date with https://devguide.python.org/versions
 py_vers_with_eols = (
     # (target, eol date)
@@ -1740,6 +1743,8 @@ coconut_kernel_kwargs = dict(target="sys", line_numbers=True, keep_lines=True)  
 icoconut_dir = os.path.join(base_dir, "icoconut")
 
 ai_docs_file = os.path.join(base_dir, "llms.txt")
+# what the AI guide has in place of newest_py3_ver_str, which coconut.util.get_ai_docs fills in
+ai_docs_newest_python_marker = "{newest_python}"
 
 # python -m <module> puts the current directory first on sys.path, so a module or package in it with the
 #  same name as the one being run (or as anything that one imports) would be imported instead; this code

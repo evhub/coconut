@@ -1,6 +1,6 @@
 # Coconut
 
-> Coconut is a functional programming language that compiles to Python. All valid Python 3 code is valid Coconut, and Coconut adds pipes, partial application, pattern matching, algebraic data types, lazy iterators, tail call optimization, and more. Compiled code runs on any Python version (2.7 and 3.x).
+> Coconut is a functional programming language that compiles to Python. All valid Python {newest_python} code is valid Coconut (and means what it means in Python), and Coconut adds pipes, partial application, pattern matching, algebraic data types, lazy iterators, tail call optimization, and more. Compiled code runs on any Python version (2.7 and 3.x).
 
 This is a condensed guide to writing idiomatic Coconut, intended for AI coding assistants. Full documentation: https://coconut.readthedocs.io/en/latest/DOCS.html (tutorial: https://coconut.readthedocs.io/en/latest/HELP.html). Run `coconut --ai-docs` to print this guide. For a much larger collection of examples of what Coconut can do, see the test suite's https://github.com/evhub/coconut/blob/develop/coconut/tests/src/cocotest/agnostic/util.coco.
 
@@ -8,6 +8,7 @@ This is a condensed guide to writing idiomatic Coconut, intended for AI coding a
 
 - Source files end in `.coco`. **Compiled `.py` files are generated: always edit the `.coco` source, never the compiled `.py` file.** Compiled files start with a comment saying which source file they were compiled from, and every compiled line ends with a `#<n> (line in Coconut source)` comment pointing back to the source line. Once `coconut.api` has been imported (as it is when running code with `coconut` or `coconut-run`), tracebacks also show `compiled from "<source>.coco", line <n>:` and that line of the source under each frame of compiled code.
 - Compile: `coconut src_dir dest_dir` (or `coconut file.coco`; `--watch` recompiles on changes); compile and run: `coconut-run file.coco`; run code directly: `coconut -c "code"`; type check: add `--pyright` (or `--mypy`; install `coconut[pyright]` or `coconut[mypy]`); target a Python version: `--target 3.11` (default output is universal).
+- Coconut's syntax is a strict superset of Python {newest_python}'s, whichever Python version the compiled code is for: Python code can be pasted into a `.coco` file as it is, and when you don't know the Coconut way to write something, the Python way works. Newer Python syntax is compiled to work on older Pythons wherever that's possible (`match`, f-strings and t-strings, type parameters, `lazy import`, unpacking in comprehensions), and otherwise needs a `--target` (e.g. `:=` and positional-only parameters need `--target 3.8`, `except*` needs `--target 3.11`, and `async def` needs any specific target, such as `--target sys`); the compiler's error says which.
 - Importing `coconut.api` enables automatic compilation of `.coco` files on import. For tests, `pytest -p coconut.pytest_plugin` collects `test_*.coco` files, and adding `coconut.coverage_plugin` to `coverage.py`'s `plugins` makes coverage reports show `.coco` source lines. For notebooks, `coconut --jupyter notebook` (or `lab`) uses the Coconut Jupyter kernel.
 - `coconut --strict` enables style checks; fix what it reports by restructuring the code rather than suppressing it with `# NOQA`. `coconut --pure` additionally enforces functional purity (no reassignment or mutation); it's optional, so use it when the project enables it or the user asks for it.
 - Check your work: after editing `.coco` files, run `coconut file.coco --strict --no-write` (or pass a directory) to catch errors without writing output, adding `--pure` if the project uses it. Options in the `[tool.coconut]` table of the project's `pyproject.toml` (e.g. `strict = true`, `pure = true`, `target = "3.10"`) apply automatically, as does a `# coconut: --strict --pure` comment at the top of a file (for just that file). Doctests in Coconut code are written in Coconut: run them with `python -m coconut.doctest file.coco` (or `coconut.doctest.testmod()`), not Python's `doctest`. To see the Python a construct compiles to, run `coconut -c "code" --display` (or `coconut file.coco --no-write --display --quiet --target sys`). To format Coconut files, run `python -m coconut.formatter <files or dirs>` (add `--check` to only show what it would change), or add `--format` when compiling them. The formatter only changes whitespace, except that it splits lines that are 120 characters or longer (or `line-length` in `[tool.coconut]`) the way Black does (adding parentheses and trailing commas), puts each step of a pipeline with two or more pipes on its own line, and replaces deprecated syntax with its replacement (e.g. `fs{}` for `f{}`), and it checks that it doesn't change what the code does (as in Black, `# fmt: off`/`# fmt: on` comments and a trailing `# fmt: skip` leave code as it is); don't run Python formatters like Black on `.coco` files.
@@ -64,16 +65,16 @@ def top_words(text, n):
             counts[word] = counts.get(word, 0) + 1
     ranked = sorted(counts.items(), key=lambda kv: -kv[1])
     return [w for w, c in ranked[:n]]
+```
 
+```coconut
 # after: idiomatic Coconut (passes --strict, --pure, and type checking)
-from collections import Counter
-
 def top_words(text: str, n: int) -> str[] = (
     text.split()
     |> map$(.lower())
     |> map$(.strip(".,!?"))
     |> filter$(bool)
-    |> Counter
+    |> multiset                              # Coconut's built-in Counter (with set operations)
     |> .most_common(n)
     |> map$(.[0])
     |> list
@@ -116,12 +117,13 @@ inc = (.+1)                      # implicit partial: same as x => x + 1
 upper_all = map$(.upper())       # partial application with $: f$(a) is functools.partial(f, a)
 pow_of_2 = pow$(2)               # so there's no need for a curry helper (bare pow$ curries: (pow$)(2)(3) == 8)
 square = pow$(?, 2)              # ? marks positional placeholders: x => pow(x, 2)
-first = .[0]                     # x => x[0]; also .attr, .method(args), .attr.method(args), .[i][j]
+sort_by = sorted$(key=?)         # ? as a keyword argument's value makes it the first positional argument: sort_by(len, words)
+first = .[0]                     # x => x[0]; also .attr, .method(args), .attr.method(args), .[i][j], and seq[] (i => seq[i])
 third = .$[2]                    # .$[i] indexes/slices any iterator (e.g. a filter or generator), lazily
 is_int = (. `isinstance` int)    # infix functions make partials too: x => isinstance(x, int)
 reset = (.pos.x = 0)             # update section: x => a copy of x with x.pos.x set to 0
 assert (+)(1, 2) == 3            # operator functions: (+), (==), (in), (not in), (is), (not), (and), (.) (getattr), (,) (tuple), (raise), etc.
-f = def (x, y=1) => x + y        # statement lambda: allows defaults, patterns (def ((k, v)) => k), and statements (def (x) => y = x*2; y+1)
+f = def (x, y=1) => x + y        # statement lambda: allows defaults, type annotations (def (x: int) -> int => x + 1), patterns (def ((k, v)) => k), and statements (def (x) => y = x*2; y+1)
 assert sorted([1, 2], key=(def (x) => -x), reverse=True) == [1, 2]   # as an argument, wrap a statement lambda in parentheses: it includes any commas after it
 sign = (=> if _ > 0 then 1 else if _ < 0 then -1 else 0)   # implicit lambda (argument is _), if/then/else expression
 assert [-5, 0, 5] |> map$(sign) |> list == [-1, 0, 1]
@@ -134,7 +136,7 @@ assert range(5) |> map$(x => x * 2) |> filter$(.>2) |> list == [4, 6, 8]
 assert (1, 2) |*> add == 3                          # |*> unpacks positional args
 assert dict(x=1, y=2) |**> ((x, y) => x - y) == -1  # |**> unpacks keyword args
 assert str <| 1 == "1"                              # backward pipes: <|, <*|, <**|
-assert None |?> (.+1) is None                       # None-aware pipes: |?>, |?*>, |?**>
+assert None |?> (.+1) is None                       # None-aware pipes: |?>, |?*>, |?**> (backward: <?|, <*?|, <**?|)
 config = {"db": {"port": 5432}}
 assert (config.get("cache")?["port"] ?? 6379) == 6379  # ?[], ?., ?() short-circuit on None; a ?? b defaults
 port = None
@@ -142,8 +144,10 @@ port ??= 8080                                       # assigns only if port is No
 db_port = config["db"].get("port") ?? (raise)(KeyError("no db port"))  # (raise) raises from inside an expression
 f = (.+1) ..> (.*2)                                 # forward composition: f(3) == 8
 g = (.*2) <.. (.+1)                                 # backward composition (also ..): g(3) == 8
+name_upper = (.get("name")) ..?> (.upper())         # ..?> returns None if the first function does (also ..*>, ..**>, ..?*>, <?..)
+assert name_upper({}) is None and name_upper({"name": "a"}) == "A"
 xs = [3, 1, 2]
-xs |>= sorted                                       # in-place pipe: xs = sorted(xs)
+xs |>= sorted                                       # in-place pipe: xs = sorted(xs); every operator has an in-place form (..>=, ::=, ??=)
 ```
 
 Pipes bind more loosely than arithmetic but more tightly than comparisons, so `x + 1 |> f == y` means `f(x + 1) == y`. Inside a pipe, `x |> await` awaits, and `x |> (name := .)` binds the intermediate value.
@@ -278,13 +282,13 @@ reply = match "say hi".split():
     case ["say", *words]:                    # a case's body can be a block ending in its value
         text = " ".join(words)
         text + "!"
-    else: "unknown"                          # with no else, no match raises MatchError
+    case _: "unknown"                        # with no catch-all case, no match raises MatchError
 assert reply == "hi!"
 ```
 
 Python 3.10 `match`/`case` syntax works on every target version. Other pattern forms:
 - `[x] + xs` / `xs + [x]` (head/tail and init/last splits), `"prefix_" + rest` (string splits), `(| x, y |)` / `(| x, *rest |)` (lazy lists: match any iterable), `[x] :: rest` (any iterable, lazily)
-- `int(n)` / ``n `isinstance` int`` (type checks), `x if x > 0` (guards), `pat as name`, `pat1 | pat2`, `==expr` (equality checks), `is expr` (identity checks), `(f) -> pat` (view patterns: match `f(item)` against `pat`)
+- `int(n)` / ``n `isinstance` int`` (type checks), ``n `pred` `` / ``n `op` arg`` (infix checks: match only if `pred(n)` / `op(n, arg)`), `x if x > 0` (guards), `pat as name`, `pat1 and pat2`, `pat1 or pat2` (also written `pat1 | pat2`), `==expr` (equality checks), `is expr` (identity checks), `(f) -> pat` (view patterns: match `f(item)` against `pat`)
 - data patterns `Point(x=x, **rest)` (`**rest` collects the remaining fields), class patterns `class C(a, b)`, anonymous namedtuple patterns `(x=a, y=b)`, set patterns `s{1, 2, *_}` (sets containing these items; `fs{...}` for frozensets, `m{...}` for multisets)
 
 ```coconut
@@ -359,7 +363,13 @@ assert flip(pow)(2, 3) == 9 and const(0)(1, 2) == 0 and call(pow, 2, 3) == 8    
 assert m{"a", "a", "b"}["a"] == 2 and all_equal([1, 1, 1])                                    # multiset (a Counter with set ops)
 config = fd{"debug": False, "level": 1}                                                       # frozendict: an immutable, hashable dict (builtin on 3.15+)
 assert config | {"level": 2} == {"debug": False, "level": 2} and {config: "x"}[f{"level": 1, "debug": False}] == "x"   # f{k: v} is a frozendict too
-assert fs{} == frozenset() and d{} == {}                                                      # fs{}: empty frozenset; d{}: explicit dict
+assert fs{} == frozenset() and d{} == {} and s{} == set()                                     # fs{}: empty frozenset; d{}: explicit dict; s{}: empty set
+assert count(1)$[:3] |> list == [1, 2, 3] and cycle("ab", 2) |> list == ["a", "b", "a", "b"]    # count(start, step) is infinite; cycle(xs, times)
+assert zip_longest("ab", [1], fillvalue=0) |> list == [("a", 1), ("b", 0)] and starmap(pow, [(2, 3)]) |> list == [8]
+assert multi_enumerate([[1, 2], [3]]) |> list == [((0, 0), 1), ((0, 1), 2), ((1, 0), 3)]     # enumerate nested iterables (and numpy arrays)
+assert range(5) |> consume$(keep_last=2) |> list == [3, 4]                                   # consume runs a lazy iterator to its end
+letters, letters_again = tee(c for c in "ab")                                                # tee (reiterable is usually better)
+assert list(letters) == list(letters_again) == ["a", "b"]
 
 @memoize                                                             # functools.lru_cache(maxsize=None)
 def fib(n) = n if n < 2 else fib(n - 1) + fib(n - 2)
@@ -367,7 +377,7 @@ assert fib(100) == 354224848179261915075
 assert range(4) |> process_map$(pow$(?, 2)) |> list == [0, 1, 4, 9]  # parallel map over processes (args must pickle); thread_map for I/O or free-threaded Python
 ```
 
-Also built in: `takewhile`, `dropwhile`, `count` (infinite and sliceable), `cycle`, `zip_longest`, `starmap`, `multi_enumerate`, `consume`, `override` (decorator: error if the method doesn't override anything), `and_then`/`and_then_await` (compose `async` functions), and `async_map`. `collectby` and `mapreduce` have parallel `.using_processes`/`.using_threads` versions, and `with process_map.multiple_sequential_calls():` reuses one pool across calls. Coconut's iterator built-ins (`map`, `zip`, `filter`, `takewhile`, `scan`, `count`, `iterate`, `groupsof`, `windowsof`, etc.) are objects that can be iterated over again whenever their inputs can (`count`, `iterate`, and `unfold` always can), support `in`, `.count()`, and `.index()` without using up their inputs, and (except `filter`, `takewhile`, `dropwhile`, and `unfold`) support `len`, indexing, and `reversed` when their inputs do; `map` and `zip` take `strict=True`. Coconut's built-ins are thread-safe and compiled code doesn't need the GIL, so on free-threaded Python (`python3.14t`) `thread_map` runs CPU-bound code in parallel; to share an iterator between threads, wrap it in `reiterable` (plain iterators and `tee` copies can't be iterated from multiple threads at once).
+Also built in: `TYPE_CHECKING` (`False` at runtime, so imports only needed for type annotations can go under `if TYPE_CHECKING:`), `reveal_type(x)` and `reveal_locals()` (make the type checker print types; they do nothing at runtime), `MatchError` (what failed pattern matches raise) and `CoconutWarning` (the category of Coconut's runtime warnings), the `addpattern(base_func)` decorator behind `addpattern def`, and `py_map`, `py_zip`, `py_int`, and so on (Python's own versions of the built-ins that Coconut replaces with enhanced ones). A class can define `__fmap__(self, func)` to say what `fmap` does with its instances, and `__iter_getitem__(self, index)` to say what `$[...]` does with them (otherwise, `$[...]` uses `__getitem__` on sequences and iterates over anything else). For `override`, see "Other features"; for `and_then`, `and_then_await`, and `async_map`, see "Async". `collectby` and `mapreduce` have parallel `.using_processes`/`.using_threads` versions, and `with process_map.multiple_sequential_calls():` reuses one pool across calls. Coconut's iterator built-ins (`map`, `zip`, `filter`, `takewhile`, `scan`, `count`, `iterate`, `groupsof`, `windowsof`, etc.) are objects that can be iterated over again whenever their inputs can (`count`, `iterate`, and `unfold` always can), support `in`, `.count()`, and `.index()` without using up their inputs, and (except `filter`, `takewhile`, `dropwhile`, and `unfold`) support `len`, indexing, and `reversed` when their inputs do; `map` and `zip` take `strict=True`. Coconut's built-ins are thread-safe and compiled code doesn't need the GIL, so on free-threaded Python (`python3.14t`) `thread_map` runs CPU-bound code in parallel; to share an iterator between threads, wrap it in `reiterable` (plain iterators and `tee` copies can't be iterated from multiple threads at once).
 
 ## Other features
 
@@ -397,20 +407,37 @@ def make_getters() =
     getters
 assert [get() for get in make_getters()] == [0, 1, 2]
 
-class Tally:
-    count = 0
-def Tally.inc(self) -> Tally =               # define a method outside its class
-    self.count += 1
-    self
-assert Tally().inc().inc().count == 2
+class Animal:
+    def speak(self) -> str = "..."
+class Dog(Animal):
+    @override                                # checked when the class is created: an error unless a base class
+    def speak(self) -> str = "woof"          #  has a speak to override (type checkers check it too)
+assert Dog().speak() == "woof"
+
+yield def no_items(): pass                   # yield def: always a generator, even with no yield in it
+assert list(no_items()) == []
+usage = d"""
+    usage:
+      tool [options]
+    """                                      # d-strings strip the common indentation (and the first newline)
+assert usage == "usage:\n  tool [options]\n" and abs(3 + 4i) == 5   # i works like j in imaginary literals
+class NotFound(Exception)                    # an empty class or data type needs no ": pass"
+try:
+    raise NotFound("k")
+except KeyError, NotFound as err:            # several exception types need no parentheses
+    assert err.args == ("k",)
+class Named
+data Pet(name) from Named                    # data types inherit with from
+assert Pet("rex") `isinstance` Named
 
 def first(xs: int[]) -> int? = xs[0] if xs else None   # int[] = Sequence[int], int? = Optional[int]
-def apply(f: int -> str, x: int) -> str = f(x)         # int -> str = Callable[[int], str]
+def apply(f: int -> str, x: int) -> str = f(x)         # int -> str = Callable[[int], str]; also (int, str) -> bool, () -> int, async int -> str
 pair: (int; str) = (1, "a")                            # (int; str) = Tuple[int, str]
 def lens(xs: int$[]) -> int = xs |> map$(.bit_length()) |> sum   # int$[] = Iterable[int]
 num: (+) &: (*) = 1                                    # &: intersects protocols; (+) supports +
 type IntPairs = (int; int)[]                           # aliases need `type` to use Coconut's type syntax
 def clamp[T <: float](x: T, lo: T, hi: T) -> T = max(lo, min(x, hi))   # type params (--strict wants <: for bounds)
+data Box[T](item: T)                                   # (also on classes and data types)
 
 lazy import json                             # PEP 810 lazy imports, on every Python version
 assert json.loads("[1]") == [1]
@@ -421,6 +448,47 @@ assert dict(user_id=) == {"user_id": 7}      # keyword argument name elision: f(
 assert [1, 2;; 3, 4] == [[1, 2], [3, 4]]     # multidimensional array literals (;; stacks rows, ; joins columns; numpy-aware)
 final MAX_SIZE = 10                          # final: reassigning it is a compile error (--pure makes every name final)
 ```
+
+Parentheses can continue any statement across lines (e.g. `with (open(a) as f, open(b) as g):`), which is what to use instead of backslash continuation (an error under `--strict`). A failing `assert a == b` with no message of its own reports the values of both sides.
+
+Some syntax is there for you to recognize in existing code rather than to reach for:
+- `def Cls.method(self) = ...` (dotted function definition) defines a method outside of its class; define methods in the class body instead.
+- `global x = 1` and `nonlocal x += 1` declare and assign in one statement (prefer not mutating outer state at all).
+- Compound statements can nest on one line, as in `else: match [head] + tail in xs:`.
+- `(a := b := 1)` chains assignment expressions.
+- `\(code)`, and any line starting with `\\`, is passed through to the compiled Python untouched (for Cython and the like).
+- `match def f(...)` and `match data D(...)` spell out the `match` that's implied whenever a function's parameters or a data type's fields are patterns.
+- Custom operators can be unary (`def <op> x = ...`), imported (`from module import operator <op>`), and used in place (`x <op>= y`).
+- Operators have Unicode alternatives (U+2192 for `->`, U+21D2 for `=>`, U+21A6 for `|>`, U+2218 for `..`, U+2260 for `!=`, U+00D7 for `*`, U+03BB for `lambda`, and so on); write the ASCII forms.
+
+## Async
+
+```coconut
+# requires Python 3.7+
+import asyncio
+from contextlib import asynccontextmanager
+
+async def fetch(n: int) -> int = n * 2                # async functions can be assignment functions too
+async def store(n: int) -> str = f"stored {n}"
+fetch_plus_one = fetch `and_then` (.+1)               # composes an async function with a normal one,
+fetch_and_store = fetch `and_then_await` store        #  or with another async one (normal-then-async is just ..>)
+
+async def numbers():
+    for n in range(3):
+        yield n
+@asynccontextmanager
+async def open_numbers():
+    yield numbers()
+
+async def main() =
+    async with for n in open_numbers():               # short for async with ... as ns: async for n in ns:
+        assert n < 3
+    doubled = [await fetch(n) async for n in numbers()]
+    doubled, await fetch_plus_one(4), 4 |> fetch_and_store |> await   # x |> await awaits x
+assert asyncio.run(main()) == ([0, 2, 4], 9, "stored 8")
+```
+
+`async def` needs a specific `--target` (any at all, e.g. `--target sys`). `async_map(async_func, xs)` awaits `async_func` on every item concurrently and returns a list of the results (it uses `anyio`, which must be installed). `async` combines with the other kinds of function definition (`async match def`, `async case def`, `async yield def`, `async copyclosure def`), and pattern matching works in `async for` loops and comprehensions too.
 
 ## Common pitfalls
 

@@ -57,6 +57,9 @@ from coconut.constants import (
     CPYTHON,
     non_syntactic_newline,
     setuptools_distribution_names,
+    ai_docs_file,
+    ai_docs_newest_python_marker,
+    newest_py3_ver_str,
 )
 
 
@@ -73,6 +76,13 @@ def univ_open(filename, opentype="r+", encoding=None, **kwargs):
         kwargs["encoding"] = encoding
     # we use io.open from coconut.root here
     return open(filename, opentype, **kwargs)
+
+
+def get_ai_docs():
+    """Get Coconut's guide for AI coding assistants (what coconut --ai-docs prints and the documentation serves as llms.txt),
+    which says which version of Python is the newest whose syntax this version of Coconut supports."""
+    with univ_open(ai_docs_file, "r") as ai_docs:
+        return ai_docs.read().replace(ai_docs_newest_python_marker, newest_py3_ver_str)
 
 
 def checksum(data):
