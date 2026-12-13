@@ -1062,6 +1062,88 @@ def bad_box_down(b: Box[int]) -> Box[bool] = b  # ERR
 def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
 '''
 
+# (as in generic_data_snip, "# ERR" lines should get errors from both type checkers and "# MYPY" lines only from MyPy,
+#  which also sees a data type with a starred field after other fields as a tuple of any number of any of their types,
+#  since it rejects indexing a tuple of the other fields followed by the starred field's elements past the other fields;
+#  Pyright gives such an index the type of any of the elements unless it counts from the end)
+starred_data_snip = '''
+import typing
+data Seq[A](*items: A)
+data D(a: int, b: str = "", *rest: float)
+data G[A](a: int, *rest: A)
+data U(*items)
+data V(a, *rest)
+data T[A](x: A, *rest: T[A])
+match data M(int(x), y, *rest)
+def total(s: Seq[int]) -> int = sum(s)
+s = Seq(1, 2, 3)
+s_typed: Seq[int] = s
+s0: int = s[0]
+s_tail: typing.Tuple[int, ...] = s[1:]
+s_len: int = len(s)
+s_items: typing.Tuple[int, ...] = s.items
+s_total: int = total(s) + sum(x for x in s)
+s_tuple: typing.Tuple[int, ...] = s
+s_seq: typing.Sequence[float] = Seq(1.0)
+d = D(1, "a", 2.0, 3.0)
+d0: int = d[0]  # MYPY
+d1: str = d[1]  # MYPY
+d_tail: typing.Tuple[float, ...] = d[2:]  # MYPY
+d_last: float = d[-1]  # MYPY
+d_elems: typing.Tuple[typing.Union[int, str, float], ...] = d
+d_rest: typing.Tuple[float, ...] = d.rest
+d_a: int = d.a
+d_default: D = D(1)
+d_kwarg: D = D(1, b="x")
+d_replaced: D = d._replace(a=2)
+d_dict: typing.Dict[str, typing.Any] = d._asdict()
+g = G(1, "a", "b")
+g_typed: G[str] = g
+g_rest: typing.Tuple[str, ...] = g.rest
+g_elems: typing.List[typing.Union[int, str]] = [y for y in g]
+u = U(1, 2, 3)
+u0, u1, u2 = u
+v_rest: typing.Tuple[typing.Any, ...] = V(1, 2, 3).rest
+uv_len: int = len(V(1, 2)) + sum(u)
+t = T(1, T(2), T(3))
+t_typed: T[int] = t
+t_rest: typing.Tuple[T[int], ...] = t.rest
+m = M(1, 2, 3, 4)
+m_rest: typing.Tuple[typing.Any, ...] = m.rest
+m2: typing.Tuple[typing.Any, ...] = m[2]
+def matches(s: Seq[int], d: D, g: G[str], v: V) -> int:
+    match s:
+        case Seq(*xs):
+            matched_len: int = len(xs)
+    match d:
+        case D(a, *rest):
+            matched_a: int = a
+            matched_rest_len: int = len(rest)
+    match Seq(x, *ys) in s:
+        matched_x: int = x
+        matched_ys_len: int = len(ys)
+    match G(a, b, c) in g:
+        matched_g: int = a
+    match D(a=aa, rest=rr) in d:
+        matched_aa: int = aa
+    match V(a1, *_) in v:
+        return 1
+    return 0
+def seq_up(s: Seq[bool]) -> Seq[int] = s  # MYPY
+bad1: Seq[int] = Seq("a")  # ERR
+bad2 = D("a")  # ERR
+bad3 = D(1, "a", "b")  # ERR
+bad4: G[int] = G(1, "a")  # ERR
+bad5: str = s[0]  # ERR
+bad6: typing.Tuple[str, ...] = d.rest  # ERR
+bad7 = total(Seq("a"))  # ERR
+bad8: T[int] = T(1, T("a"))  # ERR
+def bad9(s: Seq[object]) -> Seq[int] = s  # ERR
+bad10: str = d[0]  # ERR
+bad11: typing.Tuple[str, ...] = s  # ERR
+bad12: int = m.rest  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -2464,6 +2546,30 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"generic_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(generic_data_dir)
+
+        def test_starred_data_type_checks(self):
+            starred_data_dir = tempfile.mkdtemp()
+            try:
+                starred_data_coco = os.path.join(starred_data_dir, "starred_data_test.coco")
+                with open(starred_data_coco, "w") as starred_data_file:
+                    starred_data_file.write(starred_data_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(starred_data_snip.splitlines()) if "# ERR" in line)
+                expected_mypy_errors = expected_errors | set(i + 1 for i, line in enumerate(starred_data_snip.splitlines()) if "# MYPY" in line)
+                # (a data type with a starred field is the tuple of its other fields followed by the starred field's elements,
+                #  and has to be that for type checkers too, e.g. for len, indexing, iteration, and passing it as a tuple)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(starred_data_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", starred_data_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"starred_data_test\.coco:([0-9]+): error:", output))
+                        expected_error_lines = expected_mypy_errors if "--mypy" in checker_args else expected_errors
+                        assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
+                        assert not re.search(r"starred_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(starred_data_dir)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()

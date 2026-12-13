@@ -1612,10 +1612,12 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         # refutable sub-patterns get checked outside of the block where item is known to be
         #  an instance of cls_name, so to let type checkers see that, give them a new name for it
         #  (and do all the sub-pattern matching after that name has been defined); type checkers
-        #  see data types with a starred field as having just their fields, not their elements, so
-        #  for those, the elements get indexed through a name that they see as Any instead
+        #  see data types with a starred field as the tuple of their other fields followed by the
+        #  starred field's elements, except for MyPy, which rejects indexing such a tuple past the
+        #  other fields, and so sees a tuple of any number of any of them, which is too imprecise
+        #  to index, so for it, the elements get indexed through a name that it sees as Any instead
         sub_matches = pos_matches + [match for match, _ in name_matches.values()] + ([star_match] if star_match is not None else [])
-        index_as_any = cls_name in self.comp.starred_data_type_names and (pos_matches or star_match is not None)
+        index_as_any = self.comp.use_mypy_types and cls_name in self.comp.starred_data_type_names and (pos_matches or star_match is not None)
         if index_as_any or any("var" not in match for match in sub_matches):
             narrowed_item = self.get_temp_var()
             self.add_def(narrowed_item + " = " + item + (" " + self.comp.wrap_comment(" type: _coconut.typing.Any") if index_as_any else ""))

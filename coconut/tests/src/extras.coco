@@ -3075,10 +3075,101 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     # (MyPy doesn't treat pattern-matching functions as methods, so it needs the default one to type operators)
     assert "def __add__(self, other): return _coconut.NotImplemented" in parse("data P(x):\n    def __add__(self, int() as n) = n\n", "lenient")
     data_with_new = parse("data V(*xs):\n    def __new__(cls, *xs) = makedata(cls, *xs)\n", "lenient")
-    assert data_with_new.count("def __new__(") == 1, data_with_new
+    # (the class that type checkers see the fields of a data type with a starred field as coming from has a __new__ of its own)
+    assert data_with_new.split("\nclass V(", 1)[1].count("def __new__(") == 1, data_with_new
     assert "def __new__(cls, x=1):" in parse("data D(x=1)", "lenient")
     assert "def __new__(_coconut_cls, cls=1):" in parse("data D(cls=1)", "lenient")
-    # the methods that handle starred data fields are hidden from type checkers, which see the right types from NamedTuple
+    # a data type with a starred field is the tuple of its other fields followed by the starred field's elements, which
+    #  no NamedTuple is, so type checkers see its fields as coming from a tuple class that declares them itself (see
+    #  test_starred_data_type_checks in main_test.py for the type checking itself), while what runs is unchanged
+    assert """if TYPE_CHECKING:
+    class _coconut_data_fields_D(_coconut.typing.Tuple['int', 'str', _coconut.typing.Unpack[_coconut.typing.Tuple['float', ...]]], _coconut.data_fields):
+        __match_args__ = ('a', 'b')
+        def __new__(cls, a: 'int', b: 'str', *rest: 'float'):
+            return _coconut.tuple.__new__(cls)
+        @_coconut.property
+        def a(self) -> 'int':
+            raise _coconut.NotImplementedError()
+        @_coconut.property
+        def b(self) -> 'str':
+            raise _coconut.NotImplementedError()
+        @_coconut.property
+        def rest(self) -> '_coconut.typing.Tuple[float, ...]':
+            raise _coconut.NotImplementedError()
+else:
+    _coconut_data_fields_D = _coconut.typing.NamedTuple("D", [("a", 'int'), ("b", 'str'), ("rest", '_coconut.typing.Tuple[float, ...]')])
+class D(_coconut_data_fields_D):
+    __slots__ = ()
+    _coconut_is_data = True
+    if TYPE_CHECKING:
+        _coconut_data_starred = True
+    else:
+        __match_args__ = ('a', 'b')
+""" in parse("data D(a: int, b: str = '', *rest: float)", "lenient")
+    # (untyped fields are Any, and with only a starred field, the tuple is just its elements)
+    assert """if TYPE_CHECKING:
+    class _coconut_data_fields_S(_coconut.typing.Tuple['_coconut.typing.Any', ...], _coconut.data_fields):
+        __match_args__ = ()
+        def __new__(cls, *xs: '_coconut.typing.Any'):
+            return _coconut.tuple.__new__(cls)
+        @_coconut.property
+        def xs(self) -> '_coconut.typing.Tuple[_coconut.typing.Any, ...]':
+            raise _coconut.NotImplementedError()
+else:
+    _coconut_data_fields_S = _coconut.collections.namedtuple("S", ('xs',))
+class S(_coconut_data_fields_S):
+""" in parse("data S(*xs)", "lenient")
+    assert "class _coconut_data_fields_V(_coconut.typing.Tuple['_coconut.typing.Any', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut.typing.Any', ...]]], _coconut.data_fields):\n        __match_args__ = ('a',)\n        def __new__(cls, a: '_coconut.typing.Any', *rest: '_coconut.typing.Any'):" in parse("data V(a, *rest)", "lenient")
+    # (generic ones are as for any other generic data type with typed fields, and type parameters that no field's type
+    #  could refer to are left to the data type itself)
+    starred_generic_data = parse("data G[A](a: int, *rest: A)", "lenient")
+    assert """if TYPE_CHECKING:
+    class _coconut_data_fields_G(_coconut.typing.Tuple['int', _coconut.typing.Unpack[_coconut.typing.Tuple['_coconut_typevar_A_0', ...]]], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):
+        __match_args__ = ('a',)
+        def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):
+            return _coconut.tuple.__new__(cls)
+""" in starred_generic_data, starred_generic_data
+    assert """else:
+    class _coconut_data_fields_G(_coconut.typing.NamedTuple("G", [("a", 'int'), ("rest", '_coconut.typing.Tuple[_coconut_typevar_A_0, ...]')]), _coconut.typing.Generic[_coconut_typevar_A_0]):
+        __slots__ = ()
+class G(_coconut_data_fields_G[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):
+""" in starred_generic_data, starred_generic_data
+    assert """else:
+    _coconut_data_fields_U = _coconut.collections.namedtuple("U", ('xs',))
+class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
+""" in parse("data U[A](*xs)", "lenient")
+    # (a pattern-matching data type's star pattern is just a field)
+    assert "_coconut_data_fields_" not in parse("match data M(int(x), *rest)", "lenient")
+    # MyPy sees such a class too, even where it sees other generic data types as NamedTuples, but it rejects indexing a
+    #  tuple of the other fields followed by the elements past the other fields (as in D(1, "a", "b")[2]), so it sees a
+    #  tuple of any number of any of them instead
+    setup(line_numbers=False, target="3.8", use_mypy_types=True)
+    assert "class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        __match_args__ = ('a',)\n        def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):" in parse("data G[A](a: int, *rest: A)", "lenient")
+    assert "class _coconut_data_fields_S(_coconut.typing.Tuple['_coconut.typing.Any', ...], _coconut.data_fields):" in parse("data S(*xs)", "lenient")
+    # (which is too imprecise to index, so for MyPy, patterns index the data types with starred fields that they know of as Any)
+    starred_match_src = "data D(a: int, *rest: str)\nmatch D(a, b, *c) in x:\n    pass\n"
+    assert "_coconut_match_temp_2 = _coconut_match_to_0  # type: _coconut.typing.Any\n            _coconut_match_set_name_a = _coconut_match_temp_2[0]\n" in parse(starred_match_src, "lenient")
+    # on targets that may be Python 2, the types are in type comments
+    setup(line_numbers=False, target="")
+    assert """        __match_args__ = ('cls',)
+        def __new__(_cls,
+            cls,  # type: int
+            *count  # type: str
+            ):
+            return _coconut.tuple.__new__(_cls)
+        @_coconut.property
+        def cls(self):  # type: (...) -> int
+            raise _coconut.NotImplementedError()
+        @_coconut.property
+        def count(self):  # type: ignore
+            return self[1:]
+else:
+    _coconut_data_fields_C = _coconut.typing.NamedTuple("C", [("cls", 'int'), ("count", '_coconut.typing.Tuple[str, ...]')])
+class C(_coconut_data_fields_C, _coconut.object):
+""" in parse("data C(cls: int, *count: str)", "lenient")
+    setup(line_numbers=False, target="3.8")
+    assert "_coconut_match_set_name_a = _coconut_match_to_0[0]\n            _coconut_match_set_name_b = _coconut_match_to_0[1]\n            _coconut_match_set_name_c = _coconut_match_to_0[2:]\n" in parse(starred_match_src, "lenient")
+    # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data
     assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
@@ -3287,6 +3378,15 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
             assert generic_Some(1).get() == 1 and generic_Nada().get(2) == 2 and generic_Some[int](1) == generic_Some(1) != generic_Pair(1), generic_data_target
             assert isinstance(generic_Some(1), generic_data_vars["Opt"]) and generic_Some(1) != (1,) and repr(generic_Nada()) == "Nada()", generic_data_target
             assert generic_Odd(1, 2, 3) |> (o -> (o.cls, o.count, o.index)) == (1, 2, 3) == tuple(generic_Odd(cls=1, count=2, index=3)), generic_data_target
+            # (as do data types with a starred field, which are the tuple of their other fields followed by its elements)
+            starred_data_vars: dict = {}
+            exec(parse("data D(a: int, b: str = '', *rest: float)\ndata Seq[A](*items: A)\ndata G[A](a: int, *rest: A)\ndata U(*items)\n", "exec"), starred_data_vars)
+            starred_D, starred_Seq, starred_G, starred_U = starred_data_vars["D"], starred_data_vars["Seq"], starred_data_vars["G"], starred_data_vars["U"]
+            assert tuple(starred_D(1, "a", 2.0, 3.0)) == (1, "a", 2.0, 3.0) and starred_D(1, "a", 2.0).rest == (2.0,) and starred_D(1) == starred_D(1, "") != (1, ""), generic_data_target
+            assert starred_D(1, "a", 2.0)._replace(rest=(3.0, 4.0)) == starred_D(1, "a", 3.0, 4.0) and starred_D._fields == ("a", "b", "rest") and starred_D.__match_args__ == ("a", "b"), generic_data_target
+            assert [cls.__name__ for cls in starred_D.__mro__[:3]] == ["D", "D", "tuple"] and [cls.__name__ for cls in starred_U.__mro__[:3]] == ["U", "U", "tuple"], generic_data_target
+            assert sum(starred_Seq(1, 2, 3)) == 6 and len(starred_Seq[int](1, 2)) == 2 and starred_Seq(1, 2).items == (1, 2) and repr(starred_Seq(1)) == "Seq(*items=(1,))", generic_data_target
+            assert starred_G(1, "a", "b").rest == ("a", "b") and list(starred_G[str](1, "a")) == [1, "a"] and tuple(starred_U(1, 2)) == (1, 2) == starred_U(1, 2).items, generic_data_target
         setup(line_numbers=False, target="sys")
         # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
         #  (see also shadowed_builtins_test.coco)

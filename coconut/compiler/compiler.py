@@ -7109,11 +7109,12 @@ if not TYPE_CHECKING:
         if generic_args is None:
             generic_args = self.get_type_param_args(paramdefs)
         fields_def = ""
-        if types and generic_args:
-            # the fields' types refer to the type parameters, so type checkers need a generic class with
-            #  those fields to specialize them (e.g. Box[int]().x is an int), since a functional NamedTuple
-            #  can't be generic (the type parameters have no meaning in its field types)
-            fields_def, namedtuple_call = self.make_generic_namedtuple_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln)
+        if types and generic_args or starred_arg is not None:
+            # type checkers need a class of their own to see the fields as coming from when the fields' types refer to
+            #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
+            #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
+            #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
@@ -7131,39 +7132,50 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_generic_namedtuple_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln):
-        """Define a generic class with the given fields for a generic data type to inherit from,
+    def make_data_fields_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None):
+        """Define a class with the given fields for a data type that is generic or has a starred field to inherit from,
         where data_ln is the line number that the data type's generated code goes with.
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
-        params_subscript = "[" + ", ".join(generic_args) + "]"
         field_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
-        if self.target_info >= (3, 12):
+        # (type parameters that no field's type can refer to are left to the data type itself)
+        is_generic = bool(types and generic_args)
+        if not is_generic:
+            class_name = base_name
+            generic = ""
+            base = base_name
+        elif self.target_info >= (3, 12):
             # (the type parameters are the data type's, which are only in scope in its own definition)
             class_name = base_name + "[" + ", ".join(paramdefs) + "]"
             generic = ""
+            base = base_name + "[" + ", ".join(generic_args) + "]"
         else:
             class_name = base_name
-            generic = "_coconut.typing.Generic" + params_subscript
+            generic = "_coconut.typing.Generic[" + ", ".join(generic_args) + "]"
+            base = base_name + "[" + ", ".join(generic_args) + "]"
 
         # type parameters infer their variance, and a type checker that gives every NamedTuple a __replace__ that takes
         #  its fields (as Pyright does from Python 3.13) counts that against them, which makes every type parameter of
         #  a NamedTuple invariant, so type checkers see a tuple class that declares the fields itself instead (see
         #  make_data_fields_class); the exception is MyPy, which treats the type parameters of data types as invariant
-        #  either way, and so sees a NamedTuple, with its more precise _replace and _fields, wherever one can be generic:
-        #  that takes the class syntax, which needs variable annotations, which there are none of below 3.6
-        if self.use_mypy_types and self.target_info >= (3, 6):
+        #  either way, and so sees a NamedTuple, with its more precise _replace and _fields, wherever one can be generic
+        #  (that takes the class syntax, which needs variable annotations, which there are none of below 3.6) and can
+        #  describe the data type (which it can't with a starred field, whose elements are the data type's own)
+        if self.use_mypy_types and self.target_info >= (3, 6) and starred_arg is None:
             type_checking_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             runtime_is_type_checking_def = self.target_info >= (3, 12)
         else:
-            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln)
+            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef)
             runtime_is_type_checking_def = False
 
         if runtime_is_type_checking_def:
             fields_def = type_checking_def
         else:
-            if self.target_info >= (3, 12):
+            if not is_generic:
+                # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
+                runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
+            elif self.target_info >= (3, 12):
                 runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             else:
                 # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
@@ -7178,7 +7190,7 @@ if not TYPE_CHECKING:
                 "else:\n",
                 openindent, runtime_def, closeindent,
             ])
-        return fields_def, base_name + params_subscript
+        return fields_def, base
 
     def make_namedtuple_class(self, class_name, generic, namedtuple_args, field_types):
         """Define a NamedTuple with the given fields using the class syntax (which is the only way to define a generic one)."""
@@ -7193,29 +7205,50 @@ if not TYPE_CHECKING:
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln):
-        """Define the class that type checkers see the fields of a generic data type as coming from where they can't be
-        shown a generic NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
-        (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers).
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None):
+        """Define the class that type checkers see the fields of a data type as coming from where they can't be shown
+        a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields (everything else
+        that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers).
+
+        A starred field, which is always the last one, is the tuple of all the elements after the other fields.
 
         Only for code that only type checkers see, so the fields' types are always wrapped in strings (as they have
         to be in the base class to refer to anything defined later, including the data type itself)."""
+        def always_wrap(typedef, duplicate=True):
+            return self.wrap_typedef(typedef, for_py_typedef=False, duplicate=duplicate, always_wrap=True)
+
         # (data fields can't start with an underscore, so this can't be a field)
         new_cls = "_cls" if "cls" in namedtuple_args else "cls"
         use_annotations = self.target.startswith("3")
-        if use_annotations:
-            new_args = ", ".join(
-                argname + ": " + self.wrap_typedef(field_type, for_py_typedef=False, duplicate=True, always_wrap=True)
-                for argname, field_type in zip(namedtuple_args, field_types)
-            )
+        if starred_arg is None:
+            num_base_args = len(namedtuple_args)
+            tuple_types = [always_wrap(field_type, duplicate=False) for field_type in field_types]
+            new_arg_types = field_types
         else:
-            new_args = self.join_data_new_args(list(zip(namedtuple_args, field_types)), data_ln)
+            num_base_args = len(namedtuple_args) - 1
+            starred_typedef = starred_typedef or "_coconut.typing.Any"
+            field_types = field_types[:-1] + ["_coconut.typing.Tuple[" + starred_typedef + ", ...]"]
+            tuple_types = [always_wrap(field_type, duplicate=False) for field_type in field_types[:-1]]
+            starred_type = always_wrap(starred_typedef, duplicate=False)
+            if not tuple_types:
+                tuple_types = [starred_type, "..."]
+            elif self.use_mypy_types:
+                # (MyPy rejects indexing a tuple of the other fields followed by the elements past the other fields,
+                #  so it sees a tuple of any number of any of them instead)
+                tuple_types = ["_coconut.typing.Union[" + ", ".join(tuple_types + [starred_type]) + "]", "..."]
+            else:
+                tuple_types.append("_coconut.typing.Unpack[_coconut.typing.Tuple[" + starred_type + ", ...]]")
+            new_arg_types = field_types[:-1] + [starred_typedef]
+        new_arg_names = namedtuple_args[:num_base_args] + ["*" + argname for argname in namedtuple_args[num_base_args:]]
+        if use_annotations:
+            new_args = ", ".join(argname + ": " + always_wrap(arg_type) for argname, arg_type in zip(new_arg_names, new_arg_types))
+        else:
+            new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln)
         out = [
-            "class ", class_name, "(_coconut.typing.Tuple[",
-            ", ".join(self.wrap_typedef(field_type, for_py_typedef=False, always_wrap=True) for field_type in field_types),
-            "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
+            "class ", class_name, "(_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
             openindent,
-            "__match_args__ = ", tuple_str_of(namedtuple_args, add_quotes=True), "\n",
+            # (as at runtime, a starred field can't be matched positionally by a class pattern)
+            "__match_args__ = ", tuple_str_of(namedtuple_args[:num_base_args], add_quotes=True), "\n",
             # (the bodies are never run, and are written such that there's nothing in them for type checkers to reject
             #  when they get the type of a field wrong, as some do for recursive types that another module uses first)
             "def __new__(", new_cls, ", ", new_args, "):\n",
@@ -7226,7 +7259,7 @@ if not TYPE_CHECKING:
             property_body = "raise _coconut.NotImplementedError()"
             type_ignore = self.data_field_type_ignore(argname)
             if use_annotations:
-                property_def += " -> " + self.wrap_typedef(field_type, for_py_typedef=False, duplicate=True, always_wrap=True) + ":" + type_ignore
+                property_def += " -> " + always_wrap(field_type) + ":" + type_ignore
             elif self.use_mypy_types:
                 # (MyPy only applies an ignore comment on a function's first line, whether ours or
                 #  one from the data line, to the function's type comment if that's on the next line)
@@ -7236,7 +7269,7 @@ if not TYPE_CHECKING:
                 #  number if it's the function's first line, which then has no room for the ignore comment, so the type is
                 #  left for them to infer from the tuple's)
                 property_def += ":" + type_ignore
-                property_body = "return self[" + str(i) + "]"
+                property_body = "return self[" + str(i) + (":" if i >= num_base_args else "") + "]"
             else:
                 property_def += ":" + self.wrap_type_comment(field_type, is_return=True)
             out += [
