@@ -869,7 +869,7 @@ NT.__match_args__ = _coconut.property(lambda self: self._fields)
             if_ge="import copyreg",
             indent=1,
         ),
-        reversed_py2_next=pycondition(
+        py2_next=pycondition(
             (3,),
             if_lt="next = __next__",
             indent=1,

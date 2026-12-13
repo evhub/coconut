@@ -148,6 +148,52 @@ def thread_safety_test() -> bool:
         assert run_in_threads(_ => doubled |> tuple) == [tuple(range(0, 200, 2))] * NUM_THREADS
         assert calls.count == 100
 
+    # next() on a parallel map takes results from the pool, just as iterating over it does, rather than calling the function
+    # itself on one item at a time: with ordered=False, whichever result is ready first comes first
+    main_thread = threading.current_thread()
+    release_first = threading.Event()
+    def unless_first(x):
+        if x == 0:
+            assert release_first.wait(60), "next() waited for the first item of an unordered stream"
+        return (x, threading.current_thread() is main_thread)
+    release_second = threading.Event()
+    def unless_second(x):
+        if x == 1:
+            assert release_second.wait(60), "next() waited for the second item of a stream"
+        return (x, threading.current_thread() is main_thread)
+    with thread_map.multiple_sequential_calls(max_workers=2):
+        unordered_stream = thread_map(unless_first, [0, 1], ordered=False, stream=True)
+        assert next(unordered_stream) == (1, False)
+        release_first.set()
+        assert next(unordered_stream) == (0, False)
+        assert_raises(-> next(unordered_stream), StopIteration)
+        assert next(unordered_stream, None) is None
+        assert unordered_stream |> sorted == [(0, False), (1, False)]
+        # (and with stream=True, results come as soon as they're ready, in order unless ordered=False)
+        ordered_stream = thread_map(unless_second, [0, 1], stream=True)
+        assert next(ordered_stream) == (0, False)
+        release_second.set()
+        assert next(ordered_stream) == (1, False)
+        assert next(ordered_stream, None) is None
+    # (without stream=True, the first next() runs the whole map, in the pool, and only once)
+    calls.count = 0
+    doubled = thread_map(double, range(100))
+    assert run_in_threads(_ => next(doubled)) |> set == set(range(0, 2 * NUM_THREADS, 2))
+    assert calls.count == 100
+    assert doubled |> list == list(range(0, 200, 2))
+    assert next(doubled) == 2 * NUM_THREADS
+    assert calls.count == 100
+    in_main_thread = thread_map(_ => threading.current_thread() is main_thread, [None] * 2)
+    assert next(in_main_thread) is False
+    # (and many threads can take results from the same stream, once the thread that's in the block has started it)
+    with thread_map.multiple_sequential_calls():
+        for stream_map in (thread_map$(stream=True), thread_map$(stream=True, ordered=False), thread_map$(stream=True, chunksize=7)):
+            shared_stream = stream_map(double, range(1 + 25 * NUM_THREADS))
+            taken: list = [next(shared_stream)]
+            run_in_threads(_ => taken.extend([next(shared_stream) for _ in range(25)]))
+            assert sorted(taken) == list(range(0, 2 + 50 * NUM_THREADS, 2))
+            assert next(shared_stream, None) is None
+
     # reiterables also fully support counting, finding, reversing, and indexing into iterators
     reit = reiterable(x for x in range(5))
     assert reit.count(1) == 1 and reit.index(3) == 3 and 4 in reit

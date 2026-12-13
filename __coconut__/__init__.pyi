@@ -408,6 +408,13 @@ class _coconut_base_parallel_map(map[_T]):
     def to_stream(self) -> _t.Iterator[_T]:
         """Stream the map operation, yielding results one at a time."""
         ...
+    def __next__(self) -> _T:
+        """Take the next result from a separate iteration over the map, which has the same order and options as any other.
+
+        Without stream=True, the first call runs the whole map (which is only ever run once). With stream=True, the first call
+        inside of a multiple_sequential_calls block starts a stream, each call gives that stream's next result as soon as it
+        is available (whichever finishes first if ordered=False), and the stream ends with the block."""
+        ...
 
 class process_map(_coconut_base_parallel_map[_T]):
     """Multi-process implementation of map. Requires arguments to be pickleable.

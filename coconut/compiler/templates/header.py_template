@@ -1426,7 +1426,7 @@ class reversed(_coconut_has_iter):
                 if next_iter is None:
                     next_iter = self.next_iter = _coconut.iter(_coconut.reversed(self.iter))
         return _coconut.next(next_iter)
-{reversed_py2_next}    def __getitem__(self, index):
+{py2_next}    def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
             return _coconut_iter_getitem(self.iter, _coconut.slice(-(index.start + 1) if index.start is not None else None, -(index.stop + 1) if index.stop is not None else None, -(index.step if index.step is not None else 1)))
         return _coconut_iter_getitem(self.iter, -(index + 1))
@@ -1701,7 +1701,7 @@ class _coconut_parallel_map_func_wrapper(_coconut_baseclass):
         finally:
             assert self.map_cls._get_pool_stack().pop() is None, "internal process_map/thread_map error {report_this_text}"
 class _coconut_serial_pool(_coconut_baseclass):{COMMENT.stands_in_for_a_process_or_thread_pool_where_there_are_no_processes_or_threads}
-    __slots__ = ("_coconut_streamed",)
+    __slots__ = ("_coconut_streamed", "_coconut_shut_down")
     def imap(self, func, iterable, chunksize=1):
         return _coconut.map(func, iterable)
     imap_unordered = imap
@@ -1709,7 +1709,7 @@ class _coconut_serial_pool(_coconut_baseclass):{COMMENT.stands_in_for_a_process_
         pass
     close = join = terminate
 class _coconut_base_parallel_map(map):
-    __slots__ = ("result", "chunksize", "strict", "stream", "ordered", "lock")
+    __slots__ = ("result", "chunksize", "strict", "stream", "ordered", "lock", "next_iter")
     @classmethod
     def _get_pool_stack(cls):
         return cls._threadlocal_ns.__dict__.setdefault("pool_stack", [None])
@@ -1725,6 +1725,7 @@ class _coconut_base_parallel_map(map):
         self = _coconut.super(_coconut_base_parallel_map, cls).__new__(cls, function, *iterables)
         self.lock = _coconut.threading.RLock()
         self.result = None
+        self.next_iter = None
         self.chunksize = kwargs.pop("chunksize", 1)
         self.strict = kwargs.pop("strict", False)
         self.stream = kwargs.pop("stream", False)
@@ -1743,9 +1744,11 @@ class _coconut_base_parallel_map(map):
         try:
             yield
         except:
+            pool._coconut_shut_down = True
             pool.terminate()
             raise
         else:
+            pool._coconut_shut_down = True{COMMENT.tells_next_that_a_stream_from_this_pool_will_never_give_anything_more}
             # (once all of a pool's work is done, its workers are left to exit on their own, so they can clean up first (e.g. so that coverage.py can save which lines they ran), but a stream might not have been used up, so pools that streamed are terminated)
             if _coconut.getattr(pool, "_coconut_streamed", False):
                 pool.terminate()
@@ -1806,7 +1809,14 @@ class _coconut_base_parallel_map(map):
             return self.to_stream()
         else:
             return _coconut.iter(self.to_tuple()){COMMENT.have_to_to_tuple_so_finishes_before_return_else_cant_manage_context}
-    # (these all read both func and iters, which to_tuple changes, so they need the lock)
+    def __next__(self):{COMMENT.must_be_defined_since_the_next_inherited_from_pythons_map_would_call_the_function_in_the_calling_thread_in_input_order}
+        # (next takes items from its own iterator over the map, one thread at a time, since a pool's iterators can't be shared between threads; when streaming, that iterator only lasts as long as the pool it streams from, since waiting for more from a pool that has shut down would never return)
+        with self.lock:
+            next_iter = self.next_iter
+            if next_iter is None or _coconut.getattr(next_iter[1], "_coconut_shut_down", False):
+                next_iter = self.next_iter = (_coconut.iter(self), self._get_pool_stack()[-1] if self.stream else None)
+            return _coconut.next(next_iter[0])
+{py2_next}    # (these all read both func and iters, which to_tuple changes, so they need the lock)
     def __getitem__(self, index):
         with self.lock:
             return _coconut.super(_coconut_base_parallel_map, self).__getitem__(index)

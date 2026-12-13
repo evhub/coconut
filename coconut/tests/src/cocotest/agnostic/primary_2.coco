@@ -21,6 +21,10 @@ def fib_step((a, b)) = (a, (b, a + b))
 def count_up_to_3(n: int?) -> (int; int)? = (0, 1) if n is None else None if n > 3 else (n, n + 1)
 def count_from_none(n: int?) -> int = 0 if n is None else n + 1
 def scale_add(x: int, y: int) -> int = 10 * x + y
+calls_in_this_process: list = []
+def record_call_in_this_process(x):
+    calls_in_this_process.append(x)
+    return x
 
 # module-level (and thus pickleable) data types whose __new__ doesn't just take their fields
 data StarFields(int(x), *ys)
@@ -1260,6 +1264,15 @@ def primary_test_2_part_4() -> bool:
             assert no_pool_thread_map(serial_double, (5, 6)) |> tuple == (10, 12)
             assert no_pool_thread_map(abs, [-1, -2], stream=True) |> list == [1, 2]
             assert no_pool_thread_map(abs, [-1, -2], ordered=False) |> sorted == [1, 2]
+            serial_stream = no_pool_thread_map(abs, [-1, -2], stream=True, ordered=False)
+            assert next(serial_stream) == 1
+        assert_raises(-> next(serial_stream), RuntimeError)
+        del serial_calls[:]
+        serial_next = no_pool_process_map(serial_double, [1, 2])
+        assert next(serial_next) == 2
+        assert serial_calls == [1, 2]
+        assert next(serial_next) == 4 and next(serial_next, None) is None and serial_next |> list == [2, 4]
+        assert serial_calls == [1, 2]
     finally:
         sys.platform = real_platform
     if real_platform not in ("emscripten", "wasi"):
@@ -1509,6 +1522,54 @@ def primary_test_2_part_5() -> bool:
     assert_raises(-> starmap(scale_add, arg_pairs, bad_kwarg=1), TypeError)  # type: ignore
     assert map.using_processes is process_map and map.using_threads is thread_map
     assert map.using_threads(scale_add, [1, 3], [2, 4]) |> list == [12, 34]
+
+    # next() on a parallel map takes its results from the pool, in the same order and with the same options as iterating over it
+    for map_func in (process_map, thread_map):
+        lazy_next = map_func(scale_add$(1), [1, 2, 3])
+        gen_next = map_func(abs, (x for x in [-1, -2]))
+        unordered_next = map_func(abs, [-1, -2, -3], ordered=False)
+        with map_func.multiple_sequential_calls(max_workers=2):
+            assert next(lazy_next) == 11
+            assert next(lazy_next) == 12
+            assert lazy_next.result == (11, 12, 13) == tuple(lazy_next)
+            assert 13 in lazy_next
+            assert next(lazy_next) == 13
+            assert_raises(-> next(lazy_next), StopIteration)
+            assert next(lazy_next, None) is None
+            assert next(gen_next) == 1
+            assert list(gen_next) == [1, 2]
+            assert [next(unordered_next), next(unordered_next), next(unordered_next)] |> sorted == [1, 2, 3] == list(unordered_next) |> sorted
+            assert next(unordered_next, None) is None
+            stream_next = map_func(abs, [-1, -2, -3], stream=True, chunksize=2)
+            assert next(stream_next) == 1
+            assert list(stream_next) == [1, 2, 3]
+            assert next(stream_next) == 2
+            unordered_stream = map_func(abs, [-1, -2, -3], stream=True, ordered=False)
+            assert [next(unordered_stream), next(unordered_stream), next(unordered_stream)] |> sorted == [1, 2, 3]
+            assert next(unordered_stream, None) is None
+            strict_stream = map_func(scale_add, [1, 2], [3], stream=True, strict=True)
+            assert next(strict_stream) == 13
+            assert_raises(-> next(strict_stream), ValueError)
+        # (copies and pickles have their own next())
+        assert next(copy(lazy_next)) == 11 == next(pickle.loads(pickle.dumps(lazy_next)))
+        # (a stream ends with its multiple_sequential_calls block, after which next() needs a new block, where it starts a new stream)
+        assert_raises(-> next(stream_next), RuntimeError, err_has="cannot stream outside of")
+        assert_raises(-> next(map_func(abs, [-1], stream=True)), RuntimeError, err_has="cannot stream outside of")
+        with map_func.multiple_sequential_calls(max_workers=2):
+            assert next(stream_next) == 1
+            assert next(stream_next) == 2
+            with map_func.multiple_sequential_calls(max_workers=1):
+                assert next(stream_next) == 3
+            assert next(stream_next, None) is None
+    with thread_map.multiple_sequential_calls():
+        star_stream = starmap.using_threads(scale_add, arg_pairs, stream=True)
+        assert next(star_stream) == 12
+        assert next(star_stream) == 34
+    # (and never calls the function itself)
+    del calls_in_this_process[:]
+    assert next(process_map(record_call_in_this_process, [1, 2])) == 1
+    if sys.platform not in ("emscripten", "wasi"):
+        assert calls_in_this_process == []
 
     # chained exponentiation, which groups right to left (and used to be a parse error)
     two, three = 2, 3
