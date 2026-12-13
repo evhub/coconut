@@ -2617,27 +2617,27 @@ class windowsof(_coconut_has_iter):
     index = _coconut_iter_index
 _coconut_batched = _coconut.getattr(_coconut.itertools, "batched", None)
 class groupsof(_coconut_has_iter):
-    """groupsof(n, iterable) splits iterable into groups of size n.
+    """groupsof(size, iterable) splits iterable into groups (tuples) of the given size.
 
-    If the length of the iterable is not divisible by n, the last group will be of size < n.
-    """
-    __slots__ = ("group_size", "fillvalue")
-    def __new__(cls, n, iterable, fillvalue=_coconut_sentinel):
+    If the length of the iterable is not divisible by size, the last group will be shorter.
+    If that is not the desired behavior, fillvalue can be passed and will be used to pad the last group."""
+    __slots__ = ("size", "fillvalue")
+    def __new__(cls, size, iterable, fillvalue=_coconut_sentinel):
         self = _coconut.super({_coconut_}groupsof, cls).__new__(cls, iterable)
-        self.group_size = _coconut.operator.index(n)
-        if self.group_size < 1:
-            raise _coconut.ValueError("groupsof: group size must be >= 1; not %r" % (self.group_size,))
+        self.size = _coconut.operator.index(size)
+        if self.size < 1:
+            raise _coconut.ValueError("groupsof: size must be >= 1; not %r" % (self.size,))
         self.fillvalue = fillvalue
         return self
     def __iter__(self):
         if self.fillvalue is not _coconut_sentinel:
-            return _coconut.zip_longest(*[_coconut.iter(self.iter)] * self.group_size, fillvalue=self.fillvalue)
+            return _coconut.zip_longest(*[_coconut.iter(self.iter)] * self.size, fillvalue=self.fillvalue)
         if _coconut_batched is not None:
-            return _coconut_batched(self.iter, self.group_size)
+            return _coconut_batched(self.iter, self.size)
         return self._iter_groups()
     def _iter_groups(self):
         missing = _coconut.object()
-        for group in _coconut.zip_longest(*[_coconut.iter(self.iter)] * self.group_size, fillvalue=missing):
+        for group in _coconut.zip_longest(*[_coconut.iter(self.iter)] * self.size, fillvalue=missing):
             if group[-1] is missing:
                 group_len = _coconut.len(group) - 1
                 while group[group_len - 1] is missing:
@@ -2649,7 +2649,7 @@ class groupsof(_coconut_has_iter):
         iter_len = _coconut_get_len(self.iter)
         if iter_len is None:
             raise _coconut_no_len_error(self)
-        return (iter_len + self.group_size - 1) // self.group_size
+        return (iter_len + self.size - 1) // self.size
     def __getitem__(self, index):
         self_len = _coconut_get_len(self)
         if self_len is None:
@@ -2661,10 +2661,10 @@ class groupsof(_coconut_has_iter):
             index += self_len
         if not 0 <= index < self_len:
             raise _coconut.IndexError("groupsof index out of range")
-        start = index * self.group_size
-        group = _coconut.tuple(_coconut_iter_getitem(self.get_new_iter(), _coconut.slice(start, start + self.group_size)))
-        if self.fillvalue is not _coconut_sentinel and _coconut.len(group) < self.group_size:
-            group += (self.fillvalue,) * (self.group_size - _coconut.len(group))
+        start = index * self.size
+        group = _coconut.tuple(_coconut_iter_getitem(self.get_new_iter(), _coconut.slice(start, start + self.size)))
+        if self.fillvalue is not _coconut_sentinel and _coconut.len(group) < self.size:
+            group += (self.fillvalue,) * (self.size - _coconut.len(group))
         return group
     def __reversed__(self):
         if _coconut_get_len(self) is None:
@@ -2674,11 +2674,11 @@ class groupsof(_coconut_has_iter):
     count = _coconut_iter_count
     index = _coconut_iter_index
     def __repr__(self):
-        return "groupsof(" + _coconut.repr(self.group_size) + ", " + _coconut.repr(self.iter) + (", fillvalue=" + _coconut.repr(self.fillvalue) if self.fillvalue is not _coconut_sentinel else "") + ")"
+        return "groupsof(" + _coconut.repr(self.size) + ", " + _coconut.repr(self.iter) + (", fillvalue=" + _coconut.repr(self.fillvalue) if self.fillvalue is not _coconut_sentinel else "") + ")"
     def __reduce__(self):
-        return (self.__class__, (self.group_size, self.iter, self.fillvalue))
+        return (self.__class__, (self.size, self.iter, self.fillvalue))
     def __copy__(self):
-        return self.__class__(self.group_size, self.get_new_iter(), self.fillvalue)
+        return self.__class__(self.size, self.get_new_iter(), self.fillvalue)
 class recursive_generator(_coconut_base_callable):
     """Decorator that memoizes a generator (or any function that returns an iterator).
     Particularly useful for recursive generators, which may require recursive_generator to function properly."""

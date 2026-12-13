@@ -907,22 +907,22 @@ class unfold(_t.Iterable[_Tco]):
 
 
 class groupsof(_coconut_has_iter[_t.Tuple[_Tco, ...]]):
-    """groupsof(n, iterable) splits iterable into groups of size n.
+    """groupsof(size, iterable) splits iterable into groups (tuples) of the given size.
 
-    If the length of the iterable is not divisible by n, the last group will be of size < n.
-    """
-    group_size: int
+    If the length of the iterable is not divisible by size, the last group will be shorter.
+    If that is not the desired behavior, fillvalue can be passed and will be used to pad the last group."""
+    size: int
     fillvalue: _t.Any
     @_t.overload
     def __new__(
         cls,
-        n: _SupportsIndex,
+        size: _SupportsIndex,
         iterable: _t.Iterable[_Tco],
     ) -> groupsof[_Tco]: ...
     @_t.overload
     def __new__(
         cls,
-        n: _SupportsIndex,
+        size: _SupportsIndex,
         iterable: _t.Iterable[_T],
         fillvalue: _S,
     ) -> groupsof[_t.Union[_T, _S]]: ...

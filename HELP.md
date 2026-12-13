@@ -1213,7 +1213,7 @@ range(1, 6) |> groupsof$(2) |> list |> print  # [(1, 2), (3, 4), (5,)]
 [[1, 2], [3], [4, 5]] |> flatten |> list |> print  # [1, 2, 3, 4, 5]
 cartesian_product("ab", [1, 2]) |> list |> print  # [('a', 1), ('a', 2), ('b', 1), ('b', 2)]
 ```
-`scan` is like `reduce`, except that it gives you every intermediate result (here, running totals) rather than just the last one. `windowsof(n, ...)` slides a window of size `n` along its input, while `groupsof(n, ...)` splits it into chunks of size `n`. `flatten` removes one level of nesting, and `cartesian_product` gives you every combination of its inputs' elements, replacing nested `for` loops.
+`scan` is like `reduce`, except that it gives you every intermediate result (here, running totals) rather than just the last one. `windowsof(size, ...)` slides a window of the given size along its input, while `groupsof(size, ...)` splits it into chunks of that size. `flatten` removes one level of nesting, and `cartesian_product` gives you every combination of its inputs' elements, replacing nested `for` loops.
 
 All of these are lazy, so they work even on infinite iterators. For example, here are all the running totals of `1, 2, 3, ...` that are less than 20, using the infinite iterator `count(1)` and `takewhile`:
 ```coconut

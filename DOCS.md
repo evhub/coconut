@@ -5535,9 +5535,9 @@ for i in range(len(array)):
 
 #### `groupsof`
 
-**groupsof**(_n_, _iterable_, _fillvalue_=`...`)
+**groupsof**(_size_, _iterable_, _fillvalue_=`...`)
 
-Coconut provides the `groupsof` built-in to split an iterable into groups of a specific length. Specifically, `groupsof(n, iterable)` will split `iterable` into tuples of length `n`, with only the last tuple potentially of size `< n` if the length of `iterable` is not divisible by `n`. If that is not the desired behavior, _fillvalue_ can be passed and will be used to pad the end of the last tuple to length `n`.
+Coconut provides the `groupsof` built-in to split an iterable into groups of a specific length. Specifically, `groupsof(size, iterable)` will split _iterable_ into tuples of length _size_, with only the last tuple potentially shorter than _size_ if the length of _iterable_ is not divisible by _size_. If that is not the desired behavior, _fillvalue_ can be passed and will be used to pad the end of the last tuple to length _size_.
 
 Additionally, `groupsof` supports `len`, indexing, slicing, and `reversed` when `iterable` supports `len`, and `in`, `.count()`, `.index()`, and the other [features of iterator built-ins](#features-of-iterator-built-ins) always.
 

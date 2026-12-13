@@ -331,6 +331,9 @@ def iterator_builtins_typing_test() -> bool:
         assert_type(g, groupsof[int])
         assert_type(iter(g), Iterator[Tuple[int, ...]])
         assert_type(groupsof(2, [1], fillvalue=None), groupsof[Optional[int]])
+        assert_type(groupsof(size=2, iterable=[1]), groupsof[int])
+        assert_type(g.size, int)
+        groupsof(n=2, iterable=[1])  # type: ignore[call-overload]
         assert_type(w, windowsof[str])
         assert_type(windowsof(2, [1], step=2), windowsof[int])
         assert_type(windowsof(2, [1], "x", 2), windowsof[Union[int, str]])

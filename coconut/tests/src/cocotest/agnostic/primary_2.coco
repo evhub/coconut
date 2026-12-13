@@ -216,6 +216,15 @@ def primary_test_2() -> bool:
     assert groupsof(2, "123", fillvalue="") |> map$("".join) |> list == ["12", "3"]
     assert groupsof(2, "123", fillvalue="") |> len == 2
     assert groupsof(2, "123", fillvalue="") |> repr == "groupsof(2, '123', fillvalue='')"
+    # (groupsof's first parameter is called size, the same as windowsof's)
+    assert groupsof(size=2, iterable="123") |> map$("".join) |> list == ["12", "3"]
+    assert groupsof(iterable="123", size=2, fillvalue="") |> len == 2
+    assert groupsof(2, "123").size == 2 == windowsof(2, "123").size
+    assert groupsof$(iterable="123")(2) |> list == [("1", "2"), ("3",)] == groupsof$(size=2, iterable="123")() |> list
+    assert_raises(-> groupsof(n=2, iterable="123"), TypeError)  # type: ignore
+    assert_raises(-> groupsof(2, "123", n=2), TypeError)  # type: ignore
+    assert_raises(-> groupsof(0, "123"), ValueError, err_has="groupsof: size must be >= 1")
+    assert_raises(-> windowsof(0, "123"), ValueError, err_has="windowsof: size must be >= 1")
     assert flip((,), 0)(1, 2) == (1, 2)
     assert flatten([1, 2, [3, 4]], 0) == [1, 2, [3, 4]]
     assert flatten([1, 2, [3, 4]], None) |> list == [1, 2, 3, 4]
