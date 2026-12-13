@@ -1440,7 +1440,10 @@ class Grammar(object):
         partialable_op = ~keyword("if") + (base_op_item | infix_op)
         partial_op_item_tokens = (
             # (the stored locations are used to check that the operand doesn't bind less tightly than the operator)
-            labeled_group(dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
+            # ('.$[' always starts an iterator indexing implicit partial, never a right partial of '$' given a list: otherwise
+            #  (.$[0]) would be both, and which one it was compiled as would depend on the order any_of tries its alternatives
+            #  in, which changes with what's been parsed before; it's also what lets one start a left partial, as in (.$[0] ..> .))
+            labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
             | labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
         )
         partial_op_item = Forward()
@@ -1594,7 +1597,9 @@ class Grammar(object):
             | tokenlist(Group(call_item), comma)
         )
         methodcaller_args = (
-            methodcaller_call_args
+            # (arguments have to go up to the closing parenthesis that always comes next, since otherwise the start of a
+            #  left partial or update section, as in .m(1 + .) or .m(.x = 1), would be taken for all of the arguments)
+            methodcaller_call_args + FollowedBy(rparen)
             | op_item
         )
 

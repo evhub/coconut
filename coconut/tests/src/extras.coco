@@ -3008,6 +3008,54 @@ def f[T](x):
     ):
         assert not implicit_partial_warnings(not_operand_section), not_operand_section
 
+    # '.$[' always starts an iterator indexing implicit partial, never a section of '$' that's given a list, whatever has been
+    # parsed before (the parser tries the alternatives that have matched the most first, so if both of them could match,
+    # which one did would depend on what else had been compiled in the same process)
+    def last_compiled_line(code) = parse(code).strip().splitlines()[-1]
+    for _ in range(4):
+        assert "_coconut_complex_partial(_coconut_partial, {1: g}, 2, ())" in last_compiled_line("g = 1\nf = (. $ g)")
+        assert "_coconut_complex_partial(_coconut_partial, {1: (0)}, 2, ())" in last_compiled_line("f = (.$(0))")
+        for iter_index_partial in (
+            "f = (.$[0])",
+            "f = (. $ [0])",
+            "g = 1\nf = (.$[0])(g)",
+            "g = 1\nf = g |> (.$[0])",
+            "g = 1\nf = (.$[0] ..> g)",
+            "g = 1\nf = map((.$[1:]), g)",
+        ):
+            iter_index_compiled = last_compiled_line(iter_index_partial)
+            assert "_coconut_iter_getitem" in iter_index_compiled, (iter_index_partial, iter_index_compiled)
+            assert "_coconut_complex_partial" not in iter_index_compiled, (iter_index_partial, iter_index_compiled)
+    # (which is also what lets one be the operand of a left section)
+    for iter_index_section, section_func in (
+        ("f = (.$[0] ..> .)", "_coconut_lambda_partial(_coconut_forward_compose, "),
+        ("f = (.$[] ..> .)", "_coconut_partial(_coconut_forward_compose, _coconut_iter_getitem)"),
+        ("f = (.$[1:] |> .)", "_coconut_lambda_partial(_coconut_pipe, "),
+        ("g = 1\nf = map$(.$[0] ..> .)", "_coconut_lambda_partial(_coconut_forward_compose, "),
+    ):
+        iter_index_compiled = last_compiled_line(iter_index_section)
+        assert section_func in iter_index_compiled, (iter_index_section, iter_index_compiled)
+        assert "_coconut_iter_getitem" in iter_index_compiled, (iter_index_section, iter_index_compiled)
+
+    # a left section or update section can be the argument of an implicit partial method call, like it can of any other call
+    for method_call, method_call_compiled in (
+        ("f = .m(1 + .)", '_coconut.operator.methodcaller("m", _coconut_left_section(_coconut.operator.add, 1))'),
+        ("f = .m(1 +\n    .)", '_coconut.operator.methodcaller("m", _coconut_left_section(_coconut.operator.add, 1))'),
+        ("g = 1\nf = .m(g ..> .)", '_coconut.operator.methodcaller("m", _coconut_partial(_coconut_forward_compose, g))'),
+        ("g = 1\nf = .m(1 `g` .)", '_coconut.operator.methodcaller("m", _coconut_partial(g, 1))'),
+        ("f = .m(.x = 1)", '_coconut.operator.methodcaller("m", _coconut_updater((("x",), "=", 1)))'),
+        ("f = .m(.[0] += 1)", '_coconut.operator.methodcaller("m", _coconut_updater((([0],), "+=", 1)))'),
+        ("g = 1\nf = g |> .m(1 + .)", "(g).m(_coconut_left_section(_coconut.operator.add, 1))"),
+        ("g = 1\nf = g |> .m(.x = 1)", '(g).m(_coconut_updater((("x",), "=", 1)))'),
+        # (as could already be a right section or an operator function)
+        ("f = .m(. + 1)", '_coconut.operator.methodcaller("m", '),
+        ("f = .m(+)", '_coconut.operator.methodcaller("m", _coconut.operator.add)'),
+        # (and a keyword argument is still a keyword argument)
+        ("f = .m(x = 1)", '_coconut.operator.methodcaller("m", x=1)'),
+    ):
+        assert method_call_compiled in last_compiled_line(method_call), (method_call, last_compiled_line(method_call))
+    assert_raises(-> parse("f = .m(1 + ., 2)"), CoconutParseError)
+
     # pipes into calls of built-ins with too few arguments, like xs |> map(f), which call what the call returns
     def pipe_into_call_warnings(code) =
         with collect_warnings() as collected:
