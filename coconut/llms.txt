@@ -259,6 +259,8 @@ pt = (x=1, y=2)                                       # anonymous namedtuple, fo
 assert pt.x == 1 and pt == (1, 2)
 ```
 
+`data` and `case data` statements take decorators like classes do. Decorators before a `case data` line are applied to the sum type itself (the base class of its variants) before the variants are defined, so the variants inherit from the result but the decorators don't see them; decorators before a `case` line are applied to that variant.
+
 ## Pattern matching
 
 ```coconut

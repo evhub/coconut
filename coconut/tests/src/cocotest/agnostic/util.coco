@@ -2463,6 +2463,54 @@ class ShapeNamer:
         case(self, Square(_)) = "square"
         case(self, Rect(_, _)) = "rect"
 
+# decorated case data (the decorators are applied to the base class, before the variants are defined)
+case_data_log: list[tuple[str, str, int]] = []
+
+def log_case_data(tag: str):
+    def logger[C <: type](cls: C) -> C:
+        case_data_log.append((tag, cls.__name__, len(cls.__subclasses__())))
+        return cls
+    return logger
+
+@log_case_data("outer")
+@log_case_data("inner")
+case data Tagged[T]:
+    """A possibly tagged value."""
+    @log_case_data("variant")
+    case Tag(tag: str, value: T)
+    case Untagged(value: T):
+        def get(self) -> T = self.value
+
+    def describe(self) -> str = type(self).__name__.lower()
+
+def tagged_value(t: Tagged[int]) -> int:
+    match t:
+        case Tag(_, v):
+            return v
+        case Untagged(v):
+            return v
+    raise TypeError(t)
+
+class CaseDataHolder:
+    registry: list[type] = []
+
+    @classmethod
+    def register[C <: type](cls, registered: C) -> C:
+        cls.registry.append(registered)
+        return registered
+
+    @log_case_data("in class")
+    case data Held:
+        case HeldInt(x: int)
+        @log_case_data("in class variant")
+        @(log_case_data("in class variant 2"))
+        case HeldNothing()
+
+@CaseDataHolder.register
+case data Registered from CaseDataHolder:
+    case RegisteredInt(x: int)
+    case RegisteredNothing()
+
 
 # match expressions
 

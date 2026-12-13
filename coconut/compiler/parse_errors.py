@@ -3699,13 +3699,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         return ("the last line of an assignment function ('def f(...) =') must be an expression", False)
                     break
 
-    # decorators that aren't followed by a function or class
+    # decorators that aren't followed by a function, class, or data type (including a 'case data' or one of its cases)
     #  (last, since, e.g., a misspelled 'def' after a decorator has a better explanation)
     #  (wherever on the line after it the parser stops, as in 'addpattern(f)' for '@addpattern(f)')
     if True:
         prev = next(previous_lines(original, endpoint), None)
         if prev is not None and strip_line(prev[1]).startswith("@") and not re.match(
-            r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|yield)[ \t]+)*def\b|class\b|data\b)",
+            r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|yield)[ \t]+)*def\b|class\b|(?:(?:match|case)[ \t]+)?data\b)",
             strip_line(full_line) if line_end > endpoint else "",
         ):
             prev_start, prev_line = prev

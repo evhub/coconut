@@ -514,6 +514,14 @@ duplicate data field 'x' (line 1)
         ("@f\nx = 1", "a decorator has to come right before a 'def' or 'class' (line 1)"),
         ("class A:\n    @property\n    x = 1", "a decorator has to come right before a 'def' or 'class' (line 2)"),
         ("@f\n", "a decorator has to come right before a 'def' or 'class'"),
+        # (a case data can be decorated, but not a match statement, including one that starts with 'case')
+        ("@f\ncase x:\n    match 1:\n        pass", "a decorator has to come right before a 'def' or 'class' (line 1)"),
+        ("@f\nmatch x:\n    case 1:\n        pass", "a decorator has to come right before a 'def' or 'class' (line 1)"),
+        ("case data Shape:\n    @f\n    x = 1\n    case Circle(r)", "a decorator has to come right before a 'def' or 'class' (line 2)"),
+        # (and errors in a decorated case data are the same as in an undecorated one)
+        ("@f\ncase data:\n    case A()", "expected a name after 'data' (line 2)"),
+        ("@f\ncase data Shape\n    case Circle(r)", "expected ':' after 'case data Shape' (line 2)"),
+        ("@f\ncase data Shape:\n    @g\n    case Circle(r float)", "expected ':' before the type annotation of 'r' (line 4)"),
         # (errors about a line after a decorator point at that line, not the decorator)
         ("@f\ndeff g(): pass", "did you mean 'def'? (line 2)"),
         ("@f\nfunction g(x):\n    return x", "use 'def' instead of 'function' (line 2)"),
@@ -2788,6 +2796,23 @@ line 6''')
     assert "Shape = Circle | Square" in parse("case data Shape:\n    case Circle(r)\n    case Square(s)\n", "lenient")
     assert_raises(-> parse("case data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="at least one case")
     assert_raises(-> parse("case data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has="written as 'case <name>(<fields>)', not 'data <name>(<fields>)'")
+    # decorators on a case data apply to its base class, as they would to a class that other classes then inherit from:
+    #  once it has its name, and before its variants, which inherit from whatever the decorators return, are defined
+    #  (while decorators on a case apply to that variant)
+    undecorated_case_data = parse("case data Shape:\n    case Circle(r)\n    case Square(s)\n", "lenient")
+    assert "class _coconut_case_data_Shape(_coconut.case_data):\n    __slots__ = ()\n_coconut_case_data_Shape.__name__ = _coconut_case_data_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_case_data, undecorated_case_data
+    assert "case_data_named" not in undecorated_case_data
+    decorated_case_data = parse("@ident\n@ident(ident)\ncase data Shape:\n    @ident\n    case Circle(r)\n    case Square(s)\n", "lenient")
+    assert "@ident\n@ident(ident)\n@_coconut.case_data_named(_coconut_py_str('Shape'))\nclass _coconut_case_data_Shape(_coconut.case_data):\n    __slots__ = ()\n@ident\nclass Circle(" in decorated_case_data, decorated_case_data
+    assert "_coconut_case_data_Shape.__name__" not in decorated_case_data
+    assert "\nclass Square(" in decorated_case_data and "@ident\nclass Square(" not in decorated_case_data
+    assert decorated_case_data.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_case_data_Shape"), decorated_case_data
+    assert undecorated_case_data.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_case_data_Shape"), undecorated_case_data
+    # (decorators that aren't just a name or a call are assigned to a variable first below 3.9)
+    complex_decorated_case_data = parse("@(ident if True else None)\ncase data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
+    assert "_coconut_decorator_0 = (ident if True else None)\n@_coconut_decorator_0\n@_coconut.case_data_named(_coconut_py_str('Opt'))\nclass _coconut_case_data_Opt(_coconut.case_data, _coconut.typing.Generic[" in complex_decorated_case_data, complex_decorated_case_data
+    assert_raises(-> parse("@deco\ncase data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="case data must have at least one case (line 2)")
+    assert_raises(-> parse("@deco\n@deco\ncase data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has="written as 'case <name>(<fields>)', not 'data <name>(<fields>)' (line 4)")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"
     assert "_coconut.match_must_handle_case_data(_coconut.case_data_leftover(" in parse(two_cases, "lenient")
@@ -2983,6 +3008,37 @@ line 6''')
         "z = 1  #5 (line in Coconut source)",
     ):
         assert expected in case_data_line_numbers_out, (expected, case_data_line_numbers_out)
+    # (a decorated case data's generated code goes with its case data line, rather than with its first decorator's,
+    #  as a decorated variant's goes with its case line)
+    setup(line_numbers=True, target="3.8")
+    decorated_case_data_line_numbers_out = parse("@ident\n# c\n\n@(ident)\ncase data T[X]:\n    @ident\n    case L(v: X)\n    case N()\n    y = 1\n\nz = 1\n", "lenient")
+    for expected in (
+        '_coconut_typevar_X_0 = _coconut.typing.TypeVar("_coconut_typevar_X_0", infer_variance=True)  #5 (line in Coconut source)',
+        "_coconut_decorator_0 = (ident)  #4 (line in Coconut source)",
+        "@ident  #1 (line in Coconut source)",
+        "@_coconut.case_data_named(_coconut_py_str('T'))  #5 (line in Coconut source)",
+        "class _coconut_case_data_T(_coconut.case_data, _coconut.typing.Generic[_coconut_typevar_X_0]):  #5 (line in Coconut source)",
+        "    __slots__ = ()  #5 (line in Coconut source)",
+        "    y = 1  #9 (line in Coconut source)",
+        "@ident  #6 (line in Coconut source)",
+        "_coconut_case_data_T[_coconut_typevar_X_0], _coconut.case_data_variant):  #7 (line in Coconut source)",
+        "    _coconut_is_data = True  #7 (line in Coconut source)",
+        "_coconut_case_data_T[_coconut_typevar_X_0], _coconut.case_data_variant):  #8 (line in Coconut source)",
+        "    T = _coconut.typing.Union[L[_coconut_typevar_X_0], N[_coconut_typevar_X_0]]  #5 (line in Coconut source)",
+        "    T = _coconut_case_data_T  #5 (line in Coconut source)",
+        "z = 1  #11 (line in Coconut source)",
+    ):
+        assert expected in decorated_case_data_line_numbers_out, (expected, decorated_case_data_line_numbers_out)
+    # (as does a data type's, even after a decorator that's assigned to a variable first, whose line has no line number)
+    decorated_data_line_numbers_out = parse("@ident\n@(ident)\ndata D(x)\nz = 1\n", "lenient")
+    for expected in (
+        "_coconut_decorator_0 = (ident)  #2 (line in Coconut source)",
+        "@ident  #1 (line in Coconut source)",
+        """class D(_coconut.collections.namedtuple("D", ('x',))):  #3 (line in Coconut source)""",
+        "    __slots__ = ()  #3 (line in Coconut source)",
+        "z = 1  #4 (line in Coconut source)",
+    ):
+        assert expected in decorated_data_line_numbers_out, (expected, decorated_data_line_numbers_out)
     setup(line_numbers=False, target="3.8")
 
     if sys.version_info >= (3,):
@@ -2993,6 +3049,16 @@ line 6''')
         exec(parse("class SingleConstraint[T: (int,)]: pass", "exec"), single_constraint_vars)
         single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
         assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
+        # the variants of a decorated case data inherit from what its decorators return, which is what its name is bound to
+        #  (this can't be in the main tests, since a decorator that returns a new class can't be typed as returning its argument)
+        replaced_case_data_vars: dict = {}
+        exec(parse("def replace(cls) = type(cls.__name__, (cls,), {'__slots__': (), 'replaced': True, 'seen': (cls.__name__, cls.__subclasses__())})\n@replace\ncase data Shape:\n    case Circle(r)\n    case Square(s)\n    def kind(self) = type(self).__name__\n", "exec"), replaced_case_data_vars)
+        replaced_Shape, replaced_Circle = replaced_case_data_vars["Shape"], replaced_case_data_vars["Circle"]
+        assert replaced_Shape.replaced and replaced_Shape.seen == ("Shape", []), replaced_Shape.seen
+        assert replaced_Circle.__mro__[3:5] == replaced_Shape.__mro__[:2] and replaced_Circle(1).replaced and replaced_Circle(1).kind() == "Circle", replaced_Circle.__mro__
+        assert isinstance(replaced_Circle(1), replaced_Shape) and replaced_Shape.__subclasses__() == [replaced_Circle, replaced_case_data_vars["Square"]]
+        # (so one that doesn't return a class is an error once the first variant is defined, as with any base class)
+        assert_raises(-> exec(parse("@(cls -> 1)\ncase data Shape:\n    case Circle(r)\n", "exec"), {}), TypeError)
         # compiled code (and the header, which is in the same namespace here) never looks up builtins by name
         #  (see also shadowed_builtins_test.coco)
         shadowed_vars: dict = {}

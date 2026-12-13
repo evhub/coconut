@@ -6784,15 +6784,17 @@ if not TYPE_CHECKING:
 
         At runtime, the sum type is a base class of all of its variants; for type checkers,
         it's the Union of its variants (which is what allows them to check exhaustiveness)."""
-        name, paramdefs, inherit, docstring, body = tokens
+        decorators, name, paramdefs, inherit, docstring, body = tokens
         base_name = case_data_base_prefix + name
+        # (with decorators, loc is at the first one, rather than at the case data line)
+        data_loc = self.get_data_loc(original, loc, decorators)
 
         # since the base class has to come before the variants, statements get reordered,
         #  so make sure the first line of each piece has the right line number
         def with_ln(code, item_loc):
             """Mark the first line of code with the line number of item_loc."""
             return self.mark_first_line_with_ln(code, lineno(item_loc, original))
-        endline = self.wrap_loc(original, loc) + "\n"
+        endline = self.wrap_loc(original, data_loc) + "\n"
 
         # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12)
         native_params = typevar_code = ""
@@ -6800,7 +6802,8 @@ if not TYPE_CHECKING:
             if self.target_info >= (3, 12):
                 native_params = "[" + ", ".join(paramdefs) + "]"
             else:
-                typevar_code = "".join(paramdefs)
+                # (which go with the case data line, rather than with the first decorator's line)
+                typevar_code = self.mark_lines_with_ln("".join(paramdefs), lineno(data_loc, original))
         param_args = self.get_type_param_args(paramdefs)
         params_subscript = "[" + ", ".join(param_args) + "]" if param_args else ""
 
@@ -6825,22 +6828,30 @@ if not TYPE_CHECKING:
                         data_stmt_match.start(1),
                         r"data\b",
                     )
-            raise CoconutDeferredSyntaxError("case data must have at least one case", loc)
+            raise CoconutDeferredSyntaxError("case data must have at least one case", data_loc)
         base_bases = ["_coconut.case_data"]
         if inherit:
             base_bases.append(inherit)
         if paramdefs and self.target_info < (3, 12):
             base_bases.append(self.get_generic_for_typevars())
-        out = [
-            typevar_code,
+        # the base class is defined under an internal name (see below), so it has to be given its real name
+        base_name_str = "_coconut_py_str(" + repr(name) + ")"
+        out = [typevar_code]
+        if decorators:
+            # decorators apply to the base class, as they would to a class with later subclasses: before the
+            #  variants are defined, such that they inherit from whatever the decorators return
+            #  (and after the base class has its real name, so that's the name the decorators see)
+            out += [decorators, "@_coconut.case_data_named(", base_name_str, ")", endline]
+        out += [
             "class ", base_name, native_params, "(", ", ".join(base_bases), "):", endline,
             openindent,
             docstring,
             "__slots__ = ()", endline,
         ] + shared_stmts + [
             closeindent,
-            base_name, ".__name__ = ", base_name, ".__qualname__ = _coconut_py_str(", repr(name), ")", endline,
         ]
+        if not decorators:
+            out += [base_name, ".__name__ = ", base_name, ".__qualname__ = ", base_name_str, endline]
         # the runtime sees the base class, which with --no-wrap must be defined before the variants, since
         #  their field types can refer to it, but otherwise is defined after them, since type checkers
         #  don't resolve references to the type checking definition properly after another definition
@@ -6852,16 +6863,18 @@ if not TYPE_CHECKING:
         # variants, which are data types inheriting from the base class
         variant_names = []
         for variant in variants:
-            variant_loc, variant_name, variant_args, variant_stmts = variant
+            variant_loc, variant_decorators, variant_name, variant_args, variant_stmts = variant
             variant_names.append(variant_name)
-            out.append(with_ln(self.make_datadef(original, int(variant_loc), [
-                "",
+            variant_def = self.make_datadef(original, int(variant_loc), [
+                variant_decorators,
                 variant_name,
                 paramdefs if self.target_info >= (3, 12) else (),
                 variant_args,
                 base_name + params_subscript + ", _coconut.case_data_variant",
                 variant_stmts,
-            ], generic_args=param_args), int(variant_loc)))
+            ], generic_args=param_args)
+            # (with decorators, every line before the data type's body already has its line number)
+            out.append(variant_def if variant_decorators else with_ln(variant_def, int(variant_loc)))
 
         # while the type checker sees the Union of the variants
         union_members = [variant_name + params_subscript for variant_name in variant_names]
@@ -7267,8 +7280,9 @@ else:
             out.append(", _coconut.object")
         out += [
             "):",
-            # (with decorators, the line after them is already the data line)
-            "" if decorators else self.wrap_line_number(data_ln),
+            # (even with decorators, since the line of a decorator that's assigned to a variable
+            #  first, as a decorator that isn't just a name or a call is below 3.9, has no line number)
+            self.wrap_line_number(data_ln),
             "\n",
             openindent,
         ]

@@ -2300,9 +2300,12 @@ _Can't be done without a series of method definitions for each data type. See th
 
 `case data` defines a sum type (also called a tagged union, sealed class, or enum with data): a type whose values are exactly the values of a fixed set of `data` types, called its variants. The syntax is
 ```
+[<decorators>]
 case data <name>[<type params>] [from <base class>]:
     [<docstring>]
+    [<decorators>]
     case <variant>(<args>) [: <body>]
+    [<decorators>]
     case <variant>(<args>) [: <body>]
     ...
     [<shared statements>]
@@ -2316,6 +2319,13 @@ That's what lets Coconut [check that matches on a `case data` type handle every 
 Type parameters given to the `case data` block (e.g. `case data Tree[T]:`) are shared by all the variants, which can use them in their fields and can refer to the sum type itself recursively (e.g. `case Node(left: Tree[T], right: Tree[T])`).
 
 Note that, since type checkers see `<name>` as a `Union` rather than a class, they will reject class-specific uses of it such as `<name>.__name__` (as well as `isinstance(x, <name>)` for sum types with type parameters, which some type checkers don't support), and that inside of shared methods, `self` has the type of the base class rather than the `Union` of the variants.
+
+Like `class` and `data` statements, `case data` statements can be decorated. Decorators before the `case data` line apply to `<name>`, the base class of the variants, exactly as decorators on a `class` statement do: they are called on the base class once it has been created (with its shared statements), the last decorator first, and `<name>` is bound to whatever they return. As with any decorated class that other classes later inherit from, this happens _before_ the variants are defined, which means that:
+
+- the variants inherit from the decorated class, such that a decorator that returns a different class changes what the variants inherit from (and `isinstance(x, <name>)` keeps working for them), while one that returns something that isn't a class makes defining the variants fail,
+- the decorators are not applied to the variants, and can't see them: when a decorator is called, `cls.__subclasses__()` is still empty. To do something with all of the variants, call a function on `<name>` after the block instead (which can then get them from `<name>.__subclasses__()`).
+
+To decorate an individual variant, put the decorators before its `case` line, as for a `data` statement. For type checkers, the decorators before the `case data` line are applied to the base class that the variants inherit from (which shared methods see as the type of `self`), not to the `Union` that `<name>` is.
 
 ##### Example
 

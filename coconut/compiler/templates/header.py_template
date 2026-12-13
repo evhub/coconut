@@ -182,6 +182,13 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         """Base class of all case data variants."""
         __slots__ = ()
     @staticmethod
+    def case_data_named(name):
+        """Decorator that gives the base class of a decorated case data type its name before its decorators see it."""
+        def set_name(cls):
+            cls.__name__ = cls.__qualname__ = name
+            return cls
+        return set_name
+    @staticmethod
     def match_must_be_total(unhandled):
         """Only ever used by type checkers, for exhaustiveness checking."""
     match_must_handle_case_data = case_data_leftover = match_unhandled = match_must_be_total

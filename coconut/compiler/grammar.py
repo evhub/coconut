@@ -3443,10 +3443,17 @@ class Grammar(object):
 
         # case data blocks define a sum type whose variants are data types inheriting from it
         case_data_variant = Forward()
-        case_data_variant_ref = keyword("case").suppress() + classname + data_args + data_suite
+        case_data_variant_ref = (
+            Optional(decorators, default="")
+            + keyword("case").suppress()
+            + classname
+            + data_args
+            + data_suite
+        )
         case_datadef = Forward()
         case_datadef_ref = (
-            keyword("case").suppress()
+            Optional(decorators, default="")
+            + keyword("case").suppress()
             + keyword("data").suppress()
             + classname
             + Optional(type_params, default=())

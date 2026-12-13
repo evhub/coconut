@@ -1250,6 +1250,22 @@ def suite_test_part_4() -> bool:
     assert shape_kind(Rect(1, 2)) == "polygon" == shape_kind(Square(1), True)
     assert ShapeNamer().name(Rect(1, 2)) == "rect"
     assert pickle_round_trip(BinNode(BinLeaf(1), BinLeaf(2))) == BinNode(BinLeaf(1), BinLeaf(2))
+    assert case_data_log == [
+        ("inner", "Tagged", 0),
+        ("outer", "Tagged", 0),
+        ("variant", "Tag", 0),
+        ("in class", "Held", 0),
+        ("in class variant 2", "HeldNothing", 0),
+        ("in class variant", "HeldNothing", 0),
+    ]
+    assert Tagged.__name__ == "Tagged" and Tagged.__doc__ == "A possibly tagged value."  # type: ignore
+    assert Tagged.__subclasses__() == [Tag, Untagged]  # type: ignore
+    assert Tag("a", 1) `isinstance` Tagged and Untagged(1) `isinstance` Tagged  # type: ignore
+    assert Tag("a", 1).describe() == "tag" and Untagged(1).describe() == "untagged" and Untagged(1).get() == 1
+    assert tagged_value(Tag("a", 1)) == 1 == tagged_value(Untagged(1))
+    assert CaseDataHolder.HeldInt(1) `isinstance` CaseDataHolder.Held and CaseDataHolder.HeldNothing() `isinstance` CaseDataHolder.Held
+    assert len(CaseDataHolder.registry) == 1 and RegisteredInt(1) `isinstance` CaseDataHolder.registry[0]
+    assert RegisteredInt(1) `isinstance` Registered and RegisteredNothing() `isinstance` CaseDataHolder
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6

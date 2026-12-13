@@ -3,7 +3,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: MyPy stub file for __coconut__._coconut.
 """
@@ -139,6 +139,9 @@ class case_data:
     """Base class of the base classes of all case data types."""
 class case_data_variant:
     """Base class of all case data variants."""
+_T_case_data = _t.TypeVar("_T_case_data", bound=_t.Type[case_data])
+def case_data_named(name: str) -> _t.Callable[[_T_case_data], _T_case_data]:
+    """Decorator that gives the base class of a decorated case data type its name before its decorators see it."""
 
 # type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
 #  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops
