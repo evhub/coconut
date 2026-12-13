@@ -297,6 +297,7 @@ from coconut.compiler.util import (
     same_line,
     is_same_bracket_level,
     has_nested_async_comp,
+    async_or_await_regex,
     split_def_annotations,
     get_annotation_names,
     add_stmt_to_end_of_block,
@@ -776,6 +777,7 @@ class Compiler(Grammar, CompilerSettings):
         # but always overwrite temp_vars_by_key since they store locs that will be invalidated
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
+        self.lambda_setnames = defaultdict(set)
         # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
         #  and of imports in class bodies, which make class attributes)
         self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
@@ -1003,58 +1005,73 @@ class Compiler(Grammar, CompilerSettings):
         )
 
         # handle parsing_context for expr_setnames
-        #  (we need include_in_packrat_context here because some parses will be in an expr_setname context and some won't)
+        #  (we need include_in_packrat_context here because some parses will be in an expr_setname context and some won't,
+        #  and packrat_nesting_group because what's inside can depend on all of the expr_setname contexts it's in, e.g. a
+        #  statement lambda, which closes over the variables of all the lambdas and comprehensions around it)
         cls.expr_lambdef <<= manage(
             cls.expr_lambdef_ref,
             cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
         cls.lambdef_no_cond <<= manage(
             cls.lambdef_no_cond_ref,
             cls.method("has_expr_setname_manage", is_lambda=True),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
         cls.match_comp_expr <<= manage(
             cls.match_comp_expr_ref,
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
         cls.normal_comp_expr <<= handle_and_manage(
             cls.normal_comp_expr_ref,
             cls.method("normal_comp_expr_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
         cls.normal_dict_comp <<= handle_and_manage(
             cls.normal_dict_comp_ref,
             cls.method("normal_dict_comp_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
         cls.match_dict_comp <<= handle_and_manage(
             cls.match_dict_comp_ref,
             cls.method("normal_dict_comp_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
         cls.unpack_dict_comp <<= handle_and_manage(
             cls.unpack_dict_comp_ref,
             cls.method("unpack_dict_comp_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
         cls.unpack_comp_expr <<= handle_and_manage(
             cls.unpack_comp_expr_ref,
             cls.method("unpack_comp_expr_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
         )
 
         # handle parsing_context for where assignment expressions can't go
         #  (so that None-aware operators know when they can't use them)
         cls.comp_it_item <<= manage(
             cls.comp_it_item_ref,
-            cls.method("no_assignment_expr_manage"),
+            cls.method("comp_it_item_manage"),
+            include_in_packrat_context=True,
+        )
+        cls.lambda_param_default <<= manage(
+            cls.lambda_param_default_ref,
+            cls.method("lambda_param_default_manage"),
             include_in_packrat_context=True,
         )
         cls.unpack_comp_item <<= manage(
@@ -7083,6 +7100,10 @@ raise {raise_from_var}
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
         if self.target_info >= (3, 9):
             return "{" + key + ": " + val + " " + comp + "}"
+        elif async_or_await_regex.search(key + " " + val + " " + comp):
+            # an asynchronous comprehension written as a generator expression would be an asynchronous
+            #  generator, which dict can't iterate over, so we have to convert a real dict comprehension
+            return "_coconut_mk_dict({" + key + ": " + val + " " + comp + "})"
         else:
             return "_coconut_mk_dict(_coconut.iter(((" + key + "), (" + val + ")) " + comp + "))"
 
@@ -7592,7 +7613,8 @@ def {name}({match_func_paramdef}):
                 )
             self.add_code_before[name] = funcdef_code
 
-        runtime = self.handle_expr_scope_closure(name, loc)
+        # (statement lambdas are parsed in their own function parsing context; see func_manage)
+        runtime = self.handle_expr_scope_closure(name, loc, in_class_body=self.current_parsing_context("func", {}).get("in_class_body", False))
         # (in a call, the lambda has to be right there for type checkers to give its parameters types from the call)
         if type_checking_lambda is not None and is_call_arg:
             return "(" + type_checking_lambda + " if TYPE_CHECKING else " + runtime + ")"
@@ -7777,11 +7799,26 @@ def {name}({match_func_paramdef}):
         """Build a pattern-matching comprehension for clause
         (#887, which ad4mf06 first worked on in #901).
 
-        Compiles [match] for <pattern> in <iterable> into
-            for <item> in <iterable> for (<bound names>,) in (<match func>(<item>),)
+        Compiles [async] [match] for <pattern> in <iterable> into
+            [async] for <item> in <iterable> for (<bound names>,) in (<match func>(<item>),)
         such that the names bound by the pattern become normal comprehension
         variables usable in the result and in any subsequent clauses."""
-        (matches, iterable), rest = tokens
+        clause, rest = tokens
+        if len(clause) == 3:
+            async_kwd, matches, iterable = clause
+            self.internal_assert(async_kwd == "async", original, loc, "invalid async match comprehension tokens", tokens)
+            if self.target_info < (3, 6):
+                return self.raise_or_wrap_error(
+                    CoconutTargetError,
+                    "found Python 3.6 async comprehension",
+                    original,
+                    loc,
+                    target="36",
+                )
+            for_kwd = "async for "
+        else:
+            matches, iterable = clause
+            for_kwd = "for "
 
         func_name = self.get_temp_var("match_comp", loc)
         item_var = self.get_temp_var("match_comp_item", loc)
@@ -7840,7 +7877,7 @@ def {func_name}({item_var}):
             func_ref = func_name
         self.add_code_before[func_name] = func_code
 
-        out = "for " + item_var + " in " + iterable + " for " + unpack + " in (" + func_ref + "(" + item_var + "),)"
+        out = for_kwd + item_var + " in " + iterable + " for " + unpack + " in (" + func_ref + "(" + item_var + "),)"
         if rest:
             out += " " + rest
         return out
@@ -8002,37 +8039,77 @@ def {builder_name}({builder_params}):
                 parent_context = parent_context["parent"]
         return parent_setnames
 
-    def handle_expr_scope_closure(self, name, loc):
-        """Extracts the definition of a name to a separate function that closes on all local expr setnames."""
-        expr_setname_context = self.current_parsing_context("expr_setnames")
-        if expr_setname_context is None:
+    def handle_expr_scope_closure(self, name, loc, in_class_body=False):
+        """Extracts the definition of a name to a separate function that closes on the values that
+        all the variables of the enclosing lambdas and comprehensions have where it's defined."""
+        # the enclosing lambdas and comprehensions whose variables can be seen from here (the first iterable
+        #  of a comprehension and the defaults of a lambda's parameters are evaluated outside of it)
+        contexts = []
+        context = self.current_parsing_context("expr_setnames")
+        while context is not None:
+            if not context["outside"]:
+                contexts.append(context)
+            context = context["parent"]
+        if not contexts:
             return name
-        else:
-            builder_name = self.get_temp_var("lambda_builder", loc)
-            parent_setnames = self.get_parent_expr_setnames()
 
-            def stmt_lambdef_callback():
-                expr_setnames = parent_setnames | expr_setname_context["new_names"]
-                expr_setnames_str = ", ".join(sorted(expr_setnames) + ["**_coconut_other_locals"])
-                # the actual code for the function will automatically be added by add_code_before for name
-                builder_code = handle_indentation("""
-def {builder_name}({expr_setnames_str}):
-    del _coconut_other_locals
-    return {name}
-                """).format(
-                    builder_name=builder_name,
-                    expr_setnames_str=expr_setnames_str,
-                    name=name,
-                )
-                self.add_code_before[builder_name] = builder_code
+        builder_name = self.get_temp_var("lambda_builder", loc)
+        locals_var = self.get_temp_var("lambda_locals", loc)
+        refs_var = self.get_temp_var("lambda_refs", loc)
 
-            expr_setname_context["callbacks"].append(stmt_lambdef_callback)
-            if parent_setnames:
-                # use _coconut.dict to ensure it supports |
-                builder_args = "**(_coconut.dict(" + ", ".join(name + '=' + name for name in sorted(parent_setnames)) + ") | _coconut.locals())"
+        # we only know all of the enclosing lambdas' and comprehensions' variables once they're done being parsed
+        def stmt_lambdef_callback():
+            # this can be parsed more than once, and the last attempt at parsing it isn't necessarily the one that's
+            #  used (e.g. it might have failed before getting to the for clauses), so we use the names bound by all
+            #  the enclosing contexts that any attempt at parsing this has seen
+            all_setnames = self.lambda_setnames[builder_name]
+            for setnames_context in contexts:
+                all_setnames |= setnames_context["new_names"]
+            names = sorted(all_setnames)
+            # that can include names that aren't actually variables of the enclosing lambdas and comprehensions
+            #  (e.g. the 'Pair' in 'for Pair(a, b) in', from trying to parse it as a normal for target), which is
+            #  why names that aren't local where the function is defined are looked up from there instead; names
+            #  that aren't bound yet there (e.g. the variables of later for clauses) are left unbound, just as they
+            #  are there (the actual code for the function will automatically be added by add_code_before for name)
+            # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
+            #  the builder globally (and look it up via globals() since type checkers don't understand that)
+            if in_class_body:
+                builder_ref = "_coconut.globals()[" + repr(builder_name) + "]"
             else:
-                builder_args = "**_coconut.locals()"
-            return builder_name + "(" + builder_args + ")"
+                builder_ref = builder_name
+            builder_code = "".join(
+                ["global " + builder_name + "\n" if in_class_body else ""]
+                + ["def " + builder_name + "(" + (locals_var + ", " + refs_var if names else "") + "):\n" + openindent]
+                + ([
+                    # (type checkers just see all of the variables as Any, without looking at the builder's
+                    #  arguments, which they'd otherwise see as those of a method in a class body)
+                    "if TYPE_CHECKING:\n" + openindent,
+                    " = ".join(names) + " = _coconut.typing.cast(_coconut.typing.Any, None)\n" + closeindent,
+                    "else:\n" + openindent,
+                ] + [
+                    "try: " + setname + " = " + locals_var + "[" + repr(setname) + "] if " + repr(setname) + " in " + locals_var
+                    + " else " + refs_var + "()[" + str(i) + "]()\n"
+                    + "except _coconut.NameError: pass\n"
+                    for i, setname in enumerate(names)
+                ] + [closeindent] if names else [])
+                + ["return " + name + closeindent]
+            )
+            self.add_code_before[builder_name] = builder_code
+            # locals() only has the variables of the enclosing lambdas and comprehensions that the code where
+            #  it's called refers to, so we refer to all of them in the lambda used to look up non-local names
+            #  (which type checkers can't be shown, since they object to the names that aren't bound yet)
+            self.add_code_before_replacements[builder_name] = (
+                builder_ref + "("
+                + (
+                    "_coconut.locals(), None if TYPE_CHECKING else (lambda: ("
+                    + "".join("lambda: " + setname + ", " for setname in names)
+                    + "))" if names else ""
+                )
+                + ")"
+            )
+
+        contexts[-1]["callbacks"].append(stmt_lambdef_callback)
+        return builder_name
 
     def decoratable_funcdef_stmt_handle(self, original, loc, tokens, is_async=False, is_stmt_lambda=False):
         """Wrap the given function for later processing."""
@@ -9661,6 +9738,7 @@ else:
                         "in_class_body": in_class_body,
                         "in_function": in_function,
                         "is_async": is_async,
+                        "is_stmt_lambda": is_stmt_lambda,
                     },
                     "expr_scope": "function",
                 }):
@@ -9686,9 +9764,45 @@ else:
                 "new_names": set(),
                 "callbacks": [],
                 "loc": loc,
+                # whether what's being parsed is evaluated outside of the lambda or comprehension (see outside_expr_scope_manage)
+                "outside": 0,
+                "first_iterable_loc": None,
             },
             "expr_scope": "lambda" if is_lambda else "comprehension",
         }):
+            yield
+
+    @contextmanager
+    def outside_expr_scope_manage(self, expr_setnames_context):
+        """Mark what's parsed inside as evaluated outside of the given lambda or comprehension, such
+        that it can't see that lambda or comprehension's variables (if expr_setnames_context is not None)."""
+        if expr_setnames_context is None:
+            yield
+        else:
+            expr_setnames_context["outside"] += 1
+            try:
+                yield
+            finally:
+                expr_setnames_context["outside"] -= 1
+
+    @contextmanager
+    def comp_it_item_manage(self, original, loc, item):
+        """Manage comprehension iterables, which can't contain assignment expressions, and the first of
+        which is evaluated outside of the comprehension."""
+        expr_setnames_context = self.current_parsing_context("expr_setnames")
+        is_first = False
+        if expr_setnames_context is not None:
+            if expr_setnames_context["first_iterable_loc"] is None:
+                expr_setnames_context["first_iterable_loc"] = loc
+            is_first = expr_setnames_context["first_iterable_loc"] == loc
+        with self.no_assignment_expr_manage(original, loc, item):
+            with self.outside_expr_scope_manage(expr_setnames_context if is_first else None):
+                yield
+
+    @contextmanager
+    def lambda_param_default_manage(self, original, loc, item):
+        """Manage the defaults of a lambda's parameters, which are evaluated outside of the lambda."""
+        with self.outside_expr_scope_manage(self.current_parsing_context("expr_setnames")):
             yield
 
     @contextmanager
@@ -10020,7 +10134,8 @@ else:
             parent_scope = scope
             while parent_scope["parent"] is not None:
                 parent_scope = parent_scope["parent"]
-            parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln))
+            in_stmt_lambda = any(func_context["is_stmt_lambda"] for func_context in self.parsing_context["func"])
+            parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln, in_stmt_lambda))
 
         # only mark as final after all checks pass
         if is_final:
@@ -10169,7 +10284,7 @@ else:
         with self.add_to_parsing_context({"typedef": {}}):
             yield
 
-    def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln):
+    def check_undefined_name(self, original, loc, name, scope, expr_setnames_context, outer_ln, in_stmt_lambda=False):
         """Run a deferred check for name being undefined in the scope chain.
 
         We need outer_ln=self.outer_ln to be put in the partial so we know what
@@ -10201,7 +10316,10 @@ else:
         #  brackets are replaced)
         #  (excluding the reference's own loc, since speculative parses, e.g. as
         #  lambda parameters, can record bindings there)
-        if expr_setnames_context is not None and any(
+        #  (the same goes for names referenced inside a statement lambda, which gets
+        #  processed as soon as it's parsed, even in a failed parse attempt before the
+        #  context of the comprehension that it's in exists)
+        if (expr_setnames_context is not None or in_stmt_lambda) and any(
             assign_loc != loc and "\n" not in original[min(loc, assign_loc):max(loc, assign_loc)]
             for assign_loc in self.name_info[name]["expr_assigned"]
         ):

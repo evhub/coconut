@@ -1425,12 +1425,14 @@ class Wrap(ParseElementEnhance):
     """PyParsing token that wraps the given item in the given context manager."""
     global_instance_counter = 0
     inside = False
+    nesting_depths = defaultdict(int)
 
-    def __init__(self, item, wrapper, greedy=False, include_in_packrat_context=True):
+    def __init__(self, item, wrapper, greedy=False, include_in_packrat_context=True, packrat_nesting_group=None):
         super(Wrap, self).__init__(item)
         self.wrapper = wrapper
         self.greedy = greedy
         self.include_in_packrat_context = SUPPORTS_PACKRAT_CONTEXT and include_in_packrat_context
+        self.packrat_nesting_group = packrat_nesting_group
         self.identifier = Wrap.global_instance_counter
         Wrap.global_instance_counter += 1
 
@@ -1443,11 +1445,24 @@ class Wrap(ParseElementEnhance):
         """Context manager that edits the packrat_context.
 
         Required to allow the packrat cache to distinguish between wrapped
-        and unwrapped parses. Only supported natively on cPyparsing."""
+        and unwrapped parses. Only supported natively on cPyparsing.
+
+        If the wrapper is in a packrat_nesting_group, parses are also distinguished
+        by how many of the wrappers in that group they're inside of and which ones
+        (in order), which is needed when what a wrapped parse produces depends on
+        all the wrappers around it, not just on whether there are any (e.g. a
+        statement lambda in a comprehension that's in another comprehension, which
+        would otherwise reuse what it was parsed as when only the inner comprehension
+        had been found)."""
         was_inside, self.inside = self.inside, True
         if self.include_in_packrat_context:
+            if self.packrat_nesting_group is None:
+                identifier = self.identifier
+            else:
+                Wrap.nesting_depths[self.packrat_nesting_group] += 1
+                identifier = (self.identifier, Wrap.nesting_depths[self.packrat_nesting_group])
             old_packrat_context = ParserElement.packrat_context
-            new_packrat_context = old_packrat_context | frozenset((self.identifier,))
+            new_packrat_context = old_packrat_context | frozenset((identifier,))
             ParserElement.packrat_context = new_packrat_context
         try:
             yield
@@ -1455,6 +1470,8 @@ class Wrap(ParseElementEnhance):
             if self.include_in_packrat_context:
                 internal_assert(ParserElement.packrat_context == new_packrat_context, "invalid popped Wrap identifier", self.identifier)
                 ParserElement.packrat_context = old_packrat_context
+                if self.packrat_nesting_group is not None:
+                    Wrap.nesting_depths[self.packrat_nesting_group] -= 1
             self.inside = was_inside
 
     @override
@@ -1487,12 +1504,14 @@ class Wrap(ParseElementEnhance):
         return self.wrapped_name
 
 
-def manage(item, manager, include_in_packrat_context, greedy=True):
+def manage(item, manager, include_in_packrat_context, greedy=True, packrat_nesting_group=None):
     """Attach a manager to the given parse item.
 
     include_in_packrat_context should be True if the manager changes whether a parse can succeed and False otherwise.
+    packrat_nesting_group should be given if what a parse inside produces depends on all the managers in that group
+    that it's inside of (see Wrap.wrapped_context).
     """
-    return Wrap(item, manager, include_in_packrat_context=include_in_packrat_context, greedy=greedy)
+    return Wrap(item, manager, include_in_packrat_context=include_in_packrat_context, greedy=greedy, packrat_nesting_group=packrat_nesting_group)
 
 
 def handle_and_manage(item, handler, manager, **kwargs):
@@ -2589,6 +2608,7 @@ def sub_all(inputstr, regexes, replacements):
 
 
 comp_clause_regex = re.compile(r"\b(async\s+for|for|in|if)\b")
+async_or_await_regex = re.compile(r"\b(?:async|await)\b")
 
 
 def has_nested_async_comp(elem, comp):

@@ -2569,7 +2569,7 @@ If the last `statement` (not followed by a semicolon) in a statement lambda is a
 
 Statement lambdas also support implicit lambda syntax such that `def => _` is equivalent to `def (_=None) => _` as well as explicitly marking them as pattern-matching such that `match def (x) => x` will be a pattern-matching function.
 
-Additionally, statement lambdas have slightly different scoping rules than normal lambdas. When a statement lambda is inside of an expression with an expression-local variable, such as a normal lambda or comprehension, the statement lambda will capture the value of the variable at the time that the statement lambda is defined (rather than a reference to the overall namespace as with normal lambdas). As a result, while `[=> y for y in range(2)] |> map$(call) |> list` is `[1, 1]`, `[def => y for y in range(2)] |> map$(call) |> list` is `[0, 1]`. Note that this only works for expression-local variables: to copy the entire namespace at the time of function definition, use [`copyclosure`](#copyclosure-functions) (which can be used with statement lambdas).
+Additionally, statement lambdas have slightly different scoping rules than normal lambdas. When a statement lambda is inside of an expression with an expression-local variable, such as a normal lambda or comprehension, the statement lambda will capture the value of the variable at the time that the statement lambda is defined (rather than a reference to the overall namespace as with normal lambdas). As a result, while `[=> y for y in range(2)] |> map$(call) |> list` is `[1, 1]`, `[def => y for y in range(2)] |> map$(call) |> list` is `[0, 1]`. This applies to the variables of all the lambdas and comprehensions that the statement lambda is inside of, though since it only captures the values that they have when it is defined, a statement lambda can't use a comprehension variable that is only bound later (e.g. by a subsequent `for` clause). Note that this only works for expression-local variables: to copy the entire namespace at the time of function definition, use [`copyclosure`](#copyclosure-functions) (which can be used with statement lambdas).
 
 Note that statement lambdas have a lower precedence than normal lambdas and thus capture things like trailing commas. To avoid confusion, statement lambdas should always be wrapped in their own set of parentheses.
 
@@ -3083,9 +3083,11 @@ which is equivalent to
 [(def (<pattern>) => <expr>)(item) for item in <iterable>]
 ```
 
-The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, and generator comprehensions. If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
+The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, and generator comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
 
 Pattern-matching `for` clauses can also be freely mixed with normal `for` and `if` clauses in any order, as in `[a + i for Pair(a, b) in pairs if a > 0 for i in range(b)]`, with the variables bound by the pattern available in the result expression and in all subsequent clauses. Note that a `for` clause is only treated as a pattern-matching `for` clause if it uses the `match` keyword (`match for <pattern> in <iterable>`) or its target isn't a valid Python assignment target. Additionally, patterns cannot reference variables bound by earlier clauses in the same comprehension.
+
+Pattern-matching can also be used in the `async for` clauses of asynchronous comprehensions, as in `[a + b async for Pair(a, b) in aiter_pairs()]`, with both `async match for` and `match async for` allowed as explicit syntaxes, just as in [`async for` loops](#match-for).
 
 ##### Example
 

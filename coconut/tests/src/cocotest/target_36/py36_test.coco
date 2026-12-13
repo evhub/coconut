@@ -151,6 +151,65 @@ async def agen_pats_test():
     return True
 
 
+data MatchCompPoint(x, y)
+
+async def match_comp_points():
+    yield MatchCompPoint(1, 2)
+    yield MatchCompPoint(3, 4)
+
+async def match_comp_pairs():
+    yield (1, [2, 3])
+    yield (4, [5])
+
+async def match_comp_dicts():
+    yield (0, [{"a": 1}])
+    yield (1, [{"b": 2}])
+
+async def async_match_comp_test():
+    # pattern-matching for clauses can be async in all kinds of comprehensions
+    assert [x async for MatchCompPoint(x, _) in match_comp_points()] == [1, 3]
+    assert [x + y async match for MatchCompPoint(x, y) in match_comp_points()] == [3, 7]
+    assert [y match async for MatchCompPoint(_, y) in match_comp_points()] == [2, 4]
+    assert {y async for MatchCompPoint(_, y) in match_comp_points()} == {2, 4}
+    assert {x: y async for MatchCompPoint(x, y) in match_comp_points()} == {1: 2, 3: 4}
+    gen = (p.x async for MatchCompPoint(_, _) as p in match_comp_points())
+    assert [x async for x in gen] == [1, 3]
+    assert [(a, b) async for (a, [b] + _) in match_comp_pairs()] == [(1, 2), (4, 5)]
+    assert [(a, b) async for (a, [b] + _) in match_comp_pairs() if a > 1] == [(4, 5)]
+    assert [(a, b) async for (a, [_] + bs) in match_comp_pairs() for b in bs] == [(1, 3)]
+    assert [
+        (x, a)
+        async for MatchCompPoint(x, _) in match_comp_points()
+        async for (a, [_] + _) in match_comp_pairs()
+    ] == [(1, 1), (1, 4), (3, 1), (3, 4)]
+    assert [(x, a) for (x, [_]) in [(0, [0])] async for (a, [_] + _) in match_comp_pairs()] == [(0, 1), (0, 4)]
+    try:
+        [x async for MatchCompPoint(x, 2) in match_comp_points()]
+    except MatchError as err:
+        assert err.value == MatchCompPoint(3, 4)
+    else:
+        assert False
+    class HasMatchComp:
+        async def meth(self) = [x async for MatchCompPoint(x, _) in match_comp_points()]
+    assert await HasMatchComp().meth() == [1, 3]
+
+    # async dict comprehensions
+    async def aident(x) = x
+    assert {a: bs async for a, bs in match_comp_pairs()} == {1: [2, 3], 4: [5]}
+    assert {a: bs async for a, bs in match_comp_pairs()} | {6: []} == {1: [2, 3], 4: [5], 6: []}
+    assert {k: await aident(k) for k in range(3)} == {0: 0, 1: 1, 2: 2}
+    assert {k: k for k in range(3) if await aident(k)} == {1: 1, 2: 2}
+    assert {await aident(k): k for k in range(2)} == {0: 0, 1: 1}
+    assert {**d async for (_, [d]) in match_comp_dicts()} == {"a": 1, "b": 2}
+    assert {**d async for (_, [dict(d)]) in match_comp_dicts()} == {"a": 1, "b": 2}
+    assert [*xs async for (_, [_] + xs) in match_comp_pairs()] == [3]
+
+    # async statement lambdas in comprehensions
+    assert [await f() for f in [async def => y for y in range(2)]] == [0, 1]
+    assert [await f() async for (y, _) in match_comp_pairs() for f in [async def => await aident(y)]] == [1, 4]
+    return True
+
+
 async def methodcaller_await_test():
     async def comma() -> str = ","
     # (a lambda can't contain await, so type checkers don't see this section as one)
@@ -234,6 +293,7 @@ def py36_test() -> bool:
     loop.run_until_complete(atest())
     assert loop.run_until_complete(pep828_test())
     assert loop.run_until_complete(agen_pats_test())
+    assert loop.run_until_complete(async_match_comp_test())
     assert loop.run_until_complete(methodcaller_await_test())
 
     loop.close()

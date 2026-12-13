@@ -1172,6 +1172,16 @@ def primary_test_2_part_4() -> bool:
     assert list(*xs for xs in unpack_xss) == [1, 2, 3]
     assert [*(x, -x) for x in range(3) if x] == [1, -1, 2, -2]
     assert {**ud for ud in [{"a": 1}, {"b": 2}, {"a": 3}]} == {"a": 3, "b": 2}
+    # (with pattern-matching for clauses)
+    unpack_pairs = [RepEq(1, [2, 3]), RepEq(4, [5])]
+    assert [*xs for RepEq(_, xs) in unpack_pairs] == [2, 3, 5] == [*xs match for RepEq(_, xs) in unpack_pairs]
+    assert {*xs for RepEq(_, xs) in unpack_pairs} == {2, 3, 5}
+    assert list(*xs for RepEq(_, xs) in unpack_pairs) == [2, 3, 5]
+    assert [*xs for RepEq(a, xs) in unpack_pairs if a > 1 for _ in range(2)] == [5, 5]
+    assert [*xs for p in unpack_pairs for RepEq(_, xs) in [p]] == [2, 3, 5]
+    assert [*(x, y) for RepEq(x, [y] + _) in unpack_pairs] == [1, 2, 4, 5]
+    assert {**ud for RepEq(_, ud) in [RepEq(1, {"a": 1}), RepEq(2, {"b": 2, "a": 3})]} == {"a": 3, "b": 2}
+    assert_raises(-> [*xs for RepEq(1, xs) in unpack_pairs], MatchError)
 
     # unary + in literal patterns (Python 3.15)
     match +1 in 1:
@@ -2151,5 +2161,52 @@ cd' == b"abcd"
     assert (.+1) |> (3 |> .) == 4 == ident(3 |> .)((.+1))
     assert (.*2) |> ((.+1) ..> .) |> call$(?, 3) == 8 == ident((.+1) ..> .)((.*2))(3)
     assert 3 |> (.+1) |> (.*2) == 8 == ((.+1) ..> (.*2))(3) == (3 |> (.+1)) * 2
+
+    # statement lambdas capture the values that the variables of all the lambdas and comprehensions
+    #  around them have where they're defined
+    assert [x for x in (def (y) => y)([1, 2])] == [1, 2]
+    assert {k: v for k, v in (def => [(1, 2)])()} == {1: 2}
+    assert list(x for x in (def (y) => y)([1, 2])) == [1, 2]
+    assert [(x, y, z) for x in [1] for y in (def (a) => [a])(x) for z in [3]] == [(1, 1, 3)]
+    assert [x for x in [1, 2] if (def => x > 1)() for y in [0]] == [2]
+    assert ((x, y=(def => 5)()) => x + y)(1) == 6
+    assert [[(def => x)() for y in [1]] for x in [1, 2]] == [[1], [2]]
+    assert [[(def => (x, y))() for y in [1]] for x in [1, 2]] == [[(1, 1)], [(2, 1)]]
+    assert [f() for f in [(def => x) for x in [1, 2]]] == [1, 2]
+    assert [f() for f in (def => y for y in range(3))] == [0, 1, 2]
+    assert sorted(f() for f in {def => y for y in range(3)}) == [0, 1, 2]
+    assert {k: f() for k, f in {y: (def => y) for y in range(3)}.items()} == {0: 0, 1: 1, 2: 2}
+    assert [f() for f in [def => (x, y) for x in range(2) for y in range(2)]] == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    assert [g() for g in [h for x in range(2) for h in [def => (x, y) for y in range(2)]]] == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    assert [f() for f in (x => [def => (x, y) for y in range(2)])(5)] == [(5, 0), (5, 1)]
+    assert (x => y => (def => (x, y))())(1)(2) == (1, 2)
+    assert (x => [(def => x + y)() for y in (def => [x])()])(1) == [2]
+    assert [[z for z in (def => [x])()] for x in [1, 2]] == [[1], [2]]
+    assert [w for x in [1, 2] for w in [z for z in (def => [x])()]] == [1, 2]
+    assert [f(10) for f in [def (z) => z + y for y in range(2)]] == [10, 11]
+    assert [f() for f in [def => t = y * 2; t + 1 for y in range(3)]] == [1, 3, 5]
+    assert [f((1, 2)) for f in [def ((a, b)) => a + b + y for y in range(2)]] == [3, 4]
+    assert [f() for f in [def => a + b for (a, [b]) in [(1, [2]), (3, [4])]]] == [3, 7]
+    assert [[x matches (==y) for y in [1, 2]] for x in [1, 2]] == [[True, False], [False, True]]
+    # (the first iterable of a comprehension is evaluated outside of it)
+    stmt_lambda_var = 7
+    assert [stmt_lambda_var for stmt_lambda_var in (def => [stmt_lambda_var, stmt_lambda_var + 1])()] == [7, 8]
+    # (names in patterns that aren't variables of the comprehension still refer to what they did before)
+    assert [(def => (Expected, a))() for Expected(a) in [Expected(1)]] == [(Expected, 1)]
+    assert [(def => (int, a))() for int(a) in [1, 2]] == [(int, 1), (int, 2)]
+    # (the variables of later for clauses aren't bound yet)
+    try:
+        [f() for x in [1] for f in [def => later_clause_var] for later_clause_var in [2]]  # NOQA
+    except NameError:
+        pass
+    else:
+        assert False
+    class StmtLambdasInComps:
+        fs = [def => y for y in range(2)]
+        gs = [def => y for y in (def => [5])()]
+        h = x => [def => (x, y) for y in range(2)]
+    assert [f() for f in StmtLambdasInComps.fs] == [0, 1]
+    assert [f() for f in StmtLambdasInComps.gs] == [5]
+    assert [f() for f in StmtLambdasInComps.__dict__["h"](4)] == [(4, 0), (4, 1)]
 
     return True

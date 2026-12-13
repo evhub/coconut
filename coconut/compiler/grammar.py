@@ -1349,7 +1349,7 @@ class Grammar(object):
         # PEP 798 dict unpacking in dict comprehensions
         unpack_comp_item = Forward()
         unpack_comp_item_ref = expr
-        unpack_dict_comp_ref = dubstar.suppress() + unpack_comp_item + comp_for
+        unpack_dict_comp_ref = dubstar.suppress() + unpack_comp_item + (comp_for | match_comp_for)
         dict_comp = lbrace.suppress() + (
             normal_dict_comp
             | match_dict_comp
@@ -1487,6 +1487,8 @@ class Grammar(object):
         # defaults for parameters (as opposed to keyword arguments in calls), which --pure checks
         param_default = Forward()
         param_default_ref = default
+        lambda_param_default = Forward()
+        lambda_param_default_ref = param_default
         unsafe_typedef_default_ref = setname + colon.suppress() + typedef_test + Optional(param_default)
         typedef_default_ref = unsafe_typedef_default_ref + arg_comma
         tfpdef = condense(setname + arg_comma) | typedef
@@ -1532,7 +1534,7 @@ class Grammar(object):
                 ZeroOrMore(
                     condense(
                         # everything here must end with setarg_comma
-                        expr_setname + Optional(param_default) + setarg_comma
+                        expr_setname + Optional(lambda_param_default) + setarg_comma
                         | (star | dubstar) + expr_setname + setarg_comma
                         | star_sep_setarg
                         | slash_sep_setarg
@@ -2363,7 +2365,11 @@ class Grammar(object):
         # pattern-matching for clauses only get used if the target isn't a valid assignment target
         comp_iter <<= any_of(comp_for, comp_if) | match_comp_for
         match_comp_for_ref = Group(
-            Optional(keyword("match")).suppress()
+            # handles [async] [match] for and match async for
+            any_len_perm(
+                keyword("match").suppress(),
+                keyword("async"),
+            )
             + keyword("for").suppress()
             + many_match
             + keyword("in").suppress()
@@ -2373,7 +2379,7 @@ class Grammar(object):
         normal_comp_expr_ref = namedexpr_test + comp_for
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
-        unpack_comp_expr_ref = star.suppress() + unpack_comp_item + comp_for
+        unpack_comp_expr_ref = star.suppress() + unpack_comp_item + (comp_for | match_comp_for)
         comprehension_expr <<= (
             normal_comp_expr
             | match_comp_expr
