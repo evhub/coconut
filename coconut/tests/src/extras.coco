@@ -1216,6 +1216,10 @@ duplicate data field 'x' (line 1)
     # (the line number comments are what let the xontrib map xonsh's syntax errors back to the original lines)
     assert any(line.startswith("    ") and "double" in line and "#3" in line for line in xonsh_file_compiled.splitlines()), xonsh_file_compiled
     assert "\necho done  #4" in xonsh_file_compiled, xonsh_file_compiled
+    # (what's passed through to xonsh is passed as it was written, even where it has what would be a custom operator in it)
+    xonsh_op_file_compiled = Compiler(**coconut_kernel_kwargs).parse_xonsh("operator <+>\noperator plus\n(<+>) = (plus) = print\necho a <+> b (<+>) ( plus ) c <+>= d plus @(1 plus 2)\nx = 1 <+> 2\n", exec_mode=True)
+    assert "\necho a <+> b (<+>) ( plus ) c <+>= d plus @((_coconut_op_U70_U6c_U75_U73)(1, 2))  #4" in xonsh_op_file_compiled, xonsh_op_file_compiled
+    assert "\nx = (_coconut_op_U3c_U2b_U3e)(1, 2)  #5" in xonsh_op_file_compiled, xonsh_op_file_compiled
     assert "builder" not in parse_with_state("def x -> x", "lenient")
     assert parse_with_state("def x -> x", "lenient").count("def") == 1
     assert "builder" in parse_with_state("x -> def y -> (x, y)", "lenient")
@@ -1469,6 +1473,9 @@ line 6''')
     for use_op in ("x = 1 $$ 2", "x = ($$)", "x = (. $$ 1)", "x = (1 $$ .)", "x = $$ 1", "x = 1 $$", "x = 1\nx $$= 2", "__all__ = ['_coconut_op_U24_U24']"):
         parse("from ops import operator $$\n" + use_op + "\n", "block")
     assert_raises(-> parse("operator $$\nx = 1\nx $$= 2\n", "block"), CoconutStyleError, err_has="found undefined custom operator '$$'")
+    # (redefining an imported custom operator is reported in terms of the operator, with what to do about it)
+    for redefine_op in ("def (a) $$ (b) = a", "($$) = print", "from ops import dollars as ($$)"):
+        assert_raises(-> parse("from ops import operator $$\n" + redefine_op + "\n", "block"), CoconutStyleError, err_has="assignment shadows imported custom operator '$$' (to redefine it instead, remove the import and declare it with 'operator $$') (remove --strict")
     # (any other way of importing a custom operator says what the one way is)
     for bad_op_import in (
         "from ops import operator $$, operator %%",
@@ -1853,6 +1860,8 @@ line 6''')
     assert "match_must" not in parse("def f(x):\n    match int(n) in x:\n        pass\n")
     assert "_coconut.match_must_be_total(" in parse("def f(x) = match x:\n    case int(n): n\n    case str(s): len(s)\n")
     assert "match_must" not in parse("def f(x) = match x:\n    case int(n): n\n    else: 0\n")
+    # (reassigning a custom operator's function is reported in terms of the operator, which has no '\\' syntax to bypass the check)
+    assert_raises(-> parse("operator <+>\n(<+>) = min\n(<+>) = max\n"), CoconutStyleError, err_has="disallowed reassignment of custom operator '<+>' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional) (remove --pure")
     assert parse(d"""
     class A:
         def mk_int(x) = int(x)
@@ -2644,6 +2653,29 @@ def f[T](x):
     assert "found undefined custom operator '<+>' (define it after declaring it, as in '(<+>) = ...' or 'def a <+> b = ...')" in collected[0].bare_message, collected
     assert "x = 1 <+> 2" in str(collected[0]) and "_coconut_op" not in str(collected[0]), collected
     assert_raises(-> parse("operator <+>\nimport <+>\n"), CoconutParseError, err_has="import <+>")
+    #  (in what a message quotes and suggests too)
+    assert_raises(-> parse("operator <+>\n(<+>) = min\nx = (1 <+> 2 +)\n"), CoconutParseError, err_has="expected an expression after '+' (for an operator section, use '(1 <+> 2 + .)')")
+    with collect_warnings() as collected:
+        parse("operator <+>\n(<+>) = min\nxs = [1] |> map((. <+> 2))\n")
+    assert len(collected) == 1 and "_coconut_op" not in str(collected[0]), collected
+    assert "piping into 'map((. <+> 2))' calls what 'map((. <+> 2))' returns" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("map((. <+> 2))", "map$((. <+> 2))"), collected
+    #  (with the spaces that they were written with, so that what comes after them on the line is where the message says it is)
+    with collect_warnings() as collected:
+        parse("operator \u2295\nx = (  \u2295 ) + undefined_thing\n")
+    assert [w.location for w in collected] == [(1, 7, 1, 8), (1, 13, 1, 28)], collected
+    assert all("\n  x = (  \u2295 ) + undefined_thing\n" in str(w) for w in collected), collected
+    #  (and in the messages that the compiled code has for when it's run)
+    with collect_warnings() as collected:
+        custom_op_messages = parse("operator <+>\n(<+>) = min\nx, y <+>= 2\ndef f(a <+>) = a\naddpattern def (a) <+> (b) = a\n", "block")
+    assert not collected, collected
+    for shown_op_code in (
+        "_coconut_MatchError('x, y <+>= 2', ",
+        "found deprecated non-Python pattern-matching behavior in \\'x, y <+>= 2\\':",
+        "_coconut_FunctionMatchError('def f(a <+>) = a', ",
+        "\"Deprecated use of 'addpattern def (<+>)' with no pre-existing '(<+>)' function (use 'match def (<+>)' for the first definition",
+    ):
+        assert shown_op_code in custom_op_messages, (shown_op_code, custom_op_messages)
     with collect_warnings() as collected:
         parse("f = (x, y) => print(x); y\ng = def z => print(z); z\nh = w => print(w); x\n")
     assert len(collected) == 2, collected
@@ -3665,6 +3697,14 @@ def test_typecheck_messages() -> bool:
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
         ('Argument 1 to "_coconut_base_compose" has incompatible type', "Argument 1 to function composition has incompatible type"),
         ('Property "x" defined in "Point@base1" is read-only  [misc]', 'Property "x" defined in "Point" is read-only  [misc]'),
+        # (the function of a custom operator is shown as the operator function it is in the Coconut code)
+        (
+            'Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "_coconut_op_U3c_U2b_U3e"',
+            'Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "(<+>)"',
+        ),
+        ('"_coconut_op_U2295" is unknown import symbol and "_coconut_op_U24_U24" is not defined', '"(\u2295)" is unknown import symbol and "($$)" is not defined'),
+        ('Name "ops._coconut_op_U70_U6c_U75_U73" is not defined  [name-defined]', 'Name "ops.(plus)" is not defined  [name-defined]'),
+        ('"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"', '"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"'),
         # (the exhaustiveness checks are rewritten entirely, including the explanation after the first line)
         (
             'Argument of type "UnhandledCaseDataVariants[Square | Rect]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"\n  "UnhandledCaseDataVariants[Square | Rect]" is not assignable to "ExhaustiveMatch"',
@@ -3689,6 +3729,7 @@ def test_typecheck_messages() -> bool:
         assert clean_message(message) == cleaned, (message, clean_message(message), cleaned)
     assert mentions_internals('"_coconut_case_def_exhaustiveness_check_0"') and mentions_internals('Import "__coconut__" could not be resolved')
     assert not mentions_internals('"is_coconut_file" is not defined') and not mentions_internals(clean_message('"_coconut_partial[int]"'))
+    assert mentions_internals('"_coconut_op_U3c_U2b_U3e" is not defined') and not mentions_internals(clean_message('"_coconut_op_U3c_U2b_U3e" is not defined'))
     return True
 
 

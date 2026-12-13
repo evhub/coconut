@@ -1300,11 +1300,16 @@ class Compiler(Grammar, CompilerSettings):
         return self.apply_procs(self.reformatprocs[1:], snip, reformatting=True, log=False)
 
     def unmangle_custom_ops(self, code):
-        """Replace the names of custom operators in code (to show it) with the operators themselves, as in '`_coconut_op_U2295`'
-        (what the custom operator '\u2295' is replaced with before parsing) with '\u2295'."""
+        """Replace the names of declared custom operators in code (to show it) with the operators themselves, as in
+        '`_coconut_op_U2295`' (what the custom operator '\u2295' is replaced with before parsing) with '\u2295'."""
         if custom_op_var not in code:
             return code
-        return custom_op_name_re.sub(lambda match: "".join(chr(int(code_point, 16)) for code_point in match.group(2).split("_U")[1:]), code)
+
+        def unmangle(match):
+            if custom_op_var + match.group(2) not in self.operators:
+                return match.group()
+            return "".join(chr(int(code_point, 16)) for code_point in match.group(2).split("_U")[1:])
+        return custom_op_name_re.sub(unmangle, code)
 
     def reformat(self, snip, ignore_errors, for_display=False, **kwargs):
         """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
@@ -1875,9 +1880,14 @@ class Compiler(Grammar, CompilerSettings):
             logger.log_loc("reformatted_loc", snippet, loc_in_snip)
             logger.log_loc("reformatted_endpt", snippet, endpt_in_snip)
 
-        # build the error
+        # build the error, with its message, like the snippet, in terms of the code as it was written
+        #  (whatever the message quotes from the processed source has the names of custom operators in it)
+        if message is not None:
+            message = self.unmangle_custom_ops(message)
         if extra is not None:
-            kwargs["extra"] = extra
+            kwargs["extra"] = self.unmangle_custom_ops(extra)
+        if suggestion is not None:
+            suggestion = tuple(self.unmangle_custom_ops(text) for text in suggestion)
         location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
         # (ln is the line that loc's logical line starts on, but the error can be on a later line of it, if it's in
         #  brackets that span lines, and the error message shows the line the error starts on)
@@ -3028,10 +3038,12 @@ class Compiler(Grammar, CompilerSettings):
                 if not keep_state and op_name in self.operators:
                     raise self.make_err(CoconutSyntaxError, "custom operator already declared", raw_line, ln=self.adjust(ln))
                 self.operators.append(op_name)
+                # (every replacement keeps all the whitespace around the operator, so that the code, when it's shown with the
+                #  operators' names turned back into the operators, as in an error message, is the code as it was written)
                 self.operator_repl_table.append((
-                    compile_regex(r"\(\s*" + re.escape(op) + r"\s*\)"),
-                    None,
-                    "(" + op_name + ")",
+                    compile_regex(r"\((\s*)" + re.escape(op) + r"(\s*)\)"),
+                    "in parens",
+                    op_name,
                 ))
                 any_delimiter = r"|".join(re.escape(sym) for sym in delimiter_symbols)
                 # in-place version (x <op>= y), unless <op>= is already an operator (e.g. for !, since != is)
@@ -3062,9 +3074,9 @@ class Compiler(Grammar, CompilerSettings):
             elif op_name is None:
                 new_line = raw_line
                 for repl, repl_type, repl_to in self.operator_repl_table:
-                    if repl_type is None:
+                    if repl_type == "in parens":
                         def sub_func(match):
-                            return repl_to
+                            return "(" + match.group(1) + repl_to + match.group(2) + ")"
                     elif repl_type == "prepend group 1":
                         def sub_func(match):
                             return match.group(1) + repl_to
@@ -3925,12 +3937,18 @@ else:
     try:
         {addpattern_decorator} = _coconut_addpattern({func_name})
     except _coconut.NameError:
-        _coconut.warnings.warn("Deprecated use of 'addpattern def {func_name}' with no pre-existing '{func_name}' function (use 'match def {func_name}' for the first definition or switch to 'case def' syntax)", _coconut_CoconutWarning)
+        _coconut.warnings.warn({no_prev_func_warning}, _coconut_CoconutWarning)
         {addpattern_decorator} = lambda f: f
                     """,
                     add_newline=True,
                 ).format(
                     func_name=func_name,
+                    no_prev_func_warning=self.wrap_str_of(
+                        "Deprecated use of 'addpattern def {name}' with no pre-existing '{name}' function (use 'match def {name}' for the first definition or switch to 'case def' syntax)".format(
+                            # (a custom operator's function is shown as the operator function, like (<+>))
+                            name="(" + self.unmangle_custom_ops(func_name) + ")" if func_name in self.operators else func_name,
+                        ),
+                    ),
                     addpattern_decorator=addpattern_decorator,
                 ),
             )
@@ -7200,7 +7218,7 @@ raise {raise_from_var}
 
     def pattern_error(self, original, loc, value_var, check_var, match_error_class='_coconut_MatchError', ln_marker=""):
         """Construct a pattern-matching error message (raised unconditionally if check_var is None)."""
-        base_line = clean(self.reformat(getline(loc, original), ignore_errors=True)).strip()
+        base_line = clean(self.reformat(getline(loc, original), ignore_errors=True, for_display=True)).strip()
         line_wrap = self.wrap_str_of(base_line)
         raise_stmt = "raise {match_error_class}({line_wrap}, {value_var}){ln_marker}\n".format(
             value_var=value_var,
@@ -8807,7 +8825,8 @@ __annotations__["{name}"] = {annotation}
         """Compile the Coconut code in the @(...) Python substitutions in raw xonsh code.
 
         The code should have its strings and comments removed, and any @(...)
-        whose contents don't compile (e.g. because they use xonsh syntax) is left as is."""
+        whose contents don't compile (e.g. because they use xonsh syntax) is left as is.
+        Everything else is xonsh's, so what looked like custom operators in it is put back as it was written."""
         out = []
         last = 0
         start = code.find("@(")
@@ -8828,17 +8847,17 @@ __annotations__["{name}"] = {annotation}
             except (CoconutException, ParseBaseException):
                 logger.log_exc()
             else:
-                out.append(code[last:start] + "@(" + self.wrap_passthrough(py_expr) + ")")
+                out.append(self.unmangle_custom_ops(code[last:start]) + "@(" + self.wrap_passthrough(py_expr) + ")")
                 last = end + 1
             start = code.find("@(", end + 1)
-        out.append(code[last:])
+        out.append(self.unmangle_custom_ops(code[last:]))
         return "".join(out)
 
     def xonsh_passthrough_handle(self, original, loc, tokens):
         """Pass through raw xonsh code, compiling the Coconut code in any @(...) Python substitutions."""
         code = collapse_non_syntactic_newlines_handle(tokens)
         if "@(" not in code:
-            return code
+            return self.unmangle_custom_ops(code)
         return self.compile_xonsh_substitutions(original, loc, code)
 
     def f_string_handle(self, original, loc, tokens, is_t=False):
@@ -10177,6 +10196,9 @@ else:
                 and pure_vars[name] != loc  # allow reassign in same loc (speculative parsing duplicate)
             ):
                 err = self.pure_error(
+                    # (there's no explicit syntax to bypass the check for a custom operator's function)
+                    "disallowed reassignment of custom operator '{op}' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional)".format(op=self.unmangle_custom_ops(name))
+                    if name in self.operators else
                     "disallowed reassignment of variable '{name}' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional or bypass with explicit '\\{name}' syntax if necessary)".format(name=name),
                     original,
                     loc,
@@ -10264,6 +10286,8 @@ else:
                 for imp_loc in self.name_info[name]["imported"]
             ) and not self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
                 err = self.strict_err_or_warn(
+                    "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
+                    if name in self.operators else
                     "assignment shadows imported '{name}' (use explicit '\\{name}' syntax when purposefully redefining imported names)".format(name=name),
                     original,
                     loc,
@@ -10491,7 +10515,7 @@ else:
         generic_message = message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
         suggestion = None
         # a custom operator that's declared but not defined
-        if name.startswith(custom_op_var + "_U"):
+        if name in self.operators:
             message = "found undefined custom operator '{op}' (define it after declaring it, as in '({op}) = ...' or 'def a {op} b = ...')".format(
                 op=self.unmangle_custom_ops(name),
             )

@@ -125,6 +125,9 @@ anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\
 builtin_regex = re.compile(r"(?<![\w.])_coconut_(" + "|".join(builtin_names) + r"|Supports\w+)\b")
 renamed_regex = re.compile(r"(?<![\w.])(" + "|".join(sorted(renamed_names, key=len, reverse=True)) + r")\b")
 quoted_compose_regex = re.compile(r'"_coconut_base_compose"')
+# the name of a custom operator's function: _coconut_op, then _U and the hex code point of each of its characters,
+#  as in _coconut_op_U3c_U2b_U3e for <+>
+custom_op_regex = re.compile(r"(?<!\w)_coconut_op((?:_U[0-9a-f]+)+)\b")
 
 # the checks that Coconut generates for type checkers to make sure that pattern-matching
 #  handles everything it has to (see coconut/compiler/exhaustiveness.py), as Pyright and MyPy report them
@@ -265,6 +268,11 @@ def rewrite_anon_namedtuples(message):
     return "".join(pieces)
 
 
+def render_custom_op(match):
+    """Render the name of a custom operator's function, like _coconut_op_U3c_U2b_U3e, as its operator function, (<+>)."""
+    return "(" + "".join(chr(int(code_point, 16)) for code_point in match.group(1).split("_U")[1:]) + ")"
+
+
 def rewrite_check_message(message):
     """Rewrite the messages of the type-checker-only exhaustiveness checks that Coconut generates, or return None."""
     first_line, newline, rest = message.partition("\n")
@@ -290,13 +298,14 @@ def clean_message(message):
 
     Pyright messages can have more lines that explain the first; a rewritten exhaustiveness check
     replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
-    if not mentions_internals(message) and "@base" not in message and "match_must_" not in message:
+    if not mentions_internals(message) and "@base" not in message and "match_must_" not in message and "._coconut_op_" not in message:
         return message
 
     check_message = rewrite_check_message(message)
     if check_message is not None:
         return check_message
 
+    message = custom_op_regex.sub(render_custom_op, message)
     message = internal_module_regex.sub("", message)
     message = internal_scope_regex.sub(r"\1", message)
     message = rewrite_generics(message, section_regex, render_section)

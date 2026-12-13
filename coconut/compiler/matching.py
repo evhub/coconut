@@ -486,7 +486,7 @@ class Matcher(object):
 
     def old_rules_warning(self):
         """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
-        base_line = clean(self.comp.reformat(getline(self.loc, self.original), ignore_errors=True)).strip()
+        base_line = clean(self.comp.reformat(getline(self.loc, self.original), ignore_errors=True, for_display=True)).strip()
         message = (
             "found deprecated non-Python pattern-matching behavior in '{line}':"
             " a string was matched by a sequence pattern or a non-sequence iterable was matched by a star or tuple pattern,"
