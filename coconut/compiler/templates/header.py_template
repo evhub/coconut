@@ -142,7 +142,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         return inspect
 {maybe_bind_lru_cache}{import_copyreg}
 {import_asyncio}
-    async_generator = _coconut_lazy_module("async_generator")
+    async_generator = _coconut_lazy_module("async_generator", on_import=lambda async_generator: _coconut_register_async_generator(async_generator))
     tstr = _coconut_lazy_module("tstr")
 {import_pickle}
 {import_OrderedDict}
@@ -2630,6 +2630,41 @@ def _coconut_get_function_match_error():
             contexts[-1] = None
             return exc_class
     return {_coconut_}MatchError
+_coconut_lazy_pattern_calls = {empty_py_dict}{COMMENT.how_addpattern_functions_call_patterns_that_return_each_type_of_coroutine_generator_or_async_generator_which_only_match_their_arguments_once_theyre_first_advanced}
+def _coconut_register_async_generator(async_generator):{COMMENT.async_generators_compiled_for_3_5_use_the_async_generator_backport_which_is_only_imported_once_one_is_defined}
+    AsyncGenerator = _coconut.getattr(_coconut.getattr(async_generator, "_impl", None), "AsyncGenerator", None)
+    if AsyncGenerator is not None:
+        _coconut_lazy_pattern_calls[AsyncGenerator] = _coconut_lazy_pattern_calls.get("async_generator")
+def _coconut_pattern_first_step(FunctionMatchError, send, value):
+    """Advance a coroutine, generator, or async generator that one of an addpattern function's patterns returned for the first time,
+    which is when the pattern matches its arguments, such that it raises FunctionMatchError if they don't match."""
+    ns_dict = _coconut_function_match_error_ns.__dict__
+    contexts = ns_dict.get("contexts")
+    if contexts is None:
+        contexts = ns_dict["contexts"] = []
+    contexts.append(FunctionMatchError)
+    try:
+        return send(value)
+    finally:
+        contexts.pop()
+def _coconut_try_pattern(FunctionMatchError, pattern, args, kwargs):
+    """Call one of an addpattern function's patterns, returning (0, None) if it doesn't match, (1, result) if it does (or if it
+    isn't a pattern-matching function), and (2, result) if result is a coroutine, generator, or async generator that only matches
+    the pattern when it's first advanced."""
+    ns_dict = _coconut_function_match_error_ns.__dict__
+    contexts = ns_dict.get("contexts")
+    if contexts is None:
+        contexts = ns_dict["contexts"] = []
+    depth = _coconut.len(contexts)
+    contexts.append(FunctionMatchError)
+    try:
+        result = pattern(*args, **kwargs)
+        matched = contexts[depth] is None
+    except FunctionMatchError:
+        return 0, None
+    finally:
+        contexts.pop()
+    return (1 if matched or _coconut_lazy_pattern_calls.get(_coconut_type(result)) is None else 2), result
 class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_allow_func_attrs}
     _coconut_is_match = True
     def __init__(self, *funcs):
@@ -2664,9 +2699,14 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
                 for i in _coconut.range(last):
                     contexts[depth] = FunctionMatchError
                     try:
-                        return patterns[i](*args, **kwargs)
+                        result = patterns[i](*args, **kwargs)
                     except FunctionMatchError:
-                        pass
+                        continue
+                    if contexts[depth] is not None:{COMMENT.the_pattern_hasnt_matched_its_arguments_yet_which_async_and_generator_functions_only_do_once_what_they_return_is_first_advanced}
+                        lazy_call = _coconut_lazy_pattern_calls.get(_coconut_type(result))
+                        if lazy_call is not None:
+                            return lazy_call(self, i, result, args, kwargs)
+                    return result
             finally:
                 contexts.pop()
         return patterns[last](*args, **kwargs)
@@ -2685,9 +2725,14 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
                 for i in _coconut.range(last):
                     contexts[depth] = FunctionMatchError
                     try:
-                        return patterns[i](*args, **kwargs)
+                        result = patterns[i](*args, **kwargs)
                     except FunctionMatchError:
-                        pass
+                        continue
+                    if contexts[depth] is not None:{COMMENT.the_pattern_hasnt_matched_its_arguments_yet_which_async_and_generator_functions_only_do_once_what_they_return_is_first_advanced}
+                        lazy_call = _coconut_lazy_pattern_calls.get(_coconut_type(result))
+                        if lazy_call is not None:
+                            return lazy_call(self, i, result, args, kwargs)
+                    return result
             finally:
                 contexts.pop()
         return _coconut_tail_call(patterns[last], *args, **kwargs)
@@ -3306,7 +3351,7 @@ def _coconut_memoize_helper(maxsize=None, typed=False):
     else:
         return _coconut.functools.lru_cache(maxsize, typed)
 {def_call_set_names}
-{def_returning_gen}{def_async_gen_helpers}class override(_coconut_baseclass):
+{def_returning_gen}{def_async_gen_helpers}{def_lazy_pattern_helpers}class override(_coconut_baseclass):
     """Declare a method in a subclass as an override of a parent class method.
     Enforces at runtime that the parent class has such a method to be overwritten."""
     __slots__ = ("func",)

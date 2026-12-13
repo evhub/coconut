@@ -335,8 +335,218 @@ def _coconut_returning_async_gen(async_gen_func):
     @_coconut.functools.wraps(async_gen_func)
     def returning_async_gen_func(*args, **kwargs):
         return _coconut_returning_async_gen_wrapper(async_gen_func(*args, **kwargs))
+    returning_async_gen_func._coconut_returns_async_gen_value = True
     return returning_async_gen_func'''
 
+
+# how addpattern functions call patterns that are async or generator functions, which only match their arguments (and so only
+#  raise their FunctionMatchError) once the coroutine, generator, or async generator that they return is first advanced;
+#  these are split up by the Python version that their syntax needs: 3.3 for generators...
+lazy_gen_pattern_helpers = r'''def _coconut_next_lazy_pattern(func, i, args, kwargs, kind):
+    """Call the patterns after the ith until one matches, returning (i, lazy, result), where lazy is whether result
+    is the given kind of object that only matches its pattern when it's first advanced."""
+    patterns = func.patterns
+    last = _coconut.len(patterns) - 1
+    while True:
+        i += 1
+        if i >= last:
+            return i, False, patterns[last](*args, **kwargs)
+        status, result = _coconut_try_pattern(func.FunctionMatchError, patterns[i], args, kwargs)
+        if status:
+            return i, status == 2 and _coconut_lazy_pattern_calls.get(_coconut_type(result)) is _coconut_lazy_pattern_calls[kind], result
+def _coconut_gen_pattern_call(func, i, gen, args, kwargs):
+    """Call an addpattern function whose ith pattern returned the generator gen without having matched its arguments yet."""
+    FunctionMatchError = func.FunctionMatchError
+    while True:
+        try:
+            item = _coconut_pattern_first_step(FunctionMatchError, gen.send, None)
+        except _coconut.StopIteration as stop:
+            return stop.value
+        except FunctionMatchError:
+            i, lazy, gen = _coconut_next_lazy_pattern(func, i, args, kwargs, "generator")
+            if not lazy:
+                return (yield from gen)
+        else:
+            break
+    while True:
+        try:
+            sent = yield item
+        except _coconut.GeneratorExit:
+            gen.close()
+            raise
+        except _coconut.BaseException as err:
+            try:
+                item = gen.throw(err)
+            except _coconut.StopIteration as stop:
+                return stop.value
+        else:
+            if sent is None:
+                return (yield from gen)
+            try:
+                item = gen.send(sent)
+            except _coconut.StopIteration as stop:
+                return stop.value
+def _coconut_named_lazy_pattern_call(lazy_pattern_call):
+    """Give what a lazy pattern call returns the name of the function that was called."""
+    def named_lazy_pattern_call(func, *call_args):
+        out = lazy_pattern_call(func, *call_args)
+        try:
+            if func.__name__ is not None:
+                out.__name__ = func.__name__
+            qualname = _coconut.getattr(func, "__qualname__", None)
+            if qualname is not None:
+                out.__qualname__ = qualname
+        except (_coconut.AttributeError, _coconut.TypeError):
+            pass
+        return out
+    return named_lazy_pattern_call
+_coconut_lazy_pattern_calls[_coconut.types.GeneratorType] = _coconut_lazy_pattern_calls["generator"] = _coconut_named_lazy_pattern_call(_coconut_gen_pattern_call)'''
+
+# ...and 3.6 for coroutines and async generators
+lazy_async_pattern_helpers = r'''class _coconut_pattern_awaitable:
+    """Awaits the coroutine (or the awaitable for an async generator's first item) that one of an addpattern function's patterns returned,
+    giving (False, None) if the pattern's arguments don't match and (True, result) otherwise."""
+    __slots__ = ("FunctionMatchError", "awaitable")
+    def __init__(self, FunctionMatchError, awaitable):
+        self.FunctionMatchError = FunctionMatchError
+        self.awaitable = awaitable
+    def __await__(self):
+        awaitable = self.awaitable
+        try:
+            item = _coconut_pattern_first_step(self.FunctionMatchError, awaitable.send, None)
+        except _coconut.StopIteration as stop:
+            return True, stop.value
+        except self.FunctionMatchError:
+            return False, None
+        while True:
+            try:
+                sent = yield item
+            except _coconut.GeneratorExit:
+                awaitable.close()
+                raise
+            except _coconut.BaseException as err:
+                try:
+                    item = awaitable.throw(err)
+                except _coconut.StopIteration as stop:
+                    return True, stop.value
+            else:
+                if sent is None:
+                    return True, (yield from awaitable.__await__())
+                try:
+                    item = awaitable.send(sent)
+                except _coconut.StopIteration as stop:
+                    return True, stop.value
+async def _coconut_coroutine_pattern_call(func, i, coro, args, kwargs):
+    """Call an addpattern function whose ith pattern returned the coroutine coro without having matched its arguments yet."""
+    while True:
+        matched, result = await _coconut_pattern_awaitable(func.FunctionMatchError, coro)
+        if matched:
+            return result
+        i, lazy, coro = _coconut_next_lazy_pattern(func, i, args, kwargs, "coroutine")
+        if not lazy:
+            if _coconut.hasattr(coro, "__await__"):
+                return await coro
+            return coro
+async def _coconut_async_gen_pattern_call(func, i, agen, args, kwargs, returning):
+    """Call an addpattern function whose ith pattern returned the async generator agen without having matched its arguments yet,
+    where returning is whether to yield a _coconut_async_gen_return of what the async generator returns (PEP 828)."""
+    delegator = result = None
+    while True:
+        try:
+            matched, item = await _coconut_pattern_awaitable(func.FunctionMatchError, agen.asend(None))
+        except _coconut.StopAsyncIteration as stop:
+            done, result = True, _coconut.getattr(stop, "value", None)
+            break
+        if matched:
+            delegator = _coconut_async_yield_from(agen)
+            done = False
+            break
+        i, lazy, agen = _coconut_next_lazy_pattern(func, i, args, kwargs, "async_generator")
+        if not lazy:
+            delegator = _coconut_async_yield_from(agen)
+            done, item = await delegator.send(None)
+            break
+    while not done:
+        try:
+            sent = yield item
+        except _coconut.BaseException as err:
+            done, item = await delegator.throw(err)
+        else:
+            done, item = await delegator.send(sent)
+    if delegator is not None:
+        result = delegator.result
+    if returning and result is not None:
+        yield _coconut_async_gen_return(result)
+_coconut_named_async_gen_pattern_call = _coconut_named_lazy_pattern_call(_coconut_async_gen_pattern_call)
+def _coconut_returning_async_gen_pattern_call(func, i, agen, args, kwargs):
+    """_coconut_async_gen_pattern_call, as an async generator that returns a value (PEP 828) if any of the patterns' async generators might."""
+    returning = func.__dict__.get("_coconut_returns_async_gen_value")
+    if returning is None:
+        # (native async generators, which nothing marks, can return values as of Python 3.16)
+        returning = func._coconut_returns_async_gen_value = _coconut_sys.version_info >= (3, 16) or _coconut.any(_coconut.getattr(pattern, "_coconut_returns_async_gen_value", False) for pattern in func.patterns)
+    out = _coconut_named_async_gen_pattern_call(func, i, agen, args, kwargs, returning)
+    return _coconut_returning_async_gen_wrapper(out) if returning else out
+_coconut_lazy_pattern_calls[_coconut.types.CoroutineType] = _coconut_lazy_pattern_calls["coroutine"] = _coconut_named_lazy_pattern_call(_coconut_coroutine_pattern_call)
+_coconut_lazy_pattern_calls[_coconut.types.AsyncGeneratorType] = _coconut_lazy_pattern_calls[_coconut_returning_async_gen_wrapper] = _coconut_lazy_pattern_calls["async_generator"] = _coconut_returning_async_gen_pattern_call'''
+
+# (the same as lazy_gen_pattern_helpers, for Pythons below 3.3, where generators can't return values or yield from)
+old_lazy_gen_pattern_helpers = r'''def _coconut_gen_pattern_call(func, i, gen, args, kwargs):
+    """Call an addpattern function whose ith pattern returned the generator gen without having matched its arguments yet."""
+    FunctionMatchError = func.FunctionMatchError
+    patterns = func.patterns
+    last = _coconut.len(patterns) - 1
+    lazy = True
+    while True:
+        try:
+            item = _coconut_pattern_first_step(FunctionMatchError, gen.send, None)
+        except _coconut.StopIteration as stop:
+            # (a StopIteration with arguments is how generators return values below 3.3)
+            if stop.args:
+                raise
+            return
+        except FunctionMatchError:
+            status = 0
+            while not status:
+                i += 1
+                if i >= last:
+                    status, gen = 1, patterns[last](*args, **kwargs)
+                else:
+                    status, gen = _coconut_try_pattern(FunctionMatchError, patterns[i], args, kwargs)
+            lazy = status == 2 and _coconut.isinstance(gen, _coconut.types.GeneratorType)
+            if lazy:
+                continue
+        break
+    if not lazy:
+        gen = _coconut.iter(gen)
+        while True:
+            try:
+                item = _coconut.next(gen)
+            except _coconut.StopIteration as stop:
+                if stop.args:
+                    raise
+                return
+            yield item
+    while True:
+        try:
+            sent = yield item
+        except _coconut.GeneratorExit:
+            gen.close()
+            raise
+        except _coconut.BaseException:
+            try:
+                item = gen.throw(*_coconut_sys.exc_info())
+            except _coconut.StopIteration as stop:
+                if stop.args:
+                    raise
+                return
+        else:
+            try:
+                item = gen.send(sent)
+            except _coconut.StopIteration as stop:
+                if stop.args:
+                    raise
+                return
+_coconut_lazy_pattern_calls[_coconut.types.GeneratorType] = _coconut_gen_pattern_call'''
 
 returning_gen_helper = r'''def _coconut_returning_gen(gen_func):
     """Decorator that lets a generator function compiled for a target below Python 3.3, which returns a value
@@ -615,6 +825,27 @@ else:
     _coconut_exec(''' + repr(async_gen_helpers) + r''', _coconut_async_gen_ns)
     _coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen = _coconut_async_gen_ns["_coconut_async_yield_from"], _coconut_async_gen_ns["_coconut_async_gen_return"], _coconut_async_gen_ns["_coconut_returning_async_gen"]
 '''
+        ),
+        def_lazy_pattern_helpers=(
+            lazy_gen_pattern_helpers + "\n" + lazy_async_pattern_helpers + "\n"
+            if target_info >= (3, 6) else
+            # (as above, these can't use any syntax that the target doesn't support)
+            lazy_gen_pattern_helpers + r'''
+if _coconut_sys.version_info >= (3, 6):
+    _coconut_exec(''' + repr(lazy_async_pattern_helpers) + r''', {"_coconut": _coconut, "_coconut_type": _coconut_type, "_coconut_lazy_pattern_calls": _coconut_lazy_pattern_calls, "_coconut_pattern_first_step": _coconut_pattern_first_step, "_coconut_next_lazy_pattern": _coconut_next_lazy_pattern, "_coconut_named_lazy_pattern_call": _coconut_named_lazy_pattern_call, "_coconut_async_yield_from": _coconut_async_yield_from, "_coconut_returning_async_gen_wrapper": _coconut_async_gen_ns["_coconut_returning_async_gen_wrapper"], "_coconut_async_gen_return": _coconut_async_gen_return, "_coconut_sys": _coconut_sys})
+'''
+            if target_info >= (3, 3) else
+            r'''if _coconut_sys.version_info >= (3, 3):
+    _coconut_lazy_pattern_ns = {"_coconut": _coconut, "_coconut_type": _coconut_type, "_coconut_lazy_pattern_calls": _coconut_lazy_pattern_calls, "_coconut_pattern_first_step": _coconut_pattern_first_step, "_coconut_try_pattern": _coconut_try_pattern}
+    _coconut_exec(''' + repr(lazy_gen_pattern_helpers) + r''', _coconut_lazy_pattern_ns)
+    if _coconut_sys.version_info >= (3, 6):
+        _coconut_lazy_pattern_ns["_coconut_async_yield_from"] = _coconut_async_yield_from
+        _coconut_lazy_pattern_ns["_coconut_returning_async_gen_wrapper"] = _coconut_async_gen_ns["_coconut_returning_async_gen_wrapper"]
+        _coconut_lazy_pattern_ns["_coconut_async_gen_return"] = _coconut_async_gen_return
+        _coconut_lazy_pattern_ns["_coconut_sys"] = _coconut_sys
+        _coconut_exec(''' + repr(lazy_async_pattern_helpers) + r''', _coconut_lazy_pattern_ns)
+else:
+''' + _indent(old_lazy_gen_pattern_helpers, by=1) + "\n"
         ),
         set_qualname_none=pycondition(
             (3, 7),

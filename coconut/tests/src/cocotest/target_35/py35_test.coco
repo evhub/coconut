@@ -95,5 +95,28 @@ def py35_test() -> bool:
         ) == 0
     loop.run_until_complete(atest())
 
+    # addpattern with async generator functions, which only match their arguments once they're first advanced
+    async match def agen_pats35(0):
+        yield "zero"
+    async addpattern def agen_pats35(int() as n):
+        for x in range(n):
+            yield x
+    async def agen_pats35_test():
+        got = []
+        async for x in agen_pats35(0):
+            got.append(x)
+        async for x in agen_pats35(3):
+            got.append(x)
+        assert got == ["zero", 0, 1, 2]
+        try:
+            async for x in agen_pats35("3"):
+                got.append(x)
+        except MatchError:
+            pass
+        else:
+            assert False
+        return True
+    assert loop.run_until_complete(agen_pats35_test())
+
     loop.close()
     return True

@@ -1245,6 +1245,63 @@ def primary_test_2_part_4() -> bool:
         yield n
     assert list(addpattern_gen(0)) == []
     assert list(addpattern_gen(2)) == [2]
+    # generator functions only match their arguments once the generator is first advanced, which is when
+    #  addpattern moves on to the next pattern
+    gen_pats_log = []
+    match def gen_pats(0):
+        got = yield "zero"
+        yield ("got", got)
+    addpattern def gen_pats(1):
+        try:
+            yield "one"
+        except ValueError:
+            yield "caught"
+        finally:
+            gen_pats_log.append("closed")
+    addpattern def gen_pats(int() as x if x < 0) = iter((x, -x))
+    addpattern def gen_pats(int() as x):
+        gen_pats_log.append("started")
+        for i in range(x):
+            yield i
+    assert list(gen_pats(0)) == ["zero", ("got", None)]
+    assert list(gen_pats(1)) == ["one"]
+    assert list(gen_pats(-2)) == [-2, 2]
+    assert gen_pats_log == ["closed"]
+    lazy_gen = gen_pats(3)
+    assert gen_pats_log == ["closed"]
+    assert list(lazy_gen) == [0, 1, 2]
+    assert gen_pats_log == ["closed", "started"]
+    assert_raises(-> list(gen_pats("3")), MatchError)
+    # one of the patterns returns a plain iterator, so type checkers only know that the result is an iterator
+    sent_gen: Any = gen_pats(0)
+    assert next(sent_gen) == "zero"
+    assert sent_gen.send(10) == ("got", 10)
+    assert list(sent_gen) == []
+    thrown_gen: Any = gen_pats(1)
+    assert next(thrown_gen) == "one"
+    assert thrown_gen.throw(ValueError()) == "caught"
+    thrown_gen.close()
+    assert gen_pats_log == ["closed", "started", "closed"]
+    unstarted_gen: Any = gen_pats(1)
+    unstarted_gen.close()
+    assert list(unstarted_gen) == []
+    assert gen_pats_log == ["closed", "started", "closed"]
+    class GenPats:
+        match def items(self, 0):
+            yield "zero"
+        addpattern def items(self, x):
+            yield x
+    assert list(GenPats().items(0)) == ["zero"]
+    assert list(GenPats().items(2)) == [2]
+    # (a MatchError from a generator's own body isn't a pattern that didn't match)
+    match def gen_body_err(0):
+        yield "before"
+        match {"missing": _} = {}
+    addpattern def gen_body_err(x):
+        yield "other"
+    body_err_gen = gen_body_err(0)
+    assert next(body_err_gen) == "before"
+    assert_raises(-> next(body_err_gen), MatchError)
 
     # iterate
     doubles = iterate((.*2), 1)

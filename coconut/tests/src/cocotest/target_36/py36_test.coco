@@ -107,6 +107,50 @@ async def pep828_test():
     return True
 
 
+# async generator functions only match their arguments once they're first advanced, which is when addpattern moves on to the next pattern
+agen_pats_log: typing.List[str] = []
+
+async match def agen_pats(0):
+    got = yield "zero"
+    yield ("got", got)
+async addpattern def agen_pats(1):
+    try:
+        yield "one"
+    except ValueError:
+        yield "caught"
+    finally:
+        agen_pats_log.append("closed")
+async addpattern def agen_pats(2):
+    yield "two"
+    return "returned"
+async addpattern def agen_pats(int() as x):
+    for i in range(x):
+        await asyncio.sleep(0)
+        yield i
+
+async def agen_pats_test():
+    assert [x async for x in agen_pats(0)] == ["zero", ("got", None)]
+    assert [x async for x in agen_pats(1)] == ["one"]
+    assert await pep828_collect(agen_pats(2)) == (["two"], "returned")
+    assert [x async for x in agen_pats(4)] == [0, 1, 2, 3]
+    try:
+        async for _ in agen_pats("4"):
+            pass
+    except MatchError:
+        pass
+    else:
+        assert False
+    agen = agen_pats(0)
+    assert await agen.asend(None) == "zero"
+    assert await agen.asend(5) == ("got", 5)
+    agen = agen_pats(1)
+    assert await agen.__anext__() == "one"
+    assert await agen.athrow(ValueError()) == "caught"
+    await agen.aclose()
+    assert agen_pats_log == ["closed", "closed"], agen_pats_log
+    return True
+
+
 async def methodcaller_await_test():
     async def comma() -> str = ","
     # (a lambda can't contain await, so type checkers don't see this section as one)
@@ -189,6 +233,7 @@ def py36_test() -> bool:
         ) == {0: 12, 2: 13}
     loop.run_until_complete(atest())
     assert loop.run_until_complete(pep828_test())
+    assert loop.run_until_complete(agen_pats_test())
     assert loop.run_until_complete(methodcaller_await_test())
 
     loop.close()
