@@ -2386,7 +2386,8 @@ class TestShell(unittest.TestCase):
         no_site_dir = tempfile.mkdtemp()
         try:
             call_coconut([no_site_packages_coco, no_site_dir, "--strict", "--force"])
-            env = dict(os.environ)
+            # (a copy of os.environ is a native dict, which is what Python 2's subprocess needs)
+            env = os.environ.copy()
             env.pop("PYTHONPATH", None)
             call([sys.executable, "-S", os.path.join(no_site_dir, "no_site_packages.py")], assert_output=True, env=env)
         finally:

@@ -147,14 +147,15 @@ class TestHeader(unittest.TestCase):
         mock_code = re.search(r'^([ \t]*)if not hasattr\(typing, "Generic"\):\n(?:\1[ \t]+.*\n)+', header, re.M)
         assert mock_code, "the header for target '27' has no mock of typing.Generic"
         indent = mock_code.group(1)
-        typing = types.ModuleType(str("typing"))
+        # (on Python 2, coconut.root's str and dict are Coconut's versions, not the native ones the header means)
+        typing = types.ModuleType(py_str("typing"))
         exec("".join(line[len(indent):] for line in mock_code.group().splitlines(True)), {
             "typing": typing,
             "abc": abc,
             "object": object,
             "_coconut_type": type,
-            "_coconut_py_str": str,
-            "_coconut_py_dict": dict,
+            "_coconut_py_str": py_str,
+            "_coconut_py_dict": py_dict,
         })
         assert typing.Generic["T", "U"] is not object
 
