@@ -274,8 +274,9 @@ adjacent_strs_re = re.compile(
 incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
 # a C-style conditional expression, like 'cond ? a : b': something that can end an expression, then a '?' that isn't
 #  part of a None-aware operator ('?.', '?[', '?(', '??') or the end of an optional type ('int?)', 'int? =', 'int?:'),
-#  then something other than a comment, then a ':'
-c_conditional_re = re.compile(r"[^\s(\[{,=?:][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#][^\n]*:(?!=)")
+#  then something other than a comment, then a ':' on the same line (lines joined inside brackets are separated by
+#  form feeds), where the '?' isn't part of a None-aware pipe or composition operator either ('|?>', '..?>', '<*?|')
+c_conditional_re = re.compile(r"[^\s(\[{,=?:.|<*][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#>|*][^\n\x0c]*:(?!=)")
 c_conditional_message = "use 'a if cond else b' instead of 'cond ? a : b'"
 # the Elvis operator, as in 'x ?: default', from languages like Kotlin and Groovy
 elvis_message = "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"

@@ -1027,6 +1027,8 @@ def new_f(x, *args, **kwargs):
 
 Unlike `functools.partial`, Coconut's partial application will preserve the `__name__` of the wrapped function.
 
+Like every function that Coconut makes for you ([implicit partials](#implicit-partial-application), [update sections](#update-sections), [compositions](#function-composition), and the results of built-ins such as `const`, `flip`, and `lift`), partials can always be hashed, whatever they were given, so they can always be used as dictionary keys, put in sets, and passed to [memoized](#memoize) functions. Where the hash depends on what the function was given (as it does for those that also compare equal when given equal things, such as `(. + 1) == (. + 1)`), anything that can't be hashed itself, such as a list, is just left out of it, as in `(. in [1, 2])`, which also means that the hash doesn't change when the list does.
+
 ##### Rationale
 
 Partial application, or currying, is a mainstay of functional programming, and for good reason: it allows the dynamic customization of functions to fit the needs of where they are being used. Partial application allows a new function to be created out of an old function with some of its arguments pre-specified.
@@ -4866,7 +4868,7 @@ Coconut's lazy iterator built-ins (`map`, `zip`, `filter`, `reversed`, `enumerat
 - Iterating over them multiple times. Iterating over one of these objects never changes it, so it gives the same results every time, as long as the iterables it was given can also be iterated over multiple times. (Built-ins that aren't given any iterables, like `count`, `iterate`, and `unfold`, can always be iterated over again. Similarly, unlike Python's `reversed`, Coconut's `reversed` of something like a `dict` can be iterated over again.) To make any other iterator reiterable, use [`reiterable`](#reiterable).
 - `in`, `.count()`, and `.index()` (with the same semantics as for lists), none of which use up the object or the iterators it was given.
 - `copy.copy`, which makes the iterators the object was given reiterable, so that both the copy and the original can be iterated over.
-- `repr`, pickling, and `==` and `hash` by the arguments they were given.
+- `repr`, pickling, and `==` and `hash` by the arguments they were given (where `hash` always works, as it does for Python's versions of them: arguments that can't be hashed themselves, such as lists, are just left out of the hash).
 - [`fmap`](#fmap) and [iterator slicing](#iterator-slicing), where iterator slicing gives a result that can also be iterated over multiple times.
 - `bool`, which is always `True` (even when the object is empty, since knowing that would require iterating over it).
 

@@ -3609,12 +3609,9 @@ class Grammar(object):
         parse_err_msg = StartOfStrGrammar(
             # should be in order of most likely to actually be the source of the error first
             fixto(
-                ZeroOrMore(~questionmark + ~Literal("\n") + any_char)
-                + questionmark
-                + ~dollar
-                + ~lparen
-                + ~lbrack
-                + ~dot,
+                # (a '?' on this line (lines joined inside brackets are separated by form feeds) that isn't part of a
+                #  None-aware operator, like '?.', '??', '|?>' or '<*?..')
+                regex_item(r"[^\n\x0c]*?(?<![?|.<*])\?(?![$(\[.?>*|\u21a6])"),
                 "misplaced '?' (naked '?' is only supported inside partial application arguments)",
             )
             | fixto(Optional(keyword("if") + skip_to_in_line(unsafe_equals)) + equals, "misplaced assignment (maybe should be '==')")

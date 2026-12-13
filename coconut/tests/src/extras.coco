@@ -869,6 +869,30 @@ duplicate data field 'x' (line 1)
         ("x = y ?: 0", "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
+    # (a None-aware pipe or composition, or a '?' and a ':' on different lines, isn't a C-style conditional,
+    #  and the '?' of a None-aware operator isn't a misplaced '?')
+    for bad_code in (
+        'x = {\n    "a": g ..?> h,\n    "b": (.x = 1, .y = 2),\n}',
+        'x = {"a": g ..?> h, "b": (.x = 1, .y = 2)}',
+        'x = {"a": g ..?*> h, "b": (.x = 1, .y = 2)}',
+        'x = {"a": f <?.. g, "b": (.x = 1, .y = 2)}',
+        'x = {"a": y |?> f, "b": (.x = 1, .y = 2)}',
+        'x = {"a": f <?| y, "b": (.x = 1, .y = 2)}',
+        'x = {"a": f <*?| y, "b": (.x = 1, .y = 2)}',
+        'x = {"a": y ?? z, "b": (.x = 1, .y = 2)}',
+        'x = {"a": y?.z, "b": (.x = 1, .y = 2)}',
+        'x = [\n    f$(?, 1),\n    (.x = 1, .y = 2),\n]',
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            for unwanted in ("cond ? a : b", "misplaced '?'"):
+                assert unwanted not in str(err), (bad_code, err)
+        else:
+            assert False, bad_code
+    assert_raises(-> parse_with_state('x = [?, (.x = 1, .y = 2)]'), CoconutParseError, err_has="misplaced '?'")
+    # (but one inside brackets that go over several lines still is)
+    assert_raises(-> parse_with_state('x = [\n    y ? 1 : 2,\n]'), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
     # errors about a line point at that line
     assert_raises(-> parse_with_state("x = 1\nif x:\npass"), CoconutParseError, err_has="(line 3)")
     # implicit coefficient followed by subscript in list should be a parse error, not internal error
