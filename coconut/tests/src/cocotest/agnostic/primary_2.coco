@@ -1826,7 +1826,7 @@ cd' == b"abcd"
     assert const([1]) == const([1]) != const([2])
     assert len({(. + [1]) ..> (.x = [1]), (. + [1]) ..> (.x = [1]), (. + [1]) ..> (.x = [2])}) == 2
     # (so their hashes don't change when something they hold does)
-    seen_so_far: int[] = []
+    seen_so_far: list[int] = []
     not_seen = (. not in seen_so_far)
     set_seen = (.seen = seen_so_far)
     not_seen_hash, set_seen_hash, holding_seen = hash(not_seen), hash(set_seen), {not_seen, set_seen}
