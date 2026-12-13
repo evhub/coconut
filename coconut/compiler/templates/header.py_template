@@ -732,6 +732,10 @@ def _coconut_iter_getitem(iterable, index):
         else:
             return result
     return _coconut_iter_getitem_by_iteration(iterable, index)
+def _coconut_sized_slice(obj, obj_len, index):
+    """Lazily slice obj, a reiterable of length obj_len that can be indexed into, by the slice index."""
+    start, stop, step = index.indices(obj_len)
+    return _coconut_sized_lazy_slice(obj, start, None, step, _coconut.len(_coconut.range(start, stop, step)))
 def _coconut_iter_getitem_by_iteration(iterable, index):
     """Iterator slicing by iterating over iterable.
 
@@ -1504,7 +1508,7 @@ Additionally supports Cartesian products of numpy arrays."""
         for it_len in all_lens:
             total_len *= it_len
         if _coconut.isinstance(index, _coconut.slice):
-            return {_coconut_}map(self.__getitem__, _coconut.range(total_len)[index])
+            return _coconut_sized_slice(self, total_len, index)
         index = _coconut.operator.index(index)
         if index < 0:
             index += total_len
@@ -2139,10 +2143,13 @@ class cycle(_coconut_has_iter):
     def __contains__(self, elem):
         return self.times != 0 and elem in self.get_new_iter()
     def __getitem__(self, index):
-        iter_len = _coconut_get_len(self.get_new_iter())
+        seq = self.get_new_iter()
+        iter_len = _coconut_get_len(seq)
         if iter_len is None:
             return _coconut_iter_getitem_by_iteration(self, index)
+        is_seq = _coconut.isinstance(seq, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(seq, _coconut.abc.Sequence)
         if not _coconut.isinstance(index, _coconut.slice):
+            index = _coconut.operator.index(index)
             if self.times is not None:
                 self_len = iter_len * self.times
                 if index < 0:
@@ -2151,13 +2158,18 @@ class cycle(_coconut_has_iter):
                     raise _coconut.IndexError("cycle index out of range")
             elif not iter_len:
                 raise _coconut.IndexError("cycle index out of range")
-            return self.iter[index % iter_len]
+            if is_seq:
+                return seq[index % iter_len]
+            return _coconut_iter_getitem_by_iteration(seq, index % iter_len){COMMENT.sets_and_mappings_cant_be_indexed_into}
         if self.times is None:
             if not iter_len:
                 return ()
-            return {_coconut_}map(self.__getitem__, {_coconut_}count()[index])
+            indices = {_coconut_}count()[index]
         else:
-            return {_coconut_}map(self.__getitem__, {_coconut_}range(0, _coconut.len(self))[index])
+            indices = _coconut.range(0, iter_len * self.times)[index]
+        if is_seq:
+            return {_coconut_}map(seq.__getitem__, {_coconut_}map(iter_len.__rmod__, indices))
+        return {_coconut_}map(self.__getitem__, indices)
     def __len__(self):
         if self.times is None or not _coconut_is_sized(self.iter):
             raise _coconut_no_len_error(self)
@@ -2269,6 +2281,17 @@ class _coconut_lazy_slice(_coconut_baseclass):
     __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
     index = _coconut_iter_index
+class _coconut_sized_lazy_slice(_coconut_lazy_slice):
+    """A lazy slice of a reiterable of known length that can be indexed into.
+
+    Iterating over the reiterable is much faster than indexing into it for each item, so the slice iterates over it
+    unless that would mean going through many more of its items than the slice has."""
+    __slots__ = ()
+    def __iter__(self):
+        stop = self.start + self.step * self.length
+        if self.step > 0 and stop <= 8 * (self.length + 1):
+            return _coconut.itertools.islice(_coconut.iter(self.iter), self.start, stop, self.step)
+        return _coconut.map(self.iter.__getitem__, _coconut.range(self.start, stop, self.step))
 class iterate(_coconut_baseclass):
     """iterate(func, x) returns the infinite iterator x, func(x), func(func(x)), ...
 
@@ -2466,7 +2489,7 @@ class windowsof(_coconut_has_iter):
         if self_len is None:
             return _coconut_iter_getitem_by_iteration(self, index)
         if _coconut.isinstance(index, _coconut.slice):
-            return {_coconut_}map(self.__getitem__, _coconut.range(self_len)[index])
+            return _coconut_sized_slice(self, self_len, index)
         index = _coconut.operator.index(index)
         if index < 0:
             index += self_len
@@ -2524,7 +2547,7 @@ class groupsof(_coconut_has_iter):
         if self_len is None:
             return _coconut_iter_getitem_by_iteration(self, index)
         if _coconut.isinstance(index, _coconut.slice):
-            return {_coconut_}map(self.__getitem__, _coconut.range(self_len)[index])
+            return _coconut_sized_slice(self, self_len, index)
         index = _coconut.operator.index(index)
         if index < 0:
             index += self_len

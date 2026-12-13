@@ -169,6 +169,12 @@ def primary_test_2() -> bool:
     assert (,)$(*starred_items, 4)(5) == (3, 1, 3, 4, 5)
     assert cycle(range(3))[:5] |> list == [0, 1, 2, 0, 1] == cycle(range(3)) |> iter |> .$[:5] |> list
     assert cycle(range(2), 2)[:5] |> list == [0, 1, 0, 1] == cycle(range(2), 2) |> iter |> .$[:5] |> list
+    # cycles of sets and mappings index into them by position in iteration order
+    unordered_cycle = cycle({"a": 1, "b": 2}, 2)
+    assert unordered_cycle[1] == list({"a": 1, "b": 2})[1] == unordered_cycle[-1] and unordered_cycle[::3] |> list == (list({"a": 1, "b": 2}) * 2)[::3]
+    assert cycle({5, 6})[1:4] |> list == list({5, 6})[1:] + list({5, 6})
+    # slices far into a cycle index into it rather than iterating up to the start of the slice
+    assert cycle(range(3))[10**8:10**8 + 4] |> list == [1, 2, 0, 1] == cycle(range(3))$[10**8:] |> .$[:4] |> list
     assert 2 in cycle(range(3))
     assert reversed(cycle(range(2), 2)) |> list == [1, 0, 1, 0]
     assert cycle((_ for _ in range(2)), 2) |> list == [0, 1, 0, 1]
@@ -1594,6 +1600,10 @@ cd' == b"abcd"
     assert cartesian_product("ab", range(3))[4] == ("b", 1) == cartesian_product("ab", range(3))[-2]
     assert cartesian_product("ab", repeat=2) |> reversed |> list == [("b", "b"), ("b", "a"), ("a", "b"), ("a", "a")]
     assert cartesian_product("ab", range(3))[1::2] |> list == [("a", 1), ("b", 0), ("b", 2)]
+    assert cartesian_product(range(10**3), repeat=3)[10**9 - 2:] |> list == [(999, 999, 998), (999, 999, 999)]
+    cp_slice = cartesian_product("ab", range(3))[1::2]
+    assert len(cp_slice) == 3 and cp_slice[-1] == ("b", 2) and cp_slice |> reversed |> list == [("b", 2), ("b", 0), ("a", 1)] and cp_slice[1:] |> list == [("b", 0), ("b", 2)]
+    assert repr(cp_slice) == repr(cartesian_product("ab", range(3))) + "$[1:6:2]"
     assert cartesian_product("aba", range(3)).index(("a", 2)) == 2
     assert cartesian_product("aba", range(3)).index(("b", 0)) == 3
     assert_raises(-> cartesian_product("ab", range(3)).index(("c", 0)), ValueError)
