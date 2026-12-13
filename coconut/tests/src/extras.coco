@@ -1452,6 +1452,39 @@ line 6''')
     from os import path, sep
     __all__ = ["path"]
     """, "block"), CoconutStyleError, err_has="unused import 'sep'")
+    # (an unused import of a custom operator is about the operator as it's written, and NOQA on its line suppresses it)
+    try:
+        parse("from ops import operator $$\n")
+    except CoconutStyleError as err:
+        assert str(err) == """found unused import of custom operator '$$' (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 1)
+  from ops import operator $$
+                  ^~~~~~~~~~~|"""
+        assert err.location == (0, 16, 0, 27), err.location
+    else:
+        assert False
+    assert_raises(-> parse("from .ops import :operator \u2295\nfrom ops import operator $$  # NOQA\n"), CoconutStyleError, err_has="\n  from .ops import :operator \u2295\n")
+    assert_raises(-> parse("operator $$\nfrom ops import foo as ($$)\n"), CoconutStyleError, err_has="found unused import of custom operator '$$'")
+    assert "from ops import _coconut_op_U24_U24  # NOQA" in parse("from ops import operator $$  # NOQA\n", "block")
+    # (every way of using the operator is a use of the import, including in-place)
+    for use_op in ("x = 1 $$ 2", "x = ($$)", "x = (. $$ 1)", "x = (1 $$ .)", "x = $$ 1", "x = 1 $$", "x = 1\nx $$= 2", "__all__ = ['_coconut_op_U24_U24']"):
+        parse("from ops import operator $$\n" + use_op + "\n", "block")
+    assert_raises(-> parse("operator $$\nx = 1\nx $$= 2\n", "block"), CoconutStyleError, err_has="found undefined custom operator '$$'")
+    # (any other way of importing a custom operator says what the one way is)
+    for bad_op_import in (
+        "from ops import operator $$, operator %%",
+        "from ops import operator $$, foo",
+        "from ops import foo, operator $$",
+        "from ops import operator $$ as dollars",
+        "from ops import (operator $$)",
+        "from ops import (\n    foo,\n    operator $$,\n)",
+        "lazy from ops import operator $$",
+        "from ops import foo; from ops import operator $$",
+    ):
+        assert_raises(-> parse(bad_op_import + "\n", "block"), CoconutSyntaxError, err_has="custom operators must be imported one per line, as in 'from ops import operator $$'")
+    # (while importing the name 'operator' is always just Python)
+    assert parse("from os import operator ,path\n__all__ = ['operator', 'path']\n", "block").startswith("from os import operator\nfrom os import path\n")
+    assert parse("from os import (\n    operator ,\n    path,\n)\n__all__ = ['operator', 'path']\n", "block").startswith("from os import operator\nfrom os import path\n")
+    assert parse("from os import (\n    path,\n    operator as op)\n__all__ = ['op', 'path']\n", "block").startswith("from os import path\nfrom os import operator as op\n")
     # (imports used only in string annotations, of dunders, or in class bodies, are used too)
     parse("class A:\n    from textwrap import dedent\nprint(A().dedent)\n", "block")
     assert_raises(-> parse("class A:\n    def f(self):\n        from textwrap import dedent\n", "block"), CoconutStyleError, err_has="unused import 'dedent'")

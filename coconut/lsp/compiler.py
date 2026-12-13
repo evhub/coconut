@@ -174,6 +174,9 @@ def _reanchor_on_quoted_name(diag, source_lines):
     """For messages like "found unused import 'os'", point the range at the name itself."""
     m = re.search(r"(?:unused import|undefined name|unused variable) '([\w.]+)'", diag["message"])
     if not m:
+        # (an unused import of a custom operator is already at the 'operator <op>' that imports it)
+        if "unused import of custom operator" in diag["message"]:
+            diag["tags"] = [TAG_UNNECESSARY]
         return
     rng = diag["range"]
     line = rng["start"]["line"]

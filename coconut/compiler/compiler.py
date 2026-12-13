@@ -2049,10 +2049,12 @@ class Compiler(Grammar, CompilerSettings):
                 logger.log("No streamlining done for input of length {length}.".format(length=input_len))
 
     import_kwd_regex = compile_regex(r"\bimport\b")
+    # the 'operator' before the name of a custom operator in 'from module import operator <op>'
+    imp_operator_kwd_regex = compile_regex(r":?\boperator[ \t]+\Z")
 
     def find_imported_name(self, original, loc, name):
         """Find where the import statement at loc imports name, returning (where it starts, where it ends),
-        or (loc, False) if it can't be found."""
+        or (loc, False) if it can't be found. A custom operator imported with 'operator <op>' starts at the 'operator'."""
         import_match = self.import_kwd_regex.search(original, loc)
         if not import_match:
             return loc, False
@@ -2074,7 +2076,11 @@ class Compiler(Grammar, CompilerSettings):
         for regex in (name_regex + r"(?![\w.])", name_regex + r"\b"):
             name_match = re.compile(regex).search(original, import_match.end(), stmt_end)
             if name_match:
-                return name_match.span()
+                name_start, name_end = name_match.span()
+                operator_kwd_match = self.imp_operator_kwd_regex.search(original, import_match.end(), name_start)
+                if operator_kwd_match:
+                    name_start = operator_kwd_match.start()
+                return name_start, name_end
         return loc, False
 
     def get_all_names(self, original):
@@ -2174,7 +2180,11 @@ class Compiler(Grammar, CompilerSettings):
                         if self.has_noqa_comment(original, loc) or loc in info["reexported"]:
                             continue
                         name_loc, name_endpoint = self.find_imported_name(original, loc, name)
-                        self.strict_err_or_warn("found unused import " + repr(self.reformat(name, ignore_errors=True)), original, name_loc, noqa_able=True, endpoint=name_endpoint)
+                        if name in self.operators:
+                            message = "found unused import of custom operator '" + self.unmangle_custom_ops(name) + "'"
+                        else:
+                            message = "found unused import " + repr(self.reformat(name, ignore_errors=True))
+                        self.strict_err_or_warn(message, original, name_loc, noqa_able=True, endpoint=name_endpoint)
             found_calls = defaultdict(int)
             for name, call, loc, composed in self.pipe_into_calls:
                 # (only if the built-in isn't shadowed: names are also recorded as assigned where the parser tried them
@@ -2941,21 +2951,56 @@ class Compiler(Grammar, CompilerSettings):
         self.set_skips(skips)
         return "".join(out)
 
+    # the start of a from import statement, up to the names it imports (with the module as group 1)
+    from_import_start_regex = compile_regex(r"(?<![\w.\\])from[ \t]+([\w.\\]+)[ \t]+import\b(?=[ \t(])")
+    # 'operator <op>' (with <op> as group 1) where it can't be the name 'operator' in a list of names to import,
+    #  which can only be followed by 'as', a delimiter, a comment, or a line continuation
+    imported_operator_regex = compile_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)")
+
     def operator_proc(self, inputstring, keep_state=False, **kwargs):
         """Process custom operator definitions."""
         out = []
         skips = self.copy_skips()
+        # the module of the from import statement whose parentheses the current line is in, if any
+        in_parens_of_import_from = None
         for i, raw_line in enumerate(literal_lines(inputstring, keep_newlines=True)):
             ln = i + 1
             base_line = rem_comment(raw_line)
             stripped_line = base_line.lstrip()
 
+            # 'from <module> import operator <op>' on its own line is the only way to import a custom operator,
+            #  so find any other from import of 'operator <op>' (which is never valid Python) to say so below
+            #  (an unindented line means the parentheses of the last line's import weren't closed, which is its own error)
+            if stripped_line.strip() and stripped_line == base_line and not stripped_line.startswith(")"):
+                in_parens_of_import_from = None
+            in_import_parens = in_parens_of_import_from is not None
+            # [(module imported from, where its names start in base_line)]
+            imports_from = [(in_parens_of_import_from, 0)] if in_import_parens else []
+            imports_from += [(from_import_match.group(1), from_import_match.end()) for from_import_match in self.from_import_start_regex.finditer(base_line)]
+            in_parens_of_import_from = None
+            bad_op_imp_from = bad_op_imp_match = None
+            for module, names_start in imports_from:
+                names_end = len(base_line)
+                for end_char in (";", ")"):
+                    if end_char in base_line[names_start:names_end]:
+                        names_end = base_line.index(end_char, names_start)
+                if bad_op_imp_match is None:
+                    bad_op_imp_from, bad_op_imp_match = module, self.imported_operator_regex.search(base_line, names_start, names_end)
+                # (the names continue on the next line if they're in parentheses that aren't closed on this one)
+                if names_end == len(base_line) and (in_import_parens and not names_start or base_line[names_start:].lstrip().startswith("(")):
+                    in_parens_of_import_from = module
+
             imp_from = None
-            op = self.cached_try_parse("operator_proc", self.operator_stmt, stripped_line)
+            op = None
+            if not in_import_parens:
+                op = self.cached_try_parse("operator_proc", self.operator_stmt, stripped_line)
             if op is None:
                 op_imp_toks = self.cached_try_parse("operator_proc", self.from_import_operator, base_line)
                 if op_imp_toks is not None:
                     imp_from, op = op_imp_toks
+                    # (a comma or semicolon right after 'operator' means it's the name 'operator' that's imported)
+                    if op.lstrip().startswith((",", ";")):
+                        imp_from = op = None
             if op is not None:
                 op = op.strip()
 
@@ -2964,7 +3009,7 @@ class Compiler(Grammar, CompilerSettings):
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
             if op is not None and op and not op.endswith("\\") and not self.whitespace_regex.search(op):
                 if stripped_line != base_line:
-                    raise self.make_err(CoconutSyntaxError, "operator declaration statement only allowed at top level", raw_line, ln=self.adjust(ln))
+                    raise self.make_err(CoconutSyntaxError, ("custom operator import" if imp_from is not None else "operator declaration statement") + " only allowed at top level", raw_line, ln=self.adjust(ln))
                 if op in all_keywords:
                     raise self.make_err(CoconutSyntaxError, "cannot redefine keyword " + repr(op), raw_line, ln=self.adjust(ln))
                 if op.isdigit():
@@ -3002,7 +3047,19 @@ class Compiler(Grammar, CompilerSettings):
                     "`" + op_name + "`",
                 ))
 
-            if op_name is None:
+            if op_name is None and bad_op_imp_match is not None:
+                raise self.make_err(
+                    CoconutSyntaxError,
+                    "custom operators must be imported one per line, as in 'from {module} import operator {op}' (with nothing else on the line: no 'lazy', 'as', parentheses, or other names)".format(
+                        module=bad_op_imp_from,
+                        op=self.reformat(bad_op_imp_match.group(1), ignore_errors=True),
+                    ),
+                    raw_line,
+                    bad_op_imp_match.start(),
+                    ln=self.adjust(ln),
+                    endpoint=bad_op_imp_match.end(),
+                )
+            elif op_name is None:
                 new_line = raw_line
                 for repl, repl_type, repl_to in self.operator_repl_table:
                     if repl_type is None:
@@ -3023,7 +3080,10 @@ class Compiler(Grammar, CompilerSettings):
                     new_line = repl.sub(sub_func, new_line)
                 out.append(new_line)
             elif imp_from is not None:
-                out += ["from ", imp_from, " import ", op_name, "\n"]
+                # (the line is kept as written, with just the operator replaced by its name, so that comments on it
+                #  like NOQA still apply and so that error messages, which show names as their operators, show it)
+                code_end = len(base_line.rstrip())
+                out += [raw_line[:code_end - len(op)], op_name, raw_line[code_end:]]
             else:
                 skips = addskip(skips, self.adjust(ln))
 

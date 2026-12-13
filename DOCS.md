@@ -1339,6 +1339,7 @@ Additionally, to import custom operators from other modules, Coconut supports th
 ```
 from <module> import operator <op>
 ```
+which both declares `<op>` in the importing module and imports its definition. Like an `operator` statement, it must be a top-level line of its own, so each operator needs its own import (without `as`, parentheses, or other names). As with any other import, Coconut warns if the imported operator is never used (unless the line has a `# NOQA` comment).
 
 Custom operators will often need to be surrounded by whitespace (or parentheses when used as an operator function) to be parsed correctly.
 

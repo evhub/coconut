@@ -2425,8 +2425,11 @@ class Grammar(object):
             unsafe_dotted_imp_name + imp_as
             | dotted_imp_name
         )
+        # from <module> import operator <op>, which operator_proc leaves in place with <op> replaced by its name
+        imp_operator_name = keyword("operator").suppress() + FollowedBy(regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+\b")) + setname
         from_import_item = Group(
-            unsafe_imp_name + imp_as
+            imp_operator_name
+            | unsafe_imp_name + imp_as
             | imp_name
         )
 
@@ -2454,7 +2457,13 @@ class Grammar(object):
 
         augassign_stmt = Forward()
         # x <op>= y for a custom operator <op>, which operator_proc turns into x `<op name>`= y
-        custom_op_augassign = regex_item("`" + custom_op_var + r"(?:_U[0-9a-f]+)+`=(?!=)")
+        #  (the name is a reference to the operator's function like any other, so that it's checked and counts as a use of it)
+        custom_op_augassign = combine(
+            unsafe_backtick
+            + FollowedBy(regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+`=(?!=)"))
+            + refname
+            + Literal("`=")
+        )
         augassign_rhs = (
             # pipe_augassign must come first
             labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
