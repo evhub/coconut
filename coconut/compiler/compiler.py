@@ -4900,33 +4900,41 @@ else:
             suggestion=suggestion,
         )
 
-    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False):
+    def warn_implicit_partial_operand(self, original, loc, partial, op, is_left=True, is_comparison=False, is_unary=False, in_section=False):
         """Warn that the given attribute access or indexing implicit partial (e.g. .x) is an operand of op, which then gets the
-        function itself, not what it returns: a comparison compares the function, and any other operator raises a TypeError."""
-        applied = "_" + (partial[1:] if partial[1] in "[$" else partial)
-        if is_unary:
-            lambda_body = op + applied
-            # ((+) isn't unary, so there's no operator function to compose with for unary +)
-            composition = " or function composition ('(" + partial + ") ..> (" + op + ")')" if op in ("-", "~") else ""
+        function itself, not what it returns: a comparison compares the function, and any other operator raises a TypeError.
+
+        in_section is for when it's the operand of an operator section, as in (.x + .), which makes a function of the
+        other operand, so what's meant takes both what the implicit partial is applied to and the other operand."""
+        applied_to = partial[1:] if partial[1] in "[$" else partial
+        if in_section:
+            fix = "a lambda ('(a, b) => " + ("a" + applied_to + " " + op + " b" if is_left else "a " + op + " b" + applied_to) + "')"
+        elif is_unary:
+            fix = (
+                "an implicit lambda ('(=> " + op + "_" + applied_to + ")')"
+                # ((+) isn't unary, so there's no operator function to compose with for unary +)
+                + (" or function composition ('(" + partial + ") ..> (" + op + ")')" if op in ("-", "~") else "")
+            )
         else:
-            lambda_body = applied + " " + op + " ..." if is_left else "... " + op + " " + applied
-            composition = " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')"
+            fix = (
+                "an implicit lambda ('(=> " + ("_" + applied_to + " " + op + " ..." if is_left else "... " + op + " _" + applied_to) + ")')"
+                + " or function composition ('(" + partial + ") ..> (" + (". " + op + " ..." if is_left else "... " + op + " .") + ")')"
+            )
         # (pointing at the implicit partial and the operator, if they can be found on the line)
         loc, endpoint = self.find_span(original, loc, (
             re.escape(op) + r"\s*" + re.escape(partial) if is_unary or not is_left
             else re.escape(partial) + r"\s*" + re.escape(op)
         ))
         self.strict_err_or_warn(
-            "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {fix} what it returns, use an implicit lambda ('(=> {lambda_body})'){composition}".format(
+            "{what} implicit partial '{partial}' {does} (this will be a syntax error in Coconut v4); to {do} what it returns, use {fix}".format(
                 what="comparison with" if is_comparison else "'" + op + "' with",
                 partial=partial,
                 does=(
                     "compares the function itself, not what it returns" if is_comparison
                     else "applies '" + op + "' to the function itself, not what it returns, which raises a TypeError"
                 ),
-                fix="compare" if is_comparison else "apply '" + op + "' to",
-                lambda_body=lambda_body,
-                composition=composition,
+                do="compare" if is_comparison else "apply '" + op + "' to",
+                fix=fix,
             ),
             original,
             loc,
@@ -10800,7 +10808,57 @@ else:
         """Handle operator function implicit partials."""
         tok_grp, = tokens
         self.check_partial_op_precedence(original, loc, tok_grp)
+        self.check_partial_op_operand(original, loc, tok_grp)
         return partial_op_item_handle(tokens)
+
+    # the operator functions whose operands can't usefully be functions, and the operators they're the functions of:
+    #  arithmetic and bitwise operators, which raise a TypeError for a function, and comparison operators
+    partial_op_arithmetic_funcs = {
+        "_coconut.operator.add": "+",
+        "_coconut_minus": "-",
+        "_coconut.operator.mul": "*",
+        "_coconut.operator.truediv": "/",
+        "_coconut.operator.floordiv": "//",
+        "_coconut.operator.mod": "%",
+        "_coconut_matmul": "@",
+        "_coconut.operator.pow": "**",
+        "_coconut.operator.lshift": "<<",
+        "_coconut.operator.rshift": ">>",
+        "_coconut.operator.and_": "&",
+        "_coconut.operator.or_": "|",
+        "_coconut.operator.xor": "^",
+    }
+    partial_op_comparison_funcs = {
+        "_coconut.operator.eq": "==",
+        "_coconut.operator.ne": "!=",
+        "_coconut.operator.lt": "<",
+        "_coconut.operator.gt": ">",
+        "_coconut.operator.le": "<=",
+        "_coconut.operator.ge": ">=",
+        "_coconut_in": "in",
+        "_coconut_not_in": "not in",
+        "_coconut.operator.is_": "is",
+        "_coconut.operator.is_not": "is not",
+    }
+
+    def check_partial_op_operand(self, original, loc, tok_grp):
+        """Check for operator function implicit partials whose operand is an attribute access or indexing implicit
+        partial, such as (.x + .), where the operator gets the function .x itself, not what it returns
+        (as check_implicit_partial_operands does for the operators' normal uses, e.g. .x + 1)."""
+        if "right partial" in tok_grp:
+            _, op_func, _, arg, _ = tok_grp
+            is_left = False
+        elif "left partial" in tok_grp:
+            _, arg, _, op_func, _ = tok_grp
+            is_left = True
+        else:
+            raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
+        if not isinstance(arg, ImplicitPartialResult) or arg.display is None:
+            return
+        is_comparison = op_func in self.partial_op_comparison_funcs
+        op = self.partial_op_comparison_funcs.get(op_func) or self.partial_op_arithmetic_funcs.get(op_func)
+        if op is not None:
+            self.warn_implicit_partial_operand(original, loc, arg.display, op, is_left=is_left, is_comparison=is_comparison, in_section=True)
 
     def check_partial_op_precedence(self, original, loc, tok_grp):
         """Check for operator function implicit partials whose operand binds less tightly than their

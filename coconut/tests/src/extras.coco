@@ -1354,6 +1354,7 @@ line 6''')
     assert_raises(-> parse_with_state("f = map(.x + 1, [])"), CoconutStyleError, err_has="'+' with implicit partial '.x' applies '+' to the function itself, not what it returns, which raises a TypeError")
     assert_raises(-> parse_with_state("f = (2 * .[0])"), CoconutStyleError, err_has="use an implicit lambda ('(=> ... * _[...])')")
     assert_raises(-> parse_with_state("f = (.x | 1)"), CoconutStyleError, err_has="'|' with implicit partial '.x'")
+    assert_raises(-> parse_with_state("f = (.x + .)"), CoconutStyleError, err_has="use a lambda ('(a, b) => a.x + b')")
     assert parse_with_state("f = (.x) ..> (. + 1)") and parse_with_state("f = (.+1) ..> (.x)")
     assert_raises(-> parse_with_state("f = map(-.x, [])"), CoconutStyleError, err_has="'-' with implicit partial '.x' applies '-' to the function itself, not what it returns, which raises a TypeError (this will be a syntax error in Coconut v4); to apply '-' to what it returns, use an implicit lambda ('(=> -_.x)') or function composition ('(.x) ..> (-)')")
     assert_raises(-> parse_with_state("f = map(.x ** 2, [])"), CoconutStyleError, err_has="use an implicit lambda ('(=> _.x ** ...)') or function composition ('(.x) ..> (. ** ...)')")
@@ -2962,6 +2963,50 @@ def f[T](x):
         "f = -.x  # NOQA",
     ):
         assert not section_operator_warnings(not_operating), not_operating
+
+    # (including as the operand that an operator section is given, which makes a function of the other operand,
+    #  so what's meant is a function of two arguments)
+    def implicit_partial_warnings(code) =
+        with collect_warnings() as collected:
+            parse(code)
+        [warn.bare_message for warn in collected if "implicit partial" in warn.bare_message]
+    for operand_section, start, fix in (
+        ("f = (.x + .)", "'+' with implicit partial '.x' applies '+' to the function itself, not what it returns, which raises a TypeError", "(a, b) => a.x + b"),
+        ("f = (. + .x)", "'+' with implicit partial '.x'", "(a, b) => a + b.x"),
+        ("f = (.[0] * .)", "'*' with implicit partial '.[...]'", "(a, b) => a[...] * b"),
+        ("f = (. - .m(1))", "'-' with implicit partial '.m(...)'", "(a, b) => a - b.m(...)"),
+        ("f = (. ** .x)", "'**' with implicit partial '.x'", "(a, b) => a ** b.x"),
+        ("f = (.x \u2191 .)", "'**' with implicit partial '.x'", "(a, b) => a.x ** b"),
+        ("f = (. + .$[0])", "'+' with implicit partial '.$[...]'", "(a, b) => a + b$[...]"),
+        ("f = (.a.b // .)", "'//' with implicit partial '.a.b'", "(a, b) => a.a.b // b"),
+        ("f = (. @ .x)", "'@' with implicit partial '.x'", "(a, b) => a @ b.x"),
+        ("f = (.x | .)", "'|' with implicit partial '.x'", "(a, b) => a.x | b"),
+        ("f = (.x == .)", "comparison with implicit partial '.x' compares the function itself, not what it returns", "(a, b) => a.x == b"),
+        ("f = (. not in .x)", "comparison with implicit partial '.x'", "(a, b) => a not in b.x"),
+        ("f = (.x is not .)", "comparison with implicit partial '.x'", "(a, b) => a.x is not b"),
+        ("f = (. \u2264 .x)", "comparison with implicit partial '.x'", "(a, b) => a <= b.x"),
+        ("f = (.x +\n    .)", "'+' with implicit partial '.x'", "(a, b) => a.x + b"),
+    ):
+        operand_warnings = implicit_partial_warnings(operand_section)
+        assert len(operand_warnings) == 1, (operand_section, operand_warnings)
+        assert operand_warnings[0].startswith(start), (operand_section, operand_warnings)
+        assert operand_warnings[0].endswith("what it returns, use a lambda ('" + fix + "') (add '# NOQA' to suppress)"), (operand_section, operand_warnings)
+    #  (but not one in its own parentheses, or one given to an operator that takes functions)
+    for not_operand_section in (
+        "f = ((.x) + .)",
+        "f = (. == (.x))",
+        "f = (.x |> .)",
+        "f = (. |> .x)",
+        "f = (.x ..> .)",
+        "f = (. <.. .x)",
+        "f = (. $ .x)",
+        "g = 1\nf = (. `g` .x)",
+        "f = (. + 1)",
+        "f = (1 + .)",
+        "g = 1\nf = (g.x + .)",
+        "f = (.x + .)  # NOQA",
+    ):
+        assert not implicit_partial_warnings(not_operand_section), not_operand_section
 
     # pipes into calls of built-ins with too few arguments, like xs |> map(f), which call what the call returns
     def pipe_into_call_warnings(code) =
