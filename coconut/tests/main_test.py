@@ -1865,6 +1865,16 @@ class TestShell(unittest.TestCase):
                 with univ_open(os.path.join(temp_dir, "htmlcov", html_files[0]), "r") as opened:
                     html = opened.read()
                 assert '<span class="key">addpattern</span>' in html, html
+                # (compiled files also aren't reported when the source is given as a package, e.g. by pytest-cov's --cov with a
+                #  src layout, or with source_pkgs)
+                with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
+                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource_pkgs = coverage_test_pkg\n")
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_coverage_test.py"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "report"], cwd=temp_dir, color=False)
+                report = "".join(stdout + stderr)
+                assert retcode == 0, report
+                assert "never.coco " in report and "funcs.py" not in report, report
             finally:
                 shutil.rmtree(temp_dir)
 

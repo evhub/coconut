@@ -38,6 +38,8 @@ from coconut.root import *  # NOQA
 import os
 import io
 import re
+import sys
+import glob
 import warnings
 
 import coverage
@@ -162,6 +164,46 @@ def get_config_option(config, option_name, default=None):
     except Exception:  # (coverage.py raises ConfigError for options it doesn't have)
         return default
     return default if value is None else value
+
+
+def get_package_dirs(package):
+    """Get the directories that the given package's modules are in (or [] if it can't be found), without importing it."""
+    modules_before = set(sys.modules)
+    try:
+        from importlib.util import find_spec
+        spec = find_spec(package)
+    except Exception:  # (finding a subpackage imports its parents, which can fail)
+        spec = None
+    finally:
+        # (like coverage.py, undo importing the parents of a subpackage, so that they're measured when they're imported later)
+        for module_name in set(sys.modules) - modules_before:
+            del sys.modules[module_name]
+    if spec is None:
+        return []
+    return list(spec.submodule_search_locations or ())
+
+
+def get_source_dirs(config):
+    """Get the directories that coverage.py looks for source files in, given its source, source_pkgs, and source_dirs options
+    (like coverage.py, an entry in source that isn't a directory is a package, and one with wildcards is expanded first)."""
+    source_dirs = list(get_config_option(config, "run:source_dirs", ()))
+    packages = list(get_config_option(config, "run:source_pkgs", ()))
+    for source in get_config_option(config, "run:source", ()):
+        if any(char in source for char in "*?["):
+            try:
+                matches = sorted(glob.glob(source, recursive=True))
+            except TypeError:  # (Python 2)
+                matches = sorted(glob.glob(source))
+        else:
+            matches = [source]
+        for match in matches:
+            if os.path.isdir(match):
+                source_dirs.append(match)
+            else:
+                packages.append(match)
+    for package in packages:
+        source_dirs.extend(get_package_dirs(package))
+    return source_dirs
 
 
 def get_token_class(token_type):
@@ -331,7 +373,7 @@ class CoconutCoveragePlugin(coverage.CoveragePlugin):
         omit.append(os.path.join("*", auto_compilation_dir_name, "*"))
         #  (including ones that haven't been compiled yet, since e.g. Coconut's pytest plugin compiles files next to their source
         #  while the tests run)
-        for source_dir in get_config_option(config, "run:source", ()):
+        for source_dir in get_source_dirs(config):
             for source_path in self.find_executable_files(source_dir):
                 omit.append(compiled_file_candidates(source_path)[0])
         config.set_option("run:omit", omit)
