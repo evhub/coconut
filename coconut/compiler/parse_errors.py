@@ -214,6 +214,37 @@ binary_only_ops = tuple(sorted((
     "<", ">", "<=", ">=", "==", "!=", "/", "//", "%", "<<", ">>", "&", "|", "^",
 ) + continuation_ops, key=len, reverse=True))
 binary_only_op_re = re.compile(r"(" + "|".join(re.escape(op) for op in binary_only_ops) + r")(?![=<>|*?.&^/%])|(\*\*?)(?=[ \t]*\d)")
+# operators that have operator sections, as in '(x |> .)' and '(. |> f)' (longest first): all but lambdas, assignments,
+#  '&:' and the unary '~'
+section_ops = tuple(
+    op for op in operand_ops
+    if op not in ("->", "=>", ":=", "&:", "~", "=") and (not op.endswith("=") or op in ("<=", ">=", "==", "!="))
+)
+# something meant to be an operator section, up to an operator with nothing after it, as in '(x +' or '(x not in'
+left_section_re = re.compile(
+    r"\(([^()\n]*?[^\s(" + re.escape(op_chars) + r"])[ \t]*"
+    + r"(" + "|".join(re.escape(op) for op in section_ops) + r"|(?<![\w.])(?:not[ \t]+in|is[ \t]+not|and|or|in|is))\Z",
+    re.U,
+)
+# an operator that's a keyword or '@' right after a '(', as in '(in xs)', where the parser gets past the operator, since
+#  '(in)' is an operator function
+keyword_right_section_re = re.compile(r"\([ \t]*(not[ \t]+in|is[ \t]+not|in|is|@)[ \t]*\Z")
+# a unary operator applied to an operator section's '.', as in '(not .' or '(- .'
+unary_section_re = re.compile(r"\([ \t]*(not|[-~])[ \t]*\.\Z")
+# what an operator section's '.' can be next to (other than the section's parentheses): an operator
+section_dot_before_re = re.compile(r"(?:[-+*/%@&|^<>=!?:~]|(?:^|[^\w.])(?:and|or|in|is|not))\Z", re.U)
+section_dot_after_re = re.compile(r"(?:[-+*/%@&|^<>=!?:~]|(?:and|or|in|is|not)\b)", re.U)
+# what makes the contents of some parentheses more than operators and their operands: a ':' (other than in '::'), a
+#  lambda's arrow, an unpacking, or a keyword (other than the operators that are keywords)
+not_just_operators_re = re.compile(
+    r"(?<!:):(?!:)|=>|->|^[ \t\x0c]*\*"
+    + r"|(?:^|[^\w.])(?:lambda|for|if|else|await|yield|async|def|match|case|where|then|matches|while|with|del|assert"
+    + r"|return|raise|import|from|as)(?!\w)",
+    re.U,
+)
+# pipes and function composition, whose operands are whole functions (longest first)
+pipe_or_compose_re = re.compile("|".join(re.escape(op) for op in continuation_ops if op not in ("??", "::")))
+
 expression_start_re = re.compile(
     r"(?:[=(\[{,:]|=>|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert|in|else|yield|await|lambda[^:]*:))[ \t\x0c]*\Z"
     + "|(?:" + "|".join(re.escape(op) for op in operand_ops if op not in ("=", "~")) + r")[ \t\x0c]+\Z",
@@ -1761,14 +1792,123 @@ def unsupported_implicit_partial_message(original, endpoint):
     return None
 
 
-# the start of an update section's contents, as in '.attr = value' or '.[index] += value', up to its operator
-#  (an assignment, so not '==', '!=' or '=>')
-update_section_start_re = re.compile(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)[^=]*(?<![=!])=(?![=>])", re.U)
+# the start of an update section's contents, as in '.attr = value' or '.[index] += value'
+update_path_start_re = re.compile(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)", re.U)
+# an '=' that assigns, as in '=', '+=', '<<=' or '|>=' (so not one in '==', '!=', '<=', '>=', ':=' or '=>')
+assign_eq = r"(?<![=!])(?<!(?<!<)<)(?<!(?<![>|*?.])>)(?<!(?<!:):)=(?![=>])"
+assign_eq_re = re.compile(assign_eq)
+# the contents of an update section up to its operator, with no value after it, as in '.attr =' or '.[index] +='
+update_missing_value_re = re.compile(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)[^=]*" + assign_eq + r"[ \t\x0c]*\Z", re.U)
 
 
 def looks_like_update(text):
     """Whether text looks like the contents of an update section, as in '.attr = value'."""
-    return bool(update_section_start_re.match(top_level_text(text)))
+    top_text = top_level_text(text)
+    return bool(update_path_start_re.match(top_text) and assign_eq_re.search(top_text))
+
+
+def right_section_message(original, open_loc, op_loc, op, op_end=None):
+    """Get the message for the binary operator op at op_loc that has nothing before it but the '(' at open_loc, as in
+    '(|> f)' or '(/ 2)', which is probably meant to be the operator section '(. |> f)' or '(. / 2)'."""
+    message = "expected an expression before '" + op + "'"
+    if op_end is None:
+        op_end = op_loc + len(op)
+    close_loc = closing_bracket(original, op_end, len(original))
+    contents = original[open_loc + 1:len(original) if close_loc is None else close_loc]
+    # (not in a tuple, as in '( % 10, 2)', nor for an assignment, as in '(|>= f)')
+    if "," in top_level_text(contents) or (original.startswith("=", op_end) and not original.startswith("==", op_end)):
+        return (message, op_loc)
+    return (
+        message + " (for an operator section, use '(. " + op + " ...)')",
+        op_loc,
+        (original[open_loc:op_end], "(. " + op),
+    )
+
+
+def section_dots(contents):
+    """Get where in the contents of some parentheses there's a '.' that stands in for an operator section's left out
+    operand, as in '. + 1' or '1 + .' (so not the '.' of an attribute, a number, an implicit partial or '..')."""
+    top_text = top_level_text(contents)
+    dots = []
+    for dot_match in re.finditer(r"\.", top_text):
+        text_before = top_text[:dot_match.start()].rstrip(" \t\x0c")
+        text_after = top_text[dot_match.end():].lstrip(" \t\x0c")
+        if (
+            (not text_before or section_dot_before_re.search(text_before))
+            and (not text_after or section_dot_after_re.match(text_after))
+            and (text_before or text_after)
+        ):
+            dots.append(dot_match.start())
+    return dots
+
+
+def misused_section_dot_message(original, endpoint):
+    """Get the message for parsing stopping at an operator section's '.' that's inside a longer expression, as in
+    '(1 + . + 2)', or that isn't the only one, as in '(. + 1 + .)', or None."""
+    before = original[:endpoint].rstrip(" \t\x0c")
+    if not before.endswith("."):
+        return None
+    dot_loc = len(before) - 1
+    open_loc = unclosed_bracket(original, dot_loc)
+    if open_loc is None or original[open_loc] != "(":
+        return None
+    close_loc = closing_bracket(original, dot_loc, len(original))
+    if close_loc is None or original[close_loc] != ")":
+        return None
+    contents = original[open_loc + 1:close_loc]
+    # (not in a tuple or a call's arguments, where an operator section needs its own parentheses)
+    if "," in top_level_text(contents):
+        return None
+    # (nor in a keyword argument, a comprehension, a lambda, or anything else that's more than operators)
+    top_contents = top_level_text(contents)
+    if not_just_operators_re.search(top_contents) or assign_eq_re.search(top_contents):
+        return None
+    dots = section_dots(contents)
+    dot_in_contents = dot_loc - open_loc - 1
+    if dot_in_contents not in dots:
+        return None
+    # (what's between pipes and compositions is a function of its own, so there a '.' at either end is an operator
+    #  section that needs its own parentheses, as in '(x |> . + 1)')
+    operand_start = 0
+    operand_end = len(contents)
+    for pipe_match in pipe_or_compose_re.finditer(top_contents):
+        if pipe_match.end() <= dot_in_contents:
+            operand_start = pipe_match.end()
+        elif pipe_match.start() > dot_in_contents:
+            operand_end = pipe_match.start()
+            break
+    operand = contents[operand_start:operand_end].strip(" \t\x0c")
+    if operand != "." and (operand_start, operand_end) != (0, len(contents)):
+        if len(section_dots(operand)) == 1 and (operand.startswith(".") or operand.endswith(".")):
+            return ("an operator implicit partial needs its own parentheses (" + quoted_section(operand) + ")", dot_loc)
+        return None
+    if len(dots) > 1:
+        # (both operands of one operator left out, as in '(. + .)', is an operator function, which has its own message)
+        if both_operands_section_re.match(original[open_loc:close_loc + 1]):
+            return None
+        return (
+            "an operator section only leaves out one operand, so it can only have one '.'"
+            + " (for a function of several arguments, use a lambda, as in '(x, y) => x + y')",
+            dot_loc,
+        )
+    # (a '.' at either end is where an operator section's '.' goes, so that's some other error)
+    if not contents[:dot_in_contents].strip(" \t\x0c") or not contents[dot_in_contents + 1:].strip(" \t\x0c"):
+        return None
+    message = (
+        "an operator section is one operator with one of its operands left out, as in '(. + 1)' or '(1 + .)',"
+        + " so its '.' can't go in the middle of a longer expression (use an implicit lambda instead"
+    )
+    if (
+        any(c in contents for c in indent_chars + strwrapper + unwrapper + "\x0c")
+        or re.search(r"(?:^|[^\w.])_(?!\w)", contents, re.U)
+    ):
+        return (message + ", as in '(=> 1 + _ + 2)')", dot_loc)
+    implicit_lambda = "(=> " + (contents[:dot_in_contents] + "_" + contents[dot_in_contents + 1:]).strip(" \t") + ")"
+    return (
+        message + ": '" + implicit_lambda + "')",
+        dot_loc,
+        (original[open_loc:close_loc + 1], implicit_lambda),
+    )
 
 
 def multiple_updates_message(original, endpoint):
@@ -2048,25 +2188,49 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # binary operators with nothing before them, as in 'x = |> f' or 'f(and x)'
     #  (where the parser stops either before the operator or, if it starts an operator function like '(|>)', after it)
+    #  (including at the start of something meant to be an operator section, as in '(|> f)' for '(. |> f)')
     op_match = continuation_start_re.match(stripped_after)
     if op_match and op_match.group(1) != "." and prefix_position_re.search(stripped_before):
-        return ("expected an expression before '" + op_match.group(1) + "'", len(original) - len(stripped_after))
+        op_loc = len(original) - len(stripped_after)
+        if re.search(r"\([ \t]*\Z", before) and re.match(r"[ \t]*[^\s)\]}]", stripped_after[op_match.end():]):
+            return right_section_message(original, len(stripped_before) - 1, op_loc, op_match.group(1))
+        return ("expected an expression before '" + op_match.group(1) + "'", op_loc)
     op_match = continuation_end_re.search(stripped_before)
     if op_match and op_match.group(1) != "." and re.search(r"[(\[{,][ \t\x0c]*\Z", stripped_before[:op_match.start(1)]):
+        section_open = re.search(r"\([ \t]*\Z", stripped_before[:op_match.start(1)])
+        if section_open and re.match(r"[ \t]*[^\s)\]}]", after):
+            return right_section_message(original, section_open.start(), op_match.start(1), op_match.group(1))
         return ("expected an expression before '" + op_match.group(1) + "'", op_match.start(1))
-    #  (including at the start of something meant to be an operator section, as in '(/ 2)' for '(. / 2)')
-    #  (or '(** 2)' for '(. ** 2)')
+    #  (or '(/ 2)' for '(. / 2)', and '(** 2)' for '(. ** 2)')
     section_match = re.search(r"\([ \t]*((?:" + "|".join(re.escape(op) for op in binary_only_ops) + r"|\*\*))[ \t]*\Z", before)
     if section_match and re.match(r"[ \t]*[^\s)\]}]", after) and (section_match.group(1) != "**" or re.match(r"[ \t]*\d", after)):
-        op = section_match.group(1)
-        # (not in a tuple, as in '( % 10, 2)')
-        if "," in top_level_text(original[section_match.start() + 1:])[:(top_level_text(original[section_match.start() + 1:]) + ")").index(")")]:
-            return ("expected an expression before '" + op + "'", section_match.start(1))
-        return (
-            "expected an expression before '" + op + "' (for an operator section, use '(. " + op + " ...)')",
+        return right_section_message(original, section_match.start(), section_match.start(1), section_match.group(1))
+    #  (or '(in xs)' for '(. in xs)', and '(is not None)' for '(. is not None)')
+    section_match = keyword_right_section_re.search(before)
+    if section_match and re.match(r"[ \t]*[^\s)\]}]", after):
+        return right_section_message(
+            original,
+            section_match.start(),
             section_match.start(1),
-            (section_match.group(0).rstrip(" \t"), "(. " + op),
+            re.sub(r"[ \t]+", " ", section_match.group(1)),
+            op_end=section_match.end(1),
         )
+
+    # a unary operator applied to an operator section's '.', as in '(not .)' or '(- .)', for the operator function
+    unary_section_match = unary_section_re.search(stripped_before)
+    if unary_section_match and stripped_after.startswith(")"):
+        op = unary_section_match.group(1)
+        return (
+            "an operator section leaves out one of an operator's two operands, and '" + op + "' here only has one"
+            + " (for a function that applies '" + op + "', use the operator function '(" + op + ")')",
+            unary_section_match.start(),
+            (original[unary_section_match.start():endpoint + after.index(")") + 1], "(" + op + ")"),
+        )
+
+    # an operator section's '.' in the middle of a longer expression, as in '(1 + . + 2)', or more than one of them
+    section_dot_message = misused_section_dot_message(original, endpoint)
+    if section_dot_message is not None:
+        return section_dot_message
     #  (and any other operator that has to come after an expression, as in 'x => < 0', 'x + /y', or '=> **2')
     op_match = binary_only_op_re.match(stripped_after)
     if op_match and expression_start_re.search(before) and not re.match(r"[ \t]*[)\]}]", stripped_after[op_match.end():]):
@@ -3090,15 +3254,25 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if message is not None:
             if continued_on_next_line_re.match(after):
                 message += " (to continue the expression on the next line, put parentheses around the whole expression)"
+            # (at the end of an update section, as in '(.x =)')
+            open_index = unclosed_bracket(original, endpoint)
+            if (
+                open_index is not None
+                and original[open_index] == "("
+                and stripped_after.startswith(")")
+                and update_missing_value_re.match(original[open_index + 1:endpoint])
+            ):
+                return message + " (an update section needs the new value, as in '(.x = 1)')", False
             # (at the end of something meant to be an operator section, as in '(1 +)' for '(1 + .)')
-            left_section_match = re.search(r"\(([^()\n]*?[^\s(])[ \t]*([^\w\s()\[\]{},:;.]+)\Z", stripped_before, re.U)
+            left_section_match = left_section_re.search(stripped_before)
             if (
                 left_section_match
                 and stripped_after.startswith(")")
-                and left_section_match.group(2) in operand_ops
-                and not re.search(r",|=>|:|(?:^|[^\w.])lambda\b", top_level_text(left_section_match.group(1)), re.U)
+                and not re.search(r",|=>|:|(?:^|[^\w.])lambda\b|^[ \t]*not\b", top_level_text(left_section_match.group(1)), re.U)
             ):
                 operand, op = left_section_match.groups()
+                op = re.sub(r"[ \t]+", " ", op)
+                message = "expected an expression after '" + op + "'"
                 section = "(" + operand + " " + op + " .)"
                 if any(c in operand for c in indent_chars + strwrapper + unwrapper):
                     return message + " (for an operator section, use '(... " + op + " .)')", False

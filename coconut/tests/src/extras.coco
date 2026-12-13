@@ -956,6 +956,139 @@ duplicate data field 'x' (line 1)
     # (where other things with a comma after an '=' keep their own explanations)
     assert_raises(-> parse_with_state("y = (a = 1, b)"), CoconutParseError, err_has="an anonymous namedtuple needs a name for every item")
     assert_raises(-> parse_with_state("f(x = 1, 2)"), CoconutSyntaxError, err_has="positional arguments must come before keyword arguments")
+    # operator sections that are missing their '.' say how to write them, whatever the operator
+    for bad_code, explanation, suggestion in (
+        ("f = (g ..>)", "expected an expression after '..>' (for an operator section, use '(g ..> .)')", ("(g ..>)", "(g ..> .)")),
+        ("f = (g <*?..)", "expected an expression after '<*?..' (for an operator section, use '(g <*?.. .)')", ("(g <*?..)", "(g <*?.. .)")),
+        ("f = (xs ::)", "expected an expression after '::' (for an operator section, use '(xs :: .)')", ("(xs ::)", "(xs :: .)")),
+        ("f = (x and)", "expected an expression after 'and' (for an operator section, use '(x and .)')", ("(x and)", "(x and .)")),
+        ("f = (x not  in)", "expected an expression after 'not in' (for an operator section, use '(x not in .)')", ("(x not  in)", "(x not in .)")),
+        ("ys = xs |> filter$(None is not)", "expected an expression after 'is not' (for an operator section, use '(None is not .)')", ("(None is not)", "(None is not .)")),
+        ("f = (|> g)", "expected an expression before '|>' (for an operator section, use '(. |> ...)')", ("(|>", "(. |>")),
+        ("f = (..> g)", "expected an expression before '..>' (for an operator section, use '(. ..> ...)')", ("(..>", "(. ..>")),
+        ("f = (<?| x)", "expected an expression before '<?|' (for an operator section, use '(. <?| ...)')", ("(<?|", "(. <?|")),
+        ("f = (?? 0)", "expected an expression before '??' (for an operator section, use '(. ?? ...)')", ("(??", "(. ??")),
+        ("f = (:: xs)", "expected an expression before '::' (for an operator section, use '(. :: ...)')", ("(::", "(. ::")),
+        ("f = (and x)", "expected an expression before 'and' (for an operator section, use '(. and ...)')", ("(and", "(. and")),
+        ("f = (in xs)", "expected an expression before 'in' (for an operator section, use '(. in ...)')", ("(in", "(. in")),
+        ("f = (not in xs)", "expected an expression before 'not in' (for an operator section, use '(. not in ...)')", ("(not in", "(. not in")),
+        ("ys = xs |> filter$(is not None)", "expected an expression before 'is not' (for an operator section, use '(. is not ...)')", ("(is not", "(. is not")),
+        ("f = (is None)", "expected an expression before 'is' (for an operator section, use '(. is ...)')", ("(is", "(. is")),
+        ("f = (@ m)", "expected an expression before '@' (for an operator section, use '(. @ ...)')", ("(@", "(. @")),
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            assert explanation in str(err), (bad_code, str(err))
+            assert err.suggestion == suggestion, (bad_code, err.suggestion)
+            # (and what's suggested compiles)
+            assert bad_code.count(suggestion[0]) == 1, (bad_code, suggestion)
+            assert parse_with_state(bad_code.replace(suggestion[0], suggestion[1]).replace("...", "")), bad_code
+        else:
+            assert False, bad_code
+    # (but not for what has no operator section, or isn't one)
+    for bad_code, explanation in (
+        ("f = (x ->)", "expected an expression after '->' (line 1)"),
+        ("f = (x =>)", "expected an expression after '=>' (line 1)"),
+        ("f = (x ~)", "expected an expression after '~' (line 1)"),
+        ("f = (x :=)", "expected an expression after ':=' (line 1)"),
+        ("f = (|> g, 1)", "expected an expression before '|>' (line 1)"),
+        ("f = (in xs, 1)", "expected an expression before 'in' (line 1)"),
+        ("f = (|>= g)", "expected an expression before '|>' (line 1)"),
+        ("f = (.x =)", "expected an expression after '=' (an update section needs the new value, as in '(.x = 1)') (line 1)"),
+        ("f = (.a.b[0] +=)", "expected an expression after '+=' (an update section needs the new value, as in '(.x = 1)') (line 1)"),
+        ("f = (.x |>=)", "expected an expression after '|>=' (an update section needs the new value, as in '(.x = 1)') (line 1)"),
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            assert explanation in str(err), (bad_code, str(err))
+            assert "operator section" not in str(err), (bad_code, str(err))
+            assert err.suggestion is None, (bad_code, err.suggestion)
+        else:
+            assert False, bad_code
+    # a unary operator's operator section says to use its operator function
+    for bad_code, op in (
+        ("f = (not .)", "not"),
+        ("f = (- .)", "-"),
+        ("ys = xs |> map$(~.)", "~"),
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            assert (
+                "an operator section leaves out one of an operator's two operands, and '" + op + "' here only has one"
+                + " (for a function that applies '" + op + "', use the operator function '(" + op + ")')"
+            ) in str(err), (bad_code, str(err))
+            unary_suggestion = err.suggestion
+            assert unary_suggestion is not None, bad_code
+            assert unary_suggestion[1] == "(" + op + ")", (bad_code, unary_suggestion)
+            assert parse_with_state(bad_code.replace(unary_suggestion[0], unary_suggestion[1])), bad_code
+        else:
+            assert False, bad_code
+    # an operator section's '.' in the middle of an expression says to use an implicit lambda
+    for bad_code, implicit_lambda in (
+        ("f = (1 + . + 2)", ": '(=> 1 + _ + 2)'"),
+        ("f = (x * . + 1)", ": '(=> x * _ + 1)'"),
+        ("ys = xs |> map$(a.b |> . |> c)", ": '(=> a.b |> _ |> c)'"),
+        ("f = (0 <= . < n)", ": '(=> 0 <= _ < n)'"),
+        ("f = (xs :: . :: ys)", ": '(=> xs :: _ :: ys)'"),
+        ("f = (a and . and b)", ": '(=> a and _ and b)'"),
+        ('f = ("a" + . + "b")', ", as in '(=> 1 + _ + 2)'"),
+        ("f = (_ + . + 2)", ", as in '(=> 1 + _ + 2)'"),
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            assert (
+                "an operator section is one operator with one of its operands left out, as in '(. + 1)' or '(1 + .)',"
+                + " so its '.' can't go in the middle of a longer expression (use an implicit lambda instead" + implicit_lambda + ")"
+            ) in str(err), (bad_code, str(err))
+            lambda_suggestion = err.suggestion
+            if implicit_lambda.startswith(":"):
+                assert lambda_suggestion is not None, bad_code
+                assert lambda_suggestion[1] == implicit_lambda[3:-1], (bad_code, lambda_suggestion)
+                assert parse_with_state(bad_code.replace(lambda_suggestion[0], lambda_suggestion[1])), bad_code
+            else:
+                assert lambda_suggestion is None, (bad_code, lambda_suggestion)
+        else:
+            assert False, bad_code
+    assert_raises(
+        -> parse_with_state("f = (. + 1 + .)"),
+        CoconutParseError,
+        err_has="an operator section only leaves out one operand, so it can only have one '.' (for a function of several arguments, use a lambda, as in '(x, y) => x + y')",
+    )
+    # (but only where everything in the parentheses is operators and their operands)
+    for bad_code, explanation in (
+        ("y = f(x=. + 1)", "an operator implicit partial needs its own parentheses ('(. + 1)')"),
+        ("y = (x := . + 1)", "an operator implicit partial needs its own parentheses ('(. + 1)')"),
+        ("y = (x for x in . + 1)", "an operator implicit partial needs its own parentheses ('(. + 1)')"),
+        ("y = (x |> . + 1 |> g)", "an operator implicit partial needs its own parentheses ('(. + 1)')"),
+        ("y = (f ..> . * 2 ..> g)", "an operator implicit partial needs its own parentheses ('(. * 2)')"),
+        ("y = (lambda: 1 + . + 2)", "parsing failed"),
+        ("y = (1 + . + 2 for x in xs)", "parsing failed"),
+        ("y = (1 + . + 2, 3)", "parsing failed"),
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            assert explanation in str(err), (bad_code, str(err))
+            assert "implicit lambda" not in str(err), (bad_code, str(err))
+        else:
+            assert False, bad_code
+    # (where sections with a '.' at one end, and '.'s that aren't an operator section's, still work)
+    for good_code in (
+        "f = (. + 1 + 2)",
+        "f = (1 + 2 + .)",
+        "f = (1 + .x + 2)",
+        "f = (x . y + 1)",
+        "f = (1. + .5 + x)",
+        "f = (g .. h .. k)",
+        "f = (not)",
+        "f = (. is not None)",
+        "f = (x not in .)",
+    ):
+        assert parse_with_state(good_code + "  # NOQA"), good_code
     # (but one inside brackets that go over several lines still is)
     assert_raises(-> parse_with_state('x = [\n    y ? 1 : 2,\n]'), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
     # errors about a line point at that line
