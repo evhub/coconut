@@ -150,6 +150,8 @@ runnable_coco = os.path.join(src, "runnable.coco")
 runnable_py = os.path.join(src, "runnable.py")
 runnable_compiled_loc = src_cache_dir if default_use_cache_dir else runnable_py
 
+no_site_packages_coco = os.path.join(src, "no_site_packages.coco")
+
 importable_coco = os.path.join(src, "importable.coco")
 importable_py = os.path.join(src, "importable.py")
 importable_compiled_loc = src_cache_dir if default_use_cache_dir else importable_py
@@ -2377,6 +2379,18 @@ class TestShell(unittest.TestCase):
             assert errors[0] == errors[1] == errors[2], errors
         finally:
             shutil.rmtree(err_dir)
+
+    def test_no_site_packages(self):
+        # compiled code should only need a Python, not any of Coconut's dependencies (other than for the
+        #  features that are documented as needing a backport), so run some with site-packages left out
+        no_site_dir = tempfile.mkdtemp()
+        try:
+            call_coconut([no_site_packages_coco, no_site_dir, "--strict", "--force"])
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            call([sys.executable, "-S", os.path.join(no_site_dir, "no_site_packages.py")], assert_output=True, env=env)
+        finally:
+            shutil.rmtree(no_site_dir)
 
     if sys.version_info >= (3, 5):
         def test_zipapp(self):
