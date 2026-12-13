@@ -1242,8 +1242,9 @@ def primary_test_2_part_4() -> bool:
             assert no_pool_thread_map(abs, [-1, -2], ordered=False) |> sorted == [1, 2]
     finally:
         sys.platform = real_platform
-    assert_raises(-> no_pool_thread_map(abs, [-1]) |> list, RuntimeError)
-    assert_raises(-> no_pool_process_map(abs, [-1]) |> list, ImportError)
+    if real_platform not in ("emscripten", "wasi"):
+        assert_raises(-> no_pool_thread_map(abs, [-1]) |> list, RuntimeError)
+        assert_raises(-> no_pool_process_map(abs, [-1]) |> list, ImportError)
 
     # bare returns in generators (which used to compile to raise StopIteration() on old targets)
     def bare_return_gen(x):

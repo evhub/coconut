@@ -698,6 +698,10 @@ def is_empty_pipe(pipe, default=None):
 
 def stdin_readable():
     """Determine whether stdin has any data to read."""
+    # in the browser (Pyodide), nothing can be piped in, select always says there's something to read,
+    #  and reading stdin either asks the user for input or blocks forever
+    if sys.platform == "emscripten":
+        return False
     stdin_is_empty = is_empty_pipe(sys.stdin)
     if stdin_is_empty is not None:
         return not stdin_is_empty

@@ -67,6 +67,26 @@ jobs:
       # (checks that importing the compiler, and so cPyparsing, doesn't re-enable the GIL)
       - run: python -c "import sys, coconut.api; assert not sys._is_gil_enabled(), 'the GIL is enabled'"
       - run: make test-univ
+  pyodide:
+    # compiles the tests with CPython, then tries out the compiler and runs the compiled tests in Pyodide (Python in the browser) on Node
+    runs-on: ubuntu-latest
+    name: Pyodide (browser)
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      # (this has to be the Python version of the Pyodide that make test-pyodide uses)
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: make install
+      - run: make test-pyodide
   graalpy:
     # compiles the tests with CPython and runs the compiled tests on GraalPy
     runs-on: ubuntu-latest

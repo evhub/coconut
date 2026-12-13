@@ -111,7 +111,8 @@ def py36_spec_test(tco: bool) -> bool:
         )
     )
 
-    if tco:
+    # (freeing a structure nested this deeply overflows the stack of Python in the browser)
+    if tco and sys.platform != "emscripten":
         p = PrintLine('', Return(None))
         for _ in range(10000):
             p = PrintLine('', p)

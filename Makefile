@@ -141,6 +141,18 @@ test-graalpy: clean
 	python ./coconut/tests --strict --keep-lines --force
 	graalpy ./coconut/tests/dest/runner.py
 
+# compiles the tests with python, then tries out the compiler and runs the compiled tests in the browser's Python (Pyodide), on node
+# (python has to be the Python version of that Pyodide (314.x is Python 3.14), since that's who the tests get compiled for,
+#  and node needs to be 22+)
+PYODIDE_VERSION ?= 314.0.8
+.PHONY: test-pyodide
+test-pyodide: export COCONUT_USE_COLOR=TRUE
+test-pyodide: clean
+	python -m pip wheel --no-deps --quiet --wheel-dir ./dist .
+	python ./coconut/tests --strict --keep-lines --force --target sys
+	npm install --no-save --no-package-lock pyodide@$(PYODIDE_VERSION)
+	node --experimental-wasm-jspi ./coconut/tests/pyodide_test.mjs ./dist ./coconut/tests/dest
+
 # same as test-univ but reverses any ofs
 .PHONY: test-any-of
 test-any-of: export COCONUT_ADAPTIVE_ANY_OF=TRUE
