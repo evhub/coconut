@@ -143,19 +143,87 @@ Literal = memoize()(Literal)
 Optional = memoize()(Optional)
 
 
-def attrgetter_atom_split(tokens):
-    """Split attrgetter_atom_tokens into (attr_or_method_name, method_args_or_none_if_attr)."""
-    if len(tokens) == 1:  # .attr
-        return tokens[0], None
-    elif len(tokens) >= 2 and tokens[1] == "(":  # .method(...
-        if len(tokens) == 2:  # .method()
-            return tokens[0], ""
-        elif len(tokens) == 3:  # .method(args)
-            return tokens[0], tokens[2]
+def implicit_partial_split(tokens):
+    """Split the tokens of an attribute access, method call, and/or indexing implicit partial (e.g. .a[0].b(x)) into
+    its steps, in the order they're applied to its argument, each one of:
+        - ("attr", name) for .name,
+        - ("call", name, args) for .name(args) (where args is "" if there aren't any), and
+        - ("index", op, args) for [args] or $[args] (where op is "[" or "$[")."""
+    steps = []
+    for tok in tokens:
+        if isinstance(tok, str):  # .name
+            steps.append(("attr", tok))
+        elif tok[0] == "(":  # the (args) of a call of the name before it
+            internal_assert(steps and steps[-1][0] == "attr" and len(tok) <= 2, "invalid implicit partial method call tokens", tokens)
+            steps[-1] = ("call", steps[-1][1], tok[1] if len(tok) == 2 else "")
+        elif tok[0] in ("[", "$[") and len(tok) == 2:  # [args] or $[args]
+            op, args = tok
+            steps.append(("index", op, args))
         else:
-            raise CoconutInternalException("invalid methodcaller literal tokens", tokens)
-    else:
-        raise CoconutInternalException("invalid attrgetter literal tokens", tokens)
+            raise CoconutInternalException("invalid implicit partial tokens", tokens)
+    internal_assert(steps, "invalid implicit partial tokens", tokens)
+    return steps
+
+
+def implicit_partial_pieces(steps):
+    """Group the steps of an implicit partial (see implicit_partial_split) into the simple implicit partials that it's
+    the forward composition of, each one of:
+        - ("attrgetter", name, args) for attributes and then maybe a method call (e.g. .a.b or .a.b(x)), where name
+          is a dotted name and args is None if nothing is called, and
+        - ("itemgetter", attr, ops_and_args) for maybe attributes and then indexes (e.g. .a.b[0][1] or .$[0]), where
+          attr is a dotted name or None and ops_and_args is a list of (op, args).
+    An implicit partial that's just one piece is one that needs no composition (see implicit_partial_runtime)."""
+    pieces = []
+    attrs = []
+    for step in steps:
+        if step[0] == "attr":
+            attrs.append(step[1])
+        elif step[0] == "call":
+            pieces.append(("attrgetter", ".".join(attrs + [step[1]]), step[2]))
+            attrs = []
+        elif step[0] == "index":
+            # (an index right after another index goes in the same piece)
+            if not attrs and pieces and pieces[-1][0] == "itemgetter":
+                pieces[-1][2].append(step[1:])
+            else:
+                pieces.append(("itemgetter", ".".join(attrs) if attrs else None, [step[1:]]))
+                attrs = []
+        else:
+            raise CoconutInternalException("invalid implicit partial step", step)
+    if attrs:
+        pieces.append(("attrgetter", ".".join(attrs), None))
+    return pieces
+
+
+def implicit_partial_apply(obj, steps):
+    """Get the code that applies the steps of an implicit partial (see implicit_partial_split) to the object that
+    the code obj evaluates to."""
+    out = obj
+    for step in steps:
+        if step[0] == "attr":
+            out += "." + step[1]
+        elif step[0] == "call":
+            out += "." + step[1] + "(" + step[2] + ")"
+        elif step[1] == "[":
+            out += "[" + step[2] + "]"
+        elif step[1] == "$[":
+            out = "_coconut_iter_getitem(" + out + ", (" + step[2] + "))"
+        else:
+            raise CoconutInternalException("invalid implicit partial step", step)
+    return out
+
+
+def implicit_partial_display(steps):
+    """Get how to show an implicit partial with the given steps (see implicit_partial_split) in messages."""
+    out = ""
+    for step in steps:
+        if step[0] == "attr":
+            out += "." + step[1]
+        elif step[0] == "call":
+            out += "." + step[1] + ("(...)" if step[2] else "()")
+        else:
+            out += step[1] + "...]"
+    return out if out.startswith(".") else "." + out
 
 
 def infix_error(tokens):
@@ -481,20 +549,18 @@ def left_section_func_for(op, arg):
     return partial_func
 
 
-def attrgetter_atom_runtime(name, args):
-    """Get the attrgetter or methodcaller (or composition thereof) that an attrgetter literal is at runtime."""
+def attrgetter_runtime_funcs(name, args):
+    """Get the code for the attrgetter and/or methodcaller that, applied in order, implement the given attributes
+    and then maybe method call (where args is None if nothing is called) at runtime."""
     if args is None:
-        return '_coconut.operator.attrgetter("' + name + '")'
+        return ['_coconut.operator.attrgetter("' + name + '")']
     elif "." in name:
         attr, method = name.rsplit(".", 1)
-        return '_coconut_forward_compose(_coconut.operator.attrgetter("{attr}"), {methodcaller})'.format(
-            attr=attr,
-            methodcaller=attrgetter_atom_runtime(method, args),
-        )
+        return attrgetter_runtime_funcs(attr, None) + attrgetter_runtime_funcs(method, args)
     elif args == "":
-        return '_coconut.operator.methodcaller("' + name + '")'
+        return ['_coconut.operator.methodcaller("' + name + '")']
     else:
-        return '_coconut.operator.methodcaller("' + name + '", ' + args + ")"
+        return ['_coconut.operator.methodcaller("' + name + '", ' + args + ")"]
 
 
 plain_name_regex = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -703,19 +769,14 @@ def subscriptgroup_handle(tokens):
         return "_coconut.slice(" + ", ".join(args) + ")"
 
 
-def itemgetter_split(tokens):
-    """Split implicit itemgetter partial tokens into the attribute (or None) and the indexing operators and their arguments."""
-    if len(tokens) == 1:
-        attr = None
-        ops_and_args, = tokens
-    else:
-        attr, ops_and_args = tokens
-    return attr, ops_and_args
-
-
-def itemgetter_runtime(attr, ops_and_args):
-    """Get the code for the object that implements an implicit itemgetter partial at runtime."""
-    if attr is None and len(ops_and_args) == 1:
+def itemgetter_runtime(attr, ops_and_args, composed=False):
+    """Get the code for the object that implements an implicit itemgetter partial at runtime, where composed is
+    whether it's one of the pieces of a longer implicit partial (see implicit_partial_runtime)."""
+    # (as a piece of a longer implicit partial, even a single index is Coconut's own indexing object, whose stub is a
+    #  function of anything, since the stubs of the others are overloaded for calling them directly, so a composition
+    #  of one would get the type of its first overload, which only takes tuples, and that's the type that type checkers
+    #  go by when there's no TYPE_CHECKING lambda, and that MyPy, which checks both branches, unions the lambda's type with)
+    if attr is None and len(ops_and_args) == 1 and not composed:
         (op, args), = ops_and_args
         if op == "[":
             return "_coconut.operator.itemgetter((" + args + "))"
@@ -730,9 +791,23 @@ def itemgetter_runtime(attr, ops_and_args):
         )
 
 
-def itemgetter_display(attr, ops_and_args):
-    """Get how to show an implicit itemgetter partial in messages."""
-    return "." + (attr or "") + "".join(op + "...]" for op, _ in ops_and_args)
+def implicit_partial_runtime(pieces):
+    """Get the code for the object that implements an implicit partial made of the given pieces (see
+    implicit_partial_pieces) at runtime: operator.attrgetter, operator.methodcaller, operator.itemgetter, or one of
+    Coconut's own indexing objects if there's only one piece, or else the forward composition of the pieces' attrgetters,
+    methodcallers, and indexing objects, in order (all of which, unlike a lambda, can be pickled, and show what they do
+    in their repr)."""
+    funcs = []
+    for piece in pieces:
+        if piece[0] == "attrgetter":
+            funcs.extend(attrgetter_runtime_funcs(piece[1], piece[2]))
+        elif piece[0] == "itemgetter":
+            funcs.append(itemgetter_runtime(piece[1], piece[2], composed=len(pieces) > 1))
+        else:
+            raise CoconutInternalException("invalid implicit partial piece", piece)
+    if len(funcs) == 1:
+        return funcs[0]
+    return "_coconut_forward_compose(" + ", ".join(funcs) + ")"
 
 
 def class_suite_handle(tokens):
@@ -1812,30 +1887,33 @@ class Grammar(object):
         complex_trailer = no_partial_complex_trailer | partial_trailer
         trailer = simple_trailer | complex_trailer
 
-        attrgetter_atom_tokens = dot.suppress() + unsafe_dotted_name + Optional(
-            lparen + Optional(methodcaller_args) + rparen.suppress()
+        # an attribute access, method call, and/or indexing implicit partial is a '.' and then any chain of attributes
+        #  (.name), method calls (.name(args)), indexes ([...]), and iterator indexes ($[...]), which are applied to its
+        #  argument in order, as in .a[0].b(x); its tokens are a name for each attribute or method, a group of '(' and
+        #  any arguments for each call (of the name before it), and a group of '[' or '$[' and the indices for each
+        #  index (see implicit_partial_split)
+        #  (only a name can be called, so that what's called is always a method of something in the chain: after a
+        #  call or an index, as in .m(x)(y) or .[0](x), a call would look like a call of the implicit partial itself)
+        #  (there's only this one rule for all of them, rather than one for each kind, so that there's only ever one way
+        #  to parse one, whatever order any_of tries its alternatives in)
+        implicit_partial_name = unsafe_name + Optional(Group(lparen + Optional(methodcaller_args) + rparen.suppress()))
+        implicit_partial_index = Group(
+            condense(Optional(dollar) + lbrack)
+            + subscriptgrouplist
+            + rbrack.suppress()
         )
-        attrgetter_atom = Forward()
-
-        itemgetter_atom_tokens = (
+        implicit_partial_chain_tokens = (
             dot.suppress()
-            + Optional(unsafe_dotted_name)
-            + Group(OneOrMore(Group(
-                condense(Optional(dollar) + lbrack)
-                + subscriptgrouplist
-                + rbrack.suppress()
-            )))
+            + (implicit_partial_name | implicit_partial_index)
+            + ZeroOrMore((dot.suppress() + implicit_partial_name) | implicit_partial_index)
         )
-        itemgetter_atom = Forward()
+        implicit_partial_chain = Forward()
 
         # (in pipes, these are applied directly, like unparenthesized ones; see pipe_handle)
-        paren_attrgetter_atom_tokens = lparen.suppress() + attrgetter_atom_tokens + rparen.suppress()
-        paren_itemgetter_atom_tokens = lparen.suppress() + itemgetter_atom_tokens + rparen.suppress()
+        paren_implicit_partial_chain_tokens = lparen.suppress() + implicit_partial_chain_tokens + rparen.suppress()
 
         implicit_partial_atom = (
-            # itemgetter must come before attrgetter
-            itemgetter_atom
-            | attrgetter_atom
+            implicit_partial_chain
             | fixto(dot + lbrack + rbrack, "_coconut.operator.getitem")
             | fixto(dot + dollar + lbrack + rbrack, "_coconut_iter_getitem")
         )
@@ -2109,11 +2187,8 @@ class Grammar(object):
             # we need the pipe_op since any of the atoms could otherwise be the start of an expression
             labeled_group(keyword("await"), "await") + pipe_item_op
             | labeled_group(partial_atom_tokens, "partial") + pipe_item_op
-            # itemgetter must come before attrgetter
-            | labeled_group(itemgetter_atom_tokens, "itemgetter") + pipe_item_op
-            | labeled_group(attrgetter_atom_tokens, "attrgetter") + pipe_item_op
-            | labeled_group(paren_itemgetter_atom_tokens, "paren itemgetter") + pipe_item_op
-            | labeled_group(paren_attrgetter_atom_tokens, "paren attrgetter") + pipe_item_op
+            | labeled_group(implicit_partial_chain_tokens, "implicit partial") + pipe_item_op
+            | labeled_group(paren_implicit_partial_chain_tokens, "paren implicit partial") + pipe_item_op
             | labeled_group(partial_op_atom_tokens, "op partial") + pipe_item_op
             | labeled_group(update_section_atom_tokens, "update") + pipe_item_op
             | labeled_group(partial_arr_concat_tokens, "arr concat partial") + pipe_item_op
@@ -2125,10 +2200,8 @@ class Grammar(object):
             # should match pipe_item but with pipe_op -> end_simple_stmt_item and no expr
             labeled_group(keyword("await"), "await") + end_simple_stmt_item
             | labeled_group(partial_atom_tokens, "partial") + end_simple_stmt_item
-            | labeled_group(itemgetter_atom_tokens, "itemgetter") + end_simple_stmt_item
-            | labeled_group(attrgetter_atom_tokens, "attrgetter") + end_simple_stmt_item
-            | labeled_group(paren_itemgetter_atom_tokens, "paren itemgetter") + end_simple_stmt_item
-            | labeled_group(paren_attrgetter_atom_tokens, "paren attrgetter") + end_simple_stmt_item
+            | labeled_group(implicit_partial_chain_tokens, "implicit partial") + end_simple_stmt_item
+            | labeled_group(paren_implicit_partial_chain_tokens, "paren implicit partial") + end_simple_stmt_item
             | labeled_group(partial_op_atom_tokens, "op partial") + end_simple_stmt_item
             | labeled_group(update_section_atom_tokens, "update") + end_simple_stmt_item
             | labeled_group(partial_arr_concat_tokens, "arr concat partial") + end_simple_stmt_item
@@ -2140,11 +2213,9 @@ class Grammar(object):
             | longest(
                 keyword("await")("await"),
                 partial_atom_tokens("partial"),
-                itemgetter_atom_tokens("itemgetter"),
-                attrgetter_atom_tokens("attrgetter"),
-                # (these must come before expr, which they're the same length as)
-                paren_itemgetter_atom_tokens("paren itemgetter"),
-                paren_attrgetter_atom_tokens("paren attrgetter"),
+                implicit_partial_chain_tokens("implicit partial"),
+                # (this must come before expr, which it's the same length as)
+                paren_implicit_partial_chain_tokens("paren implicit partial"),
                 partial_op_atom_tokens("op partial"),
                 update_section_atom_tokens("update"),
                 partial_arr_concat_tokens("arr concat partial"),

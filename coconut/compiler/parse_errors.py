@@ -1728,27 +1728,75 @@ def assert_commas_message(original, endpoint):
     return None
 
 
-# the '.' of an attribute or index implicit partial, as in '.attr', '.[index]' or '.$[index]': one that doesn't
-#  come after something it could be getting an attribute of (including at the end of the line before, as in a
-#  chain of method calls with one call per line, and where anything after a comment counts as that)
-implicit_partial_dot_re = re.compile(r"(?<![\w.)\]}" + unwrapper + r"])(?<![\w.)\]}" + unwrapper + r"][ \t\x0c])\.(?=[^\W\d]|\$?\[)", re.U)
-expr_end_re = re.compile(r"[\w.)\]}" + unwrapper + r"][ \t\x0c]*\Z", re.U)
-implicit_partial_name_re = re.compile(r"\.[^\W\d]\w*", re.U)
+# the '.' of an attribute or index implicit partial, as in '.attr', '.[index]' or '.$[index]' (or one that's missing its
+#  attribute, as in '.(args)'): one that doesn't come after something it could be getting an attribute of (including at
+#  the end of the line before, as in a chain of method calls with one call per line, and where anything after a comment
+#  counts as that), where a composition operator that ends in '..', as in 'f <.. .attr', isn't such a thing
+#  (but '...' is, since it's Ellipsis)
+implicit_partial_dot_re = re.compile(
+    r"(?:(?<![\w.)\]}" + unwrapper + r"])(?<![\w.)\]}" + unwrapper + r"][ \t\x0c])|(?<=[^.]\.\.[ \t\x0c]))\.(?=\\?[^\W\d]|\$?\[|\()",
+    re.U,
+)
+expr_end_re = re.compile(r"(?:[\w)\]}" + unwrapper + r"]|(?<![^.]\.)\.)[ \t\x0c]*\Z", re.U)
+implicit_partial_name_re = re.compile(r"\.\\?[^\W\d]\w*", re.U)
+# what can come next in the chain of things that an implicit partial applies: an attribute, as in '.attr' (or with a '?'
+#  before it, as in '?.attr'), or the start of a call, an index, an iterator index or a partial application, as in '(',
+#  '[', '$[' or '$(' (or with a '?' before it, as in '?[')
+implicit_partial_attr_re = re.compile(r"[ \t]*(\??)\.[ \t]*\\?[^\W\d]\w*", re.U)
+implicit_partial_group_re = re.compile(r"[ \t]*(\??\$?)(?=[(\[])")
+# a '.' with no attribute after it, right before one of those starts, as in the second '.' of '.attr.[index]'
+implicit_partial_extra_dot_re = re.compile(r"[ \t]*\.(?=[ \t]*\??\$?[(\[])")
 
 
-def implicit_partial_group_end(text, start):
-    """Get the index after the (...), [...] or $[...] that starts at text[start], or None if there isn't one."""
-    open_index = start + 1 if text.startswith("$[", start) else start
-    if open_index >= len(text) or text[open_index] not in "([":
-        return None
-    close_index = closing_bracket(text, open_index + 1, len(text))
-    return None if close_index is None else close_index + 1
+def implicit_partial_steps(text, dot):
+    """Split the implicit partial that starts with the '.' at text[dot] into the things that it applies, in order, as
+    (kind, where it ends) for each of them, where kind is 'attr' for '.attr', 'call' for '(...)', 'index' for '[...]',
+    'iter index' for '$[...]', 'empty index' for '[]' or '$[]', or 'other' for anything else that can come after an
+    expression ('$(...)', '?.attr', '?[...]' or '?(...)'), with 'dotted ' before the kind of one after the first that
+    has a '.' right before it (as in the '.[...]' of '.attr.[...]'), stopping at the first thing that's none of those
+    (or that's missing its closing bracket)."""
+    steps = []
+    pos = dot
+    while True:
+        attr_match = implicit_partial_attr_re.match(text, pos)
+        if attr_match:
+            steps.append(("other" if attr_match.group(1) else "attr", attr_match.end()))
+        else:
+            # (the first index comes right after the '.', as in '.[index]', and nothing else does)
+            extra_dot_match = implicit_partial_extra_dot_re.match(text, pos) if pos != dot else None
+            group_match = implicit_partial_group_re.match(text, extra_dot_match.end() if extra_dot_match else pos + 1 if pos == dot else pos)
+            if not group_match:
+                break
+            close_index = closing_bracket(text, group_match.end() + 1, len(text))
+            if close_index is None:
+                break
+            opener = group_match.group(1) + text[group_match.end()]
+            steps.append((
+                ("dotted " if extra_dot_match else "") + (
+                    "empty index" if opener in ("[", "$[") and not text[group_match.end() + 1:close_index].strip(" \t")
+                    else {"(": "call", "[": "index", "$[": "iter index"}.get(opener, "other")
+                ),
+                close_index + 1,
+            ))
+        pos = steps[-1][1]
+    return steps
+
+
+def implicit_partial_supported(steps):
+    """Get how many of the given steps of an implicit partial (see implicit_partial_steps), from the start, make up
+    an implicit partial: any chain of attributes, indexes, and calls of an attribute (as in '.a[0].b(x)')."""
+    for i, (kind, _) in enumerate(steps):
+        if not (kind in ("attr", "index", "iter index") or kind == "call" and i > 0 and steps[i - 1][0] == "attr"):
+            return i
+    return len(steps)
 
 
 def unsupported_implicit_partial_message(original, endpoint):
-    """Explain an implicit partial with more after it than implicit partials support, as in '.a[0].b' or
-    '.a(x).b(y)' (only attributes followed by either a method call or indexes work), if that's where the parser
-    stopped, as (message, where it stops being supported, suggestion), or else None."""
+    """Explain an implicit partial with something in it that implicit partials don't support, as in '.m(x)(y)',
+    '.[0](x)' or '.(x)' (only an attribute can be called, so that a call is always a method call), '.a?.b' or
+    '.f$(x)' (only attributes, method calls and indexes can be chained), '.a[]' (only '.[]' and '.$[]' by
+    themselves leave out the index), or '.a.[0]' (only the first index has a '.' before it), if that's where the
+    parser stopped, as (message, where it stops being supported, suggestion) or (message, that), or else None."""
     line_start = max(original.rfind("\n", 0, endpoint), original.rfind("\x0c", 0, endpoint)) + 1
     line_ends = [end for end in (original.find("\n", endpoint), original.find("\x0c", endpoint)) if end != -1]
     line = original[line_start:min(line_ends) if line_ends else len(original)]
@@ -1756,48 +1804,79 @@ def unsupported_implicit_partial_message(original, endpoint):
         dot = dot_match.start()
         if expr_end_re.search(original, 0, line_start + dot):
             continue
-        # what's supported: attributes, then one method call or any number of indexes
-        end = dot
-        while True:
-            name_match = implicit_partial_name_re.match(line, end)
-            if not name_match:
-                break
-            end = name_match.end()
-        if end == dot:
-            end += 1
-        if end > dot + 1 and line.startswith("(", end):
-            end = implicit_partial_group_end(line, end)
-        else:
-            while end is not None and line.startswith(("[", "$["), end):
-                end = implicit_partial_group_end(line, end)
-        if end is None:
+        steps = implicit_partial_steps(line, dot)
+        # what's supported: any chain of attributes, method calls and indexes
+        supported = implicit_partial_supported(steps)
+        # what isn't: anything else in the chain (where '.[]' and '.$[]' are the functions that get an item)
+        if supported == len(steps) or [kind for kind, _ in steps] == ["empty index"]:
             continue
-        # what isn't: anything more after that
-        chain_end = end
-        while chain_end is not None:
-            name_match = implicit_partial_name_re.match(line, chain_end)
-            next_end = name_match.end() if name_match else implicit_partial_group_end(line, chain_end)
-            if next_end is None:
-                break
-            chain_end = next_end
+        end = steps[supported - 1][1] if supported else dot + 1
+        chain_end = steps[-1][1]
         # (where the parser has to have stopped in that, rather than at some other error before it)
-        if chain_end == end or not end <= endpoint - line_start <= chain_end:
+        if not end <= endpoint - line_start <= chain_end:
             continue
         chain = line[dot:chain_end]
+        # (strings and comments are only placeholders here, so they can't be shown in the message)
+        showable = strwrapper not in chain and unwrapper not in chain
+        # (where what's not supported starts, after any whitespace)
+        unsupported_start = end + len(line[end:]) - len(line[end:].lstrip(" \t"))
+        # an index with nothing in it, as in '.a[]' or '.[][0]'
+        if steps[supported][0] == "empty index":
+            return (
+                "an index of an implicit partial can't be empty" + (", as in '" + chain + "'" if showable else "")
+                + " (only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out)",
+                line_start + unsupported_start,
+            )
+        # a '.' with no attribute after it, as in '.a.[0]' or '.m().(x)'
+        if steps[supported][0].startswith("dotted "):
+            message = "expected an attribute name after '.'" + (" in '" + chain + "'" if showable else "")
+            if steps[supported][0] in ("dotted index", "dotted iter index"):
+                message += " (only the first index of an implicit partial comes after a '.', as in '.[0]'; to index what comes before it, leave out the '.'"
+                # (which is only shown when that's all that's wrong with it)
+                without_dot = line[dot:unsupported_start] + line[unsupported_start + 1:chain_end].lstrip(" \t")
+                without_dot_steps = implicit_partial_steps(without_dot, 0)
+                if (
+                    showable
+                    and without_dot_steps
+                    and without_dot_steps[-1][1] == len(without_dot)
+                    and implicit_partial_supported(without_dot_steps) == len(without_dot_steps)
+                ):
+                    return (message + ": '" + without_dot + "')", line_start + unsupported_start, (chain, without_dot))
+                return (message + ", as in '.a[0]')", line_start + unsupported_start)
+            if steps[supported][0] == "dotted call":
+                message += " (an implicit partial can only call a method by its name, as in '.m(x)' or '.a[0].m(x)')"
+            else:
+                message += " (an implicit partial is a chain of attributes, method calls, and indexes, as in '.a[0].b(x)')"
+            return (message, line_start + unsupported_start)
+        # a call of nothing, as in '.(x)'
+        if not supported:
+            if steps[0][0] != "call":
+                continue
+            return ("expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')", line_start + end)
         lambda_body = "_" + (chain if implicit_partial_name_re.match(chain) else chain[1:])
         in_parens = line[:dot].rstrip(" \t").endswith("(") and line[chain_end:].lstrip(" \t").startswith(")")
         implicit_lambda = "=> " + lambda_body if in_parens else "(=> " + lambda_body + ")"
-        # (strings and comments are only placeholders here, so they can't be shown in the message)
-        if strwrapper in chain or unwrapper in chain:
-            shown_chain, shown_lambda = "", ", as in '(=> _.a[0].b)'"
+        # a call of what an index or another call returns, as in '.m(x)(y)' or '.[0](x)'
+        if steps[supported][0] == "call":
+            message = (
+                "an implicit partial can only call a method by its name (as in '.m(x)' or '.a[0].m(x)'), not what an index"
+                + " or another call returns"
+                + (
+                    ", as in '" + chain + "', which looks like calling '" + line[dot:end].rstrip(" \t") + "' itself" if showable
+                    else ", which looks like calling the implicit partial itself"
+                )
+            )
+            example = "(=> _.m(x)(y))"
+        # anything else, as in '.a?.b' or '.f$(x)'
         else:
-            shown_chain, shown_lambda = ", not '" + chain + "'", ": '" + implicit_lambda + "'"
-        return (
-            "an implicit partial can only be attributes followed by either a method call or indexes (as in '.a.b(x)' or '.a.b[0][1]')"
-            + shown_chain + " (use an implicit lambda instead" + shown_lambda + ")",
-            line_start + end,
-            (chain, implicit_lambda),
-        )
+            message = (
+                "an implicit partial can only be a chain of attributes, method calls, and indexes (as in '.a[0].b(x)')"
+                + (", not '" + chain + "'" if showable else "")
+            )
+            example = "(=> _.a?.b)"
+        if not showable:
+            return (message + " (use an implicit lambda instead, as in '" + example + "')", line_start + end, (chain, implicit_lambda))
+        return (message + " (use an implicit lambda instead: '" + implicit_lambda + "')", line_start + end, (chain, implicit_lambda))
     return None
 
 

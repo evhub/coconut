@@ -182,12 +182,12 @@ from coconut.compiler.grammar import (
     get_infix_items,
     op_funcdef_handle,
     pipe_info,
-    attrgetter_atom_split,
-    attrgetter_atom_runtime,
+    implicit_partial_split,
+    implicit_partial_pieces,
+    implicit_partial_apply,
+    implicit_partial_display,
+    implicit_partial_runtime,
     partial_func_for,
-    itemgetter_split,
-    itemgetter_runtime,
-    itemgetter_display,
     partial_op_item_handle,
     left_section_func_for,
     infix_ops_for_funcs,
@@ -1172,8 +1172,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.expr_star_assign_item <<= attach(cls.expr_star_assign_item_ref, cls.method("star_assign_item_check"))
 
         # handle all string atoms with string_atom_handle
-        cls.attrgetter_atom <<= attach(cls.attrgetter_atom_tokens, cls.method("attrgetter_atom_handle"))
-        cls.itemgetter_atom <<= attach(cls.itemgetter_atom_tokens, cls.method("itemgetter_handle"))
+        cls.implicit_partial_chain <<= attach(cls.implicit_partial_chain_tokens, cls.method("implicit_partial_handle"))
         cls.update_section_arg <<= attach(cls.update_section_tokens, cls.method("update_section_arg_handle"))
         cls.methodcaller_call_args <<= attach(cls.methodcaller_call_args_ref, cls.method("methodcaller_call_args_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
@@ -4827,8 +4826,8 @@ else:
         Return (type, split) where split is, for each type:
             - expr: (expr,)
             - partial: (func, pos_args, kwd_args)
-            - attrgetter: (name, args)
-            - itemgetter: (attr, [(op, args)]) for itemgetter
+            - implicit partial: the steps of an attribute access, method call, and/or indexing implicit partial
+                (see implicit_partial_split)
             - right op partial: (op, arg)
             - right arr concat partial: (op, arg)
             - update: (update_tuple,)
@@ -4843,16 +4842,8 @@ else:
             func, args = tokens
             pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, args, keep_order=True)
             return "partial", (func, join_args(pos_args, star_args), join_args(kwd_args, dubstar_args))
-        elif "attrgetter" in tokens or "paren attrgetter" in tokens:
-            name, args = attrgetter_atom_split(tokens)
-            return "attrgetter" if "attrgetter" in tokens else "paren attrgetter", (name, args)
-        elif "itemgetter" in tokens or "paren itemgetter" in tokens:
-            if len(tokens) == 1:
-                attr = None
-                ops_and_args, = tokens
-            else:
-                attr, ops_and_args = tokens
-            return "itemgetter" if "itemgetter" in tokens else "paren itemgetter", (attr, ops_and_args)
+        elif "implicit partial" in tokens or "paren implicit partial" in tokens:
+            return "implicit partial" if "implicit partial" in tokens else "paren implicit partial", implicit_partial_split(tokens)
         elif "op partial" in tokens:
             inner_toks, = tokens
             self.check_partial_op_precedence(original, loc, inner_toks)
@@ -5187,10 +5178,8 @@ else:
                 if not kwd_args and func in left_section_ops:
                     return left_section_func_for(func, pos_args) + "(" + join_args(split_item) + ")"
                 return self.get_partial_func(join_args(split_item[1:]), func) + "(" + join_args(split_item) + ")"
-            elif name in ("attrgetter", "paren attrgetter"):
-                return self.attrgetter_atom_handle(loc, item)
-            elif name in ("itemgetter", "paren itemgetter"):
-                return self.itemgetter_handle(item)
+            elif name in ("implicit partial", "paren implicit partial"):
+                return self.implicit_partial_handle(item)
             elif name == "right op partial":
                 return partial_op_item_handle(item)
             elif name == "right arr concat partial":
@@ -5234,13 +5223,11 @@ else:
                 # parenthesized attribute and item sections, e.g. (.x), are applied like unparenthesized ones, e.g. .x,
                 #  rather than called (since type checkers don't give the parameters of lambdas that are called directly
                 #  types, and those sections are lambdas to type checkers), except when star piped into
-                if name.startswith("paren "):
+                if name == "paren implicit partial":
                     if not stars:
-                        name = name[len("paren "):]
-                    elif name == "paren attrgetter":
-                        name, split_item = "expr", (self.attrgetter_atom_handle(loc, item),)
+                        name = "implicit partial"
                     else:
-                        name, split_item = "expr", (self.itemgetter_handle(item),)
+                        name, split_item = "expr", (self.implicit_partial_handle(item),)
 
                 # merge consecutive update sections on the same object into a single update
                 if name == "update" and not stars:
@@ -5263,19 +5250,20 @@ else:
                 #  (only with the arguments 'list.sort' and 'list.reverse' take, since other types' methods with those
                 #  names, like a polars DataFrame's 'sort("col")', can return a sorted copy)
                 if (
-                    name == "attrgetter"
-                    and split_item[0] in in_place_method_alternatives
-                    and split_item[1] is not None
+                    name == "implicit partial"
+                    and len(split_item) == 1
+                    and split_item[0][0] == "call"
+                    and split_item[0][1] in in_place_method_alternatives
                     and not stars
                     and all(
-                        re.match(r"[ \t\x0c]*(?:key|reverse)[ \t\x0c]*=(?!=)", arg) if split_item[0] == "sort" else not arg.strip()
-                        for arg in split_top_level(split_item[1], ",") if arg.strip() or split_item[1].strip()
+                        re.match(r"[ \t\x0c]*(?:key|reverse)[ \t\x0c]*=(?!=)", arg) if split_item[0][1] == "sort" else not arg.strip()
+                        for arg in split_top_level(split_item[0][2], ",") if arg.strip() or split_item[0][2].strip()
                     )
                 ):
                     if not outer:
-                        self.warn_in_place_method_pipe(original, loc, split_item[0], "the rest of the pipeline")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline")
                     elif value_used or value_used is None and re.search(r"(?:(?<![=!<>:+\-*/%@&|^~])=|(?<![\w.])return|[(\[{,])[ \t]*\Z", original[:loc]):
-                        self.warn_in_place_method_pipe(original, loc, split_item[0], "the pipeline's value")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the pipeline's value")
 
                 if name == "expr":
                     func, = split_item
@@ -5304,28 +5292,19 @@ else:
                     ):
                         return "(({arg}) {op} ({x}))".format(arg=left_arg, op=infix_ops_for_funcs[func], x=subexpr)
                     return "({f})({args})".format(f=func, args=join_args((partial_args, star_str + subexpr, partial_kwargs)))
-                elif name == "attrgetter":
-                    attr, method_args = split_item
-                    call = "(" + method_args + ")" if method_args is not None else ""
+                elif name == "implicit partial":
                     if stars:
-                        raise CoconutDeferredSyntaxError("cannot star pipe into attribute access or method call", loc)
-                    return "({x}).{attr}{call}".format(x=subexpr, attr=attr, call=call)
-                elif name == "itemgetter":
-                    if stars:
-                        raise CoconutDeferredSyntaxError("cannot star pipe into item getting", loc)
-                    attr, ops_and_args = split_item
-                    out = "(" + subexpr + ")"
-                    if attr is not None:
-                        out += "." + attr
-                    for op, args in ops_and_args:
-                        if op == "[":
-                            fmtstr = "{x}[{args}]"
-                        elif op == "$[":
-                            fmtstr = "_coconut_iter_getitem({x}, ({args}))"
-                        else:
-                            raise CoconutInternalException("pipe into invalid implicit itemgetter operation", op)
-                        out = fmtstr.format(x=out, args=args)
-                    return out
+                        kinds = set(step[0] for step in split_item)
+                        raise CoconutDeferredSyntaxError(
+                            "cannot star pipe into " + (
+                                "attribute access or method call" if "index" not in kinds
+                                else "item getting" if "call" not in kinds and len(implicit_partial_pieces(split_item)) == 1
+                                else "attribute access, method call, or item getting"
+                            ),
+                            loc,
+                        )
+                    # (applied to what's piped in directly, e.g. (x).a[0].b(y), rather than by making a function and calling it)
+                    return implicit_partial_apply("(" + subexpr + ")", split_item)
                 elif name == "right op partial":
                     if stars:
                         raise CoconutDeferredSyntaxError("cannot star pipe into operator partial", loc)
@@ -5489,31 +5468,34 @@ else:
         including slices with literal bounds."""
         return self.is_literal_methodcaller_args(self.literal_slice_regex.sub(r"\1", args))
 
-    def itemgetter_handle(self, tokens):
-        """Process implicit itemgetter partials."""
-        attr, ops_and_args = itemgetter_split(tokens)
-        runtime = itemgetter_runtime(attr, ops_and_args)
-        # as with attribute access implicit partials (see attrgetter_atom_handle), type checkers see the equivalent lambda
-        #  when the indices are literals, except for a single plain index (e.g. .[0]), which is left as operator.itemgetter,
-        #  since its stub already gives it the type of indexing with its index, including when it's called directly
-        #  (where pyright gives a lambda assigned in a ternary no argument types) and in mypy (which unions both branches)
+    def implicit_partial_handle(self, tokens):
+        """Process attribute access, method call, and/or indexing implicit partials (e.g. .a, .m(x), .[0], or .a[0].m(x))."""
+        steps = implicit_partial_split(tokens)
+        runtime = implicit_partial_runtime(implicit_partial_pieces(steps))
+        # type checkers see the equivalent lambda, which gets its argument's type from the context (e.g. in xs |> map$(.x)),
+        #  rather than attrgetter/methodcaller, which return Any; but the runtime keeps attrgetter/methodcaller (and
+        #  itemgetter, Coconut's own indexing objects, and compositions of those), which (unlike lambdas) can be pickled, as
+        #  with process_map; a method's arguments and an index are only put in the lambda when they're literals, since in a
+        #  class body a lambda can't see the class's names (and it can't contain e.g. await or a walrus)
+        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+        #  (a single plain index (e.g. .[0]) is left as operator.itemgetter, since its stub already gives it the type of
+        #  indexing with its index, including when it's called directly (where pyright gives a lambda assigned in a ternary
+        #  no argument types) and in mypy (which unions both branches))
         if (
-            (attr is not None or len(ops_and_args) > 1 or ops_and_args[0][0] != "[")
-            and (attr is None or self.is_lambda_safe_attr_path(attr))
-            and all(self.is_literal_index_args(args) for _, args in ops_and_args)
+            not (len(steps) == 1 and steps[0][:2] == ("index", "["))
+            and all(
+                self.is_literal_index_args(step[2]) if step[0] == "index"
+                else self.is_lambda_safe_attr_path(step[1]) and (step[0] == "attr" or not step[2] or self.is_literal_methodcaller_args(step[2]))
+                for step in steps
+            )
         ):
-            body = "_coconut_obj" + ("" if attr is None else "." + attr)
-            for op, args in ops_and_args:
-                if op == "[":
-                    body += "[" + args + "]"
-                elif op == "$[":
-                    body = "_coconut_iter_getitem(" + body + ", (" + args + "))"
-                else:
-                    raise CoconutInternalException("invalid implicit itemgetter type", op)
-            code = "((lambda _coconut_obj: {body}) if TYPE_CHECKING else {runtime})".format(body=body, runtime=runtime)
+            code = "((lambda _coconut_obj: {body}) if TYPE_CHECKING else {runtime})".format(
+                body=implicit_partial_apply("_coconut_obj", steps),
+                runtime=runtime,
+            )
         else:
             code = runtime
-        return ImplicitPartialResult(code, itemgetter_display(attr, ops_and_args))
+        return ImplicitPartialResult(code, implicit_partial_display(steps))
 
     def is_lambda_safe_expr(self, expr):
         """Determine whether the given compiled expression means the same thing inside a lambda here as outside of one."""
@@ -5580,7 +5562,7 @@ else:
         runtime = update_section_handle(tokens)
         path, op, value = tokens
         check = self.update_check_lambda([(path, op, value)])
-        # as with attribute access implicit partials (see attrgetter_atom_handle), type checkers see a lambda, which gets its
+        # as with attribute access implicit partials (see implicit_partial_handle), type checkers see a lambda, which gets its
         #  argument's type from the call, such that they can check the update against it, rather than _coconut_updater,
         #  whose __call__ is generic; that's only done here, since without a context (e.g. heal = (.hp += 10)) the lambda's
         #  argument and result would have no type, whereas _coconut_updater's result has the type of its argument
@@ -5591,25 +5573,6 @@ else:
             check=check,
             runtime=runtime,
         )
-
-    def attrgetter_atom_handle(self, loc, tokens):
-        """Process attrgetter literals."""
-        name, args = attrgetter_atom_split(tokens)
-        runtime = attrgetter_atom_runtime(name, args)
-        # type checkers see the equivalent lambda, which gets its argument's type from the context (e.g. in xs |> map$(.x)),
-        #  rather than attrgetter/methodcaller, which return Any; but the runtime keeps attrgetter/methodcaller, which (unlike
-        #  lambdas) can be pickled, as with process_map; a method's arguments are only put in the lambda when they're literals,
-        #  since in a class body a lambda can't see the class's names (and it can't contain e.g. await or a walrus)
-        #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
-        if self.is_lambda_safe_attr_path(name) and (not args or self.is_literal_methodcaller_args(args)):
-            code = "((lambda _coconut_obj: _coconut_obj.{name}{call}) if TYPE_CHECKING else {runtime})".format(
-                name=name,
-                call="" if args is None else "(" + args + ")",
-                runtime=runtime,
-            )
-        else:
-            code = runtime
-        return ImplicitPartialResult(code, "." + name + ("" if args is None else "()" if not args else "(...)"))
 
     def item_handle(self, original, loc, tokens):
         """Process trailers."""

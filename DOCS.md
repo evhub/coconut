@@ -1133,7 +1133,7 @@ which is often much more readable, as it allows the operations to be written in 
 ```coconut_python
 func(args, obj.attribute.method(args))[index]
 ```
-where `func` has to go at the beginning.
+where `func` has to go at the beginning. (An implicit partial can also do several such steps at once, as in `obj |> .attribute.method(args) |> func$(args) |> .[index]`.)
 
 If Coconut compiled each of the partials in the pipe syntax as an actual partial application object, it would make the Coconut-style syntax significantly slower than the Python-style syntax. Thus, Coconut does not do that. If any of the above styles of partials or implicit partials are used in pipes (including parenthesized implicit partials, such that `obj |> (.attribute)` is the same as `obj |> .attribute`), they will whenever possible be compiled to the Python-style syntax, producing no intermediate partial application objects (and letting type checkers see exactly what each step returns).
 
@@ -2774,6 +2774,10 @@ seq[]               =>  operator.getitem$(seq)
 .$[x]$[y]           => .$[x] ..> .$[y]
 iter$[]             =>  # the equivalent of seq[] for iterators
 
+# any chain of attributes, method calls, indexes, and iterator indexes
+.attr[x].method(args)        => .attr[x] ..> .method(args)
+.method1(args)[x].method2()  => .method1(args) ..> .[x] ..> .method2()
+
 # currying
 func$               =>  ($)$(func)
 ```
@@ -2798,11 +2802,13 @@ Furthermore, Coconut also supports implicit operator function partials for arbit
 ```
 based on Coconut's [infix notation](#infix-functions) where `<name>` is the name of the function. Additionally, `` `<name>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
 
-Note that only a single method call can come at the end of an attribute access implicit partial, so chaining method calls as in `.lower().strip()` isn't allowed; use `.lower() ..> .strip()` instead.
+Attribute accesses, method calls, indexes, and iterator indexes can be chained in any order and any number, as in `.name.strip().lower()`, `.items[0].price`, or `.get("xs")$[0]`: the implicit partial applies each of them to its argument in turn, such that `(.a[0].b(x))(obj)` is `obj.a[0].b(x)`. As with a single method call or index, the method arguments and indexes are evaluated when the implicit partial is created, not each time it's called.
+
+Note that only a method named in the chain can be called: a call right after another call or after an index, as in `.method(x)(y)` or `.[0](x)`, is a syntax error, since it would look like calling the implicit partial itself (which is what `(.method(x))(y)` does). To call what a method call or an index returns, use an [implicit lambda](#implicit-lambdas) instead, as in `(=> _.method(x)(y))`. Likewise, nothing else that can come after an expression, such as [partial application](#partial-application) with `$` or a [`None`-aware operator](#other-none-aware-operators) like `?.`, can go in an implicit partial.
 
 Since an attribute access or indexing implicit partial is a function, comparing one compares the function itself, not what it returns: `.x == 1` is just `False`, so `filter(.x == 1, xs)` doesn't keep the items whose `x` is `1`. Likewise, any other operator, as in `map(.x + 1, xs)`, applies to the function itself, which raises a `TypeError`. Such comparisons and operators show a warning (or an error with [`--strict`](#strict-mode)) and will be a syntax error in Coconut v4; use function composition (`(.x) ..> (. == 1)`) or an [implicit lambda](#implicit-lambdas) (`(=> _.x == 1)`) instead (or, to really compare the function itself, put it in parentheses, as in `(.x) == f`). The same goes for giving one to an operator implicit partial as its operand, as in `(.x + .)`, which is `y => (.x) + y`, not a function of an object and what to add to its `x`; use a lambda (`(a, b) => a.x + b`) instead.
 
-Type checkers see an attribute access implicit partial as the equivalent lambda (so long as any method arguments are literals, e.g. `.split(",")`), so a misspelled attribute is an error, and [Pyright](#type-checking) gives it its type from where it's used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has (MyPy, which also sees the `attrgetter`, makes it a list of `Any`). The same goes for an indexing implicit partial with an attribute, more than one index, or iterator indexing (e.g. `.x[0]`, `.[0][1:]`, or `.$[0]`), so long as its indices are literals, while one with a single index, like `.[0]`, gets the type of indexing with that index (on a tuple, that's the type of the item at that index if it's `0`, `1`, `2`, `3`, or `-1`, so `pairs |> map$(.[1])` gets the second items' type, and otherwise `Any`). At runtime, it's still an `operator.attrgetter`, `operator.methodcaller`, or similar object, which, unlike a lambda, can be pickled (e.g. to send it to another process with [`process_map`](#process_map-and-thread_map)).
+Type checkers see an attribute access implicit partial as the equivalent lambda (so long as any method arguments are literals, e.g. `.split(",")`), so a misspelled attribute is an error, and [Pyright](#type-checking) gives it its type from where it's used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has (MyPy, which also sees the `attrgetter`, makes it a list of `Any`). The same goes for an indexing implicit partial with an attribute, more than one index, or iterator indexing (e.g. `.x[0]`, `.[0][1:]`, or `.$[0]`), and for any longer chain (e.g. `.items[0].name.upper()`), so long as its indices are literals, while one with just a single index, like `.[0]`, gets the type of indexing with that index (on a tuple, that's the type of the item at that index if it's `0`, `1`, `2`, `3`, or `-1`, so `pairs |> map$(.[1])` gets the second items' type, and otherwise `Any`). At runtime, it's still an `operator.attrgetter`, `operator.methodcaller`, or similar object (or, for a chain that needs more than one of them, their [composition](#function-composition)), which, unlike a lambda, can be pickled (e.g. to send it to another process with [`process_map`](#process_map-and-thread_map)).
 
 _Deprecated: Coconut also supports `obj.` as an implicit partial for `getattr$(obj)`, but its usage is deprecated and will show a warning to switch to `getattr$(obj)` instead._
 

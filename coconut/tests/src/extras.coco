@@ -935,39 +935,125 @@ duplicate data field 'x' (line 1)
         else:
             assert False, bad_code
     assert_raises(-> parse_with_state('x = [?, (.x = 1, .y = 2)]'), CoconutParseError, err_has="misplaced '?'")
-    # implicit partials that go on past attributes and then a method call or indexes say what to use instead
-    for bad_code, implicit_lambda in (
-        ("f = .a[0].b", "'(=> _.a[0].b)'"),
-        ("f = (.a[0].b)", "'=> _.a[0].b'"),
-        ("ys = xs |> map$(.a[0].b)", "'=> _.a[0].b'"),
-        ("ys = xs |> .a[0].b |> g", "'(=> _.a[0].b)'"),
-        ("f = .[0].b", "'(=> _[0].b)'"),
-        ("f = .$[0].a", "'(=> _$[0].a)'"),
-        ("f = .a.b(1).c", "'(=> _.a.b(1).c)'"),
-        ("f = .a(1).b(2)", "'(=> _.a(1).b(2))'"),
-        ("f = .a(1)[0]", "'(=> _.a(1)[0])'"),
-        ("f = .a[0](1)", "'(=> _.a[0](1))'"),
-        ('f = .a["x.y"].b', "as in '(=> _.a[0].b)'"),
-        ("x = {\n    1: .a[0].b,\n}", "'(=> _.a[0].b)') (line 2)"),
+    # an implicit partial can only call an attribute (a call of what an index or another call returns would look like
+    #  a call of the implicit partial itself), which says what to use instead
+    for bad_code, called, implicit_lambda in (
+        ("f = .a[0](1)", "as in '.a[0](1)', which looks like calling '.a[0]' itself", "'(=> _.a[0](1))'"),
+        ("f = .m(x)(y)", "as in '.m(x)(y)', which looks like calling '.m(x)' itself", "'(=> _.m(x)(y))'"),
+        ("f = (.m(1)(2))", "which looks like calling '.m(1)' itself", "'=> _.m(1)(2)'"),
+        ("ys = xs |> map$(.[0](1))", "which looks like calling '.[0]' itself", "'=> _[0](1)'"),
+        ("ys = xs |> .a[0](1) |> g", "which looks like calling '.a[0]' itself", "'(=> _.a[0](1))'"),
+        ("f = .$[0](1)", "which looks like calling '.$[0]' itself", "'(=> _$[0](1))'"),
+        ("f = .a.b(1)(2).c", "as in '.a.b(1)(2).c', which looks like calling '.a.b(1)' itself", "'(=> _.a.b(1)(2).c)'"),
+        ("f = .a[0].m(1)[2](3)", "which looks like calling '.a[0].m(1)[2]' itself", "'(=> _.a[0].m(1)[2](3))'"),
+        ("f = .m(1) (2)", "as in '.m(1) (2)', which looks like calling '.m(1)' itself", "'(=> _.m(1) (2))'"),
+        ("f = g <.. .a[0](1)", "as in '.a[0](1)', which looks like calling '.a[0]' itself", "'(=> _.a[0](1))'"),
+        ("f = g .. .m(1)(2)", "as in '.m(1)(2)', which looks like calling '.m(1)' itself", "'(=> _.m(1)(2))'"),
+        ("f = .\\match(1)(2)", "as in '.\\match(1)(2)', which looks like calling '.\\match(1)' itself", "'(=> _.\\match(1)(2))'"),
+        ('f = .a["x.y"](1)', "which looks like calling the implicit partial itself", "as in '(=> _.m(x)(y))'"),
+        ("x = {\n    1: .a[0](2).b,\n}", "which looks like calling '.a[0]' itself", "'(=> _.a[0](2).b)') (line 2)"),
     ):
         assert_raises(
             -> parse_with_state(bad_code),
             CoconutParseError,
-            err_has="an implicit partial can only be attributes followed by either a method call or indexes",
+            err_has="an implicit partial can only call a method by its name (as in '.m(x)' or '.a[0].m(x)'), not what an index or another call returns, ",
         )
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=called)
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has="use an implicit lambda instead" + (", " if implicit_lambda.startswith("as in") else ": ") + implicit_lambda)
+    # (as does anything else after one that isn't an attribute, a method call, or an index)
+    for bad_code, implicit_lambda in (
+        ("f = .a?.b", ", not '.a?.b' (use an implicit lambda instead: '(=> _.a?.b)')"),
+        ("f = (.a[0]?.b)", ", not '.a[0]?.b' (use an implicit lambda instead: '=> _.a[0]?.b')"),
+        ("f = .m$(1)", ", not '.m$(1)' (use an implicit lambda instead: '(=> _.m$(1))')"),
+        ("f = .a[0]?(1)", ", not '.a[0]?(1)' (use an implicit lambda instead: '(=> _.a[0]?(1))')"),
+        ("ys = xs |> map$(.[0]?[1])", ", not '.[0]?[1]' (use an implicit lambda instead: '=> _[0]?[1]')"),
+        ('f = .a["x.y"]?.b', " (use an implicit lambda instead, as in '(=> _.a?.b)')"),
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="an implicit partial can only be a chain of attributes, method calls, and indexes (as in '.a[0].b(x)')" + implicit_lambda,
+        )
+    # (and an index with nothing in it, which only '.[]' and '.$[]' by themselves can have)
+    for bad_code, bad_chain in (
+        ("f = .a[]", ", as in '.a[]'"),
+        ("f = .a$[]", ", as in '.a$[]'"),
+        ("f = .[].a", ", as in '.[].a'"),
+        ("f = .$[].a", ", as in '.$[].a'"),
+        ("f = .[][0]", ", as in '.[][0]'"),
+        ("f = .[0][]", ", as in '.[0][]'"),
+        ("f = (.m(1)[].n())", ", as in '.m(1)[].n()'"),
+        ("ys = xs |> .a[] |> g", ", as in '.a[]'"),
+        ("ys = xs |> map$(.a[0].b[])", ", as in '.a[0].b[]'"),
+        ('f = .a["x.y"][]', " (only"),
+    ):
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="an index of an implicit partial can't be empty" + bad_chain,
+        )
+        assert_raises(
+            -> parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="(only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out)",
+        )
+    for good_code in (
+        "f = .[]",
+        "f = (.$[])",
+        "ys = xs |> map$(.[])",
+        "y = (.[])(xs, 0)",
+        "f = xs[]",
+    ):
+        assert parse_with_state(good_code)
+    # (and a '.' before an index or a call that isn't the first thing in it, which only an attribute has)
+    for bad_code, bad_chain, advice in (
+        ("f = .a.[0]", " in '.a.[0]'", "to index what comes before it, leave out the '.': '.a[0]')"),
+        ("f = (.a.[0].b)", " in '.a.[0].b'", "leave out the '.': '.a[0].b')"),
+        ("f = .[0].[1]", " in '.[0].[1]'", "(only the first index of an implicit partial comes after a '.', as in '.[0]'; to index what comes before it, leave out the '.': '.[0][1]')"),
+        ("f = .a.$[0]", " in '.a.$[0]'", "leave out the '.': '.a$[0]')"),
+        ("ys = xs |> .m(1).[0] |> g", " in '.m(1).[0]'", "leave out the '.': '.m(1)[0]')"),
+        ("ys = xs |> map$(.a . [0])", " in '.a . [0]'", "leave out the '.': '.a [0]')"),
+        ('f = .a.["x.y"]', " (only", "leave out the '.', as in '.a[0]')"),
+        ("f = .a.[0](1)", " in '.a.[0](1)'", "leave out the '.', as in '.a[0]')"),
+        ("f = .m().(x)", " in '.m().(x)'", "(an implicit partial can only call a method by its name, as in '.m(x)' or '.a[0].m(x)')"),
+        ("f = .a.[]", " in '.a.[]'", "(an implicit partial is a chain of attributes, method calls, and indexes, as in '.a[0].b(x)')"),
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has="expected an attribute name after '.'" + bad_chain)
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=advice)
+    for good_code in (
+        "f = .a ..> .[0]",
+        "f = .a..[0]",
+        "f = (.a, .[0])",
+        "f = ... .a(1)(2)",
+        "f = .\\match[0].b",
+        "f = .a[0].\\match(1)",
+    ):
+        assert parse_with_state(good_code)
+    # (and a call of nothing at all)
+    for bad_code in (
+        "f = .(x)",
+        "f = (.(x))",
+        "ys = xs |> map$(.(x))",
+        "ys = xs |> .(x) |> g",
+        "x = {\n    1: .(2),\n}",
+    ):
+        assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has="expected an attribute name after '.' (an implicit partial looks like '.attr' or '.method(args)')")
     # (other errors in and around implicit partials and method chains keep their own explanations)
     for bad_code in (
         "f = .a[0 1].b",
         "f = .a(1 2).b",
+        "f = .a[0].b(1 2)[3]",
         "y = .a[0] + ",
+        "y = .a[0].b + ",
         "y = (\n    df\n    .groupby(a)[0].c = 1\n)",
         "y = (\n    df\n    .groupby(a, =)[0].c\n)",
+        "y = (\n    df\n    .groupby(a)[0](1 2)\n)",
     ):
         try:
             parse_with_state(bad_code)
         except CoconutSyntaxError as err:
-            assert "an implicit partial can only be" not in str(err), (bad_code, err)
+            for unwanted in ("an implicit partial can only", "update section", "expected an attribute name after '.'"):
+                assert unwanted not in str(err), (bad_code, err)
         else:
             assert False, bad_code
     # more than one update in an update section says how to chain them
@@ -3300,6 +3386,11 @@ def f[T](x):
     ), filter_warnings
     assert "use an implicit lambda ('(=> ... in _[...])') or function composition ('(.[...]) ..> (... in .)')" in section_comparison_warnings("f = 1 in .[0]")[0]
     assert "implicit partial '.a.split(...)'" in section_comparison_warnings("f = .a.split(',') is None")[0]
+    assert (
+        "comparison with implicit partial '.a[...].b' compares the function itself, not what it returns (this will be a syntax error in Coconut v4); to compare what it returns, use an implicit lambda ('(=> _.a[...].b == ...)') or function composition ('(.a[...].b) ..> (. == ...)')"
+        in section_comparison_warnings("f = filter(.a[0].b == 1, [])")[0]
+    )
+    assert "use an implicit lambda ('(=> ... in _[...].m().n(...))') or function composition ('(.[...].m().n(...)) ..> (... in .)')" in section_comparison_warnings("f = 1 in .[0].m().n(2)")[0]
     for comparing in (
         "f = (.x == 1)",
         "f = 1 == .x",
@@ -3311,6 +3402,10 @@ def f[T](x):
         "f = .[0][1] >= 2",
         "f = .$[0] == 1",
         "f = .split() not in []",
+        "f = .a[0].b == 1",
+        "f = .strip().lower() != ''",
+        "f = .get(1)[0] is None",
+        "f = .$[0].a < 2",
         "f = 1 < .x < 2",
         "f = 1 < 2 <= .x",
     ):
@@ -3324,6 +3419,10 @@ def f[T](x):
         "f = .x ..> (. == 1)",
         "f = [.x] == []",
         "f = map$(.x) == 1",
+        "f = (.a[0].b) == 1",
+        "o = 1\nf = o |> .a[0].b == 1",
+        "f = .a[0].b ..> (. == 1)",
+        "f = (.a[0].b = 1)",
         "f = (.x = 1)",
         "f = (.x == 1)  # NOQA",
     ):
@@ -3351,6 +3450,12 @@ def f[T](x):
         ("f = -.x ** 2", "**", "_.x ** ..."),
         ("f = 2 ** .x ** 3", "**", "_.x ** ..."),
         ("f = 1 + -.x", "-", "-_.x"),
+        ("f = .a[0].b + 1", "+", "_.a[...].b + ..."),
+        ("f = 1 - .[0].m()", "-", "... - _[...].m()"),
+        ("f = .strip().lower() * 2", "*", "_.strip().lower() * ..."),
+        ("f = -.m(1)[0]", "-", "-_.m(...)[...]"),
+        ("f = .$[0].a ** 2", "**", "_$[...].a ** ..."),
+        ("f = 2 ** .a[0].b", "**", "... ** _.a[...].b"),
     ):
         operator_warnings = section_operator_warnings(operating)
         assert len(operator_warnings) == 1, (operating, operator_warnings)
@@ -3369,6 +3474,11 @@ def f[T](x):
         "f = .x ..> (. ** 2)",
         "f = (.x + 1)  # NOQA",
         "f = -.x  # NOQA",
+        "f = .a[0].b",
+        "f = (.a[0].b) + 1",
+        "f = -(.m(1)[0])",
+        "f = .a[0].b ..> (. + 1)",
+        "f = .a[0].b + 1  # NOQA",
     ):
         assert not section_operator_warnings(not_operating), not_operating
 
@@ -3394,6 +3504,10 @@ def f[T](x):
         ("f = (.x is not .)", "comparison with implicit partial '.x'", "(a, b) => a.x is not b"),
         ("f = (. \u2264 .x)", "comparison with implicit partial '.x'", "(a, b) => a <= b.x"),
         ("f = (.x +\n    .)", "'+' with implicit partial '.x'", "(a, b) => a.x + b"),
+        ("f = (.a[0].b + .)", "'+' with implicit partial '.a[...].b' applies '+' to the function itself, not what it returns, which raises a TypeError", "(a, b) => a.a[...].b + b"),
+        ("f = (. * .[0].m())", "'*' with implicit partial '.[...].m()'", "(a, b) => a * b[...].m()"),
+        ("f = (.strip().lower() == .)", "comparison with implicit partial '.strip().lower()'", "(a, b) => a.strip().lower() == b"),
+        ("f = (. in .$[0].a)", "comparison with implicit partial '.$[...].a'", "(a, b) => a in b$[...].a"),
     ):
         operand_warnings = implicit_partial_warnings(operand_section)
         assert len(operand_warnings) == 1, (operand_section, operand_warnings)
@@ -3463,6 +3577,92 @@ def f[T](x):
     ):
         assert method_call_compiled in last_compiled_line(method_call), (method_call, last_compiled_line(method_call))
     assert_raises(-> parse("f = .m(1 + ., 2)"), CoconutParseError)
+
+    # an implicit partial can be any chain of attributes, method calls, indexes, and iterator indexes, as in .a[0].b(x),
+    #  which is the composition, in order, of the simple implicit partials that it's made of (for which type checkers see the
+    #  equivalent lambda, when its method arguments and indexes are all literals)
+    for mixed_partial, mixed_compiled in (
+        ("f = .a[0].b", "f = ((lambda _coconut_obj: _coconut_obj.a[0].b) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\")))"),
+        ("f = .strip().lower()", 'f = ((lambda _coconut_obj: _coconut_obj.strip().lower()) if TYPE_CHECKING else _coconut_forward_compose(_coconut.operator.methodcaller("strip"), _coconut.operator.methodcaller("lower")))'),
+        ('f = .get("k")[0]', 'f = ((lambda _coconut_obj: _coconut_obj.get("k")[0]) if TYPE_CHECKING else _coconut_forward_compose(_coconut.operator.methodcaller("get", "k"), _coconut_attritemgetter(None, (False, (0)))))'),
+        ('f = .["k"].count(2)', 'f = ((lambda _coconut_obj: _coconut_obj["k"].count(2)) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter(None, (False, ("k"))), _coconut.operator.methodcaller("count", 2)))'),
+        ("f = .a.b(1).c.d", 'f = ((lambda _coconut_obj: _coconut_obj.a.b(1).c.d) if TYPE_CHECKING else _coconut_forward_compose(_coconut.operator.attrgetter("a"), _coconut.operator.methodcaller("b", 1), _coconut.operator.attrgetter("c.d")))'),
+        ("f = .$[0].a$[1:][2]", "f = ((lambda _coconut_obj: _coconut_iter_getitem(_coconut_iter_getitem(_coconut_obj, (0)).a, (_coconut.slice(1, None)))[2]) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut_attritemgetter('a', (True, (_coconut.slice(1, None))), (False, (2)))))"),
+        ("f = . a [0] .b (1) [2]", "f = ((lambda _coconut_obj: _coconut_obj.a[0].b(1)[2]) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.methodcaller(\"b\", 1), _coconut_attritemgetter(None, (False, (2)))))"),
+        # (anything else in one is only evaluated once, when the implicit partial is made, so there's no lambda)
+        ("g = 1\nf = .a[0].m(g)[1].n", "f = _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.methodcaller(\"m\", g), _coconut_attritemgetter(None, (False, (1))), _coconut.operator.attrgetter(\"n\"))"),
+        ("g = 1\nf = .[g].a", 'f = _coconut_forward_compose(_coconut_attritemgetter(None, (False, (g))), _coconut.operator.attrgetter("a"))'),
+        ("f = .a[0].__b", "f = _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"__b\"))"),
+        ("f = .m(.a[0].b)[0]", "f = _coconut_forward_compose(_coconut.operator.methodcaller(\"m\", ((lambda _coconut_obj: _coconut_obj.a[0].b) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\")))), _coconut_attritemgetter(None, (False, (0))))"),
+        # (and the simple ones are what they always were)
+        ("f = .a.b", 'f = ((lambda _coconut_obj: _coconut_obj.a.b) if TYPE_CHECKING else _coconut.operator.attrgetter("a.b"))'),
+        ("f = .m(1)", 'f = ((lambda _coconut_obj: _coconut_obj.m(1)) if TYPE_CHECKING else _coconut.operator.methodcaller("m", 1))'),
+        ("f = .a.b(1)", 'f = ((lambda _coconut_obj: _coconut_obj.a.b(1)) if TYPE_CHECKING else _coconut_forward_compose(_coconut.operator.attrgetter("a"), _coconut.operator.methodcaller("b", 1)))'),
+        ("g = 1\nf = .a.b(g)", 'f = _coconut_forward_compose(_coconut.operator.attrgetter("a"), _coconut.operator.methodcaller("b", g))'),
+        ("f = .[0]", "f = _coconut.operator.itemgetter((0))"),
+        ("f = .$[0]", "f = ((lambda _coconut_obj: _coconut_iter_getitem(_coconut_obj, (0))) if TYPE_CHECKING else _coconut_partial(_coconut_iter_getitem, index=(0)))"),
+        ("f = .a.b[0]$[1]", "f = ((lambda _coconut_obj: _coconut_iter_getitem(_coconut_obj.a.b[0], (1))) if TYPE_CHECKING else _coconut_attritemgetter('a.b', (False, (0)), (True, (1))))"),
+        ("f = .[0][1]", "f = ((lambda _coconut_obj: _coconut_obj[0][1]) if TYPE_CHECKING else _coconut_attritemgetter(None, (False, (0)), (False, (1))))"),
+        ("f = .[]", "f = _coconut.operator.getitem"),
+        ("f = .$[]", "f = _coconut_iter_getitem"),
+        # piping into one applies it to what's piped in directly, without making a function
+        ("g = 1\nf = g |> .a[0].b", "f = (g).a[0].b"),
+        ("g = 1\nf = g |> (.a[0].m(g)[1].n)", "f = (g).a[0].m(g)[1].n"),
+        ("g = 1\nf = g |> .strip().lower() |> .[0].real", "f = ((g).strip().lower())[0].real"),
+        ("g = 1\nf = g |> .$[0].a$[1]", "f = _coconut_iter_getitem(_coconut_iter_getitem((g), (0)).a, (1))"),
+        ("g = 1\nf = .a[0].b <| g", "f = (g).a[0].b"),
+        ("g = 1\nf = (.a[0].b) <| g", "f = (g).a[0].b"),
+        ("g = 1\nf = g |?> .a[0].b", "f = (None if g is None else (g).a[0].b)"),
+        ("g = 1\ng |>= .a[0].b", "g = (g).a[0].b"),
+        ("g = 1\ng |>= (.m()[0])", "g = (g).m()[0]"),
+        ("g = 1\nf = g |> .a[0].b |> (.c = 1)", 'f = _coconut_update((g).a[0].b, (("c",), "=", 1), _coconut_check=((lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.c)(1),)) if TYPE_CHECKING else None))'),
+        # (except for a star pipe, which calls it, and so needs it in parentheses)
+        ("g = 1\nf = g |*> (.a[0].b)", "f = (((lambda _coconut_obj: _coconut_obj.a[0].b) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\"))))(*g)"),
+        # and it can go wherever any other function can
+        ("g = 1\nf = .a[0].b ..> g", "f = _coconut_base_compose(((lambda _coconut_obj: _coconut_obj.a[0].b) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\"))), (g, 0, False))"),
+        ("g = 1\nf = g <.. .m()[0]", 'f = _coconut_base_compose(((lambda _coconut_obj: _coconut_obj.m()[0]) if TYPE_CHECKING else _coconut_forward_compose(_coconut.operator.methodcaller("m"), _coconut_attritemgetter(None, (False, (0))))), (g, 0, False))'),
+        ("f = (.a[0].b ..> .)", "f = (_coconut_lambda_partial(_coconut_forward_compose, ((lambda _coconut_obj: _coconut_obj.a[0].b) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\")))))"),
+        ("f = (. ..> .[0].a)", 'f = (_coconut_complex_partial(_coconut_forward_compose, {1: ((lambda _coconut_obj: _coconut_obj[0].a) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter(None, (False, (0))), _coconut.operator.attrgetter("a")))}, 2, ()))'),
+        ("g = 1\nf = map$(.[0].a)", 'f = _coconut_lambda_partial(map, ((lambda _coconut_obj: _coconut_obj[0].a) if TYPE_CHECKING else _coconut_forward_compose(_coconut_attritemgetter(None, (False, (0))), _coconut.operator.attrgetter("a"))))'),
+    ):
+        assert last_compiled_line(mixed_partial) == mixed_compiled, (mixed_partial, last_compiled_line(mixed_partial))
+    assert_raises(-> parse("g = 1\nf = g |*> .a[0].b"), CoconutSyntaxError, err_has="cannot star pipe into attribute access, method call, or item getting")
+    assert_raises(-> parse("g = 1\nf = g |*> .a.b()"), CoconutSyntaxError, err_has="cannot star pipe into attribute access or method call")
+    assert_raises(-> parse("g = 1\nf = g |*> .a[0][1]"), CoconutSyntaxError, err_has="cannot star pipe into item getting")
+    # there's only one way to parse each of them, whatever has been parsed before (see the '.$[' test above)
+    for _ in range(4):
+        for competing, competing_compiled in (
+            ("f = (.a)", '_coconut.operator.attrgetter("a")'),
+            ("f = (.a[0])", "_coconut_attritemgetter('a', (False, (0)))"),
+            ("f = (.[0])", "_coconut.operator.itemgetter((0))"),
+            ("f = (.a.b(1))", '_coconut_forward_compose(_coconut.operator.attrgetter("a"), _coconut.operator.methodcaller("b", 1))'),
+            ("g = 1\nf = (. $ g)", "_coconut_complex_partial(_coconut_partial, {1: g}, 2, ())"),
+            ("f = (.$(0))", "_coconut_complex_partial(_coconut_partial, {1: (0)}, 2, ())"),
+            ("f = (.$[0])", "_coconut_partial(_coconut_iter_getitem, index=(0))"),
+            ("f = (. + 1)", "_coconut_complex_partial(_coconut.operator.add, {1: 1}, 2, ())"),
+            ("g = 1\nf = (g ..> .)", "_coconut_partial(_coconut_forward_compose, g)"),
+            ("f = (.a = 1)", '_coconut_updater((("a",), "=", 1))'),
+        ):
+            assert competing_compiled in last_compiled_line(competing), (competing, last_compiled_line(competing))
+        for mixed_partial, mixed_compiled, not_compiled in (
+            ("f = (.a[0].b)", "_coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\"))", "_coconut_updater"),
+            ("f = (.m(1)[0])", '_coconut_forward_compose(_coconut.operator.methodcaller("m", 1), _coconut_attritemgetter(None, (False, (0))))', "_coconut_complex_partial"),
+            ("f = (.[0].a)", '_coconut_forward_compose(_coconut_attritemgetter(None, (False, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
+            ("f = (.$[0].a)", '_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
+            ("f = (.$[0].m(1)$[1:])", "_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.methodcaller(\"m\", 1), _coconut_attritemgetter(None, (True, (_coconut.slice(1, None)))))", "_coconut_complex_partial"),
+            ("g = 1\nf = (.$[0].a)(g)", '_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
+            ("g = 1\nf = g |> (.$[0].a)", "f = _coconut_iter_getitem((g), (0)).a", "_coconut_complex_partial"),
+            ("g = 1\nf = g |> (.a[0].b)", "f = (g).a[0].b", "_coconut_forward_compose"),
+            ("g = 1\nf = map((.a[0].b), g)", "_coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\"))", "_coconut_updater"),
+            ("f = (.a[0].b ..> .)", "_coconut_lambda_partial(_coconut_forward_compose, ", "_coconut_complex_partial"),
+            ("f = (.$[0].a ..> .)", "_coconut_lambda_partial(_coconut_forward_compose, ", "_coconut_complex_partial"),
+            ("f = (.a[0].b = 1)", '_coconut_updater((("a", [0], "b"), "=", 1))', "_coconut_forward_compose"),
+            ("g = 1\nf = g |> (.a[0].b = 1)", '_coconut_update(g, (("a", [0], "b"), "=", 1), ', "_coconut_forward_compose"),
+            ("g = 1\nf = map$(.a[0].b = 1)", '_coconut_updater((("a", [0], "b"), "=", 1))', "_coconut_forward_compose"),
+        ):
+            mixed_line = last_compiled_line(mixed_partial)
+            assert mixed_compiled in mixed_line, (mixed_partial, mixed_line)
+            assert not_compiled not in mixed_line, (mixed_partial, mixed_line)
 
     # pipes into calls of built-ins with too few arguments, like xs |> map(f), which call what the call returns
     def pipe_into_call_warnings(code) =

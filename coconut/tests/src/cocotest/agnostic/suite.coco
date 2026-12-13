@@ -1417,6 +1417,54 @@ def suite_test_part_4() -> bool:
     assert (replaceable.a, replaceable.b) == (2, 5)
     assert_raises(-> UReplaceable(1, 2) |> (.[0] = 1), TypeError)  # type: ignore
 
+    # implicit partials that mix attributes, method calls, and indexes apply them in order
+    team = UTeam("t", [UPlayer("p", UPoint(1, 2), 100), UPlayer("q", UPoint(3, 4), 50)], {"a": ["x", "y"]})
+    assert (.players[0].pos)(team) == UPoint(1, 2) == team.players[0].pos == team |> .players[0].pos
+    assert (.players[1].pos.x)(team) == 3 == (team |> (.players[1].pos.x)) == (.players[1].pos.x) <| team
+    assert (.best().name)(team) == "p" == team |> .best().name
+    assert (.best(1).pos.y)(team) == 4 == team |> .best(n=1).pos.y
+    assert (.named("q")[0].hp)(team) == 50 == team |> .named("q")[0].hp
+    assert (.named("q")[0].pos._replace(x=0).x)(team) == 0 == team |> .named("q")[0].pos._replace(x=0).x
+    assert (.tags["a"][1].upper())(team) == "Y" == team |> .tags["a"][1].upper()
+    assert (.tags.get("a", [])[0])(team) == "x" == team |> .tags.get("a", [])[0]
+    assert (.name.upper().lower())(team) == "t" == " T " |> .strip().lower()
+    assert (.[0].pos.x)(team.players) == 1 == team.players |> .[0].pos.x
+    assert (.[1].pos[1])(team.players) == 4 == (.[1][1][1])(team.players)
+    assert (.["a"].count("x"))(team.tags) == 1 == team.tags |> .["a"].count("x")
+    assert (.["a"][::-1][0].upper())(team.tags) == "Y"
+    assert (.$[1].name)(iter(team.players)) == "q" == iter(team.players) |> .$[1].name
+    assert (.players$[1:]$[0].name)(team) == "q" == team |> .players$[1:]$[0].name
+    assert (.players$[::-1]$[0].pos.y)(team) == 4 == team |> .players$[::-1]$[0].pos.y
+    assert [team, team] |> map$(.players[0].hp) |> list == [100, 100]
+    assert team.players |> map$(.pos[0]) |> list == [1, 3] == list(map(.pos[0], team.players))
+    assert team.players |> fmap$(.name.upper()) == ["P", "Q"] == [team_player.name.upper() for team_player in team.players]
+    assert sorted(team.players, key=.pos[1], reverse=True)[0].name == "q"
+    assert (.players[0] ..> .pos ..> .x)(team) == 1 == (.players[0].pos ..> .[0])(team) == ((. + 0) <.. .players[0].pos.x)(team)
+    assert (.players[0].pos.x ..> .)(. * 5)(team) == 5 == (. <.. .players[0].pos.x)(. * 5)(team)
+    assert None |?> .players[0].pos is None and team |?> .players[0].pos == UPoint(1, 2)
+    dashed = "ab-cd"
+    dashed |>= .split("-")[1].upper()
+    assert dashed == "CD"
+    which = 1
+    assert (.players[which].pos[which - 1])(team) == 3 == team |> .players[which].pos[which - 1]
+    assert (.best(which).name)(team) == "q"
+    assert (.tags.get("zz", .players[0].name))(team)(team) == "p"
+    assert (. `call` team)(.players[0].hp) == 100
+    # (and pickle, hash, and compare like the simple ones they're made of)
+    for mixed_getter, mixed_got in (
+        (.players[0].pos, UPoint(1, 2)),
+        (.best(1).pos.y, 4),
+        (.tags["a"][1].upper(), "Y"),
+        (.players$[1:]$[0].name, "q"),
+        (.players[0].pos[1], 2),
+    ):
+        assert mixed_getter(team) == mixed_got == pickle_round_trip(mixed_getter)(team)
+        assert hash(mixed_getter) == hash(mixed_getter) and mixed_getter == mixed_getter
+    assert (.players[0].pos[1]) == (.players[0].pos[1]) != (.players[0].pos[0])
+    assert pickle_round_trip(.players[0].pos[1]) == (.players[0].pos[1])
+    assert repr(.players[0].pos[1]) == ".players[0] ..> .pos[1]"
+    assert team == UTeam("t", [UPlayer("p", UPoint(1, 2), 100), UPlayer("q", UPoint(3, 4), 50)], {"a": ["x", "y"]})
+
     # must come at end
     assert fibs_calls[0] == 1
     assert lols[0] == 5

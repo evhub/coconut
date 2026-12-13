@@ -2472,6 +2472,9 @@ data UPoint(x: int, y: int)
 data UHolder(x, y)
 data UPlayer(name: str, pos: UPoint, hp: int)
 data UBag(items: typing.List[int], meta: typing.Dict[str, typing.Any])  # (typing.List since list[int] fails at runtime below 3.9 with --no-wrap)
+data UTeam(name: str, players: typing.List[UPlayer], tags: typing.Dict[str, typing.List[str]]):
+    def best(self, n: int = 0) -> UPlayer = self.players[n]
+    def named(self, name: str) -> typing.List[UPlayer] = [p for p in self.players if p.name == name]
 
 data UInterval(int() as lo, int() as hi if hi >= lo):
     def width(self) = self.hi - self.lo
