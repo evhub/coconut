@@ -2756,6 +2756,14 @@ def test_kernel() -> bool:
     assert exec_result["status"] == "ok", exec_result
     assert exec_result["user_expressions"]["two"]["data"]["text/plain"] == "2", exec_result
 
+    # undefined names that there's more to say about get warnings, unless an earlier cell defined them
+    with collect_warnings() as collected:
+        assert k.do_execute("cube(n) = n ** 3", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "error"
+    assert any("to define a function, use 'def cube(...) = ...'" in warn.bare_message for warn in collected), collected
+    with collect_warnings() as collected:
+        assert k.do_execute("derp(0) = 0", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "error"
+    assert not any("found undefined name" in warn.bare_message for warn in collected), collected
+
     assert k.do_execute("operator ++", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
     assert k.do_execute("(++) = 1", False, True, {}, True) |> unwrap_future$(loop) |> .["status"] == "ok"
 
@@ -3077,6 +3085,17 @@ def test_interpreter_input() -> bool:
     assert not command.may_be_complete("if x:\n    y")
     assert not command.may_be_complete("def f(x) =\n    x")
     assert not command.may_be_complete("x = y where:\n    y = 1")
+    # undefined names that there's more to say about get warnings in the interpreter, unless earlier input defined them
+    command.execute(command.parse_block("def square(n) = n * n\nto = 5"), allow_show=False)
+    with collect_warnings() as collected:
+        command.parse_block("cube(n) = n ** 3")
+    assert len(collected) == 1 and "to define a function, use 'def cube(...) = ...'" in collected[0].bare_message, collected
+    assert collected[0].suggestion == ("cube", "def cube"), collected
+    for defined_code in ("square(0) = 0", "x = 1 to 10", "print(undefined_name)"):
+        with collect_warnings() as collected:
+            command.parse_block(defined_code)
+        assert not collected, (defined_code, collected)
+    assert command.comp.interpreter_names is None
     return True
 
 

@@ -15,7 +15,7 @@ Description: MyPy stub file for command.py.
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
 
-from typing import Callable
+from typing import Any, Callable
 
 
 class Command:
@@ -26,3 +26,5 @@ class Command:
     parse_block: Callable[[str], str]
     should_indent: Callable[[str], bool]
     may_be_complete: Callable[[str], bool]
+    execute: Callable[..., None]
+    comp: Any

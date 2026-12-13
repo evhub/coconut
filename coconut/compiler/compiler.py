@@ -740,6 +740,8 @@ class Compiler(Grammar, CompilerSettings):
 
     temp_var_counts = None
     operators = None
+    # while compiling input for the interpreter, the names that its earlier input defined (see check_undefined_name)
+    interpreter_names = None
 
     def get_empty_scope(self, inner=False):
         """Get an empty scope for the parsing_context."""
@@ -2578,7 +2580,8 @@ class Compiler(Grammar, CompilerSettings):
                         pre_procd = self.pre(inputstring, keep_state=keep_state, **preargs)
                         # handle module-level scope
                         with self.add_to_parsing_context({
-                            "scope": self.get_empty_scope(inner=keep_state),
+                            # (where the interpreter, which keeps state, knows the names its earlier input defined)
+                            "scope": self.get_empty_scope(inner=keep_state and self.interpreter_names is None),
                         }):
                             if isinstance(parser, tuple):
                                 init_parser, line_parser = parser
@@ -10093,6 +10096,9 @@ else:
         # names might have been defined by modifying globals()
         if self.globals_modified:
             return
+        # (or by the interpreter's earlier input)
+        if self.interpreter_names is not None and name in self.interpreter_names:
+            return
         # expr setnames (e.g. comprehension variables) can be added after the name is referenced
         current_context = expr_setnames_context
         while current_context is not None:
@@ -10123,7 +10129,7 @@ else:
         #  parsed as names when they're actually being used as keywords (e.g. x = where:)
         if name in reserved_vars and original[loc + len(name):].lstrip(" \t").startswith(":"):
             return
-        message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
+        generic_message = message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
         suggestion = None
         # a custom operator that's declared but not defined
         if name.startswith(custom_op_var + "_U"):
@@ -10266,6 +10272,10 @@ else:
         if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", original[:loc]):
             message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
             suggestion = ("//", "#")
+        # (the interpreter shows a NameError for an undefined name when it runs the code anyway, so it only warns when
+        #  there's more to say about it, as in 'square(n) = n * n')
+        if self.interpreter_names is not None and message == generic_message:
+            return
         self.strict_err_or_warn(
             message,
             original,

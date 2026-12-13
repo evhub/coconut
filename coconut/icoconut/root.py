@@ -101,9 +101,24 @@ COMPILER = Compiler(**coconut_kernel_kwargs)
 RUNNER = Runner(COMPILER)
 
 
+def shell_namespace():
+    """Get the namespace of the running IPython shell, or None if there isn't one."""
+    try:
+        if InteractiveShell.initialized():
+            return InteractiveShell.instance().user_ns
+    except Exception:
+        pass
+    return None
+
+
 @memoize_with_exceptions(128)
 def memoized_parse_block(code):
-    return COMPILER.parse_block(code, keep_state=True, python_check=True)
+    # (so that it can warn about undefined names, other than those that earlier cells defined)
+    COMPILER.interpreter_names = shell_namespace()
+    try:
+        return COMPILER.parse_block(code, keep_state=True, python_check=True)
+    finally:
+        COMPILER.interpreter_names = None
 
 
 def should_indent_input(code):

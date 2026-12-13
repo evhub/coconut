@@ -312,7 +312,12 @@ class Command(object):
 
     def parse_block(self, code):
         """Compile a block of code for the interpreter."""
-        return self.comp.parse_block(code, keep_state=True, python_check=True)
+        # (so that it can warn about undefined names, other than those that earlier input defined)
+        self.comp.interpreter_names = self.runner.vars if self.runner is not None else {}
+        try:
+            return self.comp.parse_block(code, keep_state=True, python_check=True)
+        finally:
+            self.comp.interpreter_names = None
 
     def exit_on_error(self):
         """Exit if exit_code is abnormal."""
