@@ -155,6 +155,9 @@ class case_data_variant:
 _T_case_data = _t.TypeVar("_T_case_data", bound=_t.Type[case_data])
 def case_data_named(name: str) -> _t.Callable[[_T_case_data], _T_case_data]:
     """Decorator that gives the base class of a decorated case data type its name before its decorators see it."""
+# (the __hash__ of a case data variant that has an __eq__ of its own but gets its __hash__ from the shared statements
+#  of its case data, which type checkers see as having the type of that __hash__, whatever its return type)
+case_data_hash: _t.Any = ...
 
 # type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
 #  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops

@@ -2817,7 +2817,22 @@ line 6''')
     # case data: a base class at runtime, the Union of the variants for type checkers
     case_data_out = parse("case data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
     assert "class _coconut_case_data_Opt(_coconut.case_data, _coconut.typing.Generic[" in case_data_out
-    assert "class Some(" in case_data_out and "_coconut_case_data_Opt[_coconut_typevar_T_0], _coconut.case_data_variant)" in case_data_out
+    # (with the base class first, such that the shared statements of the case data replace the methods that its
+    #  variants would otherwise get from their fields' tuple class or generate themselves; see CaseOps in the runtime tests)
+    assert "class Some(_coconut_case_data_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.case_data_variant" in case_data_out, case_data_out
+    # a variant leaves out the generated methods that the shared statements define (unless its body defines them too, as
+    #  for a data type), gets a __hash__ that finds theirs if it has an __eq__, and lists the case data's base classes
+    #  after its fields, with any that's a call evaluated only once
+    shared_methods_out = parse("case data E from Mixin, make()[int]:\n    case A(x)\n    case B(x):\n        addpattern def __add__(self, (other is int)) = 2\n    def __add__(self, other) = 1\n    def __hash__(self) = 1\n", "lenient")
+    assert shared_methods_out.count("def __add__(self, other): return _coconut.NotImplemented") == 1, shared_methods_out
+    assert shared_methods_out.count("def __mul__(self, other): return _coconut.NotImplemented") == 2, shared_methods_out
+    assert shared_methods_out.count("__hash__ = _coconut.case_data_hash") == 2 and "_coconut.tuple.__hash__" not in shared_methods_out, shared_methods_out
+    assert "_coconut_case_data_from_E_1 = make()[int]\nclass _coconut_case_data_E(_coconut.case_data, Mixin, _coconut_case_data_from_E_1):" in shared_methods_out, shared_methods_out
+    assert 'class A(_coconut_case_data_E, _coconut.collections.namedtuple("A", (\'x\',)), _coconut.case_data_variant, Mixin, _coconut_case_data_from_E_1' in shared_methods_out, shared_methods_out
+    assert 'namedtuple("A", ()), _coconut.case_data_variant):' in parse("case data E from object:\n    case A()\n", "lenient")
+    shared_new_out = parse("case data E:\n    case A(x=1)\n    case B(*xs)\n    def __new__(cls, *args) = makedata(cls, *args)\n    def __repr__(self) = 'E'\n    def _replace(self, **kwds) = self\n", "lenient")
+    assert shared_new_out.count("    del __new__\n") == 1 and "def __new__(cls, *xs)" not in shared_new_out, shared_new_out
+    assert "def __repr__(self):\n    return \"B" not in shared_new_out and "def _replace(_self" not in shared_new_out and "def _asdict(self)" in shared_new_out, shared_new_out
     assert "Opt = _coconut.typing.Union[Some[_coconut_typevar_T_0], Nada[_coconut_typevar_T_0]]" in case_data_out
     assert "Opt = _coconut_case_data_Opt" in case_data_out
     assert "Shape = Circle | Square" in parse("case data Shape:\n    case Circle(r)\n    case Square(s)\n", "lenient")
@@ -2897,9 +2912,9 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
 else:
     class _coconut_data_fields_Some(_coconut.typing.NamedTuple("Some", [("x", '_coconut_typevar_T_0')]), _coconut.typing.Generic[_coconut_typevar_T_0]):
         __slots__ = ()
-class Some(_coconut_data_fields_Some[_coconut_typevar_T_0], _coconut_case_data_Opt[_coconut_typevar_T_0], _coconut.case_data_variant, _coconut.object):
+class Some(_coconut_case_data_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.case_data_variant, _coconut.object):
 """ in univ_case_data, univ_case_data
-    assert 'class Nada(_coconut.collections.namedtuple("Nada", ()), _coconut_case_data_Opt[_coconut_typevar_T_0], _coconut.case_data_variant, _coconut.object):' in univ_case_data, univ_case_data
+    assert 'class Nada(_coconut_case_data_Opt[_coconut_typevar_T_0], _coconut.collections.namedtuple("Nada", ()), _coconut.case_data_variant, _coconut.object):' in univ_case_data, univ_case_data
     assert "_coconut_data_fields_Nada" not in univ_case_data
     # a field named cls means the constructor's own cls needs another name, and a field that replaces one of
     #  tuple's methods is no more an error than it is for a NamedTuple made by calling it
@@ -3358,10 +3373,10 @@ class C(_coconut_data_fields_C, _coconut.object):
         "        def v(self) -> 'X':  #2 (line in Coconut source)",
         "    class _coconut_data_fields_L[X](_coconut.typing.NamedTuple):  #2 (line in Coconut source)",
         "        v: 'X'  #2 (line in Coconut source)",
-        "class L[X](_coconut_data_fields_L[X], _coconut_case_data_T[X], _coconut.case_data_variant):  #2 (line in Coconut source)",
+        "class L[X](_coconut_case_data_T[X], _coconut_data_fields_L[X], _coconut.case_data_variant):  #2 (line in Coconut source)",
         "        def l(self) -> 'T[X]':  #3 (line in Coconut source)",
         "        l: 'T[X]'  #3 (line in Coconut source)",
-        "class N[X](_coconut_data_fields_N[X], _coconut_case_data_T[X], _coconut.case_data_variant):  #3 (line in Coconut source)",
+        "class N[X](_coconut_case_data_T[X], _coconut_data_fields_N[X], _coconut.case_data_variant):  #3 (line in Coconut source)",
         "z = 1  #5 (line in Coconut source)",
     ):
         assert expected in case_data_line_numbers_out, (expected, case_data_line_numbers_out)
@@ -3378,9 +3393,9 @@ class C(_coconut_data_fields_C, _coconut.object):
         "    __slots__ = ()  #5 (line in Coconut source)",
         "    y = 1  #9 (line in Coconut source)",
         "@ident  #6 (line in Coconut source)",
-        "_coconut_case_data_T[_coconut_typevar_X_0], _coconut.case_data_variant):  #7 (line in Coconut source)",
+        "class L(_coconut_case_data_T[_coconut_typevar_X_0], _coconut_data_fields_L[_coconut_typevar_X_0], _coconut.case_data_variant):  #7 (line in Coconut source)",
         "    _coconut_is_data = True  #7 (line in Coconut source)",
-        "_coconut_case_data_T[_coconut_typevar_X_0], _coconut.case_data_variant):  #8 (line in Coconut source)",
+        'class N(_coconut_case_data_T[_coconut_typevar_X_0], _coconut.collections.namedtuple("N", ()), _coconut.case_data_variant):  #8 (line in Coconut source)',
         "    T = _coconut.typing.Union[L[_coconut_typevar_X_0], N[_coconut_typevar_X_0]]  #5 (line in Coconut source)",
         "    T = _coconut_case_data_T  #5 (line in Coconut source)",
         "z = 1  #11 (line in Coconut source)",
@@ -3412,7 +3427,7 @@ class C(_coconut_data_fields_C, _coconut.object):
         exec(parse("def replace(cls) = type(cls.__name__, (cls,), {'__slots__': (), 'replaced': True, 'seen': (cls.__name__, cls.__subclasses__())})\n@replace\ncase data Shape:\n    case Circle(r)\n    case Square(s)\n    def kind(self) = type(self).__name__\n", "exec"), replaced_case_data_vars)
         replaced_Shape, replaced_Circle = replaced_case_data_vars["Shape"], replaced_case_data_vars["Circle"]
         assert replaced_Shape.replaced and replaced_Shape.seen == ("Shape", []), replaced_Shape.seen
-        assert replaced_Circle.__mro__[3:5] == replaced_Shape.__mro__[:2] and replaced_Circle(1).replaced and replaced_Circle(1).kind() == "Circle", replaced_Circle.__mro__
+        assert replaced_Circle.__mro__[1:3] == replaced_Shape.__mro__[:2] and replaced_Circle(1).replaced and replaced_Circle(1).kind() == "Circle", replaced_Circle.__mro__
         assert isinstance(replaced_Circle(1), replaced_Shape) and replaced_Shape.__subclasses__() == [replaced_Circle, replaced_case_data_vars["Square"]]
         # (so one that doesn't return a class is an error once the first variant is defined, as with any base class)
         assert_raises(-> exec(parse("@(cls -> 1)\ncase data Shape:\n    case Circle(r)\n", "exec"), {}), TypeError)

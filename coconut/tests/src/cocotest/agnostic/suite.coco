@@ -1257,6 +1257,7 @@ def suite_test_part_4() -> bool:
         ("in class", "Held", 0),
         ("in class variant 2", "HeldNothing", 0),
         ("in class variant", "HeldNothing", 0),
+        ("shared methods", "CaseGenericOps", 0),
     ]
     assert Tagged.__name__ == "Tagged" and Tagged.__doc__ == "A possibly tagged value."  # type: ignore
     assert Tagged.__subclasses__() == [Tag, Untagged]  # type: ignore
@@ -1266,6 +1267,27 @@ def suite_test_part_4() -> bool:
     assert CaseDataHolder.HeldInt(1) `isinstance` CaseDataHolder.Held and CaseDataHolder.HeldNothing() `isinstance` CaseDataHolder.Held
     assert len(CaseDataHolder.registry) == 1 and RegisteredInt(1) `isinstance` CaseDataHolder.registry[0]
     assert RegisteredInt(1) `isinstance` Registered and RegisteredNothing() `isinstance` CaseDataHolder
+    # (the methods in the shared statements of a case data replace the ones that its variants would otherwise have)
+    assert OpsLit(1) + OpsLit(2) == ("add", OpsLit(1), OpsLit(2)) and OpsNeg(OpsLit(1)) * 2 == ("mul", OpsNeg(OpsLit(1)), 2)
+    assert 2 * OpsLit(1) == ("rmul", 2, OpsLit(1)) and (OpsOwn(1) + 2)[0] == "add"
+    assert OpsLit(1) == OpsLit(2) and not (OpsLit(1) != OpsLit(2)) and OpsLit(1) != OpsOwn(1) and OpsOwn(1) != OpsOwn(1)
+    assert hash(OpsLit(1)) == hash(OpsLit(1)) and hash(OpsOwn(1)) == hash(OpsOwn(1)) and "own" in OpsOwn(1) and "in" not in OpsOwn(1)
+    assert (OpsLit(1) < OpsLit(2)) == "lt" and "in" in OpsLit(1) and 1 not in OpsLit(1) and OpsLit(1).count(1) == 42
+    assert repr(OpsNeg(OpsLit(1))) == "<OpsNeg>" == repr(pickle_round_trip(OpsNeg(OpsLit(1))))
+    assert OpsLit(1)._replace(n=2).n == 2 and OpsLit(1) |> fmap$(-> _ + 1) |> .n == 2 and OpsLit.__match_args__ == ("n",)
+    match OpsNeg(OpsLit(n)) in OpsNeg(OpsLit(3)):
+        assert n == 3
+    else:
+        assert False
+    assert list(SeqOne(1)) == ["custom", "iter"] == list(SeqTwo(1, 2)) and len(SeqOne(1)) == 7
+    assert SeqOne(1)[0] == "item" == SeqTwo(1, 2)[0] and len(SeqTwo(1, 2)) == 2
+    assert hash(HashOne(1)) == 5 == hash(HashEq(1)) and HashOne(1) == HashOne(1) and HashOne(1) != HashOne(2) and HashEq(1) == HashEq(2)
+    assert repr(StarOnly(1, 2)) == "star" == repr(StarAfter(1, 2)) and StarAfter(1, 2, 3).xs == (2, 3)
+    assert StarAfter(1, 2)._replace(a=3) == StarAfter(3, 2) and pickle_round_trip(StarOnly(1, 2)) == StarOnly(1, 2)
+    assert repr(MixedOne(1)) == "MixedOne(x=1)" and len(MixedOne(1)) == 1 and MixedOne(1).mixin() == "mixin" and list(MixedOne(1)) == ["mixed"]
+    assert repr(MixedTwo(1)) == "own repr" and MixedTwo(1) `isinstance` ReprLenMixin and MixedTwo(1) `isinstance` CaseFromMixin
+    assert list(GenOne(1)) == ["generic"] == list(GenNone()) and GenOne(1) + GenNone() == "generic add"
+    assert CaseGenericOps.__doc__ == "Generic shared methods."  # type: ignore
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6

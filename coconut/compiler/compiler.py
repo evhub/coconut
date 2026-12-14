@@ -6853,14 +6853,24 @@ if not TYPE_CHECKING:
                         r"data\b",
                     )
             raise CoconutDeferredSyntaxError("case data must have at least one case", data_loc)
-        base_bases = ["_coconut.case_data"]
+        out = [typevar_code]
+        # the variants inherit from the base classes of the case data again after their fields (see below), so
+        #  any base class that's a call, which might not give the same class again, is only evaluated once
+        inherit_bases = []
         if inherit:
-            base_bases.append(inherit)
+            for base in split_at_top_level(inherit, ",")[0]:
+                base = base.strip()
+                if "(" in base:
+                    base_var = case_data_base_prefix + "from_" + name + "_" + str(len(inherit_bases))
+                    out += [base_var, " = ", base, endline]
+                    base = base_var
+                if base:
+                    inherit_bases.append(base)
+        base_bases = ["_coconut.case_data"] + inherit_bases
         if paramdefs and self.target_info < (3, 12):
             base_bases.append(self.get_generic_for_typevars())
         # the base class is defined under an internal name (see below), so it has to be given its real name
         base_name_str = "_coconut_py_str(" + repr(name) + ")"
-        out = [typevar_code]
         if decorators:
             # decorators apply to the base class, as they would to a class with later subclasses: before the
             #  variants are defined, such that they inherit from whatever the decorators return
@@ -6884,7 +6894,13 @@ if not TYPE_CHECKING:
         if self.no_wrap:
             out += ["if not TYPE_CHECKING:", endline, openindent] + runtime_def + [closeindent]
 
-        # variants, which are data types inheriting from the base class
+        # variants, which are data types inheriting from the base class, which comes first in their bases, such that the
+        #  shared statements in it replace the methods that the variants would otherwise get from their fields' tuple
+        #  class and generate themselves (which they leave out if the shared statements define them; see assemble_data),
+        #  as if each variant's body had them, while the base classes of the case data come after their fields, as for
+        #  a data type with a from: _coconut.case_data is a tuple at runtime, which puts tuple before them, and they're
+        #  listed again after the fields, which puts the fields' class before them even if they're tuples themselves
+        shared_code = self.with_raw_funcdefs("".join(shared_stmts))
         variant_names = []
         for variant in variants:
             variant_loc, variant_decorators, variant_name, variant_args, variant_stmts = variant
@@ -6894,9 +6910,10 @@ if not TYPE_CHECKING:
                 variant_name,
                 paramdefs if self.target_info >= (3, 12) else (),
                 variant_args,
-                base_name + params_subscript + ", _coconut.case_data_variant",
+                # (object, which every class ends with anyway, would be a duplicate base below 3)
+                ", ".join(["_coconut.case_data_variant"] + [base for base in inherit_bases if base != "object"]),
                 variant_stmts,
-            ], generic_args=param_args, is_variant=True)
+            ], generic_args=param_args, variant_of=(base_name + params_subscript, shared_code))
             # (with decorators, every line before the data type's body already has its line number)
             out.append(variant_def if variant_decorators else with_ln(variant_def, int(variant_loc)))
 
@@ -6922,13 +6939,14 @@ if not TYPE_CHECKING:
         """Process data blocks."""
         return self.make_datadef(original, loc, tokens)
 
-    def make_datadef(self, original, loc, tokens, generic_args=None, is_variant=False):
+    def make_datadef(self, original, loc, tokens, generic_args=None, variant_of=None):
         """Create a data type from data block tokens.
 
         generic_args are the type parameters (as subscript arguments) that the data type is generic in
         (by default, those of its own type parameters), which its fields' types can refer to.
 
-        is_variant is whether it's a case data variant, which is made in the handler for its case data."""
+        variant_of is, for a case data variant (which is made in the handler for its case data),
+        (the base class of the variants, the code of the case data's shared statements)."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -7003,9 +7021,16 @@ if not TYPE_CHECKING:
 
         # (a field named cls would conflict with the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
-        # a __new__ that the body defines replaces ours, and type checkers don't allow redefining it,
-        #  so we leave ours out unless the body uses it first or the field defaults need it
-        keep_new = arg_defaults or not defined_before_use(self.data_body_code(stmts), "__new__", unless_def_has=match_first_arg_var)
+        body_code = self.data_body_code(stmts)
+        shared_code = variant_of[1] if variant_of is not None else ""
+
+        def shared_overrides(method_name):
+            """Whether the shared statements of a case data replace our version of the given method (see shared_stmts_override)."""
+            return self.shared_stmts_override(body_code, shared_code, method_name)
+
+        # a __new__ that the body (or the shared statements of a case data) defines replaces ours, and type checkers
+        #  don't allow redefining it, so we leave ours out unless the body uses it first or the field defaults need it
+        keep_new = arg_defaults or not self.data_body_overrides(body_code, shared_code, "__new__", unless_def_has=match_first_arg_var)
 
         extra_stmts = ""
         if starred_arg is not None:
@@ -7031,30 +7056,37 @@ def __new__({new_cls}, {all_args}):
                         base_args_tuple=tuple_str_of(base_args),
                         starred_arg=starred_arg,
                     )
-                extra_stmts += handle_indentation(
+                extra_stmts += self.data_star_methods(
+                    shared_overrides,
+                    starred_arg,
                     '''
-_coconut_data_star_field = "{starred_arg}"
 def __repr__(self):
     return "{name}({args_for_repr})".format(**self._asdict())
-if not TYPE_CHECKING:
-    @_coconut.classmethod
-    def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=_coconut.len):
-        result = new(cls, iterable)
-        if len(result) < {req_args}:
-            raise _coconut.TypeError("Expected at least {req_args} argument(s), got %d" % len(result))
-        return result
-    def _asdict(self):
-        return _coconut.OrderedDict((f, _coconut.getattr(self, f)) for f in self._fields)
-    def _replace(_self, **kwds):
-        result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, _self)) + kwds.pop("{starred_arg}", _self.{starred_arg}))
-        if kwds:
-            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
-        return result
-    @_coconut.property
-    {starred_arg_property_def}
-        return self[{num_base_args}:]
                     ''',
-                    add_newline=True,
+                    ("_make", '''
+@_coconut.classmethod
+def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=_coconut.len):
+    result = new(cls, iterable)
+    if len(result) < {req_args}:
+        raise _coconut.TypeError("Expected at least {req_args} argument(s), got %d" % len(result))
+    return result
+                    '''),
+                    ("_asdict", '''
+def _asdict(self):
+    return _coconut.OrderedDict((f, _coconut.getattr(self, f)) for f in self._fields)
+                    '''),
+                    ("_replace", '''
+def _replace(_self, **kwds):
+    result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, _self)) + kwds.pop("{starred_arg}", _self.{starred_arg}))
+    if kwds:
+        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+    return result
+                    '''),
+                    (starred_arg, '''
+@_coconut.property
+{starred_arg_property_def}
+    return self[{num_base_args}:]
+                    '''),
                 ).format(
                     name=name,
                     args_for_repr=", ".join(arg + "={" + arg.lstrip("*") + "!r}" for arg in base_args + ["*" + starred_arg]),
@@ -7078,27 +7110,34 @@ def __new__({new_cls}, {all_args}):
                         all_args=self.join_data_new_args(all_args, data_ln),
                         arg=starred_arg,
                     )
-                extra_stmts += handle_indentation(
+                extra_stmts += self.data_star_methods(
+                    shared_overrides,
+                    starred_arg,
                     '''
-_coconut_data_star_field = "{arg}"
 def __repr__(self):
     return "{name}(*{arg}=%r)" % (self[:],)
-if not TYPE_CHECKING:
-    @_coconut.classmethod
-    def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):
-        return new(cls, iterable)
-    def _asdict(self):
-        return _coconut.OrderedDict([("{arg}", self[:])])
-    def _replace(_self, **kwds):
-        result = _self._make(kwds.pop("{arg}", _self))
-        if kwds:
-            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
-        return result
-    @_coconut.property
-    {starred_arg_property_def}
-        return self[:]
                     ''',
-                    add_newline=True,
+                    ("_make", '''
+@_coconut.classmethod
+def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):
+    return new(cls, iterable)
+                    '''),
+                    ("_asdict", '''
+def _asdict(self):
+    return _coconut.OrderedDict([("{arg}", self[:])])
+                    '''),
+                    ("_replace", '''
+def _replace(_self, **kwds):
+    result = _self._make(kwds.pop("{arg}", _self))
+    if kwds:
+        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+    return result
+                    '''),
+                    (starred_arg, '''
+@_coconut.property
+{starred_arg_property_def}
+    return self[:]
+                    '''),
                 ).format(
                     name=name,
                     arg=starred_arg,
@@ -7130,6 +7169,16 @@ if not TYPE_CHECKING:
                 data_defaults_var=data_defaults_var,
                 arg_defaults=dict_to_str(arg_defaults),
             )
+            # (once the field defaults have been taken from our __new__, it has to make way for
+            #  one that the shared statements of a case data define, which it would otherwise hide)
+            if shared_overrides("__new__"):
+                extra_stmts += handle_indentation(
+                    """
+if not TYPE_CHECKING:
+    del __new__
+                    """,
+                    add_newline=True,
+                )
 
         namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
         if generic_args is None:
@@ -7144,7 +7193,7 @@ if not TYPE_CHECKING:
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def, is_variant=is_variant)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def, variant_of=variant_of)
 
     def get_type_param_args(self, paramdefs):
         """Get the arguments to subscript a generic class with for the given type parameter definitions."""
@@ -7384,10 +7433,44 @@ if not TYPE_CHECKING:
             data_loc = next_newline + 1
         return data_loc
 
-    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", is_variant=False):
+    def shared_stmts_override(self, body_code, shared_code, name):
+        """Determine whether the shared statements (shared_code) of a case data replace the given generated
+        method of one of its variants (whose body is body_code): they define it, and the variant's body doesn't
+        refer to it at all (since a body that defines it itself replaces both, and one that uses the generated
+        one, as in addpattern def __add__, needs it)."""
+        return (
+            bool(shared_code)
+            and defined_before_use(shared_code, name, ignore_uses=True)
+            and not compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)").search(body_code)
+        )
+
+    def data_body_overrides(self, body_code, shared_code, name, unless_def_has=None):
+        """Determine whether a data type leaves out the given generated method because its body (body_code)
+        replaces it, by defining it before using it (see defined_before_use), or because it's a case data
+        variant whose case data's shared statements (shared_code) replace it (see shared_stmts_override)."""
+        return (
+            defined_before_use(body_code, name, unless_def_has=unless_def_has)
+            or self.shared_stmts_override(body_code, shared_code, name)
+        )
+
+    def data_star_methods(self, shared_overrides, starred_arg, repr_def, *runtime_defs):
+        """Get the template for the methods of a data type with a starred field, leaving out those that
+        the shared statements of its case data replace (according to shared_overrides).
+
+        runtime_defs are (name, definition) for the methods that are only for runtime."""
+        out = '_coconut_data_star_field = "' + starred_arg + '"\n'
+        if not shared_overrides("__repr__"):
+            out += handle_indentation(repr_def, add_newline=True)
+        runtime_code = "\n".join(method_def for method_name, method_def in runtime_defs if not shared_overrides(method_name))
+        if runtime_code:
+            out += "if not TYPE_CHECKING:\n" + handle_indentation(runtime_code, add_newline=True, extra_indent=1)
+        return out
+
+    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", variant_of=None):
         """Create a data class definition from the given components.
 
-        is_variant is whether it's a case data variant, whose type variables are handled by its case data.
+        variant_of is, for a case data variant, whose type variables are handled by its case data,
+        (the base class of the variants, which comes first in its bases, the code of the case data's shared statements).
 
         IMPORTANT: Any changes to assemble_data must be reflected in the
         definition of Expected in header.py_template.
@@ -7402,7 +7485,7 @@ if not TYPE_CHECKING:
         if self.target_info >= (3, 12):
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
-        elif not is_variant:
+        elif variant_of is None:
             out += [self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), data_ln))]
         else:
             internal_assert(not paramdefs, "case data variant with its own type parameters", paramdefs)
@@ -7412,8 +7495,12 @@ if not TYPE_CHECKING:
             "class ",
             name,
             "(",
-            namedtuple_call,
         ]
+        # (the base class of a case data's variants comes before their fields, such that the methods of the shared
+        #  statements of the case data, which are in it, replace the ones the fields' tuple class has)
+        if variant_of is not None:
+            out += [variant_of[0], ", "]
+        out += [namedtuple_call]
         if inherit is not None:
             out += [", ", inherit]
         if paramdefs and self.target_info < (3, 12):
@@ -7450,8 +7537,11 @@ __slots__ = ()
         )
         # (methods that the body defines itself are skipped, since type checkers don't allow redefining them,
         #  unless the body uses the default one first, as in addpattern def __add__, or defines a pattern-matching
-        #  function, since MyPy doesn't treat those as methods, so it needs the default one to type operators)
+        #  function, since MyPy doesn't treat those as methods, so it needs the default one to type operators;
+        #  for a case data variant, so are the ones that its case data's shared statements define and its body doesn't
+        #  refer to, since they would otherwise hide the shared ones, which the variant inherits)
         body_code = self.data_body_code(stmts)
+        shared_code = variant_of[1] if variant_of is not None else ""
         for method_name, method_def in (
             ("__add__", "def __add__(self, other): return _coconut.NotImplemented"),
             ("__mul__", "def __mul__(self, other): return _coconut.NotImplemented"),
@@ -7460,10 +7550,14 @@ __slots__ = ()
             ("__eq__", "def __eq__(self, other):\n    return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)"),
             ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
         ):
-            if not defined_before_use(body_code, method_name, unless_def_has=match_first_arg_var):
+            if not self.data_body_overrides(body_code, shared_code, method_name, unless_def_has=match_first_arg_var):
                 all_extra_stmts += handle_indentation(method_def, add_newline=True)
+            elif method_name == "__hash__" and self.shared_stmts_override(body_code, shared_code, "__hash__") and not self.shared_stmts_override(body_code, shared_code, "__eq__"):
+                # (a class with an __eq__ but no __hash__ of its own is unhashable, so a variant with an __eq__ (ours or its
+                #  body's) needs a __hash__ that gets the one that the shared statements define, as if its body had it)
+                all_extra_stmts += "__hash__ = _coconut.case_data_hash\n"
         # (pickling and copying use the fields rather than __new__, which may not take them, unless the body customizes them)
-        if not any(defined_before_use(body_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
+        if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
             all_extra_stmts += handle_indentation(
                 """
 if not TYPE_CHECKING:
