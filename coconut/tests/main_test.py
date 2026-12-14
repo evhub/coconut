@@ -3096,6 +3096,8 @@ class TestShell(unittest.TestCase):
                     "    assert lib.built_ins[0] is not Expected and lib.built_ins[1] is not multiset and lib.built_ins[3] is not map\n"
                     # MatchError is the same class everywhere
                     "    assert lib.built_ins[2] is MatchError\n"
+                    # (and it's still from the header that made it, which this package's was, since it was loaded first)
+                    "    assert MatchError.__module__ == 'sepcompapp.__coconut__', MatchError.__module__\n"
                     "    assert lib.catches_match_error(fail_to_match_here)\n"
                     "    for raises, args in ((lib.fail_to_match, ()), (lib.only_one, ((1, 2),))):\n"
                     "        try:\n"
@@ -3172,6 +3174,22 @@ class TestShell(unittest.TestCase):
             call_coconut([os.path.join(base_dir, "app_src", "sepcompapp"), os.path.join(app_out, "sepcompapp"), "--no-cache"])
             for pkg_dir in (os.path.join(lib_out, "sepcomplib"), os.path.join(app_out, "sepcompapp")):
                 assert os.path.isfile(os.path.join(pkg_dir, "__coconut__.py")), os.listdir(pkg_dir)
+            # a package compiled with the same options as the library, which shares its __coconut__.py, and a copy
+            #  of it with another fingerprint of its built-ins, as if compiled by another build of the same version
+            #  of Coconut, which doesn't
+            twin_src = os.path.join(base_dir, "twin_src", "sepcomptwin")
+            os.makedirs(twin_src)
+            with univ_open(os.path.join(twin_src, "__init__.coco"), "w") as twin_file:
+                twin_file.write("built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\ndef ok(x) = Expected(x)\n")
+            call_coconut([twin_src, os.path.join(lib_out, "sepcomptwin"), "--target", "sys", "--no-cache"])
+            other_dir = os.path.join(lib_out, "sepcompother")
+            shutil.copytree(os.path.join(lib_out, "sepcomptwin"), other_dir)
+            for file_name in os.listdir(other_dir):
+                if file_name.endswith(".py"):
+                    with univ_open(os.path.join(other_dir, file_name), "r") as py_file:
+                        compiled = py_file.read()
+                    with univ_open(os.path.join(other_dir, file_name), "w") as py_file:
+                        py_file.write(re.sub(r"(_coconut_header_info = \([^\n]*)'[0-9a-f]{16}'\)", r"\1'0123456789abcdef')", compiled))
 
             # the two packages used together from Python
             run_checks = os.path.join(base_dir, "run_checks.py")
@@ -3181,14 +3199,29 @@ class TestShell(unittest.TestCase):
                     "sys.path[:0] = [" + repr(lib_out) + ", " + repr(app_out) + "]\n"
                     "import sepcompapp.checks\n"
                     "sepcompapp.checks.run_checks()\n"
+                    "import sepcomplib.results as lib, sepcomptwin as twin, sepcompother as other\n"
+                    "assert twin.built_ins == lib.built_ins, (twin.built_ins, lib.built_ins)\n"
+                    "assert other.built_ins[0] is not lib.built_ins[0] and other.built_ins[3] is not lib.built_ins[3]\n"
+                    "assert other.built_ins[2] is lib.built_ins[2] and other.built_ins[4] is lib.built_ins[4]\n"
+                    "assert other.ok(1) == twin.ok(1) and isinstance(other.ok(1), lib.built_ins[0])\n"
                 )
             call_python([run_checks], assert_output=True)
 
             # the library used from a file compiled in standalone mode and from the interpreter,
             #  each of which has a copy of the built-ins that isn't a __coconut__ module
+            # (headers from Coconut 3.3.1 and older look for the MatchError to use in sys.modules, like old_style_header does,
+            #  so they also have to find the one that's shared when the first copy of the header wasn't a __coconut__ module)
+            with univ_open(os.path.join(base_dir, "old_style_header.py"), "w") as old_style_file:
+                old_style_file.write(
+                    "import sys\n"
+                    "_cached = sys.modules.get('_coconut_cached__coconut__', sys.modules.get('__coconut__'))\n"
+                    "MatchError = None if _cached is None else getattr(_cached, 'MatchError', None)\n"
+                )
             uses_lib = (
                 "import sys\n"
-                "sys.path.insert(0, " + repr(lib_out) + ")\n"
+                "sys.path[:0] = [" + repr(lib_out) + ", " + repr(base_dir) + "]\n"
+                "import old_style_header\n"
+                "assert old_style_header.MatchError is MatchError\n"
                 "import sepcomplib.results as lib\n"
                 "assert lib.built_ins[0] is not Expected and lib.built_ins[2] is MatchError and lib.built_ins[4] is CoconutWarning\n"
                 "def fail_to_match_here():\n"
@@ -3217,6 +3250,31 @@ class TestShell(unittest.TestCase):
                 uses_lib_source.write(uses_lib)
             call_coconut([uses_lib_file, "--standalone", "--no-cache", "--run"], assert_output=True)
             call_coconut(["-c", uses_lib], assert_output=True)
+
+            # the MatchError of a newer version of Coconut isn't changed by an older one, but an older one is updated
+            version_check = os.path.join(base_dir, "version_check.py")
+            with univ_open(version_check, "w") as version_check_file:
+                version_check_file.write(
+                    "import sys\n"
+                    "version = int(sys.argv[1])\n"
+                    "class MatchError(Exception):\n"
+                    "    _coconut_shared_version = version\n"
+                    "    @property\n"
+                    "    def message(self):\n"
+                    "        return 'from version ' + str(version)\n"
+                    "MatchError.__module__ = 'otherpkg.__coconut__'\n"
+                    "sys._coconut_MatchError = MatchError\n"
+                    "sys.path.insert(0, " + repr(lib_out) + ")\n"
+                    "import sepcomplib.results as lib\n"
+                    "assert lib.built_ins[2] is MatchError and MatchError.__module__ == 'otherpkg.__coconut__'\n"
+                    "if version > 1:\n"
+                    "    assert MatchError._coconut_shared_version == version and MatchError().message == 'from version ' + str(version)\n"
+                    "else:\n"
+                    "    assert MatchError._coconut_shared_version == 1 and MatchError(1, 2).message == 'pattern-matching failed for 1 in 2'\n"
+                    "print('<success>')\n"
+                )
+            for version in ("0", "1000"):
+                call_python([version_check, version], assert_output=True)
         finally:
             shutil.rmtree(base_dir)
 

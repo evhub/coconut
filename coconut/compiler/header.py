@@ -20,6 +20,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import os.path
+import hashlib
 
 from coconut.root import (
     _coconut_partial as partial,
@@ -1035,18 +1036,6 @@ def __anext__(self):
             ),
             indent=1,
         ),
-        patch_cached_MatchError=pycondition(
-            (3,),
-            if_ge=r'''
-for _coconut_varname in dir(MatchError):
-    try:
-        setattr(_coconut_cached_MatchError, _coconut_varname, getattr(MatchError, _coconut_varname))
-    except (AttributeError, TypeError):
-        pass
-            ''',
-            indent=1,
-            initial_newline=True,
-        ),
     )
 
     # second round for format dict elements that use the format dict
@@ -1318,7 +1307,7 @@ class frozendict(_coconut_shared_builtin):
     """frozendict(mapping=(), /, **kwargs) is an immutable, hashable mapping (backported from Python 3.15).
     Like dict, it keeps insertion order, but equality and hashing don't depend on it."""
     __slots__ = ("_coconut_dict", "_coconut_hash")
-    _coconut_shared_as = "frozendict"
+    _coconut_shared_as = "frozendict:1"
     def __new__(cls, *args, **kwargs):
         if _coconut.len(args) > 1:
             raise _coconut.TypeError("frozendict expected at most 1 argument, got %s" % (_coconut.len(args),))
@@ -1479,6 +1468,30 @@ def get_future_imports(target, no_wrap):
         return ""
 
 
+def get_builtins_header(target, format_dict):
+    """Get the part of the header that defines Coconut's built-ins."""
+    target_info = get_target_info(target)
+    return _get_root_header(
+        "311" if target_info >= (3, 11)
+        else "39" if target_info >= (3, 9)
+        else "37" if target_info >= (3, 7)
+        else "3" if target.startswith("3")
+        else "27" if target_info >= (2, 7)
+        else "2" if target.startswith("2")
+        else "universal"
+    ) + get_template("header").format(**format_dict)
+
+
+@memoize()
+def get_header_fingerprint(target, strict):
+    """Get a hash of the built-ins that the __coconut__.py of a package compiled for the given target and --strict
+    setting defines, such that packages can share one __coconut__.py if and only if they have the same fingerprint
+    (rather than whenever they were compiled by the same version of Coconut, since different builds of a development
+    version of Coconut can have the same version but different built-ins)."""
+    builtins_header = get_builtins_header(target, process_header_args("__coconut__", None, target, False, strict, False))
+    return hashlib.sha256(builtins_header.encode("utf-8")).hexdigest()[:16]
+
+
 def getheader(which, use_hash, target, no_tco, strict, no_wrap):
     """Generate the specified header.
 
@@ -1498,9 +1511,11 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
 
     # initial, __coconut__, package:n, sys, code, file
 
-    target_info = get_target_info(target)
     # header_info only includes arguments that affect __coconut__.py compatibility
-    header_info = tuple_str_of((VERSION, target, strict), add_quotes=True)
+    if which.startswith("package") or which == "__coconut__":
+        header_info = tuple_str_of((VERSION, target, strict, get_header_fingerprint(target, strict)), add_quotes=True)
+    else:
+        header_info = None
     format_dict = process_header_args(which, use_hash, target, no_tco, strict, no_wrap)
 
     def import_handle_cls_kwargs_from(module):
@@ -1644,17 +1659,7 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
         newline=True,
     ).format(**format_dict)
 
-    header += _get_root_header(
-        "311" if target_info >= (3, 11)
-        else "39" if target_info >= (3, 9)
-        else "37" if target_info >= (3, 7)
-        else "3" if target.startswith("3")
-        else "27" if target_info >= (2, 7)
-        else "2" if target.startswith("2")
-        else "universal"
-    )
-
-    header += get_template("header").format(**format_dict)
+    header += get_builtins_header(target, format_dict)
 
     if which == "file":
         header += section("Compiled Coconut")
