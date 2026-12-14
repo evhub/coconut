@@ -255,7 +255,9 @@ SUPPORTS_ADAPTIVE = (
     and hasattr(MatchFirst, "setAdaptiveMode")
 )
 
-USE_CACHE = SUPPORTS_INCREMENTAL and use_pyparsing_cache_file
+# (without the computation graph, parse results hold indices into the compile's own references, so they can't be
+#  reused by a later compile, from the cache file or in incremental parsing mode)
+USE_CACHE = SUPPORTS_INCREMENTAL and use_pyparsing_cache_file and USE_COMPUTATION_GRAPH
 USE_LINE_BY_LINE = USE_COMPUTATION_GRAPH and use_line_by_line_parser
 
 if MODERN_PYPARSING:

@@ -5948,7 +5948,12 @@ if TYPE_CHECKING:
         """Process assignment targets, checking for mutation in --pure mode."""
         for trailer in tokens[1:]:
             if not isinstance(trailer, str) and len(trailer) == 1 and trailer[0] == "?":
-                raise CoconutDeferredSyntaxError("can't assign to or delete an expression with a None-coalescing '?' in it", loc)
+                message = "can't assign to or delete an expression with a None-coalescing '?' in it"
+                if USE_COMPUTATION_GRAPH:
+                    raise CoconutDeferredSyntaxError(message, loc)
+                # (without the computation graph, this runs for expressions that are only tried as targets, as in the
+                #  value of 'x = y?.z', so the error can only be raised once it's in what the code compiles to)
+                return self.wrap_error(partial(self.make_err, CoconutSyntaxError, message, original, loc))
         if self.pure and len(tokens) > 1:
             base, first_trailer = tokens[0], tokens[1]
             func_context = self.current_parsing_context("func")

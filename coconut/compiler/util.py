@@ -614,12 +614,34 @@ def should_trim_arity(func):
     return True
 
 
+class NoGraphAction(pickleable_obj):
+    """A parse action for when there is no computation graph that, like ComputationNode, doesn't call action when
+    there are no tokens or only one token and it's set to ignore those."""
+    __slots__ = ("action", "trim_arity", "ignore_no_tokens", "ignore_one_token")
+
+    def __init__(self, action, trim_arity, ignore_no_tokens, ignore_one_token):
+        self.action = action
+        self.trim_arity = trim_arity
+        self.ignore_no_tokens = ignore_no_tokens
+        self.ignore_one_token = ignore_one_token
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.action, self.trim_arity, self.ignore_no_tokens, self.ignore_one_token))
+
+    def __call__(self, original, loc, tokens):
+        if self.ignore_no_tokens and len(tokens) == 0 or self.ignore_one_token and len(tokens) == 1:
+            return tokens
+        using_action = cached_trim_arity(self.action) if self.trim_arity else self.action
+        return using_action(original, loc, tokens)
+
+
 def attach(item, action, ignore_no_tokens=None, ignore_one_token=None, ignore_arguments=None, trim_arity=None, make_copy=None, **kwargs):
     """Set the parse action for the given item to create a node in the computation graph."""
     if ignore_arguments is None:
         ignore_arguments = getattr(action, "ignore_arguments", False)
     # if ignore_arguments, then we can just pass in the computation graph and have it be ignored
-    if not ignore_arguments and USE_COMPUTATION_GRAPH:
+    if not ignore_arguments:
         # use the action's annotations to generate the defaults
         if ignore_no_tokens is None:
             ignore_no_tokens = getattr(action, "ignore_no_tokens", False)
@@ -627,14 +649,18 @@ def attach(item, action, ignore_no_tokens=None, ignore_one_token=None, ignore_ar
             ignore_one_token = getattr(action, "ignore_one_token", False)
         if trim_arity is None:
             trim_arity = should_trim_arity(action)
-        # only include keyword arguments in the partial that are not the same as the default
-        if ignore_no_tokens:
-            kwargs["ignore_no_tokens"] = ignore_no_tokens
-        if ignore_one_token:
-            kwargs["ignore_one_token"] = ignore_one_token
-        if not trim_arity:
-            kwargs["trim_arity"] = trim_arity
-        action = partial(ComputationNode, action, **kwargs)
+        if USE_COMPUTATION_GRAPH:
+            # only include keyword arguments in the partial that are not the same as the default
+            if ignore_no_tokens:
+                kwargs["ignore_no_tokens"] = ignore_no_tokens
+            if ignore_one_token:
+                kwargs["ignore_one_token"] = ignore_one_token
+            if not trim_arity:
+                kwargs["trim_arity"] = trim_arity
+            action = partial(ComputationNode, action, **kwargs)
+        # (without the computation graph, actions are called right away, but still not on the tokens they ignore)
+        elif ignore_no_tokens or ignore_one_token:
+            action = NoGraphAction(action, trim_arity, ignore_no_tokens, ignore_one_token)
     return add_action(item, action, make_copy)
 
 
@@ -1354,7 +1380,9 @@ def get_highest_parse_loc(original, include_stale=False):
 
 def enable_incremental_parsing(reason="explicit enable_incremental_parsing call"):
     """Enable incremental parsing mode where prefix/suffix parses are reused."""
-    if not SUPPORTS_INCREMENTAL:
+    # (without the computation graph, parse results hold indices into their compile's references, so a later
+    #  compile can't reuse them)
+    if not SUPPORTS_INCREMENTAL or not USE_COMPUTATION_GRAPH:
         return False
     if in_incremental_mode():  # incremental mode is already enabled
         return True

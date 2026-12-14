@@ -103,7 +103,7 @@ Top level:
 - `main.py`: the entry points for `coconut` and `coconut-run`.
 - `__init__.py` and `integrations.py`: `embed`, the `%coconut` IPython extension, and the xonsh integration.
 - `__coconut__.py`: does what a compiled `__coconut__.py` header module would do (used by the interpreter).
-- `_pyparsing.py`: chooses between cPyparsing and pyparsing and sets up packrat/incremental parsing and the computation graph (which is always on with the supported versions of cPyparsing and pyparsing; `COCONUT_USE_COMPUTATION_GRAPH=FALSE` turns it off for debugging, but isn't supported, and some features don't work without it).
+- `_pyparsing.py`: chooses between cPyparsing and pyparsing and sets up packrat/incremental parsing and the computation graph (which is always on with the supported versions of cPyparsing and pyparsing; `COCONUT_USE_COMPUTATION_GRAPH=FALSE` turns it off for debugging, but isn't supported, and some features don't work without it: for example, handlers then also run for parse attempts that fail, so a `where` block that uses a name from outside of it can get that name renamed as if the block assigned it).
 - `exceptions.py`, `terminal.py` (`logger`, used for all console output), `util.py`, and `highlighter.py` (Pygments lexers).
 - `project_config.py`: the `[tool.coconut]` table in `pyproject.toml`.
 - `pytest_plugin.py`: the opt-in `pytest -p coconut.pytest_plugin` plugin.
