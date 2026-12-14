@@ -6972,7 +6972,11 @@ if not TYPE_CHECKING:
         # while the type checker sees the Union of the variants
         union_members = [variant_name + params_subscript for variant_name in variant_names]
         if paramdefs and self.target_info >= (3, 12):
-            type_checking_def = "type " + name + native_params + " = " + " | ".join(union_members)
+            # (type checkers don't let the value of a type statement in a class body see the names in the class body,
+            #  so there the variants are qualified by the classes they're in)
+            cls_context = self.current_parsing_context("class")
+            name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
+            type_checking_def = "type " + name + native_params + " = " + " | ".join(name_prefix + member for member in union_members)
         elif paramdefs:
             type_checking_def = name + " = _coconut.typing.Union[" + ", ".join(union_members) + "]"
         else:
@@ -7136,6 +7140,11 @@ if not TYPE_CHECKING:
         #  don't allow redefining it, so we leave ours out unless the body uses it first or the field defaults need it
         keep_new = arg_defaults or not self.data_body_overrides(body_code, shared_code, "__new__", unless_def_has=match_first_arg_var)
 
+        if generic_args is None:
+            generic_args = self.get_type_param_args(paramdefs)
+        new_return_type = self.data_new_return_type(name, paramdefs, generic_args, types)
+        new_sig_end = self.data_new_sig_end(new_return_type)
+
         extra_stmts = ""
         if starred_arg is not None:
             # the methods that handle the starred field are only for runtime, since type checkers
@@ -7150,13 +7159,14 @@ if not TYPE_CHECKING:
                 if keep_new:
                     extra_stmts += handle_indentation(
                         '''
-def __new__({new_cls}, {all_args}):
+def __new__({new_cls}, {all_args}){new_sig_end}
     return _coconut.tuple.__new__({new_cls}, {base_args_tuple} + {starred_arg})
                         ''',
                         add_newline=True,
                     ).format(
                         new_cls=new_cls,
                         all_args=self.join_data_new_args(all_args, data_ln),
+                        new_sig_end=new_sig_end,
                         base_args_tuple=tuple_str_of(base_args),
                         starred_arg=starred_arg,
                     )
@@ -7205,13 +7215,14 @@ def _replace(_self, **kwds):
                 if keep_new:
                     extra_stmts += handle_indentation(
                         '''
-def __new__({new_cls}, {all_args}):
+def __new__({new_cls}, {all_args}){new_sig_end}
     return _coconut.tuple.__new__({new_cls}, {arg})
                         ''',
                         add_newline=True,
                     ).format(
                         new_cls=new_cls,
                         all_args=self.join_data_new_args(all_args, data_ln),
+                        new_sig_end=new_sig_end,
                         arg=starred_arg,
                     )
                 extra_stmts += self.data_star_methods(
@@ -7251,13 +7262,14 @@ def _replace(_self, **kwds):
         elif keep_new and arg_defaults:
             extra_stmts += handle_indentation(
                 '''
-def __new__({new_cls}, {all_args}):
+def __new__({new_cls}, {all_args}){new_sig_end}
     return _coconut.tuple.__new__({new_cls}, {base_args_tuple})
                 ''',
                 add_newline=True,
             ).format(
                 new_cls=new_cls,
                 all_args=self.join_data_new_args(all_args, data_ln),
+                new_sig_end=new_sig_end,
                 base_args_tuple=tuple_str_of(base_args),
             )
 
@@ -7285,15 +7297,13 @@ if not TYPE_CHECKING:
                 )
 
         namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
-        if generic_args is None:
-            generic_args = self.get_type_param_args(paramdefs)
         fields_def = ""
         if types and generic_args or starred_arg is not None:
             # type checkers need a class of their own to see the fields as coming from when the fields' types refer to
             #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
             #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
             #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef)
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
@@ -7311,9 +7321,10 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None):
+    def make_data_fields_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None):
         """Define a class with the given fields for a data type that is generic or has a starred field to inherit from,
-        where data_ln is the line number that the data type's generated code goes with.
+        where data_ln is the line number that the data type's generated code goes with, and new_return_type is
+        what type checkers should see the data type's constructor return (see data_new_return_type).
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
@@ -7345,7 +7356,7 @@ if not TYPE_CHECKING:
             type_checking_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             runtime_is_type_checking_def = self.target_info >= (3, 12)
         else:
-            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef)
+            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type)
             runtime_is_type_checking_def = False
 
         if runtime_is_type_checking_def:
@@ -7384,7 +7395,7 @@ if not TYPE_CHECKING:
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None):
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None):
         """Define the class that type checkers see the fields of a data type as coming from where they can't be shown
         a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields (everything else
         that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers).
@@ -7429,9 +7440,13 @@ if not TYPE_CHECKING:
             # (as at runtime, a starred field can't be matched positionally by a class pattern)
             "__match_args__ = ", tuple_str_of(namedtuple_args[:num_base_args], add_quotes=True), "\n",
             # (the bodies are never run, and are written such that there's nothing in them for type checkers to reject
-            #  when they get the type of a field wrong, as some do for recursive types that another module uses first)
-            "def __new__(", new_cls, ", ", new_args, "):\n",
-            openindent, "return _coconut.tuple.__new__(", new_cls, ")\n", closeindent,
+            #  when they get the type of a field wrong, as some do for recursive types that another module uses first,
+            #  nor when the constructor returns the data type, which is a subclass that type checkers don't let
+            #  this class's instances be)
+            "def __new__(", new_cls, ", ", new_args, ")", self.data_new_sig_end(new_return_type), "\n",
+            openindent,
+            "return _coconut.tuple.__new__(" + new_cls + ")" if new_return_type is None else "raise _coconut.NotImplementedError()",
+            "\n", closeindent,
         ]
         for i, (argname, field_type) in enumerate(zip(namedtuple_args, field_types)):
             property_def = "def " + argname + "(self)"
@@ -7458,6 +7473,55 @@ if not TYPE_CHECKING:
             ]
         out.append(closeindent)
         return "".join(out)
+
+    def data_new_return_type(self, name, paramdefs, generic_args, types):
+        """Get the type that type checkers should see the constructor of the data type name return, given its type
+        parameters (paramdefs) and the arguments that subscript it with them (generic_args), and its fields' types
+        (types), or None for them to infer it, which they do unless some type parameters aren't in any field's type.
+
+        Type checkers can only solve such a type parameter from the type they expect the data type to be, which they
+        don't know when the data type is called through something else, e.g. when Coconut tail-calls it, and there they
+        leave it unsolved, such that, given case data Either[L, R] with case Right(r: R), they wouldn't see Right(x) as
+        an Either[int, str], so the constructor returns the data type with Any for those type parameters instead."""
+        if not generic_args:
+            return None
+        field_types = " ".join(types.values())
+        # (a ParamSpec or TypeVarTuple can't be Any, so it's left for type checkers to solve as before)
+        not_typevars = set()
+        if self.target_info >= (3, 12):
+            not_typevars.update(paramdef.split(":", 1)[0].split("=", 1)[0].strip().lstrip("*") for paramdef in paramdefs if paramdef.startswith("*"))
+        else:
+            typevar_info = self.current_parsing_context("typevars")
+            if typevar_info is not None:
+                not_typevars.update(typevar_name for TypeVarFunc, typevar_name in typevar_info["new_typevars"] if TypeVarFunc != "TypeVar")
+        return_args = []
+        for arg in generic_args:
+            if (
+                arg.startswith("*")
+                or not re.match(r"[A-Za-z_]\w*$", arg)
+                or arg in not_typevars
+                or re.search(r"(?<![\w.])" + re.escape(arg) + r"(?!\w)", field_types)
+            ):
+                return_args.append(arg)
+            else:
+                return_args.append("_coconut.typing.Any")
+        if return_args == generic_args:
+            return None
+        # (inside a class body, the data type, as a forward reference, has to be qualified by the classes it's in)
+        cls_context = self.current_parsing_context("class")
+        name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
+        return name_prefix + name + "[" + ", ".join(return_args) + "]"
+
+    def data_new_sig_end(self, return_type):
+        """Get the end of the line that defines a data type's __new__, from after its closing parenthesis, for a __new__
+        that type checkers should see return return_type (or None for them to infer what it returns)."""
+        if return_type is None:
+            return ":"
+        elif self.target.startswith("3"):
+            # (always wrapped, since it refers to the data type, which doesn't exist yet)
+            return " -> " + self.wrap_typedef(return_type, for_py_typedef=False, always_wrap=True) + ":"
+        else:
+            return ":" + self.wrap_type_comment(return_type, is_return=True)
 
     def join_data_new_args(self, all_args, data_ln):
         """Join the (arg definition, typedef or None) pairs for a data type's __new__ into a typed argument list,

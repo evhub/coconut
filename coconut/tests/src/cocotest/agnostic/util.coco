@@ -2525,6 +2525,37 @@ class CaseDataHolder:
         @(log_case_data("in class variant 2"))
         case HeldNothing()
 
+# generic data types whose fields don't use all of their type parameters, which type checkers should still see
+#  constructed as the type expected of them when they're called through something else, as in a tail call
+case data Outcome[E, A]:
+    case Failure(error: E)
+    case Success(value: A)
+
+def outcome_success(x: int) -> Outcome[str, int] =
+    Success(x)
+
+def outcome_failure(msg: str) -> Outcome[str, int]:
+    return Failure(msg)
+
+data Labeled[T, L](value: T, label: str = "")
+
+def labeled(x: int) -> Labeled[int, bytes] =
+    Labeled(x)
+
+data Bag[T, L](*items: T)
+
+def bag_of_two(x: int) -> Bag[int, bytes] =
+    Bag(x, x)
+
+class GenericCaseDataHolder:
+    case data Either[L, R]:
+        case Left(left: L)
+        case Right(right: R)
+
+    @staticmethod
+    def right(x: int) -> GenericCaseDataHolder.Either[str, int] =
+        GenericCaseDataHolder.Right(x)
+
 @CaseDataHolder.register
 case data Registered from CaseDataHolder:
     case RegisteredInt(x: int)

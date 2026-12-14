@@ -1269,6 +1269,9 @@ def suite_test_part_4() -> bool:
     assert Tag("a", 1).describe() == "tag" and Untagged(1).describe() == "untagged" and Untagged(1).get() == 1
     assert tagged_value(Tag("a", 1)) == 1 == tagged_value(Untagged(1))
     assert CaseDataHolder.HeldInt(1) `isinstance` CaseDataHolder.Held and CaseDataHolder.HeldNothing() `isinstance` CaseDataHolder.Held
+    assert outcome_success(1) == Success(1) and outcome_failure("a") == Failure("a")
+    assert labeled(1) == Labeled(1, "") and bag_of_two(1) == Bag(1, 1) and bag_of_two(1).items == (1, 1)
+    assert GenericCaseDataHolder.right(1) == GenericCaseDataHolder.Right(1)
     assert len(CaseDataHolder.registry) == 1 and RegisteredInt(1) `isinstance` CaseDataHolder.registry[0]
     assert RegisteredInt(1) `isinstance` Registered and RegisteredNothing() `isinstance` CaseDataHolder
     # (the methods in the shared statements of a case data replace the ones that its variants would otherwise have)
