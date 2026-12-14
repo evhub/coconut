@@ -1574,10 +1574,12 @@ class Compiler(Grammar, CompilerSettings):
         if reftype is None:
             return got_reftype, data
         else:
+            # (the message is only built if the check fails, since this runs for every reference
+            #  and repr of the data, which can include the whole source and function scopes, is slow)
             internal_assert(
                 got_reftype == reftype,
-                "wanted {reftype} reference; got {got_reftype} reference".format(reftype=reftype, got_reftype=got_reftype),
-                extra="index: {index}; data: {data!r}".format(index=index, data=data),
+                lambda: "wanted {reftype} reference; got {got_reftype} reference".format(reftype=reftype, got_reftype=got_reftype),
+                extra=lambda: "index: {index}; data: {data!r}".format(index=index, data=data),
             )
             return data
 

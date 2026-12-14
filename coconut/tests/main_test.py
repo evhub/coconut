@@ -3651,6 +3651,19 @@ class TestShell(unittest.TestCase):
     def test_api(self):
         call_python(["-c", 'from coconut.api import parse; exec(parse("' + coconut_snip + '"))'], assert_output=True)
 
+    def test_get_ref_is_lazy(self):
+        # every reference is looked up with get_ref, so it mustn't do work like repr of what's stored
+        #  (which, for a function, includes the whole source and its scopes) just in case of an error
+        from coconut.compiler import Compiler
+
+        class NoRepr(object):
+            def __repr__(self):
+                raise AssertionError("get_ref shouldn't repr the data of a reference of the right type")
+
+        comp = Compiler()
+        index = comp.add_ref("func", NoRepr())
+        assert isinstance(comp.get_ref("func", index), NoRepr)
+
     def test_import_hook(self):
         with using_sys_path(src):
             with using_paths(runnable_compiled_loc, importable_compiled_loc):
