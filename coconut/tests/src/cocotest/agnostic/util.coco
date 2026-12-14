@@ -2355,6 +2355,18 @@ case data Shape:
 
     def kind(self) -> str = type(self).__name__.lower()
 
+    # (type checkers see self in a shared method as a Shape, so it can be used as one and matched exhaustively)
+    def same(self) -> Shape = self
+
+    def scaled(self, k: float) -> Shape:
+        match self:
+            case Circle(r):
+                return Circle(r * k)
+            case Square(s):
+                return Square(s * k)
+            case Rect(w, h):
+                return Rect(w * k, h * k)
+
 def shape_area(shape: Shape) -> float:
     match shape:
         case Circle(r):
@@ -2482,6 +2494,13 @@ case data Tagged[T]:
         def get(self) -> T = self.value
 
     def describe(self) -> str = type(self).__name__.lower()
+
+    def untag(self) -> Tagged[T]:
+        match self:
+            case Tag(_, v):
+                return Untagged(v)
+            case Untagged(_):
+                return self
 
 def tagged_value(t: Tagged[int]) -> int:
     match t:

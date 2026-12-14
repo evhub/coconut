@@ -70,6 +70,7 @@ from coconut.constants import (
     strwrapper,
     unwrapper,
     lnwrapper,
+    funcwrapper,
     keyword_vars,
     pure_mutating_methods,
     const_vars,
@@ -3681,6 +3682,11 @@ class Grammar(object):
         word_regex = compile_regex(r"\w+")
         temp_var_num_regex = compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
         method_kind_decorator_regex = compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
+        func_ref_regex = compile_regex(re.escape(funcwrapper) + r"([0-9]+)")
+        leading_comma_regex = compile_regex(r"[^\S\n]*,")
+        # a function definition's first line up to its first parameter, if that's just a name (without an annotation
+        #  or a default) and comes on the same line (see Compiler.annotate_case_data_self)
+        plain_first_param_regex = compile_regex(r"[^\S\n]*(?:async[^\S\n]+)?def[^\S\n]+(\w+)[^\S\n]*\([^\S\n]*(\w+)(?=[^\S\n]*[,)])")
         assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
         ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
         ln_number_regex = ln_number_regex

@@ -4985,7 +4985,21 @@ def test_typecheck_messages() -> bool:
             'Argument 1 to "match_must_be_total" has incompatible type\n"int | str"; expected "Never"',
             "not every possible value is handled, but this match must be total (unhandled: int | str)",
         ),
+        # (accessing an attribute of a case data type itself, which type checkers see as the Union of its cases, is explained)
+        (
+            'Cannot access attribute "lit" for class "UnionType"\n  Attribute "lit" is unknown',
+            'Cannot access attribute "lit" for class "UnionType" (type checkers see a case data type as the Union of its cases, so if this is one, access "lit" through one of its cases instead)\n  Attribute "lit" is unknown',
+        ),
+        (
+            'Cannot access attribute "empty" for class "TypeAliasType"',
+            'Cannot access attribute "empty" for class "TypeAliasType" (type checkers see a case data type as the Union of its cases, so if this is one, access "empty" through one of its cases instead)',
+        ),
+        (
+            '"UnionType[Lit, Neg[int]]" has no attribute "lit"  [attr-defined]',
+            '"UnionType[Lit, Neg[int]]" has no attribute "lit" (type checkers see a case data type as the Union of its cases, so if this is one, access "lit" through one of its cases instead)  [attr-defined]',
+        ),
         # (anything else is left alone)
+        ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),
         ('Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"', 'Argument of type "Literal[\'a\']" cannot be assigned to parameter "x" of type "int" in function "inc"'),
         ('"is_coconut_file" is not defined', '"is_coconut_file" is not defined'),
     ):

@@ -2322,14 +2322,16 @@ That's what lets Coconut [check that matches on a `case data` type handle every 
 
 Type parameters given to the `case data` block (e.g. `case data Tree[T]:`) are shared by all the variants, which can use them in their fields and can refer to the sum type itself recursively (e.g. `case Node(left: Tree[T], right: Tree[T])`).
 
-Note that, since type checkers see `<name>` as a `Union` rather than a class, they will reject class-specific uses of it such as `<name>.__name__` (as well as `isinstance(x, <name>)` for sum types with type parameters, which some type checkers don't support), and that inside of shared methods, `self` has the type of the base class rather than the `Union` of the variants.
+Note that, since type checkers see `<name>` as a `Union` rather than a class, they will reject class-specific uses of it such as `<name>.__name__`, including getting a static method, class method, or class attribute from it: get those from one of the variants instead (e.g. `Circle.unit()` rather than `Shape.unit()` for a shared static method `unit`), as the type checker's error will suggest. They also reject `isinstance(x, <name>)` for sum types with type parameters, which some type checkers don't support.
+
+Inside of shared methods, however, type checkers see `self` as a `<name>` (Coconut annotates it as one, if it doesn't already have an annotation, in methods that aren't static or class methods), since it's always one of the variants, so shared methods can use `self` wherever a `<name>` is expected and match on it exhaustively. (The exception is code compiled for MyPy for a target below Python 3, where MyPy doesn't allow ignoring its error about the annotation, so `self` keeps the type of the base class there.)
 
 Like `class` and `data` statements, `case data` statements can be decorated. Decorators before the `case data` line apply to `<name>`, the base class of the variants, exactly as decorators on a `class` statement do: they are called on the base class once it has been created (with its shared statements), the last decorator first, and `<name>` is bound to whatever they return. As with any decorated class that other classes later inherit from, this happens _before_ the variants are defined, which means that:
 
 - the variants inherit from the decorated class, such that a decorator that returns a different class changes what the variants inherit from (and `isinstance(x, <name>)` keeps working for them), while one that returns something that isn't a class makes defining the variants fail,
 - the decorators are not applied to the variants, and can't see them: when a decorator is called, `cls.__subclasses__()` is still empty. To do something with all of the variants, call a function on `<name>` after the block instead (which can then get them from `<name>.__subclasses__()`).
 
-To decorate an individual variant, put the decorators before its `case` line, as for a `data` statement. For type checkers, the decorators before the `case data` line are applied to the base class that the variants inherit from (which shared methods see as the type of `self`), not to the `Union` that `<name>` is.
+To decorate an individual variant, put the decorators before its `case` line, as for a `data` statement. For type checkers, the decorators before the `case data` line are applied to the base class that the variants inherit from (where the shared statements are), not to the `Union` that `<name>` is.
 
 ##### Example
 

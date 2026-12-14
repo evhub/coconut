@@ -6900,6 +6900,11 @@ if not TYPE_CHECKING:
                         r"data\b",
                     )
             raise CoconutDeferredSyntaxError("case data must have at least one case", data_loc)
+        # type checkers see self in a method of the base class as an instance of the base class, which isn't any of
+        #  the variants, so it can't be used where the case data type is expected (as in a method that returns
+        #  Neg(self)) or matched exhaustively, even though it's always one of the variants, so we tell them that it's an
+        #  instance of the case data type
+        shared_stmts = [self.annotate_case_data_self(stmt, name + params_subscript) for stmt in shared_stmts]
         out = [typevar_code]
         # the variants inherit from the base classes of the case data again after their fields (see below), so
         #  any base class that's a call, which might not give the same class again, is only evaluated once
@@ -6981,6 +6986,58 @@ if not TYPE_CHECKING:
         if not self.no_wrap:
             out += ["else:", endline, openindent] + runtime_def + [closeindent]
         return self.back_to_last_line_number("".join(out), original, loc)
+
+    def annotate_case_data_self(self, code, self_type):
+        """Annotate the self parameter of the methods in the given code from the body of a case data with self_type,
+        the case data type (for methods whose self parameter is just a name, which isn't static or class methods)."""
+        out = []
+        for raw_line in literal_lines(code, True):
+            bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+            func_ref_match = self.func_ref_regex.match(line)
+            if func_ref_match:
+                func_data = self.get_ref("func", func_ref_match.group(1))
+                decorators, funcdef = func_data[2:4]
+                param_match = self.plain_first_param_regex.match(funcdef)
+                if (
+                    param_match
+                    # (which are implicitly static or class methods)
+                    and param_match.group(1) not in ("__new__", "__init_subclass__", "__class_getitem__")
+                    and not self.method_kind_decorator_regex.search(decorators)
+                    # (MyPy reports the annotation where the parameter is, which below 3 is on a line with its type
+                    #  comment, after which MyPy doesn't see an ignore comment)
+                    and (self.target.startswith("3") or not self.use_mypy_types)
+                ):
+                    # (type checkers report annotating self with a type that isn't a supertype of the class it's in,
+                    #  which the case data type isn't for them, since they see it as the Union of the variants, where the
+                    #  parameter is, but still use the annotation)
+                    param_start, param_end = param_match.span(2)
+                    if self.target.startswith("3"):
+                        funcdef = funcdef[:param_start] + self.typedef_handle([param_match.group(2), self_type, ""]) + funcdef[param_end:]
+                        funcdef = self.add_comment_to_first_line(
+                            funcdef,
+                            " type: ignore[misc]" if self.use_mypy_types else " pyright: ignore[reportGeneralTypeIssues]",
+                        )
+                    else:
+                        # (as in typedef_handle, the parameter, with the comma after it if there is one, goes on its own
+                        #  line with its type comment, after which the ignore comment goes)
+                        comma_match = self.leading_comma_regex.match(funcdef, param_end)
+                        if comma_match:
+                            param_end = comma_match.end()
+                        funcdef = (
+                            funcdef[:param_start]
+                            + non_syntactic_newline
+                            + funcdef[param_start:param_end]
+                            + self.wrap_comment(" type: " + self_type + "  # pyright: ignore[reportGeneralTypeIssues]")
+                            + non_syntactic_newline
+                            + funcdef[param_end:]
+                        )
+                    line = (
+                        funcwrapper
+                        + self.add_ref("func", func_data[:3] + (funcdef,) + func_data[4:])
+                        + line[func_ref_match.end():]
+                    )
+            out += [bef_ind, line, aft_ind]
+        return "".join(out)
 
     def datadef_handle(self, original, loc, tokens):
         """Process data blocks."""

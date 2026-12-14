@@ -1226,6 +1226,8 @@ def suite_test_part_4() -> bool:
     assert shape_sides(Circle(1)) == 0 and shape_sides(Rect(1, 2)) == 4
     assert Rect(2, 2).is_square() and not Rect(1, 2).is_square()
     assert Square(1).kind() == "square"
+    assert Square(1).same() == Square(1) and Rect(1, 2).scaled(2) == Rect(2, 4) and Circle(1).scaled(3) == Circle(3)
+    assert Tag("a", 1).untag() == Untagged(1) and Untagged(2).untag() == Untagged(2)
     assert Circle(1) `isinstance` Shape and Rect(1, 2) `isinstance` Shape and not (1 `isinstance` Shape)
     assert repr(Rect(1, 2)) == "Rect(w=1, h=2)"
     assert Rect(1, 2)._replace(h=3) == Rect(1, 3)
