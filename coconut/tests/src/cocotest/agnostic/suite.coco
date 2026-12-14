@@ -1262,7 +1262,9 @@ def suite_test_part_4() -> bool:
         ("shared methods", "CaseGenericOps", 0),
     ]
     assert Tagged.__name__ == "Tagged" and Tagged.__doc__ == "A possibly tagged value."  # type: ignore
-    assert Tagged.__subclasses__() == [Tag, Untagged]  # type: ignore
+    assert Tag `issubclass` Tagged and Untagged `issubclass` Tagged  # type: ignore
+    if sys.version_info >= (3, 7):  # (before 3.7, typing makes Tagged[T] a subclass of Tagged of its own, which the variants subclass)
+        assert Tagged.__subclasses__() == [Tag, Untagged]  # type: ignore
     assert Tag("a", 1) `isinstance` Tagged and Untagged(1) `isinstance` Tagged  # type: ignore
     assert Tag("a", 1).describe() == "tag" and Untagged(1).describe() == "untagged" and Untagged(1).get() == 1
     assert tagged_value(Tag("a", 1)) == 1 == tagged_value(Untagged(1))

@@ -44,7 +44,7 @@ except ImportError:
 else:
     coverage_ctracer_installed = True
 
-from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file, get_ai_docs
+from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file, get_ai_docs, ver_str_to_tuple
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -3802,6 +3802,12 @@ class TestShell(unittest.TestCase):
             with univ_open(os.path.join(pkg_dir, "core.py"), "r") as core_file:
                 assert re.search(r"_coconut_header_info = \(.*, True\)", core_file.read())
             assert not os.path.exists(os.path.join(proj_dir, ".hidden_pkg", "__init__.py"))
+
+            # what the sdist and wheel contain depends on setuptools reading the project's metadata from pyproject.toml,
+            #  which needs setuptools 61 (as the project's build-system requires say), which Python 2 doesn't have
+            import setuptools
+            if ver_str_to_tuple(setuptools.__version__) < (61,):
+                return
 
             import tarfile
             sdist_name, = [name for name in os.listdir(out_dir) if name.endswith(".tar.gz")]
