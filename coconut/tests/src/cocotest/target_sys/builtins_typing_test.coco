@@ -506,6 +506,11 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(show, m{1}), multiset[str])
         assert_type(fmap(show, Box(1)), Box[str])
         assert_type(fmap(x -> str(x), Box(1)), Box[str])
+        # (classes with overloaded constructors, like str, where the result has to be of a given type)
+        box_of_str: Box[str] = fmap(str, Box(1))
+        box_of_float: Box[float] = fmap(float, Box(1))
+        assert_type(box_of_str, Box[str])
+        assert_type(box_of_float, Box[float])
         def int_agen() -> AsyncIterator[int]:
             raise NotImplementedError
         assert_type(fmap(show, int_agen()), AsyncIterator[str])
@@ -525,6 +530,8 @@ def fmap_typing_test() -> bool:
     assert fmap(inc, Expected(1)) == Expected(2)
     assert fmap(show, m{1, 1}) == m{"1", "1"}
     assert fmap(show, Box(1)).item == "1"
+    str_box: Box[str] = fmap(str, Box(1))
+    assert str_box.item == "1"
     return True
 
 

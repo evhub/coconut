@@ -68,6 +68,7 @@ _Tfunc = _t.TypeVar("_Tfunc", bound=_Callable)
 _Ufunc = _t.TypeVar("_Ufunc", bound=_Callable)
 _Tfunc_co = _t.TypeVar("_Tfunc_co", bound=_Callable, covariant=True)
 _Tfunc_contra = _t.TypeVar("_Tfunc_contra", bound=_Callable, contravariant=True)
+_Tclass = _t.TypeVar("_Tclass", bound=type)
 _Titer = _t.TypeVar("_Titer", bound=_Iterable)
 _T_iter_func = _t.TypeVar("_T_iter_func", bound=_t.Callable[..., _Iterable])
 _Texc = _t.TypeVar("_Texc", bound=BaseException)
@@ -2708,6 +2709,12 @@ def fmap(func: _t.Callable[[_t.Tuple[int, _T]], _U], obj: enumerate[_T]) -> map[
 def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[map[_T], zip[_T], filter[_T], _coconut_has_iter[_T], _count[_T], iterate[_T], unfold[_T], _coconut_lazy_slice[_T], cartesian_product[_T]]) -> map[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmap[_t.Callable[[_T], _U], _V]) -> _V: ...
+# (Pyright matches an overloaded func, such as a class like str, only after obj, so where the result has to be of a given
+#  type, it hasn't solved the type parameters of a generic __fmap__ yet when it needs them for the overload above, and
+#  uses this one instead, which hands func to __fmap__ as it is; it only takes classes, since MyPy gives a call that more
+#  than one overload matches a type with Any in it when an argument is a lambda, whose type has Any in it on its own)
+@_t.overload
+def fmap(func: _Tclass, obj: _coconut_SupportsFmap[_Tclass, _V]) -> _V: ...
 @_t.overload
 def fmap(func: _t.Callable[[_t.Any], _t.Any], obj: _Tdata) -> _Tdata: ...
 @_t.overload
