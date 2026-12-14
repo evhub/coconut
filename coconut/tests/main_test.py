@@ -3319,7 +3319,8 @@ class TestShell(unittest.TestCase):
             with univ_open(uses_lib_file, "w") as uses_lib_source:
                 uses_lib_source.write(uses_lib)
             call_coconut([uses_lib_file, "--standalone", "--no-cache", "--run"], assert_output=True)
-            call_coconut(["-c", uses_lib], assert_output=True)
+            # (not call_coconut, which adds --jobs on PyPy, which -c doesn't take)
+            call_python(["-m", "coconut", "-c", uses_lib], assert_output=True)
 
             # the MatchError of a newer version of Coconut isn't changed by an older one, but an older one is updated
             version_check = os.path.join(base_dir, "version_check.py")

@@ -2476,7 +2476,7 @@ class ShapeNamer:
         case(self, Rect(_, _)) = "rect"
 
 # decorated case data (the decorators are applied to the base class, before the variants are defined)
-case_data_log: list[tuple[str, str, int]] = []
+case_data_log: typing.List[typing.Tuple[str, str, int]] = []  # (typing.List since list[...] fails at runtime below 3.9 with --no-wrap)
 
 def log_case_data(tag: str):
     def logger[C <: type](cls: C) -> C:

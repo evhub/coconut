@@ -740,6 +740,12 @@ def _coconut_reverse_for_iter(iterable):
         if _coconut.getattr(iterable, "__reversed__", None) is not None:
             raise
         raise _coconut.TypeError("'%s' object is not reversible, so reversed() of it can be indexed and sliced but not iterated over (use reversed(list(...)) to iterate over it in reverse)" % (iterable.__class__.__name__,))
+def _coconut_reversed_arg(iterable):
+    """Coconut's reversed() of iterable, for passing to a built-in like map that iterates over its arguments right away: if it can't be iterated over, raise the error explaining why now, since PyPy's built-ins replace it with their own."""
+    reversed_iterable = {_coconut_}reversed(iterable)
+    if _coconut.isinstance(reversed_iterable, {_coconut_}reversed) and _coconut.getattr(reversed_iterable, "next_iter", None) is None:
+        _coconut_reverse_for_iter(iterable)
+    return reversed_iterable
 def _coconut_slice_needs_len(index):
     """Whether slicing by index counts from the end or backwards, which needs the length of what's being sliced."""
     return (index.start is not None and index.start < 0) or (index.stop is not None and index.stop < 0) or (index.step is not None and index.step < 0)
@@ -1710,7 +1716,7 @@ class map(_coconut_baseclass, _coconut.map):
     def __reversed__(self):
         if _coconut.len(self.iters) > 1:
             return self._coconut_same_kind(self.func, *{_coconut_}zip(*self.iters).__reversed__().iters)
-        return self._coconut_same_kind(self.func, *({_coconut_}reversed(it) for it in self.iters))
+        return self._coconut_same_kind(self.func, *(_coconut_reversed_arg(it) for it in self.iters))
     def __len__(self):{COMMENT.list_calls_this_so_it_must_be_fast}
         iters = self.iters
         if _coconut.len(iters) == 1:
@@ -1996,7 +2002,7 @@ class zip(_coconut_baseclass, _coconut.zip):
             min_len = _coconut.min(iter_lens)
             if _coconut.max(iter_lens) != min_len:
                 return self.__class__(*(_coconut_iter_getitem(it, _coconut_slice_for_len(_coconut.slice(None, None, -1), min_len)) for it in self.iters))
-        return self.__class__(*({_coconut_}reversed(it) for it in self.iters), strict=self.strict)
+        return self.__class__(*(_coconut_reversed_arg(it) for it in self.iters), strict=self.strict)
     def __len__(self):
         iters = self.iters
         for it in iters:
@@ -2086,7 +2092,7 @@ class filter(_coconut_baseclass, _coconut.filter):
         self.iter = iterable
         return self
     def __reversed__(self):
-        return self.__class__(self.func, {_coconut_}reversed(self.iter))
+        return self.__class__(self.func, _coconut_reversed_arg(self.iter))
     def __repr__(self):
         return "filter(%r, %s)" % (self.func, _coconut.repr(self.iter))
     def __reduce__(self):
@@ -3311,7 +3317,7 @@ If map_using is passed, instead returns map_using(args => function(*args), itera
             return self.__class__(self.func, _coconut_iter_getitem(self.iter, index))
         return self.func(*_coconut_iter_getitem(self.iter, index))
     def __reversed__(self):
-        return self.__class__(self.func, {_coconut_}reversed(self.iter))
+        return self.__class__(self.func, _coconut_reversed_arg(self.iter))
     def __len__(self):
         if not _coconut_is_sized(self.iter):
             raise _coconut_no_len_error(self)
