@@ -3843,6 +3843,11 @@ class Grammar(object):
         reimport_line_regex = compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
         # (and from a import b after from a import b just binds b to the same thing again)
         from_import_line_regex = compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
+        # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
+        addpattern_def_name_prefix_regex = compile_regex(
+            r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
+            re.U,
+        )
         # (the clauses of a statement that can make other clauses of it not run)
         branch_clause_regex = compile_regex(r"(if|elif|else|try|except|case)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')

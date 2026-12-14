@@ -3730,6 +3730,8 @@ syntax using the [`addpattern`](#addpattern) decorator.
 
 If you want to put a decorator on an `addpattern def` function, make sure to put it on the _last_ pattern function.
 
+The function that `addpattern def` adds patterns to doesn't have to be defined in the same file: it can be imported, as in `from mymodule import f` followed by `addpattern def f(...)`, which defines a new `f` that tries the imported function's patterns first (the imported function itself isn't changed).
+
 `addpattern def` also works for async functions, generator functions, and async generator functions (as in `async match def` followed by `async addpattern def`). Those don't run any of their code—including checking their arguments against their pattern—until what they return is first awaited or iterated over, so that is when the next pattern is tried, and when a [`MatchError`](#matcherror) is raised if none of the patterns match. All of a function's patterns should be the same kind of function: calling a function with both async and normal patterns, for example, gives a coroutine to await whenever an async pattern is the first one that could match. _Note: for async functions and async generator functions, this requires running on Python 3.6+._
 
 A plain `def` replaces a function rather than adding a pattern to it, so Coconut warns when a `def` comes right after a pattern-matching function of the same name, as in `def fact(0) = 1` followed by `def fact(n) = n * fact(n - 1)` (and when a function's name is used as a pattern without `def`, as in `fact(n) = n * fact(n - 1)`, which is a [destructuring assignment](#destructuring-assignment) that matches against a class named `fact`), suggesting `addpattern def` instead.

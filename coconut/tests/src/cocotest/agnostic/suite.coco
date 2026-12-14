@@ -26,6 +26,11 @@ from .util import (
     plus1 as (++),
 )
 
+# adding patterns to an imported function, and to one under another name
+addpattern def value_kind(str()) = "str"
+value_kind_ = value_kind
+addpattern def value_kind_(bytes()) = "bytes"
+
 def suite_test() -> bool:
     """Executes the main test suite."""
     assert 1 `plus` 1 == 2 == 1 `(+)` 1
@@ -1272,6 +1277,8 @@ def suite_test_part_4() -> bool:
     assert outcome_success(1) == Success(1) and outcome_failure("a") == Failure("a")
     assert labeled(1) == Labeled(1, "") and bag_of_two(1) == Bag(1, 1) and bag_of_two(1).items == (1, 1)
     assert GenericCaseDataHolder.right(1) == GenericCaseDataHolder.Right(1)
+    assert value_kind(1) == "int" and value_kind("a") == "str"
+    assert value_kind_(1) == "int" and value_kind_("a") == "str" and value_kind_(b"a") == "bytes"
     assert len(CaseDataHolder.registry) == 1 and RegisteredInt(1) `isinstance` CaseDataHolder.registry[0]
     assert RegisteredInt(1) `isinstance` Registered and RegisteredNothing() `isinstance` CaseDataHolder
     # (the methods in the shared statements of a case data replace the ones that its variants would otherwise have)

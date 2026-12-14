@@ -4147,6 +4147,31 @@ else:
                     return self.adjust(lineno(addpattern_loc, original))
         return None
 
+    def def_of_name_before(self, original, loc, name):
+        """Whether a function definition of name comes before loc in the same scope, in the same block as loc or in a
+        block around it (judged from the source)."""
+        line_start = original.rfind("\n", 0, loc) + 1
+        line_end = original.find("\n", loc)
+        if line_end == -1:
+            line_end = len(original)
+        indentation = indentation_of(original[line_start:line_end])
+        def_re = compile_regex(
+            r"(?:(?:async|match|addpattern|case|copyclosure|yield)[ \t]+)*def[ \t]+" + re.escape(name) + r"[ \t]*[(\[:]",
+        )
+        for prev_start, prev_line in previous_lines(original, loc):
+            prev_indentation = indentation_of(prev_line)
+            if prev_indentation > indentation:
+                continue
+            prev_stmt = strip_comment(strip_line(prev_line))
+            if prev_indentation < indentation:
+                # (the header of a block around loc, which only starts a new scope if it's a function or class)
+                if self.scope_header_regex.match(prev_stmt):
+                    return False
+                indentation = prev_indentation
+            elif def_re.match(prev_stmt):
+                return True
+        return False
+
     def original_line_span(self, original, ln):
         """Get the (start, end) of the text (without its indentation) of the given line of the pre-processed original."""
         start = 0
@@ -4462,11 +4487,18 @@ else:
             #  _coconut_mark_as_match, which makes it take anything (MyPy never sees those signatures, and requires the
             #  combined function to take exactly what the base function takes when the two are defined in the same file)
             type_checking_base_func = func_name if self.use_mypy_types else "_coconut_mark_as_match(" + func_name + ")"
+            # (where the name isn't defined by a function definition before this one, as when it's imported or assigned,
+            #  Pyright reports that the type of the base function "could not be determined because it refers to itself",
+            #  even though it still works out the type of the combined function)
+            if self.def_of_name_before(original, loc, func_name):
+                type_checking_ignore = ""
+            else:
+                type_checking_ignore = self.wrap_comment(" pyright: ignore[reportGeneralTypeIssues]")
             out.append(
                 handle_indentation(
                     """
 if TYPE_CHECKING:
-    {addpattern_decorator} = _coconut_addpattern({type_checking_base_func})
+    {addpattern_decorator} = _coconut_addpattern({type_checking_base_func}){type_checking_ignore}
 else:
     try:
         {addpattern_decorator} = _coconut_addpattern({func_name})
@@ -4478,6 +4510,7 @@ else:
                 ).format(
                     func_name=func_name,
                     type_checking_base_func=type_checking_base_func,
+                    type_checking_ignore=type_checking_ignore,
                     no_prev_func_warning=self.wrap_str_of(
                         "Deprecated use of 'addpattern def {name}' with no pre-existing '{name}' function (use 'match def {name}' for the first definition or switch to 'case def' syntax)".format(
                             # (a custom operator's function is shown as the operator function, like (<+>))
@@ -11587,7 +11620,11 @@ else:
                 and not self.in_separate_blocks(original, imp_loc, loc)
                 and not self.is_same_from_import(original, imp_loc, loc)
                 for imp_loc in self.name_info[name]["imported"]
-            ) and not self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
+            ) and not (
+                self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1)
+                # (nor for an 'addpattern def', which adds to what's imported instead of replacing it)
+                or self.addpattern_def_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc])
+            ):
                 err = self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else

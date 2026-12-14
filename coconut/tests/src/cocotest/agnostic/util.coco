@@ -264,6 +264,9 @@ operator <%>
 match def (<%>)(int(x), int(y)) = x % y
 addpattern def (<%>)(str(s), args) = s % args
 
+# (suite.coco adds patterns to this after importing it)
+match def value_kind(int()) = "int"
+
 operator <~>
 case def (<~>):
     case(x, y if x == y) = True
