@@ -212,6 +212,7 @@ from coconut.compiler.parse_errors import (
     top_level_text,
     split_top_level,
     previous_lines,
+    enclosing_header,
     indentation_of,
     strip_line,
     strip_comment,
@@ -796,7 +797,7 @@ class Compiler(Grammar, CompilerSettings):
         self.lambda_setnames = defaultdict(set)
         # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
         #  and of imports in class bodies, which make class attributes)
-        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set()})
+        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "module_assigned": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -4172,6 +4173,32 @@ else:
                 return True
         return False
 
+    def at_module_level(self, original, loc):
+        """Whether loc is outside of every function and class (judged from the source)."""
+        header = enclosing_header(original, loc)
+        while header is not None:
+            header_start, header_line = header
+            if self.scope_header_regex.match(strip_comment(strip_line(header_line))):
+                return False
+            header = enclosing_header(original, header_start)
+        return True
+
+    def might_be_star_imported_before(self, original, loc, name):
+        """Whether, where loc is at module level, name might only be defined by a star import, since no import of it
+        or assignment to it at module level comes before loc (judged from what's been compiled)."""
+        if not self.star_import or not self.at_module_level(original, loc):
+            return False
+        info = self.name_info.get(name)
+        if info is None:
+            return True
+        return not any(
+            other_loc < loc and not same_line(original, loc, other_loc)
+            for other_loc in info["module_assigned"]
+        ) and not any(
+            other_loc < loc and not same_line(original, loc, other_loc) and self.at_module_level(original, other_loc)
+            for other_loc in info["imported"]
+        )
+
     def original_line_span(self, original, ln):
         """Get the (start, end) of the text (without its indentation) of the given line of the pre-processed original."""
         start = 0
@@ -4490,8 +4517,18 @@ else:
             # (where the name isn't defined by a function definition before this one, as when it's imported or assigned,
             #  Pyright reports that the type of the base function "could not be determined because it refers to itself",
             #  even though it still works out the type of the combined function)
+            # (and MyPy doesn't count a star import as defining a name, so where the name might come from one, it reports
+            #  that the base function is "used before definition", since the function definition after it defines it)
+            # (when compiling for MyPy, Pyright's ignore comment is left out, since a 'type: ignore' in the comment on the
+            #  source line, which goes after it, wouldn't count for MyPy if it weren't at the start of the comment, and
+            #  MyPy's own is left out when there is one there, since only one 'type: ignore' can go on the line)
             if self.def_of_name_before(original, loc, func_name):
                 type_checking_ignore = ""
+            elif self.use_mypy_types:
+                if self.might_be_star_imported_before(original, loc, func_name) and not self.has_type_ignore_comment(original, loc):
+                    type_checking_ignore = self.wrap_comment(" type: ignore[used-before-def]")
+                else:
+                    type_checking_ignore = ""
             else:
                 type_checking_ignore = self.wrap_comment(" pyright: ignore[reportGeneralTypeIssues]")
             out.append(
@@ -11465,6 +11502,11 @@ else:
             self.name_info[name]["assigned"].add(loc)
             if expr_setname:
                 self.name_info[name]["expr_assigned"].add(loc)
+            # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
+            #  in it or the variables of a comprehension in it)
+            assigned_scope = scope["parent"] if outer_setname else scope
+            if not expr_setname and assigned_scope is not None and assigned_scope["parent"] is None:
+                self.name_info[name]["module_assigned"].add(loc)
             if (
                 outer_setname
                 and scope["parent"] is not None
