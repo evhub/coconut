@@ -732,6 +732,14 @@ def _coconut_is_sized(iterable):
 def _coconut_no_len_error(obj):
     """The TypeError that len() raises for an object that doesn't know its length."""
     return _coconut.TypeError("object of type '%s' has no len()" % (obj.__class__.__name__,))
+def _coconut_reverse_for_iter(iterable):
+    """Python's reversed(iterable), for iterating over Coconut's reversed() of it, which, when iterable can't be reversed (e.g. it's an iterator), can still be indexed and sliced, but not iterated over."""
+    try:
+        return _coconut.reversed(iterable)
+    except _coconut.TypeError:
+        if _coconut.getattr(iterable, "__reversed__", None) is not None:
+            raise
+        raise _coconut.TypeError("'%s' object is not reversible, so reversed() of it can be indexed and sliced but not iterated over (use reversed(list(...)) to iterate over it in reverse)" % (iterable.__class__.__name__,))
 def _coconut_slice_needs_len(index):
     """Whether slicing by index counts from the end or backwards, which needs the length of what's being sliced."""
     return (index.start is not None and index.start < 0) or (index.stop is not None and index.stop < 0) or (index.step is not None and index.step < 0)
@@ -1464,14 +1472,14 @@ class reversed(_coconut_has_iter):
     def __copy__(self):
         return self.__class__(self.get_new_iter())
     def __iter__(self):
-        return _coconut.iter(_coconut.reversed(self.iter))
+        return _coconut.iter(_coconut_reverse_for_iter(self.iter))
     def __next__(self):{COMMENT.like_map_zip_and_filter_next_takes_items_from_a_separate_iterator_so_next_of_reversed_of_a_dict_still_gives_its_last_key}
         next_iter = _coconut.getattr(self, "next_iter", None)
         if next_iter is None:
             with _coconut_reiterable_lock:
                 next_iter = _coconut.getattr(self, "next_iter", None)
                 if next_iter is None:
-                    next_iter = self.next_iter = _coconut.iter(_coconut.reversed(self.iter))
+                    next_iter = self.next_iter = _coconut.iter(_coconut_reverse_for_iter(self.iter))
         return _coconut.next(next_iter)
 {py2_next}    def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):

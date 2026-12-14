@@ -1317,6 +1317,9 @@ def primary_test_2_part_4() -> bool:
     zl = zip_longest([1, 2, 3], [4], fillvalue=0)
     assert reversed(zl) |> list == [(3, 0), (2, 0), (1, 4)]
     assert zl[1:] |> list == [(2, 0), (3, 0)]
+    assert reversed(iter([1, 2, 3]))[0] == 3  # type: ignore
+    assert_raises(-> reversed(iter([1, 2])) |> list, TypeError, err_has="not reversible, so reversed() of it can be indexed and sliced but not iterated over")  # type: ignore
+    assert_raises(-> reversed(map(abs, iter([-1, -2]))), TypeError, err_has="use reversed(list(...))")
     from copy import copy
     filled_groups = groupsof(2, [1, 2, 3], fillvalue=0)
     assert copy(filled_groups) |> list == [(1, 2), (3, 0)] == pickle.loads(pickle.dumps(filled_groups)) |> list

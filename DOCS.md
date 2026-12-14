@@ -5000,6 +5000,7 @@ Coconut's `map`, `zip`, `filter`, `reversed`, and `enumerate` objects are enhanc
 - `repr`
 - `next()`, as with Python's versions (e.g. `next(reversed(d))` gives the last key of a `dict` `d`), which takes items from a separate iterator, so it doesn't change what iterating over the object gives when the iterables it was given can be iterated over multiple times.
 - Optimized normal (and iterator) indexing/slicing (`map`, `zip`, `reversed`, and `enumerate` but not `filter`).
+  - _Note: Coconut's `reversed` can be given an iterator, which can't be reversed, such as a generator: then `reversed(it)[0]` gives the last item of `it`, and `reversed(it)[:3]` its last three items in reverse order, but iterating over `reversed(it)` (or calling `next` on it) raises a `TypeError`. To iterate over an iterator in reverse, use `reversed(list(it))`._
 - `len` (all but `filter`) (though `bool` will still always yield `True`).
 - [PEP 618](https://www.python.org/dev/peps/pep-0618) `zip(..., strict=True)` support on all Python versions.
 - Added `strict=True` support to `map` as well (enforces that iterables are the same length in the multi-iterable case; uses `zip` under the hood such that errors will show up as `zip(..., strict=True)` errors).
