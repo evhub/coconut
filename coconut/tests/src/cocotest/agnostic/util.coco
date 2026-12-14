@@ -2514,7 +2514,7 @@ def tagged_value(t: Tagged[int]) -> int:
     raise TypeError(t)
 
 class CaseDataHolder:
-    registry: list[type] = []
+    registry: typing.List[type] = []  # (typing.List since list[type] fails at runtime below 3.9 with --no-wrap)
 
     @classmethod
     def register[C <: type](cls, registered: C) -> C:
