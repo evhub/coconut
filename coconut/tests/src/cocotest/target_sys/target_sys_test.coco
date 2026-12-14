@@ -131,7 +131,8 @@ def asyncio_test() -> bool:
             assert False
         mixed: Any = mixed_pats
         assert await mixed(0) == "zero"
-        # (below 3.5, async functions are generators, which can't just return what a pattern that isn't async returned)
+        # (mixing async and normal patterns needs Python 3.6+, as the addpattern docs say; below 3.5, for example,
+        #  async functions are generators, which can't just return what a pattern that isn't async returned)
         if sys.version_info >= (3, 6):
             assert await mixed("x") == "sync x"
         assert await mixed(3) == 3
