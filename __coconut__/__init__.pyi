@@ -1455,8 +1455,11 @@ def addpattern(
     """
     ...
 
-# what addpattern def uses: the combined function keeps base_func's signature
-#  (all pattern-matching functions share the same signature) and returns what either function returns
+# what addpattern def uses: the combined function keeps base_func's signature (rather than going through addpattern's
+#  overloads, which would make it take one argument), which MyPy requires when the two are definitions of the same name,
+#  and returns what either function returns (when base_func might have a signature from its patterns, which only covers
+#  base_func's patterns, the compiler passes it through _coconut_mark_as_match first, so that the combined function takes
+#  anything; see Compiler.match_func_signature)
 def _coconut_addpattern(
     base_func: _t.Callable[_P, _T],
     *,
@@ -1477,6 +1480,12 @@ def prepattern(
 #  first parameter is optional, as it is in pattern-matching functions, so they're typed by just what they return)
 def _coconut_mark_as_match(func: _t.Callable[..., _T]) -> _t.Callable[..., _T]:
     return func
+
+
+# (pattern-matching functions that aren't methods are redefined for type checkers as functions with the signature that
+#  their patterns give them, decorated with _coconut_match_signature(<the function>) to return what the function returns;
+#  see Compiler.match_func_signature)
+def _coconut_match_signature(func: _t.Callable[..., _T], /) -> _t.Callable[[_t.Callable[_P, _t.Any]], _t.Callable[_P, _T]]: ...
 
 
 class _coconut_lazy_annotations(_t.Dict[_t.Text, _t.Any]):

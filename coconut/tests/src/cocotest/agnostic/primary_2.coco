@@ -1635,7 +1635,7 @@ cd' == b"abcd"
     assert pos_defaults(0) == (0, 1, 2)
     assert pos_defaults(0, 5) == (0, 5, 2)
     assert pos_defaults(0, 5, c=6) == (0, 5, 6)
-    assert_raises(-> pos_defaults(0, b=5), MatchError)
+    assert_raises(-> pos_defaults(0, b=5), MatchError)  # type: ignore
     match def pos_only_star(a, b=1, /, *rest) = (a, b, rest)
     assert pos_only_star(0) == (0, 1, ())
     assert pos_only_star(0, 2, 3, 4) == (0, 2, (3, 4))

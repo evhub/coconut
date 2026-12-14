@@ -105,6 +105,7 @@ from __coconut__ import (
     _coconut_chain_op as _coconut_chain_op,
     _coconut_data_reduce as _coconut_data_reduce,
     _coconut_update_target as _coconut_update_target,
+    _coconut_match_signature as _coconut_match_signature,
     _coconut_mk_dict as _coconut_mk_dict,
     _coconut_implicit_lambda as _coconut_implicit_lambda,
 )

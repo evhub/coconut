@@ -823,6 +823,9 @@ duplicate data field 'x' (line 1)
         ("def f(h + t) = h", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[h] + t')"),
         ("match x :: rest in xs:\n    print(x)", "use '[x] :: rest') (line 1)"),
         ("x :: rest = xs", "use '[x] :: rest')"),
+        ("x = [a] + rest = xs", "only names, attributes, indexes, and tuples or lists of them can be chained in an assignment (to bind a name and destructure with a pattern at once, use an 'and' pattern, as in 'x and [a] + rest = ...') (line 1)"),
+        ("y = x = {'a': a} = d", "use an 'and' pattern, as in 'x and [a] + rest = ...')"),
+        ("match Point(x, y) = p = pt", "use an 'and' pattern, as in 'match Point(x, y) and p = ...')"),
         ("case Shape:\n    case Circle(r: float)\n    case Square(side: float)", "expected 'data' after 'case' ('case data Shape:' defines a type whose variants are the 'case' lines in its block) (line 1)"),
         ("case Shape:\n    case Circle(r)\n    case Square(side)", "expected 'data' after 'case' ('case data Shape:'"),
         ("match x:\n    case int() n:\n        pass", "expected 'as' between 'int()' and 'n' (to give what 'int()' matches the name 'n', use 'int() as n') (line 2)"),
@@ -856,10 +859,10 @@ duplicate data field 'x' (line 1)
         ("match x:\n    case int n:\n        pass", "use 'int(n)' to match an instance of 'int' and call it 'n'"),
         ("match x:\n    case Point p:\n        pass", "use 'Point() as p' to match an instance of 'Point' and call it 'p'"),
         ("match x:\n    case n: int:\n        pass", "patterns can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n')"),
-        ("match def f(x: int) = x", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x')"),
-        ("def f((a, b), p: Point = None) = a", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'Point() as p' to match an instance of 'Point' and call it 'p')"),
-        ("def f(n: int, [a, b]) = a", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n')"),
-        ("class A:\n    addpattern def f(self, xs: list[int]) = xs", "the parameters of a pattern-matching function are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class) (line 2)"),
+        ("match def f(x: int) = x", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x'; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line)"),
+        ("def f((a, b), p: Point = None) = a", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'Point() as p' to match an instance of 'Point' and call it 'p';"),
+        ("def f(n: int, [a, b]) = a", "the parameters of a pattern-matching function are patterns, which can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n';"),
+        ("class A:\n    addpattern def f(self, xs: list[int]) = xs", "the parameters of a pattern-matching function are patterns, which can't have type annotations (a pattern like 'int(n)' or 'Point() as p' matches an instance of a class; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line) (line 2)"),
         ("case def f:\n    case(x: int) = x", "a 'case def' case's patterns can't have type annotations (put them in a 'type(...) -> <type>' line in the 'case def', or use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)"),
         ("case def f:\n    case(0, xs: list[int]) = xs", "a 'case def' case's patterns can't have type annotations (put them in a 'type(...) -> <type>' line in the 'case def')"),
         ("match x:\n    case [a, b] when a > 0:\n        pass", "use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:')"),
@@ -1142,6 +1145,8 @@ duplicate data field 'x' (line 1)
     # operator sections that are missing their '.' say how to write them, whatever the operator
     for bad_code, explanation, suggestion in (
         ("f = (g ..>)", "expected an expression after '..>' (for an operator section, use '(g ..> .)')", ("(g ..>)", "(g ..> .)")),
+        ("x = [a] + rest = [1, 2]", "use an 'and' pattern, as in 'x and [a] + rest = ...')", ("x = [a] + rest", "x and [a] + rest")),
+        ("[a] + rest = x = y = [1, 2]", "use an 'and' pattern, as in '[a] + rest and x and y = ...')", ("[a] + rest = x = y", "[a] + rest and x and y")),
         ("f = (g <*?..)", "expected an expression after '<*?..' (for an operator section, use '(g <*?.. .)')", ("(g <*?..)", "(g <*?.. .)")),
         ("f = (xs ::)", "expected an expression after '::' (for an operator section, use '(xs :: .)')", ("(xs ::)", "(xs :: .)")),
         ("f = (x and)", "expected an expression after 'and' (for an operator section, use '(x and .)')", ("(x and)", "(x and .)")),
@@ -3254,7 +3259,9 @@ class C(_coconut_data_fields_C, _coconut.object):
     # generated lines after a statement keep the right line numbers
     setup(line_numbers=True, target="3.8")
     line_numbers_out = parse("def f(x) = match x:\n    case [y]: y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
-    assert "**_coconut_match_kwargs: _coconut.typing.Any):  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    assert "**_coconut_match_kwargs: _coconut.typing.Any):  # pyright: ignore[reportRedeclaration]  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
+    # (as does the redefinition that shows type checkers a pattern-matching function's signature)
+    assert "    def g(_coconut_match_arg_0: _coconut.typing.Any, /): ...  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "H.m = _coconut_dotted_m_0  #7 (line in Coconut source)" in line_numbers_out, line_numbers_out
     assert "z = 2  #8 (line in Coconut source)" in line_numbers_out, line_numbers_out
     # the code that checks each case of a case block gets the line number of that case

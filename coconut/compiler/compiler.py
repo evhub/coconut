@@ -4319,6 +4319,7 @@ else:
         def_stmt = raw_lines.pop(0)
         out = []
         is_recursive, decorators, recursive_lines = self.split_recursive_decorator(decorators, func_scope)
+        has_decorators = bool(decorators)
         # (a function that has no decorators left starts at its def, as far as the code generated for it goes)
         if is_recursive and not decorators:
             loc = self.funcdef_decorators_regex.match(original, loc).end()
@@ -4341,9 +4342,14 @@ else:
         addpattern = False
         copyclosure = False
         typed_case_def = False
+        match_signature = None
         done = False
         while not done:
-            if def_stmt.startswith("addpattern "):
+            if def_stmt.startswith("matchsig "):
+                def_stmt = assert_remove_prefix(def_stmt, "matchsig ")
+                match_sig_ref, def_stmt = def_stmt.split(unwrapper, 1)
+                match_signature = self.get_ref("match_sig", match_sig_ref)
+            elif def_stmt.startswith("addpattern "):
                 def_stmt = assert_remove_prefix(def_stmt, "addpattern ")
                 addpattern = True
             elif def_stmt.startswith("copyclosure "):
@@ -4421,7 +4427,21 @@ else:
             and undotted_name is None
             and any(addpattern_loc > loc for addpattern_loc in self.addpattern_def_locs.get(func_name, ()))
         )
-        if redefined_by_addpattern:
+        # give type checkers the signature that a pattern-matching function's patterns give it (see match_func_signature),
+        #  by redefining it as a function with that signature that returns what it returns
+        #  (not when compiling for MyPy, which doesn't allow redefining a function with a different signature and
+        #  gives the function type Any if it's redefined anyway; methods, decorated functions, and functions that addpattern
+        #  adds to keep taking anything, since what's defined isn't the function itself, as do functions that a later
+        #  addpattern def redefines, which then takes anything, since the signature only covers this function's patterns)
+        redefined_by_match_signature = (
+            match_signature is not None
+            and not self.use_mypy_types
+            and func_name is not None
+            and undotted_name is None
+            and not redefined_by_addpattern
+            and not (addpattern or copyclosure or typed_case_def or has_decorators or in_method or annotation_scope[0])
+        )
+        if redefined_by_addpattern or redefined_by_match_signature:
             def_stmt = self.add_comment_to_first_line(def_stmt, " pyright: ignore[reportRedeclaration]")
 
         # detect pattern-matching functions
@@ -4436,12 +4456,17 @@ else:
             # binds most tightly, except for TCO
             addpattern_decorator = self.get_temp_var("addpattern", loc)
             # type checkers only see the first branch, so they never see the lambda, which would hide the type of the combined function
-            #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
+            #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING);
+            #  the combined function takes what the base function takes, so if the base function might have a signature from
+            #  its patterns (see match_func_signature), which only covers its own patterns, type checkers see it through
+            #  _coconut_mark_as_match, which makes it take anything (MyPy never sees those signatures, and requires the
+            #  combined function to take exactly what the base function takes when the two are defined in the same file)
+            type_checking_base_func = func_name if self.use_mypy_types else "_coconut_mark_as_match(" + func_name + ")"
             out.append(
                 handle_indentation(
                     """
 if TYPE_CHECKING:
-    {addpattern_decorator} = _coconut_addpattern({func_name})
+    {addpattern_decorator} = _coconut_addpattern({type_checking_base_func})
 else:
     try:
         {addpattern_decorator} = _coconut_addpattern({func_name})
@@ -4452,6 +4477,7 @@ else:
                     add_newline=True,
                 ).format(
                     func_name=func_name,
+                    type_checking_base_func=type_checking_base_func,
                     no_prev_func_warning=self.wrap_str_of(
                         "Deprecated use of 'addpattern def {name}' with no pre-existing '{name}' function (use 'match def {name}' for the first definition or switch to 'case def' syntax)".format(
                             # (a custom operator's function is shown as the operator function, like (<+>))
@@ -4931,6 +4957,25 @@ else:
                 + self.mark_first_line_with_ln("".join(out), def_ln)
                 + after_code,
             ]
+
+        if redefined_by_match_signature:
+            def_ln = lineno(loc, original)
+            sig_code = handle_indentation(
+                """
+if TYPE_CHECKING:
+    @_coconut_match_signature({func_name}){type_ignore}
+    def {func_name}({signature}): ...
+                """,
+                add_newline=True,
+            ).format(
+                func_name=func_name,
+                signature=match_signature,
+                type_ignore=self.type_ignore_comment(),
+            )
+            # (this goes with the first line of the function, followed by a line that goes back to the function's last line number)
+            lazy_annotate_stmt = self.mark_lines_with_ln(sig_code, def_ln) + self.wrap_line_number(
+                max([def_ln] + [int(ln) for ln in self.ln_number_regex.findall(self.with_raw_funcdefs("".join(out)))]),
+            ) + "\n"
 
         internal_assert(not decorators, "unhandled decorators", decorators)
         if lazy_annotate_stmt:
@@ -8107,6 +8152,11 @@ raise {raise_from_var}
             matcher.add_guard(cond)
 
         before_colon = "def " + func + "(" + self.get_match_func_paramdef() + ")"
+        # (statement lambdas are only called where they're defined, so they don't need a signature)
+        if mark_ln:
+            signature = self.match_func_signature(loc, matches)
+            if signature is not None:
+                before_colon = "matchsig " + self.add_ref("match_sig", signature) + unwrapper + before_colon
         after_docstring = (
             openindent
             + check_var + " = False\n"
@@ -9072,6 +9122,84 @@ def {builder_name}({builder_params}):
             setnames_contexts[-1]["callbacks"].append(use_builder_if_needed)
 
         return ("not " if negate else "") + func_name + "(" + item + ")"
+
+    def match_func_signature(self, loc, matches):
+        """Get the parameters of a function with the signature that a pattern-matching function's patterns give it, for
+        type checkers to check calls to it with (see proc_funcdef), or None if they can't be written as parameters.
+
+        Each parameter is named after the name its pattern binds the whole argument to, and its type is the class that
+        everything its pattern matches is an instance of (see get_match_class_or_union), or Any. A parameter whose pattern
+        doesn't bind the whole argument to a name, or that comes before one that doesn't (and so can't be passed by keyword
+        either, since the arguments before it have to fill the positions before it), is positional-only."""
+        # (type checkers only read annotations on targets that have them; see match_func_params_annotated)
+        if not self.match_func_params_annotated():
+            return None
+        pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(matches, loc)
+        any_type = "_coconut.typing.Any"
+
+        def annotation(match):
+            cls_name = self.get_match_class_or_union(match)
+            # (a string, since a data type might be defined after the function)
+            return any_type if cls_name is None else '"' + cls_name + '"'
+
+        # (name, annotation, whether it has a default) for each positional parameter, where name is None if it's unnamed
+        pos_params = []
+        req_len = 0
+        for i, arg in enumerate(pos_only_args + req_args + default_args):
+            match, default = arg if has_default(arg) else (arg, None)
+            names = get_match_names(match)
+            if len(names) > 1:
+                return None
+            name = names[0] if names else None
+            # (like Matcher.match_in_args_kwargs, which only lets named arguments that aren't positional-only be passed by keyword)
+            if (i < len(pos_only_args) or name is None) and default is None:
+                req_len = i + 1
+            pos_params.append((name, annotation(match), default is not None, i < len(pos_only_args) or name is None))
+
+        used_names = set()
+        num_pos_only = 0
+        for i, (name, _, _, pos_only) in enumerate(pos_params):
+            if name is not None:
+                if name in used_names:
+                    return None
+                used_names.add(name)
+            if pos_only or i < req_len:
+                # (a positional-only parameter can't come after one that can be passed by keyword)
+                if i > num_pos_only:
+                    return None
+                num_pos_only += 1
+
+        params = []
+        for i, (name, typedef, has_default_value, _) in enumerate(pos_params):
+            if name is None:
+                name = "_coconut_match_arg_" + str(i)
+            # (below 3.8, there's no '/', but type checkers treat parameters starting with '__' as positional-only)
+            if i < num_pos_only and self.target_info < (3, 8):
+                name = "__" + name
+            params.append(name + ": " + typedef + (" = ..." if has_default_value else ""))
+            if i == num_pos_only - 1 and self.target_info >= (3, 8):
+                params.append("/")
+
+        def var_name(match, default_name):
+            names = get_match_names(match)
+            if len(names) == 1 and names[0] not in used_names:
+                used_names.add(names[0])
+                return names[0]
+            return default_name
+
+        if star_arg is not None:
+            params.append("*" + var_name(star_arg, match_to_args_var) + ": " + any_type)
+        elif kwd_only_args:
+            params.append("*")
+        for match, default in kwd_only_args:
+            names = get_match_names(match)
+            if len(names) != 1 or names[0] in used_names:
+                return None
+            used_names.add(names[0])
+            params.append(names[0] + ": " + annotation(match) + (" = ..." if default is not None else ""))
+        if dubstar_arg is not None:
+            params.append("**" + var_name(dubstar_arg, match_to_kwargs_var) + ": " + any_type)
+        return ", ".join(params)
 
     def get_match_class_or_union(self, pattern):
         """Get a type that everything the given pattern matches is an instance of (see get_match_class),

@@ -1802,7 +1802,7 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
             handle_indentation(
                 """
 try:
-    {func_result_var} = ({view_func})({item})
+    {func_result_var} = ({view_func})({item}) {type_ignore}
 except _coconut.Exception as _coconut_view_func_exc:
     if _coconut.getattr(_coconut_view_func_exc.__class__, "__name__", None) == "MatchError":
         {func_result_var} = _coconut_sentinel
@@ -1813,6 +1813,10 @@ except _coconut.Exception as _coconut_view_func_exc:
                 func_result_var=func_result_var,
                 view_func=view_func,
                 item=item,
+                # (a pattern-matching function that raises a MatchError for what's being matched, which here just means
+                #  that the view pattern doesn't match, has a signature that type checkers see, which can say that it
+                #  doesn't take what's being matched, as when its parameter's pattern is a class pattern)
+                type_ignore=self.comp.wrap_comment(" pyright: ignore[reportArgumentType]"),
             )
         )
 

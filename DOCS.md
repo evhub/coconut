@@ -350,7 +350,7 @@ By default, if the `source` argument to the command-line utility is a file, it w
 
 When Coconut code that was compiled separately is used in the same program (for example, a library that was compiled before it was published and the program that imports it), there can be more than one copy of the header, and so more than one copy of each of Coconut's built-ins:
 
-- Packages compiled in package mode by the same build of Coconut, with the same `--target` and the same `--strict` setting, all use the `__coconut__.py` of whichever of them is imported first, and so share all of their built-ins. (Each `__coconut__.py` records a hash of the built-ins it defines, so packages compiled by different development builds that have the same version number only share a `__coconut__.py` if their built-ins are the same.)
+- Packages compiled in package mode by the same version of Coconut, with the same `--target` and the same `--strict` setting, all use the `__coconut__.py` of whichever of them is imported first, and so share all of their built-ins. (Coconut's output is always the same for the same version and options, so their `__coconut__.py` files are identical anyway.)
 - Packages compiled by different versions of Coconut, or with a different `--target` or `--strict` setting, each use their own `__coconut__.py`, since compiled code depends on the internals of the header it was compiled with. Every file compiled in standalone mode also has its own copy (which includes files run by [`coconut-run`](#coconut-scripts) or `coconut --run` and single files compiled by [automatic compilation](#automatic-compilation)), as does code run in the interpreter (whose built-ins are those in `coconut.__coconut__`).
 
 Coconut makes the built-in types that are passed between such pieces of code work with every copy of the header:
@@ -3637,6 +3637,8 @@ where `<name>` is the name of the function, `<cond>` is an optional additional c
 
 If `<pattern>` has a variable name (via any variable binding that binds the entire pattern, e.g. `x` in `int(x)` or `[a, b] as x`), the resulting pattern-matching function will support keyword arguments using that variable name.
 
+Type checkers see the signature that a pattern-matching function's patterns give it: each argument can be passed by keyword using its variable name (as above), or else only positionally, and its type is the class that everything its pattern matches is an instance of, if that's a built-in type or a [`data` type](#data) (e.g. `int` for `int(x)`, `Point` for `Point(x, y)`, or `int | float` for `int(x) or float(x)`), and `Any` otherwise. So, for example, Pyright reports calling `match def f(int(x)) = x` as `f("a")`, which would raise a `MatchError`. (Applying one to something its patterns don't match in a [view pattern](#match), as in `match f -> n in "a"`, isn't an error, since there that just means the view pattern doesn't match.) Methods, decorated pattern-matching functions, and pattern-matching functions that an [`addpattern def`](#addpattern-functions) adds patterns to (in the same file) are seen as taking anything, as is the function that `addpattern def` makes. This needs a target of Python 3.5 or later, and isn't done when compiling for MyPy (with [`--mypy` or `--use-mypy-types`](#mypy-integration)), since MyPy doesn't allow redefining a function with a different signature, which is how type checkers are shown the signature. To give a pattern-matching function a different signature, such as one that says what types its arguments have when its patterns don't, use a [`case def`](#case-functions) with a `type(...)` line.
+
 In addition to supporting pattern-matching in their arguments, pattern-matching function definitions also have a couple of notable differences compared to Python functions. Specifically:
 - If pattern-matching function definition fails, it will raise a [`MatchError`](#matcherror) (just like [destructuring assignment](#destructuring-assignment)) instead of a `TypeError`.
 - All defaults in pattern-matching function definition are late-bound rather than early-bound. Thus, `match def f(xs=[]) = xs` will instantiate a new list for each call where `xs` is not given, unlike `def f(xs=[]) = xs`, which will use the same list for all calls where `xs` is unspecified. This also allows defaults for later arguments to be specified in terms of matched values from earlier arguments, as in `match def f(x, y=x) = (x, y)`.
@@ -6313,6 +6315,8 @@ Makes tracebacks show, under each line of compiled Coconut code in them, where i
 
 Both functions behave identically to [`setuptools.find_packages`](https://setuptools.pypa.io/en/latest/userguide/quickstart.html#package-discovery), except that they find Coconut packages rather than Python packages. `find_and_compile_packages` additionally compiles any Coconut packages that it finds in-place.
 
+These functions are for projects with a `setup.py`; to package a project that's configured with just a `pyproject.toml`, use [`coconut.build_meta`](#coconutbuild_meta) as its build backend instead.
+
 Note that if you want to use either of these functions in your `setup.py`, you'll need to include `coconut` as a [build-time dependency in your `pyproject.toml`](https://pip.pypa.io/en/stable/reference/build-system/pyproject-toml/#build-time-dependencies). If you want `setuptools` to package your Coconut files, you'll also need to add `global-include *.coco` to your [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html) and [pass `include_package_data=True` to `setuptools.setup`](https://setuptools.pypa.io/en/latest/userguide/datafiles.html).
 
 ##### Example
@@ -6354,6 +6358,24 @@ Errors in the code being compiled raise a `CoconutSyntaxError` (a subclass of `C
 - `suggestion`: if the error suggests replacing something, as in `use 'elif' instead of 'elsif'`, the replacement as a tuple `(old, new)` of the text `old` at or near the error (as a whole word or operator) and the text `new` to replace it with (e.g. `("elsif", "elif")`), or else `None`.
 
 The location attributes are `None` if the location is unknown. Warnings (`CoconutSyntaxWarning`, a subclass of `CoconutSyntaxError`, as collected by [`collect_warnings`](#collect_warnings)) have the same attributes.
+
+
+### `coconut.build_meta`
+
+`coconut.build_meta` is a [build backend](https://peps.python.org/pep-0517/) for packaging a Coconut project that's configured with just a `pyproject.toml`: it compiles the project's Coconut code and then builds the project with [setuptools](https://setuptools.pypa.io/en/latest/build_meta.html), exactly as setuptools' own `setuptools.build_meta` backend would. To use it, put this in your `pyproject.toml`:
+```toml
+[build-system]
+requires = ["setuptools>=61", "coconut"]
+build-backend = "coconut.build_meta"
+
+[project]
+name = "my-project"
+version = "0.1.0"
+```
+
+Then building the project (as `pip install .` and `python -m build` do) first compiles, in place, each Coconut package (a folder with an `__init__.coco`) that's directly in the project's folder or in its `src` folder, and each Coconut file that's directly in one of those folders, and then builds the project with `setuptools.build_meta`, which finds the compiled packages and modules (as [configured in `[tool.setuptools]`](https://setuptools.pypa.io/en/latest/userguide/pyproject_config.html), or else by [automatic discovery](https://setuptools.pypa.io/en/latest/userguide/package_discovery.html#automatic-discovery)) the same way it finds any others. The code is compiled with the project's [`[tool.coconut]` configuration](#project-configuration), for the `universal` target unless that sets a different `target`, and, as with the `coconut` command, files whose source and compilation options haven't changed since they were last compiled aren't compiled again. Since packages are compiled in [package mode](#usage), each one gets its own `__coconut__.py` header, so the built package doesn't need Coconut to be installed to run (though, as with any compiled Coconut code, it does need any [backports](#backports) it uses).
+
+Source distributions include the compiled code, so building a wheel from one doesn't compile anything, but not the Coconut source; to include that too, add `global-include *.coco` to your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html). Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
 
 
 ### `coconut.builtins`

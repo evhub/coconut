@@ -200,7 +200,7 @@ def suite_test() -> bool:
     assert iadd(1, 2) == 3 == iadd_(1, 2)
     assert strmul("a", 3) == "aaa" == strmul_("a", 3)
     try:
-        strmul("a", "b")
+        strmul("a", "b")  # type: ignore
     except MatchError as err:
         assert err.pattern == "match def strmul(str() as a, int() as x):"
         assert err.value == ("a", "b")
@@ -307,13 +307,13 @@ def suite_test() -> bool:
     assert one_int_or_str("a") == "a"
     assert x_is_int(4) == 4 == x_is_int(x=4)
     try:
-        x_is_int(x="herp")
+        x_is_int(x="herp")  # type: ignore
     except MatchError:
         pass
     else:
         assert False
     try:
-        x_is_int()
+        x_is_int()  # type: ignore
     except MatchError:
         pass
     else:
@@ -328,7 +328,7 @@ def suite_test() -> bool:
         assert False
     assert x_is_int_def_0() == 0 == x_is_int_def_0(x=0)
     try:
-        x_is_int_def_0("derp")
+        x_is_int_def_0("derp")  # type: ignore
     except MatchError:
         pass
     else:
@@ -336,7 +336,7 @@ def suite_test() -> bool:
     assert head_tail_def_none() == (None, []) == head_tail_def_none([None])
     assert kwd_only_x_is_int_def_0() == 0 == kwd_only_x_is_int_def_0(x=0)
     try:
-        kwd_only_x_is_int_def_0(1)
+        kwd_only_x_is_int_def_0(1)  # type: ignore
     except MatchError:
         pass
     else:
@@ -348,7 +348,7 @@ def suite_test() -> bool:
 def suite_test_part_2() -> bool:
     """Executes the main test suite (part 2 of 4)."""
     try:
-        must_pass_x(1, 2)
+        must_pass_x(1, 2)  # type: ignore
     except MatchError:
         pass
     else:
@@ -659,7 +659,7 @@ def suite_test_part_2() -> bool:
     assert ret_globals()["my_glob"] == 1
     assert pos_only(1, 2) == (1, 2)
     try:
-        pos_only(a=1, b=2)
+        pos_only(a=1, b=2)  # type: ignore
     except MatchError as err:
         assert err
     else:
@@ -671,13 +671,13 @@ def suite_test_part_2() -> bool:
 def suite_test_part_3() -> bool:
     """Executes the main test suite (part 3 of 4)."""
     try:
-        kwd_only(10)
+        kwd_only(10)  # type: ignore
     except MatchError as err:
         assert err
     else:
         assert False
     try:
-        kwd_only()
+        kwd_only()  # type: ignore
     except MatchError as err:
         assert err
     else:
@@ -755,7 +755,7 @@ def suite_test_part_3() -> bool:
     assert rec_count_down.__name__ == "rec_count_down"
     assert rec_collatz(27) == 111
     assert rec_match(20000) == 20000 == rec_pipe(20000) == 20000 `rec_infix` 0
-    assert_raises(-> rec_match("abc"), MatchError)
+    assert_raises(-> rec_match("abc"), MatchError)  # type: ignore
     assert rec_swap(1, 2, 20001) == (2, 1)
     assert rec_try(-20000) == 20000
     assert rec_strs("f", 20000) == "f"

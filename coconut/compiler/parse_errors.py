@@ -650,6 +650,59 @@ def bare_split_message(text, start, end, loc):
     return None
 
 
+# the '=' of an assignment (not '==', '!=', '<=', '>=', ':=', '=>', or an augmented assignment like '+=' or '|>=')
+assign_eq_re = re.compile(r"(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])")
+
+# the start of a statement that a chained assignment can't be (a pattern can start with 'match')
+non_assign_stmt_re = re.compile(
+    r"(?:def|lambda|if|elif|else|while|for|with|return|yield|assert|async|class|data|del|global|nonlocal|import|from"
+    + r"|raise|print|case|where|then|operator|type)\b",
+)
+
+# something only a pattern can be, as opposed to an expression that was meant to be compared, as in 'x = y + 1 = 2':
+# a sequence or string pattern joined with '+' or '::', a dict pattern, a class or data pattern, a literal in a sequence
+# pattern, or an 'as'/'is'/'of' pattern
+looks_like_pattern_re = re.compile(
+    r"[\])" + unwrapper + r"][ \t]*\+|\+[ \t]*[\[(" + strwrapper + r"]|::|\{|\w\(|[\[(,][ \t]*(?:-?\d|[A-Za-z]{0,3}" + strwrapper + r")"
+    + r"|\b(?:as|is|of)\b",
+)
+
+
+def chained_pattern_assignment_message(original, line_text_start, endpoint):
+    """Get (message, loc, suggestion) for a chained assignment to a pattern that the parser stopped at one of the '='s
+    of, as in 'x = [a] + rest = xs' (where only Python's assignment targets can be chained, but an 'and' pattern can both
+    bind a name and destructure, as in 'x and [a] + rest = xs'), or None."""
+    # (the parser stops at the last '=' when the pattern comes last, as in 'x = [a] + rest = xs', but at the second one
+    #  when it comes first, as in '[a] + rest = x = xs', so the whole statement has to be looked at)
+    line_text = original[line_text_start:line_bounds(original, endpoint)[1]]
+    comment_loc = top_level_text(line_text).find("#")
+    if comment_loc != -1:
+        line_text = line_text[:comment_loc]
+    eq_locs = [eq_match.start() for eq_match in assign_eq_re.finditer(top_level_text(line_text))]
+    if len(eq_locs) < 2 or not line_text[eq_locs[-1] + 1:].strip():
+        return None
+    text = line_text[:eq_locs[-1]].rstrip(" \t\x0c")
+    targets = [text[start:stop].strip() for start, stop in zip([0] + [loc + 1 for loc in eq_locs[:-1]], eq_locs[:-1] + [len(text)])]
+    # in a pattern, only a name binds (an attribute or index like 'a.b' would be compared to the value instead)
+    pattern_targets = [target for target in targets if looks_like_pattern_re.search(target)]
+    if (
+        not all(targets) or non_assign_stmt_re.match(targets[0]) or not pattern_targets
+        or not all(target in pattern_targets or re.match(r"[^\W\d]\w*\Z", target, re.U) for target in targets)
+    ):
+        return None
+    and_pattern = " and ".join(targets)
+    if strwrapper in text or unwrapper in text:
+        shown, suggestion = "x and [a] + rest", None
+    else:
+        shown, suggestion = and_pattern, (text, and_pattern)
+    return (
+        "only names, attributes, indexes, and tuples or lists of them can be chained in an assignment (to bind a name and"
+        + " destructure with a pattern at once, use an 'and' pattern, as in '" + shown + " = ...')",
+        line_text_start,
+        suggestion,
+    )
+
+
 # a class pattern followed by a name, as in 'int() n' (which is missing its 'as'), at the start of a pattern, after a '('
 #  or '[', or after a ','
 class_pattern_name_re = re.compile(
@@ -1558,10 +1611,15 @@ def annotated_pattern_param_message(original, endpoint):
         suggestion = (params_text[param_start:annotation_end].strip(" \t\x0c"), instance_pattern)
         if in_case:
             advice = "put them in a 'type(...) -> <type>' line in the 'case def', or " + advice
+        else:
+            advice += "; to give the function a type signature, write it as a 'case def' with a 'type(...) -> <type>' line"
     elif in_case:
         advice = "put them in a 'type(...) -> <type>' line in the 'case def'"
     else:
-        advice = "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class"
+        advice = (
+            "a pattern like 'int(n)' or 'Point() as p' matches an instance of a class; to give the function a type signature,"
+            + " write it as a 'case def' with a 'type(...) -> <type>' line"
+        )
     return (what + " can't have type annotations (" + advice + ")", open_index + 1 + colon_index, suggestion)
 
 
@@ -3177,7 +3235,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # a split pattern with a name on both sides in a destructuring assignment, as in 'x :: rest = xs'
     line_text_start = line_loc_of(original, endpoint)
     if re.match(r"[ \t]*=(?![=>])", after) and line_text_start is not None and (unclosed_bracket(original, endpoint) or -1) < line_start:
-        message_and_loc = bare_split_message(original, line_text_start, endpoint, endpoint)
+        message_and_loc = (
+            bare_split_message(original, line_text_start, endpoint, endpoint)
+            or chained_pattern_assignment_message(original, line_text_start, endpoint)
+        )
         if message_and_loc is not None:
             return message_and_loc
     #  (or in the header of a 'match <pattern> in <value>:' block that the parser stopped at the start of, since it parses

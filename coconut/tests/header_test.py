@@ -8,8 +8,8 @@
 """
 Authors: Evan Hubinger, Claude
 License: Apache 2.0
-Description: Test that Coconut's header doesn't look up names that user code could rebind
-    and that the names it imports are in its type stubs.
+Description: Test that Coconut's header doesn't look up names that user code could rebind,
+    that the names it imports are in its type stubs, and that it (and compiled code) is deterministic.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -22,6 +22,8 @@ from coconut.root import *  # NOQA
 
 import os
 import re
+import sys
+import subprocess
 import types
 import collections
 import unittest
@@ -96,9 +98,56 @@ def names_imported_from_coconut(header):
     return names
 
 
+# Coconut code with a little of everything, for checking that compiling it always gives the same result
+determinism_sample = """
+import os.path
+from collections import defaultdict, OrderedDict
+data Point(x: int, y: int):
+    def __add__(self, other) = Point(self.x + other.x, self.y + other.y)
+case data Shape:
+    case Circle(r: float)
+    case Square(side: float)
+def area(s: Shape) -> float = match s:
+    case Circle(r): 3.14 * r ** 2
+    case Square(side): side ** 2
+operator <+>
+def (<+>)(a, b) = a + b
+match def fact(0) = 1
+addpattern def fact(int(n) if n > 0) = n * fact(n - 1)
+def total(n, acc=0) = total(n - 1, acc + n) if n else acc
+xs = [1, 2, 3] |> map$(.+1) |> filter$(x => x % 2) |> list
+{"a": a, **rest} = {"a": 1, "b": 2, "c": 3}
+[first] + others = xs
+move = (.x = 1) ..> (.y = 2)
+pairs = {k: v for k, v in zip("abc", count()) if v}
+class Thing:
+    def method(self, *args, **kwargs) = (args, kwargs, defaultdict(list), OrderedDict(), os.path.sep)
+result = value where:
+    value = 1 <+> 2
+"""
+
+# prints a hash of the headers for every target and of determinism_sample compiled for a few targets
+determinism_script = """
+import hashlib
+from coconut.constants import specific_targets
+from coconut.compiler.header import getheader
+from coconut.api import parse, setup
+outputs = []
+for target in ("",) + specific_targets:
+    for strict in (False, True):
+        for which in ("__coconut__", "package:1", "sys", "code", "file"):
+            outputs.append(getheader(which, use_hash=None, target=target, no_tco=False, strict=strict, no_wrap=False))
+for target in ("", "2", "35", "sys"):
+    setup(target=target)
+    outputs.append(parse({sample!r}, "sys"))
+print(hashlib.sha256("\\n".join(outputs).encode("utf-8")).hexdigest())
+""".format(sample=determinism_sample)
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
+
 
 class TestHeader(unittest.TestCase):
 
@@ -118,6 +167,18 @@ class TestHeader(unittest.TestCase):
                         "the {which!r} header for target {target!r} looks up these (name, function) pairs at call time, "
                         "which break if user code rebinds the name (use _coconut.<name> or a _coconut_ alias instead): {unexpected}"
                     ).format(which=which, target=target, unexpected=unexpected)
+
+    def test_deterministic(self):
+        # Coconut's output has to be the same every time for the same version and options, since packages compiled
+        #  by the same version with the same --target and --strict share one __coconut__.py, and since a file isn't
+        #  recompiled when its __coconut_hash__ hasn't changed; that includes not depending on the order of sets and
+        #  dicts of strings, which changes between processes with hash randomization (set by PYTHONHASHSEED)
+        hashes = set()
+        for seed in ("0", "1", "2"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            output = subprocess.check_output([sys.executable, "-c", determinism_script], env=env)
+            hashes.add(output.decode("utf-8").strip().splitlines()[-1])
+        assert len(hashes) == 1, hashes
 
     def test_sys_imports_in_stubs(self):
         # (names only imported as themselves are re-exported by stubs, which is what Pyright checks)

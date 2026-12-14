@@ -662,6 +662,50 @@ addpattern def redefined(n) = n + 1
 '''
 
 # (Coconut's generated code for all of these should type check cleanly, with no unused type: ignore comments)
+match_signature_snip = '''
+match def f(int(x)) = x
+match def g(int(x), str(s), y=1) = s * x
+match def h([a, b], *rest, flag=False) = a
+match def num(int(n) or float(n)) = n
+data Point(x, y)
+match def area(Point(x, y)) = x * y
+
+a: int = f(1)
+b: str = g(1, "a", y=2)
+c: str = g(s="a", x=1)
+d: int | float = num(1.5)
+f("a")  # ERR
+g(1, 2)  # ERR
+h([1, 2], 3, 4, flag=True)
+h(a=[1, 2])  # ERR
+num("1")  # ERR
+area((1, 2))  # ERR
+area(Point(1, 2))
+# (a view pattern that applies one to something it doesn't match just doesn't match)
+match f -> n in "abc":
+    assert False
+f -> n = 2
+k: int = n
+area(1, 2)  # ERR
+
+def wrapper() -> None:
+    match def inner(str(s)) = s
+    inner(1)  # ERR
+
+# (the function that addpattern def makes takes anything, as do methods and decorated functions)
+match def multi(int(x)) = x
+addpattern def multi(str(s)) = len(s)
+multi("a")
+
+class C:
+    match def m(self, int(x)) = x
+C().m("a")
+
+@(f => f)
+match def decorated(int(x)) = x
+decorated("a")
+'''
+
 generated_code_snip = '''
 import typing
 
@@ -2386,6 +2430,33 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(addpattern_dir)
 
+        def test_match_def_signatures(self):
+            signature_dir = tempfile.mkdtemp()
+            try:
+                signature_coco = os.path.join(signature_dir, "signature_test.coco")
+                with open(signature_coco, "w") as signature_file:
+                    signature_file.write(match_signature_snip)
+
+                def get_error_lines(*extra_args):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", signature_coco, "--force", "--no-cache", "--target", "sys"] + list(extra_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    assert not re.search(r"signature_test\.py:[0-9]+:[0-9:]* (?:error|warning):", output), (extra_args, output)
+                    return set(int(ln) for ln in re.findall(r"signature_test\.coco:([0-9]+): error:", output)), output
+
+                # Pyright sees the signatures that pattern-matching functions' patterns give them, so lines marked "# ERR"
+                #  should get errors (and only those lines, since the redefinitions that show it the signatures are allowed)
+                expected_errors = set(i + 1 for i, line in enumerate(match_signature_snip.splitlines()) if "# ERR" in line)
+                pyright_error_lines, pyright_output = get_error_lines("--pyright")
+                assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+                # (MyPy doesn't allow the redefinitions, so it doesn't see the signatures)
+                mypy_error_lines, mypy_output = get_error_lines("--mypy", "--cache-dir", os.path.join(signature_dir, ".mypy_cache"))
+                assert not mypy_error_lines, (mypy_error_lines, mypy_output)
+            finally:
+                shutil.rmtree(signature_dir)
+
         def test_generated_code_type_checks(self):
             generated_code_dir = tempfile.mkdtemp()
             try:
@@ -3175,8 +3246,7 @@ class TestShell(unittest.TestCase):
             for pkg_dir in (os.path.join(lib_out, "sepcomplib"), os.path.join(app_out, "sepcompapp")):
                 assert os.path.isfile(os.path.join(pkg_dir, "__coconut__.py")), os.listdir(pkg_dir)
             # a package compiled with the same options as the library, which shares its __coconut__.py, and a copy
-            #  of it with another fingerprint of its built-ins, as if compiled by another build of the same version
-            #  of Coconut, which doesn't
+            #  of it as if compiled by another version of Coconut, which doesn't
             twin_src = os.path.join(base_dir, "twin_src", "sepcomptwin")
             os.makedirs(twin_src)
             with univ_open(os.path.join(twin_src, "__init__.coco"), "w") as twin_file:
@@ -3189,7 +3259,7 @@ class TestShell(unittest.TestCase):
                     with univ_open(os.path.join(other_dir, file_name), "r") as py_file:
                         compiled = py_file.read()
                     with univ_open(os.path.join(other_dir, file_name), "w") as py_file:
-                        py_file.write(re.sub(r"(_coconut_header_info = \([^\n]*)'[0-9a-f]{16}'\)", r"\1'0123456789abcdef')", compiled))
+                        py_file.write(re.sub(r"(_coconut_header_info = \()(['\"])[^'\"\n]*\2", r"\1\g<2>0.0.0\2", compiled))
 
             # the two packages used together from Python
             run_checks = os.path.join(base_dir, "run_checks.py")
@@ -3680,6 +3750,93 @@ class TestShell(unittest.TestCase):
                 from coconut.api import find_packages, find_and_compile_packages
                 assert find_packages(cocotest_dir) == ["agnostic"]
                 assert find_and_compile_packages(cocotest_dir) == ["agnostic"]
+
+    def test_build_meta(self):
+        proj_dir = tempfile.mkdtemp()
+        try:
+            pkg_dir = os.path.join(proj_dir, "src", "bm_pkg")
+            os.makedirs(pkg_dir)
+            os.mkdir(os.path.join(proj_dir, ".hidden_pkg"))
+            files = {
+                "pyproject.toml": (
+                    '[build-system]\nrequires = ["setuptools>=61", "coconut"]\nbuild-backend = "coconut.build_meta"\n\n'
+                    + '[project]\nname = "bm-pkg"\nversion = "0.1.0"\n\n'
+                    + '[tool.coconut]\nstrict = true\n'
+                ),
+                os.path.join(".hidden_pkg", "__init__.coco"): "x = 1\n",
+                os.path.join("src", "bm_mod.coco"): 'def helper() = "helper"\n',
+                os.path.join("src", "bm_pkg", "__init__.coco"): "from bm_pkg.core import double, first\n__all__ = ['double', 'first']\n",
+                os.path.join("src", "bm_pkg", "core.coco"): "def double(x) = x |> (.*2)\nmatch def first([x] + _) = x\n",
+            }
+            for path, contents in files.items():
+                with univ_open(os.path.join(proj_dir, path), "w") as code_file:
+                    code_file.write(contents)
+
+            with using_coconut():
+                from coconut.build_meta import coconut_sources
+                assert coconut_sources(proj_dir) == [
+                    os.path.join(proj_dir, "src", "bm_mod.coco"),
+                    os.path.join(proj_dir, "src", "bm_pkg"),
+                ], coconut_sources(proj_dir)
+
+            try:
+                import setuptools.build_meta  # NOQA
+            except ImportError:
+                return
+
+            out_dir = os.path.join(proj_dir, "dist")
+            os.mkdir(out_dir)
+
+            def build_cmd(hook, backend="coconut.build_meta"):
+                return [sys.executable, "-c", "import " + backend + " as b, sys; print('built ' + b." + hook + "(sys.argv[1]))", out_dir]
+
+            def build(hook):
+                call(build_cmd(hook), cwd=proj_dir, check_errors=False, stderr_first=True, assert_output="built ")
+
+            build("build_sdist")
+            compiled_files = ("bm_mod.py", os.path.join("bm_pkg", "__init__.py"), os.path.join("bm_pkg", "core.py"), os.path.join("bm_pkg", "__coconut__.py"))
+            for compiled in compiled_files:
+                compiled_path = os.path.join(proj_dir, "src", compiled)
+                assert os.path.isfile(compiled_path), compiled_path
+            # compiled with the project's configuration
+            with univ_open(os.path.join(pkg_dir, "core.py"), "r") as core_file:
+                assert re.search(r"_coconut_header_info = \(.*, True\)", core_file.read())
+            assert not os.path.exists(os.path.join(proj_dir, ".hidden_pkg", "__init__.py"))
+
+            import tarfile
+            sdist_name, = [name for name in os.listdir(out_dir) if name.endswith(".tar.gz")]
+            with tarfile.open(os.path.join(out_dir, sdist_name)) as sdist:
+                sdist_files = sdist.getnames()
+            for compiled in compiled_files:
+                assert any(name.endswith("/src/" + compiled.replace(os.sep, "/")) for name in sdist_files), (compiled, sdist_files)
+
+            # setuptools may not be able to build wheels here at all (e.g. without the wheel package), so only check
+            #  ours if it can build one of a Python project
+            plain_dir = os.path.join(proj_dir, "plain")
+            os.makedirs(os.path.join(plain_dir, "plain_pkg"))
+            with univ_open(os.path.join(plain_dir, "pyproject.toml"), "w") as plain_config:
+                plain_config.write('[project]\nname = "plain-pkg"\nversion = "0.1.0"\n')
+            with univ_open(os.path.join(plain_dir, os.path.join("plain_pkg", "__init__.py")), "w") as plain_init:
+                plain_init.write("x = 1\n")
+            plain_stdout, plain_stderr, plain_retcode = call_output(build_cmd("build_wheel", backend="setuptools.build_meta"), cwd=plain_dir)
+            if plain_retcode != 0:
+                return
+
+            build("build_wheel")
+            import zipfile
+            wheel_name, = [name for name in os.listdir(out_dir) if name.startswith("bm_pkg-") and name.endswith(".whl")]
+            install_dir = os.path.join(proj_dir, "installed")
+            with zipfile.ZipFile(os.path.join(out_dir, wheel_name)) as wheel:
+                assert set(compiled.replace(os.sep, "/") for compiled in compiled_files) <= set(wheel.namelist()), wheel.namelist()
+                wheel.extractall(install_dir)
+            # the installed package runs without Coconut
+            call_python(
+                ["-c", "import bm_pkg, bm_mod, sys; assert 'coconut' not in sys.modules; assert bm_pkg.double(3) == 6; assert bm_pkg.first([5, 6]) == 5; assert bm_mod.helper() == 'helper'; print('<success>')"],
+                cwd=install_dir,
+                assert_output=True,
+            )
+        finally:
+            shutil.rmtree(proj_dir)
 
     def test_runnable(self):
         run_runnable()

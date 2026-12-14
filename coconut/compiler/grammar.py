@@ -3662,7 +3662,8 @@ class Grammar(object):
         left_arrow_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 
         def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
-        addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")
+        # (a pattern-matching function's signature comes right before its def; see Compiler.name_match_funcdef_handle)
+        addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*(?:matchsig\s+\d+" + unwrapper + r")?def\s+([\w.]+)")
 
         yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
         async_generator_yield_from_regex = compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
