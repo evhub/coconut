@@ -294,7 +294,7 @@ def primary_test_2() -> bool:
     optx <*?|= (3, 4)
     assert optx == 7
     assert ((**kwargs) -> kwargs) <**?| None is None
-    assert ((**kwargs) -> kwargs) <**?| {"a": 1, "b": 2} == {"a": 1, "b": 2}  # type: ignore
+    assert ((**kwargs) -> kwargs) <**?| {"a": 1, "b": 2} == {"a": 1, "b": 2}
     assert (<**?|)((**kwargs) -> kwargs, None) is None
     assert (<**?|)((**kwargs) -> kwargs, {"a": 1, "b": 2}) == {"a": 1, "b": 2}
     optx = (**kwargs) -> kwargs
@@ -344,7 +344,7 @@ def primary_test_2() -> bool:
         assert False
     fs{} = fs{1, 2}
     sf{1} = FS{1, 2}
-    match fs{1} in s{1}:  # type: ignore
+    match fs{1} in s{1}:
         assert False
     s{} = m{1, 1}
     s{1} = m{1}
@@ -446,7 +446,7 @@ def primary_test_2_part_2() -> bool:
     assert (really_long_var=) == (10,)
     assert (really_long_var=, abc="abc") == (10, "abc")
     assert (abc="abc", really_long_var=) == ("abc", 10)
-    assert (really_long_var=).really_long_var == 10  # type: ignore
+    assert (really_long_var=).really_long_var == 10
     assert "{really_long_var}" |> .format(really_long_var=) == "10" == (.format(really_long_var=))("{really_long_var}")
     assert "{0}{1}{really_long_var}" |> .format(*("a", "b"), really_long_var=) == "ab10"
     assert ", " |> .join(str(x) for x in range(3)) == "0, 1, 2" == (.join(str(x) for x in range(3)))(", ")
@@ -644,7 +644,7 @@ def primary_test_2_part_2() -> bool:
     match (x=) in (x=13, y=13):
         assert False
     assert x == 12
-    assert (x=1).__match_args__ == ('x',)  # type: ignore
+    assert (x=1).__match_args__ == ('x',)
     assert reduce(function=(+), iterable=range(5), initial=-1) == 9
     assert takewhile(predicate=ident, iterable=[1, 2, 1, 0, 1]) |> list == [1, 2, 1]
     assert dropwhile(predicate=(not), iterable=range(5)) |> list == [1, 2, 3, 4]

@@ -78,6 +78,9 @@ from coconut.constants import (
     PY312,
     CPYTHON,
     adaptive_any_of_env_var,
+    home_env_var,
+    pyright_config_file,
+    extra_pyright_args,
     reverse_any_of_env_var,
     supported_py2_vers,
     supported_py3_vers,
@@ -2462,16 +2465,27 @@ class TestShell(unittest.TestCase):
                 with open(generated_code_coco, "w") as generated_code_file:
                     generated_code_file.write(generated_code_snip)
 
-                def get_error_lines(*extra_args):
+                # (Pyright only reports unneeded ignore comments if configured to, so it's configured to here, with
+                #  a Coconut home of its own; Coconut's generated code has such comments of its own, which aren't
+                #  always needed, but only the one in the Coconut code below should be reported)
+                pyright_home = os.path.join(generated_code_dir, "home")
+                os.mkdir(pyright_home)
+                with open(os.path.join(pyright_home, os.path.basename(pyright_config_file)), "w") as pyright_config:
+                    json.dump(dict(extra_pyright_args, reportUnnecessaryTypeIgnoreComment="warning"), pyright_config)
+                pyright_env = dict(os.environ)
+                pyright_env[home_env_var] = pyright_home
+
+                def get_error_lines(*extra_args, **kwargs):
                     stdout, stderr, retcode = call_output(
                         ["coconut", generated_code_coco, "--force", "--no-cache"] + list(extra_args),
                         color=False,
+                        **kwargs
                     )
                     output = "".join(stdout + stderr)
-                    # (errors in the compiled code that couldn't be mapped back to the source would show up as .py errors)
+                    # (errors in the compiled code that couldn't be mapped back to the source, including in the header,
+                    #  would show up as .py errors)
                     assert not re.search(r"generated_code_test\.py:[0-9]+:[0-9:]* (?:error|warning):", output), (extra_args, output)
-                    # (Pyright only reports unneeded ignore comments if configured to, so those don't count)
-                    return set(int(ln) for ln in re.findall(r"generated_code_test\.coco:([0-9]+): (?:error|warning): (?!Unnecessary \"# pyright: ignore\")", output)), output
+                    return set(int(ln) for ln in re.findall(r"generated_code_test\.coco:([0-9]+): (?:error|warning):", output)), output
 
                 # lines marked "# ERR" should get errors (including the type: ignore that isn't needed, which
                 #  should only be reported once, even though it ends up on every line its source line compiles to)
@@ -2488,10 +2502,26 @@ class TestShell(unittest.TestCase):
                     assert mypy_error_lines == expected_errors, (target_args, mypy_error_lines, expected_errors, mypy_output)
                     assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == 1, (target_args, mypy_output)
 
-                # (Pyright only reports unneeded type: ignore comments if configured to, so the last line may or may not have an error)
-                last_line = {len(generated_code_snip.splitlines())}
-                pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright")
-                assert pyright_error_lines - last_line == expected_errors - last_line, (pyright_error_lines, expected_errors, pyright_output)
+                # (code with nothing to complain about should pass MyPy's --strict, which complains about unneeded
+                #  type: ignore comments and generic types without type arguments, including in Coconut's stubs)
+                clean_coco = os.path.join(generated_code_dir, "clean_code_test.coco")
+                with open(clean_coco, "w") as clean_file:
+                    clean_file.write("x: int = 1\nprint(x)\n")
+                for target_args in ([], ["--target", "sys"]):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", clean_coco, "--force", "--no-cache"] + target_args + [
+                            "--mypy", "--strict",
+                            "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache"),
+                        ],
+                        color=False,
+                    )
+                    clean_output = "".join(stdout + stderr)
+                    assert retcode == 0 and "error:" not in clean_output, (target_args, clean_output)
+
+                pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright", env=pyright_env)
+                assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+                assert len(re.findall(r'Unnecessary "# type: ignore" comment', pyright_output)) == 1, pyright_output
+                assert "Unnecessary \"# pyright: ignore\"" not in pyright_output, pyright_output
             finally:
                 shutil.rmtree(generated_code_dir)
 

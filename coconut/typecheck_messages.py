@@ -160,6 +160,14 @@ union_attr_hint = ' (type checkers see a case data type as the Union of its case
 # what MyPy messages end with after the message itself (e.g. "  [arg-type]")
 mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
 
+# matches type checkers' reports of unneeded type: ignore and pyright: ignore comments: MyPy's
+# 'Unused "type: ignore" comment' (or 'Unused "type: ignore[code]" comment') and Pyright's
+# 'Unnecessary "# type: ignore" comment', 'Unnecessary "# pyright: ignore" comment', and
+# 'Unnecessary "# pyright: ignore" rule: "reportX"'
+unused_ignore_report_regex = re.compile(
+    r'(?:Unused|Unnecessary)\s+"(?:#\s*)?(?:(?P<type>type):\s*ignore(?:\[[^\]]*\])?"\s+comment|pyright:\s*ignore"\s+(?:comment|rule:\s+"(?P<rule>\w+)"))',
+)
+
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -168,6 +176,23 @@ mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
 def mentions_internals(message):
     """Whether a type checker's message still refers to Coconut's internals."""
     return internal_name_regex.search(message) is not None
+
+
+def unused_ignore_comment_regex(message):
+    """If the message is a type checker's report of an unneeded type: ignore or pyright: ignore comment,
+    get a regex that matches that comment (and only comments that would ignore the same thing), else None.
+
+    Coconut's generated code has such comments of its own, which aren't always needed, and copies the
+    comments on a line of Coconut code to every line that that line compiles to, so these reports are
+    only worth showing if the Coconut code has that comment and none of its copies are needed."""
+    match = unused_ignore_report_regex.search(message)
+    if match is None:
+        return None
+    if match.group("type"):
+        return re.compile(r"#\s*type:\s*ignore\b")
+    if match.group("rule"):
+        return re.compile(r"#\s*pyright:\s*ignore\[[^\]]*\b" + match.group("rule") + r"\b")
+    return re.compile(r"#\s*pyright:\s*ignore(?!\[)")
 
 
 def split_bracketed(text, start):

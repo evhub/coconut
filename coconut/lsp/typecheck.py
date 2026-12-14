@@ -36,7 +36,7 @@ from coconut.constants import (
     stub_dir_names,
 )
 from coconut.util import python_module_argv
-from coconut.typecheck_messages import clean_message, mentions_internals
+from coconut.typecheck_messages import clean_message, mentions_internals, unused_ignore_comment_regex
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
 from coconut.lsp.sourcemap import CompiledDocument
 
@@ -203,13 +203,43 @@ def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300):
     return parse_pyright_output(data, target, source, compiled)
 
 
+def unneeded_ignore_reports_to_skip(doc, reports):
+    """Get the type checkers' reports of unneeded type: ignore and pyright: ignore comments that aren't worth showing.
+
+    Coconut puts the comments on a line of Coconut code on every line that that line compiles to, so such a
+    comment is only unneeded if every one of those copies is, in which case it's shown once. Coconut's generated
+    code also has such comments of its own, which aren't always needed, so reports of comments that aren't on
+    the line of Coconut code aren't shown. Takes (compiled line index, message, report) triples."""
+    skip = set()
+    reports_for_group = {}
+    for cline, message, report in reports:
+        comment_regex = unused_ignore_comment_regex(message)
+        sline = doc.line_map[cline] if 0 <= cline < len(doc.line_map) else None
+        if sline is None or not comment_regex.search(doc.source_line(sline)):
+            skip.add(id(report))
+            continue
+        reports_for_group.setdefault((sline, comment_regex.pattern), (comment_regex, []))[1].append(report)
+    for (sline, _), (comment_regex, group_reports) in reports_for_group.items():
+        num_comments = sum(1 for ci in doc.src_to_compiled.get(sline, []) if comment_regex.search(doc.compiled_lines[ci]))
+        skip.update(id(report) for report in group_reports[1:])
+        if len(group_reports) < num_comments:
+            skip.add(id(group_reports[0]))
+    return skip
+
+
 def parse_pyright_output(data, target, source, compiled):
     doc = CompiledDocument(source, compiled)
     target_norm = _canonical(target)
     diagnostics = []
     seen = set()
-    for pyright_diag in data.get("generalDiagnostics", []):
-        if _canonical(pyright_diag.get("file", "")) != target_norm:
+    pyright_diags = [pyright_diag for pyright_diag in data.get("generalDiagnostics", []) if _canonical(pyright_diag.get("file", "")) == target_norm]
+    skip = unneeded_ignore_reports_to_skip(doc, [
+        (pyright_diag.get("range", {}).get("start", {}).get("line", 0), pyright_diag.get("message", ""), pyright_diag)
+        for pyright_diag in pyright_diags
+        if unused_ignore_comment_regex(pyright_diag.get("message", "")) is not None
+    ])
+    for pyright_diag in pyright_diags:
+        if id(pyright_diag) in skip:
             continue
         # (messages about Coconut's internals that can't be put in terms of the Coconut code are left out)
         message = clean_message(pyright_diag.get("message", ""))
@@ -283,6 +313,7 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
     target_norm = _canonical(target)
     diagnostics = []
     seen = set()
+    matches = []
     for line in output.splitlines():
         m = MYPY_LINE_RE.match(line.strip())
         if not m:
@@ -290,7 +321,15 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
         path = m.group("path")
         if cwd is not None and not os.path.isabs(path):
             path = os.path.join(cwd, path)
-        if _canonical(path) != target_norm:
+        if _canonical(path) == target_norm:
+            matches.append(m)
+    skip = unneeded_ignore_reports_to_skip(doc, [
+        (int(m.group("line")) - 1, m.group("msg"), m)
+        for m in matches
+        if unused_ignore_comment_regex(m.group("msg")) is not None
+    ])
+    for m in matches:
+        if id(m) in skip:
             continue
         message = clean_message(m.group("msg"))
         if mentions_internals(message):

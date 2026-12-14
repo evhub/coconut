@@ -704,6 +704,53 @@ def test_pyright_type_checking(project, setting):
         client.close()
 
 
+def test_unneeded_ignore_reports():
+    # Coconut's generated code (including the header) has type: ignore and pyright: ignore comments of its own,
+    #  which aren't always needed, so only reports of comments in the Coconut code are shown, and then only if
+    #  every line that the Coconut line compiles to (each of which gets a copy of the comment) leaves it unneeded
+    from coconut.lsp.typecheck import parse_pyright_output, parse_mypy_output
+    source = "x = 1\ny = 2  # type: ignore\nz = (3,\n    4)  # type: ignore\n"
+    compiled = (
+        "from __coconut__ import *  # pyright: ignore[reportAssignmentType]\n"
+        "x = 1  # pyright: ignore[reportRedeclaration]  #1 (line in Coconut source)\n"
+        "y = 2  # type: ignore  #2 (line in Coconut source)\n"
+        "z = (3,  # type: ignore  #3 (line in Coconut source)\n"
+        "    4)  # type: ignore  #4 (line in Coconut source)\n"
+        "z = (3, 4)  # type: ignore  #4 (line in Coconut source)\n"
+    )
+    target = os.path.abspath("typed.py")
+
+    def pyright_diag(line, message, severity="warning", rule="reportUnnecessaryTypeIgnoreComment"):
+        return {"file": target, "range": {"start": {"line": line, "character": 0}}, "message": message, "severity": severity, "rule": rule}
+    data = {"generalDiagnostics": [
+        pyright_diag(0, 'Unnecessary "# pyright: ignore" rule: "reportAssignmentType"'),
+        pyright_diag(1, 'Unnecessary "# pyright: ignore" rule: "reportRedeclaration"'),
+        pyright_diag(1, 'Type "int" is not assignable to declared type "str"', severity="error", rule="reportAssignmentType"),
+        pyright_diag(2, 'Unnecessary "# type: ignore" comment'),
+        pyright_diag(4, 'Unnecessary "# type: ignore" comment'),
+    ]}
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_pyright_output(data, target, source, compiled))
+    assert shown == [(0, 'Type "int" is not assignable to declared type "str"'), (1, 'Unnecessary "# type: ignore" comment')], shown
+    # (once every copy of the comment on the last line is unneeded, it's shown, once)
+    data["generalDiagnostics"].append(pyright_diag(5, 'Unnecessary "# type: ignore" comment'))
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_pyright_output(data, target, source, compiled))
+    assert shown == [(0, 'Type "int" is not assignable to declared type "str"'), (1, 'Unnecessary "# type: ignore" comment'), (3, 'Unnecessary "# type: ignore" comment')], shown
+
+    output = "\n".join([
+        target + ':2:1: error: Unused "type: ignore" comment  [unused-ignore]',
+        target + ':5:1: error: Unused "type: ignore" comment  [unused-ignore]',
+    ])
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_mypy_output(output, target, source, compiled))
+    assert shown == [], shown
+    output = "\n".join([
+        target + ':3:1: error: Unused "type: ignore" comment  [unused-ignore]',
+        target + ':5:1: error: Unused "type: ignore" comment  [unused-ignore]',
+        target + ':6:1: error: Unused "type: ignore" comment  [unused-ignore]',
+    ])
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_mypy_output(output, target, source, compiled))
+    assert shown == [(1, 'Unused "type: ignore" comment'), (3, 'Unused "type: ignore" comment')], shown
+
+
 def test_stubs_parse_as_python_3_7():
     # jedi before 0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without positional-only
     #  parameters, so it reads a one-line module-level def f(x, /) -> Name[T]: ... in Coconut's stubs as the annotated

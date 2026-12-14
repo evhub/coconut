@@ -379,9 +379,9 @@ def primary_test_1() -> bool:
     assert [1, 2, 3] |> fmap$(x -> x+1) == [2, 3, 4]
     assert (1, 2, 3) |> fmap$(x -> x+1) == (2, 3, 4)
     assert "abc" |> fmap$(.+"!") == "a!b!c!"
-    assert {1, 2, 3} |> fmap$(-> _+1) == {2, 3, 4}  # type: ignore
+    assert {1, 2, 3} |> fmap$(-> _+1) == {2, 3, 4}
     assert [[1, 2, 3]] |> fmap$((+)$([0])) == [[0, 1, 2, 3]]
-    assert range(3) |> fmap$(-> _+1) |> tuple == (1, 2, 3) == (|0, 1, 2|) |> iter |> fmap$(-> _+1) |> tuple  # type: ignore
+    assert range(3) |> fmap$(-> _+1) |> tuple == (1, 2, 3) == (|0, 1, 2|) |> iter |> fmap$(-> _+1) |> tuple
     assert issubclass(int, py_int)
     class pyobjsub(py_object)
     class objsub(\(object))
@@ -497,9 +497,9 @@ def primary_test_1() -> bool:
     assert 0 == (requested_quantity ?? default_quantity) * price
     assert range(10) |> .[1] .. .[1:] == 2 == range(10) |> .[1:] |> .[1]
     assert None?.herp(derp) is None  # NOQA
-    assert None?[herp].derp is None  # type: ignore  # NOQA
-    assert None?(derp)[herp] is None  # type: ignore  # NOQA
-    assert None?$(herp)(derp) is None  # type: ignore  # NOQA
+    assert None?[herp].derp is None  # NOQA
+    assert None?(derp)[herp] is None  # NOQA
+    assert None?$(herp)(derp) is None  # NOQA
     return primary_test_1_part_2()
 
 
@@ -820,7 +820,7 @@ def primary_test_1_part_2() -> bool:
 
 def primary_test_1_part_3() -> bool:
     """Basic no-dependency tests (1/2) (part 3 of 4)."""
-    class a:  # type: ignore
+    class a:
         b = 1
     def must_be_a_b(==a.b) = True
     assert must_be_a_b(1)
@@ -855,7 +855,7 @@ def primary_test_1_part_3() -> bool:
         pass
     else:
         assert False
-    class A:  # type: ignore
+    class A:
         def __init__(self, x):
             self.x = x
     a1 = A(1)
@@ -1029,15 +1029,15 @@ def primary_test_1_part_3() -> bool:
     assert x == 6
     {"a": as x} = {"a": 5}
     assert x == 5
-    ns = {}  # type: ignore
-    assert exec("x = 1", ns) is None  # type: ignore
+    ns = {}
+    assert exec("x = 1", ns) is None
     assert ns[py_str("x")] == 1
     assert [range(5), range(1)] |> .[0][3] == 3 == (.[0][3])([range(5), range(1)])
     assert (| (| 0, 1, 2 |) |) |> .$[0]$[1] == 1 == (.$[0]$[1])((| (| 0, 1, 2 |) |))
     x `isinstance` int = 10
     assert x == 10
-    l = range(5)  # type: ignore
-    l |>= map$(-> _+1)  # type: ignore
+    l = range(5)
+    l |>= map$(-> _+1)
     assert list(l) == [1, 2, 3, 4, 5]
     a = 1  # type: ignore
     a |>= (-> _+1) |> (f -> x -> (f(x), f(x)))  # type: ignore
@@ -1383,7 +1383,7 @@ def primary_test_1_part_4() -> bool:
     for x in *(1, 2), *(3, 4):
         xs.append(x)
     assert xs == [1, 2, 3, 4]
-    assert \_coconut.typing.NamedTuple  # type: ignore
+    assert \_coconut.typing.NamedTuple
     class Asup:
         a = 1
     class Bsup(Asup):
@@ -1479,7 +1479,7 @@ def primary_test_1_part_4() -> bool:
     assert all(it `isinstance` flatten for it in tee(flatten([[1], [2]])))
     fl12 = flatten([[1], [2]])
     assert fl12.get_new_iter() is fl12.get_new_iter()
-    res, err = safe_call(-> 1 / 0) |> fmap$(.+1)  # type: ignore
+    res, err = safe_call(-> 1 / 0) |> fmap$(.+1)
     assert res is None
     assert err `isinstance` ZeroDivisionError
     assert Expected(10).and_then(safe_call$(.*2)) == Expected(20)

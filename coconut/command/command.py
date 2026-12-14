@@ -128,7 +128,7 @@ from coconut.compiler_settings import (
 )
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
-from coconut.typecheck_messages import clean_message
+from coconut.typecheck_messages import clean_message, unused_ignore_comment_regex
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
@@ -145,11 +145,6 @@ ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
 # matches where the message starts in a MyPy error line (after the location and severity)
 mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
 
-# matches type checkers' reports of unused type: ignore comments
-unused_type_ignore_regex = re.compile(r'(?:Unused|Unnecessary)\s+"(?:#\s+)?type:\s+ignore(?:\[[^\]]*\])?"\s+comment')
-
-# matches a type: ignore comment in compiled code
-type_ignore_comment_regex = re.compile(r"#\s*type:\s*ignore\b")
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
@@ -1348,7 +1343,7 @@ class Command(object):
                 if code is None:  # file
                     # (unused type: ignore reports have to wait until we've seen them all; see filter_unused_ignore_reports)
                     location = mypy_location_regex.match(line.split("\n", 1)[0])
-                    if location and unused_type_ignore_regex.search(line):
+                    if location and unused_ignore_comment_regex(line) is not None:
                         logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                         unused_ignore_reports.append((location.group("path"), int(location.group("ln")) - 1, line))
                         continue
@@ -1418,7 +1413,7 @@ class Command(object):
                     unused_ignore_reports = [
                         (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)
                         for diagnostic in diagnostics
-                        if unused_type_ignore_regex.search(diagnostic.get("message", ""))
+                        if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None
                     ]
                     shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
                     # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
@@ -1426,7 +1421,7 @@ class Command(object):
                     #  messages are only shown once)
                     shown_msgs = set()
                     for diagnostic in diagnostics:
-                        if unused_type_ignore_regex.search(diagnostic.get("message", "")) and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
+                        if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
                             continue
                         msg = self.format_type_checking_diagnostic(diagnostic, compiled_lines_cache)
                         if msg in shown_msgs:
@@ -1464,31 +1459,53 @@ class Command(object):
         return project_file
 
     def filter_unused_ignore_reports(self, reports, compiled_lines_cache):
-        """Get the type checker reports of unused type: ignore comments that are worth showing.
+        """Get the type checker reports of unneeded type: ignore and pyright: ignore comments that are worth showing.
 
-        Coconut puts a type: ignore comment on every line that its source line compiles to, so
-        it's only unused if every one of those copies is unused, in which case we show it once.
-        Takes and returns (compiled path, compiled line index, report) triples."""
+        Coconut puts the comments on a line of Coconut code on every line that that line compiles to, so such a
+        comment is only unneeded if every one of those copies is, in which case we show it once. Coconut's generated
+        code also has such comments of its own, which aren't always needed, so reports of comments that aren't on
+        the line of Coconut code (including those in the header) aren't shown.
+        Takes and returns (compiled path, compiled line index, report) triples, where reports are MyPy's output
+        lines or Pyright's diagnostics."""
         from coconut.compiler.util import extract_line_num_from_comment
         shown = []
-        source_lines = []
-        reports_for_source_line = {}
+        groups = []
+        reports_for_group = {}
+        source_lines_cache = {}
         for compiled_path, line_ind, report in reports:
-            source_path, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
-            if coconut_ln is None:
+            comment_regex = unused_ignore_comment_regex(report.get("message", "") if isinstance(report, dict) else report)
+            source_path = self.dest_to_source.get(fixpath(compiled_path)) if compiled_path else None
+            if source_path is None:
+                # (not compiled Coconut code, so the comment is the user's)
                 shown.append(report)
-            else:
-                if (compiled_path, coconut_ln) not in reports_for_source_line:
-                    source_lines.append((compiled_path, coconut_ln))
-                reports_for_source_line.setdefault((compiled_path, coconut_ln), []).append(report)
-        for compiled_path, coconut_ln in source_lines:
-            source_line_reports = reports_for_source_line[compiled_path, coconut_ln]
-            num_type_ignores = sum(
+                continue
+            _, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
+            if coconut_ln is None:
+                # (a comment in the header)
+                continue
+            if source_path not in source_lines_cache:
+                try:
+                    with univ_open(source_path, "r") as source_file:
+                        source_lines_cache[source_path] = source_file.read().splitlines()
+                except IOError:
+                    source_lines_cache[source_path] = []
+            source_lines = source_lines_cache[source_path]
+            if not 0 < coconut_ln <= len(source_lines) or not comment_regex.search(source_lines[coconut_ln - 1]):
+                # (a comment of Coconut's own)
+                continue
+            group = (compiled_path, coconut_ln, comment_regex.pattern)
+            if group not in reports_for_group:
+                groups.append((group, comment_regex))
+            reports_for_group.setdefault(group, []).append(report)
+        for group, comment_regex in groups:
+            compiled_path, coconut_ln, _ = group
+            group_reports = reports_for_group[group]
+            num_comments = sum(
                 1 for line in compiled_lines_cache.get(compiled_path, ())
-                if extract_line_num_from_comment(line) == coconut_ln and type_ignore_comment_regex.search(line)
+                if extract_line_num_from_comment(line) == coconut_ln and comment_regex.search(line)
             )
-            if len(source_line_reports) >= num_type_ignores:
-                shown.append(source_line_reports[0])
+            if len(group_reports) >= num_comments:
+                shown.append(group_reports[0])
         return shown
 
     def coconut_location_for(self, compiled_path, line_ind, compiled_lines_cache):

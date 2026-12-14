@@ -146,7 +146,7 @@ def py36_spec_test(tco: bool) -> bool:
     class FlagMixin:
         def mixin(self) = "mixin"
     class FlagSub(FlagBase, FlagMixin, metaclass=ABCMeta, flag=True)
-    assert FlagSub.flag is True and FlagSub().mixin() == "mixin"  # type: ignore
+    assert FlagSub.flag is True and FlagSub().mixin() == "mixin"
     assert FlagSub.__bases__ == (FlagBase, FlagMixin) and type(FlagSub) is ABCMeta
 
     data D1[T](x: T, y: T)
@@ -269,7 +269,7 @@ def py37_spec_test() -> bool:
             cls.name = name
     class NamedMixin
     class Named(NamedMixin, *(NeedsName,), name="named")  # type: ignore
-    assert Named.name == "named" and Named.__bases__ == (NamedMixin, NeedsName)  # type: ignore
+    assert Named.name == "named" and Named.__bases__ == (NamedMixin, NeedsName)
     StarT = typing.TypeVar("StarT")
     class StarGeneric(*(typing.Generic[StarT],))  # type: ignore
     assert StarGeneric.__orig_bases__ == (typing.Generic[StarT],) and StarGeneric[int]  # type: ignore

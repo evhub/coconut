@@ -2017,7 +2017,7 @@ final_aim = (
     ..*> (*)
 )
 
-def gam_eps_rate(bitarr) = (  # pyright: ignore[reportArgumentType]
+def gam_eps_rate(bitarr) = (
     bitarr
     |*> zip
     |> map$(map$(int))
@@ -2388,7 +2388,7 @@ def tree_sum(t: BinTree[int]) -> int:
         case BinLeaf(v):
             return v
         case BinNode(l, r):
-            return tree_sum(l) + tree_sum(r)  # pyright: ignore[reportArgumentType]
+            return tree_sum(l) + tree_sum(r)
     raise TypeError(t)
 
 case data Token from object:
@@ -2414,7 +2414,7 @@ def leftmost(t: BinTree[int]) -> int:
         case BinNode(BinLeaf(v), _):
             return v
         case BinNode(BinNode(l, _), _):
-            return leftmost(l)  # pyright: ignore[reportArgumentType]
+            return leftmost(l)
     raise TypeError(t)
 
 def tree_shape(t: BinTree[int]) -> str:
@@ -2643,8 +2643,8 @@ def zero_or_other(x):
 def tree_depth_expr(t: BinTree[int]) -> int = match t:
     case BinLeaf(_): 1
     case BinNode(l, r):
-        left_depth = tree_depth_expr(l)  # pyright: ignore[reportArgumentType]
-        right_depth = tree_depth_expr(r)  # pyright: ignore[reportArgumentType]
+        left_depth = tree_depth_expr(l)
+        right_depth = tree_depth_expr(r)
         1 + max(left_depth, right_depth)
 
 def sign_expr(x: int) -> str:
