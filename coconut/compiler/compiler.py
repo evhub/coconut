@@ -751,9 +751,6 @@ class Compiler(Grammar, CompilerSettings):
 
     temp_var_counts = None
     operators = None
-    # the names that earlier parses whose state was kept defined at the top level, or anywhere, where the names
-    #  of each scope aren't known (see name_might_be_rebound)
-    kept_module_names = None
     # while compiling input for the interpreter, the names that its earlier input defined (see check_undefined_name)
     interpreter_names = None
 
@@ -829,8 +826,6 @@ class Compiler(Grammar, CompilerSettings):
         if self.operators is None or not keep_state:
             self.operators = []
             self.operator_repl_table = []
-        if self.kept_module_names is None or not keep_state:
-            self.kept_module_names = set()
         self.add_code_before = {}
         self.add_code_before_regexes = {}
         self.add_code_before_replacements = {}
@@ -2763,10 +2758,9 @@ class Compiler(Grammar, CompilerSettings):
                     try:
                         pre_procd = self.pre(inputstring, keep_state=keep_state, **preargs)
                         # handle module-level scope
-                        #  (where the interpreter, which keeps state, knows the names its earlier input defined)
-                        module_scope = self.get_empty_scope(inner=keep_state and self.interpreter_names is None)
                         with self.add_to_parsing_context({
-                            "scope": module_scope,
+                            # (where the interpreter, which keeps state, knows the names its earlier input defined)
+                            "scope": self.get_empty_scope(inner=keep_state and self.interpreter_names is None),
                         }):
                             if isinstance(parser, tuple):
                                 init_parser, line_parser = parser
@@ -2774,11 +2768,6 @@ class Compiler(Grammar, CompilerSettings):
                             else:
                                 parsed = parse(parser, pre_procd, inner=False)
                         out = self.post(parsed, keep_state=keep_state, **postargs)
-                        if keep_state:
-                            if module_scope["all_vars"] is not None:
-                                self.kept_module_names.update(module_scope["all_vars"])
-                            else:
-                                self.kept_module_names.update(name for name in self.name_info if self.name_is_assigned(name))
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -4084,59 +4073,6 @@ else:
         """Get the code for the closure dictionary that lazy annotations use to look up the given names."""
         return "{" + ", ".join('"' + name + '": lambda: ' + name for name in closure_names) + "}"
 
-    def name_is_assigned(self, name):
-        """Determine whether the code being compiled gives the given name a value anywhere, in any scope."""
-        info = self.name_info.get(name)
-        return info is not None and bool(info["imported"] or info["assigned"] - info["referenced"])
-
-    def name_might_be_rebound(self, name, scope):
-        """Determine whether the code being compiled might give the given built-in's name another meaning in the given
-        scope (by assigning to it, importing it, taking it as an argument, or defining a function or class with that name
-        there or in a scope around it), in which case the name can't be taken to mean the built-in."""
-        # (in earlier input to the interpreter)
-        if name in self.kept_module_names:
-            return True
-        in_scope = True
-        while scope is not None:
-            # (the names of each scope aren't known here (see get_empty_scope), so an assignment anywhere counts)
-            if scope["all_vars"] is None:
-                return self.name_is_assigned(name)
-            # (the names of a class around the scope aren't visible in it)
-            if name in scope["all_vars"] and (in_scope or not scope.get("is_class")):
-                return True
-            scope = scope["parent"]
-            in_scope = False
-        return False
-
-    def split_recursive_decorator(self, decorators, func_scope):
-        """Take the built-in @recursive decorator out of the given (compiled) decorators of a function with the given scope.
-        Returns (whether it was there, the other decorators, the lines to put before the function in its place).
-
-        Only a decorator that is exactly '@recursive' counts, and only where 'recursive' is the built-in, so that anything
-        that is valid Python keeps its meaning."""
-        if "recursive" not in decorators:
-            return False, decorators, ""
-        is_recursive = False
-        has_other_decorators = False
-        lines = []
-        for line in decorators.splitlines(True):
-            decorator = rem_comment(line).strip()
-            if decorator == "@recursive":
-                is_recursive = True
-                # (the line stays, for its line number and any comment on it)
-                line = line.replace("@recursive", "", 1)
-            elif decorator:
-                has_other_decorators = True
-            lines.append(line)
-        # (decorators are run in the scope that the function is defined in)
-        if not is_recursive or self.name_might_be_rebound("recursive", None if func_scope is None else func_scope["parent"]):
-            return False, decorators, ""
-        if has_other_decorators:
-            return True, "".join(lines), ""
-        # (with no decorators left, the lines that the decorators were on, and any blank and comment lines after them,
-        #  come before the function instead, which tail recursion elimination is only done on if it has no decorators)
-        return True, "", "".join(lines)
-
     def extending_addpattern_ln(self, original, loc, func_name):
         """Get the line number of an 'addpattern def' of func_name that comes after loc in the same block, if there is one."""
         for addpattern_loc in sorted(self.addpattern_def_locs.get(func_name, ())):
@@ -4168,7 +4104,7 @@ else:
             line_end = len(original)
         indentation = indentation_of(original[line_start:line_end])
         def_re = compile_regex(
-            r"(?:(?:async|match|addpattern|case|copyclosure|yield)[ \t]+)*def[ \t]+" + re.escape(name) + r"[ \t]*[(\[:]",
+            r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def[ \t]+" + re.escape(name) + r"[ \t]*[(\[:]",
         )
         for prev_start, prev_line in previous_lines(original, loc):
             prev_indentation = indentation_of(prev_line)
@@ -4272,17 +4208,17 @@ else:
         return shown_name
 
     def recursive_err(self, original, loc, no_tre_because=None, ln=None, message=None):
-        """Make the error for a @recursive function that tail recursion elimination can't be relied on for at all (which
+        """Make the error for a 'recursive def' function that tail recursion elimination can't be relied on for at all (which
         no_tre_because says why), which points at the given line if there is one and otherwise at the function's name."""
         if message is None:
-            message = "'@recursive' requires tail recursion elimination, which " + no_tre_because
+            message = "'recursive def' requires tail recursion elimination, which " + no_tre_because
         span = None if ln is None else self.original_line_span(original, ln)
         if span is None:
             span = self.funcdef_name_span(original, loc)
         return self.make_err(CoconutSyntaxError, self.unmangle_custom_ops(message), original, span[0], endpoint=span[1])
 
     def recursive_ref_err(self, original, loc, func_name, self_ref, self_ref_regex, where, ref_ind, num_refs, is_call, why_not):
-        """Make the error for a use that a @recursive function makes of itself (as self_ref) that wasn't turned into a
+        """Make the error for a use that a 'recursive def' function makes of itself (as self_ref) that wasn't turned into a
         loop iteration, which points at that use in the source.
 
         where is the line numbers of (the use if known, the last line before it, the first line after it), and why_not is
@@ -4290,7 +4226,7 @@ else:
         ("after", what stops TRE from being done after it, that thing's line number if known)."""
         reason, what, what_ln = why_not
         message = (
-            "'@recursive' requires all of the recursion of '{name}' to be turned into a loop, which is only done for tail calls of it,"
+            "'recursive def' requires all of the recursion of '{name}' to be turned into a loop, which is only done for tail calls of it,"
             + " as in 'return {self_ref}(...)', but "
         )
         if reason == "not tail":
@@ -4375,18 +4311,12 @@ else:
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions.
 
-        Also checks functions decorated with the built-in @recursive, which asserts that TRE is done on all of the
-        function's uses of itself (the decorator itself is compiled away, since it wouldn't do anything at runtime
-        and TRE isn't done on decorated functions)."""
+        Also checks 'recursive def' functions, which asserts that TRE is done on all of the function's uses of itself."""
         raw_lines = list(literal_lines(funcdef, True))
         def_stmt = raw_lines.pop(0)
         out = []
-        is_recursive, decorators, recursive_lines = self.split_recursive_decorator(decorators, func_scope)
         has_decorators = bool(decorators)
-        # (a function that has no decorators left starts at its def, as far as the code generated for it goes)
-        if is_recursive and not decorators:
-            loc = self.funcdef_decorators_regex.match(original, loc).end()
-        # (why TRE can't be done on the function at all, for @recursive to report, and where to point when reporting it)
+        # (why TRE can't be done on the function at all, for 'recursive def' to report, and where to point when reporting it)
         no_tre_because = None
         no_tre_ln = None
         if decorators:
@@ -4405,6 +4335,7 @@ else:
         addpattern = False
         copyclosure = False
         typed_case_def = False
+        is_recursive = False
         match_signature = None
         done = False
         while not done:
@@ -4418,6 +4349,9 @@ else:
             elif def_stmt.startswith("copyclosure "):
                 def_stmt = assert_remove_prefix(def_stmt, "copyclosure ")
                 copyclosure = True
+            elif def_stmt.startswith("recursive "):
+                def_stmt = assert_remove_prefix(def_stmt, "recursive ")
+                is_recursive = True
             elif def_stmt.startswith("case "):
                 def_stmt = assert_remove_prefix(def_stmt, "case ")
                 case_def_ref, def_stmt = def_stmt.split(unwrapper, 1)
@@ -4650,7 +4584,7 @@ if False:
                     elif undotted_name is None:
                         no_tre_because = "isn't done on methods without a first positional argument to call themselves on"
 
-            # check that TRE can be done on @recursive functions
+            # check that TRE can be done on 'recursive def' functions
             if is_recursive:
                 if no_tre_because is None:
                     if is_gen:
@@ -4684,7 +4618,7 @@ if False:
                     raise self.recursive_err(
                         original,
                         loc,
-                        message="'@recursive' function '{name}' also uses '{name}' as the name of one of its own arguments or variables, so '{name}' inside of it doesn't have to be the function".format(name=func_name),
+                        message="'recursive def' function '{name}' also uses '{name}' as the name of one of its own arguments or variables, so '{name}' inside of it doesn't have to be the function".format(name=func_name),
                     )
                 # (leaving out the prefix of a string, as in 'f"..."' in a function named 'f', and looking up an attribute
                 #  of the function, as in 'f.calls += 1', which doesn't call it, unless that's how it's called)
@@ -4725,7 +4659,7 @@ if False:
             if gen_returns_value:
                 decorators += "@_coconut_returning_gen\n"
 
-            # check that TRE was done on every use that a @recursive function makes of itself
+            # check that TRE was done on every use that a 'recursive def' function makes of itself
             if is_recursive:
                 self_ref = func_name if tre_self_name is None else tre_self_name + "." + func_name
                 for ref in self_refs:
@@ -4733,14 +4667,14 @@ if False:
                         raise self.recursive_ref_err(original, loc, func_name, self_ref, self_ref_regex, *ref)
                 if not self_refs:
                     if tre_self_name is None:
-                        message = "'@recursive' function '{name}' never calls itself, so it has no recursion to turn into a loop (remove '@recursive')"
+                        message = "'recursive def' function '{name}' never calls itself, so it has no recursion to turn into a loop (remove 'recursive')"
                     else:
                         message = (
-                            "'@recursive' method '{name}' never calls itself on its first argument, as in 'return {self_ref}(...)', which is"
+                            "'recursive def' method '{name}' never calls itself on its first argument, as in 'return {self_ref}(...)', which is"
                             + " the only recursion of a method that is turned into a loop"
                         )
                     raise self.recursive_err(original, loc, message=message.format(name=func_name, self_ref=self_ref))
-                internal_assert(tre, "failed to do TRE on @recursive function", func_name)
+                internal_assert(tre, "failed to do TRE on 'recursive def' function", func_name)
 
             if tre:
                 # build mock to handle arg rebinding
@@ -5064,7 +4998,7 @@ if TYPE_CHECKING:
             if not out[-1].endswith("\n"):
                 out.append("\n")
             out.append(lazy_annotate_stmt)
-        return recursive_lines + "".join(out)
+        return "".join(out)
 
     def modify_add_code_before(self, add_code_before_names, code_modifier):
         """Apply code_modifier to all the code corresponding to add_code_before_names."""
@@ -9525,7 +9459,7 @@ def {builder_name}({builder_params}):
             def_annotations = self.def_lazy_annotations(next(literal_lines(funcdef, True), ""))
             if def_annotations is not None:
                 self.mark_class_lazy_annotations(self.annotation_closure_names(def_annotations), in_function=annotation_scope[1])
-        # (the function's own scope, which is inside the scope that its decorators are run in; see split_recursive_decorator)
+        # (the function's own scope, which is inside the scope that its decorators are run in)
         func_scope = self.current_parsing_context("scope")
         return funcwrapper + self.add_ref("func", (original, loc, decorators, funcdef, is_async, self.in_method, is_stmt_lambda, annotation_scope, func_scope)) + "\n"
 
@@ -10697,7 +10631,7 @@ if False:
                 )
             else:
                 # new keywords here must be replicated in def_regex and addpattern_def_regex and handled in proc_funcdef
-                internal_assert(kwd in ("addpattern", "copyclosure"), "unknown deferred funcdef keyword", kwd)
+                internal_assert(kwd in ("addpattern", "copyclosure", "recursive"), "unknown deferred funcdef keyword", kwd)
                 funcdef = kwd + " " + funcdef
         return funcdef
 
@@ -11236,7 +11170,7 @@ else:
         try:
             # handles support for class type variables and opens a new scope
             with self.scope_manage():
-                # (a class's names aren't visible in the functions defined in it; see name_might_be_rebound)
+                # (a class's names aren't visible in the functions defined in it; see is_imported_module)
                 self.current_parsing_context("scope")["is_class"] = True
                 with self.add_to_parsing_context({"expr_scope": "class"}):
                     yield
@@ -11939,6 +11873,9 @@ else:
             message = "found undefined custom operator '{op}' (define it after declaring it, as in '({op}) = ...' or 'def a {op} b = ...')".format(
                 op=self.unmangle_custom_ops(name),
             )
+        # 'recursive' as a decorator, rather than the keyword that goes before 'def'
+        if name == "recursive" and original[:loc].rstrip(" \t").endswith("@"):
+            message = "found undefined name 'recursive' ('recursive' isn't a decorator, but a keyword that goes before 'def', as in 'recursive def f(...)')"
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', is an assignment to an item of a
         #  variable named 'match' instead, since anything that's valid Python keeps its Python meaning; ':match'
         #  always means the keyword
@@ -12093,7 +12030,7 @@ else:
     def previous_def_line(self, original, loc, name):
         """Get (start index, line) for the last line before loc that starts with a 'def' of name, or None."""
         def_re = re.compile(
-            r"(?:(?:async|match|addpattern|copyclosure|case)[ \t]+)*def[ \t]+" + re.escape(name) + r"[ \t]*[(\[]",
+            r"(?:(?:async|match|addpattern|copyclosure|recursive|case)[ \t]+)*def[ \t]+" + re.escape(name) + r"[ \t]*[(\[]",
             re.U,
         )
         for prev_start, prev_line in previous_lines(original, loc):
@@ -12170,7 +12107,7 @@ else:
             return
         prev_start, prev_line = prev_stmt
         prev_match = re.match(
-            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure)[ \t]+)*)def" + name_regex + r"[ \t]*([(\[].*)",
+            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def" + name_regex + r"[ \t]*([(\[].*)",
             strip_comment(strip_line(prev_line)),
             re.U,
         )

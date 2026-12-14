@@ -29,7 +29,7 @@ DOCS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "do
 
 # Coconut keywords beyond Python's (soft keywords are only keywords in certain positions)
 COCONUT_KEYWORDS = (
-    "data", "match", "matches", "case", "cases", "where", "addpattern", "copyclosure", "operator", "then",
+    "data", "match", "matches", "case", "cases", "where", "addpattern", "copyclosure", "recursive", "operator", "then",
     "async", "await", "type", "λ",
 )
 
@@ -130,8 +130,8 @@ def keyword_entry(line, start, end):
     next_word = re.match(r"\s*(\w+)", after)
     next_word = next_word.group(1) if next_word else None
     docs = all_docs()
-    statement_start = before == "" or before.endswith(":") or re.match(r"^(@.*|async|match|case|addpattern|copyclosure)$", before)
-    if word in ("match", "case", "addpattern", "copyclosure", "yield") and next_word == "def":
+    statement_start = before == "" or before.endswith(":") or re.match(r"^(@.*|async|match|case|addpattern|copyclosure|recursive)$", before)
+    if word in ("match", "case", "addpattern", "copyclosure", "recursive", "yield") and next_word == "def":
         return word + " def"
     if word == "def":
         prev = re.search(r"(\w+)\s*$", before)

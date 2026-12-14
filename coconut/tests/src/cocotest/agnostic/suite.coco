@@ -775,11 +775,9 @@ def suite_test_part_3() -> bool:
     assert rec_nested(2)(20000) == 40000
     assert rec_nested(2).__name__ == "loop" and rec_nested(2).__doc__ == "Add up n steps."
     assert rec_copyclosure(3)(20000) == 60000
-    # at runtime, recursive just returns what it's given
-    assert recursive(ident) is ident
-    assert pickle_round_trip(recursive) is recursive
-    assert recursive.__doc__ is not None and "tail recursion elimination" in recursive.__doc__
-    assert rec_dynamic is rec_not_tail and rec_dynamic(10) == 10
+    assert rec_copyclosure_(3)(20000) == 60000
+    assert rec_match_(20000) == 20000 and rec_case_(20000) == 200010000
+    assert rec_name() == 2 == rec_name(recursive=1)
     assert methtest3.sum_to(methtest3_sub(), 10) == ("sub", 9, 10)
     assert reqs(lazy_client)$[:10] |> list == range(10) |> list == reqs(lazy_client_)$[:10] |> list
     class T(clsA, clsB, *(clsC, clsD), metaclass=Meta, e=5)  # type: ignore

@@ -2781,14 +2781,6 @@ class recursive_generator(_coconut_base_callable):
         return "recursive_generator(%r)" % (self.func,)
     def __reduce__(self):
         return _coconut_name_to_pickle_by(self) or (self.__class__, (self.func,)){COMMENT.pickle_by_name_since_func_has_the_same_name_as_this}
-def recursive(func):
-    """Decorator that asserts that tail recursion elimination turns all of a function's recursion into a loop.
-
-    The check is done at compile time: a function definition decorated with exactly '@recursive' is only
-    compiled if every use that the function makes of itself is a tail call that is turned into a loop
-    iteration, so that it can't run into Python's recursion limit. Nothing is left of the decorator in
-    the compiled code, and calling recursive(func) yourself just returns func."""
-    return func
 _coconut_function_match_error_ns = _coconut_sys.__dict__.setdefault("_coconut_function_match_error_ns", _coconut.threading.local()){COMMENT.shared_by_every_copy_of_the_header_so_that_patterns_compiled_separately_eg_in_a_library_and_in_the_repl_can_be_combined}
 def _coconut_get_function_match_error():
     """Get the MatchError for a pattern-matching function to raise if its arguments don't match.

@@ -109,7 +109,7 @@ operand_keyword_before_colon_re = re.compile(
 # the start of a function or data definition's parameters, up to its '('
 def_header_re = re.compile(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", re.U)
 # the header of an assignment function, as in 'def f(n) =' (with its body on the lines after it)
-assign_def_header_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|yield)[ \t]+)*def[ \t]+([^\W\d]\w*)[^\n]*[^=<>!:]=\Z", re.U)
+assign_def_header_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*def[ \t]+([^\W\d]\w*)[^\n]*[^=<>!:]=\Z", re.U)
 
 no_operand_re = re.compile(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
 
@@ -121,7 +121,7 @@ statement_keywords = (
 )
 min_keyword_similarity = 0.75
 # Coconut's other words that can start statements, which aren't misspellings of the above
-other_statement_words = ("final", "lazy", "type", "addpattern", "copyclosure", "cases")
+other_statement_words = ("final", "lazy", "type", "addpattern", "copyclosure", "recursive", "cases")
 
 # the 'for ... in ...' of a comprehension
 comprehension_for_re = re.compile(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b", re.U)
@@ -176,12 +176,12 @@ prefix_position_re = re.compile(r"(?:[=(\[{,:]|(?:^|[^\w])(?:if|elif|while|and|o
 # the keywords that start blocks
 block_keywords = (
     "if", "elif", "else", "while", "for", "def", "class", "with", "try", "except", "finally",
-    "match", "case", "cases", "data", "where", "addpattern", "copyclosure", "yield",
+    "match", "case", "cases", "data", "where", "addpattern", "copyclosure", "recursive", "yield",
 )
 block_keyword_re = re.compile(r"(?:async[ \t]+)?(" + "|".join(block_keywords) + r")\b")
 
 # block keywords that can start a line that doesn't end in ':' (e.g. data Point(x, y), case def f(0) = 1)
-colonless_block_keywords = ("data", "match", "case", "yield", "addpattern", "copyclosure")
+colonless_block_keywords = ("data", "match", "case", "yield", "addpattern", "copyclosure", "recursive")
 
 # what each block that has to come right after another block needs to come after
 follow_block_needs = {
@@ -193,7 +193,7 @@ follow_block_needs = {
 follow_block_re = re.compile(r"(" + "|".join(follow_block_needs) + r")\b")
 
 # the first line of a definition that is a block, as in 'def g(y):', 'match def g(y):', 'async def g(y):', or 'class A:'
-final_definition_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|yield|case)[ \t]+)*(def|data|class)[ \t]+([^\W\d]\w*)", re.U)
+final_definition_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*(def|data|class)[ \t]+([^\W\d]\w*)", re.U)
 
 # the first line of a match expression (the processed '<lhs> = match <value>:', 'return match <value>:',
 #  or 'def f(...) = match <value>:'), and where its 'else' goes
@@ -282,7 +282,7 @@ missing_data_re = re.compile(
 
 # the start of a named function definition (for 'def f(x) => ...')
 named_funcdef_start_re = re.compile(
-    r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
+    r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|recursive)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
     re.U,
 )
 
@@ -439,7 +439,7 @@ def enclosing_header(original, loc):
 data_header_re = re.compile(r"(?:match[ \t]+)?data[ \t]+([^\W\d]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(", re.U)
 # the header of a method, as in 'def norm(self) =', with its first parameter
 method_header_re = re.compile(
-    r"(?:(?:async|match|addpattern|copyclosure|yield|case)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\][ \t]*)?\([ \t\x0c]*([^\W\d]\w*)",
+    r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\][ \t]*)?\([ \t\x0c]*([^\W\d]\w*)",
     re.U,
 )
 
@@ -601,7 +601,7 @@ def is_param_list(original, open_index):
         return True
     if re.search(r"(?:^|[\n" + indent_chars + r"])[ \t]*type[ \t]*\Z", original[:open_index]):
         header = enclosing_header(original, open_index)
-        return header is not None and re.match(r"(?:(?:async|addpattern|copyclosure)[ \t]+)*case[ \t]+def\b", strip_line(header[1])) is not None
+        return header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|recursive)[ \t]+)*case[ \t]+def\b", strip_line(header[1])) is not None
     return False
 
 
@@ -612,7 +612,7 @@ def is_match_header(line):
         block_keyword_of(line) == "match"
         and stripped.endswith(":")
         # (not 'match def f(...):' or Coconut's 'match pattern in value:', whose blocks are normal blocks)
-        and not re.match(r"match[ \t]+(?:def|addpattern|yield|copyclosure|data|class|async)\b", stripped)
+        and not re.match(r"match[ \t]+(?:def|addpattern|yield|copyclosure|recursive|data|class|async)\b", stripped)
         and not re.search(r"[^\w.]in\b", top_level_text(stripped), re.U)
     )
 
@@ -919,7 +919,7 @@ def missing_case_data_message(original, endpoint):
 def in_case_def(original, loc):
     """Whether loc is in the block of cases of a 'case def'."""
     header = enclosing_header(original, loc)
-    return header is not None and bool(re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])))
+    return header is not None and bool(re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])))
 
 
 def block_keyword_of(line):
@@ -1054,7 +1054,7 @@ def unknown_op_message(original, endpoint):
     # (in an operator function definition, as in 'def (x) +++ (y) = ...', a run is one operator, even if it could be
     #  several, like '+' and unary '+'s)
     in_op_def = re.match(
-        r"(?:(?:async|match|addpattern|case|copyclosure)[ \t]+)*def[ \t]+(?:\([^()]*\)|[^\W\d]\w*)[ \t]*\Z",
+        r"(?:(?:async|match|addpattern|case|copyclosure|recursive)[ \t]+)*def[ \t]+(?:\([^()]*\)|[^\W\d]\w*)[ \t]*\Z",
         strip_line(original[line_bounds(original, run_start)[0]:run_start]),
         re.U,
     )
@@ -1108,7 +1108,7 @@ def is_dict_item(item):
 
 # words that can come right before an expression without being the function in implicit function application
 juxtaposed_exclude_words = hard_keywords + (
-    "True", "False", "None", "match", "case", "data", "where", "operator", "addpattern", "copyclosure", "type", "print",
+    "True", "False", "None", "match", "case", "data", "where", "operator", "addpattern", "copyclosure", "recursive", "type", "print",
 )
 
 # what to call a bracketed expression by the bracket it starts with
@@ -1558,7 +1558,7 @@ def annotated_pattern_param_message(original, endpoint):
         return None
     before_params = strip_line(original[line_start:open_index])
     def_match = re.match(
-        r"((?:(?:async|match|addpattern|copyclosure|yield|case)[ \t]+)*)def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[[^\[\]]*\][ \t]*)?\Z",
+        r"((?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*)def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[[^\[\]]*\][ \t]*)?\Z",
         before_params,
         re.U,
     )
@@ -2215,7 +2215,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if case_match:
         pattern = case_match.group(1)
         typed_match = re.match(r"([^\W\d][\w.]*)[ \t]+([^\W\d]\w*)[ \t]*\Z", pattern, re.U)
-        soft_keywords = ("data", "match", "case", "type", "addpattern", "copyclosure", "operator", "where", "async", "is", "as", "in")
+        soft_keywords = ("data", "match", "case", "type", "addpattern", "copyclosure", "recursive", "operator", "where", "async", "is", "as", "in")
         if typed_match and not any(word in hard_keywords + soft_keywords for word in typed_match.groups()):
             cls, name = typed_match.groups()
             instance_pattern = class_instance_pattern(cls, name)
@@ -2490,9 +2490,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if attr_assign_match and line_loc_of(original, endpoint) is not None:
         attr = "." + attr_assign_match.group(1)
         header = enclosing_header(original, endpoint)
-        while header is not None and not re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def\b", strip_line(header[1])):
+        while header is not None and not re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*def\b", strip_line(header[1])):
             header = enclosing_header(original, header[0])
-        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*\([ \t]*self\b", strip_line(header[1]), re.U):
+        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*\([ \t]*self\b", strip_line(header[1]), re.U):
             return ("expected an object before '" + attr + "' (as in 'self" + attr + "')", line_loc_of(original, endpoint), (attr, "self" + attr))
         return ("expected an object before '" + attr + "' (to set an attribute, use 'obj" + attr + " = ...')", line_loc_of(original, endpoint))
 
@@ -2563,7 +2563,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     #  (unless what's in the parentheses is an operator, as in 'def (<+>) = ...' or, in a class, 'def (+):', which
     #  is an operator function definition without its parameters; a declared custom operator is its function's name)
     op_def_match = re.match(
-        r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*(def[ \t]*\([ \t]*(?:[^\s\w()\[\]{},:;'\"`#\\]+|" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\))[ \t]*(=(?![=>])|:|->)",
+        r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*(def[ \t]*\([ \t]*(?:[^\s\w()\[\]{},:;'\"`#\\]+|" + custom_op_var + r"(?:_U[0-9a-f]+)+)[ \t]*\))[ \t]*(=(?![=>])|:|->)",
         stripped_line,
         re.U,
     )
@@ -2571,8 +2571,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         example = op_def_match.group(1) + "(...)" + (" = ..." if op_def_match.group(2) == "=" else ":")
         return ("expected parameters after the operator function (as in '" + example + "')", False)
     if (
-        re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
-        or re.match(r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]*[\[:]", stripped_line)
+        re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*def[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:=(?![=>])|:|->)", stripped_line)
+        or re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*def[ \t]*[\[:]", stripped_line)
         or re.match(r"case[ \t]+def[ \t]*:", stripped_line)
     ):
         return ("expected a function name after 'def'", False)
@@ -2583,7 +2583,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # a function definition with two names, as in 'def int add(x, y):', with a C-style return type before the name
     two_names_match = re.match(
-        r"(?:(?:async|addpattern|copyclosure|match|yield)[ \t]+)*def[ \t]+([^\W\d][\w.]*(?:\[[^\[\]]*\])?)[ \t]+([^\W\d]\w*)[ \t]*[(\[]",
+        r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*def[ \t]+([^\W\d][\w.]*(?:\[[^\[\]]*\])?)[ \t]+([^\W\d]\w*)[ \t]*[(\[]",
         stripped_line,
         re.U,
     )
@@ -2597,13 +2597,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("expected '(' after the function's name '" + type_or_name + "'", type_loc)
 
     # a 'case def' or 'case data' without ':' after its name, as in 'case def f' followed by its cases
-    case_def_match = re.match(r"((?:(?:async|addpattern|copyclosure)[ \t]+)*case[ \t]+(?:def|data)[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", strip_comment(stripped_line), re.U)
+    case_def_match = re.match(r"((?:(?:async|addpattern|copyclosure|recursive)[ \t]+)*case[ \t]+(?:def|data)[ \t]+[^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", strip_comment(stripped_line), re.U)
     if case_def_match:
         case_def_header = case_def_match.group(1)
         return ("expected ':' after '" + case_def_header + "'", line_start + full_line.index(case_def_header) + len(case_def_header), (case_def_header, case_def_header + ":"))
 
     # 'def' without parameters, as in 'def f = 1'
-    name_match = re.match(r"((?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", line_before, re.U)
+    name_match = re.match(r"((?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*def[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?)[ \t]*\Z", line_before, re.U)
     if name_match and re.match(r"=(?![=>])|:", stripped_after):
         #  (or, if its block is made of 'case' and 'type' lines, 'case' before the 'def', as in 'def f:' followed by
         #   'case(0) = 1')
@@ -2635,7 +2635,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # parameters with no '=' or ':' after them, as in 'def f(x) (x, x)' or 'def -self ...'
     if (
-        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+" + def_signature + r"[ \t]+\Z", line_before, re.U)
+        re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*def[ \t]+" + def_signature + r"[ \t]+\Z", line_before, re.U)
         and re.match(r"[^\s=:{]", stripped_after)
         and not stripped_after.startswith("->")
     ):
@@ -2643,7 +2643,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # a return type annotation with no '=' or ':' after it, as in 'def f(x) -> int ...'
     if (
-        re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+" + def_signature + r"[ \t]*->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]+\Z", line_before, re.U)
+        re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*def[ \t]+" + def_signature + r"[ \t]*->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?[ \t]+\Z", line_before, re.U)
         and re.match(r"\.\.\.|[^\s=:{\[.]", stripped_after)
     ):
         return ("expected '=' or ':' after the return type annotation", len(stripped_before))
@@ -2697,7 +2697,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         line_indent_width = indentation_of(full_line)
         for _, header_line in previous_lines(original, endpoint):
             if indentation_of(header_line) < line_indent_width:
-                if re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header_line)):
+                if re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*case[ \t]+def\b", strip_line(header_line)):
                     return ("expected '=' or ':' after the case's patterns", len(stripped_before))
                 break
 
@@ -2716,7 +2716,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     case_patterns_match = re.match(r"\((?:[^()]|\([^()]*\))*\)(?=[ \t]*(?:=(?![=>])|:))", stripped_after)
     if not line_before.strip() and case_patterns_match:
         header = enclosing_header(original, endpoint)
-        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
+        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
             case_patterns = case_patterns_match.group(0)
             return ("expected 'case' before the case's patterns (as in 'case(...) = ...')", len(original) - len(stripped_after), (case_patterns, "case" + case_patterns))
 
@@ -2760,7 +2760,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # a 'case def' case without its patterns, as in 'case = []' under 'case def f:'
     if re.match(r"case[ \t]*\Z", line_before) and re.match(r"(?:=(?![=>])|:(?!=))", stripped_after):
         header = enclosing_header(original, endpoint)
-        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
+        if header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
             return ("expected the case's patterns after 'case' (as in 'case(...) = ...')", len(stripped_before))
 
     # a 'case' block of 'case def' cases without its 'def', as in 'case f:' followed by 'case(0) = 1'
@@ -2881,7 +2881,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"type[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]+\Z", line_before):
         return_type_match = re.match(r"([^\W\d][\w.]*)[ \t]*(?:\[[^\]\n]*\])?[ \t]*(?:\n|\Z)", stripped_after, re.U)
         header = enclosing_header(original, endpoint)
-        if return_type_match and header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
+        if return_type_match and header is not None and re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])):
             return_type = return_type_match.group(1)
             return ("expected '->' before the return type annotation", len(original) - len(stripped_after), (return_type, "-> " + return_type))
 
@@ -2892,7 +2892,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # type parameters without ',' or ':' between them, as in 'def f[T U]' or 'class A[T int]', or with nothing after
     #  a ':', as in 'class A[T: ]'
-    type_params_re = r"(?:(?:async|addpattern|copyclosure|match|case)[ \t]+)*(?:def|class|data|type)[ \t]+[^\W\d][\w.]*[ \t]*\[(?:[^\[\]]*,)?[ \t]*(\*{0,2})([^\W\d]\w*)"
+    type_params_re = r"(?:(?:async|addpattern|copyclosure|recursive|match|case)[ \t]+)*(?:def|class|data|type)[ \t]+[^\W\d][\w.]*[ \t]*\[(?:[^\[\]]*,)?[ \t]*(\*{0,2})([^\W\d]\w*)"
     type_param_match = re.match(type_params_re + r"[ \t]+\Z", line_before, re.U)
     second_match = re.match(r"[^\W\d][\w.]*", stripped_after, re.U)
     if type_param_match and second_match:
@@ -2956,14 +2956,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"(?:lazy[ \t]+)?from[ \t]+\.*[\w.]*[ \t]+\Z", line_before, re.U) and re.match(r"(?!import\b)[^\W\d]", stripped_after, re.U):
         return ("expected 'import' after the module in 'from ... import ...'", len(original) - len(stripped_after))
 
-    # 'addpattern' or 'copyclosure' without 'def', as in 'addpattern f(0) = 1'
-    kwd_match = re.match(r"(addpattern|copyclosure)[ \t]+(?!(?:async|def|match|case|addpattern|copyclosure)\b)[^\W\d]\w*[ \t]*[(=]", strip_line(full_line), re.U)
+    # 'addpattern', 'copyclosure', or 'recursive' without 'def', as in 'addpattern f(0) = 1'
+    kwd_match = re.match(r"(addpattern|copyclosure|recursive)[ \t]+(?!(?:async|def|match|case|addpattern|copyclosure|recursive)\b)[^\W\d]\w*[ \t]*[(=]", strip_line(full_line), re.U)
     if kwd_match:
         kwd = kwd_match.group(1)
         return ("expected 'def' after '" + kwd + "' (as in '" + kwd + " def f(...) = ...')", False, (kwd, kwd + " def"))
 
     # 'async' before something it can't go before, as in 'async x = 1'
-    if re.match(r"async[ \t]*\Z", line_before) and not re.match(r"(?:def|for|with|match|addpattern|copyclosure|case)\b|=(?!=)", stripped_after):
+    if re.match(r"async[ \t]*\Z", line_before) and not re.match(r"(?:def|for|with|match|addpattern|copyclosure|recursive|case)\b|=(?!=)", stripped_after):
         return ("'async' has to come right before 'def', 'for', or 'with'", False)
 
     # 'global' or 'nonlocal' without any names
@@ -3543,7 +3543,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             #  'def f(x) -> int x + 1', is more likely missing its '=')
             if block_kwd == "def":
                 sig_match = re.match(
-                    r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+" + def_signature
+                    r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*def[ \t]+" + def_signature
                     + r"([ \t]*->[ \t]*[^\W\d][\w.]*(?:\[[^\]]*\])?)?[ \t]+(?!->)(?=[^\s=:{])",
                     stripped_line,
                     re.U,
@@ -3561,12 +3561,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     arrow = stripped_line[len(stripped_line[:arrow_index].rstrip(" \t")):arrow_index + 2]
                     return ("use ':' instead of '->' after a case pattern ('case <pattern>: <result>')", arrow_loc, (arrow, ":"))
             # (a 'def' or 'class' with nothing after it, which needs a name, not a ':')
-            bare_kwd_match = re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*(def|class)[ \t]*\Z", stripped_line)
+            bare_kwd_match = re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*(def|class)[ \t]*\Z", stripped_line)
             if bare_kwd_match:
                 kind = "function" if bare_kwd_match.group(1) == "def" else "class"
                 return ("expected a " + kind + " name after '" + bare_kwd_match.group(1) + "'", False)
             # (a 'def' with a name but no parameters, which needs them, not a ':')
-            bare_name_match = re.match(r"(?:(?:async|addpattern|copyclosure|match)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\Z", stripped_line, re.U)
+            bare_name_match = re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\Z", stripped_line, re.U)
             if bare_name_match:
                 return ("expected parameters after the function name (as in 'def " + bare_name_match.group(1) + "():')", False)
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
@@ -3621,8 +3621,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             if opens_block and openindent not in line_indent:
                 if re.search(r"\bwhere[ \t]*:\Z", prev_stripped):
                     prev_kwd = "where"
-                # (where 'yield def', 'addpattern def', and 'copyclosure def' start function definitions)
-                elif prev_kwd in ("yield", "addpattern", "copyclosure") and re.search(r"(?:^|[ \t])def\b", prev_stripped):
+                # (where 'yield def', 'addpattern def', 'copyclosure def', and 'recursive def' start function definitions)
+                elif prev_kwd in ("yield", "addpattern", "copyclosure", "recursive") and re.search(r"(?:^|[ \t])def\b", prev_stripped):
                     prev_kwd = "def"
                 return (
                     "expected {an_expr}an indented block after {what}line {ln}".format(
@@ -3766,7 +3766,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if True:
         prev = next(previous_lines(original, endpoint), None)
         if prev is not None and strip_line(prev[1]).startswith("@") and not re.match(
-            r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|yield)[ \t]+)*def\b|class\b|(?:(?:match|case)[ \t]+)?data\b)",
+            r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def\b|class\b|(?:(?:match|case)[ \t]+)?data\b)",
             strip_line(full_line) if line_end > endpoint else "",
         ):
             prev_start, prev_line = prev

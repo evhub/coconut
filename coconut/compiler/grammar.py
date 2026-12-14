@@ -3170,7 +3170,7 @@ class Grammar(object):
         # (but not 'match def f(...):' and the like, whose blocks are normal blocks)
         final_match_expr_shape = (
             keyword("match")
-            + ~regex_item(r"(?:def|addpattern|yield|copyclosure|data|class|async)\b")
+            + ~regex_item(r"(?:def|addpattern|yield|copyclosure|recursive|data|class|async)\b")
             + LastIndentedBlock()
         )
         math_funcdef_body = condense(
@@ -3273,12 +3273,14 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
             )
         ) + (funcdef | math_funcdef)
         keyword_match_funcdef = Group(
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 keyword("match").suppress(),
                 # addpattern is detected later
                 keyword("addpattern"),
@@ -3288,6 +3290,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 required=(keyword("case").suppress(),),
             )
         ) + base_case_funcdef
@@ -3330,6 +3333,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 required=(keyword("async").suppress(),),
             )
         ) + (funcdef | math_funcdef)
@@ -3337,6 +3341,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 keyword("match").suppress(),
                 # addpattern is detected later
                 keyword("addpattern"),
@@ -3347,6 +3352,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 required=(
                     keyword("async").suppress(),
                     keyword("case").suppress(),
@@ -3662,9 +3668,9 @@ class Grammar(object):
         # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]'
         left_arrow_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 
-        def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
+        def_regex = compile_regex(r"((async|addpattern|copyclosure|recursive)\s+)*def\b")
         # (a pattern-matching function's signature comes right before its def; see Compiler.name_match_funcdef_handle)
-        addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*(?:matchsig\s+\d+" + unwrapper + r")?def\s+([\w.]+)")
+        addpattern_def_regex = compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:matchsig\s+\d+" + unwrapper + r")?def\s+([\w.]+)")
 
         yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
         async_generator_yield_from_regex = compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
@@ -3697,7 +3703,7 @@ class Grammar(object):
         funcdef_decorators_regex = compile_regex(r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*")
         funcdef_start_regex = compile_regex(
             funcdef_decorators_regex.pattern
-            + r"(?:(?:match|async|copyclosure|addpattern|yield|case)[^\S\n]+)*"
+            + r"(?:(?:match|async|copyclosure|recursive|addpattern|yield|case)[^\S\n]+)*"
             + r"def\b",
         )
         funcdef_name_regex = compile_regex(
@@ -3845,7 +3851,7 @@ class Grammar(object):
         from_import_line_regex = compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
         # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
         addpattern_def_name_prefix_regex = compile_regex(
-            r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
+            r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
             re.U,
         )
         # (what comes after the first name of a dotted name, as in 'def obj.method(...)')
@@ -3867,7 +3873,7 @@ class Grammar(object):
         # (matched right after a name to tell whether it's the target of an assignment expression)
         namedexpr_op_regex = compile_regex(r"[ \t]*:=")
         # (the headers of blocks with their own scope)
-        scope_header_regex = compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|yield)[ \t]+)*(?:def|class|data)\b")
+        scope_header_regex = compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
         type_checking_false_regex = compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;])", re.M)
         # (matches up to the name being imported, from the start of a from typing import statement)
         typing_import_regex = compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")

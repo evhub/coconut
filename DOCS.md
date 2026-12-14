@@ -1335,7 +1335,7 @@ def (<op>)(x, y): ...
 from module import name as (<op>)
 ```
 
-The `def (<op>)(<params>)` form defines the operator's function like any other function, with the [operator function](#operator-functions) `(<op>)` for its name. It takes everything that a function definition with a normal name takes: an ordinary parameter list (with defaults, `*args`, `**kwargs`, and type annotations), a return type, [type parameters](#type-parameter-syntax) (as in `def (<op>)[T](x: T, y: T) -> T:`), decorators, an `=` for an [assignment function](#assignment-functions), and the `match`, `addpattern`, `async`, `yield`, and `copyclosure` keywords, as well as `case def (<op>):` for a [`case` function](#case-functions). Only a custom operator that has already been declared can be defined this way (and, in a class body, [Python's own operators](#defining-python-operators)); Coconut's other operator functions, such as `(|>)`, can't be redefined.
+The `def (<op>)(<params>)` form defines the operator's function like any other function, with the [operator function](#operator-functions) `(<op>)` for its name. It takes everything that a function definition with a normal name takes: an ordinary parameter list (with defaults, `*args`, `**kwargs`, and type annotations), a return type, [type parameters](#type-parameter-syntax) (as in `def (<op>)[T](x: T, y: T) -> T:`), decorators, an `=` for an [assignment function](#assignment-functions), and the `match`, `addpattern`, `async`, `yield`, `copyclosure`, and [`recursive`](#recursive-functions) keywords, as well as `case def (<op>):` for a [`case` function](#case-functions). Only a custom operator that has already been declared can be defined this way (and, in a class body, [Python's own operators](#defining-python-operators)); Coconut's other operator functions, such as `(|>)`, can't be redefined.
 
 And some example syntaxes for using custom operators:
 ```
@@ -3500,7 +3500,7 @@ The call can also be written as a [pipe](#pipes) or an [infix call](#infix-funct
 
 Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern).
 
-Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. Tail recursion elimination isn't done on decorated functions or methods (other than with [`@recursive`](#checking-for-tail-recursion-elimination-with-recursive), which is compiled away and makes it a compile error for any of a function's recursion not to be turned into a loop).
+Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. Tail recursion elimination isn't done on decorated functions or methods.
 
 ##### Example
 
@@ -3540,35 +3540,7 @@ This is because tail recursion elimination is usually faster than doing nothing,
 Tail recursion elimination results in a big performance win because Python has a fairly large function call overhead. By unwinding a recursive function, far fewer function calls need to be made.
 When the `--no-tco` flag is disabled, Coconut will attempt to do all types of tail call optimizations, handling non-recursive tail calls, split pattern-matching functions, mutual recursion, and tail recursion. When the `--no-tco` flag is enabled, Coconut will no longer perform any tail call optimizations other than tail recursion elimination.
 
-#### Checking for Tail Recursion Elimination with `recursive`
-
-Decorating a function with the built-in `@recursive` decorator asks the compiler to check that tail recursion elimination turns _all_ of the function's recursion into a loop, so that it can never hit Python's maximum recursion depth. The function then only compiles if
-
-1. tail recursion elimination is done on it at all: it isn't a generator or an `async` function, has no other decorators (including `@staticmethod` and `@classmethod`), isn't an [`addpattern def`](#addpattern-functions) function or extended by one (put all of its patterns in one [`case def`](#case-functions) instead), and isn't defined with a dotted name or as a method of a class that's defined inside of a function,
-2. it calls itself at least once, and
-3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda, inner function, or [`where`](#where) statement, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, or inner function in the same function (see [below](#tail-recursion-elimination-and-python-lambdas)).
-
-Otherwise, compilation fails with an error that points at the use of the function that isn't turned into a loop (or at the reason tail recursion elimination isn't done) and says what to do instead. For a method, its recursion is calling itself on its first argument, as in `return self.method(...)`. Looking up an attribute of the function, as in `f.calls += 1`, doesn't count as a use of it.
-
-Since tail recursion elimination is also done with [`--no-tco`](#--no-tco-flag), so is the check. A function that passes the check compiles to the same code as it would without `@recursive`: nothing of the decorator is left in the compiled code, so it has no runtime cost. As with all tail recursion elimination, a tail call is only turned into a loop iteration while the function's name (or `self.method`) still refers to the function being run, so rebinding the name afterwards (as in `f = memoize()(f)`) or overriding the method in a subclass makes those calls ordinary calls again.
-
-Only a decorator that is exactly `@recursive` is checked, and only where `recursive` means the built-in: if `recursive` is assigned, imported, or taken as an argument in the scope that the function is defined in or a scope around it, `@recursive` means whatever `recursive` is there. Since `recursive` is a common name for a flag (as in `def walk(path, recursive=False)`), reusing it doesn't give the usual warning (or, with [`--strict`](#strict-mode), error) about overwriting a built-in. At runtime, `recursive` is just the identity function, so calling it yourself, as in `recursive(func)`, or using it in a way that the compiler can't see, as in `@(recursive)`, just returns `func` without checking anything.
-
-##### Example
-
-**Coconut:**
-```coconut
-@recursive
-def sum_to(n, acc=0) = acc if n <= 0 else sum_to(n - 1, acc + n)
-assert sum_to(10000) == 50005000
-
-# @recursive
-# def sum_to(n) = 0 if n <= 0 else n + sum_to(n - 1)
-# would be a compile error, since the call of sum_to isn't a tail call
-```
-
-**Python:**
-_Can't be done without rewriting the function as a loop by hand._
+To have the compiler check that tail recursion elimination turns _all_ of a function's recursion into a loop, define it with [`recursive def`](#recursive-functions).
 
 #### Tail Recursion Elimination and Python lambdas
 
@@ -3645,7 +3617,7 @@ In addition to supporting pattern-matching in their arguments, pattern-matching 
 - If pattern-matching function definition fails, it will raise a [`MatchError`](#matcherror) (just like [destructuring assignment](#destructuring-assignment)) instead of a `TypeError`.
 - All defaults in pattern-matching function definition are late-bound rather than early-bound. Thus, `match def f(xs=[]) = xs` will instantiate a new list for each call where `xs` is not given, unlike `def f(xs=[]) = xs`, which will use the same list for all calls where `xs` is unspecified. This also allows defaults for later arguments to be specified in terms of matched values from earlier arguments, as in `match def f(x, y=x) = (x, y)`.
 
-Pattern-matching function definition can also be combined with `async` functions, [`copyclosure` functions](#copyclosure-functions), [`yield` functions](#explicit-generators), [infix function definition](#infix-functions), and [assignment function syntax](#assignment-functions). The various keywords in front of the `def` can be put in any order.
+Pattern-matching function definition can also be combined with `async` functions, [`copyclosure` functions](#copyclosure-functions), [`recursive` functions](#recursive-functions), [`yield` functions](#explicit-generators), [infix function definition](#infix-functions), and [assignment function syntax](#assignment-functions). The various keywords in front of the `def` can be put in any order.
 
 ##### Example
 
@@ -3688,7 +3660,7 @@ case def <name>:
     case(<arg>, <arg>, ... [if <cond>]): return <body>
 ```
 
-`case` function definition can also be combined with `async` functions, [`copyclosure` functions](#copyclosure-functions), and [`yield` functions](#explicit-generators). The various keywords in front of the `def` can be put in any order.
+`case` function definition can also be combined with `async` functions, [`copyclosure` functions](#copyclosure-functions), [`recursive` functions](#recursive-functions), and [`yield` functions](#explicit-generators). The various keywords in front of the `def` can be put in any order.
 
 `case def` also allows for easily providing type annotations for pattern-matching functions. To add type annotations, inside the body of the `case def`, instead of just `case(...)` statements, include some `type(...)` statements as well, which will compile into [`typing.overload`](https://docs.python.org/3/library/typing.html#overload) declarations. The syntax is
 ```
@@ -3775,7 +3747,7 @@ def outer_func():
 ```
 the resulting `inner_func`s will each return a _different_ `x` value rather than all the same `x` value, since they look at what `x` was bound to at function definition time rather than during function execution.
 
-`copyclosure` functions can also be combined with `async` functions, [`yield` functions](#explicit-generators), [pattern-matching functions](#pattern-matching-functions), [infix function definition](#infix-functions), and [assignment function syntax](#assignment-functions). The various keywords in front of the `def` can be put in any order.
+`copyclosure` functions can also be combined with `async` functions, [`recursive` functions](#recursive-functions), [`yield` functions](#explicit-generators), [pattern-matching functions](#pattern-matching-functions), [infix function definition](#infix-functions), and [assignment function syntax](#assignment-functions). The various keywords in front of the `def` can be put in any order.
 
 If `global` or `nonlocal` are used in a `copyclosure` function, they will not be able to modify variables in enclosing scopes. However, they will allow state to be preserved across multiple calls to the `copyclosure` function.
 
@@ -3805,6 +3777,39 @@ def outer_func():
     return funcs
 ```
 
+
+### `recursive` Functions
+
+Coconut supports the syntax
+```
+recursive def <name>(<args>):
+    <body>
+```
+to define a function that the compiler checks [tail recursion elimination](#tail-call-optimization) turns _all_ of the recursion of into a loop, so that it can never hit Python's maximum recursion depth. A `recursive def` function only compiles if
+
+1. tail recursion elimination is done on it at all: it isn't a generator or an `async` function, has no decorators (including `@staticmethod` and `@classmethod`), isn't an [`addpattern def`](#addpattern-functions) function or extended by one (put all of its patterns in one [`case def`](#case-functions) instead), and isn't defined with a dotted name or as a method of a class that's defined inside of a function,
+2. it calls itself at least once, and
+3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda, inner function, or [`where`](#where) statement, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, or inner function in the same function (see [Tail Recursion Elimination and Python lambdas](#tail-recursion-elimination-and-python-lambdas)).
+
+Otherwise, compilation fails with an error that points at the use of the function that isn't turned into a loop (or at the reason tail recursion elimination isn't done) and says what to do instead. For a method, its recursion is calling itself on its first argument, as in `return self.method(...)`. Looking up an attribute of the function, as in `f.calls += 1`, doesn't count as a use of it.
+
+`recursive` can be combined with [pattern-matching functions](#pattern-matching-functions), [`case` functions](#case-functions), [`copyclosure` functions](#copyclosure-functions), [infix function definition](#infix-functions), [operator function definition](#custom-operators), and [assignment function syntax](#assignment-functions), with the keywords in front of the `def` in any order, as in `recursive match def` or `case recursive def` (but not with `async`, `yield`, or `addpattern`, since tail recursion elimination isn't done on those). Since tail recursion elimination is also done with [`--no-tco`](#--no-tco-flag), so is the check. A function that passes the check compiles to the same code as it would without `recursive`, so it has no runtime cost. As with all tail recursion elimination, a tail call is only turned into a loop iteration while the function's name (or `self.method`) still refers to the function being run, so rebinding the name afterwards (as in `f = memoize()(f)`) or overriding the method in a subclass makes those calls ordinary calls again.
+
+`recursive` is only a keyword right before `def` (or before another of the keywords that come before `def`), so it can still be used as a name, as in `def walk(path, recursive=False)`.
+
+##### Example
+
+**Coconut:**
+```coconut
+recursive def sum_to(n, acc=0) = acc if n <= 0 else sum_to(n - 1, acc + n)
+assert sum_to(10000) == 50005000
+
+# recursive def sum_to(n) = 0 if n <= 0 else n + sum_to(n - 1)
+# would be a compile error, since the call of sum_to isn't a tail call
+```
+
+**Python:**
+_Can't be done without rewriting the function as a loop by hand._
 
 ### Explicit Generators
 
@@ -4385,12 +4390,6 @@ class B(A):
 
 **Python:**
 _Can't be done without a long decorator definition. The full definition of the decorator in Python can be found in the Coconut header._
-
-#### `recursive`
-
-**recursive**(_func_)
-
-Decorator that has the compiler check that [tail recursion elimination](#tail-call-optimization) turns all of the decorated function's recursion into a loop, failing compilation otherwise; see [Checking for Tail Recursion Elimination with `recursive`](#checking-for-tail-recursion-elimination-with-recursive). The decorator is compiled away, and at runtime, `recursive(func)` just returns `func`.
 
 #### `recursive_generator`
 

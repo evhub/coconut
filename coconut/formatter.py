@@ -183,7 +183,7 @@ existing_operator_regex = re.compile(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)
 
 # what statements that define functions and classes start with
 def_keywords = frozenset(("def", "class", "data"))
-def_modifiers = frozenset(("async", "match", "addpattern", "case", "copyclosure", "yield"))
+def_modifiers = frozenset(("async", "match", "addpattern", "case", "copyclosure", "recursive", "yield"))
 
 # the most blank lines allowed in a row at the top level and in indented blocks
 max_top_level_blank_lines = 2
