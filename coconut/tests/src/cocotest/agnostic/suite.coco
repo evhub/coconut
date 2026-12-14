@@ -1298,7 +1298,7 @@ def suite_test_part_4() -> bool:
     assert hash(HashOne(1)) == 5 == hash(HashEq(1)) and HashOne(1) == HashOne(1) and HashOne(1) != HashOne(2) and HashEq(1) == HashEq(2)
     assert repr(StarOnly(1, 2)) == "star" == repr(StarAfter(1, 2)) and StarAfter(1, 2, 3).xs == (2, 3)
     assert StarAfter(1, 2)._replace(a=3) == StarAfter(3, 2) and pickle_round_trip(StarOnly(1, 2)) == StarOnly(1, 2)
-    assert repr(MixedOne(1)) == "MixedOne(x=1)" and len(MixedOne(1)) == 1 and MixedOne(1).mixin() == "mixin" and list(MixedOne(1)) == ["mixed"]
+    assert repr(MixedOne(1)) == "MixedOne(x=1)" and len(MixedOne(1)) == 1 and MixedOne(1).mixin() == "mixin" and MixedOne(1).shared() == "shared" == MixedTwo(1).shared()
     assert repr(MixedTwo(1)) == "own repr" and MixedTwo(1) `isinstance` ReprLenMixin and MixedTwo(1) `isinstance` CaseFromMixin
     assert list(GenOne(1)) == ["generic"] == list(GenNone()) and GenOne(1) + GenNone() == "generic add"
     assert CaseGenericOps.__doc__ == "Generic shared methods."  # type: ignore

@@ -2609,6 +2609,7 @@ class ReprLenMixin:
     def __repr__(self) -> str = "mixin repr"
     def __len__(self) -> int = 99
     def mixin(self) = "mixin"
+    def shared(self) -> str = "mixin shared"
 
 # (while the classes after from come after the variants' fields, as for a data type)
 case data CaseFromMixin from ReprLenMixin:
@@ -2616,7 +2617,8 @@ case data CaseFromMixin from ReprLenMixin:
     case MixedTwo(x):
         def __repr__(self) -> str = "own repr"
 
-    def __iter__(self) = iter(["mixed"])
+    # (while the shared statements come before them)
+    def shared(self) -> str = "shared"
 
 @log_case_data("shared methods")
 case data CaseGenericOps[T]:

@@ -494,7 +494,8 @@ class _coconut_base_FunctionMatchError(MatchError):
     def __getattr__(self, name):
         if name in ("pattern", "value", "_message"):
             {_coconut_}MatchError.__init__(self, *self.args[:2])
-        return _coconut.object.__getattribute__(self, name)
+        # (not object.__getattribute__, which on Python 2 is that of Coconut's own object class, which PyPy only lets take instances of it)
+        return _coconut.Exception.__getattribute__(self, name)
 class _coconut_tail_call(_coconut_baseclass):
     __slots__ = ("func", "args", "kwargs")
     def __init__(self, _coconut_func, *args, **kwargs):
