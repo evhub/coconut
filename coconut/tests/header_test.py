@@ -175,7 +175,10 @@ class TestHeader(unittest.TestCase):
         #  dicts of strings, which changes between processes with hash randomization (set by PYTHONHASHSEED)
         hashes = set()
         for seed in ("0", "1", "2"):
-            env = dict(os.environ, PYTHONHASHSEED=py_str(seed))
+            # (os.environ.copy() rather than dict(os.environ), since on Python 2, Coconut's dict's keys() isn't the list that
+            #  subprocess needs)
+            env = os.environ.copy()
+            env[py_str("PYTHONHASHSEED")] = py_str(seed)
             output = subprocess.check_output([sys.executable, "-c", determinism_script], env=env)
             hashes.add(output.decode("utf-8").strip().splitlines()[-1])
         assert len(hashes) == 1, hashes

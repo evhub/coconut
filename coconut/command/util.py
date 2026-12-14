@@ -405,7 +405,7 @@ def run_file(path):
     if PY26:
         dirpath, name, _ = splitname(path)
         found = imp.find_module(name, [dirpath])
-        module = imp.load_module("__main__", *found)
+        module = imp.load_module(py_str("__main__"), *found)
         return vars(module)
     elif PY37:
         # run the file as runpy.run_path(path, run_name="__main__") would, but with its bytecode cached
@@ -434,7 +434,9 @@ def run_file(path):
                 sys.argv[0] = old_argv0
         return module.__dict__.copy()
     else:
-        return runpy.run_path(path, run_name="__main__")
+        # (the name has to be a str, since on Python 2, cPickle can't import the module of a class defined in it
+        #  when that module's name, which the class's __module__ is set from, is unicode)
+        return runpy.run_path(path, run_name=py_str("__main__"))
 
 
 def interrupt_thread(thread, exctype=OSError):
@@ -1053,7 +1055,8 @@ class Runner(object):
     def build_vars(path=None, init=False):
         """Build initial vars."""
         init_vars = {
-            "__name__": "__main__",
+            # (a str, as in run_file, so that things defined in it can be pickled on Python 2)
+            "__name__": py_str("__main__"),
             "__package__": None,
             "reload": reload,
             "__file__": None if path is None else fixpath(path)
