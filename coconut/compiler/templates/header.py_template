@@ -4175,10 +4175,11 @@ def reduce(function, iterable, initial=_coconut_sentinel):
         return _coconut.functools.reduce(function, iterable)
     return _coconut.functools.reduce(function, iterable, initial)
 class _coconut_base_while(_coconut_has_iter):
-    __slots__ = ("func",)
+    __slots__ = ("func", "next_iter")
     def __new__(cls, predicate, iterable):
         self = _coconut.super(_coconut_base_while, cls).__new__(cls, iterable)
         self.func = predicate
+        self.next_iter = None
         return self
     def __repr__(self):
         return "%s(%r, %s)" % (self.__class__.__name__, self.func, _coconut.repr(self.iter))
@@ -4186,7 +4187,15 @@ class _coconut_base_while(_coconut_has_iter):
         return (self.__class__, (self.func, self.iter))
     def __copy__(self):
         return self.__class__(self.func, self.get_new_iter())
-    __contains__ = _coconut_iter_contains
+    def __next__(self):{COMMENT.like_map_zip_and_filter_next_takes_items_from_a_separate_iterator_so_takewhile_and_dropwhile_can_still_be_used_as_iterators_as_with_itertools}
+        next_iter = self.next_iter
+        if next_iter is None:
+            with _coconut_reiterable_lock:
+                next_iter = self.next_iter
+                if next_iter is None:
+                    next_iter = self.next_iter = _coconut.iter(self)
+        return _coconut.next(next_iter)
+{py2_next}    __contains__ = _coconut_iter_contains
     count = _coconut_iter_count
     index = _coconut_iter_index
 class takewhile(_coconut_base_while):

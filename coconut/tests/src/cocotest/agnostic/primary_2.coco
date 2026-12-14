@@ -1835,6 +1835,13 @@ cd' == b"abcd"
     assert fmap((.*2), takewhile(ident, [1, 2, 0, 3])) |> list == [2, 4]
     assert reiterable(takewhile(ident, iter([1, 0]))) |> .$[0] == 1
     assert takewhile(ident, [1]).func is ident
+    # (as with itertools, next can be called on takewhile and dropwhile, without changing what iterating over them gives)
+    tw = takewhile((. < 3), [1, 2, 3, 1])
+    assert next(tw) == 1 and next(tw) == 2 and list(tw) == [1, 2] and next(tw, None) is None
+    dw = dropwhile((. < 3), (1, 2, 3, 1))
+    assert next(dw) == 3 and list(dw) == [3, 1] and next(dw) == 1 and next(dw, None) is None
+    dw_it = dropwhile(ident, iter([1, 0, 2]))
+    assert next(dw_it) == 0 and next(dw_it) == 2
     # (groupsof, windowsof, and cartesian_product support indexing and reversed)
     assert groupsof(2, range(5))[1] == (2, 3) == groupsof(2, range(5))[-2]
     assert groupsof(2, range(5), None)[-1] == (4, None)

@@ -417,7 +417,7 @@
   },
   "dropwhile": {
     "category": "Built-Ins",
-    "description": "**dropwhile**(_predicate_, _iterable_)\n\nCoconut provides an enhanced version of `itertools.dropwhile` as a built-in under the name `dropwhile`. Unlike `itertools.dropwhile`, Coconut's `dropwhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](https://coconut.readthedocs.io/en/latest/DOCS.html#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes.",
+    "description": "**dropwhile**(_predicate_, _iterable_)\n\nCoconut provides an enhanced version of `itertools.dropwhile` as a built-in under the name `dropwhile`. Unlike `itertools.dropwhile`, Coconut's `dropwhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](https://coconut.readthedocs.io/en/latest/DOCS.html#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes. As with `itertools.dropwhile`, `next` can be called on it directly, which, as with Coconut's [`map`](https://coconut.readthedocs.io/en/latest/DOCS.html#enhanced-built-ins), takes items from a separate iterator, so it doesn't change what iterating over it gives.",
     "example": "positives = numiter |> dropwhile$(x => x < 0)",
     "title": "dropwhile",
     "url": "https://coconut.readthedocs.io/en/latest/DOCS.html#dropwhile"
@@ -683,7 +683,7 @@
   },
   "takewhile": {
     "category": "Built-Ins",
-    "description": "**takewhile**(_predicate_, _iterable_)\n\nCoconut provides an enhanced version of `itertools.takewhile` as a built-in under the name `takewhile`. Unlike `itertools.takewhile`, Coconut's `takewhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](https://coconut.readthedocs.io/en/latest/DOCS.html#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes.",
+    "description": "**takewhile**(_predicate_, _iterable_)\n\nCoconut provides an enhanced version of `itertools.takewhile` as a built-in under the name `takewhile`. Unlike `itertools.takewhile`, Coconut's `takewhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](https://coconut.readthedocs.io/en/latest/DOCS.html#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes. As with `itertools.takewhile`, `next` can be called on it directly, which, as with Coconut's [`map`](https://coconut.readthedocs.io/en/latest/DOCS.html#enhanced-built-ins), takes items from a separate iterator, so it doesn't change what iterating over it gives.",
     "example": "negatives = numiter |> takewhile$(x => x < 0)",
     "title": "takewhile",
     "url": "https://coconut.readthedocs.io/en/latest/DOCS.html#takewhile"

@@ -5218,7 +5218,7 @@ result = itertools.zip_longest(range(5), range(10))
 
 **takewhile**(_predicate_, _iterable_)
 
-Coconut provides an enhanced version of `itertools.takewhile` as a built-in under the name `takewhile`. Unlike `itertools.takewhile`, Coconut's `takewhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes.
+Coconut provides an enhanced version of `itertools.takewhile` as a built-in under the name `takewhile`. Unlike `itertools.takewhile`, Coconut's `takewhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes. As with `itertools.takewhile`, `next` can be called on it directly, which, as with Coconut's [`map`](#enhanced-built-ins), takes items from a separate iterator, so it doesn't change what iterating over it gives.
 
 ##### Python Docs
 
@@ -5252,7 +5252,7 @@ negatives = itertools.takewhile(lambda x: x < 0, numiter)
 
 **dropwhile**(_predicate_, _iterable_)
 
-Coconut provides an enhanced version of `itertools.dropwhile` as a built-in under the name `dropwhile`. Unlike `itertools.dropwhile`, Coconut's `dropwhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes.
+Coconut provides an enhanced version of `itertools.dropwhile` as a built-in under the name `dropwhile`. Unlike `itertools.dropwhile`, Coconut's `dropwhile` can be iterated over multiple times (when _iterable_ can be), always supports keyword arguments, and supports all the other [features of iterator built-ins](#features-of-iterator-built-ins), including `in`, `.count()`, `.index()`, `repr`, pickling, and the `func`/`iter` attributes. As with `itertools.dropwhile`, `next` can be called on it directly, which, as with Coconut's [`map`](#enhanced-built-ins), takes items from a separate iterator, so it doesn't change what iterating over it gives.
 
 ##### Python Docs
 
