@@ -1575,17 +1575,54 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
             )
 
     def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
-        """Warn about a data pattern with no arguments for a data type with required fields, which never matches."""
-        if pos_matches or name_matches or star_match is not None or dubstar_match is not None:
+        """Warn about a data pattern that leaves out required fields of its data type, which never matches,
+        since the fields that a data pattern leaves out have to have their defaults."""
+        required_fields = self.comp.data_type_required_fields.get(cls_name)
+        if not required_fields or star_match is not None or dubstar_match is not None:
             return
-        if self.comp.data_type_required_fields.get(cls_name):
+        if not pos_matches and not name_matches:
+            loc, endpoint = self.data_pattern_span(cls_name, name_matches)
             self.comp.strict_err_or_warn(
                 "data pattern " + repr(cls_name + "()") + " never matches, since " + repr(cls_name) + " data types always have fields"
                 " (data patterns match the data type's fields; use " + repr("class " + cls_name + "()") + " or " + repr(cls_name + "(*_)") + " to only check the type)",
                 self.original,
-                self.loc,
+                loc,
                 noqa_able=True,
+                endpoint=endpoint,
             )
+            return
+        missing_fields = [field for field in required_fields[len(pos_matches):] if field not in name_matches]
+        if missing_fields:
+            loc, endpoint = self.data_pattern_span(cls_name, name_matches)
+            self.comp.strict_err_or_warn(
+                "data pattern " + repr(cls_name + "(...)") + " never matches, since it leaves out the required field"
+                + ("s " if len(missing_fields) > 1 else " ") + ", ".join(repr(field) for field in missing_fields)
+                + " of " + repr(cls_name) + " (data patterns match all of the data type's fields, and the fields they leave out have to"
+                + " have their defaults; to match any value of " + ("them" if len(missing_fields) > 1 else "it") + ", add "
+                + repr(", ".join(field + "=_" for field in missing_fields)) + " or " + repr("**_") + ")",
+                self.original,
+                loc,
+                noqa_able=True,
+                endpoint=endpoint,
+            )
+
+    def data_pattern_span(self, cls_name, name_matches):
+        """Get (loc, endpoint) for the first data pattern of cls_name from self.loc on with exactly the given keyword arguments
+        and nothing else (judged from the source), or (self.loc, None) if there isn't one."""
+        for pattern_match in re.compile(r"(?<![\w.])" + re.escape(cls_name) + r"[ \t]*\(").finditer(self.original, self.loc):
+            # (the contents of the brackets, up to the matching closing bracket)
+            depth = 1
+            end = pattern_match.end()
+            while end < len(self.original) and depth:
+                depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(self.original[end], 0)
+                end += 1
+            if depth:
+                break
+            contents = self.original[pattern_match.end():end - 1]
+            keywords = re.findall(r"(?:^|,)[ \t]*\.?([^\W\d]\w*)[ \t]*=(?!=)", contents, re.U)
+            if set(keywords) == set(name_matches) and (name_matches or not contents.strip()):
+                return pattern_match.start(), end
+        return self.loc, None
 
     def match_data(self, tokens, item):
         """Matches a data type."""

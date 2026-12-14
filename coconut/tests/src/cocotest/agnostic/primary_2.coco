@@ -260,7 +260,7 @@ def primary_test_2() -> bool:
     HasStar(5, y=10) = HasStar(5, 10)
     HasStar(1, 2, 3, zs=(3,)) = HasStar(1, 2, 3)
     HasStar(x=1, y=2) = HasStar(1, 2)
-    match HasStar(x) in HasStar(1, 2):
+    match HasStar(x) in HasStar(1, 2):  # NOQA (which never matches)
         assert False
     match HasStar(x, y) in HasStar(1, 2, 3):
         assert False
@@ -992,7 +992,7 @@ def primary_test_2_part_4() -> bool:
         assert False
     match DubStarT(a=1, **{"b": 3}) in dst:
         assert False
-    match DubStarT(a=_) in dst:
+    match DubStarT(a=_) in dst:  # NOQA (which never matches)
         assert False
     class DubStarC:
         __match_args__ = ("p", "q")

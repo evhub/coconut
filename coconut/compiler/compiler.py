@@ -805,7 +805,7 @@ class Compiler(Grammar, CompilerSettings):
         self.data_type_names = set()
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
         self.starred_data_type_names = set()
-        # numbers of required fields of the data types defined so far, which pattern-matching uses
+        # names of the required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
         self.data_type_required_fields = {}
         # locations of addpattern defs by function name, so that the functions they redefine can be marked as such
@@ -7158,7 +7158,7 @@ if not TYPE_CHECKING:
             arg_str = ("*" if star else "") + argname + ("=" + default if default else "")
             all_args.append((arg_str, typedef))
 
-        self.data_type_required_fields[name] = req_args
+        self.data_type_required_fields[name] = tuple(base_args[:req_args])
 
         # (a field named cls would conflict with the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
