@@ -765,6 +765,8 @@ class Compiler(Grammar, CompilerSettings):
         return {
             "final_vars": {},
             "pure_vars": {},
+            # (the locations in pure_vars of the names of functions and classes, and of type aliases)
+            "pure_def_locs": set(),
             "all_vars": None if inner else set(),
             "parent": parent,
             "callbacks": [],
@@ -4147,6 +4149,15 @@ else:
                 if level == 0:
                     return self.adjust(lineno(addpattern_loc, original))
         return None
+
+    def addpattern_def_case_def_hint(self, name, imported):
+        """The suggestion of 'case def' for an 'addpattern def' that adds patterns to an imported or assigned function."""
+        return (
+            "put all of the patterns of '{name}' in one 'case def {name}:' where it's defined, or"
+            + (", if that isn't your code," if imported else "")
+            + " in a new function with 'case def' whose last case calls '{name}'"
+            + "; or use explicit '\\{name}' syntax when purposefully redefining '{name}'"
+        ).format(name=name)
 
     def def_of_name_before(self, original, loc, name):
         """Whether a function definition of name comes before loc in the same scope, in the same block as loc or in a
@@ -11526,8 +11537,19 @@ else:
             ):
                 self.globals_modified = True
 
+        # the scope that the name is assigned in, which for the name of a function or class (or a type alias)
+        #  is the one around the scope of its own that it's parsed in
+        #  (but not for the first name of a dotted function name, as in 'def obj.method(...)', which isn't assigned)
+        var_scope = (
+            scope["parent"] if (
+                outer_setname
+                and scope["parent"] is not None
+                and not self.dotted_name_rest_regex.match(original, loc + len(name))
+            ) else scope
+        )
+
         # final variable checking (setting final_vars happens at the end)
-        final_vars = scope["final_vars"]
+        final_vars = var_scope["final_vars"]
         if (
             assign
             and not escaped
@@ -11556,7 +11578,8 @@ else:
 
         # pure variable checking (setting pure_vars happens at the end)
         if self.pure:
-            pure_vars = scope["pure_vars"]
+            pure_vars = var_scope["pure_vars"]
+            pure_def_locs = var_scope["pure_def_locs"]
             # names bound in different alternatives, such as the patterns of different cases of
             #  one match block or different patterns of one or pattern, don't reassign each other
             #  (which only goes for the names that the patterns bind, not for the targets of assignment
@@ -11570,13 +11593,23 @@ else:
                 and any(
                     prev_loc != loc  # allow reassign in same loc (speculative parsing duplicate)
                     and not are_alternatives(prev_alternatives, name_alternatives)
+                    # (a def of a name that another def bound first isn't a reassignment here, since it usually adds a
+                    #  pattern with 'addpattern def', or adds to an '@overload' or a property's '.setter', and a def
+                    #  that just replaces another is warned about separately)
+                    and not (outer_setname and prev_loc in pure_def_locs)
                     for prev_loc, prev_alternatives in pure_vars.get(name, {}).items()
                 )
             ):
+                is_addpattern_def = outer_setname and self.addpattern_def_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc])
                 err = self.pure_error(
                     # (there's no explicit syntax to bypass the check for a custom operator's function)
                     "disallowed reassignment of custom operator '{op}' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional)".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else
+                    "disallowed reassignment of variable '{name}' by 'addpattern def' (all variable reassignment is prohibited in --pure mode; {hint})".format(
+                        name=name,
+                        hint=self.addpattern_def_case_def_hint(name, imported=bool(self.name_info[name]["imported"])),
+                    )
+                    if is_addpattern_def else
                     "disallowed reassignment of variable '{name}' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional or bypass with explicit '\\{name}' syntax if necessary)".format(name=name),
                     original,
                     loc,
@@ -11662,14 +11695,17 @@ else:
                 and not self.in_separate_blocks(original, imp_loc, loc)
                 and not self.is_same_from_import(original, imp_loc, loc)
                 for imp_loc in self.name_info[name]["imported"]
-            ) and not (
-                self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1)
-                # (nor for an 'addpattern def', which adds to what's imported instead of replacing it)
-                or self.addpattern_def_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc])
-            ):
+            ) and not self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
                 err = self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else
+                    # (an 'addpattern def' of an imported function doesn't add patterns to it, but defines a new function
+                    #  of the same name, which shadows the import, and which only the code that comes after it uses)
+                    "'addpattern def' shadows imported '{name}' with a new function rather than adding patterns to the imported one ({hint})".format(
+                        name=name,
+                        hint=self.addpattern_def_case_def_hint(name, imported=True),
+                    )
+                    if outer_setname and self.addpattern_def_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc]) else
                     "assignment shadows imported '{name}' (use explicit '\\{name}' syntax when purposefully redefining imported names)".format(name=name),
                     original,
                     loc,
@@ -11716,6 +11752,8 @@ else:
             and name != wildcard
         ):
             pure_vars.setdefault(name, {})[loc] = name_alternatives
+            if outer_setname:
+                pure_def_locs.add(loc)
 
         if name == "exec":
             if self.target.startswith("3"):

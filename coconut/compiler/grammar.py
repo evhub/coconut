@@ -3848,6 +3848,8 @@ class Grammar(object):
             r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
             re.U,
         )
+        # (what comes after the first name of a dotted name, as in 'def obj.method(...)')
+        dotted_name_rest_regex = compile_regex(r"[ \t]*\.")
         # (the clauses of a statement that can make other clauses of it not run)
         branch_clause_regex = compile_regex(r"(if|elif|else|try|except|case)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')

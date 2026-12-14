@@ -26,8 +26,9 @@ from .util import (
     plus1 as (++),
 )
 
-# adding patterns to an imported function, and to one under another name
-addpattern def value_kind(str()) = "str"
+# adding patterns to an imported function (which defines a new one that shadows it, so it needs explicit '\name'
+#  syntax), and to one under another name
+addpattern def \value_kind(str()) = "str"
 value_kind_ = value_kind
 addpattern def value_kind_(bytes()) = "bytes"
 
