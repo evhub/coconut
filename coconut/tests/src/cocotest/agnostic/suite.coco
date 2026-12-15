@@ -1173,11 +1173,11 @@ def suite_test_part_4() -> bool:
     haslocobj = hasloc([[1, 2]])
     haslocobj |>= .loc[0][1]
     assert haslocobj == 2
-    assert hasloc([[1, 2]]).iloc$[0]$[1] == 2 == hasloc([[1, 2]]) |> .iloc$[0]$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert hasloc([[1, 2]]).iloc$[0]$[1] == 2 == hasloc([[1, 2]]) |> .iloc$[0]$[1]
     locgetter = .iloc$[0]$[1]
-    assert hasloc([[1, 2]]) |> locgetter == 2 == (hasloc([[1, 2]]) |> .iloc$[0])$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert hasloc([[1, 2]]) |> locgetter == 2 == (hasloc([[1, 2]]) |> .iloc$[0])$[1]
     haslocobj = hasloc([[1, 2]])
-    haslocobj |>= .iloc$[0]$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    haslocobj |>= .iloc$[0]$[1]
     assert haslocobj == 2
     assert safe_raise_exc(IOError).error `isinstance` IOError  # type: ignore
     assert safe_raise_exc(IOError).handle(IOError, const 10).unwrap() == 10 == safe_raise_exc(IOError).expect_error(IOError).result_or(10)  # type: ignore

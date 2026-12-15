@@ -4689,7 +4689,7 @@ def test_numpy() -> bool:
     @memoize()
     def call_on_1(func) = func(1)
     assert np.all(call_on_1(add_A) == A + 1) and np.all(call_on_1(add_B) == B + 1)
-    assert np.all(fmap(-> _ + 1, np.arange(3)) == np.array([1, 2, 3]))  # type: ignore
+    assert np.all(fmap(-> _ + 1, np.arange(3)) == np.array([1, 2, 3]))
     assert np.array([1, 2;; 3, 4]).shape == (2, 2)
     assert [
         1, 2 ;;

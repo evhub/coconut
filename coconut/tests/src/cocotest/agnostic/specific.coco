@@ -136,7 +136,7 @@ def py36_spec_test(tco: bool) -> bool:
         def get(self, x: int) -> int = x
     assert ConcreteGen().get(1) == 1
     assert type(AbstractGen) is ABCMeta
-    assert_raises(AbstractGen, TypeError)  # type: ignore
+    assert_raises(AbstractGen, TypeError)
 
     class FlagBase:
         flag: bool = False

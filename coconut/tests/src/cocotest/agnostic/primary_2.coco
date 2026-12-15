@@ -308,14 +308,14 @@ def primary_test_2() -> bool:
     assert `(.+1) <?.. const None` is None is (<?..)((.+1), const None)()
     assert `const 5 ..?> (.+1)` == 6 == (..?>)(const 5, (.+1))()
     assert `(.+1) <?.. const 5` == 6 == (<?..)((.+1), const 5)()
-    assert `const None ..?*> (+)` is None is (..?*>)(const None, (+))()  # type: ignore
-    assert `(+) <*?.. const None` is None is (<*?..)((+), const None)()  # type: ignore
-    assert `const((5, 2)) ..?*> (+)` == 7 == (..?*>)(const((5, 2)), (+))()  # type: ignore
-    assert `(+) <*?.. const((5, 2))` == 7 == (<*?..)((+), const((5, 2)))()  # type: ignore
-    assert `const None ..?**> (**kwargs) -> kwargs` is None is (..?**>)(const None, (**kwargs) -> kwargs)()  # type: ignore
-    assert `((**kwargs) -> kwargs) <**?.. const None` is None is (<**?..)((**kwargs) -> kwargs, const None)()  # type: ignore
-    assert `const({"a": 1}) ..?**> (**kwargs) -> kwargs` == {"a": 1} == (..?**>)(const({"a": 1}), (**kwargs) -> kwargs)()  # type: ignore
-    assert `((**kwargs) -> kwargs) <**?.. const({"a": 1})` == {"a": 1} == (<**?..)((**kwargs) -> kwargs, const({"a": 1}))()  # type: ignore
+    assert `const None ..?*> (+)` is None is (..?*>)(const None, (+))()
+    assert `(+) <*?.. const None` is None is (<*?..)((+), const None)()
+    assert `const((5, 2)) ..?*> (+)` == 7 == (..?*>)(const((5, 2)), (+))()
+    assert `(+) <*?.. const((5, 2))` == 7 == (<*?..)((+), const((5, 2)))()
+    assert `const None ..?**> (**kwargs) -> kwargs` is None is (..?**>)(const None, (**kwargs) -> kwargs)()
+    assert `((**kwargs) -> kwargs) <**?.. const None` is None is (<**?..)((**kwargs) -> kwargs, const None)()
+    assert `const({"a": 1}) ..?**> (**kwargs) -> kwargs` == {"a": 1} == (..?**>)(const({"a": 1}), (**kwargs) -> kwargs)()
+    assert `((**kwargs) -> kwargs) <**?.. const({"a": 1})` == {"a": 1} == (<**?..)((**kwargs) -> kwargs, const({"a": 1}))()
     optx = const None
     optx ..?>= (.+1)
     optx ..?*>= (+)
@@ -2530,9 +2530,9 @@ cd' == b"abcd"
     assert fmap(.upper(), "ab") `typed_eq` "AB"
     assert fmap((. + 1), b"ab") == b"bc" and isinstance(fmap((. + 1), b"ab"), py_bytes)
     assert fmap((. + 1), bytearray(b"ab")) `typed_eq` bytearray(b"bc")
-    assert_raises(-> fmap(ord, "ab"), TypeError, err_has="the function has to return strs")  # type: ignore
-    assert_raises(-> fmap(str, b"ab"), TypeError, err_has="the function has to return ints")  # type: ignore
-    assert_raises(-> fmap(str, bytearray(b"ab")), TypeError, err_has="use map instead of fmap")  # type: ignore
+    assert_raises(-> fmap(ord, "ab"), TypeError, err_has="the function has to return strs")
+    assert_raises(-> fmap(str, b"ab"), TypeError, err_has="the function has to return ints")
+    assert_raises(-> fmap(str, bytearray(b"ab")), TypeError, err_has="use map instead of fmap")
     assert_raises(-> fmap(x => (raise)(TypeError("from the function")), "ab"), TypeError, err_has="from the function")
     assert_raises(-> fmap((. + 300), b"ab"), ValueError)
     # (and bytes of ints are bytes, not text, on Python 2 too)
