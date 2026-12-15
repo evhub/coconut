@@ -2525,6 +2525,28 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(generated_code_dir)
 
+        def test_builtins_typing_test_type_checks(self):
+            # every type: ignore in builtins_typing_test.coco marks an error that the stubs should give, so MyPy should
+            #  need every one of them, and neither type checker should give any other errors (Pyright isn't asked about
+            #  unneeded ones, since it doesn't check the arguments of NamedTuples' _replace)
+            typing_dir = tempfile.mkdtemp()
+            try:
+                typing_coco = os.path.join(typing_dir, "builtins_typing_test.coco")
+                shutil.copy(os.path.join(src, "cocotest", "target_sys", "builtins_typing_test.coco"), typing_coco)
+                for type_checking_args in (
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    ["--mypy", "--warn-unused-ignores", "--cache-dir", os.path.join(typing_dir, ".mypy_cache")],
+                    ["--pyright"],
+                ):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", typing_coco, "--force", "--no-cache", "--target", "sys"] + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    assert retcode == 0 and "error:" not in output, (type_checking_args, output)
+            finally:
+                shutil.rmtree(typing_dir)
+
         def test_pyright(self):
             pyright_dir = tempfile.mkdtemp()
             try:

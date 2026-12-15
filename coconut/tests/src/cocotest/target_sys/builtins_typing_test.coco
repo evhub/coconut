@@ -4,9 +4,9 @@ Everything inside of an `if TYPE_CHECKING:` block is only ever seen by type chec
 Those blocks use typing_extensions.assert_type to check the exact inferred types, and
 mark expected type errors (invalid uses that the stubs should reject) with
 `# type: ignore[<error code>]` comments, such that an unexpected kind of error fails
-the test. To also check that every expected error still happens, run MyPy on this file
-with --warn-unused-ignores and make sure it doesn't report any unused "type: ignore"
-comments on lines in this file.
+the test. test_builtins_typing_test_type_checks in main_test.py checks that every expected
+error still happens, by running MyPy on this file with --warn-unused-ignores (and that
+Pyright gives no errors on it either).
 
 Everything else is run normally, and checks that the runtime behavior matches what the
 stubs say. Note that the type checks come before the runtime checks, since asserting
@@ -177,9 +177,10 @@ def enhanced_builtins_typing_test() -> bool:
         assert_type(reversed(range(3)), range)
         assert_type(reversed(map(inc, [1])), map[int])
         assert_type(reversed({1: "a"}), Iterator[int])
-        next(r)  # type: ignore[call-overload]
+        assert_type(next(r), int)
         reversed(int_gen(3))  # type: ignore[call-overload]
     assert r[0] == 3
+    assert next(reversed([1, 2, 3])) == 3
     assert len(r) == 3
     assert 2 in r
     assert r.index(3) == 0
@@ -337,8 +338,9 @@ def iterator_builtins_typing_test() -> bool:
         assert_type(w, windowsof[str])
         assert_type(windowsof(2, [1], step=2), windowsof[int])
         assert_type(windowsof(2, [1], "x", 2), windowsof[Union[int, str]])
-        g[0]  # type: ignore[index]
+        assert_type(g[0], Tuple[int, ...])
     assert g |> list == [(1, 2), (3,)]
+    assert g[0] == (1, 2)
     assert len(g) == 2
     assert groupsof(2, [1, 2, 3], fillvalue=None) |> list == [(1, 2), (3, None)]
     assert w |> list == [("a", "b"), ("b", "c")]
@@ -607,7 +609,7 @@ def function_builtins_typing_test() -> bool:
         call(add, 1)  # type: ignore[call-arg]
         call(add, 1, "2")  # type: ignore[arg-type]
         call(three, 1, "a", d=1.0)  # type: ignore[call-arg]
-        ident(1, side_effect=to_upper)  # type: ignore[arg-type]
+        # (side_effect isn't checked against the argument's type, so that partials like ident$(side_effect=print) stay generic)
     assert call(add, 1, 2) == 3
     assert call(int, "11", base=2) == 3
     assert ident(1, side_effect=side_effects.append) == 1 and side_effects == [1]
@@ -751,6 +753,11 @@ def syntax_typing_test() -> bool:
         lambda_composed_str: str = lambda_composed(4)
         back_lambda_composed = show <.. (x => x * 2)
         back_lambda_composed_str: str = back_lambda_composed(4)
+        # chains that mix composition operators keep the parameters of their first function, even an overloaded one
+        mixed_composed = add ..> is_pos_and_show ..*> ((b, s) => s)
+        mixed_composed(1, 2)
+        mixed_composed(1)  # type: ignore[call-arg]
+        ((,) ..> map$(show) ..*> concat)(1, 2)
     assert 1 |> inc |> show == "2"
     assert (inc ..> show)(1) == "2"
     assert (show <.. inc)(1) == "2"
@@ -758,6 +765,8 @@ def syntax_typing_test() -> bool:
     assert (1, "a") |*> ((a, b) => str(a) + b) == "1a" == (1, "a") |*> (a, b) => str(a) + b
     assert dict(x=1) |**> (x => x + 1) == 2 == (x => x + 1) <**| dict(x=1)
     assert ((x => x * 2) ..> str)(4) == "8" == (show <.. (x => x * 2))(4)
+    assert (add ..> is_pos_and_show ..*> ((b, s) => s))(1, 2) == "3"
+    assert ((,) ..> map$(show) ..*> concat)(1, 2) == "12"
 
     # right operator sections get the types their operators give
     if TYPE_CHECKING:

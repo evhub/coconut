@@ -1971,14 +1971,14 @@ def _coconut_base_compose(
 ) -> _t.Callable[_P, _U]: ...
 @_t.overload
 def _coconut_base_compose(
-    func: _t.Callable[[_S], _t.Any],
-    *func_infos: _t.Tuple[_Callable, int, bool],
-) -> _t.Callable[[_S], _t.Any]: ...
-@_t.overload
-def _coconut_base_compose(
     func: _t.Callable[_P, _t.Any],
     *func_infos: _t.Tuple[_Callable, int, bool],
 ) -> _t.Callable[_P, _t.Any]: ...
+@_t.overload
+def _coconut_base_compose(
+    func: _t.Callable[[_S], _t.Any],
+    *func_infos: _t.Tuple[_Callable, int, bool],
+) -> _t.Callable[[_S], _t.Any]: ...
 
 
 def and_then(
