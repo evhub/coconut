@@ -2036,31 +2036,42 @@ def any_len_perm_with_one_of_each_group(*groups_and_elems):
             g, e = item
         else:
             g, e = None, item
-        elems.append(e)
         if g is not None:
-            groups[g].append(e)
+            groups[g].append(len(elems))
+        elems.append(e)
 
-    out = None
-    allow_none = False
-    ordered_subsets = list(ordered_powerset(elems))
-    # reverse to ensure that prefixes are matched last
-    ordered_subsets.reverse()
-    for ord_subset in ordered_subsets:
-        allow = True
-        for grp in groups.values():
-            if not any(e in ord_subset for e in grp):
-                allow = False
-                break
-        if allow:
-            if ord_subset:
-                ord_subset_item = reduce(lambda x, y: x + y, ord_subset)
-                if out is None:
-                    out = ord_subset_item
-                else:
-                    out |= ord_subset_item
+    def has_all_groups(used):
+        return all(any(i in used for i in grp) for grp in groups.values())
+
+    # The elems are always mutually exclusive (distinct keywords or prefixes), so this matches one elem at a time,
+    # each followed by what can come after it, rather than trying one alternative for each ordering of each subset
+    # of the elems: that grows factorially with the number of elems (1631 alternatives for six of them), and since
+    # every statement that might start a def tries them all, adding one keyword made compiling 20% slower.
+    continuations = {}
+
+    def continuation(used):
+        """Match one or more of the elems not in used, ending once each group is present (or None if impossible).
+        Matching as many as possible comes before stopping, so that a prefix is only matched last."""
+        if used in continuations:
+            return continuations[used]
+        out = None
+        for i, elem in enumerate(elems):
+            if i in used:
+                continue
+            new_used = used | frozenset((i,))
+            rest = continuation(new_used)
+            if has_all_groups(new_used):
+                alt = elem if rest is None else elem + Optional(rest)
+            elif rest is not None:
+                alt = elem + rest
             else:
-                allow_none = True
-    if allow_none:
+                continue
+            out = alt if out is None else out | alt
+        continuations[used] = out
+        return out
+
+    out = continuation(frozenset())
+    if has_all_groups(frozenset()):
         out = Optional(out)
     return out
 
@@ -2153,13 +2164,6 @@ def powerset(items, min_len=0):
     """Return the powerset of the given items."""
     return itertools.chain.from_iterable(
         itertools.combinations(items, comb_len) for comb_len in range(min_len, len(items) + 1)
-    )
-
-
-def ordered_powerset(items, min_len=0):
-    """Return all orderings of each subset in the powerset of the given items."""
-    return itertools.chain.from_iterable(
-        itertools.permutations(items, perm_len) for perm_len in range(min_len, len(items) + 1)
     )
 
 
