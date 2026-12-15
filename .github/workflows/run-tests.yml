@@ -27,8 +27,9 @@ jobs:
           - 'pypy-3.11'
       fail-fast: false
     name: Python ${{ matrix.python-version }}
-    # a normal run takes about an hour, so anything much longer means something is hanging
-    timeout-minutes: 150
+    # a normal run takes from 45 minutes (CPython 3.10) to over 2 hours (PyPy 3.11), so anything much longer
+    #  means something is hanging
+    timeout-minutes: 210
     env:
       # make sure the log shows exactly where things got to if a job does hang
       PYTHONUNBUFFERED: "1"
