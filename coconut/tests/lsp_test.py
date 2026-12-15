@@ -800,6 +800,90 @@ def test_type_checking_finds_coconut_stubs(tmp_path, checker):
         client.close()
 
 
+def make_venv(directory, packages):
+    """Make a virtual environment (with no pip) with the given packages, as {name: __init__.py source}, installed
+    (typed, so that the type checkers use their types); returns its site-packages directory."""
+    import glob
+    import venv
+    venv.create(str(directory), with_pip=False, symlinks=os.name != "nt")
+    site_dir, = glob.glob(os.path.join(str(directory), "lib", "*", "site-packages")) or glob.glob(os.path.join(str(directory), "Lib", "site-packages"))
+    for name, source in packages.items():
+        os.mkdir(os.path.join(site_dir, name))
+        with open(os.path.join(site_dir, name, "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(source)
+        with open(os.path.join(site_dir, name, "py.typed"), "w", encoding="utf-8"):
+            pass
+    return site_dir
+
+
+def without_virtual_env():
+    """The environment variables for a process that isn't in an activated virtual environment."""
+    env = dict(os.environ)
+    env.pop("VIRTUAL_ENV", None)
+    return env
+
+
+def test_find_environment(tmp_path, monkeypatch):
+    from coconut.lsp.environment import find_environment, site_packages
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    project = tmp_path / "proj"
+    site_dir = make_venv(project / ".venv", {"venvpkg": "x = 1\n"})
+    (project / "src" / "editable").mkdir(parents=True)
+    # (like an editable install's .pth file, plus lines that aren't directories to add)
+    with open(os.path.join(site_dir, "_proj.pth"), "w", encoding="utf-8") as f:
+        f.write("# comment\nimport sys\n" + str(project / "src") + "\nmissing_dir\n")
+    nested = project / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    doc = str(nested / "mod.coco")
+    # the nearest .venv in the file's directory or a parent directory
+    assert find_environment(doc, [str(project)]) == str(project / ".venv")
+    assert site_packages(str(project / ".venv")) == [site_dir, str(project / "src")]
+    # the python setting, as an interpreter or an environment directory, relative to the workspace folder
+    other = tmp_path / "elsewhere"
+    make_venv(other, {})
+    python = os.path.join(str(other), "Scripts", "python.exe") if os.name == "nt" else os.path.join(str(other), "bin", "python")
+    assert find_environment(doc, [str(project)], python) == str(other)
+    assert find_environment(doc, [str(project)], os.path.join("..", "elsewhere")) == str(other)
+    # then the activated virtual environment
+    monkeypatch.setenv("VIRTUAL_ENV", str(other))
+    assert find_environment(doc, [str(project)]) == str(other)
+    # but not the language server's own environment
+    monkeypatch.setenv("VIRTUAL_ENV", sys.prefix)
+    assert find_environment(doc, [str(project)]) is None
+
+
+@pytest.mark.parametrize("where", [".venv", "setting"])
+def test_project_environment(tmp_path, where):
+    # the server analyzes code with the packages in the project's environment, even if it isn't the
+    #  environment the server runs in (as when Coconut is installed as a tool with uv or pipx)
+    project = tmp_path / "proj"
+    project.mkdir()
+    make_venv(project / ("envs/coconut-project" if where == "setting" else ".venv"), {
+        "venvonlypkg": "def venv_only_function(x: int) -> str:\n    return str(x)\n",
+    })
+    init_options = {"python": "envs/coconut-project"} if where == "setting" else None
+    client = LspClient(str(project), init_options=init_options, env=without_virtual_env())
+    try:
+        text = "import venvonlypkg\nvenvonlypkg.venv_\n"
+        uri = client.open(str(project / "use.coco"), text)
+        client.diagnostics(uri)
+        result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": 1, "character": 17}})
+        assert "venv_only_function" in [i["label"] for i in result["items"]]
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_project_environment(tmp_path, checker):
+    pytest.importorskip(checker)
+    make_venv(tmp_path / ".venv", {"venvonlypkg": "def f() -> int:\n    return 1\n"})
+    path = tmp_path / "use.coco"
+    path.write_text("import venvonlypkg\nx: str = venvonlypkg.f()\n")
+    code, out, err = run_cli("check", str(path), "--" + checker, env=without_virtual_env())
+    # (without the project's environment, the import couldn't be resolved, so the type of f() would be unknown)
+    assert code == 1 and ":2:10: error:" in out and "could not be resolved" not in out and "Cannot find" not in out, out + err
+
+
 def test_workspace_modules_never_run(tmp_path):
     # the server's compile worker runs in the server's working directory (often the workspace), and the
     #  type checkers in the mirror of the workspace, so none of them can import from there instead of
@@ -1114,9 +1198,9 @@ def test_mcp_unknown(mcp):
     assert err
 
 
-def run_cli(*args):
+def run_cli(*args, **kwargs):
     proc = subprocess.run(SERVER_CMD + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, timeout=240)
+                          universal_newlines=True, timeout=240, env=kwargs.get("env"))
     return proc.returncode, proc.stdout, proc.stderr
 
 

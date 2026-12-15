@@ -38,6 +38,7 @@ from coconut.constants import (
 from coconut.util import python_module_argv
 from coconut.typecheck_messages import clean_message, mentions_internals, unused_ignore_comment_regex
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
+from coconut.lsp.environment import find_environment, environment_python
 from coconut.lsp.sourcemap import CompiledDocument
 
 MYPY_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?:(?P<col>\d+):)? (?P<sev>error|note|warning): (?P<msg>.*?)(?:  \[(?P<code>[\w-]+)\])?$")
@@ -100,6 +101,17 @@ def find_config(root):
                     continue
             return path
     return None
+
+
+def sets_python_executable(config):
+    """Whether the given mypy configuration file sets python_executable."""
+    if not config:
+        return False
+    try:
+        with open(config, encoding="utf-8") as f:
+            return "python_executable" in f.read()
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def write_compiled(doc_path, source, compiled, overlay, roots):
@@ -177,13 +189,21 @@ def pyright_config(extra_paths):
     return config
 
 
-def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300):
-    """Type-check compiled code with Pyright; returns a list of LSP diagnostics for the Coconut source."""
+def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=None):
+    """Type-check compiled code with Pyright; returns a list of LSP diagnostics for the Coconut source.
+
+    python is the interpreter or environment whose packages the code uses, if not found automatically."""
     root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
     # (the mirror has compiled versions of the Coconut modules the document imports)
     config_path = os.path.join(mirror_root, "pyrightconfig.json")
+    config = pyright_config([mirror_root, root])
+    env = find_environment(doc_path, roots, python)
+    if env is not None and "venv" not in config:
+        # (Pyright finds the packages in the project's environment, as site_packages does, without running anything
+        #  there, and still assumes the version of Python that the code was compiled for, from --pythonpath below)
+        config["venvPath"], config["venv"] = os.path.split(env)
     with open(config_path, "w", encoding="utf-8") as f:
-        json.dump(pyright_config([mirror_root, root]), f)
+        json.dump(config, f)
     result = run_checker(
         "pyright",
         # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
@@ -267,8 +287,10 @@ def parse_pyright_output(data, target, source, compiled):
     return diagnostics
 
 
-def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args=()):
-    """Type-check compiled code with mypy; returns a list of LSP diagnostics for the Coconut source."""
+def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args=(), python=None):
+    """Type-check compiled code with mypy; returns a list of LSP diagnostics for the Coconut source.
+
+    python is the interpreter or environment whose packages the code uses, if not found automatically."""
     root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
     # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
     args = python_module_argv(sys.executable, "mypy") + [
@@ -281,6 +303,12 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
     config = find_config(root)
     if config:
         args += ["--config-file", config]
+    env = find_environment(doc_path, roots, python)
+    env_python = environment_python(env) if env is not None else None
+    if env_python is not None and not sets_python_executable(config):
+        # (mypy finds the packages in the project's environment by running its interpreter, which is no more
+        #  trusting of the project than mypy already is, since mypy runs any plugins its configuration names)
+        args += ["--python-executable", env_python]
     args += list(extra_args) + [target]
     env = dict(os.environ)
     # (Coconut's stubs go first, as with coconut --mypy, so that a compiled __coconut__.py in the workspace
