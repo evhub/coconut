@@ -1265,7 +1265,8 @@ def suite_test_part_4() -> bool:
         ("in class variant", "HeldNothing", 0),
         ("shared methods", "CaseGenericOps", 0),
     ]
-    assert Tagged.__name__ == "Tagged" and Tagged.__doc__ == "A possibly tagged value."
+    # (below Python 3.12, type checkers see a generic case data type as a plain Union of its cases, which has no __name__)
+    assert Tagged.__name__ == "Tagged" and Tagged.__doc__ == "A possibly tagged value."  # type: ignore
     assert Tag `issubclass` Tagged and Untagged `issubclass` Tagged  # type: ignore
     if sys.version_info >= (3, 7):  # (before 3.7, typing makes Tagged[T] a subclass of Tagged of its own, which the variants subclass)
         assert Tagged.__subclasses__() == [Tag, Untagged]  # type: ignore
