@@ -1852,6 +1852,24 @@ def _coconut_builtin_partial(_coconut_func: _t.Callable[..., _T], *args: _t.Any,
     ...
 
 
+class _coconut_SupportsIterGetitemIndex(_t.Protocol[_Tco]):
+    """Anything with an __iter_getitem__ method that takes an index (whatever it returns is what $[] gives back)."""
+    def __iter_getitem__(self, index: int, /) -> _Tco: ...
+
+class _coconut_SupportsIterGetitemSlice(_t.Protocol[_Tco]):
+    """Anything with an __iter_getitem__ method that takes a slice (whatever it returns is what $[] gives back)."""
+    def __iter_getitem__(self, index: slice, /) -> _Tco: ...
+
+@_t.overload
+def _coconut_iter_getitem(
+    iterable: _coconut_SupportsIterGetitemIndex[_T],
+    index: int,
+    ) -> _T: ...
+@_t.overload
+def _coconut_iter_getitem(
+    iterable: _coconut_SupportsIterGetitemSlice[_T],
+    index: slice,
+    ) -> _T: ...
 @_t.overload
 def _coconut_iter_getitem(
     iterable: _t.Iterable[_T],

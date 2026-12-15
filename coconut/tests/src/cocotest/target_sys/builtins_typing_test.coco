@@ -33,6 +33,7 @@ from typing import (
     Set,
     Tuple,
     Union,
+    overload,
 )
 
 if TYPE_CHECKING:
@@ -91,6 +92,17 @@ class SepSplitter:
     sep = ","
     # (a lambda in a class body can't see the class's names, so type checkers don't see this section as one)
     split_on_sep = (.split(sep))
+
+class Rows:
+    """$[] calls an object's __iter_getitem__, so it gives back whatever __iter_getitem__ returns."""
+    def __init__(self, rows: List[List[int]]) -> None:
+        self.rows = rows
+    @overload
+    def __iter_getitem__(self, index: int) -> List[int]: ...
+    @overload
+    def __iter_getitem__(self, index: slice) -> "Rows": ...
+    def __iter_getitem__(self, index: Union[int, slice]) -> Union[List[int], "Rows"] =
+        Rows(self.rows[index]) if isinstance(index, slice) else self.rows[index]
 
 
 def enhanced_builtins_typing_test() -> bool:
@@ -970,7 +982,12 @@ def syntax_typing_test() -> bool:
     xs = (| 1, 2, 3 |)
     chained = (1, 2) :: int_gen(2)
     ms = m{1, 1, 2}
+    rows = Rows([[1, 2], [3]])
     if TYPE_CHECKING:
+        assert_type(rows$[0], List[int])
+        assert_type(rows$[1:], Rows)
+        assert_type(rows$[1:]$[0]$[0], int)
+        rows$["a"]  # type: ignore[call-overload]
         assert_type(xs, reiterable[int])
         assert_type(xs$[1], int)
         assert_type(xs$[1:], Iterable[int])
@@ -980,6 +997,7 @@ def syntax_typing_test() -> bool:
         assert_type(ms + m{1}, multiset[int])
         assert_type(ms.count(1), int)
         assert_type(ms.total(), int)
+    assert rows$[0] == [1, 2] and rows$[1:]$[0]$[0] == 3
     assert xs$[1] == 2
     assert xs$[1:] |> list == [2, 3]
     assert chained |> list == [1, 2, 0, 1]
