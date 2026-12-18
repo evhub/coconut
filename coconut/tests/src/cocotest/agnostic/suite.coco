@@ -1501,6 +1501,7 @@ def suite_test_part_4() -> bool:
     assert player |> (.pos = UPoint(0, 0)) |> (.pos.x += 1) == player._replace(pos=UPoint(1, 0))
     assert player |> (.pos.x += 1) |> (.pos = UPoint(0, 0)) == player._replace(pos=UPoint(0, 0))
     assert [1, 2, 3, 4] |> (.[0:2] = [9]) |> (.[0] += 1) == [10, 3, 4]
+    assert ABC(1, 2, 3, 4) |> (.[2] = 5) |> (.[3] += 1) |> (.a += 1) |> (.c *= 2) == ABC(2, 2, 5, 5, 5, 5) == ((.[2] = 5) ..> (.[3] += 1) ..> (.a += 1) ..> (.c *= 2))(ABC(1, 2, 3, 4))
     assert None |?> (.hp = 1) is None
     assert player |?> (.hp = 1) |?> (.pos.x = 0) == player._replace(hp=1, pos=UPoint(0, 2))
     updated_player = player
