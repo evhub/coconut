@@ -2569,7 +2569,8 @@ case data CaseOps:
     def __mul__(self, other) = ("mul", self, other)
     def __rmul__(self, other) = ("rmul", other, self)
     def __eq__(self, other) = type(self).__name__ == type(other).__name__  # NOQA
-    def __lt__(self, other) = "lt"
+    # (an ordering comparison without the other three, which is what this tests, warns)
+    def __lt__(self, other) = "lt"  # NOQA
     def __contains__(self, x) = x == "in"
     def __repr__(self) = "<" + type(self).__name__ + ">"
     def count(self, x) = 42
@@ -2633,8 +2634,9 @@ data SumTriple(a, b):
     def __getitem__(self, i) = list(self)[i]
     def __len__(self) -> int = 3
 
-# (__getitem__ and __len__ get a matching __iter__)
+# (in, count(), and index() go through __iter__, as for any other class)
 data Doubled(xs):
+    def __iter__(self) = (x * 2 for x in self.xs)
     def __getitem__(self, i) = self.xs[i] * 2
     def __len__(self) -> int = len(self.xs)
 
@@ -2649,6 +2651,34 @@ data CountIndex(count, index):
     def __getitem__(self, i) = [self.count][i]
     def __len__(self) -> int = 1
 
+# data types whose sequence methods have nothing to do with their fields, which data patterns, pattern-matching functions,
+#  and everything else that's about their fields still read directly
+data Unrelated(a, b, c=3):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = "item"
+    def __len__(self) -> int = 1
+    def __reversed__(self) = iter(["r"])
+
+data StarUnrelated(a, *rest):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = "item"
+    def __len__(self) -> int = 9
+    def _asdict(self) = {"own": "asdict"}
+
+# (pattern-matching data types whose _replace reruns the constructor, and whose _replace can't)
+data CheckedUnrelated(int() as a, b):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = "item"
+    def __len__(self) -> int = 1
+
+data UncheckedUnrelated([a, b]):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = "item"
+    def __len__(self) -> int = 1
+
+match def unrelated_fields(Unrelated(x, y)) = (x, y)
+addpattern def unrelated_fields(Unrelated(x, y, z)) = (x, y, z)
+
 case data Corners:
     case CornerSquare(side)
     case CornerRect(width, height)
@@ -2657,13 +2687,12 @@ case data Corners:
     def __getitem__(self, i) = ["corner"] * 4 |> .[i]
     def __len__(self) -> int = 4
 
-# data types with only some of the ordering comparisons get the others from Python's reflections of them
+# data types with ordering comparisons of their own define all four, since the rest would still compare their fields
 data Reversed(n):
     def __lt__(self, other) = self.n > other.n
-
-@functools.total_ordering
-data TotalReversed(n):
-    def __lt__(self, other) = self.n > other.n
+    def __le__(self, other) = self.n >= other.n
+    def __gt__(self, other) = self.n < other.n
+    def __ge__(self, other) = self.n <= other.n
 
 
 # match expressions
