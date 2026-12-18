@@ -1272,7 +1272,8 @@ class Grammar(object):
         bin_num = combine(caseless_literal("0b") + Optional(underscore.suppress()) + binint)
         oct_num = combine(caseless_literal("0o") + Optional(underscore.suppress()) + octint)
         hex_num = combine(caseless_literal("0x") + Optional(underscore.suppress()) + hexint)
-        non_decimal_num = any_of(
+        # (these all start with a 0, which is checked first, since they're tried first wherever a number could be)
+        non_decimal_num = FollowedBy(Literal("0")) + any_of(
             hex_num,
             bin_num,
             oct_num,
@@ -1283,7 +1284,8 @@ class Grammar(object):
             regex_item(r"0[0_]*[1-9][0-9_]*(?![0-9_.eEjJi\u23e8])"),
             "leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')",
         )
-        number = (
+        # (every number starts with a digit or a dot, which is checked first, since numbers are tried before names)
+        number = FollowedBy(regex_item(r"[0-9.]")) + (
             non_decimal_num
             | leading_zero_int
             # must come last
