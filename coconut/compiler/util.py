@@ -1769,9 +1769,12 @@ def disable_inside(item, *elems, **kwargs):
     for each_item in (item if isinstance(item, tuple) else (item,)):
         yield Wrap(each_item, manage_item, include_in_packrat_context=True)
 
+    # (the elems don't need to be in the packrat context, since whether they can match only depends on whether parsing is
+    #  inside one of the items, which the items being in it already tells apart, and their managers don't change how
+    #  anything inside of them parses; leaving them out lets parses inside of them reuse the same parses elsewhere)
     manage_elem = DisableInsideElemManager(manage_item, _invert)
     for elem in elems:
-        yield Wrap(elem, manage_elem)
+        yield Wrap(elem, manage_elem, include_in_packrat_context=False)
 
 
 def disable_outside(item, *elems):
