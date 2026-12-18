@@ -1,91 +1,117 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. `CONTRIBUTING.md` has the details on the architecture, every test target and configuration, CI, and releases.
 
 ## Project Overview
-Coconut is a functional programming language that compiles to Python. It adds features like pattern matching, algebraic data types, partial application, pipeline operators, and lazy evaluation on top of Python syntax. The compiler performs one-pass compilation using PyParsing. If you are ever uncertain about what the intended behavior should be, refer to the documentation in DOCS.md.
+Coconut is a functional programming language that compiles to Python. It adds features like pattern matching, algebraic data types, partial application, pipeline operators, and lazy evaluation on top of Python syntax. The compiler performs one-pass compilation using PyParsing. `DOCS.md` is the specification: if you are ever uncertain about what the intended behavior should be, check it.
+
+## Design Principles
+
+These are the maintainer's standing decisions. Ask the maintainer before going against any of them.
+
+- **All valid Python is valid Coconut, and means the same thing.** What Coconut promises is the newest Python's syntax (`supported_py3_vers[-1]` in `constants.py`), backported as far as possible, not every old Python's: e.g. `0777` is an error. Never change what valid Python means to make room for Coconut syntax: `match [a, b] = x` is a subscript assignment, so Coconut warns and suggests `:match` instead.
+- **Backport the newest behavior rather than adding switches for it.** `from __future__` imports are unnecessary in Coconut, since it should backport everything itself. When the newest (or even planned) Python behavior can be backported, it should be.
+- **`--strict` never changes behavior; it only adds warnings and errors.** Likewise, what only type checkers see (such as exhaustiveness checks) never changes what code does. Anything that changes the compiled output is its own explicit flag (e.g. `--use-mypy-types`, which `--mypy` implies), never a side effect of another flag.
+- **Compiled output is deterministic** for a given Coconut version and set of options (`__coconut_hash__` and the sharing of `__coconut__.py` rely on it, and `header_test.py` checks it), so never let output depend on set or dict order or on the environment.
+- **Changing what existing Coconut code means requires a migration**, as for dict patterns in v2 (#605) and set patterns in v3 (#714). Give both behaviors an explicit spelling, warn about affected code now (an error under `--strict`), and switch in the next major version. DOCS.md lists the changes already planned for v4, such as `??` precedence and sequence patterns (#911). Breaking existing command lines is not acceptable ("absolutely not, that breaks lots of prior commands"). Smaller breaks for the sake of consistency have been fine, such as renaming `groupsof`'s `n` argument to `size` (to match `windowsof`) with no alias for the old name.
+- **Prefer simple, overridable defaults or warnings over magic.** For example, data types don't get methods generated based on which ones the user defined ("too magical"). Instead, a default method calls one the user can override (like `__ne__` calling `__eq__`), or Coconut warns about what else to define. Prefer a compile-time optimization over new syntax where one will do, and choose the safe, consistent behavior over saving a few nanoseconds.
+- **Encourage functional style.** Don't add features that mainly serve imperative code. `case def` is recommended over `addpattern def` (which isn't pure), but `addpattern def` should still work as well as it can. `--pure` is optional; don't push it on everyone.
+- **Built-ins are consistent with each other.** Iterator built-ins are reiterable and support the same operations. The functions Coconut makes (partials, implicit partials, update sections, compositions) can always be pickled and hashed, and they compare equal by value only where that's cheap and safe.
+- **User code can't touch names that start with `_coconut`.** Compiled code and the header reach builtins through `_coconut.<name>` or a `_coconut_` alias, never a bare name, so that user code like `len = 5` can't break them (`header_test.py` and `shadowed_builtins_test.coco` check this). `TYPE_CHECKING` stays bare for type checkers' sake, which is why user code can't redefine it.
+- **New Coconut-specific keywords** work like the existing ones: list them in `reserved_vars` in `constants.py` so that they can be escaped with `\`.
+- **Credit contributors** in the `Authors:` line of files built on their work and in the release notes, including when you reimplement a pull request instead of merging it.
+- **Each release raises the minimum version of every requirement that isn't deliberately pinned** (see `make check-reqs` in CONTRIBUTING.md), but only to versions that are already on PyPI: Coconut refuses to import with a cPyparsing older than `min_versions["cPyparsing"]`.
+
+### Decided Against
+
+Don't propose these again:
+- let-else (use `match <pattern> in <value>: ... else: ...`), raise as an expression (`(raise)(exc)` exists), `dbg`/`tap` (`ident$(side_effect=print)`), `curry`/`uncurry` (`f$(...)`), `partition` (`collectby`), `fgroupsof`/`fwindowsof` (#844), a slice operator function (#696), and unary `(+)` (#665).
+- Labeled `break`/`continue` (#659), built-ins for spawning tasks or futures, channels, an automatic parallel `map` (`thread_map` and `process_map` cover it), and monadic `do`/bind syntax. None of these fit functional Coconut.
+- A comma form for several update sections (sequential update sections are merged at compile time instead).
+- Making statement lambdas in call arguments stop capturing commas (`x, 3` is a valid statement; the warning stays).
+- `--no-write` taking extra positional sources (use `--and`).
+- Generating data-type methods based on which ones the user defined.
+- New syntax for chained destructuring like `x = [a] + rest = xs` (an `and` pattern already does it).
 
 ## Common Commands
 
-### Development Setup
 ```bash
-make dev          # Install development environment with all dependencies and pre-commit hooks
+make dev                                  # install the development environment with all dependencies and pre-commit hooks
+python -m coconut -c "your code here"     # compile and execute Coconut code passed as a string
+python -m coconut file.coco --force --no-cache --strict --target sys   # compile a file the way the tests do
 ```
 
-### Testing
+## Testing
 
-Tests can take a long time, especially when recompiling everything, so make sure to run them with a long timeout.
+Tests take a long time: give them a long timeout, or run them in the background.
+
+- `make test` (about 5 minutes on 4 cores): runs `header_test.py`, then compiles the whole suite with `--strict --keep-lines --force --no-cache --target sys --pyright` and runs it. Use it for any change to the compiler or the header. Pyright errors in the test sources fail it.
+- `make test-tests`: `make test` without cleaning or `--force`, for changes to the test files only (unchanged files aren't recompiled with your modified compiler).
+- `make test-mypy`: `make test` with MyPy instead of Pyright. Run it too when you change type stubs or anything else type checkers see, since CI runs both type checkers.
+- `make test` doesn't run `main_test.py` (CLI, integrations, the AI guide, Jupyter, ...), `lsp_test.py`, or `constants_test.py`. CI runs all of them (`make test-all`). Run the ones your change touches, e.g. `pytest --strict-markers -s coconut/tests/lsp_test.py` or `pytest --strict-markers -s coconut/tests/main_test.py -k test_ai_docs`.
+- Tests are written in Coconut, as `assert`s in `.coco` files under `coconut/tests/src/`. CONTRIBUTING.md says which file each kind of test goes in.
+- **Never skip, weaken, or quarantine a test to get a run green**, and don't add a `# type: ignore` to valid code. A skipped test once hid a real Python 2 pickling bug. If a test itself is wrong, fix it and say why.
+
+These have broken CI repeatedly after `make test` passed:
+- **A stale `coconut/lsp/data/docs.json`.** After any change to DOCS.md, run `python -m coconut.lsp.generate_docs` (`lsp_test.py` checks it).
+- **A new built-in that `coconut/llms.txt` doesn't mention.** `test_ai_docs` checks that every built-in is mentioned and runs every example in the guide on every Python version.
+- **Python 2.7, PyPy, and old Python 3 versions.** The compiler, the header, and the agnostic tests all run on them in CI. Don't use Python-3-only stdlib (e.g. `ast.Starred`, `str.isidentifier`, `os.makedirs(exist_ok=...)`), and don't let tests depend on Python 3 reprs (`u''`), dict order, or pickling details without a guard.
+- **Errors only MyPy reports.**
+
+Keep these in sync with every feature change:
+- `DOCS.md`, and then `docs.json` as above.
+- `coconut/llms.txt`, the AI guide that `coconut --ai-docs` prints. For the most important features only, also `HELP.md`, the tutorial. Use current idioms in both (e.g. `case def` rather than `addpattern def`).
+- **Type stubs.** `__coconut__/__init__.pyi` declares every built-in (`target_sys/builtins_typing_test.coco` checks that the types are precise). `coconut/__coconut__.pyi` re-exports what the header imports. `_coconut/__init__.pyi` declares the `_coconut` namespace that compiled code uses. Fix the stubs rather than adding `# type: ignore`s.
+- **New built-ins and keywords** go in `constants.py` and in sublime-coconut's syntax highlighting. Changes to `coconut/lsp/` and `coconut/typecheck_messages.py` get ported to sublime-coconut's bundled server.
+
+Pitfalls:
+- **Stale output from skipped compiles and the parse cache.** Coconut skips files whose source and options haven't changed. Its parse cache (`__coconut_cache__`) is only invalidated by a new Coconut or pyparsing version, or (on development builds) a changed grammar, not by changes to handlers. So when trying out a compiler change by hand, pass `--force --no-cache`.
+- **`--mypy` passes all the arguments after it to MyPy,** so put Coconut's own flags before it.
+- **Shared type-checking stubs.** `--mypy` and `--pyright` symlink the current checkout's stubs into `$COCONUT_HOME/.coconut_stubs` (`COCONUT_HOME` defaults to `~`). So does the language server (here and in sublime-coconut) when its type checking is on. Type-checked runs from different checkouts at the same time break each other. Give each checkout its own `COCONUT_HOME`. Never edit stubs through those symlinks, since they point into whichever checkout ran last.
+- **One test run per checkout at a time.** Runs share `coconut/tests/dest` and the clone directories. Don't edit the checkout while a run is going either: each compile step starts the compiler afresh from the working tree.
+- **The working directory comes first on `sys.path`.** `python -m coconut` run from the root of a different Coconut checkout uses that checkout's code, whatever `PYTHONPATH` says.
+- **Each package-mode compile writes its destination's `__coconut__.py`.** Compiling with different `--target`s into the same directory therefore breaks the files compiled there earlier.
+- **Grammar actions get pickled** into the computation graph and parse caches. Make them top-level functions or classes, not closures. To check, temporarily set `test_computation_graph_pickling = True` in `constants.py` and run `make test`.
+
+## Debugging CI
+
+Every push runs `.github/workflows/run-tests.yml`: `make test-all` on CPython 2.7 and 3.7 to 3.15 and on PyPy, plus free-threaded, Pyodide, and GraalPy jobs. A normal run takes from 45 minutes to over 2 hours. A new push to the same branch cancels the run in progress, so don't push minor commits while you're waiting on a run you need. Use the GitHub API directly:
 
 ```bash
-make test          # Recompile all test files and run them (should be used whenever testing any changes to the compiler itself)
-make test-tests    # Just recompile changed test files and run them (much faster, but should only be used when the change being tested is just a change to the tests themselves)
+gh api "repos/evhub/coconut/actions/runs?head_sha=<sha>"             # the run for a commit
+gh api "repos/evhub/coconut/actions/runs/<run_id>/jobs?per_page=100"  # its jobs and their conclusions
+gh api repos/evhub/coconut/actions/jobs/<job_id>/logs                 # a job's log
 ```
 
-### Running Coconut Code Directly
-```bash
-python -m coconut -c "your code here"    # Compile and execute Coconut code passed as a string
-```
+`gh run view {run_id} --log-failed` doesn't work while the run is still in progress, even if the job you want has finished; the API does. Keep in mind:
+- **The compiled suite stops at its first failed `assert`,** so fixing one failure can uncover the next. Check the same job again after your fix.
+- **Jobs for end-of-life Pythons sometimes fail while setting up Python** (network timeouts, apt errors). Re-run those jobs rather than changing code.
 
 ## Architecture
 
 ### Compilation Pipeline
-1. **Pre-processing**: String replacement markers handle special cases (`coconut/compiler/compiler.py`)
-2. **One-pass compilation**: PyParsing grammar with attached handlers transform Coconut to Python (`coconut/compiler/grammar.py`)
-3. **Post-processing**: Generated header prepended to output (`coconut/compiler/header.py`)
+1. **Pre-processing**: strings, comments and passthroughs are replaced by markers, and indentation by marker characters (`Compiler.preprocs` in `coconut/compiler/compiler.py`).
+2. **One-pass compilation**: the PyParsing grammar in `coconut/compiler/grammar.py`, with attached handlers that transform Coconut to Python. Handlers only run once the parse is certain (the computation graph).
+3. **Post-processing**: puts back strings, comments and indentation, adds line-number comments, and prepends the header (`coconut/compiler/header.py` and `templates/header.py_template`).
 
 ### Core Modules
 
-**`coconut/root.py`** - Python 2/3 compatibility layer. Every module imports `from coconut.root import *`. Defines version constants and base header.
-
-**`coconut/constants.py`** - Global configuration: version info, platform detection flags (`PY26`...`PY314`, `WINDOWS`, `PYPY`, `CPYTHON`), dependencies, magic numbers, environment variables.
-
-**`coconut/compiler/`**:
-- `compiler.py` - `Compiler` class inheriting from `Grammar`. Main compilation logic.
-- `grammar.py` - `Grammar` class with PyParsing rules and basic handlers.
-- `matching.py` - `Matcher` class for pattern matching compilation (match statements, destructuring, pattern-matching functions).
-- `header.py` - Generates runtime header from `templates/header.py_template`.
-
-**`coconut/command/`**:
-- `command.py` - `Command` class; CLI entry point via `start` method.
-- `cli.py` - `ArgumentParser` for command-line arguments.
-- `util.py` - `Prompt` (syntax-highlighted input), `Runner` (executes compiled Python).
-
-**`coconut/icoconut/`** - Jupyter kernel implementation (subclasses IPython kernel).
-
-### Key Entry Points
-- `coconut/main.py` - Entry points for `coconut` and `coconut-run` CLI commands
-- `coconut/api.py` - External API for programmatic usage
-- `coconut/convenience.py` - High-level functions: `cmd()`, `version()`, `parse()`, `setup()`
-
-## Testing
-
-Tests are written in Coconut (`.coco` files), not Python. Located in `coconut/tests/src/`:
-- `cocotest/agnostic/` - Version-agnostic tests (main.coco, suite.coco, util.coco)
-- `cocotest/target_*/` - Version-specific tests
-
-To add tests: write Coconut code with `assert` statements in the appropriate `.coco` test file.
+- **`coconut/root.py`**: the Python 2/3 compatibility layer and version constants. Every module starts with `from coconut.root import *`.
+- **`coconut/constants.py`**: global configuration: platform flags (`PY26`...`PY314`, `WINDOWS`, `PYPY`, `CPYTHON`, `MYPY`, ...), dependencies and minimum versions, built-in and keyword lists, environment variables.
+- **`coconut/compiler/`**: `compiler.py` (`Compiler`, which inherits from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, for all pattern matching), `parse_errors.py` (explains why parsing failed), `exhaustiveness.py`, `header.py`, and `util.py` (PyParsing utilities and the computation graph).
+- **`coconut/command/`**: `command.py` (`Command`, whose `start` method is the CLI entry point), `cli.py` (the arguments), `util.py` (`Prompt`, `Runner`, stub installation).
+- **`coconut/lsp/`**: the language server (`coconut --lsp`), the MCP server (`coconut --mcp`), and their CLI (`python -m coconut.lsp`).
+- **`coconut/icoconut/`**: the Jupyter kernel. **`coconut/formatter.py`**: the formatter (`coconut --format`).
+- **`coconut/api.py`**: the external API (`cmd()`, `parse()`, `setup()`, the import hook). `coconut/convenience.py` is a deprecated alias for it. `coconut/main.py` has the entry points for `coconut` and `coconut-run`.
 
 ## Code Conventions
 
-- **Module imports**: Always include `from coconut.root import *` at the top for version compatibility
-- **Logging**: Use `logger` from `coconut.terminal` for console output
-- **Exceptions**: Custom hierarchy in `coconut/exceptions.py`
-- **Author attribution**: Add yourself to "Authors:" in module docstrings when modifying files
+- **Module imports**: Always include `from coconut.root import *` at the top for version compatibility.
+- **Logging**: Use `logger` from `coconut.terminal` for console output.
+- **Exceptions**: Custom hierarchy in `coconut/exceptions.py`.
+- **Author attribution**: Add yourself to "Authors:" in module docstrings when modifying files.
 
-## Branches
+## Branches and Releases
 - `master` - Stable releases
-- `develop` - Active development (default branch for contributions)
-
-## Debugging GitHub Actions
-
-### Viewing Logs for a Specific Job
-
-When investigating a failed GitHub Actions job, use the GitHub API directly:
-
-```bash
-gh api repos/evhub/coconut/actions/jobs/{job_id}/logs
-```
-
-Replace `{job_id}` with the job ID from the URL (e.g., for `.../job/59132870840`, use `59132870840`).
-
-**Note:** The more common `gh run view {run_id} --log-failed` command doesn't work if the overall run is still in progress, even if the specific job you want has already completed. Using the API directly bypasses this limitation.
+- `develop` - Active development (default branch for contributions). Every push to `develop` that passes CI publishes `coconut-develop` to PyPI if `DEVELOP` in `coconut/root.py` has been bumped.
+- Only start a release when the maintainer asks for one. CONTRIBUTING.md has the process.
