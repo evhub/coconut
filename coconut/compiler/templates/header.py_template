@@ -173,7 +173,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     reiterables = abc.Sequence, abc.Mapping, abc.Set
     fmappables = list, tuple, dict, set, frozenset, bytes, bytearray
     abc.Sequence.register(collections.deque)
-    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, print{comma_bytearray}, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}{comma_bytearray}, StopAsyncIteration
+    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, print, bytearray, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration
     str_like_types = str, bytes, bytearray
     class case_data(tuple):
         """Base class of the base classes of all case data types (a tuple at runtime, such that the base class of the variants of a case data, which comes before their fields' tuple class, puts tuple before its own base classes)."""
@@ -3453,12 +3453,15 @@ def _coconut_base_makedata(data_type, args, from_fmap=False, fallback_to_init=Fa
     if from_fmap and _coconut.issubclass(data_type, _coconut.str_like_types):{COMMENT.fmap_puts_what_the_function_returned_back_together_into_an_object_of_the_same_type_which_these_types_can_only_do_with_strs_or_ints_so_say_that_rather_than_just_raising_whatever_joining_them_does}
         args = _coconut.tuple(args){COMMENT.done_first_so_that_only_errors_from_putting_the_results_together_are_reworded_not_ones_the_function_raises}
         try:
-            return "".join(args) if is_str else data_type(args)
+            joined = "".join(args) if is_str else (_coconut.bytearray if _coconut.issubclass(data_type, _coconut.bytearray) else _coconut.bytes)(args)
         except _coconut.TypeError as err:
             err_msg = _coconut.str(err)
+        else:
+            return joined if _coconut_type(joined) is data_type else data_type(joined){COMMENT.subclasses_are_made_from_what_they_hold_and_any_error_making_one_is_raised_as_it_is}
         raise _coconut.TypeError("fmap over " + ("a str" if is_str else data_type.__name__) + " puts what the function returns back together into " + ("a str" if is_str else data_type.__name__) + ", so the function has to return " + ("strs" if is_str else "ints") + " (" + err_msg + "); for other results, use map instead of fmap")
     if is_str:
-        return "".join(args)
+        joined = "".join(args)
+        return joined if _coconut_type(joined) is data_type else data_type(joined)
     if fallback_to_init or _coconut.issubclass(data_type, _coconut.fmappables):
         return data_type(args)
     if from_fmap:

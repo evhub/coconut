@@ -632,7 +632,6 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         update_op_funcs="_coconut.dict((" + ", ".join(
             '("' + op + '", ' + func + ")" for op, func in sorted(update_op_funcs.items())
         ) + "))",
-        comma_bytearray=", bytearray" if not target.startswith("3") else "",
         lstatic="staticmethod(" if not target.startswith("3") else "",
         rstatic=")" if not target.startswith("3") else "",
         all_keys="self.func_kwargs.keys() | kwargs.keys()" if target_info >= (3,) else "_coconut.set(self.func_kwargs.keys()) | _coconut.set(kwargs.keys())",
@@ -1245,7 +1244,7 @@ class _coconut_amap(_coconut_baseclass):
             (3,),
             if_lt='''
 if _coconut.isinstance(obj, _coconut.bytes):
-    return _coconut_base_makedata(_coconut.bytes, [func(_coconut.ord(x)) for x in obj], from_fmap=True, fallback_to_init=fallback_to_init)
+    return _coconut_base_makedata(_coconut.bytes if _coconut_type(obj) is _coconut_py_bytes else obj.__class__, [func(_coconut.ord(x)) for x in obj], from_fmap=True, fallback_to_init=fallback_to_init)
             ''',
             indent=1,
             newline=True,

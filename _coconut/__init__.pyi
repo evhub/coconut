@@ -288,5 +288,4 @@ tuple = _builtins.tuple  # type: ignore[type-arg, unused-ignore]
 zip = _builtins.zip
 vars = _builtins.vars
 repr = _builtins.repr
-if sys.version_info >= (3,):
-    bytearray = _builtins.bytearray
+bytearray = _builtins.bytearray

@@ -2558,6 +2558,22 @@ cd' == b"abcd"
     assert_raises(-> fmap(str, bytearray(b"ab")), TypeError, err_has="use map instead of fmap")
     assert_raises(-> fmap(x => (raise)(TypeError("from the function")), "ab"), TypeError, err_has="from the function")
     assert_raises(-> fmap((. + 300), b"ab"), ValueError)
+    # (and over a subclass of one, gives back that subclass, made from what it would give for the class it subclasses)
+    class MyStr(str): pass
+    class MyBytes(py_bytes): pass
+    class MyBytearray(bytearray): pass
+    assert fmap(.upper(), MyStr("ab")) `typed_eq` MyStr("AB")
+    assert fmap((. + 1), MyBytes(b"ab")) `typed_eq` MyBytes(b"bc")
+    assert fmap((. + 1), MyBytearray(b"ab")) `typed_eq` MyBytearray(b"bc")
+    assert makedata(MyStr, "a", "b") `typed_eq` MyStr("ab")
+    assert_raises(-> fmap(ord, MyStr("ab")), TypeError, err_has="the function has to return strs")
+    class LowerStr(str):
+        def __new__(cls, s):
+            if s != s.lower():
+                raise ValueError("not lowercase: " + s)
+            return str.__new__(cls, s)
+    assert fmap(.lower(), LowerStr("ab")) `typed_eq` LowerStr("ab")
+    assert_raises(-> fmap(.upper(), LowerStr("ab")), ValueError, err_has="not lowercase: AB")
     # (and bytes of ints are bytes, not text, on Python 2 too)
     assert bytes([98, 99]) == b"bc" and isinstance(bytes([98, 99]), py_bytes) and not isinstance(bytes([98, 99]), str)
     assert bytes(range(3)) == b"\x00\x01\x02" and bytes(bytearray(b"xy")) == b"xy" and len(bytes([200, 255])) == 2
