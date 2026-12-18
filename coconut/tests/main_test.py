@@ -616,6 +616,18 @@ def int_expr_total_complete(x: int | str) -> int:
         case str(s): len(s)
         else: assert_never(x)
     return y
+
+def int_named_total_missing(x: int | str) -> None:
+    match x:  # ERR
+        case int(_):
+            pass
+        case unreachable:
+            assert_never(unreachable)
+
+def int_named_total_complete(x: int | str) -> int = match x:
+    case int(n): n
+    case str(s): len(s)
+    case _ as unreachable: assert_never(unreachable)
 """
 
 addpattern_snip = '''

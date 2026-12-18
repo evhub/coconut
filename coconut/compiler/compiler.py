@@ -9966,20 +9966,51 @@ __annotations__["{name}"] = {annotation}
                 break
         return loc, None
 
-    def split_wildcard_case(self, cases, default):
-        """Split off a final case _: that has no guard and comes after other cases, which is just another way of
-        writing an else, and is compiled as one, so that the two always do exactly the same thing.
-        Returns (the other cases, the tokens of the case _: or None)."""
+    def irrefutable_pattern_names(self, matches):
+        """Get the names that the given pattern binds if it's one that always matches just by binding names (_, a name,
+        or either of those with as <name>s, in any parentheses), or None for any other pattern."""
+        while "paren" in matches:
+            matches, = matches
+        if "var" in matches:
+            name, = matches
+            return [] if name == wildcard else [name]
+        if "as" in matches:
+            names = self.irrefutable_pattern_names(matches[0])
+            if names is None:
+                return None
+            # (the as names come first, as in match_as, which binds even _ after an as)
+            names = list(matches[1:]) + names
+            # (binding the same name twice checks that the values are equal, which can fail)
+            if len(set(names)) != len(names):
+                return None
+            return names
+        return None
+
+    def split_irrefutable_case(self, cases, default):
+        """Split off a final case that has no guard, comes after other cases, and whose pattern always matches just by
+        binding names (as in case _: or case other:), and so is just another way of writing an else (that first binds those
+        names to the value being matched), and is compiled as one, so that the two always do exactly the same thing.
+        Returns (the other cases, the tokens of the final case or None, the names it binds)."""
         if default is None and len(cases) > 1:
             last_case = cases[-1]
-            if len(last_case) == 3 and "var" in last_case[1] and last_case[1][0] == wildcard:
-                return cases[:-1], last_case
-        return cases, None
+            if len(last_case) == 3:
+                names = self.irrefutable_pattern_names(last_case[1])
+                if names is not None:
+                    return cases[:-1], last_case, names
+        return cases, None, []
+
+    def irrefutable_case_binding(self, original, case, names, match_var):
+        """Get the code that binds the names that an irrefutable final case (from split_irrefutable_case) binds, which gets
+        the case's line number, as the code that checks the pattern of any other case does."""
+        if not names:
+            return ""
+        return self.mark_lines_with_ln(" = ".join(names + [match_var]) + "\n", lineno(int(case[0]), original))
 
     def match_exhaustiveness_check(self, original, loc, match_var, check_var, cases, default):
         """Get type-checker-only code checking the exhaustiveness of the given match cases, which goes after all of them.
-        Returns (code, default), with an assert_never in default marked to not be type checked (the default, which
-        includes any final case _:, is never run if the match is total, so the check has to see what gets to it)."""
+        Returns (code, default), with an assert_never in default marked to not be type checked (the default, which includes the
+        body of any final case that always matches, such as case _:, is never run if the match is total, so the check has to
+        see what gets to it)."""
         total = self.pure
         case_patterns = [
             # (cases with guards, which have four tokens, can always fail)
@@ -10046,18 +10077,23 @@ __annotations__["{name}"] = {annotation}
             self.internal_assert(block_kwd == "match", original, loc, "invalid case statement keyword", block_kwd)
 
         self.check_unreachable_cases(original, cases, default)
-        cases, wildcard_case = self.split_wildcard_case(cases, default)
-        if wildcard_case is not None:
-            # (the check of whether no earlier case matched gets the case's line number, as it does for any other case)
-            default = (
-                self.mark_lines_with_ln(":\n", lineno(int(wildcard_case[0]), original))
-                + openindent + "".join(wildcard_case[-1]) + closeindent
-            )
+        cases, irrefutable_case, bound_names = self.split_irrefutable_case(cases, default)
+        if irrefutable_case is not None:
+            default = "".join(irrefutable_case[-1])
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
 
+        # (the exhaustiveness check gets the body of an irrefutable final case without the name it binds,
+        #  so that case other: assert_never(other) works the same way as case _: assert_never(x))
         exhaustiveness_code, default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, default)
+        if irrefutable_case is not None:
+            # (the check of whether no earlier case matched gets the case's line number, as it does for any other case)
+            default = (
+                self.mark_lines_with_ln(":\n", lineno(int(irrefutable_case[0]), original))
+                + openindent + self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var)
+                + default + closeindent
+            )
         out = (
             match_var + " = " + assignable_namedexpr(item) + "\n"
             + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code)
@@ -10088,9 +10124,9 @@ __annotations__["{name}"] = {annotation}
             raise CoconutInternalException("invalid match expression tokens", tokens)
         returns = set_result == "return "
         self.check_unreachable_cases(original, cases, default)
-        cases, wildcard_case = self.split_wildcard_case(cases, default)
-        if wildcard_case is not None:
-            default = wildcard_case[-1]
+        cases, irrefutable_case, bound_names = self.split_irrefutable_case(cases, default)
+        if irrefutable_case is not None:
+            default = irrefutable_case[-1]
 
         bodies = [self.split_match_expr_body(case[-1]) for case in cases]
         # the exhaustiveness check gets the default without set_result, so that it can recognize a bare assert_never
@@ -10125,6 +10161,8 @@ __annotations__["{name}"] = {annotation}
         #  return, we only get past the cases when nothing has matched
         if default is not None:
             default_code = set_result_in(default_body, raw_default)
+            if irrefutable_case is not None:
+                default_code = self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var) + default_code
             if returns:
                 out += default_code
             else:
