@@ -1835,7 +1835,10 @@ class Grammar(object):
         )
 
         string_atom = Forward()
-        string_atom_ref = OneOrMore(nonb_string) | OneOrMore(b_string)
+        # (every string starts with a string prefix or the string itself (or one of the invalid unicode quotation marks
+        #  that string_item checks for), which is checked first, since strings are tried before names)
+        string_start = FollowedBy(regex_item(r"[rRuUfFtTdDbB" + strwrapper + r"\u201c\u201d\u2018\u2019]"))
+        string_atom_ref = string_start + (OneOrMore(nonb_string) | OneOrMore(b_string))
         fixed_len_string_tokens = OneOrMore(nonbf_string) | OneOrMore(b_string)
         f_string_atom = Forward()
         f_string_atom_ref = ZeroOrMore(nonbf_string) + (f_string | df_string) + ZeroOrMore(nonb_string)
