@@ -199,59 +199,47 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                 return base_hash.__get__(self, self.__class__)()
         raise _coconut.TypeError("unhashable type: " + _coconut.repr(self.__class__.__name__))
     @staticmethod
-    def data_no_cmp(self, other):
-        """The comparison methods that a data type defining some of the ordering comparisons gets in place of the ones that compare its fields (where object doesn't have them), so Python falls back on the reflections of the ones it defines."""
-        return _coconut.NotImplemented
-    @staticmethod
-    def data_seq_iter(self):
-        """The __iter__ of a data type that defines __getitem__ and __len__ but not __iter__, which iterates over what __getitem__ gives for each index up to what __len__ gives, rather than over its fields."""
-        for i in _coconut.range(_coconut.len(self)):
-            yield self[i]
-    @staticmethod
     def data_seq_contains(self, value):
-        """The __contains__ of a data type with sequence methods of its own, which looks through what it iterates over rather than through its fields."""
-        for item in self:
-            if item is value or item == value:
-                return True
-        return False
+        """The __contains__ of a data type, which goes through its __iter__, as for any other class with an __iter__, rather than looking through its fields."""
+        return value in _coconut.iter(self)
     @staticmethod
     def data_seq_count(self, value):
-        """The count of a data type with sequence methods of its own, which counts what it iterates over rather than its fields."""
-        return _coconut.sum(1 for item in self if item is value or item == value)
+        """The count of a data type, which goes through its __iter__ rather than counting its fields."""
+        return _coconut.operator.countOf(self, value)
     @staticmethod
-    def data_seq_index(self, value, start=0, stop=None):
-        """The index of a data type with sequence methods of its own, which looks through what it iterates over rather than through its fields."""
-        if start < 0 or stop is not None and stop < 0:
-            length = _coconut.len(self)
-            if start < 0:
-                start = _coconut.max(length + start, 0)
-            if stop is not None and stop < 0:
-                stop += length
-        for i, item in _coconut.enumerate(self):
-            if stop is not None and i >= stop:
-                break
-            if i >= start and (item is value or item == value):
-                return i
+    def data_seq_index(self, value, *start_stop):
+        """The index of a data type, which goes through its __iter__ rather than looking through its fields."""
+        try:
+            return _coconut.list(self).index(value, *start_stop) if start_stop else _coconut.operator.indexOf(self, value)
+        except _coconut.ValueError:
+            pass
         raise _coconut.ValueError(_coconut.repr(value) + " is not in " + self.__class__.__name__)
     @staticmethod
-    def data_fields_make(cls, iterable):
-        """The _make of a data type with sequence methods of its own, which counts the fields it gets without going through its __len__."""
-        result = _coconut.tuple.__new__(cls, iterable)
-        num_fields, num_args = _coconut.len(cls._fields), _coconut.tuple.__len__(result)
-        if num_args != num_fields:
-            raise _coconut.TypeError("Expected %d arguments, got %d" % (num_fields, num_args))
-        return result
+    def data_fields_make(cls, iterable, _new=tuple.__new__, _tuple=tuple, _len=len):
+        """The _make of a data type, which counts the fields it gets without going through its __len__ (which namedtuple's goes through)."""
+        fields = _tuple(iterable)
+        if _len(fields) != _len(cls._fields):
+            raise _coconut.TypeError("Expected %d arguments, got %d" % (_len(cls._fields), _len(fields)))
+        return _new(cls, fields)
     @staticmethod
     def data_fields_replace(_self, **kwds):
-        """The _replace of a data type with sequence methods of its own, which gets its fields without going through its __iter__."""
-        result = _self._make(_coconut.map(kwds.pop, _self._fields, _coconut.tuple.__iter__(_self)))
+        """The _replace of a data type, which gets its fields without going through its __iter__ (which namedtuple's goes through)."""
+        result = _coconut.tuple.__new__(_self.__class__, _coconut.map(kwds.pop, _self._fields, _coconut.tuple.__iter__(_self)))
         if kwds:
             raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
         return result
     @staticmethod
     def data_fields_asdict(self):
-        """The _asdict of a data type with sequence methods of its own, which gets its fields without going through its __iter__."""
+        """The _asdict of a data type, which gets its fields without going through its __iter__ (which namedtuple's goes through)."""
         return (_coconut.dict if _coconut_sys.version_info >= (3, 8) else _coconut.OrderedDict)(_coconut.zip(self._fields, _coconut.tuple.__iter__(self))){COMMENT.as_namedtuples_asdict_does}
+    @staticmethod
+    def data_field_getters(num_fields):
+        """The properties for the fields of a data type below Python 3.8, where namedtuple's index into it, which goes through its __getitem__, rather than into the tuple of its fields."""
+        def field_getter(index):
+            def data_field_get(self):
+                return _coconut_tuple_getitem(self, index)
+            return _coconut.property(data_field_get, doc="Alias for field number %d" % (index,))
+        return _coconut.tuple(field_getter(index) for index in _coconut.range(num_fields))
     @staticmethod
     def match_must_be_total(unhandled):
         """Only ever used by type checkers, for exhaustiveness checking."""
@@ -1338,7 +1326,7 @@ def _coconut_field_round_trips(cls, name):
         return False
     for base in cls.__mro__:
         if name in base.__dict__:
-            return "_fields" in base.__dict__
+            return "_fields" in base.__dict__ or _coconut.getattr(_coconut.getattr(base.__dict__[name], "fget", None), "__name__", None) == "data_field_get"{COMMENT.the_field_getters_of_data_types_below_3_8_round_trip_too}
     return False
 def _coconut_update_copy(obj, new_obj, updates, items_only=False):
     """Apply the given updates to new_obj, a fresh shallow copy of obj, in order, by setting its items and attributes."""
@@ -1361,12 +1349,14 @@ def _coconut_update_copy(obj, new_obj, updates, items_only=False):
             _coconut.setattr(new_obj, step, _coconut_update_value(_coconut.getattr(new_obj, step) if needs_old else _coconut_sentinel, step_updates))
         i = j
 def _coconut_replace_substitutes(cls):
-    """Whether cls._replace is namedtuple's, which just substitutes in new field values, using a cls._make that's also namedtuple's."""
-    for method in ("_replace", "_make"):
+    """Whether cls._replace is namedtuple's or a data type's, which just substitute in new field values, using a cls._make that's also namedtuple's or a data type's."""
+    for method, data_method in (("_replace", "data_fields_replace"), ("_make", "data_fields_make")):
         for base in cls.__mro__:
             if method in base.__dict__:
                 if "_fields" not in base.__dict__:
-                    return False
+                    func = base.__dict__[method]
+                    if _coconut.getattr(_coconut.getattr(func, "__func__", func), "__name__", None) != data_method:{COMMENT.data_types_own_replace_substitutes_too}
+                        return False
                 break
         else:
             return False
@@ -3864,6 +3854,14 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     def __mul__(self, other): return _coconut.NotImplemented
     def __rmul__(self, other): return _coconut.NotImplemented
     __ne__ = _coconut.object.__ne__
+    __contains__ = _coconut.data_seq_contains
+    count = _coconut.data_seq_count
+    index = _coconut.data_seq_index
+    _make = _coconut.classmethod(_coconut.data_fields_make)
+    _replace = _coconut.data_fields_replace
+    _asdict = _coconut.data_fields_asdict
+    if _coconut_sys.version_info < (3, 8):
+        result, error = _coconut.data_field_getters(2)
     def __eq__(self, other):{COMMENT.an_Expected_made_by_another_copy_of_the_header_is_equal_to_ours_but_objects_of_a_subclass_are_still_only_equal_to_objects_of_that_same_subclass}
         return (self.__class__ is other.__class__ or self.__class__ is {_coconut_}Expected and _coconut_type(other).__dict__.get("_coconut_shared_as") == "Expected:1") and _coconut.tuple.__eq__(self, other)
     def __hash__(self):
@@ -4395,6 +4393,7 @@ class dropwhile(_coconut_base_while):
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}
+_coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields = _coconut.tuple.__getitem__, _coconut.tuple.__len__, _coconut.slice(None){COMMENT.what_data_patterns_read_the_fields_of_data_types_through_since_they_can_define_their_own_getitem_and_len}
 def _coconut_self_match(cls, item):
     """Whether a class pattern for cls matches item itself to its one positional pattern, as int(x) does (as in Python, for _coconut_self_match_types and their subclasses that don't define __match_args__, or, when cls isn't a class, as with a tuple of classes, when item's type is one of _coconut_self_match_types)."""
     if cls in _coconut_self_match_types:

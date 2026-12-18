@@ -331,9 +331,12 @@ data_fields_prefix = reserved_prefix + "_data_fields_"
 custom_op_var = reserved_prefix + "_op"
 data_defaults_var = reserved_prefix + "_data_defaults"
 
-# the methods of the tuple of its fields that a data type that defines some of them gets versions of that go with those
-#  (see Compiler.assemble_data), and the operators that define the comparisons in operator function definitions
+# the groups of methods of the tuple of its fields that a data type that defines some of them should define all of, since
+#  the rest still use its fields (see Compiler.warn_inconsistent_data_methods), plus the sequence methods that go with them
+#  but that it doesn't need to define, since by default they go through them (reversed() through __len__ and __getitem__,
+#  and $[...] through __getitem__), and the operators that define the comparisons in operator function definitions
 data_seq_methods = ("__iter__", "__getitem__", "__len__")
+data_optional_seq_methods = ("__reversed__", "__iter_getitem__")
 data_cmp_methods = ("__lt__", "__le__", "__gt__", "__ge__")
 data_cmp_ops = {
     "__eq__": "==",
