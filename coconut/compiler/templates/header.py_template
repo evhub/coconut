@@ -114,7 +114,7 @@ def _coconut_super(type=None, object_or_type=None):
     return _coconut_py_super(type, object_or_type)
 {set_super}
 class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
-    import collections, copy, functools, types, itertools, operator, threading, os, warnings, contextlib, weakref
+    import collections, copy, functools, types, itertools, operator, threading, os, warnings, contextlib, weakref, time
     class _coconut_lazy_import(object):
         """Decorator for a function that imports a module, making it a class attribute that imports the module the first time it's used (and then replaces itself with the module), so that compiled code doesn't have to import modules it never uses when it starts up."""
         __slots__ = ("load",)
@@ -173,7 +173,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     reiterables = abc.Sequence, abc.Mapping, abc.Set
     fmappables = list, tuple, dict, set, frozenset, bytes, bytearray
     abc.Sequence.register(collections.deque)
-    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, print, bytearray, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration
+    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, print, bytearray, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration
     str_like_types = str, bytes, bytearray
     class case_data(tuple):
         """Base class of the base classes of all case data types (a tuple at runtime, such that the base class of the variants of a case data, which comes before their fields' tuple class, puts tuple before its own base classes)."""
@@ -1830,16 +1830,56 @@ class _coconut_parallel_map_func_wrapper(_coconut_baseclass):
             raise
         finally:
             assert self.map_cls._get_pool_stack().pop() is None, "internal process_map/thread_map error {report_this_text}"
+class _coconut_parallel_map_chunk_wrapper(_coconut_baseclass):{COMMENT.calls_a_parallel_map_func_wrapper_on_each_item_of_a_chunk}
+    __slots__ = ("func_wrapper",)
+    def __init__(self, func_wrapper):
+        self.func_wrapper = func_wrapper
+    def __reduce__(self):
+        return (self.__class__, (self.func_wrapper,))
+    def __call__(self, chunk):
+        return [self.func_wrapper(item) for item in chunk]
 class _coconut_serial_pool(_coconut_baseclass):{COMMENT.stands_in_for_a_process_or_thread_pool_where_there_are_no_processes_or_threads}
-    __slots__ = ("_coconut_streamed", "_coconut_shut_down")
+    __slots__ = ("_coconut_may_be_busy", "_coconut_shut_down")
     def imap(self, func, iterable, chunksize=1):
         return _coconut.map(func, iterable)
     imap_unordered = imap
     def terminate(self):
         pass
     close = join = terminate
+def _coconut_parallel_map_results_in_time(results, pool, map_name, timeout, chunked):
+    """Iterate over the results of a parallel map (given in chunks if chunked), raising TimeoutError if one isn't available within timeout seconds of when this was called."""
+    clock = _coconut.getattr(_coconut.time, "monotonic", _coconut.time.time)
+    deadline = clock() + timeout
+    serial = _coconut.isinstance(pool, _coconut_serial_pool)
+    def results_in_time():
+        while True:
+            late = False
+            if serial:{COMMENT.a_serial_pool_calls_the_function_in_this_thread_where_a_call_cant_be_interrupted_so_a_result_is_only_late_if_its_asked_for_or_finishes_after_the_deadline}{COMMENT.and_multiprocessing_might_not_even_import_there}
+                late = clock() >= deadline
+                if not late:
+                    try:
+                        result = _coconut.next(results)
+                    except _coconut.StopIteration:
+                        return
+                    late = clock() > deadline
+            else:
+                try:
+                    result = results.next(deadline - clock())
+                except _coconut.StopIteration:
+                    return
+                except _coconut.multiprocessing.TimeoutError:
+                    late = True
+            if late:
+                pool._coconut_may_be_busy = True{COMMENT.a_worker_might_still_be_stuck_on_it_so_the_pool_is_terminated_rather_than_waited_for}
+                raise _coconut.TimeoutError(map_name + " result not available within " + _coconut.repr(timeout) + " seconds")
+            if chunked:
+                for item in result:
+                    yield item
+            else:
+                yield result
+    return results_in_time()
 class _coconut_base_parallel_map(map):
-    __slots__ = ("result", "chunksize", "strict", "stream", "ordered", "lock", "next_iter")
+    __slots__ = ("result", "chunksize", "strict", "stream", "ordered", "timeout", "lock", "next_iter")
     @classmethod
     def _get_pool_stack(cls):
         return cls._threadlocal_ns.__dict__.setdefault("pool_stack", [None])
@@ -1860,6 +1900,7 @@ class _coconut_base_parallel_map(map):
         self.strict = kwargs.pop("strict", False)
         self.stream = kwargs.pop("stream", False)
         self.ordered = kwargs.pop("ordered", True)
+        self.timeout = kwargs.pop("timeout", None)
         if kwargs:
             raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
         if not self.stream and cls._get_pool_stack()[-1] is not None:
@@ -1867,9 +1908,9 @@ class _coconut_base_parallel_map(map):
         return self
     def __reduce__(self):
         with self.lock:
-            return (self.__class__, (self.func,) + self.iters, {lbrace}"chunksize": self.chunksize, "strict": self.strict, "stream": self.stream, "ordered": self.ordered{rbrace})
+            return (self.__class__, (self.func,) + self.iters, {lbrace}"chunksize": self.chunksize, "strict": self.strict, "stream": self.stream, "ordered": self.ordered, "timeout": self.timeout{rbrace})
     def _coconut_same_kind(self, function, *iterables):
-        return self.__class__(function, *iterables, chunksize=self.chunksize, strict=self.strict, stream=self.stream, ordered=self.ordered)
+        return self.__class__(function, *iterables, chunksize=self.chunksize, strict=self.strict, stream=self.stream, ordered=self.ordered, timeout=self.timeout)
     @staticmethod
     @_coconut.contextlib.contextmanager
     def _shutting_down(pool):
@@ -1881,8 +1922,8 @@ class _coconut_base_parallel_map(map):
             raise
         else:
             pool._coconut_shut_down = True{COMMENT.tells_next_that_a_stream_from_this_pool_will_never_give_anything_more}
-            # (once all of a pool's work is done, its workers are left to exit on their own, so they can clean up first (e.g. so that coverage.py can save which lines they ran), but a stream might not have been used up, so pools that streamed are terminated)
-            if _coconut.getattr(pool, "_coconut_streamed", False):
+            # (once all of a pool's work is done, its workers are left to exit on their own, so they can clean up first (e.g. so that coverage.py can save which lines they ran), but a stream might not have been used up, and a worker might still be stuck on a call that a map timed out waiting for, so pools that streamed or timed out are terminated)
+            if _coconut.getattr(pool, "_coconut_may_be_busy", False):
                 pool.terminate()
             else:
                 pool.close()
@@ -1908,13 +1949,22 @@ class _coconut_base_parallel_map(map):
         else:
             yield
     def _execute_map(self):
-        map_func = self._get_pool_stack()[-1].imap if self.ordered else self._get_pool_stack()[-1].imap_unordered
+        pool = self._get_pool_stack()[-1]
+        map_func = pool.imap if self.ordered else pool.imap_unordered
         if _coconut.len(self.iters) == 1:
-            return map_func(_coconut_parallel_map_func_wrapper(self.__class__, self.func, False), self.iters[0], self.chunksize)
+            func_wrapper, args = _coconut_parallel_map_func_wrapper(self.__class__, self.func, False), self.iters[0]
         elif self.strict:
-            return map_func(_coconut_parallel_map_func_wrapper(self.__class__, self.func, True), {_coconut_}zip(*self.iters, strict=True), self.chunksize)
+            func_wrapper, args = _coconut_parallel_map_func_wrapper(self.__class__, self.func, True), {_coconut_}zip(*self.iters, strict=True)
         else:
-            return map_func(_coconut_parallel_map_func_wrapper(self.__class__, self.func, True), _coconut.zip(*self.iters), self.chunksize)
+            func_wrapper, args = _coconut_parallel_map_func_wrapper(self.__class__, self.func, True), _coconut.zip(*self.iters)
+        if self.timeout is None:
+            return map_func(func_wrapper, args, self.chunksize)
+        chunked = self.chunksize != 1 and not _coconut.isinstance(pool, _coconut_serial_pool)
+        if chunked:{COMMENT.with_a_chunksize_a_pool_gives_back_a_generator_over_its_chunks_which_cant_wait_a_limited_time_for_a_result_so_the_chunks_are_made_here_instead}
+            results = map_func(_coconut_parallel_map_chunk_wrapper(func_wrapper), {_coconut_}groupsof(self.chunksize, args), 1)
+        else:
+            results = map_func(func_wrapper, args, self.chunksize)
+        return _coconut_parallel_map_results_in_time(results, pool, self.__class__.__name__, self.timeout, chunked)
     def to_tuple(self):
         """Execute the map operation and return the results as a tuple."""
         result = self.result
@@ -1934,7 +1984,7 @@ class _coconut_base_parallel_map(map):
         pool = self._get_pool_stack()[-1]
         if pool is None:
             raise _coconut.RuntimeError("cannot stream outside of " + self.__class__.__name__ + ".multiple_sequential_calls context")
-        pool._coconut_streamed = True
+        pool._coconut_may_be_busy = True
         return self._execute_map()
     def __iter__(self):
         if self.stream:
@@ -3991,7 +4041,7 @@ def mapreduce(key_value_func, iterable, **kwargs):
 def _coconut_parallel_mapreduce(mapreduce_func, map_cls, *args, **kwargs):
     if "map_using" in kwargs:
         raise _coconut.TypeError("redundant map_using argument to process/thread mapreduce/collectby")
-    kwargs["map_using"] = _coconut_partial(map_cls, stream=True, ordered=kwargs.pop("ordered", False), chunksize=kwargs.pop("chunksize", 1))
+    kwargs["map_using"] = _coconut_partial(map_cls, stream=True, ordered=kwargs.pop("ordered", False), chunksize=kwargs.pop("chunksize", 1), timeout=kwargs.pop("timeout", None))
     with map_cls.multiple_sequential_calls(max_workers=kwargs.pop("max_workers", None)):
         return mapreduce_func(*args, **kwargs)
 mapreduce.using_processes = _coconut_partial(_coconut_parallel_mapreduce, mapreduce, process_map)

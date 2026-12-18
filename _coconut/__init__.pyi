@@ -27,6 +27,7 @@ import warnings as _warnings
 import contextlib as _contextlib
 import traceback as _traceback
 import weakref as _weakref
+import time as _time
 import multiprocessing as _multiprocessing
 import pickle as _pickle
 import inspect as _inspect
@@ -98,6 +99,7 @@ warnings = _warnings
 contextlib = _contextlib
 traceback = _traceback
 weakref = _weakref
+time = _time
 multiprocessing = _multiprocessing
 inspect = _inspect
 
@@ -234,6 +236,7 @@ StopIteration = _builtins.StopIteration
 StopAsyncIteration = _builtins.StopAsyncIteration
 GeneratorExit = _builtins.GeneratorExit
 RuntimeError = _builtins.RuntimeError
+TimeoutError = _builtins.TimeoutError
 callable = _builtins.callable
 chr = _builtins.chr
 classmethod = _builtins.classmethod

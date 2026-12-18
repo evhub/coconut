@@ -4,6 +4,7 @@ lazy import \collections.abc
 lazy from collections import OrderedDict
 import weakref
 import sys
+import time
 
 if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any, Iterable
@@ -1289,6 +1290,16 @@ def primary_test_2_part_4() -> bool:
         assert serial_calls == [1, 2]
         assert next(serial_next) == 4 and next(serial_next, None) is None and serial_next |> list == [2, 4]
         assert serial_calls == [1, 2]
+        # (and since a call there can't be interrupted, a result only misses a timeout by finishing after it or being asked for after it, which doesn't call the function)
+        assert no_pool_process_map(serial_double, [1, 2], timeout=60) |> list == [2, 4]
+        assert_raises(-> no_pool_thread_map(time.sleep, [0.3], timeout=0.1) |> list, TimeoutError, err_has="no_pool_thread_map result not available within 0.1 seconds")
+        del serial_calls[:]
+        with no_pool_thread_map.multiple_sequential_calls():
+            late_stream = no_pool_thread_map(serial_double, [1, 2], stream=True, timeout=0.5)
+            assert next(late_stream) == 2
+            time.sleep(0.6)
+            assert_raises(-> next(late_stream), TimeoutError)
+        assert serial_calls == [1]
     finally:
         sys.platform = real_platform
     if real_platform not in ("emscripten", "wasi"):
@@ -1590,15 +1601,16 @@ def primary_test_2_part_5() -> bool:
     if sys.platform not in ("emscripten", "wasi"):
         assert calls_in_this_process == []
     # copies, slices, reversals, and fmaps of a parallel map are parallel maps with the same options (and making them doesn't run anything)
-    def map_options(parallel_map) = (parallel_map.chunksize, parallel_map.strict, parallel_map.stream, parallel_map.ordered)
+    def map_options(parallel_map) = (parallel_map.chunksize, parallel_map.strict, parallel_map.stream, parallel_map.ordered, parallel_map.timeout)
     del calls_in_this_process[:]
     for map_func in (process_map, thread_map):
         # (tuples, so that a pickled copy is equal too: lists that aren't the same list never are)
-        with_options = map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False)
+        with_options = map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False, timeout=60)
         for same_kind in (copy(with_options), with_options[1:], with_options$[:2], reversed(with_options), fmap(str, with_options), pickle.loads(pickle.dumps(with_options))):
             assert same_kind `isinstance` map_func
-            assert map_options(same_kind) == (2, True, True, False)
+            assert map_options(same_kind) == (2, True, True, False, 60)
         assert copy(with_options) == with_options == pickle.loads(pickle.dumps(with_options))
+        assert with_options != map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False)
         assert map_func(scale_add, [1, 2, 3], chunksize=2) != map_func(scale_add, [1, 2, 3], chunksize=2)
         with map_func.multiple_sequential_calls(max_workers=2):
             assert with_options[1:] |> sorted == [25, 36] == with_options$[1:] |> sorted
@@ -1607,10 +1619,35 @@ def primary_test_2_part_5() -> bool:
         recorded = map_func(record_call_in_this_process, [1, 2, 3])
         for same_kind in (copy(recorded), recorded[1:], reversed(recorded), fmap(str, recorded)):
             assert same_kind `isinstance` map_func
-            assert map_options(same_kind) == (1, False, False, True)
+            assert map_options(same_kind) == (1, False, False, True, None)
     assert calls_in_this_process == []
     assert thread_map(record_call_in_this_process, [1, 2, 3]) |> reversed |> list == [3, 2, 1]
     assert calls_in_this_process |> sorted == [1, 2, 3]
+
+    # with a timeout, a parallel map raises TimeoutError when a result isn't available within that many seconds of when the map started running, rather than wait forever on a stuck call
+    for map_func in (process_map, thread_map):
+        assert map_func(abs, [-1, -2], timeout=60) |> list == [1, 2]
+        assert_raises(-> map_func(time.sleep, [0, 5], timeout=0.2) |> list, TimeoutError, err_has=map_func.__name__ + " result not available within 0.2 seconds")
+        assert_raises(-> map_func(time.sleep, [5, 0], ordered=False, timeout=0.2) |> list, TimeoutError)
+        assert map_func(abs, [-1, -2, -3], chunksize=2, timeout=60) |> list == [1, 2, 3]
+        assert_raises(-> map_func(time.sleep, [0, 0, 5], chunksize=2, timeout=0.2) |> list, TimeoutError)
+        assert_raises(-> next(map_func(time.sleep, [5], timeout=0.2)), TimeoutError)
+        with map_func.multiple_sequential_calls(max_workers=2):
+            # (a block can go on using its pool after a timeout, and then terminates the pool rather than wait for the stuck call)
+            assert_raises(-> map_func(time.sleep, [5], timeout=0.2), TimeoutError)
+            assert map_func(abs, [-1], timeout=60) == (1,)
+            assert map_func(abs, [-1, -2], stream=True, timeout=60) |> list == [1, 2]
+            stuck_stream = map_func(time.sleep, [0, 5], stream=True, timeout=0.2)
+            assert next(stuck_stream) is None
+            assert_raises(-> next(stuck_stream), TimeoutError)
+    assert_raises(-> starmap.using_threads(time.sleep, [(5,)], timeout=0.2) |> list, TimeoutError)
+    assert starmap.using_processes(scale_add, arg_pairs, timeout=60) |> list == [12, 34, 56]
+    assert_raises(-> collectby.using_threads(time.sleep, [0, 5], timeout=0.2), TimeoutError)
+    assert collectby.using_processes(abs, [-1, 1], reduce_func=(+), timeout=60) == {1: 0}
+    # (the clock starts when the map starts running, not when it's made)
+    lazy_in_time = thread_map(abs, [-1], timeout=0.5)
+    time.sleep(0.6)
+    assert lazy_in_time |> list == [1]
 
     # chained exponentiation, which groups right to left (and used to be a parse error)
     two, three = 2, 3
