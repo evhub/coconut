@@ -300,6 +300,7 @@ from coconut.compiler.util import (
     close_char_for,
     base_keyword,
     enable_incremental_parsing,
+    mark_cache_stale_for,
     disable_incremental_parsing,
     move_loc_to_non_whitespace,
     move_endpt_to_non_whitespace,
@@ -2816,6 +2817,7 @@ class Compiler(Grammar, CompilerSettings):
                                 init_parser, line_parser = parser
                                 parsed = self.parse_line_by_line(init_parser, line_parser, pre_procd)
                             else:
+                                mark_cache_stale_for(pre_procd)
                                 parsed = parse(parser, pre_procd, inner=False)
                         out = self.post(parsed, keep_state=keep_state, **postargs)
                     except ParseBaseException as err:

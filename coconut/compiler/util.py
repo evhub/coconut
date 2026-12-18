@@ -1385,6 +1385,29 @@ def get_highest_parse_loc(original, include_stale=False):
     return highest_loc
 
 
+def mark_cache_stale_for(original):
+    """In incremental mode, before parsing original again, treat the cache items from parsing it before the way a cache
+    file's are treated when they're loaded (see Compiler.pickle_cache and Compiler.unpickle_cache)."""
+    if not in_incremental_mode() or original not in ParserElement._furthest_locs:
+        return
+    cache = get_pyparsing_cache()
+    new_items = []
+    del_keys = []
+    for lookup, value in cache.items():
+        if lookup[_lookup_orig] == original:
+            usefulness = value[_value_useful][0]
+            if usefulness >= 2:
+                continue
+            loc = lookup[_lookup_loc]
+            if usefulness and 0 < loc < len(original) - 1:
+                new_items.append((lookup, value[:-1] + ([usefulness + 1],)))
+            else:
+                del_keys.append(lookup)
+    for lookup in del_keys:
+        del cache[lookup]
+    add_packrat_cache_items(new_items)
+
+
 def enable_incremental_parsing(reason="explicit enable_incremental_parsing call"):
     """Enable incremental parsing mode where prefix/suffix parses are reused."""
     # (without the computation graph, parse results hold indices into their compile's references, so a later
