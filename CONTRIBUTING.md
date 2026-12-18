@@ -28,7 +28,7 @@ _Note: Don't forget to add yourself to the `Author:`/`Authors:` line in the modu
 
 If you use an AI coding assistant, these resources help it work on Coconut:
 
-- [`.claude/CLAUDE.md`](https://github.com/evhub/coconut/blob/develop/.claude/CLAUDE.md) has project instructions (commands, architecture, conventions) that Claude Code loads automatically. Point other assistants at it.
+- [`.claude/CLAUDE.md`](https://github.com/evhub/coconut/blob/develop/.claude/CLAUDE.md) has project instructions that Claude Code loads automatically: Coconut's design principles, ideas that were decided against, and the testing pitfalls that most often break CI. Point other assistants at it. Its design principles and "Decided Against" list are worth reading before proposing a new feature yourself.
 - `coconut --ai-docs` prints Coconut's condensed guide to writing idiomatic Coconut ([`coconut/llms.txt`](https://github.com/evhub/coconut/blob/develop/coconut/llms.txt), also served at [coconut.readthedocs.io/en/latest/llms.txt](https://coconut.readthedocs.io/en/latest/llms.txt)). It's useful when writing `.coco` tests. `test_ai_docs` runs its code examples, so keep them working when you change syntax.
 - This repository is also a Claude Code plugin marketplace (`.claude-plugin/`, `editors/claude-code/`) that gives Claude the Coconut language server and MCP tools; see [AI Coding Assistant Support](./DOCS.md#ai-coding-assistant-support).
 - On GitHub, `.github/workflows/claude.yml` runs Claude Code when `@claude` is mentioned in an issue or PR comment, and `.github/workflows/claude-code-review.yml` posts an automated Claude code review on pull requests.
@@ -87,8 +87,10 @@ Top level:
 - `setup.py`, `setup.cfg`, `pyproject.toml`, `MANIFEST.in`: packaging. Requirements are defined in `coconut/constants.py`.
 - `conf.py`, `.readthedocs.yaml`: the Sphinx/MyST configuration for [readthedocs](https://coconut.readthedocs.io). The docs also serve `coconut/llms.txt` and an interactive version of the tutorial.
 - `interactive_tutorial.py`: generates the interactive tutorial, which runs every example in the browser with Pyodide.
+- `website/`: the source of [coconut-lang.org](https://coconut-lang.org), including its in-browser playground (see `website/README.md`). Its feature examples in `website/examples/` are compiled with `--strict` and run every time the site is built, so keep them working and idiomatic.
+- `.pre-commit-config.yaml` holds Coconut's own pre-commit hooks. `.pre-commit-hooks.yaml` defines the `coconut-format` and `coconut-format-check` hooks that other projects use to run Coconut's formatter.
 - `.gitattributes`: tells git and GitHub to treat `.coco` and `.py_template` files as Python (`diff=python`, `linguist-language=python`). If you add a new file extension containing Python-like code, add the same rules for it here.
-- `__coconut__/`, `_coconut/`: type stubs for the compiled header. `__coconut__/__init__.pyi` must match every built-in the header defines. `--mypy` and `--pyright` link these directories, along with the `coconut` package, into `$COCONUT_HOME/.coconut_stubs`.
+- `__coconut__/`, `_coconut/`: type stubs for the compiled header. `__coconut__/__init__.pyi` must match every built-in the header defines, and `_coconut/__init__.pyi` declares the `_coconut` namespace that compiled code uses. The `.pyi` files in `coconut/` are stubs for the `coconut` package itself. Among them, `coconut/__coconut__.pyi` must re-export (as `name as name`) every name that the compiled header imports from it. `header_test.py` checks this, and that those names are declared in `__coconut__/__init__.pyi`. `--mypy` and `--pyright` link these directories, along with the `coconut` package, into `$COCONUT_HOME/.coconut_stubs`.
 - `xontrib/coconut.py`: the xonsh xontrib.
 - `editors/claude-code/`, `.claude-plugin/marketplace.json`: the Claude Code plugin.
 - `.claude/CLAUDE.md`: instructions for AI coding assistants.
@@ -100,6 +102,11 @@ Top level:
 - `constants.py`: every global constant, including platform flags (`PY39`, `PYPY`, `WINDOWS`, `MYPY`, ...), dependencies and version bounds, supported targets, built-in lists, and environment variables.
 - `requirements.py`: turns the requirements in `constants.py` into `setup.py` requirements and extras, and implements `make check-reqs`.
 - `api.py`: the external API (`cmd`, `parse`, `setup`, `auto_compilation`, the import hook, ...). `convenience.py` is a deprecated alias for it.
+- `compiler_settings.py`: the targets and the settings the compiler is set up with. It's quick to import, so that, e.g., whether a file is already compiled can be checked without importing the compiler.
+- `builtins.py`: Coconut's built-ins for use from Python (an alias of `coconut.__coconut__`).
+- `build_meta.py`: the PEP 517 build backend (`coconut.build_meta`), which compiles a project's Coconut code and then builds it with setuptools.
+- `formatter.py`: the formatter (`coconut --format`, `python -m coconut.formatter`, and the pre-commit hooks above). `doctest.py`: doctests written in Coconut.
+- `typecheck_messages.py`: rewrites type checkers' messages about compiled code in terms of the Coconut code (e.g. `(. + int)` rather than Coconut's internal names). It uses only the standard library so that sublime-coconut can keep a copy, which sublime-coconut's `test_typecheck_messages_match_coconut` checks; port changes to it there.
 - `main.py`: the entry points for `coconut` and `coconut-run`.
 - `__init__.py` and `integrations.py`: `embed`, the `%coconut` IPython extension, and the xonsh integration.
 - `__coconut__.py`: does what a compiled `__coconut__.py` header module would do (used by the interpreter).
@@ -110,10 +117,10 @@ Top level:
 - `tracebacks.py`: shows the Coconut source line under each frame of compiled code in tracebacks and warnings (turned on when `coconut.api` is imported). `coverage_plugin.py`: the opt-in `coverage.py` plugin that reports coverage in terms of Coconut source lines, using the same line mapping.
 - `llms.txt`: the AI guide that `coconut --ai-docs` prints. `{newest_python}` in it stands for the newest version of Python whose syntax Coconut supports, which `coconut.util.get_ai_docs` fills in from `supported_py3_vers` in `constants.py`.
 - `command/`: the command-line tool. `command.py` holds `Command`, whose `start` method is the CLI entry point. `cli.py` defines the arguments. `util.py` has `Prompt`, `Runner`, stub installation, and subprocess helpers. `mypy.py` and `watch.py` implement `--mypy` and `--watch`, and `resources/zcoconut.pth` is used by `--site-install`.
-- `compiler/`: `compiler.py` (`Compiler`, which inherits the grammar from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, which compiles all pattern matching), `exhaustiveness.py` (exhaustiveness checks of pattern matching that only type checkers see), `header.py` and `templates/header.py_template` (the header), and `util.py` (PyParsing utilities and the computation graph).
+- `compiler/`: `compiler.py` (`Compiler`, which inherits the grammar from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, which compiles all pattern matching), `parse_errors.py` (works out why parsing failed for the messages of `CoconutParseError`s, since the one-pass parser only knows how far it got), `exhaustiveness.py` (exhaustiveness checks of pattern matching that only type checkers see), `header.py` and `templates/header.py_template` (the header), and `util.py` (PyParsing utilities and the computation graph).
   - One program can load several copies of the header, compiled by different versions of Coconut (see "Using Separately Compiled Code Together" in `DOCS.md`). So `MatchError` and `CoconutWarning`, which every copy shares (via `_coconut_shared_class`), must keep working with code compiled by older versions; if you change one of them, increase its `_coconut_shared_version`. If you change what an `Expected`, `multiset`, or `frozendict` has or does, increase the version in its `_coconut_shared_as`, so that other copies stop treating it as theirs, and if you change how `_coconut_function_match_error_ns` (also shared through `sys`) is used, rename it.
 - `icoconut/`: the Jupyter kernel (`root.py`, `embed.py`, `__main__.py`, and the kernel specs).
-- `lsp/`: the language server (`coconut --lsp`), its command line (`python -m coconut.lsp`), and the MCP server (`coconut --mcp`). The hover documentation in `data/docs.json` is generated from `DOCS.md` by `python -m coconut.lsp.generate_docs`, and `lsp_test.py` fails if it's out of date.
+- `lsp/`: the language server (`coconut --lsp`), its command line (`python -m coconut.lsp`), and the MCP server (`coconut --mcp`). The hover documentation in `data/docs.json` is generated from `DOCS.md` by `python -m coconut.lsp.generate_docs`, and `lsp_test.py` fails if it's out of date. [sublime-coconut](https://github.com/evhub/sublime-coconut) bundles its own copy of this server for versions of Coconut without `coconut --lsp`, so port fixes made here to it (see its `AGENTS.md`).
 - `tests/`: the test suite (see [Testing](#testing)).
 
 ## Testing
@@ -122,7 +129,7 @@ Top level:
 
 Most of Coconut's tests are written in Coconut, as `assert` statements in `.coco` files under `coconut/tests/src/`. `make test` compiles them with `--strict` (except `non_strict/`), so test code has to pass strict mode.
 
-The suite is also type checked, with Pyright by `make test` and with MyPy by `make test-mypy` (CI does both). Where a test does something odd on purpose that a type checker rejects, put a `# type: ignore` (for both) or `# pyright: ignore[<rule>]` comment on that line. Keep test functions to a few hundred lines, since Pyright doesn't check functions that are too complex for it to analyze.
+The suite is also type checked, with Pyright by `make test` and with MyPy by `make test-mypy` (CI does both). A type error in the test sources fails the run, except in `tutorial.coco`. Where a test does something odd on purpose that a type checker rejects, put a `# type: ignore` (for both) or `# pyright: ignore[<rule>]` comment on that line. Keep test functions to a few hundred lines, since Pyright doesn't check functions that are too complex for it to analyze.
 
 - `cocotest/agnostic/` is compiled with whichever target the run uses:
   - `primary_1.coco`, `primary_2.coco`: most simple tests of syntax and built-ins.
@@ -130,21 +137,29 @@ The suite is also type checked, with Pyright by `make test` and with MyPy by `ma
   - `specific.coco`: tests that depend on the Python version running them rather than on `--target`.
   - `tutorial.coco`: examples from the website and the tutorial.
   - `main.coco`: the entry point. `run_main` decides which sub-suites run on which Python version.
+  - Feature-specific files:
+    - `shadowed_builtins_test.coco` shadows every builtin and Coconut built-in with an object that fails when used, so it catches compiled code that looks one up by name rather than through `_coconut`.
+    - `thread_safety_test.coco` has many threads use the same built-in objects at once. It really runs them in parallel on free-threaded Python, and it doesn't run on WebAssembly.
+    - `matches_test.coco`, `frozendict_test.coco`, and `lazy_type_alias_test.coco`.
 - `cocotest/target_<N>/` (`target_2`, `target_3`, `target_35`, `target_36`, `target_38`, `target_311`, `target_314`) is compiled with `--target <N>` and only run on Python versions that support it. Use these folders for syntax that needs a specific target.
-- `cocotest/target_sys/` is compiled with `--target sys`. `builtins_typing_test.coco` checks that the built-in type stubs are precise, so update it along with `__coconut__/__init__.pyi` when you add or change a built-in.
+- `cocotest/target_sys/` is compiled with `--target sys`. `builtins_typing_test.coco` checks that the built-in type stubs are precise, so update it along with `__coconut__/__init__.pyi` when you add or change a built-in. `target_sys_test.coco` and `lazy_annotations_test.coco` hold other tests that need `--target sys`.
 - `cocotest/non_strict/` is compiled without `--strict`, for code that strict mode disallows.
 - `extras.coco` uses Coconut's API directly. It holds tests of compile errors and warnings (e.g. `assert_raises(-> parse("..."), CoconutSyntaxError)`), `parse`/`setup`/`cmd`, incremental parsing, the Jupyter kernel, and numpy/pandas/xarray support.
-- `runner.coco` runs the compiled `cocotest` package. `runnable.coco` and `importable.coco` are used for the `coconut-run`, import hook, and `--and` tests.
+- `runner.coco` runs the compiled `cocotest` package. `runnable.coco` and `importable.coco` are used for the `coconut-run`, import hook, and `--and` tests. `test_no_site_packages` runs `no_site_packages.coco` with `python -S`, to check that compiled code needs none of Coconut's dependencies (other than documented backports).
 - `coconut/tests/main_test.py` holds the Python-level pytest tests. `TestShell` covers command-line behavior and integrations such as MyPy/Pyright output, Jupyter, xonsh, the pytest plugin, and the tutorial. `TestCompilation` compiles and runs the whole suite with different flags. `TestExternal` compiles other projects written in Coconut, and compiles the newest Python's own tests of its syntax as Coconut (`test_cpython`). CLI-level tests go here.
 - `coconut/tests/lsp_test.py` tests the language server, its CLI, and the MCP server. `coconut/tests/constants_test.py` checks `constants.py`. `coconut/tests/header_test.py` checks the header generated for every target, e.g. that it never looks up public names that user code could shadow.
 
 All the folders under `cocotest/` are compiled into a single `coconut/tests/dest/cocotest` package. To add a new `target_<N>` folder, add a `comp_<N>` function to `main_test.py`, call it from both `run()` and `comp_all()`, and import the new tests in `run_main` in `main.coco`.
 
-When you change `DOCS.md`, run `python -m coconut.lsp.generate_docs`. When you change syntax, keep the examples in `HELP.md` and `coconut/llms.txt` working, since tests run both. `test_ai_docs` runs the guide's examples on every supported version of Python, so start a code block that can't run on all of them with a `# requires Python X.Y+` line (at most one block may be skipped that way).
+When you change `DOCS.md`, run `python -m coconut.lsp.generate_docs`. When you change syntax, keep the examples in `HELP.md` and `coconut/llms.txt` working, since tests run both. `test_ai_docs` runs the guide's examples on every supported version of Python, so start a code block that can't run on all of them with a `# requires Python X.Y+` line (at most one block may be skipped that way). It also fails if the guide doesn't mention every Coconut built-in. `make test` checks neither `docs.json` nor the guide (`lsp_test.py` and `test_ai_docs` do), so run those two after changing docs or adding a built-in.
+
+Keep in mind that the compiler, the header, and the agnostic tests all run on Python 2.7, PyPy, and every Python 3 from 3.7 in CI. Code that only works on recent Pythons, such as Python-3-only standard library features (`ast.Starred`, `str.isidentifier`, `os.makedirs(exist_ok=...)`) or tests that assume Python 3's reprs, dict order, or pickling details, breaks CI even when `make test` passes.
+
+Don't skip, weaken, or remove a test to make a run pass. If a test fails only on some Python versions, find out why: a skipped `test_pickle_main` once hid a real Python 2 pickling bug. If the test itself is wrong, fix it and explain why in the commit message.
 
 ### Makefile Test Targets
 
-Most targets first run `make clean`, then compile the test sources with `python ./coconut/tests <flags>` (which only compiles; see `coconut/tests/__main__.py`), and then run `coconut/tests/dest/runner.py` and `coconut/tests/dest/extras.py`. **These targets never run `main_test.py`, `lsp_test.py`, or `constants_test.py`. Only `make test-all` (pytest) does.** (`make test` does also start by running `header_test.py`, which takes about a second and checks the header generated for every target.) Times are rough: `make test` takes a few minutes on a 4-core Linux machine, and `make test-all` takes 20 to 60 minutes per Python version on CI.
+Most targets first run `make clean`, then compile the test sources with `python ./coconut/tests <flags>` (which only compiles; see `coconut/tests/__main__.py`), and then run `coconut/tests/dest/runner.py` and `coconut/tests/dest/extras.py`. **These targets never run `main_test.py`, `lsp_test.py`, or `constants_test.py`. Only `make test-all` (pytest) does.** (`make test` does also start by running `header_test.py`, which takes about a second and checks the header generated for every target.) Times are rough: `make test` takes about 5 minutes on a 4-core Linux machine, and a CI job running `make test-all` takes from about 45 minutes (CPython 3.10) to over 2 hours (PyPy).
 
 | Target | What it does |
 | --- | --- |
@@ -185,10 +200,14 @@ Each `TestCompilation` test compiles and runs the entire suite, so each one take
 Pitfalls:
 
 - **Run one suite at a time per checkout.** Every target and pytest test uses the same `coconut/tests/dest`, the same `__coconut_cache__` directories in `coconut/tests/src`, and the same clone directories in the repository root (`coconut-prelude/`, `cpython/`, ...), and they delete these when they start. To run suites in parallel, use separate checkouts (e.g. `git worktree add`).
-- **Use a separate `COCONUT_HOME` for each checkout you type-check from at the same time.** `--mypy` and `--pyright` link the current checkout's stubs into `$COCONUT_HOME/.coconut_stubs`, and `--pyright` writes `$COCONUT_HOME/.coconut_pyrightconfig.json`. `COCONUT_HOME` defaults to your home directory.
+- **Don't edit a checkout while a suite is running from it.** The suite starts a new compiler process for each folder it compiles, so a later step can use your half-made changes.
+- **Use a separate `COCONUT_HOME` for each checkout you type-check from at the same time.** `--mypy` and `--pyright` link the current checkout's stubs into `$COCONUT_HOME/.coconut_stubs`, and `--pyright` writes `$COCONUT_HOME/.coconut_pyrightconfig.json`. `COCONUT_HOME` defaults to your home directory. The language server also links its Coconut's stubs there when its Pyright or MyPy checking is on. Edit stubs in the checkout, never through `.coconut_stubs`, whose symlinks point into whichever checkout last type-checked something.
+- **`--mypy` passes every argument after it to MyPy,** so put Coconut's own flags (e.g. `--force`) before it. `--pyright` takes no arguments.
+- **The current directory comes first on `sys.path`.** `python -m coconut` run from the root of another Coconut checkout uses that checkout's `coconut` package, whatever `PYTHONPATH` says.
+- **Don't compile different `--target`s into one directory.** In package mode, every compile rewrites the `__coconut__.py` header in its destination directory, and compiled code depends on the internals of its header, so the last compile breaks any files compiled there earlier with another target.
 - **Don't point pytest at `coconut/tests` while `coconut/tests/dest` exists.** The compiled suite contains files such as `py314_test.py` that match pytest's `*_test.py` pattern, so collection fails with syntax errors. Pass the test file paths, or run `make clean` first (`make test-all` does).
 - **The gates check the interpreter, not what's installed.** For example, the MyPy tests exist on every non-Windows CPython 3.10+, whether or not MyPy is installed. Install `.[tests]` (whose contents follow the same conditions) with the Python you're testing.
-- **Caching.** Without `--force`, Coconut skips files whose source and compiler options haven't changed. That's why the `*-tests` targets miss compiler changes. The incremental parsing cache in `__coconut_cache__` is used unless you pass `--no-cache`, and `make clean` deletes it.
+- **Caching.** Without `--force`, Coconut skips files whose source and compiler options haven't changed. That's why the `*-tests` targets miss compiler changes. The incremental parsing cache in `__coconut_cache__` is used unless you pass `--no-cache`, even with `--force`, and `make clean` deletes it. That cache is only thrown away when the Coconut or pyparsing version changes or, on development builds, when the grammar's elements change, not when a handler does. So when you try out a compiler change by hand, pass `--force --no-cache` (as `make test` does).
 - **`make test-all` touches the network and your environment.** `TestExternal` clones projects from GitHub, and on CPython 3.10+ `test_prelude` runs coconut-prelude's `make base-install`, which `pip install`s pytest and coconut-prelude into the active environment. Only run it in a virtual environment.
 - `constants_test.py::test_imports` needs a complete standard library (e.g. `tkinter` and `dbm.gnu` on CPython), so it fails on minimal Python builds.
 
@@ -215,6 +234,7 @@ These are the conditions that decide which tests run, with the flag definitions 
 | `XONSH`: 3.5 or 3.8+, excluding PyPy 3.9+, and not on Windows | `test_xontrib` | CPython 3.8+ on Linux or macOS | CPython 3.8 to 3.15 |
 | `NUMPY`: CPython 2.7 or 3.4+ | The numpy tests in `extras.coco`, plus pandas (3.6+) and xarray (3.10+) | CPython | CPython |
 | `CPYTHON` or `PYPY` | cPyparsing is only installed on CPython, so PyPy uses pure-Python `pyparsing` and never uses incremental parsing or the parse cache. PyPy also compiles with `--jobs 0` and takes different branches in the `.coco` tests. | PyPy 2 and 3 | Yes |
+| Free-threaded Python with the GIL disabled | `thread_safety_test.coco` runs everywhere, but only runs its threads truly in parallel here. CI also checks that importing the compiler (and so cPyparsing) doesn't turn the GIL back on. | A free-threaded build, e.g. `python3.14t` | Yes: the free-threaded job runs `make test-univ` on 3.14t |
 | `WINDOWS` | Turns off `COCONUT_TEST_ALL` (by default), `MYPY`, `test_xontrib`, `test_jupyter_console`, and `test_import_hook_preserves_stdin` | Windows | **No**: `.appveyor.yml` still exists, but AppVeyor hasn't run a build since March 2024 |
 | `coverage` installed with its C tracer (`coverage.tracer.CTracer` importable, which needs CPython) | `test_coverage_plugin` (`coverage.py` only supports plugins with its C tracer) | `.[tests]` on CPython 3.11+ | CPython 3.11 to 3.15 |
 | `markdown_it` importable | The interactive tutorial part of `test_tutorial` (otherwise silently skipped) | `pip install markdown-it-py` (included in `.[docs]` and `.[dev]`) | **No**: `.[tests]` doesn't include it |
@@ -271,12 +291,23 @@ CI covers every Python version on Linux, so passing CI covers everything above e
 
 ### What CI Covers
 
-- **`.github/workflows/run-tests.yml`** runs on every push to `evhub/coconut` (it has no `pull_request` trigger, so for a pull request from a fork, enable Actions on your fork to run it there). Superseded runs on the same branch are cancelled. It runs on Linux with CPython 2.7 and 3.7 to 3.15 and PyPy 2.7, 3.9, 3.10, and 3.11. Each job runs `make install` (`pip install -e .[tests]`), `make test-all` with the default environment (so `COCONUT_TEST_ALL` is on), and `make build`. On `master` and `develop`, it then uploads to PyPI ("Publish to PyPI", `continue-on-error`). Jobs time out after 210 minutes (a normal run takes from 45 minutes to over 2 hours, PyPy being the slowest).
+- **`.github/workflows/run-tests.yml`** runs on every push to `evhub/coconut` (it has no `pull_request` trigger, so for a pull request from a fork, enable Actions on your fork to run it there). Superseded runs on the same branch are cancelled. It runs on Linux with CPython 2.7 and 3.7 to 3.15 and PyPy 2.7, 3.9, 3.10, and 3.11. Each job runs `make install` (`pip install -e .[tests]`), `make test-all` with the default environment (so `COCONUT_TEST_ALL` is on), and `make build`. On `master` and `develop`, it then uploads to PyPI ("Publish to PyPI", `continue-on-error`). Jobs time out after 210 minutes (a normal run takes from 45 minutes to over 2 hours, PyPy being the slowest). The same workflow has three more jobs: free-threaded Python 3.14t (`make test-univ`), Pyodide (`make test-pyodide`), and GraalPy (`make test-graalpy`).
+- **`.github/workflows/release.yml`** creates the `vX.Y.Z` tag and GitHub release when `master` gets a release version that isn't tagged yet (see [Release Process](#release-process)).
 - **`.github/workflows/website.yml`** builds the website from `website/` and publishes it to the `gh-pages` branch (which GitHub Pages serves at coconut-lang.org) on each push to `master`, or by hand.
 - **`.github/workflows/codeql-analysis.yml`** runs CodeQL on pushes and pull requests to `master` and `gh-pages`, and weekly.
 - **`.github/workflows/claude.yml`** and **`claude-code-review.yml`** run Claude Code on `@claude` mentions and review pull requests.
 - **`.appveyor.yml`** would run `make test-all` on Windows (Python 2.6, 2.7, 3.5, 3.9, 3.10, and 3.11), but the AppVeyor project hasn't built since March 2024.
 - **readthedocs** builds the documentation from `.readthedocs.yaml` (Python 3.11, `.[docs]`).
+
+To read CI logs from the command line, use the GitHub API (`gh run view --log-failed` doesn't work until the whole run has finished):
+
+```bash
+gh api "repos/evhub/coconut/actions/runs?head_sha=<sha>"             # the run for a commit
+gh api "repos/evhub/coconut/actions/runs/<run_id>/jobs?per_page=100"  # its jobs and their conclusions
+gh api repos/evhub/coconut/actions/jobs/<job_id>/logs                 # a job's log
+```
+
+A push to a branch cancels that branch's run in progress, so avoid pushing minor commits while you're waiting for a run. The compiled suite stops at its first failed `assert`, so after fixing one failure, check the job again for the next. Jobs for end-of-life Pythons occasionally fail while setting up Python (network timeouts, apt errors); re-run those rather than changing code.
 
 CI doesn't catch: anything Windows- or macOS-specific; Python 2.6 and 3.2 to 3.6, which are supported targets but have no CI interpreter; the configurations marked **No** above; and anything that only shows up with a dirty `__coconut_cache__` or `coconut/tests/dest`, since CI always starts clean.
 
@@ -292,7 +323,7 @@ _Steps marked **(confirm)** couldn't be verified from the repository; the mainta
         2. **Updates to make**: requirements in `unpinned_min_versions` in `coconut/constants.py` that have newer releases, each with a suggested new minimum (at the current minimum's precision) and the Python versions that the oldest release allowed by that minimum supports. Update each of these in `unpinned_min_versions`, unless that release doesn't support every Python the requirement's environment marker allows (e.g. `("jedi", "py>=39")` can't require a version that needs Python 3.10, since Coconut supports 3.9). In that case, leave it, or split the requirement into version-specific entries (in both `unpinned_min_versions` and the groups in `all_reqs` that use it). If `typing_extensions` is updated, add anything it newly backports to `new_to_old_stdlib`.
         3. **Pinned**: requirements in `pinned_min_versions`, which are deliberately held back (see the comment on each). Only update one of these if its reason no longer applies.
         4. **Up to date**: requirements whose newer releases are already allowed by their current minimums. Nothing needs to change for these.
-        Then reinstall (`make dev`) and run the tests, since the new minimums change what gets installed.
+        Each new version of Coconut raises the minimums of all its requirements this way, cPyparsing's included (it's in `unpinned_min_versions` too). Raise a minimum only to a version that's already on PyPI, though: Coconut refuses to import with a cPyparsing older than its minimum. Then reinstall (`make dev`) and run the tests, since the new minimums change what gets installed.
     2. Run `make format`.
     3. If a new Python version has come out or one has reached end of life, update `supported_py3_vers`, `py_vers_with_eols`, and `specific_targets` in `coconut/constants.py`, the list of targets in `DOCS.md`, and the CI matrix in `.github/workflows/run-tests.yml`.
     4. Go through the [full test checklist](#full-test-checklist). The `test-purepy`, `test-minify`, `test-no-wrap`, interactive tutorial, and Windows checks are new to this list **(confirm they pass today)**.
