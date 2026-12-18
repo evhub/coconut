@@ -1296,6 +1296,7 @@ def suite_test_part_4() -> bool:
         assert False
     assert list(SeqOne(1)) == ["custom", "iter"] == list(SeqTwo(1, 2)) and len(SeqOne(1)) == 7
     assert SeqOne(1)[0] == "item" == SeqTwo(1, 2)[0] and len(SeqTwo(1, 2)) == 2
+    assert 1 in SeqOne(1) and "custom" not in SeqOne(1) and SeqTwo(1, 2).index(2) == 1 and SeqOne(1).count("iter") == 0
     assert hash(HashOne(1)) == 5 == hash(HashEq(1)) and HashOne(1) == HashOne(1) and HashOne(1) != HashOne(2) and HashEq(1) == HashEq(2)
     assert repr(StarOnly(1, 2)) == "star" == repr(StarAfter(1, 2)) and StarAfter(1, 2, 3).xs == (2, 3)
     assert StarAfter(1, 2)._replace(a=3) == StarAfter(3, 2) and pickle_round_trip(StarOnly(1, 2)) == StarOnly(1, 2)

@@ -2576,12 +2576,13 @@ case data CaseOps:
     def __repr__(self) = "<" + type(self).__name__ + ">"
     def count(self, x) = 42
 
+# (whose in, count(), and index() still search their fields, which is what this tests, so they warn)
 case data CaseSeq:
     case SeqOne(x)
     case SeqTwo(x, y):
-        def __len__(self) -> int = 2
+        def __len__(self) -> int = 2  # NOQA
 
-    def __iter__(self) = iter(["custom", "iter"])
+    def __iter__(self) = iter(["custom", "iter"])  # NOQA
     def __len__(self) -> int = 7
     def __getitem__(self, i) = "item"
 
@@ -2626,7 +2627,9 @@ case data CaseGenericOps[T]:
 
 
 # data types with sequence methods of their own, which are what they are as sequences, while everything that's about
-#  their fields still uses their fields
+#  their fields still uses their fields (and which derive their in, count(), and index() from them, since tuple's search
+#  their fields)
+@derive_data_methods
 data SumTriple(a, b):
     def __iter__(self):
         yield self.a
@@ -2635,18 +2638,20 @@ data SumTriple(a, b):
     def __getitem__(self, i) = list(self)[i]
     def __len__(self) -> int = 3
 
-# (in, count(), and index() go through __iter__, as for any other class)
+@derive_data_methods
 data Doubled(xs):
     def __iter__(self) = (x * 2 for x in self.xs)
     def __getitem__(self, i) = self.xs[i] * 2
     def __len__(self) -> int = len(self.xs)
 
+@derive_data_methods
 data RepeatedRest(first, *rest):
     def __iter__(self) = iter([self.first] + list(self.rest) * 2)
     def __getitem__(self, i) = list(self)[i]
     def __len__(self) -> int = 1 + 2 * len(self.rest)
 
 # (fields that have the names of tuple's methods stay fields)
+@derive_data_methods
 data CountIndex(count, index):
     def __iter__(self) = iter([self.count])
     def __getitem__(self, i) = [self.count][i]
@@ -2654,12 +2659,14 @@ data CountIndex(count, index):
 
 # data types whose sequence methods have nothing to do with their fields, which data patterns, pattern-matching functions,
 #  and everything else that's about their fields still read directly
+@derive_data_methods
 data Unrelated(a, b, c=3):
     def __iter__(self) = iter(["x"])
     def __getitem__(self, i) = "item"
     def __len__(self) -> int = 1
     def __reversed__(self) = iter(["r"])
 
+@derive_data_methods
 data StarUnrelated(a, *rest):
     def __iter__(self) = iter(["x"])
     def __getitem__(self, i) = "item"
@@ -2667,11 +2674,13 @@ data StarUnrelated(a, *rest):
     def _asdict(self) = {"own": "asdict"}
 
 # (pattern-matching data types whose _replace reruns the constructor, and whose _replace can't)
+@derive_data_methods
 data CheckedUnrelated(int() as a, b):
     def __iter__(self) = iter(["x"])
     def __getitem__(self, i) = "item"
     def __len__(self) -> int = 1
 
+@derive_data_methods
 data UncheckedUnrelated([a, b]):
     def __iter__(self) = iter(["x"])
     def __getitem__(self, i) = "item"
@@ -2681,7 +2690,9 @@ match def unrelated_fields(Unrelated(x, y)) = (x, y)
 addpattern def unrelated_fields(Unrelated(x, y, z)) = (x, y, z)
 
 case data Corners:
+    @derive_data_methods
     case CornerSquare(side)
+    @derive_data_methods
     case CornerRect(width, height)
 
     def __iter__(self) = iter(["corner"] * 4)

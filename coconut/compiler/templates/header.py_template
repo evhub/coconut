@@ -199,22 +199,6 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                 return base_hash.__get__(self, self.__class__)()
         raise _coconut.TypeError("unhashable type: " + _coconut.repr(self.__class__.__name__))
     @staticmethod
-    def data_seq_contains(self, value):
-        """The __contains__ of a data type, which goes through its __iter__, as for any other class with an __iter__, rather than looking through its fields."""
-        return value in _coconut.iter(self)
-    @staticmethod
-    def data_seq_count(self, value):
-        """The count of a data type, which goes through its __iter__ rather than counting its fields."""
-        return _coconut.operator.countOf(self, value)
-    @staticmethod
-    def data_seq_index(self, value, *start_stop):
-        """The index of a data type, which goes through its __iter__ rather than looking through its fields."""
-        try:
-            return _coconut.list(self).index(value, *start_stop) if start_stop else _coconut.operator.indexOf(self, value)
-        except _coconut.ValueError:
-            pass
-        raise _coconut.ValueError(_coconut.repr(value) + " is not in " + self.__class__.__name__)
-    @staticmethod
     def data_fields_make(cls, iterable, _new=tuple.__new__, _tuple=tuple, _len=len):
         """The _make of a data type, which counts the fields it gets without going through its __len__ (which namedtuple's goes through)."""
         fields = _tuple(iterable)
@@ -3481,7 +3465,7 @@ def _coconut_user_defines(cls, name):
 def derive_data_methods(cls):
     """Class decorator for data types that derives the comparison and sequence methods that a data type doesn't define from the ones that it does, so that they're consistent with each other, rather than coming from the tuple of its fields.
 
-    From one or more of __lt__, __le__, __gt__, and __ge__, it derives the others, as functools.total_ordering does (which can't for data types, since tuple defines them all). From __getitem__ and __len__, it derives __iter__ (and so iteration, unpacking, in, count, and index, which go through __iter__); reversed() and iterator slicing already go through __getitem__ and __len__. It raises a TypeError for a data type that defines other sequence methods without both __getitem__ and __len__, since those would still come from the tuple of its fields."""
+    From one or more of __lt__, __le__, __gt__, and __ge__, it derives the others, as functools.total_ordering does (which can't for data types, since tuple defines them all). From __getitem__ and __len__, it derives __iter__, and from __iter__, it derives __contains__, count, and index; reversed() and iterator slicing already go through __getitem__ and __len__. It raises a TypeError for a data type that defines other sequence methods without both __getitem__ and __len__, since those would still come from the tuple of its fields."""
     if not (_coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.tuple) and _coconut.getattr(cls, "_coconut_is_data", False)):
         if _coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.case_data):
             raise _coconut.TypeError("derive_data_methods can't be applied to case data " + _coconut.repr(cls.__name__) + " as a whole; put @derive_data_methods before each of its case lines instead")
@@ -3536,6 +3520,22 @@ def derive_data_methods(cls):
             def __iter__(self):
                 return _coconut.iter(_coconut.map(self.__getitem__, _coconut.range(_coconut.len(self))))
             derive("__iter__", __iter__)
+        if not _coconut_user_defines(cls, "__contains__"):
+            def __contains__(self, value):
+                return value in _coconut.iter(self)
+            derive("__contains__", __contains__)
+        if not _coconut_user_defines(cls, "count"):{COMMENT.a_field_named_count_or_index_counts_as_defining_it}
+            def count(self, value):
+                return _coconut.operator.countOf(self, value)
+            derive("count", count)
+        if not _coconut_user_defines(cls, "index"):
+            def index(self, value, *start_stop):
+                try:
+                    return _coconut.list(self).index(value, *start_stop) if start_stop else _coconut.operator.indexOf(self, value)
+                except _coconut.ValueError:
+                    pass
+                raise _coconut.ValueError(_coconut.repr(value) + " is not in " + self.__class__.__name__)
+            derive("index", index)
     return cls
 {class_amap}
 def fmap(func, obj, **kwargs):
@@ -3788,9 +3788,6 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     def __mul__(self, other): return _coconut.NotImplemented
     def __rmul__(self, other): return _coconut.NotImplemented
     __ne__ = _coconut.object.__ne__
-    __contains__ = _coconut.data_seq_contains
-    count = _coconut.data_seq_count
-    index = _coconut.data_seq_index
     _make = _coconut.classmethod(_coconut.data_fields_make)
     _replace = _coconut.data_fields_replace
     _asdict = _coconut.data_fields_asdict

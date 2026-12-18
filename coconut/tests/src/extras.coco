@@ -1568,34 +1568,60 @@ line 6''')
     assert_raises(
         -> parse_with_state("data Pair(a, b):\n    def __iter__(self) = iter([self.a])"),
         CoconutStyleError,
-        err_has=["data type 'Pair' defines __iter__ but not __getitem__ or __len__", "(affecting indexing, slicing, $[...], len(), truthiness, and reversed())", "define __getitem__ and __len__ too, or leave out __iter__", "\n      ^~~~~~~~/"],
+        err_has=[
+            "data type 'Pair' defines __iter__ but not __getitem__, __len__, __contains__, count, or index",
+            "(affecting indexing, slicing, $[...], len(), truthiness, in, count(), index(), and reversed())",
+            "define __getitem__, __len__, __contains__, count, and index too, leave out __iter__, or define just __getitem__ and __len__ and use @derive_data_methods",
+            "\n      ^~~~~~~~/",
+        ],
     )
     assert_raises(
         -> parse_with_state("data M(rows):\n    def __getitem__(self, ij) = self.rows[ij[0]][ij[1]]"),
         CoconutStyleError,
-        err_has=["defines __getitem__ but not __iter__ or __len__", "(affecting iteration, unpacking, in, count(), index(), len(), truthiness, and reversed())", "define __iter__ and __len__ too (or just __len__, and derive __iter__ with @derive_data_methods), or leave out __getitem__"],
+        err_has=[
+            "defines __getitem__ but not __iter__, __len__, __contains__, count, or index",
+            "(affecting iteration, unpacking, len(), truthiness, in, count(), index(), and reversed())",
+            "define __iter__, __len__, __contains__, count, and index too, leave out __getitem__, or define just __len__ and use @derive_data_methods",
+        ],
     )
-    assert_raises(-> parse_with_state("data L(a):\n    \"\"\"Doc.\"\"\"\n    __len__ = -> 5"), CoconutStyleError, err_has=["defines __len__ but not __iter__ or __getitem__", "\n  ^~~~~~~/"])
-    assert_raises(-> parse_with_state("data L(a):\n    def __iter__(self) = iter([])\n    def __len__(self) = 0"), CoconutStyleError, err_has="defines __iter__ and __len__ but not __getitem__, so that still comes")
+    assert_raises(-> parse_with_state("data L(a):\n    \"\"\"Doc.\"\"\"\n    __len__ = -> 5"), CoconutStyleError, err_has=["defines __len__ but not __iter__, __getitem__, __contains__, count, or index", "\n  ^~~~~~~/"])
+    assert_raises(-> parse_with_state("data L(a):\n    def __iter__(self) = iter([])\n    def __len__(self) = 0"), CoconutStyleError, err_has="defines __iter__ and __len__ but not __getitem__, __contains__, count, or index, so those still come")
     assert parse_with_state("data Pair(a, b):\n    def __iter__(self) = iter([self.a])  # NOQA")
     # (including the sequence methods that go through them by default, but not __contains__, count, or index, which are often something else)
-    assert_raises(-> parse_with_state("data R(xs):\n    def __reversed__(self) = reversed(self.xs)"), CoconutStyleError, err_has=["defines __reversed__ but not __iter__, __getitem__, or __len__", "define __iter__, __getitem__, and __len__ too (or just __getitem__ and __len__, and derive __iter__ with @derive_data_methods), or leave out __reversed__"])
-    assert_raises(-> parse_with_state("data R(xs):\n    def __iter__(self) = iter(self.xs)\n    def __iter_getitem__(self, i) = self.xs[i]"), CoconutStyleError, err_has="defines __iter__ and __iter_getitem__ but not __getitem__ or __len__")
+    assert_raises(-> parse_with_state("data R(xs):\n    def __reversed__(self) = reversed(self.xs)"), CoconutStyleError, err_has=["defines __reversed__ but not __iter__, __getitem__, __len__, __contains__, count, or index", "define __iter__, __getitem__, __len__, __contains__, count, and index too, leave out __reversed__, or define just __getitem__ and __len__ and use @derive_data_methods"])
+    assert_raises(-> parse_with_state("data R(xs):\n    def __iter__(self) = iter(self.xs)\n    def __iter_getitem__(self, i) = self.xs[i]"), CoconutStyleError, err_has="defines __iter__ and __iter_getitem__ but not __getitem__, __len__, __contains__, count, or index")
     assert parse_with_state("data Interval(lo, hi):\n    def __contains__(self, x) = self.lo <= x <= self.hi\n    def count(self) = self.hi - self.lo")
-    assert parse_with_state("data R(xs):\n    def __iter__(self) = iter(self.xs)\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)\n    def __reversed__(self) = reversed(self.xs)")
+    assert parse_with_state("@derive_data_methods\ndata R(xs):\n    def __iter__(self) = iter(self.xs)\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)\n    def __reversed__(self) = reversed(self.xs)")
+    # (including tuple's __contains__, count, and index, which search its fields)
+    assert_raises(
+        -> parse_with_state("data R(xs):\n    def __iter__(self) = iter(self.xs)\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)"),
+        CoconutStyleError,
+        err_has=[
+            "defines __iter__, __getitem__, and __len__ but not __contains__, count, or index, so those still come from the tuple of its fields",
+            "(affecting in, count(), and index())",
+            "define __contains__, count, and index too, leave out __iter__, __getitem__, and __len__, or use @derive_data_methods",
+        ],
+    )
+    assert_raises(-> parse_with_state("data R(xs):\n    def __iter__(self) = iter(self.xs)\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)\n    def __contains__(self, x) = x in self.xs"), CoconutStyleError, err_has="but not count or index, so those still come")
+    assert parse_with_state("data R(xs, count):\n    def __iter__(self) = iter(self.xs)\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)\n    def __contains__(self, x) = x in self.xs\n    def index(self, x) = self.xs.index(x)")
     assert_raises(
         -> parse_with_state("data S(xs):\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)"),
         CoconutStyleError,
-        err_has=["defines __getitem__ and __len__ but not __iter__, so that still comes from the tuple of its fields", "(affecting iteration, unpacking, in, count(), and index())", "define __iter__ too, derive it with @derive_data_methods, or leave out __getitem__ and __len__", "\n      ^~~~~~~~~~~/"],
+        err_has=[
+            "defines __getitem__ and __len__ but not __iter__, __contains__, count, or index, so those still come from the tuple of its fields",
+            "(affecting iteration, unpacking, in, count(), and index())",
+            "define __iter__, __contains__, count, and index too, leave out __getitem__ and __len__, or use @derive_data_methods",
+            "\n      ^~~~~~~~~~~/",
+        ],
     )
-    assert parse_with_state("data S(xs):\n    def __iter__(self) = iter(self.xs)\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)")
+    assert parse_with_state("data S(xs):\n    def __iter__(self) = iter(self.xs)\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)\n    def __contains__(self, x) = x in self.xs\n    def count(self, x) = self.xs.count(x)\n    def index(self, x) = self.xs.index(x)")
     assert_raises(
         -> parse_with_state("data R(n):\n    def __lt__(self, other) = self.n > other.n"),
         CoconutStyleError,
         err_has=[
             "data type 'R' defines __lt__ but not __le__, __gt__, or __ge__, so those still compare the tuples of its fields",
             "functools.total_ordering can't fill them in, since tuple already defines them",
-            "define __le__, __gt__, and __ge__ too, derive them with @derive_data_methods, or leave out __lt__",
+            "define __le__, __gt__, and __ge__ too, leave out __lt__, or use @derive_data_methods",
             "\n      ^~~~~~/",
         ],
     )
@@ -1610,7 +1636,7 @@ line 6''')
     assert_raises(-> parse_with_state("case data T:\n    case A(x):\n        def __eq__(self, other) = True\n    case B(x)"), CoconutStyleError, err_has="case data variant 'A' defines __eq__ but not __hash__")
     assert parse_with_state("case data T:\n    case A(x):\n        def __eq__(self, other) = True\n    case B(x)\n\n    def __hash__(self) = 0")
     assert_raises(-> parse_with_state("case data T:\n    case A(x):\n        def __ge__(self, other) = True\n    case B(x)"), CoconutStyleError, err_has="case data variant 'A' defines __ge__ but not __lt__, __le__, or __gt__")
-    assert parse_with_state("case data T:\n    case A(x):\n        def __len__(self) = 1\n    case B(x)\n\n    def __iter__(self) = iter([])\n    def __getitem__(self, i) = i\n    def __len__(self) = 0")
+    assert parse_with_state("case data T:\n    case A(x):\n        def __len__(self) = 1\n    case B(x)\n\n    def __iter__(self) = iter([])\n    def __getitem__(self, i) = i\n    def __len__(self) = 0\n    def __contains__(self, x) = False\n    def count(self, x) = 0\n    def index(self, x) = 0")
     # (derive_data_methods resolves the ones that it derives, but not the ones that it raises an error for, or __hash__)
     assert parse_with_state("@derive_data_methods\ndata R(n):\n    def __lt__(self, other) = self.n > other.n")
     assert parse_with_state("@derive_data_methods\ndata S(xs):\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)\n    def __reversed__(self) = reversed(self.xs)")

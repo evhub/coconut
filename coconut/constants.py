@@ -336,6 +336,8 @@ data_defaults_var = reserved_prefix + "_data_defaults"
 #  but that it doesn't need to define, since by default they go through them (reversed() through __len__ and __getitem__,
 #  and $[...] through __getitem__), and the operators that define the comparisons in operator function definitions
 data_seq_methods = ("__iter__", "__getitem__", "__len__")
+# (the sequence methods that tuple has its own versions of, rather than going through its others, as a Sequence does)
+data_seq_search_methods = ("__contains__", "count", "index")
 data_optional_seq_methods = ("__reversed__", "__iter_getitem__")
 data_cmp_methods = ("__lt__", "__le__", "__gt__", "__ge__")
 data_cmp_ops = {
