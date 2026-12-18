@@ -3065,7 +3065,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     ):
         other_data = parse(other_data_src, "lenient")
         assert "_coconut_data_fields_" not in other_data, other_data
-        assert "_coconut.data_fields" not in other_data, other_data
+        assert not re.search(r"_coconut\.data_fields\b", other_data), other_data
     univ_case_data = parse("case data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
     assert """if TYPE_CHECKING:
     class _coconut_data_fields_Some(_coconut.typing.Tuple['_coconut_typevar_T_0'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):
@@ -3198,13 +3198,13 @@ else:
         __slots__ = ()
 class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0], _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
 """ in mypy_py38_generic_data, mypy_py38_generic_data
-    assert "_coconut.data_fields" not in mypy_py38_generic_data
+    assert not re.search(r"_coconut\.data_fields\b", mypy_py38_generic_data), mypy_py38_generic_data
     # (where a field that replaces one of tuple's methods is no more an error either)
     assert "        cls: '_coconut_typevar_T_0'\n        count: 'int'  # type: ignore\n        index: '_coconut.typing.Any'  # type: ignore\n" in parse(odd_data_src, "lenient")
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
     mypy_py312_generic_data = parse(generic_data_src, "lenient")
     assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: 'A'\n    y: 'B'\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
-    assert "_coconut.data_fields" not in mypy_py312_generic_data and "TYPE_CHECKING:\n    class" not in mypy_py312_generic_data
+    assert not re.search(r"_coconut\.data_fields\b", mypy_py312_generic_data) and "TYPE_CHECKING:\n    class" not in mypy_py312_generic_data
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"
@@ -3403,9 +3403,10 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     setup(line_numbers=False, target="3.8", use_mypy_types=True)
     assert "class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        __match_args__ = ('a',)\n        def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):" in parse("data G[A](a: int, *rest: A)", "lenient")
     assert "class _coconut_data_fields_S(_coconut.typing.Tuple['_coconut.typing.Any', ...], _coconut.data_fields):" in parse("data S(*xs)", "lenient")
-    # (which is too imprecise to index, so for MyPy, patterns index the data types with starred fields that they know of as Any)
+    # (which is too imprecise to index, so for MyPy, patterns index the data types with starred fields that they know of as Any,
+    #  through the copy of their fields, which type checkers see as the data type itself)
     starred_match_src = "data D(a: int, *rest: str)\nmatch D(a, b, *c) in x:\n    pass\n"
-    assert "_coconut_match_temp_2 = _coconut_match_to_0  # type: _coconut.typing.Any\n            _coconut_match_set_name_a = _coconut_match_temp_2[0]\n" in parse(starred_match_src, "lenient")
+    assert "_coconut_match_temp_2 = _coconut_match_to_0  # type: _coconut.typing.Any\n            if TYPE_CHECKING:\n                _coconut_match_temp_3 = _coconut_match_temp_2\n            else:\n                _coconut_match_temp_3 = _coconut_tuple_getitem(_coconut_match_temp_2, _coconut_all_fields)\n            if _coconut.len(_coconut_match_temp_3) >= 2:\n                _coconut_match_set_name_a = _coconut_match_temp_3[0]\n" in parse(starred_match_src, "lenient")
     # on targets that may be Python 2, the types are in type comments
     setup(line_numbers=False, target="")
     assert """        __match_args__ = ('cls',)
@@ -3425,7 +3426,7 @@ else:
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     setup(line_numbers=False, target="3.8")
-    assert "_coconut_match_set_name_a = _coconut_match_to_0[0]\n            _coconut_match_set_name_b = _coconut_match_to_0[1]\n            _coconut_match_set_name_c = _coconut_match_to_0[2:]\n" in parse(starred_match_src, "lenient")
+    assert "            if TYPE_CHECKING:\n                _coconut_match_temp_2 = _coconut_match_to_0\n            else:\n                _coconut_match_temp_2 = _coconut_tuple_getitem(_coconut_match_to_0, _coconut_all_fields)\n            if _coconut.len(_coconut_match_temp_2) >= 2:\n                _coconut_match_set_name_a = _coconut_match_temp_2[0]\n                _coconut_match_set_name_b = _coconut_match_temp_2[1]\n                _coconut_match_set_name_c = _coconut_match_temp_2[2:]\n" in parse(starred_match_src, "lenient")
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data

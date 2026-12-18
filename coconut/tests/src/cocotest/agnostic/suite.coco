@@ -2,6 +2,7 @@
 # pyright: reportRedeclaration=false
 import collections
 import copy
+import typing
 
 from .util import *
 from .util import __doc__ as util_doc
@@ -1348,7 +1349,8 @@ def suite_test_part_4() -> bool:
     assert su._asdict() == {"own": "asdict"} and repr(StarUnrelated(1)) == "StarUnrelated(a=1, *rest=())"
     cu = CheckedUnrelated(1, 2)
     assert cu._replace(b=3) == CheckedUnrelated(1, 3) and cu |> (.a = 5) == CheckedUnrelated(5, 2) and repr(cu._replace(a=0)) == "CheckedUnrelated(a=0, b=2)"
-    assert_raises(-> cu._replace(a="s"), MatchError)
+    # (cast to Any, since this deliberately passes the wrong type to check the error)
+    assert_raises(-> cu._replace(a=cast(typing.Any, "s")), MatchError)
     uu = UncheckedUnrelated([1, 2])
     assert uu._replace(b=3) == UncheckedUnrelated([1, 3]) and uu |> (.a = 5) == UncheckedUnrelated([5, 2]) and uu matches UncheckedUnrelated(1, 2)
     assert list(CornerSquare(1)) == ["corner"] * 4 and "corner" in CornerRect(1, 2) and pickle_round_trip(CornerRect(1, 2)) == CornerRect(1, 2)
@@ -1365,13 +1367,14 @@ def suite_test_part_4() -> bool:
         assert Desc(1) == Desc(1) and Desc(1) != Desc(2) and hash(Desc(1)) == hash(Desc(1)) and Desc(1).n == 1, Desc
         assert pickle_round_trip(Desc(1)) == Desc(1) and copy.copy(Desc(1)) == Desc(1) and Desc(1) |> fmap$(.+1) == Desc(2), Desc
         assert Desc(1) matches Desc(1) and Desc(1)._replace(n=2) == Desc(2) and derive_data_methods(Desc) is Desc, Desc
-    assert_raises(-> DescLt(1) > 1, TypeError)
-    assert_raises(-> DescLt(1) <= 1, TypeError)
+    # (cast to Any, since this deliberately passes the wrong type to check the error)
+    assert_raises(-> DescLt(1) > cast(typing.Any, 1), TypeError)
+    assert_raises(-> DescLt(1) <= cast(typing.Any, 1), TypeError)
     assert DescLtGe.__ge__.__name__ == "__ge__" and DescLt.__gt__.__name__ == "__gt__" and DescLt.__gt__.__qualname__.endswith("DescLt.__gt__")
     sp = Span(3, 6)
     assert list(sp) == [3, 4, 5] and len(sp) == 3 and sp[0] == 3 and sp[-1] == 5 and list(reversed(sp)) == [5, 4, 3] and bool(sp) and not Span(3, 3)
     assert 4 in sp and 6 not in sp and sp.count(4) == 1 and sp.index(5) == 2 and sp$[1] == 4 and list(sp$[1:]) == [4, 5] and list(sp$[::-1]) == [5, 4, 3]
-    a, b, c = sp
+    a, b, c = sp  # pyright: ignore[reportAssignmentType]  # (type checkers don't see the derived __iter__, so they unpack the tuple of its two fields)
     assert (a, b, c) == (3, 4, 5) and sp matches [3, 4, 5] and sp matches (3, *_) and tuple(sp) == (3, 4, 5)
     assert sp.lo == 3 and sp.hi == 6 and sp == Span(3, 6) and sp != Span(3, 7) and sp._asdict() == {"lo": 3, "hi": 6} and sp._replace(hi=4) == Span(3, 4)
     assert pickle_round_trip(sp) == sp and copy.copy(sp) == sp and copy.deepcopy(sp) == sp and sp |> fmap$(.+1) == Span(4, 7) and sp |> (.hi = 5) == Span(3, 5)
