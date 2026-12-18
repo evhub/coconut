@@ -2214,8 +2214,8 @@ Like [`namedtuple`s](https://docs.python.org/3/library/collections.html#namedtup
 
 Since a `data` type is a tuple of its fields, the methods it gets from `tuple` all work with those fields: iterating over it, indexing it, `len`, `in`, `<` and the other ordering comparisons, and hashing. A `data` body can define its own versions of these, but Coconut never adds methods depending on which ones the body defines. Instead, just as `__ne__` always goes through `__eq__`, the methods that can be derived from others go through them, and Coconut warns (or, with `--strict`, raises an error) when a body defines only some of a group of methods that have to agree:
 
-- **Sequence methods.** Every `data` type's `in`, `.count`, and `.index` go through its `__iter__` (unless the body defines its own `__contains__`, `count`, or `index`, or those are the names of fields), `reversed` goes through its `__len__` and `__getitem__` (unless the body defines `__reversed__`), and [iterator slicing](#iterator-slicing) goes through its `__getitem__` (unless the body defines `__iter_getitem__`). A body that defines any of `__iter__`, `__getitem__`, `__len__`, `__reversed__`, and `__iter_getitem__` but not all of `__iter__`, `__getitem__`, and `__len__` leaves the missing ones using the tuple of its fields, so it warns, saying which ones it's missing. (A body that only defines `__contains__`, as a `data Interval(lo, hi)` might, doesn't warn.) Whatever the sequence methods do, everything about the fields still uses the fields: accessing them by name, equality, hashing, `repr`, pickling and copying, [`fmap`](#fmap), [`makedata`](#makedata), `._make`, `._replace`, `._asdict`, [update sections](#update-sections), and data patterns, which read the fields directly, so that the pattern `Pair(x, y)` matches every `Pair` and binds `x` and `y` to its two fields, whatever its `__iter__`, `__getitem__`, and `__len__` do. Type checkers also still see the tuple of its fields, so, for example, they reject indexing a `data` type with two fields with a literal `2`.
-- **Ordering.** A `data` type that defines some but not all of `__lt__`, `__le__`, `__gt__`, and `__ge__` still compares the tuples of its fields for the rest, so it warns, saying which ones it's missing. [`functools.total_ordering`](https://docs.python.org/3/library/functools.html#functools.total_ordering) can't fill them in, since `tuple` already defines all four.
+- **Sequence methods.** Every `data` type's `in`, `.count`, and `.index` go through its `__iter__` (unless the body defines its own `__contains__`, `count`, or `index`, or those are the names of fields), `reversed` goes through its `__len__` and `__getitem__` (unless the body defines `__reversed__`), and [iterator slicing](#iterator-slicing) goes through its `__getitem__` (unless the body defines `__iter_getitem__`). A body that defines any of `__iter__`, `__getitem__`, `__len__`, `__reversed__`, and `__iter_getitem__` but not all of `__iter__`, `__getitem__`, and `__len__` leaves the missing ones using the tuple of its fields, so it warns, saying which ones it's missing (or, with [`derive_data_methods`](#derive_data_methods), derives `__iter__` from `__getitem__` and `__len__`). (A body that only defines `__contains__`, as a `data Interval(lo, hi)` might, doesn't warn.) Whatever the sequence methods do, everything about the fields still uses the fields: accessing them by name, equality, hashing, `repr`, pickling and copying, [`fmap`](#fmap), [`makedata`](#makedata), `._make`, `._replace`, `._asdict`, [update sections](#update-sections), and data patterns, which read the fields directly, so that the pattern `Pair(x, y)` matches every `Pair` and binds `x` and `y` to its two fields, whatever its `__iter__`, `__getitem__`, and `__len__` do. Type checkers also still see the tuple of its fields, so, for example, they reject indexing a `data` type with two fields with a literal `2`.
+- **Ordering.** A `data` type that defines some but not all of `__lt__`, `__le__`, `__gt__`, and `__ge__` still compares the tuples of its fields for the rest, so it warns, saying which ones it's missing. [`functools.total_ordering`](https://docs.python.org/3/library/functools.html#functools.total_ordering) can't fill them in, since `tuple` already defines all four, but [`derive_data_methods`](#derive_data_methods) can.
 - **Hashing.** A `data` type that defines `__eq__` but not `__hash__` still hashes its fields, which breaks sets and dicts whenever instances that are equal have different fields, so it warns; define a `__hash__` that goes with `__eq__` (or set `__hash__ = None` to make it unhashable).
 
 For a [`case data`](#case-data), the same goes for the methods that its shared statements define.
@@ -4667,6 +4667,44 @@ _Note: Passing `--strict` disables deprecated features._
 data Tuple(elems):
     def __new__(cls, *elems):
         return elems |> makedata$(cls)
+```
+
+**Python:**
+_Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
+
+#### `derive_data_methods`
+
+**derive\_data\_methods**(_data\_type_)
+
+Coconut provides the `derive_data_methods` class decorator to derive the comparison and sequence methods that a [`data`](#data) type doesn't define from the ones that it does, so that all of them agree, rather than the ones that it doesn't define still using the tuple of its fields. Without it, Coconut warns about a `data` type that defines only some of these methods (see [`data`](#data)).
+
+- **Ordering.** From any of `__lt__`, `__le__`, `__gt__`, and `__ge__` (and `__eq__`, which is the `data` type's own unless it defines one), `derive_data_methods` derives the rest, as [`functools.total_ordering`](https://docs.python.org/3/library/functools.html#functools.total_ordering) does for other classes (but can't for `data` types, since `tuple` defines all four).
+- **Sequence methods.** From `__getitem__` and `__len__`, `derive_data_methods` derives `__iter__`, which iteration, unpacking, `in`, `.count`, and `.index` go through. `reversed` and [iterator slicing](#iterator-slicing) already go through `__getitem__` and `__len__`. A `data` type that defines any of `__iter__`, `__reversed__`, and `__iter_getitem__` without both `__getitem__` and `__len__` makes `derive_data_methods` raise a `TypeError` saying which of them to define, since they would otherwise still use the tuple of its fields.
+
+`derive_data_methods` keeps whatever methods the `data` type defines itself, including ones that it inherits, and never derives `__hash__`, so a `data` type that defines `__eq__` should still define a `__hash__` to go with it. Everything about the fields themselves, such as accessing them by name, equality, pickling, [`fmap`](#fmap), and data patterns, still uses the fields, as it does for any other `data` type.
+
+For a [`case data`](#case-data), put `@derive_data_methods` before each `case` line, rather than before the `case data` line (which raises a `TypeError`); it then derives each variant's methods from the ones that the variant and the shared statements of its case data define.
+
+`derive_data_methods` only works on `data` types: for other classes, use `functools.total_ordering` for comparisons, or inherit from [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence) for sequence methods.
+
+Type checkers don't see the methods that `derive_data_methods` derives; since they see a `data` type as the tuple of its fields, they see `tuple`'s versions of them instead.
+
+##### Example
+
+**Coconut:**
+```coconut
+@derive_data_methods
+data Version(major, minor):
+    def __lt__(self, other) = (self.major, -self.minor) < (other.major, -other.minor)
+
+assert Version(1, 3) <= Version(1, 2) and Version(2, 0) > Version(1, 9)
+
+@derive_data_methods
+data Span(lo, hi):
+    def __getitem__(self, i) = range(self.lo, self.hi)[i]
+    def __len__(self) = self.hi - self.lo
+
+assert list(Span(3, 6)) == [3, 4, 5] and 4 in Span(3, 6)
 ```
 
 **Python:**

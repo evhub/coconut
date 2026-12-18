@@ -2608,6 +2608,14 @@ def datamaker(data_type: _t.Type[_T]) -> _t.Callable[..., _T]:
     ...
 
 
+def derive_data_methods(cls: _T) -> _T:
+    """Class decorator for data types that derives the comparison and sequence methods that a data type doesn't define
+    from the ones that it does (comparisons as functools.total_ordering does, and __iter__ from __getitem__ and __len__).
+
+    Type checkers don't see the derived methods, but see data types as the tuples of their fields, which have all of them."""
+    ...
+
+
 def _coconut_data_reduce(self: _t.Any) -> _t.Tuple[_t.Any, ...]:
     """Pickle and copy an object of a Coconut data type by its fields, as makedata does."""
     ...

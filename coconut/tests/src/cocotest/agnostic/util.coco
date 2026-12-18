@@ -29,12 +29,13 @@ class AccessCounter():
         return super(AccessCounter, self).__getattribute__(attr)
 
 def assert_raises(c, exc, err_has=None):
-    """Test whether callable c raises an exception of type exc (whose message contains err_has)."""
+    """Test whether callable c raises an exception of type exc (whose message contains err_has, or all of them, for a list)."""
     try:
         c()
     except exc as err:
         if err_has is not None:
-            assert err_has in str(err), (err_has, err)
+            for has in (err_has if isinstance(err_has, list) else [err_has]):
+                assert has in str(err), (has, err)
     except BaseException as err:
         raise AssertionError(f"got wrong exception {err} (expected {exc})")
     else:
@@ -2693,6 +2694,60 @@ data Reversed(n):
     def __le__(self, other) = self.n >= other.n
     def __gt__(self, other) = self.n < other.n
     def __ge__(self, other) = self.n <= other.n
+
+# or derive the rest from any one of them with derive_data_methods
+@derive_data_methods
+data DescLt(n):
+    def __lt__(self, other) = self.n > other.n if isinstance(other, DescLt) else NotImplemented
+
+@derive_data_methods
+data DescLe(n):
+    def __le__(self, other) = self.n >= other.n
+
+@derive_data_methods
+data DescGt(n):
+    def __gt__(self, other) = self.n < other.n
+
+@derive_data_methods
+data DescGe(n):
+    def __ge__(self, other) = self.n <= other.n
+
+@derive_data_methods
+data DescLtGe(n):
+    def __lt__(self, other) = self.n > other.n
+    def __ge__(self, other) = self.n <= other.n
+
+# (derive_data_methods derives the sequence methods of a data type from its __getitem__ and __len__)
+@derive_data_methods
+data Span(lo, hi):
+    def __getitem__(self, i) = range(self.lo, self.hi)[i]
+    def __len__(self) -> int = max(self.hi - self.lo, 0)
+
+# (including for case data variants, from the shared statements of their case data)
+case data Card:
+    @derive_data_methods
+    case NumCard(n)
+    @derive_data_methods
+    case FaceCard(name)
+
+    def rank(self) = self.n if isinstance(self, NumCard) else {"J": 11, "Q": 12, "K": 13}[self.name]
+    def __lt__(self, other) = self.rank() < other.rank()
+
+case data Run:
+    @derive_data_methods
+    case Up(n)
+    @derive_data_methods
+    case Down(n)
+
+    def __getitem__(self, i) = (range(self.n) if isinstance(self, Up) else range(self.n)[::-1])[i]
+    def __len__(self) -> int = self.n
+
+# (which raises a TypeError for data types whose __getitem__ or __len__ would still come from their fields)
+data OnlyIter(xs):
+    def __iter__(self) = iter(self.xs)  # NOQA
+
+data OnlyGetitem(xs):
+    def __getitem__(self, i) = self.xs[i]  # NOQA
 
 
 # match expressions

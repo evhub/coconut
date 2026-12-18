@@ -6988,6 +6988,8 @@ if not TYPE_CHECKING:
             name,
             lambda method_name: defined_before_use(shared_code, method_name, ignore_uses=True),
             lambda method_name: True,
+            # (the methods that the shared statements define get derived for each variant that's decorated with derive_data_methods)
+            all(self.derives_data_methods(variant[1]) for variant in variants),
         )
         variant_names = []
         for variant in variants:
@@ -7721,11 +7723,19 @@ if not TYPE_CHECKING:
             line_start = line_end + 1
         return fallback_loc, None
 
-    def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own):
+    # (the decorators end with the markers for their line numbers, rather than with a newline)
+    derive_data_methods_decorator_regex = compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
+
+    def derives_data_methods(self, decorators):
+        """Whether the given decorators of a data type include derive_data_methods."""
+        return bool(decorators) and self.derive_data_methods_decorator_regex.search(decorators) is not None
+
+    def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own, derives):
         """Warn about the methods of the data type (or the shared statements of the case data, according to kind) at loc,
         whose body starts at body_loc (or None if it's on the data line), which defines the ones that defines says it does (and
         is_own says which of them it defines itself, rather than getting them from its case data), that are inconsistent
-        with the ones that it otherwise gets from the tuple of its fields."""
+        with the ones that it otherwise gets from the tuple of its fields, except for the ones that derive_data_methods
+        derives, if derives (whether it's decorated with derive_data_methods, or for a case data, all of its variants are)."""
         # (each group is the methods that it should define all of, if it defines any of them or of the ones that go with them)
         for group, goes_with, what in (
             (data_seq_methods, data_optional_seq_methods, "come from the tuple of its fields"),
@@ -7735,6 +7745,13 @@ if not TYPE_CHECKING:
             missing = [method_name for method_name in group if not defines(method_name)]
             if not defined or not missing or not any(is_own(method_name) for method_name in defined):
                 continue
+            # (derive_data_methods derives the comparisons that it doesn't define from the ones that it does, and its
+            #  __iter__ from its __getitem__ and __len__, but raises an error if it defines other sequence methods without them)
+            missing_core = [method_name for method_name in missing if method_name != "__iter__"]
+            if derives:
+                if group is data_cmp_methods or not missing_core:
+                    continue
+                missing = missing_core
             effects = []
             for method_name in missing:
                 effects += {
@@ -7754,15 +7771,32 @@ if not TYPE_CHECKING:
                 }[method_name]
             if group is data_seq_methods and ("__getitem__" in missing or "__len__" in missing) and not defines("__reversed__"):
                 effects.append("reversed()")
+            if derives:
+                fix = (
+                    "define {missing_and} too, or leave out {defined}"
+                    " (@derive_data_methods can only derive the others from __getitem__ and __len__, so it raises an error without them)"
+                )
+            elif group is data_cmp_methods:
+                fix = "define {missing_and} too, derive {them} with @derive_data_methods, or leave out {defined}"
+            elif not missing_core:
+                fix = "define __iter__ too, derive it with @derive_data_methods, or leave out {defined}"
+            elif "__iter__" in missing:
+                fix = "define {missing_and} too (or just {missing_core_and}, and derive __iter__ with @derive_data_methods), or leave out {defined}"
+            else:
+                fix = "define {missing_and} too, or leave out {defined}"
             warn_loc, warn_endpoint = self.find_block_def(original, body_loc, next(method_name for method_name in defined if is_own(method_name)), loc)
             self.strict_err_or_warn(
-                "{kind} '{name}' defines {defined} but not {missing}, so {those} still {what} and {match} its {defined}"
-                " (affecting {effects}{total_ordering}); define {missing_and} too, or leave out {defined}".format(
+                (
+                    "{kind} '{name}' defines {defined} but not {missing}, so {those} still {what} and {match} its {defined}"
+                    " (affecting {effects}{total_ordering}); " + fix
+                ).format(
                     kind=kind,
                     name=name,
                     defined=join_words(defined, "and"),
                     missing=join_words(missing, "or"),
                     missing_and=join_words(missing, "and"),
+                    missing_core_and=join_words(missing_core, "and"),
+                    them="them" if len(missing) > 1 else "it",
                     those="those" if len(missing) > 1 else "that",
                     what=what if len(missing) > 1 else what.replace("come ", "comes ").replace("compare ", "compares "),
                     match="don't match" if len(missing) > 1 else "doesn't match",
@@ -7838,7 +7872,16 @@ if not TYPE_CHECKING:
             body_loc = int(stmts[-2])
         else:
             body_loc = None
-        self.warn_inconsistent_data_methods(original, loc, body_loc, "data type" if variant_of is None else "case data variant", data_name, defines, is_own)
+        self.warn_inconsistent_data_methods(
+            original,
+            loc,
+            body_loc,
+            "data type" if variant_of is None else "case data variant",
+            data_name,
+            defines,
+            is_own,
+            self.derives_data_methods(decorators),
+        )
         own_methods = []
         # (like any other class's, its __contains__, count, and index go through its __iter__, in the same way that its __ne__
         #  goes through its __eq__, so that they search what it iterates over, even if that isn't its fields)
