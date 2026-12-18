@@ -429,6 +429,10 @@ def enclosing_header(original, loc):
     """Get (start index, line) for the line whose block the line containing loc is in, or None."""
     line_start, line_end = line_bounds(original, loc)
     indent_width = indentation_of(original[line_start:line_end])
+    # (a line with no indentation isn't in any block, which this would otherwise only find out by going through every
+    #  line before it)
+    if not indent_width:
+        return None
     for start, line in previous_lines(original, loc):
         if indentation_of(line) < indent_width:
             return start, line

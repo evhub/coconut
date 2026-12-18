@@ -1272,7 +1272,8 @@ class Grammar(object):
         bin_num = combine(caseless_literal("0b") + Optional(underscore.suppress()) + binint)
         oct_num = combine(caseless_literal("0o") + Optional(underscore.suppress()) + octint)
         hex_num = combine(caseless_literal("0x") + Optional(underscore.suppress()) + hexint)
-        non_decimal_num = any_of(
+        # (these all start with a 0, which is checked first, since they're tried first wherever a number could be)
+        non_decimal_num = FollowedBy(Literal("0")) + any_of(
             hex_num,
             bin_num,
             oct_num,
@@ -1283,7 +1284,8 @@ class Grammar(object):
             regex_item(r"0[0_]*[1-9][0-9_]*(?![0-9_.eEjJi\u23e8])"),
             "leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')",
         )
-        number = (
+        # (every number starts with a digit or a dot, which is checked first, since numbers are tried before names)
+        number = FollowedBy(regex_item(r"[0-9.]")) + (
             non_decimal_num
             | leading_zero_int
             # must come last
@@ -1412,6 +1414,12 @@ class Grammar(object):
             | addspace(keyword("is") + keyword("not"))
             | keyword("is")
         )
+
+        # whether an operator can come next, which it can't if what's next always ends an expression (a closing bracket,
+        #  a comma, a semicolon, a colon other than in ::, the end of the line, a comment, or an = other than in ==),
+        #  since none of the operators start with any of those (checked before trying all the operators of a kind
+        #  after every operand, which most of the time is at the end of the expression)
+        op_may_follow = FollowedBy(regex_item(r"[^)\]},;:\n#=]|==|::"))
 
         atom_item = Forward()
         const_atom = Forward()
@@ -1827,7 +1835,10 @@ class Grammar(object):
         )
 
         string_atom = Forward()
-        string_atom_ref = OneOrMore(nonb_string) | OneOrMore(b_string)
+        # (every string starts with a string prefix or the string itself (or one of the invalid unicode quotation marks
+        #  that string_item checks for), which is checked first, since strings are tried before names)
+        string_start = FollowedBy(regex_item(r"[rRuUfFtTdDbB" + strwrapper + r"\u201c\u201d\u2018\u2019]"))
+        string_atom_ref = string_start + (OneOrMore(nonb_string) | OneOrMore(b_string))
         fixed_len_string_tokens = OneOrMore(nonbf_string) | OneOrMore(b_string)
         f_string_atom = Forward()
         f_string_atom_ref = ZeroOrMore(nonbf_string) + (f_string | df_string) + ZeroOrMore(nonb_string)
@@ -1871,8 +1882,19 @@ class Grammar(object):
             | typedef_ellipsis
             | ellipsis
         )
+        # what a known_atom can start with: a number, an ellipsis, a string (or the invalid unicode quotation marks that
+        #  string_item checks for), a bracket, a constant, or any of the letters of string prefixes and set and dict
+        #  literals (in either case, and including the long s, which CaselessLiteral matches as an s), whether or not
+        #  a string or a brace follows, so that parsing still gets exactly as far into the name as it would without
+        #  this (which is checked first since otherwise every other name, before getting to refname, would have to go
+        #  through every kind of known_atom)
+        known_atom_start = regex_item(
+            r"[0-9.\u2026\[{" + strwrapper + r"\u201c\u201d\u2018\u2019rRuUfFtTdDbBsSmM\u017f]"
+            + r"|\(\|"
+            + r"|(?:" + "|".join(const_vars) + r")\b"
+        )
         # for known_atom, type should be known at compile time
-        known_atom = (
+        known_atom = FollowedBy(known_atom_start) + (
             const_atom
             | string_atom
             | list_item
@@ -1937,10 +1959,12 @@ class Grammar(object):
         no_call_trailer = simple_trailer | partial_trailer | known_trailer
 
         no_partial_complex_trailer = call_trailer | known_trailer
-        no_partial_trailer = simple_trailer | no_partial_complex_trailer
+        # (every trailer starts with one of these, which is checked first, since trailers are tried after every atom)
+        trailer_start = FollowedBy(regex_item(r"[.\[($?]"))
+        no_partial_trailer = trailer_start + (simple_trailer | no_partial_complex_trailer)
 
         complex_trailer = no_partial_complex_trailer | partial_trailer
-        trailer = simple_trailer | complex_trailer
+        trailer = trailer_start + (simple_trailer | complex_trailer)
 
         # an attribute access, method call, and/or indexing implicit partial is a '.' and then any chain of attributes
         #  (.name), method calls (.name(args)), indexes ([...]), and iterator indexes ($[...]), which are applied to its
@@ -2135,7 +2159,7 @@ class Grammar(object):
         shift = any_of(lshift, rshift)
 
         term = Forward()
-        term_ref = tokenlist(factor, mulop, allow_trailing=False, suppress=False)
+        term_ref = tokenlist(factor, op_may_follow + mulop, allow_trailing=False, suppress=False)
 
         # we condense all of these down, since Python handles the precedence, not Coconut
         # arith_expr = exprlist(term, addop)
@@ -2148,7 +2172,7 @@ class Grammar(object):
         )
         # (and_expr, xor_expr, and bar_expr just join their tokens, after checking them for implicit partials like .x)
         and_expr = Forward()
-        and_expr_ref = tokenlist(term, term_op, suppress=False, allow_trailing=False)
+        and_expr_ref = tokenlist(term, op_may_follow + term_op, suppress=False, allow_trailing=False)
 
         protocol_intersect_expr = Forward()
         protocol_intersect_expr_ref = tokenlist(and_expr, amp_colon, allow_trailing=False)
@@ -2213,7 +2237,7 @@ class Grammar(object):
             )
         )
         comp_pipe_expr = (
-            none_coalesce_expr + ~(comp_pipe_op + ~section_end)
+            none_coalesce_expr + ~(op_may_follow + comp_pipe_op + ~section_end)
             | comp_pipe_item
         )
 
@@ -2282,7 +2306,7 @@ class Grammar(object):
         normal_pipe_expr = Forward()
         normal_pipe_expr_tokens = OneOrMore(pipe_item) + last_pipe_item
         pipe_expr = (
-            comp_pipe_expr + ~pipe_item_op
+            comp_pipe_expr + ~(op_may_follow + pipe_item_op)
             | normal_pipe_expr
         )
 
@@ -2294,7 +2318,7 @@ class Grammar(object):
 
         # (these all check for unparenthesized ?? operands, whose meaning changes in Coconut v4)
         comparison = Forward()
-        comparison_ref = tokenlist(expr, comp_op, suppress=False, allow_trailing=False)
+        comparison_ref = tokenlist(expr, op_may_follow + comp_op, suppress=False, allow_trailing=False)
         # x [not] matches <pattern> has the same precedence as x [not] in y, but doesn't chain
         matches_test = Forward()
         matches_test_ref = expr + addspace(Optional(keyword("not")) + keyword("matches")) - matches_pattern
@@ -2609,7 +2633,7 @@ class Grammar(object):
             + refname
             + Literal("`=")
         )
-        augassign_rhs = (
+        augassign_rhs = op_may_follow + (
             # pipe_augassign must come first
             labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
             | labeled_group(augassign + test_expr, "simple")
@@ -3624,7 +3648,9 @@ class Grammar(object):
         unparsed_stmt_start_ref = unsafe_simple_stmt_item
 
         anything_stmt = Forward()
-        stmt_ref = (
+        # (no statement starts at a dedent or at the end of the file, which are where every block and the file itself
+        #  try to parse one more statement, so those are checked first)
+        stmt_ref = ~(dedent | end_marker) + (
             compound_stmt
             | simple_stmt  # includes destructuring
             | cases_stmt  # must be after destructuring due to ambiguity

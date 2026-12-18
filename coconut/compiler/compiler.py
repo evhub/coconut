@@ -321,6 +321,7 @@ from coconut.compiler.util import (
     AssociativeFlattener,
     get_cache_items_for,
     clear_packrat_cache,
+    packrat_cache_in_use,
     add_packrat_cache_items,
     parse_elem_to_identifier,
     identifier_to_parse_elem,
@@ -783,6 +784,7 @@ class Compiler(Grammar, CompilerSettings):
         self.filename = filename
         self.header_source_path = None
         self.outer_ln = None
+        self.err_lines_cache = None
         self.indchar = None
         self.comments = defaultdict(dictset)
         self.wrapped_type_ignore = None
@@ -1880,6 +1882,19 @@ class Compiler(Grammar, CompilerSettings):
         """Whether to backport Python 3.14's lazy annotations (rather than leaving them as strings or evaluating them eagerly)."""
         return self.target_info < (3, 14) and not self.no_wrap and not self.explicit_future_annotations
 
+    def get_err_lines(self, original):
+        """Get the lines of original (with their newlines), and where each of them starts, for make_err.
+
+        These are only worked out again when original changes, since otherwise a file with a warning on every line
+        would take time proportional to the square of its length."""
+        if self.err_lines_cache is None or self.err_lines_cache[0] is not original:
+            lines = tuple(literal_lines(original, True))
+            starts = [0]
+            for line in lines:
+                starts.append(starts[-1] + len(line))
+            self.err_lines_cache = (original, lines, starts)
+        return self.err_lines_cache[1:]
+
     def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, **kwargs):
         """Generate an error of the specified type.
 
@@ -1997,7 +2012,7 @@ class Compiler(Grammar, CompilerSettings):
                 ln = self.outer_ln
 
         # get line indices for the error locs
-        original_lines = tuple(literal_lines(original, True))
+        original_lines, line_starts = self.get_err_lines(original)
         loc_line_ind = clip(lineno(loc, original) - 1, max=len(original_lines) - 1)
 
         # build the source snippet that the error is referring to
@@ -2006,7 +2021,7 @@ class Compiler(Grammar, CompilerSettings):
 
         # fix error locations to correspond to the snippet
         loc_in_snip = getcol(loc, original) - 1
-        endpt_in_snip = endpoint - sum(len(line) for line in original_lines[:loc_line_ind])
+        endpt_in_snip = endpoint - line_starts[loc_line_ind]
         logger.log_loc("loc_in_snip", snippet, loc_in_snip)
         logger.log_loc("endpt_in_snip", snippet, endpt_in_snip)
 
@@ -3819,6 +3834,10 @@ else:
         def tail_transform(base):
             """Apply TRE or TCO to the given return statement.
             Returns (the transformed statement, or None if neither applies, whether TRE was done)."""
+            # (both only match return statements, so lines without 'return' in them, which most of a function's lines
+            #  are, don't need to be parsed, unless parsing them could change the packrat cache)
+            if "return" not in base and not packrat_cache_in_use():
+                return None, False
             if attempt_tre:
                 tre_base = self.post_transform(tre_return_grammar, base)
                 if tre_base is not None:
@@ -12183,7 +12202,9 @@ else:
         # a function definition without 'def', as in 'square(n) = n * n', is a destructuring assignment with a class
         #  pattern instead (where capitalized names are more likely to be classes, and keywords that can be names, like
         #  'case', are more likely to be misplaced keywords)
-        elif name not in reserved_vars and not name[:1].isupper() and re.search(r"(?:^|\n)[ \t" + openindent + closeindent + r"]*\Z", original[:loc]):
+        #  (whether the name is at the start of its line is checked without a regex on everything before it, since
+        #  that would take time proportional to the length of the file for every undefined name)
+        elif name not in reserved_vars and not name[:1].isupper() and not original[original.rfind("\n", 0, loc) + 1:loc].strip(" \t" + openindent + closeindent):
             call_match = re.match(r"[ \t]*\(", original[loc + len(name):]) if original.startswith(name, loc) else None
             close_index = None
             if call_match:
