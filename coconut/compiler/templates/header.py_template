@@ -1295,11 +1295,39 @@ def _coconut_update_needs_old(updates):
     first_path, first_op, _ = updates[0]
     return first_path or first_op != "="
 def _coconut_same_update_step(step, other_step):
-    """Whether two steps of update paths are the same (if that can't be determined, they're treated as different, which only means more copies)."""
+    """Whether two steps of update paths are the same, such that updates starting with them can be applied together (if that can't be determined, they're treated as different, which only means more copies)."""
+    if _coconut.isinstance(step, _coconut.list):
+        if not _coconut.isinstance(other_step, _coconut.list):
+            return False
+        step, other_step = step[0], other_step[0]
+    elif _coconut.isinstance(other_step, _coconut.list):
+        return False
+    if _coconut_type(step) is not _coconut_type(other_step):{COMMENT.equal_indices_of_different_types_like_1_and_True_or_1_and_1_point_0_can_still_be_treated_differently}
+        return False
     try:
         return _coconut.bool(step == other_step)
     except _coconut.Exception:
         return False
+def _coconut_update_round_trips(obj, step):
+    """Whether getting step (an attribute name or a one-element list of an index) from obj just gives back what it was last set to, without setting it doing anything else, such that consecutive updates starting with step can be applied together, setting it only once."""
+    cls = _coconut_type(obj)
+    if _coconut.isinstance(step, _coconut.list):{COMMENT.not_slices_since_setting_one_can_change_what_it_covers}
+        return (cls is _coconut.list or cls is _coconut.dict) and not _coconut.isinstance(step[0], _coconut.slice)
+    if cls.__setattr__ is not _coconut.object.__setattr__ or cls.__getattribute__ is not _coconut.object.__getattribute__:
+        return False
+    for base in cls.__mro__:
+        if step in base.__dict__:{COMMENT.data_descriptors_like_properties_take_precedence_over_the_instance_dict}
+            attr_cls = _coconut_type(base.__dict__[step])
+            return not (_coconut.hasattr(attr_cls, "__set__") or _coconut.hasattr(attr_cls, "__delete__"))
+    return True
+def _coconut_field_round_trips(cls, name):
+    """Whether getting the field name of a namedtuple of type cls just gives back what namedtuple's _replace last set it to."""
+    if cls.__getattribute__ is not _coconut.object.__getattribute__:
+        return False
+    for base in cls.__mro__:
+        if name in base.__dict__:
+            return "_fields" in base.__dict__
+    return False
 def _coconut_update_copy(obj, new_obj, updates, items_only=False):
     """Apply the given updates to new_obj, a fresh shallow copy of obj, in order, by setting its items and attributes."""
     i = 0
@@ -1309,8 +1337,9 @@ def _coconut_update_copy(obj, new_obj, updates, items_only=False):
         if items_only and not is_item:
             raise _coconut_update_error(obj, step, " (only the items of lists, dicts, and tuples can be updated)")
         j = i + 1
-        while j < _coconut.len(updates) and _coconut_same_update_step(updates[j][0][0], step):
-            j += 1
+        if j < _coconut.len(updates) and _coconut_same_update_step(updates[j][0][0], step) and _coconut_update_round_trips(new_obj, step):
+            while j < _coconut.len(updates) and _coconut_same_update_step(updates[j][0][0], step):
+                j += 1
         step_updates = [(path[1:], op, value) for path, op, value in updates[i:j]]
         needs_old = _coconut_update_needs_old(step_updates)
         if is_item:
@@ -1320,11 +1349,16 @@ def _coconut_update_copy(obj, new_obj, updates, items_only=False):
             _coconut.setattr(new_obj, step, _coconut_update_value(_coconut.getattr(new_obj, step) if needs_old else _coconut_sentinel, step_updates))
         i = j
 def _coconut_replace_substitutes(cls):
-    """Whether cls._replace is namedtuple's, which just substitutes in new field values."""
-    for base in cls.__mro__:
-        if "_replace" in base.__dict__:
-            return "_fields" in base.__dict__
-    return False
+    """Whether cls._replace is namedtuple's, which just substitutes in new field values, using a cls._make that's also namedtuple's."""
+    for method in ("_replace", "_make"):
+        for base in cls.__mro__:
+            if method in base.__dict__:
+                if "_fields" not in base.__dict__:
+                    return False
+                break
+        else:
+            return False
+    return True
 def _coconut_data_star_field(cls):
     """Get the name of the starred field of the given data type, or None if it doesn't have one."""
     for base in cls.__mro__:
@@ -1365,9 +1399,11 @@ def _coconut_update(obj, *updates, **kwargs):
     Each path is a tuple of steps, each either an attribute name or a one-element list of an index.
     Data types, namedtuples, dataclasses, and objects that define __replace__ are updated by
     replacing their fields, and any other object by setting its items and attributes on a shallow copy.
-    Gives the same result as applying the updates one at a time, but only makes one copy
-    of each object updated where doing so can't change the result. The only keyword argument
-    is _coconut_check, which is only there for type checkers, and is ignored."""
+    Gives the same result as applying the updates one at a time (including raising the same
+    error, if any), but, where doing so can't change the result, only copies obj once, and
+    each object along the paths of consecutive updates that start with the same step once.
+    The only keyword argument is _coconut_check, which is only there for type checkers, and
+    is ignored."""
     cls = _coconut_type(obj)
     if cls is _coconut.list:
         new_obj = obj[:]
@@ -1397,33 +1433,43 @@ def _coconut_update(obj, *updates, **kwargs):
             raise _coconut_update_error(obj, updates[0][0][0], " without mutating it, since copy.copy doesn't make a new copy of it")
         _coconut_update_copy(obj, new_obj, updates)
         return new_obj
-    if kind != "namedtuple":
-        for path, _, _ in updates:
-            if _coconut.isinstance(path[0], _coconut.list):
-                raise _coconut_update_error(obj, path[0], " (only the attributes of dataclasses and objects that define __replace__ can be updated)")
     if kind == "namedtuple" and _coconut_replace_substitutes(cls):
-        # since setting one field can't affect any other, we can make all the changes with one copy
-        field_names = []
-        field_updates = _coconut.dict()
-        for path, op, value in updates:
+        # since namedtuple's _replace just substitutes in the new values, and setting one field can't affect any other, all
+        #  the changes can be made with one copy, applying the updates in order (as _coconut_update_copy does) such that
+        #  they do exactly what applying them one at a time would, including which error they raise, if any
+        changes = _coconut.dict()
+        i = 0
+        while i < _coconut.len(updates):
+            path, op, value = updates[i]
             name, rest = _coconut_update_field(obj, path)
-            if name not in field_updates:
-                field_names.append(name)
-                field_updates[name] = []
-            field_updates[name].append((rest, op, value))
-        changes = _coconut.dict()
-        for name in field_names:
-            name_updates = field_updates[name]
-            changes[name] = _coconut_update_value(_coconut.getattr(obj, name) if _coconut_update_needs_old(name_updates) else _coconut_sentinel, name_updates)
+            name_updates = [(rest, op, value)]
+            i += 1
+            round_trips = name in obj._fields and _coconut_field_round_trips(cls, name)
+            if round_trips:
+                while i < _coconut.len(updates) and _coconut_same_update_step(updates[i][0][0], path[0]):
+                    name_updates.append((_coconut_update_field(obj, updates[i][0])[1],) + updates[i][1:])
+                    i += 1
+            elif changes:{COMMENT.getting_the_field_might_depend_on_the_changes_so_far_or_it_might_not_be_a_field_which_replace_raises_an_error_for_after_computing_the_new_value_so_make_them_first}
+                obj = obj._replace(**changes)
+                changes = _coconut.dict()
+            changes[name] = _coconut_update_value(((changes[name] if name in changes else _coconut.getattr(obj, name)) if _coconut_update_needs_old(name_updates) else _coconut_sentinel), name_updates)
+            if name not in obj._fields:
+                obj._replace(**changes)
         return obj._replace(**changes)
-    # otherwise, copying might do more than substitute in new values (e.g. checking them), so do one update at a time
-    for path, op, value in updates:
-        name, rest = _coconut_update_field(obj, path) if kind == "namedtuple" else (path[0], path[1:])
-        name_updates = ((rest, op, value),)
-        changes = _coconut.dict()
-        changes[name] = _coconut_update_value(_coconut.getattr(obj, name) if _coconut_update_needs_old(name_updates) else _coconut_sentinel, name_updates)
-        obj = _coconut_replace_fields(obj, kind, changes)
-    return obj
+    # otherwise, making a copy might do more than substitute in the new values (e.g. check them), or even make an object
+    #  of another type, so the updates are applied one at a time
+    if _coconut.len(updates) != 1:
+        for update in updates:
+            obj = _coconut_update(obj, update)
+        return obj
+    (path, op, value), = updates
+    if kind != "namedtuple" and _coconut.isinstance(path[0], _coconut.list):
+        raise _coconut_update_error(obj, path[0], " (only the attributes of dataclasses and objects that define __replace__ can be updated)")
+    name, rest = _coconut_update_field(obj, path) if kind == "namedtuple" else (path[0], path[1:])
+    name_updates = ((rest, op, value),)
+    changes = _coconut.dict()
+    changes[name] = _coconut_update_value(_coconut.getattr(obj, name) if _coconut_update_needs_old(name_updates) else _coconut_sentinel, name_updates)
+    return _coconut_replace_fields(obj, kind, changes)
 class _coconut_updater(_coconut_base_callable):
     """Update section (.<path> <op> <value>). Calling it on an object returns an updated copy without mutating the original."""
     __slots__ = ("updates",)

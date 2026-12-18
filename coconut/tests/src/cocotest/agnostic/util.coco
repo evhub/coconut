@@ -5,6 +5,7 @@ import sys
 import random
 import pickle
 import typing
+import collections
 import operator  # NOQA
 from contextlib import contextmanager
 from functools import wraps
@@ -2836,3 +2837,37 @@ class USlotted:
     def __init__(self, p, q):
         self.p = p
         self.q = q
+
+class UCopyCounter:
+    """Counts how many times copy.copy copies it."""
+    copies = [0]
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+    def __copy__(self):
+        UCopyCounter.copies[0] += 1
+        return UCopyCounter(**self.__dict__)
+
+class UScaled:
+    """Stores ten times what its x is set to."""
+    def __init__(self):
+        self._x = 0
+    @property
+    def x(self) -> int = self._x
+    @x.setter
+    def x(self, value: int) -> None:
+        self._x = value * 10
+
+class UTupleDict(dict):
+    """Stores the lists it's given as tuples."""
+    def __setitem__(self, key, value):
+        dict.__setitem__(self, key, tuple(value) if isinstance(value, list) else value)
+
+class UOrderedPair(collections.namedtuple("UOrderedPair", "lo hi")):
+    """A namedtuple whose _make, which namedtuple's _replace uses, checks that lo <= hi."""
+    __slots__ = ()
+    @classmethod
+    def _make(cls, iterable):  # type: ignore
+        new = super(UOrderedPair, cls)._make(iterable)
+        if new.lo > new.hi:
+            raise ValueError("lo > hi")
+        return new

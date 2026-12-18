@@ -2090,6 +2090,38 @@ line 6''')
         assert '(lambda _coconut_x: (None if _coconut_x is None else _coconut_update(_coconut_x, (("b",), "=", 2))))(_coconut_update(p, (("a",), "=", 1)))' in none_pipe_updates, none_pipe_updates
     assert 'q = _coconut_update(p, (("a",), "=", 1))' in parse("p = 1\nq = (.a = 1) <| p", "lenient") |> without_update_checks
     assert 'p = _coconut_update(p, (("a",), "|>=", f))' in parse("p = f = 1\np |>= (.a |>= f)", "lenient") |> without_update_checks
+    # (as are consecutive update sections in compositions, which compile to a single update section, in the order they're applied)
+    assert parse("f = (.a.x = 1) ..> (.b += 1) ..> (.[0] = 2)", "lenient") == 'f = _coconut_updater((("a", "x"), "=", 1), (("b",), "+=", 1), (([0],), "=", 2))'
+    assert parse("f = (.b = 2) <.. (.a = 1)", "lenient") == 'f = _coconut_updater((("a",), "=", 1), (("b",), "=", 2))' == parse("f = (.b = 2) .. (.a = 1)", "lenient")
+    assert parse("f = ((.a = 1) ..> (.b = 2)) ..> ((.c = 3) .. ((.d = 4)))", "lenient") == 'f = _coconut_updater((("a",), "=", 1), (("b",), "=", 2), (("d",), "=", 4), (("c",), "=", 3))'
+    #  (only merging update sections that come one after another, and not across star or None-aware composition)
+    assert parse("g = 1\nf = (.a = 1) ..> (.b = 2) ..> g ..> (.c = 3) ..> (.d = 4)", "lenient").endswith(
+        'f = _coconut_base_compose(_coconut_updater((("a",), "=", 1), (("b",), "=", 2)), (g, 0, False), (_coconut_updater((("c",), "=", 3), (("d",), "=", 4)), 0, False))'
+    )
+    assert parse("f = (.a = 1) ..?> (.b = 2) ..> (.c = 3) ..*> (.d = 4)", "lenient") == 'f = _coconut_base_compose((_coconut_updater((("a",), "=", 1))), (_coconut_updater((("b",), "=", 2), (("c",), "=", 3)), 0, True), ((_coconut_updater((("d",), "=", 4))), 1, False))'
+    assert parse("f = (.b = 2) <*.. (.a = 1)", "lenient") == 'f = _coconut_base_compose((_coconut_updater((("a",), "=", 1))), ((_coconut_updater((("b",), "=", 2))), 1, False))'
+    # (so merged update sections make one copy of what they update, when applying them one at a time would make one per update section)
+    copy_count_code = d"""
+    class Copied:
+        copies = [0]
+        def __copy__(self):
+            Copied.copies[0] += 1
+            new = Copied()
+            new.__dict__.update(self.__dict__)
+            return new
+    piped = Copied() |> (.a = 1) |> (.b = 2) |> (.a += 3)
+    piped_copies = Copied.copies[0]
+    composed = ((.a = 1) ..> (.b = 2) ..> (.a += 3))(Copied())
+    composed_copies = Copied.copies[0] - piped_copies
+    separate = Copied() |> (.a = 1) |> ident |> (.b = 2) |> ident |> (.a += 3)
+    separate_copies = Copied.copies[0] - piped_copies - composed_copies
+    """
+    copy_count_block = parse(copy_count_code, "block")
+    assert copy_count_block.count("_coconut_update(") == 4 and copy_count_block.count("_coconut_updater(") == 1, copy_count_block
+    copy_count_vars: dict = {}
+    exec(parse(copy_count_code, "exec"), copy_count_vars)
+    assert (copy_count_vars["piped_copies"], copy_count_vars["composed_copies"], copy_count_vars["separate_copies"]) == (1, 1, 3)
+    assert copy_count_vars["piped"].__dict__ == copy_count_vars["composed"].__dict__ == copy_count_vars["separate"].__dict__ == {"a": 4, "b": 2}
 
     # type checkers see anonymous namedtuples as instances of generic NamedTuple classes defined at the top of the file
     setup(line_numbers=False, target="3.6")

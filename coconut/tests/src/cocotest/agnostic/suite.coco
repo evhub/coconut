@@ -1452,6 +1452,51 @@ def suite_test_part_4() -> bool:
         for update in updates:
             separately = update(separately)
         assert reduce((..>), updates)(player) == separately  # type: ignore
+    # (as does merging consecutive update sections in compositions, which compile to one update section)
+    for merged_updates, separate_updates in [
+        ((.pos.x += 1) ..> (.hp -= 10), [(.pos.x += 1), (.hp -= 10)]),
+        ((.hp -= 10) <.. (.pos.x += 1), [(.pos.x += 1), (.hp -= 10)]),
+        ((.hp -= 10) .. (.pos.x += 1), [(.pos.x += 1), (.hp -= 10)]),
+        ((.pos = UPoint(0, 0)) ..> (.pos.x += 1) ..> (.[2] *= 2), [(.pos = UPoint(0, 0)), (.pos.x += 1), (.[2] *= 2)]),
+        ((.hp -= 1) ..> (.hp *= 2) ..> (.pos.y = 5) ..> (.hp += 3), [(.hp -= 1), (.hp *= 2), (.pos.y = 5), (.hp += 3)]),
+        (((.hp -= 1) ..> (.hp *= 2)) ..> ((.pos.y = 5) .. (.hp += 3)), [(.hp -= 1), (.hp *= 2), (.hp += 3), (.pos.y = 5)]),
+    ]:
+        separately = player
+        for update in separate_updates:
+            separately = update(separately)
+        assert merged_updates(player) == separately, merged_updates
+        assert pickle_round_trip(merged_updates)(player) == separately
+        assert repr(merged_updates) == " ..> ".join(repr(update) for update in separate_updates)
+    merged_heal = (.hp += 10) ..> (.pos.x = 0)
+    assert merged_heal == (.hp += 10) ..> (.pos.x = 0) != (.hp += 10) ..> (.pos.x = 1)
+    assert hash(merged_heal) == hash((.hp += 10) ..> (.pos.x = 0))
+    assert ((.pos.x = 0) ..> .pos ..> (.y += 1))(player) == UPoint(0, 3)
+    assert ((.hp *= 2) ..> (x -> x) ..> (.hp += 1) ..> (.hp *= 3))(player) == player._replace(hp=603)
+    assert ((.hp = 1) ..?> (.hp += 1) ..> (.hp *= 3))(player) == player._replace(hp=6)
+    assert ((.pos.x = 7) ..> .pos ..*> UPoint ..> (.y = 0))(player) == UPoint(7, 0)
+    # (each update section that's merged makes one copy, but only update sections that come one after another are merged)
+    UCopyCounter.copies[0] = 0
+    counted = UCopyCounter(a=1) |> (.a += 1) |> (.b = 2) |> (.a *= 3)  # type: ignore
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [1]
+    counted = ((.a += 1) ..> (.b = 2) ..> (.a *= 3))(UCopyCounter(a=1))
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [2]
+    counted = UCopyCounter(a=1) |> (.a += 1) |> ident |> (.b = 2) |> (.a *= 3)  # type: ignore
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [4]
+    counted = ((.a += 1) ..> ident ..> (.b = 2) ..?> (.a *= 3))(UCopyCounter(a=1))
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [7]
+    # (merged updates still do exactly what applying them one at a time would, even when that means making more copies)
+    assert [1, 2, 3] |> (.[0:2] = [9]) |> (.[0:2] += [1]) == [9, 3, 1] == ((.[0:2] = [9]) ..> (.[0:2] += [1]))([1, 2, 3])
+    assert (UScaled() |> (.x = 1) |> (.x += 1)).x == 110 == ((.x = 1) ..> (.x += 1))(UScaled()).x
+    assert_raises(-> UTupleDict() |> (.["a"] = [1]) |> (.["a"] += [2]), TypeError)
+    assert_raises(-> ((.["a"] = [1]) ..> (.["a"] += [2]))(UTupleDict()), TypeError)
+    assert_raises(-> UOrderedPair(1, 2) |> (.lo = 5) |> (.hi = 10), ValueError)
+    assert_raises(-> ((.lo = 5) ..> (.hi = 10))(UOrderedPair(1, 2)), ValueError)
+    assert UOrderedPair(1, 2) |> (.hi = 10) |> (.lo = 5) == UOrderedPair(5, 10) == ((.hi = 10) ..> (.lo = 5))(UOrderedPair(1, 2))
+    #  (including raising the same error, which the first update that fails raises)
+    assert_raises(-> player |> (.hp += "a") |> (.[5] = 0), TypeError)  # type: ignore
+    assert_raises(-> ((.hp += "a") ..> (.[5] = 0))(player), TypeError)  # type: ignore
+    assert_raises(-> player |> (.pos.x = 0) |> (.hp += "a") |> (.pos[5] = 0), TypeError)  # type: ignore
+    assert_raises(-> UMutable(1) |> (.a += "a") |> (.b[0] = 1), TypeError)  # type: ignore
     assert player |> (.hp -= 1) |> (.hp *= 2) |> (.pos.y = 5) |> (.hp += 3) == UPlayer("p", UPoint(1, 5), 201)
     assert player |> (.pos = UPoint(0, 0)) |> (.pos.x += 1) == player._replace(pos=UPoint(1, 0))
     assert player |> (.pos.x += 1) |> (.pos = UPoint(0, 0)) == player._replace(pos=UPoint(0, 0))
