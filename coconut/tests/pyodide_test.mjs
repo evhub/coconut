@@ -5,9 +5,11 @@
 //
 // The wheel is installed with micropip, as on a web page, which checks that all of Coconut's requirements
 // can be installed there, then the compiler and the features that work differently without processes and
-// threads are tried out. If given, the compiled tests (coconut/tests/dest) are then run too, which have to
-// have been compiled by the Python version that Pyodide runs. Running an asyncio event loop, as the compiled
-// tests do, needs WebAssembly stack switching, which is what the flag turns on in Node 22.
+// threads are tried out, both with cPyparsing installed first, as the docs recommend (which needs a Pyodide
+// that cPyparsing has a wheel for), and with just Coconut's requirements, which install pure-Python pyparsing.
+// If given, the compiled tests (coconut/tests/dest) are then run too, which have to have been compiled by the
+// Python version that Pyodide runs. Running an asyncio event loop, as the compiled tests do, needs WebAssembly
+// stack switching, which is what the flag turns on in Node 22.
 
 import { loadPyodide } from "pyodide";
 import fs from "fs";
@@ -24,11 +26,15 @@ if (!wheelName) {
   process.exit(2);
 }
 
-const pyodide = await loadPyodide();
-await pyodide.loadPackage("micropip");
-pyodide.FS.mkdirTree("/wheels");
-pyodide.FS.writeFile("/wheels/" + wheelName, fs.readFileSync(path.join(wheelDir, wheelName)));
-pyodide.globals.set("coconut_wheel", "emfs:/wheels/" + wheelName);
+async function setUpPyodide(useCPyparsing) {
+  const pyodide = await loadPyodide();
+  await pyodide.loadPackage("micropip");
+  pyodide.FS.mkdirTree("/wheels");
+  pyodide.FS.writeFile("/wheels/" + wheelName, fs.readFileSync(path.join(wheelDir, wheelName)));
+  pyodide.globals.set("coconut_wheel", "emfs:/wheels/" + wheelName);
+  pyodide.globals.set("use_cpyparsing", useCPyparsing);
+  return pyodide;
+}
 
 const compilerTest = `
 import gc
@@ -37,12 +43,15 @@ import sys
 import operator
 
 import micropip
+if use_cpyparsing:
+    await micropip.install("cpyparsing")
 await micropip.install(coconut_wheel)
 
 from coconut.api import cmd, coconut_eval, coconut_exec, parse, setup, version
-from coconut._pyparsing import PYPARSING_INFO
+from coconut._pyparsing import CPYPARSING, PYPARSING_INFO
 print("Python", sys.version.split()[0], "on", sys.platform, "with Coconut", version("num"), "using", PYPARSING_INFO)
 assert sys.platform == "emscripten", sys.platform
+assert CPYPARSING == use_cpyparsing, PYPARSING_INFO
 setup(target="sys")
 
 # compiling and running code
@@ -117,6 +126,9 @@ runpy.run_path("/compiled_tests/runner.py", run_name="__main__")
 `;
 
 try {
+  // (first with cPyparsing, then with pure-Python pyparsing, in which the compiled tests are run too)
+  await (await setUpPyodide(true)).runPythonAsync(compilerTest);
+  const pyodide = await setUpPyodide(false);
   await pyodide.runPythonAsync(compilerTest);
   if (testsDir) {
     // (the tests' runner uses pytest, which comes with Pyodide)

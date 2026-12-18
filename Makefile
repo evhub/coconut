@@ -141,9 +141,10 @@ test-graalpy: clean
 	python ./coconut/tests --strict --keep-lines --force
 	graalpy ./coconut/tests/dest/runner.py
 
-# compiles the tests with python, then tries out the compiler and runs the compiled tests in the browser's Python (Pyodide), on node
+# compiles the tests with python, then tries out the compiler (with cPyparsing and with pure-Python pyparsing)
+#  and runs the compiled tests in the browser's Python (Pyodide), on node
 # (python has to be the Python version of that Pyodide (314.x is Python 3.14), since that's who the tests get compiled for,
-#  and node needs to be 22+)
+#  cPyparsing has to have a wheel for that Pyodide, and node needs to be 22+)
 PYODIDE_VERSION ?= 314.0.8
 .PHONY: test-pyodide
 test-pyodide: export COCONUT_USE_COLOR=TRUE

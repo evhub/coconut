@@ -76,16 +76,22 @@ _Note: Coconut's Homebrew formula may not always be up-to-date with the latest v
 
 #### In the Browser
 
-Coconut runs in the browser using [Pyodide](https://pyodide.org/), where it can be installed with Pyodide's [`micropip`](https://micropip.pyodide.org/):
+Coconut runs in the browser using [Pyodide](https://pyodide.org/), where it can be installed with Pyodide's [`micropip`](https://micropip.pyodide.org/). Install Coconut's parser, [`cPyparsing`](https://github.com/evhub/cpyparsing), first where you can, since otherwise Coconut uses the pure-Python [`pyparsing`](https://github.com/pyparsing/pyparsing) version 2 instead, which compiles about three times slower:
 ```coconut_python
 import micropip
+try:
+    await micropip.install("cpyparsing")
+except ValueError:  # there's no cPyparsing wheel for this version of Pyodide
+    pass
 await micropip.install("coconut")
 ```
-after which [`coconut.api`](#coconut-api) works as usual, including [`coconut_exec`](#coconut_exec) and [`coconut_eval`](#coconut_eval) for running Coconut code, [`parse`](#parse) for compiling it, [`cmd`](#cmd) for compiling files in Pyodide's file system, and [automatic compilation](#automatic-compilation) for importing `.coco` files. Code that was compiled ahead of time runs there too, without needing Coconut to be installed.
+`cPyparsing` has WebAssembly wheels for Pyodide 0.29.4 and later 0.29 releases (Python 3.13), Pyodide 314 (Python 3.14), and the prereleases of Pyodide 315 (Python 3.15). Other versions of Pyodide can't install it (including Pyodide 0.28.0 through 0.29.3, whose `micropip` doesn't recognize those wheels), so there Coconut falls back to `pyparsing`.
+
+Once Coconut is installed, [`coconut.api`](#coconut-api) works as usual, including [`coconut_exec`](#coconut_exec) and [`coconut_eval`](#coconut_eval) for running Coconut code, [`parse`](#parse) for compiling it, [`cmd`](#cmd) for compiling files in Pyodide's file system, and [automatic compilation](#automatic-compilation) for importing `.coco` files. Code that was compiled ahead of time runs there too, without needing Coconut to be installed.
 
 Some things to be aware of:
 
-- Coconut uses the pure-Python [`pyparsing`](https://github.com/pyparsing/pyparsing) version 2 there (rather than [`cPyparsing`](https://github.com/evhub/cpyparsing), so compiling is slower), which can't be installed alongside the newer `pyparsing` that some of Pyodide's packages (such as `matplotlib`) require: `micropip` refuses to install Coconut once a newer `pyparsing` has been loaded, and if Coconut is installed first, those packages fail to import. To use such a package from Coconut code in the browser, compile the code ahead of time instead, since running compiled code doesn't need `pyparsing` (or Coconut).
+- Coconut's requirements install `pyparsing` version 2 in the browser (even when `cPyparsing` is installed), which can't be installed alongside the newer `pyparsing` that some of Pyodide's packages (such as `matplotlib`) require: `micropip` refuses to install Coconut once a newer `pyparsing` has been loaded, and if Coconut is installed first, those packages fail to import. `cPyparsing` has a name of its own, so it doesn't conflict with them: with `cPyparsing` installed, you can install Coconut without its requirements instead, with `await micropip.install("coconut", deps=False)`, along with whichever of them your code needs (such as `anyio`, which [`async_map`](#async_map) uses). Without `cPyparsing`, to use such a package from Coconut code in the browser, compile the code ahead of time instead, since running compiled code doesn't need `pyparsing` (or Coconut).
 - Browsers have no terminals or subprocesses, so the interpreter and anything that runs another program (such as [`--mypy` and `--pyright`](#type-checking)) aren't available, and `--jobs` is ignored.
 - There are no processes or threads either, so [`process_map` and `thread_map`](#process_map-and-thread_map) (and everything based on them, such as `collectby.using_threads`) call the function in the calling thread instead, one item at a time.
 
