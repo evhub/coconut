@@ -1871,8 +1871,19 @@ class Grammar(object):
             | typedef_ellipsis
             | ellipsis
         )
+        # what a known_atom can start with: a number, an ellipsis, a string (or the invalid unicode quotation marks that
+        #  string_item checks for), a bracket, a constant, or any of the letters of string prefixes and set and dict
+        #  literals (in either case, and including the long s, which CaselessLiteral matches as an s), whether or not
+        #  a string or a brace follows, so that parsing still gets exactly as far into the name as it would without
+        #  this (which is checked first since otherwise every other name, before getting to refname, would have to go
+        #  through every kind of known_atom)
+        known_atom_start = regex_item(
+            r"[0-9.\u2026\[{" + strwrapper + r"\u201c\u201d\u2018\u2019rRuUfFtTdDbBsSmM\u017f]"
+            + r"|\(\|"
+            + r"|(?:" + "|".join(const_vars) + r")\b"
+        )
         # for known_atom, type should be known at compile time
-        known_atom = (
+        known_atom = FollowedBy(known_atom_start) + (
             const_atom
             | string_atom
             | list_item
