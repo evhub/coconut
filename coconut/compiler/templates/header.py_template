@@ -364,7 +364,7 @@ def _coconut_parts_eq(parts, other_parts):{COMMENT.whether_two_objects_made_of_t
             if part.__class__ is not other_part.__class__ or not _coconut_parts_eq(part, other_part):
                 return False
             continue
-        if not _coconut.isinstance(part, _coconut_baseclass):{COMMENT.which_can_always_be_hashed}
+        if not _coconut.isinstance(part, (_coconut_baseclass, _coconut_partial)):{COMMENT.which_can_always_be_hashed}
             try:
                 _coconut.hash(part)
                 _coconut.hash(other_part)
@@ -418,6 +418,17 @@ class _coconut_baseclass{object}:
         return getitem(index)
     def __bool__(self):{COMMENT.lazy_objects_are_always_truthy_even_if_len_is_zero_or_unknown}
         return True
+def _coconut_partial_parts(self):
+    keywords = self.keywords
+    parts = [self.__class__, self.func, _coconut.len(self.args)]
+    parts += self.args
+    if keywords:
+        for k in _coconut.sorted(keywords):
+            parts += (k, keywords[k])
+    return parts
+_coconut_partial._coconut_parts = _coconut_partial_parts{COMMENT.partials_like_f_dollar_1_and_left_sections_like_1_plus_dot_compare_and_hash_like_coconut_baseclass_objects__set_here_since_coconut_partial_is_defined_in_the_root_header_before_any_of_this}
+_coconut_partial.__eq__ = _coconut_baseclass.__dict__["__eq__"]
+_coconut_partial.__hash__ = _coconut_baseclass.__dict__["__hash__"]
 class _coconut_base_callable(_coconut_baseclass):
     __slots__ = ()
     def __get__(self, obj, objtype=None):

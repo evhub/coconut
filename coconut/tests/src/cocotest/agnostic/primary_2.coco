@@ -1972,12 +1972,12 @@ cd' == b"abcd"
         assert hashable_1 in {hashable_1} and {hashable_1: 1}[hashable_1] == 1, hashable_1
         assert hashable_1 != hashable_3 and not (hashable_1 == hashable_3), hashable_1
         assert hashable_3 not in {hashable_1} and len({hashable_1, hashable_3}) == 2, hashable_1
-        # (the ones that are just Python's own functools.partial and operator.itemgetter/methodcaller objects only ever equal themselves)
+        # (the ones that are just Python's own operator.itemgetter/methodcaller/attrgetter objects, or compositions of them, only ever equal themselves)
         if hashable_1 == hashable_2:
             num_equal_hashables += 1
             assert hash(hashable_1) == hash(hashable_2), hashable_1
             assert hashable_2 in {hashable_1} and {hashable_1: 1}[hashable_2] == 1, hashable_1
-    assert num_equal_hashables >= 40, num_equal_hashables
+    assert num_equal_hashables >= 54, num_equal_hashables
     some_list = [1, 2]
     assert (. in some_list) == (. in some_list) != (. in [1, 2])
     assert (.x = some_list) == (.x = some_list) != (.x = [1, 2])
@@ -1995,6 +1995,29 @@ cd' == b"abcd"
     assert max$(?, 1, key=ident) == max$(?, 1, key=ident) != max$(?, 1, default=ident)
     assert max$(?, 1, key=ident, default=0) == max$(?, 1, default=0, key=ident) != max$(?, 1, key=ident, default=1)
     assert lift(dict)(a=ident, b=const(1)) == lift(dict)(b=const(1), a=ident) != lift(dict)(a=const(1), b=ident)
+    # (which includes partials and left sections)
+    assert ident$(1) == ident$(1) != ident$(2) != ident$(1, side_effect=ident) and hash(ident$(1)) == hash(ident$(1))
+    assert ident$(1) != const$(1) and not (ident$(1) != ident$(1))
+    assert args_and_kwargs$(a=1, b=2) == args_and_kwargs$(b=2, a=1) != args_and_kwargs$(a=1) != args_and_kwargs$(b=1)
+    assert hash(args_and_kwargs$(a=1, b=2)) == hash(args_and_kwargs$(b=2, a=1))
+    assert args_and_kwargs$("a", 1) != args_and_kwargs$(a=1) != args_and_kwargs$(1, a=1)
+    assert (1 + .) == (1 + .) != (2 + .) != (1 - .) and (1 + .) != (. + 1) and hash((1 + .)) == hash((1 + .))
+    assert (.$[0]) == (.$[0]) != (.$[1]) and (.$[1:]) == (.$[1:]) and hash(.$[1:]) == hash(.$[1:])
+    assert (1 |> .) == (1 |> .) != (2 |> .) and (1 `max` .) == max$(1)
+    assert ident$(some_list) == ident$(some_list) != ident$([1, 2]) and ident$((1, 2)) == ident$((1, 2))
+    assert ident$(ident$(1)) == ident$(ident$(1)) != ident$(ident$(2)) and hash(ident$(ident$(1))) == hash(ident$(ident$(1)))
+    assert (ident$(1) ..> ident) == (ident$(1) ..> ident) != (ident$(2) ..> ident)
+    assert len({ident$(1), ident$(1), (1 + .), (1 + .), (.$[0]), (.$[0])}) == 3
+    assert pickle_round_trip(ident$(1, side_effect=ident)) == ident$(1, side_effect=ident)
+    import functools
+    assert functools.partial(ident, 1) != functools.partial(ident, 1) != ident$(1) != functools.partial(ident, 1)
+    partial_calls: list[int] = []
+    @memoize()
+    def call_on_2(func):
+        partial_calls.append(2)
+        return func(2)
+    assert call_on_2((1 + .)) == 3 == call_on_2((1 + .)) and call_on_2(max$(1)) == 2 == call_on_2(max$(1))
+    assert partial_calls == [2, 2]
     # (and tuples and slices can't change, so it's what's in them that counts)
     assert (. + (1, some_list)) == (. + (1, some_list)) != (. + (1, [1, 2]))
     assert hash((. + (1, some_list))) == hash((. + (1, some_list)))
