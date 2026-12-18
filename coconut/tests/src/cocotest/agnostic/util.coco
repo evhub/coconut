@@ -2639,6 +2639,9 @@ data SumTriple(a, b):
     def __getitem__(self, i) = list(self)[i]
     def __len__(self) -> int = 3
 
+# (its repr has its own name, as subclasses of namedtuples' do on Python 3)
+class SumTripleSub(SumTriple)
+
 @derive_data_methods
 data Doubled(xs):
     def __iter__(self) = (x * 2 for x in self.xs)

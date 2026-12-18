@@ -197,7 +197,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                 if base_hash is None:
                     break
                 return base_hash.__get__(self, self.__class__)()
-        raise _coconut.TypeError("unhashable type: " + _coconut.repr(self.__class__.__name__))
+        raise _coconut.TypeError("unhashable type: '" + self.__class__.__name__ + "'")
     @staticmethod
     def data_fields_make(cls, iterable, _new=tuple.__new__, _tuple=tuple, _len=len):
         """The _make of a data type, which counts the fields it gets without going through its __len__ (which namedtuple's goes through)."""
@@ -216,6 +216,10 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def data_fields_asdict(self):
         """The _asdict of a data type, which gets its fields without going through its __iter__ (which namedtuple's goes through)."""
         return (_coconut.dict if _coconut_sys.version_info >= (3, 8) else _coconut.OrderedDict)(_coconut.zip(self._fields, _coconut.tuple.__iter__(self))){COMMENT.as_namedtuples_asdict_does}
+    @staticmethod
+    def data_fields_repr(self):
+        """The __repr__ of a data type, which gets its fields without going through its __len__ and __iter__ (which namedtuple's goes through on PyPy 2)."""
+        return self.__class__.__name__ + "(" + ", ".join(_coconut.map("%s=%r".__mod__, _coconut.zip(self._fields, _coconut.tuple.__iter__(self)))) + ")"
     class namedtuple_fields_probe(collections.namedtuple("namedtuple_fields_probe", ("field",))):
         __slots__ = ()
         def __getitem__(self, index):
@@ -3326,7 +3330,7 @@ class _coconut_TypeAliasType{object}:
         return _coconut.typing.Union[other, self]
     def __call__(self, *args, **kwargs):
         # (being callable is what lets type aliases go in typing.Union before Python 3.11)
-        raise _coconut.TypeError("Type alias " + _coconut.repr(self.__name__) + " is not callable")
+        raise _coconut.TypeError("Type alias '" + self.__name__ + "' is not callable")
     def __repr__(self):
         return self.__name__
     def __reduce__(self):
@@ -3618,7 +3622,7 @@ def derive_data_methods(cls):
     From one or more of __lt__, __le__, __gt__, and __ge__, it derives the others, as functools.total_ordering does (which can't for data types, since tuple defines them all). From __getitem__ and __len__, it derives __iter__, and from __iter__, it derives __contains__, count, and index; reversed() and iterator slicing already go through __getitem__ and __len__. It raises a TypeError for a data type that defines other sequence methods without both __getitem__ and __len__, since those would still come from the tuple of its fields."""
     if not (_coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.tuple) and _coconut.getattr(cls, "_coconut_is_data", False)):
         if _coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.case_data):
-            raise _coconut.TypeError("derive_data_methods can't be applied to case data " + _coconut.repr(cls.__name__) + " as a whole; put @derive_data_methods before each of its case lines instead")
+            raise _coconut.TypeError("derive_data_methods can't be applied to case data '" + cls.__name__ + "' as a whole; put @derive_data_methods before each of its case lines instead")
         raise _coconut.TypeError("derive_data_methods only works on data types, not " + _coconut.repr(cls) + " (for other classes, use functools.total_ordering to derive comparison methods, or inherit from collections.abc.Sequence to derive sequence methods)")
     def derive(name, method):
         method.__name__ = _coconut_py_str(name)
@@ -3665,7 +3669,7 @@ def derive_data_methods(cls):
     if seq_defined:
         seq_missing = [name for name in ("__getitem__", "__len__") if name not in seq_defined]
         if seq_missing:
-            raise _coconut.TypeError("derive_data_methods can't derive " + " or ".join(seq_missing) + " for data type " + _coconut.repr(cls.__name__) + ", which defines " + ", ".join(seq_defined) + ", so " + ("they" if _coconut.len(seq_missing) > 1 else "it") + " would still come from the tuple of its fields; define " + " and ".join(seq_missing) + " too (derive_data_methods derives its other sequence methods from __getitem__ and __len__)")
+            raise _coconut.TypeError("derive_data_methods can't derive " + " or ".join(seq_missing) + " for data type '" + cls.__name__ + "', which defines " + ", ".join(seq_defined) + ", so " + ("they" if _coconut.len(seq_missing) > 1 else "it") + " would still come from the tuple of its fields; define " + " and ".join(seq_missing) + " too (derive_data_methods derives its other sequence methods from __getitem__ and __len__)")
         if "__iter__" not in seq_defined:
             def __iter__(self):
                 return _coconut.iter(_coconut.map(self.__getitem__, _coconut.range(_coconut.len(self))))

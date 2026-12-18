@@ -7987,14 +7987,15 @@ if not TYPE_CHECKING:
             field_names,
         )
         own_methods = []
-        # (namedtuple's _make, _replace, and _asdict go through its __len__ and __iter__, which it can define, so it gets
-        #  ones that use the tuple of its fields, as everything else that's about its fields does; data types with a starred
-        #  field already have their own)
+        # (namedtuple's _make, _replace, and _asdict go through its __len__ and __iter__, which it can define, as does its
+        #  __repr__ on PyPy 2, so it gets ones that use the tuple of its fields, as everything else that's about its fields
+        #  does; data types with a starred field already have their own)
         if not match_args_differ:
             for method_name, method_def in (
                 ("_make", "_coconut.classmethod(_coconut.data_fields_make)"),
                 ("_replace", "_coconut.data_fields_replace"),
                 ("_asdict", "_coconut.data_fields_asdict"),
+                ("__repr__", "_coconut.data_fields_repr"),
             ):
                 if not defines(method_name):
                     own_methods.append(method_name + " = " + method_def)
