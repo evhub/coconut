@@ -1315,20 +1315,47 @@ def suite_test_part_4() -> bool:
     else:
         assert False
     assert st matches SumTriple(_, _) and st matches SumTriple(a=1, b=_) and not (st matches SumTriple(_, 3)) and st matches [1, 2, 3]
-    assert list(Doubled((1, 2, 3))) == [2, 4, 6] and 4 in Doubled((1, 2)) and Doubled((1, 2, 3)).index(6) == 2 and Doubled((1, 2))$[1] == 4
+    assert list(Doubled((1, 2, 3))) == [2, 4, 6] and 4 in Doubled((1, 2)) and 1 not in Doubled((1, 2)) and Doubled((1, 2))$[1] == 4
+    assert Doubled((1, 2, 3)).index(6) == 2 and Doubled((1, 2, 1)).count(2) == 2 and Doubled((1, 2, 1)).index(2, 1) == 2
+    assert_raises(-> Doubled((1, 2)).index(1), ValueError, err_has="1 is not in Doubled")
     assert pickle_round_trip(Doubled((1, 2))) == Doubled((1, 2)) and Doubled((1, 2)) |> fmap$(ident) == Doubled((1, 2))
     rr = RepeatedRest(1, 2, 3)
     assert list(rr) == [1, 2, 3, 2, 3] and len(rr) == 5 and rr.rest == (2, 3) and rr._asdict() == {"first": 1, "rest": (2, 3)}
     assert pickle_round_trip(rr) == rr and rr._replace(first=0) == RepeatedRest(0, 2, 3) and repr(rr) == "RepeatedRest(first=1, *rest=(2, 3))"
     assert CountIndex(3, 4).count == 3 and CountIndex(3, 4).index == 4 and 3 in CountIndex(3, 4) and 4 not in CountIndex(3, 4)
+    u = Unrelated(1, 2)
+    assert list(u) == ["x"] and len(u) == 1 and u[0] == "item" and list(reversed(u)) == ["r"] and "x" in u and 1 not in u
+    assert u matches Unrelated(1, 2) and u matches Unrelated(1, 2, 3) and not (u matches Unrelated(_, _, 4)) and u matches Unrelated(a=1, b=2)
+    assert u matches data Unrelated(1, 2) and u matches class Unrelated(1, 2) and u matches (a=1, b=2, c=3)
+    match Unrelated(x, **rest) in u:
+        assert x == 1 and rest == {"b": 2, "c": 3}
+    else:
+        assert False
+    match Unrelated(*xs) in u:
+        assert xs == (1, 2, 3)
+    else:
+        assert False
+    assert unrelated_fields(u) == (1, 2) and unrelated_fields(Unrelated(1, 2, 4)) == (1, 2, 4)
+    assert u |> (.a = 5) |> (.[2] = 7) == Unrelated(5, 2, 7) and Unrelated._make((1, 2, 3)) == u and u._asdict() == {"a": 1, "b": 2, "c": 3}
+    su = StarUnrelated(1, 2, 3)
+    assert su.rest == (2, 3) and repr(su) == "StarUnrelated(a=1, *rest=(2, 3))" and su matches StarUnrelated(1, 2, 3)
+    match StarUnrelated(x, *ys) in su:
+        assert x == 1 and ys == (2, 3)
+    else:
+        assert False
+    assert su._replace(a=0) == StarUnrelated(0, 2, 3) and pickle_round_trip(su) == su and su |> fmap$(.*10) == StarUnrelated(10, 20, 30)
+    assert su._asdict() == {"own": "asdict"} and repr(StarUnrelated(1)) == "StarUnrelated(a=1, *rest=())"
+    cu = CheckedUnrelated(1, 2)
+    assert cu._replace(b=3) == CheckedUnrelated(1, 3) and cu |> (.a = 5) == CheckedUnrelated(5, 2) and repr(cu._replace(a=0)) == "CheckedUnrelated(a=0, b=2)"
+    assert_raises(-> cu._replace(a="s"), MatchError)
+    uu = UncheckedUnrelated([1, 2])
+    assert uu._replace(b=3) == UncheckedUnrelated([1, 3]) and uu |> (.a = 5) == UncheckedUnrelated([5, 2]) and uu matches UncheckedUnrelated(1, 2)
     assert list(CornerSquare(1)) == ["corner"] * 4 and "corner" in CornerRect(1, 2) and pickle_round_trip(CornerRect(1, 2)) == CornerRect(1, 2)
     assert CornerRect(1, 2) |> fmap$(.+1) == CornerRect(2, 3) and CornerRect(1, 2) matches CornerRect(1, 2)
-    # data types with only some of the ordering comparisons
+    # data types with ordering comparisons of their own
     assert Reversed(2) < Reversed(1) and Reversed(1) > Reversed(2) and not Reversed(2) > Reversed(1)
+    assert Reversed(2) <= Reversed(1) and Reversed(1) >= Reversed(2) and not Reversed(1) <= Reversed(2) and Reversed(1) <= Reversed(1)
     assert max([Reversed(1), Reversed(3), Reversed(2)]) == Reversed(1) and sorted([Reversed(1), Reversed(3)]) == [Reversed(3), Reversed(1)]
-    if sys.version_info >= (3,):  # (on Python 2, comparisons that aren't defined fall back on comparing types and ids)
-        assert_raises(-> Reversed(1) <= Reversed(2), TypeError)
-        assert TotalReversed(2) <= TotalReversed(1) and TotalReversed(1) >= TotalReversed(2) and not TotalReversed(1) <= TotalReversed(2)
     assert CaseGenericOps.__doc__ == "Generic shared methods."
 
     # match expressions

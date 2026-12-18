@@ -2445,6 +2445,13 @@ def defined_before_use(code, name, unless_def_has=None, ignore_uses=False):
     return False
 
 
+def join_words(words, conjunction):
+    """Join the given words into an English list, as in "a, b, and c" (for "and")."""
+    if len(words) <= 2:
+        return (" " + conjunction + " ").join(words)
+    return ", ".join(words[:-1]) + ", " + conjunction + " " + words[-1]
+
+
 def tuple_str_of(items, add_quotes=False, add_parens=True):
     """Make a tuple repr of the given items."""
     item_tuple = tuple(items)

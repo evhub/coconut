@@ -1629,22 +1629,17 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         with self.item_as_name(item) as item:
             self.match_data_named(tokens, item)
 
-    def match_data_named(self, tokens, item):
-        """Matches a data type, where item is a name."""
+    def match_data_named(self, tokens, item, is_data_type=False):
+        """Matches a data type, where item is a name.
+
+        is_data_type is whether item is known to be an instance of a Coconut data type, and so a tuple, by the time it
+        gets matched, as it is when the pattern is ambiguous between a data type and a class, whereas an explicit data
+        pattern, as in data list(x, y), can match an instance of any class."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
         self.add_check("_coconut.isinstance(" + item + ", " + cls_name + ")")
-
-        # avoid checking >= 0
-        if len(pos_matches):
-            self.add_check(
-                "_coconut.len({item}) >= {min_len}".format(
-                    item=item,
-                    min_len=len(pos_matches),
-                )
-            )
 
         # refutable sub-patterns get checked outside of the block where item is known to be
         #  an instance of cls_name, so to let type checkers see that, give them a new name for it
@@ -1659,15 +1654,52 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
             narrowed_item = self.get_temp_var()
             self.add_def(narrowed_item + " = " + item + (" " + self.comp.wrap_comment(" type: _coconut.typing.Any") if index_as_any else ""))
             item = narrowed_item
-            sub_match_ctx = self.down_a_level()
-        else:
-            sub_match_ctx = noop_ctx()
 
-        with sub_match_ctx:
-            self.match_all_in(pos_matches, item)
+        # a data type is the tuple of its fields, but it can define its own __getitem__ and __len__, so its fields get read
+        #  from a plain tuple of them, which tuple's own __getitem__ gives, rather than from it (type checkers, which see
+        #  data types as the tuples of their fields anyway, see it as indexed directly, so that they see each field's type),
+        #  or, when no positional patterns need them, through tuple's own __len__ and __getitem__; an explicit data pattern
+        #  can match an object that isn't a tuple, whose fields are what it is as a sequence
+        if not is_data_type or pos_matches or star_match is not None:
+            fields = self.get_temp_var()
+            fields_expr = "_coconut_tuple_getitem(" + item + ", _coconut_all_fields)"
+            if not is_data_type:
+                fields_expr += " if _coconut.isinstance(" + item + ", _coconut.tuple) else " + item
+            self.add_def(
+                handle_indentation(
+                    """
+if TYPE_CHECKING:
+    {fields} = {item}
+else:
+    {fields} = {fields_expr}
+                    """,
+                ).format(
+                    fields=fields,
+                    item=item,
+                    fields_expr=fields_expr,
+                )
+            )
+            fields_len = "_coconut.len(" + fields + ")"
+            field_at = fields + "[{index}]"
+        else:
+            fields = None
+            fields_len = "_coconut_tuple_len(" + item + ")"
+            field_at = "_coconut_tuple_getitem(" + item + ", {index})"
+
+        with self.down_a_level():
+            # avoid checking >= 0
+            if len(pos_matches):
+                self.add_check(
+                    "{fields_len} >= {min_len}".format(
+                        fields_len=fields_len,
+                        min_len=len(pos_matches),
+                    )
+                )
+
+            self.match_all_in(pos_matches, fields)
 
             if star_match is not None:
-                self.match(star_match, item + "[" + str(len(pos_matches)) + ":]")
+                self.match(star_match, fields + "[" + str(len(pos_matches)) + ":]")
 
             # handle keyword args
             self.match_class_names(name_matches, item)
@@ -1691,18 +1723,20 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
                 self.add_def(
                     (
                         '{temp_var} = ('
-                        '_coconut.len({item}) <= {min_len}'
+                        '{fields_len} <= {min_len}'
                         ' if _coconut.len(_coconut.getattr({item}, "__match_args__")) <= {min_len}'
-                        ' else _coconut.len({item}) <= _coconut.len(_coconut.getattr({item}, "__match_args__"))'
+                        ' else {fields_len} <= _coconut.len(_coconut.getattr({item}, "__match_args__"))'
                         ' and _coconut.all('
                         'i in _coconut.getattr({item}, "{data_defaults_var}", {{}})'
-                        ' and {item}[i] == _coconut.getattr({item}, "{data_defaults_var}", {{}})[i]'
+                        ' and {field_at_i} == _coconut.getattr({item}, "{data_defaults_var}", {{}})[i]'
                         ' for i in _coconut.range({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
                         + (' if _coconut.getattr({item}, "__match_args__")[i] not in {name_matches}' if name_matches else '')
                         + ')) if _coconut.hasattr({item}, "__match_args__")'
-                        ' else _coconut.len({item}) == {min_len}'
+                        ' else {fields_len} == {min_len}'
                     ).format(
                         item=item,
+                        fields_len=fields_len,
+                        field_at_i=field_at.format(index="i"),
                         temp_var=temp_var,
                         data_defaults_var=data_defaults_var,
                         min_len=len(pos_matches),
@@ -1717,11 +1751,28 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(tokens)
         internal_assert(not pos_matches and not star_match and not dubstar_match, "got invalid pos/star matches in anon named tuple pattern", (pos_matches, star_match, dubstar_match))
         self.add_check("_coconut.isinstance(" + item + ", tuple)")
-        self.add_check("_coconut.len({item}) == {expected_len}".format(
-            item=item,
-            expected_len=len(name_matches),
-        ))
-        self.match_class_names(name_matches, item)
+        # (a data type can define its own __len__, so it's the length of the tuple of its fields that gets checked, as in
+        #  match_data_named, which type checkers see as its length)
+        num_fields = self.get_temp_var()
+        self.add_def(
+            handle_indentation(
+                """
+if TYPE_CHECKING:
+    {num_fields} = _coconut.len({item})
+else:
+    {num_fields} = _coconut_tuple_len({item})
+                """,
+            ).format(
+                num_fields=num_fields,
+                item=item,
+            )
+        )
+        with self.down_a_level():
+            self.add_check("{num_fields} == {expected_len}".format(
+                num_fields=num_fields,
+                expected_len=len(name_matches),
+            ))
+            self.match_class_names(name_matches, item)
 
     def match_data_or_class(self, tokens, item):
         """Matches an ambiguous data or class match."""
@@ -1770,7 +1821,7 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         else:
             if_data.hidden_from_type_checkers = True
 
-        if_data.match_data_named(tokens, item)
+        if_data.match_data_named(tokens, item, is_data_type=True)
         if_class.match_class_named(tokens, item)
 
     def match_paren(self, tokens, item):
