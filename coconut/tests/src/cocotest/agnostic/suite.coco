@@ -1554,6 +1554,8 @@ def suite_test_part_4() -> bool:
     assert_raises(-> UOrderedPair(1, 2) |> (.lo = 5) |> (.hi = 10), ValueError)
     assert_raises(-> ((.lo = 5) ..> (.hi = 10))(UOrderedPair(1, 2)), ValueError)
     assert UOrderedPair(1, 2) |> (.hi = 10) |> (.lo = 5) == UOrderedPair(5, 10) == ((.hi = 10) ..> (.lo = 5))(UOrderedPair(1, 2))
+    ip = UItemPair(1, 2)
+    assert ip |> (.a = 10) |> (.a *= 2) == ip._replace(a=10) |> (p -> p._replace(a=p.a * 2)) == ((.a = 10) ..> (.a *= 2))(ip)
     #  (including raising the same error, which the first update that fails raises)
     assert_raises(-> player |> (.hp += "a") |> (.[5] = 0), TypeError)  # type: ignore
     assert_raises(-> ((.hp += "a") ..> (.[5] = 0))(player), TypeError)  # type: ignore

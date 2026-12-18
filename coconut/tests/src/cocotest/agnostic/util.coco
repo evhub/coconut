@@ -2966,3 +2966,9 @@ class UOrderedPair(collections.namedtuple("UOrderedPair", "lo hi")):
         if new.lo > new.hi:
             raise ValueError("lo > hi")
         return new
+
+class UItemPair(collections.namedtuple("UItemPair", "a b")):
+    """A namedtuple with a __getitem__ of its own, which getting its fields goes through where namedtuple's field
+    getters index into it (below Python 3.8 and on PyPy) but not where they index into the tuple of its fields."""
+    __slots__ = ()
+    def __getitem__(self, i) = ("item",) * len(self) |> .[i]

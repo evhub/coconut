@@ -216,9 +216,15 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def data_fields_asdict(self):
         """The _asdict of a data type, which gets its fields without going through its __iter__ (which namedtuple's goes through)."""
         return (_coconut.dict if _coconut_sys.version_info >= (3, 8) else _coconut.OrderedDict)(_coconut.zip(self._fields, _coconut.tuple.__iter__(self))){COMMENT.as_namedtuples_asdict_does}
+    class namedtuple_fields_probe(collections.namedtuple("namedtuple_fields_probe", ("field",))):
+        __slots__ = ()
+        def __getitem__(self, index):
+            return True
+    namedtuple_fields_use_getitem = namedtuple_fields_probe(False).field{COMMENT.whether_namedtuples_field_getters_index_into_it_through_its_getitem_as_below_Python_3_8_and_on_PyPy_rather_than_into_the_tuple_of_its_fields}
+    del namedtuple_fields_probe
     @staticmethod
     def data_field_getters(num_fields):
-        """The properties for the fields of a data type below Python 3.8, where namedtuple's index into it, which goes through its __getitem__, rather than into the tuple of its fields."""
+        """The properties for the fields of a data type where namedtuple's index into it, which goes through its __getitem__, rather than into the tuple of its fields (see namedtuple_fields_use_getitem)."""
         def field_getter(index):
             def data_field_get(self):
                 return _coconut_tuple_getitem(self, index)
@@ -1310,7 +1316,9 @@ def _coconut_field_round_trips(cls, name):
         return False
     for base in cls.__mro__:
         if name in base.__dict__:
-            return "_fields" in base.__dict__ or _coconut.getattr(_coconut.getattr(base.__dict__[name], "fget", None), "__name__", None) == "data_field_get"{COMMENT.the_field_getters_of_data_types_below_3_8_round_trip_too}
+            if "_fields" in base.__dict__:{COMMENT.namedtuples_own_getter_unless_it_goes_through_a_getitem_other_than_tuples}
+                return not _coconut.namedtuple_fields_use_getitem or _coconut.next(b for b in cls.__mro__ if "__getitem__" in b.__dict__) is _coconut.tuple
+            return _coconut.getattr(_coconut.getattr(base.__dict__[name], "fget", None), "__name__", None) == "data_field_get"{COMMENT.or_the_getter_that_data_types_get_where_namedtuples_go_through_getitem}
     return False
 def _coconut_update_copy(obj, new_obj, updates, items_only=False):
     """Apply the given updates to new_obj, a fresh shallow copy of obj, in order, by setting its items and attributes."""
@@ -3923,7 +3931,7 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     _make = _coconut.classmethod(_coconut.data_fields_make)
     _replace = _coconut.data_fields_replace
     _asdict = _coconut.data_fields_asdict
-    if _coconut_sys.version_info < (3, 8):
+    if _coconut.namedtuple_fields_use_getitem:
         result, error = _coconut.data_field_getters(2)
     def __eq__(self, other):{COMMENT.an_Expected_made_by_another_copy_of_the_header_is_equal_to_ours_but_objects_of_a_subclass_are_still_only_equal_to_objects_of_that_same_subclass}
         return (self.__class__ is other.__class__ or self.__class__ is {_coconut_}Expected and _coconut_type(other).__dict__.get("_coconut_shared_as") == "Expected:1") and _coconut.tuple.__eq__(self, other)
