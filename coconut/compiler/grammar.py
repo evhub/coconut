@@ -1948,10 +1948,12 @@ class Grammar(object):
         no_call_trailer = simple_trailer | partial_trailer | known_trailer
 
         no_partial_complex_trailer = call_trailer | known_trailer
-        no_partial_trailer = simple_trailer | no_partial_complex_trailer
+        # (every trailer starts with one of these, which is checked first, since trailers are tried after every atom)
+        trailer_start = FollowedBy(regex_item(r"[.\[($?]"))
+        no_partial_trailer = trailer_start + (simple_trailer | no_partial_complex_trailer)
 
         complex_trailer = no_partial_complex_trailer | partial_trailer
-        trailer = simple_trailer | complex_trailer
+        trailer = trailer_start + (simple_trailer | complex_trailer)
 
         # an attribute access, method call, and/or indexing implicit partial is a '.' and then any chain of attributes
         #  (.name), method calls (.name(args)), indexes ([...]), and iterator indexes ($[...]), which are applied to its
