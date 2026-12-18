@@ -1054,7 +1054,7 @@ def new_f(x, *args, **kwargs):
 
 Unlike `functools.partial`, Coconut's partial application will preserve the `__name__` of the wrapped function.
 
-Like every function that Coconut makes for you ([implicit partials](#implicit-partial-application), [update sections](#update-sections), [compositions](#function-composition), and the results of built-ins such as `const`, `flip`, and `lift`), partials can always be hashed, whatever they were given, so they can always be used as dictionary keys, put in sets, and passed to [memoized](#memoize) functions. Those that compare equal when they were made from equal things, such as `(. + 1) == (. + 1)`, only do so when they will always behave the same: something that can't be hashed, such as a list, could change later, so it only ever counts as equal to itself, just like a default argument of a normal function. That is, with `xs = [1, 2]`, `(. in xs) == (. in xs)` and `(. in (1, 2)) == (. in (1, 2))`, but `(. in [1, 2]) != (. in [1, 2])`. (Tuples and slices can't change, so it's what's in them that counts.) As a result, two of these functions that are equal stay equal, their hashes never change, and comparing them never raises an error, even when what they were given can't be compared, as with `numpy` arrays (for which `==` doesn't give a `bool`): `(. + arr)` is equal to another `(. + arr)` only for the very same `arr`.
+Like every function that Coconut makes for you ([implicit partials](#implicit-partial-application), [update sections](#update-sections), [compositions](#function-composition), and the results of built-ins such as `const`, `flip`, and `lift`), partials can always be hashed, whatever they were given, so they can always be used as dictionary keys, put in sets, and passed to [memoized](#memoize) functions. They also compare equal when they were made the same way from equal things, as in `f$(1) == f$(1)`, `(1 + .) == (1 + .)`, and `(. + 1) == (. + 1)`, so that a memoized function that's given `f$(1)` twice only computes its result once. (The exceptions are the [implicit partials](#implicit-partial-application) that are Python's own `operator.attrgetter`, `operator.methodcaller`, and `operator.itemgetter` objects, so that calling them is as fast as it can be, and that therefore, as in Python, only ever equal themselves: those that are just attribute accesses, a method call, or a single index, like `.x`, `.x.y`, `.method()`, and `.[0]`, and the chains that are compositions of them, namely those with a method call or with an attribute access after an index, like `.x.method()` and `.[0].x`.) They only compare equal when they will always behave the same: something that can't be hashed, such as a list, could change later, so it only ever counts as equal to itself, just like a default argument of a normal function. That is, with `xs = [1, 2]`, `(. in xs) == (. in xs)` and `(. in (1, 2)) == (. in (1, 2))`, but `(. in [1, 2]) != (. in [1, 2])`. (Tuples and slices can't change, so it's what's in them that counts.) As a result, two of these functions that are equal stay equal, their hashes never change, and comparing them never raises an error, even when what they were given can't be compared, as with `numpy` arrays (for which `==` doesn't give a `bool`): `(. + arr)` is equal to another `(. + arr)` only for the very same `arr`.
 
 ##### Rationale
 
@@ -4684,7 +4684,7 @@ _Can't be done without a series of method definitions for each data type. See th
 
 In Haskell, `fmap(func, obj)` takes a data type `obj` and returns a new data type with `func` mapped over the contents. Coconut's `fmap` function does the exact same thing for Coconut's [data types](#data).
 
-`fmap` can also be used on the built-in objects `str`, `dict`, `list`, `tuple`, `set`, `frozenset`, `bytes`, and `bytearray`, as well as `collections.deque`, as a variant of `map` that returns back an object of the same type. Since the result is put back together into the same type, `fmap` over a `str` requires the function to return `str`s, and `fmap` over a `bytes` or `bytearray` requires it to return `int`s (anything else is a `TypeError`; use `map` instead for other results).
+`fmap` can also be used on the built-in objects `str`, `dict`, `list`, `tuple`, `set`, `frozenset`, `bytes`, and `bytearray`, as well as `collections.deque`, as a variant of `map` that returns back an object of the same type. Since the result is put back together into the same type, `fmap` over a `str` requires the function to return `str`s, and `fmap` over a `bytes` or `bytearray` requires it to return `int`s (anything else is a `TypeError`; use `map` instead for other results). That includes subclasses of these types: `fmap` over a subclass of `str`, `bytes`, or `bytearray` puts the results together into a `str`, `bytes`, or `bytearray` and then calls the subclass on that, so it gives back an object of the subclass (and if calling the subclass raises an error, so does `fmap`; to make `fmap` work for a subclass whose constructor takes something else, define `__fmap__`, as below).
 
 For `dict`, or any other `collections.abc.Mapping`, `fmap` will map over the mapping's `.items()` instead of the default iteration through its `.keys()`, with the new mapping reconstructed from the mapped over items (keeping the `default_factory` of a `collections.defaultdict`). _Deprecated: `fmap$(starmap_over_mappings=True)` will `starmap` over the `.items()` instead of `map` over them._
 
@@ -5815,7 +5815,7 @@ On free-threaded Python, Python re-enables the GIL when it imports a C extension
 
 #### `process_map` and `thread_map`
 
-##### **process\_map**(_function_, *_iterables_, *, _chunksize_=`1`, _strict_=`False`, _stream_=`False`, _ordered_=`True`)
+##### **process\_map**(_function_, *_iterables_, *, _chunksize_=`1`, _strict_=`False`, _stream_=`False`, _ordered_=`True`, _timeout_=`None`)
 
 Coconut provides a `multiprocessing`-based version of `map` under the name `process_map`. `process_map` makes use of multiple processes, and is therefore much faster than `map` for CPU-bound tasks. If any exceptions are raised inside of `process_map`, a traceback will be printed as soon as they are encountered. Results will be in the same order as the input unless _ordered_=`False`.
 
@@ -5827,7 +5827,9 @@ Because `process_map` uses multiple processes for its execution, it is necessary
 
 `process_map` supports a `chunksize` argument, which determines how many items are passed to each process at a time. Larger values of _chunksize_ are recommended when dealing with very long iterables. Additionally, in the multi-iterable case, _strict_ can be set to `True` to ensure that all iterables are the same length.
 
-Copying, slicing, reversing, or [`fmap`](#fmap)ping a `process_map` object gives another `process_map` object with the same _chunksize_, _strict_, _stream_, and _ordered_ (or, inside of a `process_map.multiple_sequential_calls` block and without _stream_=`True`, a tuple, just as calling `process_map` there does).
+So that a call that never returns can't make a program wait forever, `process_map` also supports a _timeout_ argument: a number of seconds within which every result has to be available, as with the _timeout_ of [`concurrent.futures.Executor.map`](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.Executor.map). Since a `process_map` doesn't do anything until it's used, those seconds count from when it starts running (that is, from when iterating over it starts, or, inside of a `process_map.multiple_sequential_calls` block and without _stream_=`True`, from when it's called), and they're for all of its results together, not each one. If a result isn't available by then, asking for it (by iterating over the `process_map`, calling `next` on it, or anything else that needs its results) raises a `TimeoutError`. That works the same with _ordered_=`False` and with _stream_=`True`, where the time it takes to use each streamed result counts too. A call that's taking too long isn't stopped right away, but once its `process_map.multiple_sequential_calls` block ends (which, outside of such a block, is as soon as the `TimeoutError` is raised), its pool is terminated rather than waited for, which stops `process_map`'s worker processes. (`thread_map` can't stop its threads, so a call stuck in one keeps running in the background, though it doesn't keep the program from exiting.)
+
+Copying, slicing, reversing, or [`fmap`](#fmap)ping a `process_map` object gives another `process_map` object with the same _chunksize_, _strict_, _stream_, _ordered_, and _timeout_ (or, inside of a `process_map.multiple_sequential_calls` block and without _stream_=`True`, a tuple, just as calling `process_map` there does).
 
 `process_map` is also available as `map.using_processes` (and `thread_map` as `map.using_threads`). For a parallel version of [`starmap`](#starmap), which is useful when the arguments are already grouped into tuples (since `process_map(t => f(*t), pairs)` doesn't work, as lambdas can't be pickled), use `starmap.using_processes` (or `starmap.using_threads`).
 
@@ -5839,9 +5841,9 @@ If multiple sequential calls to `process_map` need to be made, it is highly reco
 
 `process_map.multiple_sequential_calls` also supports a  _max\_workers_ argument to set the number of processes. If `max_workers=None`, Coconut will pick a suitable _max\_workers_, including reusing worker pools from higher up in the call stack.
 
-Once all of a process pool's work is done, its worker processes are left to exit on their own, so that they can clean up first (e.g. so that [`coverage.py`](#coverage-support) can save which lines they ran), but if a `multiple_sequential_calls` block raises an exception, or streamed results that might not all have been used, its pool's workers are terminated instead.
+Once all of a process pool's work is done, its worker processes are left to exit on their own, so that they can clean up first (e.g. so that [`coverage.py`](#coverage-support) can save which lines they ran), but if a `multiple_sequential_calls` block raises an exception, streamed results that might not all have been used, or had a map [time out](#process_map-and-thread_map), its pool's workers are terminated instead.
 
-##### **thread\_map**(_function_, *_iterables_, *, _chunksize_=`1`, _strict_=`False`, _stream_=`False`, _ordered_=`True`)
+##### **thread\_map**(_function_, *_iterables_, *, _chunksize_=`1`, _strict_=`False`, _stream_=`False`, _ordered_=`True`, _timeout_=`None`)
 
 ##### **thread\_map\.multiple\_sequential\_calls**(_max\_workers_=`None`)
 
@@ -5849,7 +5851,7 @@ Coconut provides a `multithreading`-based version of [`process_map`](#process_ma
 
 `process_map` and `thread_map` objects are thread-safe: if multiple threads iterate over the same one at once, the map is still only computed once.
 
-On platforms that have no processes or threads, namely WebAssembly builds of Python such as [Pyodide](#in-the-browser), `process_map` and `thread_map` call the function in the calling thread instead, one item at a time, so that code that uses them still works there (in which case `process_map`'s arguments don't have to be pickleable).
+On platforms that have no processes or threads, namely WebAssembly builds of Python such as [Pyodide](#in-the-browser), `process_map` and `thread_map` call the function in the calling thread instead, one item at a time, so that code that uses them still works there (in which case `process_map`'s arguments don't have to be pickleable). A call there can't be interrupted, so with a _timeout_, a call that never returns still never returns: the `TimeoutError` is raised only once a call finishes after the time is up, or when a result is asked for after it, in which case the function isn't called again.
 
 _Deprecated: `concurrent_map` is available as a deprecated alias for `thread_map`. Note that deprecated features are disabled in `--strict` mode._
 
@@ -5915,13 +5917,13 @@ If _map_using_ is passed, calculates `key_func` and `value_func` by mapping them
 
 `mapreduce(key_value_func, iterable)` functions the same as `collectby`, but allows calculating the keys and values together in one function. _key\_value\_func_ must return a 2-tuple of `(key, value)`.
 
-##### **collectby.using_threads**(_key\_func_, _iterable_, _value\_func_=`None`, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`)
+##### **collectby.using_threads**(_key\_func_, _iterable_, _value\_func_=`None`, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`, _timeout_=`None`)
 
-##### **collectby.using_processes**(_key\_func_, _iterable_, _value\_func_=`None`, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`)
+##### **collectby.using_processes**(_key\_func_, _iterable_, _value\_func_=`None`, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`, _timeout_=`None`)
 
-##### **mapreduce.using_threads**(_key\_value\_func_, _iterable_, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`)
+##### **mapreduce.using_threads**(_key\_value\_func_, _iterable_, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`, _timeout_=`None`)
 
-##### **mapreduce.using_processes**(_key\_value\_func_, _iterable_, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`)
+##### **mapreduce.using_processes**(_key\_value\_func_, _iterable_, \*, _reduce\_func_=`None`, _collect\_in_=`None`, _reduce\_func\_init_=`...`, _ordered_=`False`, _chunksize_=`1`, _max\_workers_=`None`, _timeout_=`None`)
 
 These shortcut methods call `collectby`/`mapreduce` with `map_using` set to [`process_map`/`thread_map`](#process_map-and-thread_map), properly managed using the `.multiple_sequential_calls` method and the `stream=True` argument of [`process_map`/`thread_map`](#process_map-and-thread_map). `reduce_func` will be called as soon as results arrive, and by default in whatever order they arrive in (to enforce the original order, pass _ordered_=`True`).
 
@@ -5931,7 +5933,7 @@ Note that, for very long iterables, it is highly recommended to pass a value oth
 
 As an example, `mapreduce.using_processes` is effectively equivalent to:
 ```coconut
-def mapreduce.using_processes(key_value_func, iterable, *, reduce_func=None, ordered=False, chunksize=1, max_workers=None):
+def mapreduce.using_processes(key_value_func, iterable, *, reduce_func=None, ordered=False, chunksize=1, max_workers=None, timeout=None):
     with process_map.multiple_sequential_calls(max_workers=max_workers):
         return mapreduce(
             key_value_func,
@@ -5941,6 +5943,7 @@ def mapreduce.using_processes(key_value_func, iterable, *, reduce_func=None, ord
                 stream=True,
                 ordered=ordered,
                 chunksize=chunksize,
+                timeout=timeout,
             ),
         )
 ```

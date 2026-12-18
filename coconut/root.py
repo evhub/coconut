@@ -115,6 +115,9 @@ class _coconut_partial(_coconut_functools.partial):
         return _coconut.types.MethodType(self, obj, objtype)
     def __repr__(self):
         return "functools.partial({0})".format(", ".join([_coconut.repr(self.func)] + [_coconut.repr(a) for a in self.args] + ["{0}={1}".format(k, _coconut.repr(v)) for k, v in self.keywords.items()]))
+    def __ne__(self, other):
+        eq = self == other
+        return _coconut.NotImplemented if eq is _coconut.NotImplemented else not eq
 class object(object):
     __slots__ = ()
     def __ne__(self, other):

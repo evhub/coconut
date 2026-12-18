@@ -432,17 +432,22 @@ def parallel_builtins_typing_test() -> bool:
         assert_type(process_map(show, [1]).to_stream(), Iterator[str])
         assert_type(process_map(show, [1])[0], str)
         assert_type(process_map(show, [1]).result, Optional[Tuple[str, ...]])
+        assert_type(thread_map(show, [1], timeout=1.5), thread_map[str])
+        assert_type(process_map(add, [1], [2], strict=True, timeout=2), process_map[int])
+        assert_type(process_map(show, [1]).timeout, Optional[float])
         with process_map.multiple_sequential_calls() as nothing:
             assert_type(nothing, None)
         assert_type(thread_map.multiple_sequential_calls(max_workers=4), AbstractContextManager[None, Optional[bool]])
         process_map(show, [1], chunksize="10")  # type: ignore[call-overload]
+        thread_map(show, [1], timeout="10")  # type: ignore[call-overload]
         process_map.multiple_sequential_calls(max_workers="4")  # type: ignore[arg-type]
     with thread_map.multiple_sequential_calls(max_workers=2):
         assert thread_map(show, [1, 2], chunksize=2, ordered=True) |> list == ["1", "2"]
         assert thread_map(inc, [1, 2], stream=True).to_stream() |> list == [2, 3]
     tm = thread_map(add, [1, 2], [3, 4], strict=True)
     assert tm.to_tuple() == (4, 6)
-    assert tm.chunksize == 1 and tm.strict and not tm.stream and tm.ordered
+    assert tm.chunksize == 1 and tm.strict and not tm.stream and tm.ordered and tm.timeout is None
+    assert thread_map(show, [1, 2], timeout=60).timeout == 60
 
     # parallel starmap (and map.using_processes/map.using_threads, which are process_map/thread_map)
     if TYPE_CHECKING:
@@ -453,6 +458,7 @@ def parallel_builtins_typing_test() -> bool:
         assert_type(starmap(add, [(1, 2)], map_using=None), starmap[int])
         assert_type(map.using_processes(show, [1]), process_map[str])
         assert_type(map.using_threads(add, [1], [2], strict=True), thread_map[int])
+        assert_type(starmap.using_threads(add, [(1, 2)], timeout=1.5), thread_map[int])
         starmap.using_processes(add, [(1, 2)], chunksize="2")  # type: ignore[call-overload]
         starmap.using_threads(add, [(1, 2)], max_workers=2)  # type: ignore[call-overload]
         starmap.using_threads(add, [(1, 2)], map_using=map)  # type: ignore[call-overload]
@@ -474,6 +480,8 @@ def parallel_builtins_typing_test() -> bool:
         assert_type(mapreduce(is_pos_and_show, [1]), DefaultDict[bool, List[str]])
         assert_type(mapreduce(is_pos_and_show, [1], reduce_func=concat), Dict[bool, str])
         assert_type(mapreduce.using_threads(is_pos_and_show, [1], max_workers=2), DefaultDict[bool, List[str]])
+        assert_type(collectby.using_threads(is_pos, [1], value_func=show, timeout=1.5), DefaultDict[bool, List[str]])
+        assert_type(mapreduce.using_processes(is_pos_and_show, [1], reduce_func=concat, timeout=2), Dict[bool, str])
         collectby(is_pos, [1], max_workers=2)  # type: ignore[call-overload]
         collectby.using_threads(is_pos, [1], map_using=map)  # type: ignore[call-overload]
         collectby(is_pos, [1], reduce_func=concat)  # type: ignore[arg-type]
@@ -483,6 +491,7 @@ def parallel_builtins_typing_test() -> bool:
     assert collectby(is_pos, [-1, 1, 2], reduce_func=append_to, reduce_func_init=[0]) == {False: [0, -1], True: [0, 1, 2]}
     assert mapreduce(is_pos_and_show, [-1, 1, 2]) == {False: ["-1"], True: ["1", "2"]}
     assert collectby.using_threads(is_pos, [-1, 1, 2], value_func=show, ordered=True, max_workers=2) == {False: ["-1"], True: ["1", "2"]}
+    assert mapreduce.using_threads(is_pos_and_show, [-1, 1, 2], reduce_func=concat, ordered=True, timeout=60) == {False: "-1", True: "12"}
 
     # async_map, and_then, and_then_await
     if TYPE_CHECKING:

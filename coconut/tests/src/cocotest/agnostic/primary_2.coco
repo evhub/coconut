@@ -4,6 +4,7 @@ lazy import \collections.abc
 lazy from collections import OrderedDict
 import weakref
 import sys
+import time
 
 if TYPE_CHECKING or sys.version_info >= (3, 5):
     from typing import Any, Iterable
@@ -1289,6 +1290,16 @@ def primary_test_2_part_4() -> bool:
         assert serial_calls == [1, 2]
         assert next(serial_next) == 4 and next(serial_next, None) is None and serial_next |> list == [2, 4]
         assert serial_calls == [1, 2]
+        # (and since a call there can't be interrupted, a result only misses a timeout by finishing after it or being asked for after it, which doesn't call the function)
+        assert no_pool_process_map(serial_double, [1, 2], timeout=60) |> list == [2, 4]
+        assert_raises(-> no_pool_thread_map(time.sleep, [0.3], timeout=0.1) |> list, TimeoutError, err_has="no_pool_thread_map result not available within 0.1 seconds")
+        del serial_calls[:]
+        with no_pool_thread_map.multiple_sequential_calls():
+            late_stream = no_pool_thread_map(serial_double, [1, 2], stream=True, timeout=0.5)
+            assert next(late_stream) == 2
+            time.sleep(0.6)
+            assert_raises(-> next(late_stream), TimeoutError)
+        assert serial_calls == [1]
     finally:
         sys.platform = real_platform
     if real_platform not in ("emscripten", "wasi"):
@@ -1590,15 +1601,16 @@ def primary_test_2_part_5() -> bool:
     if sys.platform not in ("emscripten", "wasi"):
         assert calls_in_this_process == []
     # copies, slices, reversals, and fmaps of a parallel map are parallel maps with the same options (and making them doesn't run anything)
-    def map_options(parallel_map) = (parallel_map.chunksize, parallel_map.strict, parallel_map.stream, parallel_map.ordered)
+    def map_options(parallel_map) = (parallel_map.chunksize, parallel_map.strict, parallel_map.stream, parallel_map.ordered, parallel_map.timeout)
     del calls_in_this_process[:]
     for map_func in (process_map, thread_map):
         # (tuples, so that a pickled copy is equal too: lists that aren't the same list never are)
-        with_options = map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False)
+        with_options = map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False, timeout=60)
         for same_kind in (copy(with_options), with_options[1:], with_options$[:2], reversed(with_options), fmap(str, with_options), pickle.loads(pickle.dumps(with_options))):
             assert same_kind `isinstance` map_func
-            assert map_options(same_kind) == (2, True, True, False)
+            assert map_options(same_kind) == (2, True, True, False, 60)
         assert copy(with_options) == with_options == pickle.loads(pickle.dumps(with_options))
+        assert with_options != map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False)
         assert map_func(scale_add, [1, 2, 3], chunksize=2) != map_func(scale_add, [1, 2, 3], chunksize=2)
         with map_func.multiple_sequential_calls(max_workers=2):
             assert with_options[1:] |> sorted == [25, 36] == with_options$[1:] |> sorted
@@ -1607,10 +1619,35 @@ def primary_test_2_part_5() -> bool:
         recorded = map_func(record_call_in_this_process, [1, 2, 3])
         for same_kind in (copy(recorded), recorded[1:], reversed(recorded), fmap(str, recorded)):
             assert same_kind `isinstance` map_func
-            assert map_options(same_kind) == (1, False, False, True)
+            assert map_options(same_kind) == (1, False, False, True, None)
     assert calls_in_this_process == []
     assert thread_map(record_call_in_this_process, [1, 2, 3]) |> reversed |> list == [3, 2, 1]
     assert calls_in_this_process |> sorted == [1, 2, 3]
+
+    # with a timeout, a parallel map raises TimeoutError when a result isn't available within that many seconds of when the map started running, rather than wait forever on a stuck call
+    for map_func in (process_map, thread_map):
+        assert map_func(abs, [-1, -2], timeout=60) |> list == [1, 2]
+        assert_raises(-> map_func(time.sleep, [0, 5], timeout=0.2) |> list, TimeoutError, err_has=map_func.__name__ + " result not available within 0.2 seconds")
+        assert_raises(-> map_func(time.sleep, [5, 0], ordered=False, timeout=0.2) |> list, TimeoutError)
+        assert map_func(abs, [-1, -2, -3], chunksize=2, timeout=60) |> list == [1, 2, 3]
+        assert_raises(-> map_func(time.sleep, [0, 0, 5], chunksize=2, timeout=0.2) |> list, TimeoutError)
+        assert_raises(-> next(map_func(time.sleep, [5], timeout=0.2)), TimeoutError)
+        with map_func.multiple_sequential_calls(max_workers=2):
+            # (a block can go on using its pool after a timeout, and then terminates the pool rather than wait for the stuck call)
+            assert_raises(-> map_func(time.sleep, [5], timeout=0.2), TimeoutError)
+            assert map_func(abs, [-1], timeout=60) == (1,)
+            assert map_func(abs, [-1, -2], stream=True, timeout=60) |> list == [1, 2]
+            stuck_stream = map_func(time.sleep, [0, 5], stream=True, timeout=0.2)
+            assert next(stuck_stream) is None
+            assert_raises(-> next(stuck_stream), TimeoutError)
+    assert_raises(-> starmap.using_threads(time.sleep, [(5,)], timeout=0.2) |> list, TimeoutError)
+    assert starmap.using_processes(scale_add, arg_pairs, timeout=60) |> list == [12, 34, 56]
+    assert_raises(-> collectby.using_threads(time.sleep, [0, 5], timeout=0.2), TimeoutError)
+    assert collectby.using_processes(abs, [-1, 1], reduce_func=(+), timeout=60) == {1: 0}
+    # (the clock starts when the map starts running, not when it's made)
+    lazy_in_time = thread_map(abs, [-1], timeout=0.5)
+    time.sleep(0.6)
+    assert lazy_in_time |> list == [1]
 
     # chained exponentiation, which groups right to left (and used to be a parse error)
     two, three = 2, 3
@@ -1972,12 +2009,12 @@ cd' == b"abcd"
         assert hashable_1 in {hashable_1} and {hashable_1: 1}[hashable_1] == 1, hashable_1
         assert hashable_1 != hashable_3 and not (hashable_1 == hashable_3), hashable_1
         assert hashable_3 not in {hashable_1} and len({hashable_1, hashable_3}) == 2, hashable_1
-        # (the ones that are just Python's own functools.partial and operator.itemgetter/methodcaller objects only ever equal themselves)
+        # (the ones that are just Python's own operator.itemgetter/methodcaller/attrgetter objects, or compositions of them, only ever equal themselves)
         if hashable_1 == hashable_2:
             num_equal_hashables += 1
             assert hash(hashable_1) == hash(hashable_2), hashable_1
             assert hashable_2 in {hashable_1} and {hashable_1: 1}[hashable_2] == 1, hashable_1
-    assert num_equal_hashables >= 40, num_equal_hashables
+    assert num_equal_hashables >= 54, num_equal_hashables
     some_list = [1, 2]
     assert (. in some_list) == (. in some_list) != (. in [1, 2])
     assert (.x = some_list) == (.x = some_list) != (.x = [1, 2])
@@ -1995,6 +2032,29 @@ cd' == b"abcd"
     assert max$(?, 1, key=ident) == max$(?, 1, key=ident) != max$(?, 1, default=ident)
     assert max$(?, 1, key=ident, default=0) == max$(?, 1, default=0, key=ident) != max$(?, 1, key=ident, default=1)
     assert lift(dict)(a=ident, b=const(1)) == lift(dict)(b=const(1), a=ident) != lift(dict)(a=const(1), b=ident)
+    # (which includes partials and left sections)
+    assert ident$(1) == ident$(1) != ident$(2) != ident$(1, side_effect=ident) and hash(ident$(1)) == hash(ident$(1))
+    assert ident$(1) != const$(1) and not (ident$(1) != ident$(1))
+    assert args_and_kwargs$(a=1, b=2) == args_and_kwargs$(b=2, a=1) != args_and_kwargs$(a=1) != args_and_kwargs$(b=1)
+    assert hash(args_and_kwargs$(a=1, b=2)) == hash(args_and_kwargs$(b=2, a=1))
+    assert args_and_kwargs$("a", 1) != args_and_kwargs$(a=1) != args_and_kwargs$(1, a=1)
+    assert (1 + .) == (1 + .) != (2 + .) != (1 - .) and (1 + .) != (. + 1) and hash((1 + .)) == hash((1 + .))
+    assert (.$[0]) == (.$[0]) != (.$[1]) and (.$[1:]) == (.$[1:]) and hash(.$[1:]) == hash(.$[1:])
+    assert (1 |> .) == (1 |> .) != (2 |> .) and (1 `max` .) == max$(1)
+    assert ident$(some_list) == ident$(some_list) != ident$([1, 2]) and ident$((1, 2)) == ident$((1, 2))
+    assert ident$(ident$(1)) == ident$(ident$(1)) != ident$(ident$(2)) and hash(ident$(ident$(1))) == hash(ident$(ident$(1)))
+    assert (ident$(1) ..> ident) == (ident$(1) ..> ident) != (ident$(2) ..> ident)
+    assert len({ident$(1), ident$(1), (1 + .), (1 + .), (.$[0]), (.$[0])}) == 3
+    assert pickle_round_trip(ident$(1, side_effect=ident)) == ident$(1, side_effect=ident)
+    import functools
+    assert functools.partial(ident, 1) != functools.partial(ident, 1) != ident$(1) != functools.partial(ident, 1)
+    partial_calls: list[int] = []
+    @memoize()
+    def call_on_2(func):
+        partial_calls.append(2)
+        return func(2)
+    assert call_on_2((1 + .)) == 3 == call_on_2((1 + .)) and call_on_2(max$(1)) == 2 == call_on_2(max$(1))
+    assert partial_calls == [2, 2]
     # (and tuples and slices can't change, so it's what's in them that counts)
     assert (. + (1, some_list)) == (. + (1, some_list)) != (. + (1, [1, 2]))
     assert hash((. + (1, some_list))) == hash((. + (1, some_list)))
@@ -2631,6 +2691,22 @@ cd' == b"abcd"
     assert_raises(-> fmap(str, bytearray(b"ab")), TypeError, err_has="use map instead of fmap")
     assert_raises(-> fmap(x => (raise)(TypeError("from the function")), "ab"), TypeError, err_has="from the function")
     assert_raises(-> fmap((. + 300), b"ab"), ValueError)
+    # (and over a subclass of one, gives back that subclass, made from what it would give for the class it subclasses)
+    class MyStr(str): pass
+    class MyBytes(py_bytes): pass
+    class MyBytearray(bytearray): pass
+    assert fmap(.upper(), MyStr("ab")) `typed_eq` MyStr("AB")
+    assert fmap((. + 1), MyBytes(b"ab")) `typed_eq` MyBytes(b"bc")
+    assert fmap((. + 1), MyBytearray(b"ab")) `typed_eq` MyBytearray(b"bc")
+    assert makedata(MyStr, "a", "b") `typed_eq` MyStr("ab")
+    assert_raises(-> fmap(ord, MyStr("ab")), TypeError, err_has="the function has to return strs")
+    class LowerStr(str):
+        def __new__(cls, s):
+            if s != s.lower():
+                raise ValueError("not lowercase: " + s)
+            return str.__new__(cls, s)
+    assert fmap(.lower(), LowerStr("ab")) `typed_eq` LowerStr("ab")
+    assert_raises(-> fmap(.upper(), LowerStr("ab")), ValueError, err_has="not lowercase: AB")
     # (and bytes of ints are bytes, not text, on Python 2 too)
     assert bytes([98, 99]) == b"bc" and isinstance(bytes([98, 99]), py_bytes) and not isinstance(bytes([98, 99]), str)
     assert bytes(range(3)) == b"\x00\x01\x02" and bytes(bytearray(b"xy")) == b"xy" and len(bytes([200, 255])) == 2
