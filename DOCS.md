@@ -560,6 +560,7 @@ Text editors with support for Coconut syntax highlighting are:
 - **Vim**: See [`coconut.vim`](https://github.com/manicmaniac/coconut.vim).
 - **Emacs**: See [`emacs-coconut`](https://codeberg.org/kobarity/emacs-coconut)/[`emacs-ob-coconut`](https://codeberg.org/kobarity/emacs-ob-coconut).
 - **Atom**: See [`language-coconut`](https://github.com/enilsen16/language-coconut).
+- **JetBrains IDEs** (IntelliJ IDEA, PyCharm, etc.): Install the community [Xonsh, xoxo, Coconut](https://plugins.jetbrains.com/plugin/31595-xonsh-xoxo-coconut) plugin (which also runs Coconut's [language server](#language-server)).
 
 Alternatively, if none of the above work for you, you can just treat Coconut as Python. Simply set up your editor so it interprets all `.coco` files as Python and that should highlight most of your code well enough (e.g. for IntelliJ IDEA see [registering file types](https://www.jetbrains.com/help/idea/creating-and-registering-file-types.html)).
 
@@ -864,6 +865,7 @@ In Emacs, with [`emacs-coconut`](https://codeberg.org/kobarity/emacs-coconut) in
 (with-eval-after-load 'eglot
   (add-to-list 'eglot-server-programs '(coconut-mode "coconut" "--lsp")))
 ```
+In JetBrains IDEs (IntelliJ IDEA, PyCharm, etc.), the community [Xonsh, xoxo, Coconut](https://plugins.jetbrains.com/plugin/31595-xonsh-xoxo-coconut) plugin runs `coconut --lsp` for you (the one on your `PATH`, or otherwise through `uvx` or `pipx`).
 
 The server also applies each file's [project configuration](#project-configuration). Flags passed along with `--lsp` set the server's defaults, so e.g. `coconut --lsp --strict --pure --target 3.10` checks code with [`--strict`](#strict-mode) and [`--pure`](#pure-mode) for Python 3.10 unless the editor overrides those settings. The server also accepts the initialization options (also accepted through `workspace/didChangeConfiguration`) `target` (the Python version to target, defaulting to `"sys"`), `strict` (enable [`--strict`](#strict-mode) checks), `pure` (enable [`--pure`](#pure-mode) checks), `lint` (pyflakes linting, on by default), `pyright` (type checking with [Pyright](#pyright-integration) on open and save, off by default; requires `pyright`, and is recommended over `mypy`; `"auto"` turns it on only if Pyright is installed), `mypy` (the same with [MyPy](#mypy-integration); requires `mypy`), `python` (the Python environment your code uses, as described below), and `compileTimeout` (in seconds, default `60`). Passing `--pyright` or `--mypy` along with `--lsp` turns the corresponding type checking on by default.
 
