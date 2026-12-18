@@ -5022,7 +5022,7 @@ Coconut's `map`, `zip`, `filter`, `reversed`, and `enumerate` objects are enhanc
 - `in`, `.count()`, and `.index()`
 - `reversed`
 - `repr`
-- `next()`, as with Python's versions (e.g. `next(reversed(d))` gives the last key of a `dict` `d`), which takes items from a separate iterator, so it doesn't change what iterating over the object gives when the iterables it was given can be iterated over multiple times.
+- `next()`, as with Python's versions (e.g. `next(reversed(d))` gives the last key of a `dict` `d`), which takes items from a separate iterator, so it doesn't change what iterating over the object gives when the iterables it was given can be iterated over multiple times. `next` is supported so that Python code that calls it on these objects keeps working, but Coconut code should iterate over them instead. Pickling one of these objects (other than a `reversed`) doesn't keep where `next` was up to: like iterating over it, calling `next` on the unpickled object starts again from the first item.
 - Optimized normal (and iterator) indexing/slicing (`map`, `zip`, `reversed`, and `enumerate` but not `filter`).
   - _Note: Coconut's `reversed` can be given an iterator, which can't be reversed, such as a generator: then `reversed(it)[0]` gives the last item of `it`, and `reversed(it)[:3]` its last three items in reverse order, but iterating over `reversed(it)` (or calling `next` on it) raises a `TypeError`. To iterate over an iterator in reverse, use `reversed(list(it))`._
 - `len` (all but `filter`) (though `bool` will still always yield `True`).
