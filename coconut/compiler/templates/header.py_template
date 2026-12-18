@@ -199,22 +199,6 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                 return base_hash.__get__(self, self.__class__)()
         raise _coconut.TypeError("unhashable type: " + _coconut.repr(self.__class__.__name__))
     @staticmethod
-    def data_seq_contains(self, value):
-        """The __contains__ of a data type, which goes through its __iter__, as for any other class with an __iter__, rather than looking through its fields."""
-        return value in _coconut.iter(self)
-    @staticmethod
-    def data_seq_count(self, value):
-        """The count of a data type, which goes through its __iter__ rather than counting its fields."""
-        return _coconut.operator.countOf(self, value)
-    @staticmethod
-    def data_seq_index(self, value, *start_stop):
-        """The index of a data type, which goes through its __iter__ rather than looking through its fields."""
-        try:
-            return _coconut.list(self).index(value, *start_stop) if start_stop else _coconut.operator.indexOf(self, value)
-        except _coconut.ValueError:
-            pass
-        raise _coconut.ValueError(_coconut.repr(value) + " is not in " + self.__class__.__name__)
-    @staticmethod
     def data_fields_make(cls, iterable, _new=tuple.__new__, _tuple=tuple, _len=len):
         """The _make of a data type, which counts the fields it gets without going through its __len__ (which namedtuple's goes through)."""
         fields = _tuple(iterable)
@@ -3603,6 +3587,88 @@ def _coconut_data_reduce(self):
     else:
         reduced = (_coconut_base_makedata, (cls, _coconut.tuple(_coconut.tuple.__iter__(self)))){COMMENT.the_fields_even_if_the_data_type_iterates_over_something_else}
     return reduced + (state,) if state else reduced
+def _coconut_user_defines(cls, name):
+    """Whether the data type cls gets the method name from somewhere other than tuple and object, rather than from them or from derive_data_methods."""
+    for base in cls.__mro__:
+        base_dict = _coconut.vars(base)
+        if name in base_dict:
+            return base is not _coconut.tuple and base is not _coconut.object and not _coconut.getattr(base_dict[name], "_coconut_is_derived", False)
+    return False
+def derive_data_methods(cls):
+    """Class decorator for data types that derives the comparison and sequence methods that a data type doesn't define from the ones that it does, so that they're consistent with each other, rather than coming from the tuple of its fields.
+
+    From one or more of __lt__, __le__, __gt__, and __ge__, it derives the others, as functools.total_ordering does (which can't for data types, since tuple defines them all). From __getitem__ and __len__, it derives __iter__, and from __iter__, it derives __contains__, count, and index; reversed() and iterator slicing already go through __getitem__ and __len__. It raises a TypeError for a data type that defines other sequence methods without both __getitem__ and __len__, since those would still come from the tuple of its fields."""
+    if not (_coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.tuple) and _coconut.getattr(cls, "_coconut_is_data", False)):
+        if _coconut.isinstance(cls, _coconut_type) and _coconut.issubclass(cls, _coconut.case_data):
+            raise _coconut.TypeError("derive_data_methods can't be applied to case data " + _coconut.repr(cls.__name__) + " as a whole; put @derive_data_methods before each of its case lines instead")
+        raise _coconut.TypeError("derive_data_methods only works on data types, not " + _coconut.repr(cls) + " (for other classes, use functools.total_ordering to derive comparison methods, or inherit from collections.abc.Sequence to derive sequence methods)")
+    def derive(name, method):
+        method.__name__ = name
+        method.__qualname__ = _coconut.getattr(cls, "__qualname__", cls.__name__) + "." + name
+        method._coconut_is_derived = True
+        _coconut.setattr(cls, name, method)
+    cmp_defined = [name for name in ("__lt__", "__le__", "__gt__", "__ge__") if _coconut_user_defines(cls, name)]
+    if cmp_defined:
+        root = _coconut.max(cmp_defined){COMMENT.the_same_one_functools_total_ordering_derives_the_others_from}
+        def not_root_and_ne(self, other):
+            result = _coconut.getattr(_coconut_type(self), root)(self, other)
+            if result is _coconut.NotImplemented:
+                return result
+            return not result and self != other
+        def root_and_ne(self, other):
+            result = _coconut.getattr(_coconut_type(self), root)(self, other)
+            if result is _coconut.NotImplemented:
+                return result
+            return result and self != other
+        def root_or_eq(self, other):
+            result = _coconut.getattr(_coconut_type(self), root)(self, other)
+            if result is _coconut.NotImplemented:
+                return result
+            return result or self == other
+        def not_root_or_eq(self, other):
+            result = _coconut.getattr(_coconut_type(self), root)(self, other)
+            if result is _coconut.NotImplemented:
+                return result
+            return not result or self == other
+        def not_root(self, other):
+            result = _coconut.getattr(_coconut_type(self), root)(self, other)
+            if result is _coconut.NotImplemented:
+                return result
+            return not result
+        for name, method in (
+            (("__gt__", not_root_and_ne), ("__le__", root_or_eq), ("__ge__", not_root)) if root == "__lt__"
+            else (("__ge__", not_root_or_eq), ("__lt__", root_and_ne), ("__gt__", not_root)) if root == "__le__"
+            else (("__lt__", not_root_and_ne), ("__ge__", root_or_eq), ("__le__", not_root)) if root == "__gt__"
+            else (("__le__", not_root_or_eq), ("__gt__", root_and_ne), ("__lt__", not_root))
+        ):
+            if name not in cmp_defined:
+                derive(name, method)
+    seq_defined = [name for name in ("__iter__", "__getitem__", "__len__", "__reversed__", "__iter_getitem__") if _coconut_user_defines(cls, name)]
+    if seq_defined:
+        seq_missing = [name for name in ("__getitem__", "__len__") if name not in seq_defined]
+        if seq_missing:
+            raise _coconut.TypeError("derive_data_methods can't derive " + " or ".join(seq_missing) + " for data type " + _coconut.repr(cls.__name__) + ", which defines " + ", ".join(seq_defined) + ", so " + ("they" if _coconut.len(seq_missing) > 1 else "it") + " would still come from the tuple of its fields; define " + " and ".join(seq_missing) + " too (derive_data_methods derives its other sequence methods from __getitem__ and __len__)")
+        if "__iter__" not in seq_defined:
+            def __iter__(self):
+                return _coconut.iter(_coconut.map(self.__getitem__, _coconut.range(_coconut.len(self))))
+            derive("__iter__", __iter__)
+        if not _coconut_user_defines(cls, "__contains__"):
+            def __contains__(self, value):
+                return value in _coconut.iter(self)
+            derive("__contains__", __contains__)
+        if not _coconut_user_defines(cls, "count"):{COMMENT.a_field_named_count_or_index_counts_as_defining_it}
+            def count(self, value):
+                return _coconut.operator.countOf(self, value)
+            derive("count", count)
+        if not _coconut_user_defines(cls, "index"):
+            def index(self, value, *start_stop):
+                try:
+                    return _coconut.list(self).index(value, *start_stop) if start_stop else _coconut.operator.indexOf(self, value)
+                except _coconut.ValueError:
+                    pass
+                raise _coconut.ValueError(_coconut.repr(value) + " is not in " + self.__class__.__name__)
+            derive("index", index)
+    return cls
 {class_amap}
 def fmap(func, obj, **kwargs):
     """fmap(func, obj) creates a copy of obj with func applied to its contents.
@@ -3854,9 +3920,6 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     def __mul__(self, other): return _coconut.NotImplemented
     def __rmul__(self, other): return _coconut.NotImplemented
     __ne__ = _coconut.object.__ne__
-    __contains__ = _coconut.data_seq_contains
-    count = _coconut.data_seq_count
-    index = _coconut.data_seq_index
     _make = _coconut.classmethod(_coconut.data_fields_make)
     _replace = _coconut.data_fields_replace
     _asdict = _coconut.data_fields_asdict

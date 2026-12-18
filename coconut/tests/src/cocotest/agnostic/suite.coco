@@ -1296,6 +1296,7 @@ def suite_test_part_4() -> bool:
         assert False
     assert list(SeqOne(1)) == ["custom", "iter"] == list(SeqTwo(1, 2)) and len(SeqOne(1)) == 7
     assert SeqOne(1)[0] == "item" == SeqTwo(1, 2)[0] and len(SeqTwo(1, 2)) == 2
+    assert 1 in SeqOne(1) and "custom" not in SeqOne(1) and SeqTwo(1, 2).index(2) == 1 and SeqOne(1).count("iter") == 0
     assert hash(HashOne(1)) == 5 == hash(HashEq(1)) and HashOne(1) == HashOne(1) and HashOne(1) != HashOne(2) and HashEq(1) == HashEq(2)
     assert repr(StarOnly(1, 2)) == "star" == repr(StarAfter(1, 2)) and StarAfter(1, 2, 3).xs == (2, 3)
     assert StarAfter(1, 2)._replace(a=3) == StarAfter(3, 2) and pickle_round_trip(StarOnly(1, 2)) == StarOnly(1, 2)
@@ -1356,6 +1357,37 @@ def suite_test_part_4() -> bool:
     assert Reversed(2) < Reversed(1) and Reversed(1) > Reversed(2) and not Reversed(2) > Reversed(1)
     assert Reversed(2) <= Reversed(1) and Reversed(1) >= Reversed(2) and not Reversed(1) <= Reversed(2) and Reversed(1) <= Reversed(1)
     assert max([Reversed(1), Reversed(3), Reversed(2)]) == Reversed(1) and sorted([Reversed(1), Reversed(3)]) == [Reversed(3), Reversed(1)]
+    # derive_data_methods
+    for Desc in (DescLt, DescLe, DescGt, DescGe, DescLtGe):
+        assert Desc(2) < Desc(1) and Desc(2) <= Desc(1) and Desc(2) <= Desc(2) and Desc(1) > Desc(2) and Desc(1) >= Desc(2) and Desc(2) >= Desc(2), Desc
+        assert not (Desc(1) < Desc(2) or Desc(1) <= Desc(2) or Desc(2) > Desc(1) or Desc(2) >= Desc(1) or Desc(2) < Desc(2) or Desc(2) > Desc(2)), Desc
+        assert sorted([Desc(1), Desc(3), Desc(2)]) == [Desc(3), Desc(2), Desc(1)] and max(Desc(1), Desc(2)) == Desc(1), Desc
+        assert Desc(1) == Desc(1) and Desc(1) != Desc(2) and hash(Desc(1)) == hash(Desc(1)) and Desc(1).n == 1, Desc
+        assert pickle_round_trip(Desc(1)) == Desc(1) and copy.copy(Desc(1)) == Desc(1) and Desc(1) |> fmap$(.+1) == Desc(2), Desc
+        assert Desc(1) matches Desc(1) and Desc(1)._replace(n=2) == Desc(2) and derive_data_methods(Desc) is Desc, Desc
+    assert_raises(-> DescLt(1) > 1, TypeError)
+    assert_raises(-> DescLt(1) <= 1, TypeError)
+    assert DescLtGe.__ge__.__name__ == "__ge__" and DescLt.__gt__.__name__ == "__gt__" and DescLt.__gt__.__qualname__.endswith("DescLt.__gt__")
+    sp = Span(3, 6)
+    assert list(sp) == [3, 4, 5] and len(sp) == 3 and sp[0] == 3 and sp[-1] == 5 and list(reversed(sp)) == [5, 4, 3] and bool(sp) and not Span(3, 3)
+    assert 4 in sp and 6 not in sp and sp.count(4) == 1 and sp.index(5) == 2 and sp$[1] == 4 and list(sp$[1:]) == [4, 5] and list(sp$[::-1]) == [5, 4, 3]
+    a, b, c = sp
+    assert (a, b, c) == (3, 4, 5) and sp matches [3, 4, 5] and sp matches (3, *_) and tuple(sp) == (3, 4, 5)
+    assert sp.lo == 3 and sp.hi == 6 and sp == Span(3, 6) and sp != Span(3, 7) and sp._asdict() == {"lo": 3, "hi": 6} and sp._replace(hi=4) == Span(3, 4)
+    assert pickle_round_trip(sp) == sp and copy.copy(sp) == sp and copy.deepcopy(sp) == sp and sp |> fmap$(.+1) == Span(4, 7) and sp |> (.hi = 5) == Span(3, 5)
+    assert repr(sp) == "Span(lo=3, hi=6)" and makedata(Span, 1, 2) == Span(1, 2)
+    match Span(x, y) in sp:
+        assert (x, y) == (3, 6)
+    else:
+        assert False
+    assert NumCard(2) < FaceCard("J") and FaceCard("K") > FaceCard("Q") and NumCard(10) <= FaceCard("J") and FaceCard("Q") >= NumCard(3)
+    assert sorted([FaceCard("K"), NumCard(7), FaceCard("J")]) == [NumCard(7), FaceCard("J"), FaceCard("K")] and NumCard(3) <= NumCard(3)
+    assert list(Up(3)) == [0, 1, 2] and list(Down(3)) == [2, 1, 0] and 2 in Up(3) and Down(3).index(0) == 2 and list(reversed(Down(3))) == [0, 1, 2]
+    assert Up(3) matches Up(3) and pickle_round_trip(Down(2)) == Down(2) and Down(2).n == 2
+    assert_raises(-> derive_data_methods(OnlyIter), TypeError, err_has=["can't derive __getitem__ or __len__ for data type 'OnlyIter'", "define __getitem__ and __len__ too"])
+    assert_raises(-> derive_data_methods(OnlyGetitem), TypeError, err_has=["can't derive __len__ for data type 'OnlyGetitem'", "define __len__ too"])
+    assert_raises(-> derive_data_methods(int), TypeError, err_has=["only works on data types", "functools.total_ordering", "collections.abc.Sequence"])
+    assert_raises(-> derive_data_methods(Shape), TypeError, err_has="put @derive_data_methods before each of its case lines instead")
     assert CaseGenericOps.__doc__ == "Generic shared methods."
 
     # match expressions
