@@ -1637,16 +1637,19 @@ def primary_test_2_part_5() -> bool:
             assert_raises(-> map_func(time.sleep, [5], timeout=0.2), TimeoutError)
             assert map_func(abs, [-1], timeout=60) == (1,)
             assert map_func(abs, [-1, -2], stream=True, timeout=60) |> list == [1, 2]
-            stuck_stream = map_func(time.sleep, [0, 5], stream=True, timeout=0.2)
+            # (a result that comes in time is still given, even on slow runtimes, which the timeout leaves plenty of time
+            #  for, while the call after it is stuck for longer than the timeout wherever it runs)
+            stuck_stream = map_func(time.sleep, [0, 5], stream=True, timeout=2)
             assert next(stuck_stream) is None
             assert_raises(-> next(stuck_stream), TimeoutError)
     assert_raises(-> starmap.using_threads(time.sleep, [(5,)], timeout=0.2) |> list, TimeoutError)
     assert starmap.using_processes(scale_add, arg_pairs, timeout=60) |> list == [12, 34, 56]
     assert_raises(-> collectby.using_threads(time.sleep, [0, 5], timeout=0.2), TimeoutError)
     assert collectby.using_processes(abs, [-1, 1], reduce_func=(+), timeout=60) == {1: 0}
-    # (the clock starts when the map starts running, not when it's made)
-    lazy_in_time = thread_map(abs, [-1], timeout=0.5)
-    time.sleep(0.6)
+    # (the clock starts when the map starts running, not when it's made, so a map made longer ago than its timeout still
+    #  has all of it, which leaves slow runtimes plenty of time to start a pool and get the result)
+    lazy_in_time = thread_map(abs, [-1], timeout=1)
+    time.sleep(1.2)
     assert lazy_in_time |> list == [1]
 
     # chained exponentiation, which groups right to left (and used to be a parse error)
