@@ -1413,6 +1413,12 @@ class Grammar(object):
             | keyword("is")
         )
 
+        # whether an operator can come next, which it can't if what's next always ends an expression (a closing bracket,
+        #  a comma, a semicolon, a colon other than in ::, the end of the line, a comment, or an = other than in ==),
+        #  since none of the operators start with any of those (checked before trying all the operators of a kind
+        #  after every operand, which most of the time is at the end of the expression)
+        op_may_follow = FollowedBy(regex_item(r"[^)\]},;:\n#=]|==|::"))
+
         atom_item = Forward()
         const_atom = Forward()
         expr = Forward()
@@ -2148,7 +2154,7 @@ class Grammar(object):
         shift = any_of(lshift, rshift)
 
         term = Forward()
-        term_ref = tokenlist(factor, mulop, allow_trailing=False, suppress=False)
+        term_ref = tokenlist(factor, op_may_follow + mulop, allow_trailing=False, suppress=False)
 
         # we condense all of these down, since Python handles the precedence, not Coconut
         # arith_expr = exprlist(term, addop)
@@ -2161,7 +2167,7 @@ class Grammar(object):
         )
         # (and_expr, xor_expr, and bar_expr just join their tokens, after checking them for implicit partials like .x)
         and_expr = Forward()
-        and_expr_ref = tokenlist(term, term_op, suppress=False, allow_trailing=False)
+        and_expr_ref = tokenlist(term, op_may_follow + term_op, suppress=False, allow_trailing=False)
 
         protocol_intersect_expr = Forward()
         protocol_intersect_expr_ref = tokenlist(and_expr, amp_colon, allow_trailing=False)
@@ -2226,7 +2232,7 @@ class Grammar(object):
             )
         )
         comp_pipe_expr = (
-            none_coalesce_expr + ~(comp_pipe_op + ~section_end)
+            none_coalesce_expr + ~(op_may_follow + comp_pipe_op + ~section_end)
             | comp_pipe_item
         )
 
@@ -2295,7 +2301,7 @@ class Grammar(object):
         normal_pipe_expr = Forward()
         normal_pipe_expr_tokens = OneOrMore(pipe_item) + last_pipe_item
         pipe_expr = (
-            comp_pipe_expr + ~pipe_item_op
+            comp_pipe_expr + ~(op_may_follow + pipe_item_op)
             | normal_pipe_expr
         )
 
@@ -2307,7 +2313,7 @@ class Grammar(object):
 
         # (these all check for unparenthesized ?? operands, whose meaning changes in Coconut v4)
         comparison = Forward()
-        comparison_ref = tokenlist(expr, comp_op, suppress=False, allow_trailing=False)
+        comparison_ref = tokenlist(expr, op_may_follow + comp_op, suppress=False, allow_trailing=False)
         # x [not] matches <pattern> has the same precedence as x [not] in y, but doesn't chain
         matches_test = Forward()
         matches_test_ref = expr + addspace(Optional(keyword("not")) + keyword("matches")) - matches_pattern
@@ -2622,7 +2628,7 @@ class Grammar(object):
             + refname
             + Literal("`=")
         )
-        augassign_rhs = (
+        augassign_rhs = op_may_follow + (
             # pipe_augassign must come first
             labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
             | labeled_group(augassign + test_expr, "simple")
