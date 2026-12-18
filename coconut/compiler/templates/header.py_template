@@ -199,6 +199,60 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                 return base_hash.__get__(self, self.__class__)()
         raise _coconut.TypeError("unhashable type: " + _coconut.repr(self.__class__.__name__))
     @staticmethod
+    def data_no_cmp(self, other):
+        """The comparison methods that a data type defining some of the ordering comparisons gets in place of the ones that compare its fields (where object doesn't have them), so Python falls back on the reflections of the ones it defines."""
+        return _coconut.NotImplemented
+    @staticmethod
+    def data_seq_iter(self):
+        """The __iter__ of a data type that defines __getitem__ and __len__ but not __iter__, which iterates over what __getitem__ gives for each index up to what __len__ gives, rather than over its fields."""
+        for i in _coconut.range(_coconut.len(self)):
+            yield self[i]
+    @staticmethod
+    def data_seq_contains(self, value):
+        """The __contains__ of a data type with sequence methods of its own, which looks through what it iterates over rather than through its fields."""
+        for item in self:
+            if item is value or item == value:
+                return True
+        return False
+    @staticmethod
+    def data_seq_count(self, value):
+        """The count of a data type with sequence methods of its own, which counts what it iterates over rather than its fields."""
+        return _coconut.sum(1 for item in self if item is value or item == value)
+    @staticmethod
+    def data_seq_index(self, value, start=0, stop=None):
+        """The index of a data type with sequence methods of its own, which looks through what it iterates over rather than through its fields."""
+        if start < 0 or stop is not None and stop < 0:
+            length = _coconut.len(self)
+            if start < 0:
+                start = _coconut.max(length + start, 0)
+            if stop is not None and stop < 0:
+                stop += length
+        for i, item in _coconut.enumerate(self):
+            if stop is not None and i >= stop:
+                break
+            if i >= start and (item is value or item == value):
+                return i
+        raise _coconut.ValueError(_coconut.repr(value) + " is not in " + self.__class__.__name__)
+    @staticmethod
+    def data_fields_make(cls, iterable):
+        """The _make of a data type with sequence methods of its own, which counts the fields it gets without going through its __len__."""
+        result = _coconut.tuple.__new__(cls, iterable)
+        num_fields, num_args = _coconut.len(cls._fields), _coconut.tuple.__len__(result)
+        if num_args != num_fields:
+            raise _coconut.TypeError("Expected %d arguments, got %d" % (num_fields, num_args))
+        return result
+    @staticmethod
+    def data_fields_replace(_self, **kwds):
+        """The _replace of a data type with sequence methods of its own, which gets its fields without going through its __iter__."""
+        result = _self._make(_coconut.map(kwds.pop, _self._fields, _coconut.tuple.__iter__(_self)))
+        if kwds:
+            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
+        return result
+    @staticmethod
+    def data_fields_asdict(self):
+        """The _asdict of a data type with sequence methods of its own, which gets its fields without going through its __iter__."""
+        return (_coconut.dict if _coconut_sys.version_info >= (3, 8) else _coconut.OrderedDict)(_coconut.zip(self._fields, _coconut.tuple.__iter__(self))){COMMENT.as_namedtuples_asdict_does}
+    @staticmethod
     def match_must_be_total(unhandled):
         """Only ever used by type checkers, for exhaustiveness checking."""
     match_must_handle_case_data = case_data_leftover = match_unhandled = match_must_be_total
@@ -1288,9 +1342,10 @@ def _coconut_update_field(obj, path):
     if _coconut.isinstance(index, _coconut.slice):
         raise _coconut.TypeError("cannot update a slice of '" + _coconut_type(obj).__name__ + "' object (only integer indices of data types and namedtuples can be updated)")
     index = _coconut.operator.index(index)
+    num_items = _coconut.tuple.__len__(obj){COMMENT.its_fields_even_if_the_data_type_has_a_len_of_its_own}
     if index < 0:
-        index += _coconut.len(obj)
-    if not 0 <= index < _coconut.len(obj):
+        index += num_items
+    if not 0 <= index < num_items:
         raise _coconut.IndexError("tuple index out of range")
     fields = obj._fields
     star_field = _coconut_data_star_field(_coconut_type(obj))
@@ -3426,7 +3481,7 @@ def _coconut_data_reduce(self):
     if getnewargs is not None:
         reduced = (_coconut.copyreg.__newobj__, (cls,) + _coconut.tuple(getnewargs()))
     else:
-        reduced = (_coconut_base_makedata, (cls, _coconut.tuple(self)))
+        reduced = (_coconut_base_makedata, (cls, _coconut.tuple(_coconut.tuple.__iter__(self)))){COMMENT.the_fields_even_if_the_data_type_iterates_over_something_else}
     return reduced + (state,) if state else reduced
 {class_amap}
 def fmap(func, obj, **kwargs):
@@ -3488,7 +3543,7 @@ def fmap(func, obj, **kwargs):
         if _coconut.isinstance(obj, _coconut.collections.Counter):{COMMENT.counters_would_count_the_items_rather_than_take_them_as_key_value_pairs}
             return obj.__class__(_coconut_py_dict(mapped_obj))
     else:
-        mapped_obj = _coconut_map(func, obj)
+        mapped_obj = _coconut_map(func, _coconut.tuple.__iter__(obj) if _coconut.isinstance(obj, _coconut.tuple) and _coconut_type(obj) is not _coconut.tuple else obj){COMMENT.the_fields_of_data_types_and_namedtuples_since_they_get_put_back_together_from_them_even_if_they_iterate_over_something_else}
         if _coconut.isinstance(obj, _coconut.collections.deque):{COMMENT.deques_keep_their_maxlen}
             return obj.__class__(mapped_obj, obj.maxlen)
     return _coconut_base_makedata(obj.__class__, mapped_obj, from_fmap=True, fallback_to_init=fallback_to_init)

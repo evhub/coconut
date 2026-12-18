@@ -1740,13 +1740,15 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
 
         is_data_result_var = self.get_temp_var()
         # (the class goes through a temp var since otherwise pyright would narrow the
-        #  class itself to a tuple wherever is_data_result_var was true, even after the match)
+        #  class itself to a tuple wherever is_data_result_var was true, even after the match;
+        #  type checkers also don't see the check for a tuple of classes, since iterating over
+        #  a class narrowed to a tuple fails to type check when the class defines its own __iter__)
         cls_var = self.get_temp_var()
         self.add_def(
             handle_indentation(
                 """
 {cls_var} = {cls_name}
-{is_data_result_var} = _coconut.getattr({cls_var}, "{is_data_var}", False) or _coconut.isinstance({cls_var}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_var})
+{is_data_result_var} = _coconut.getattr({cls_var}, "{is_data_var}", False) or not TYPE_CHECKING and _coconut.isinstance({cls_var}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_var})
                 """,
             ).format(
                 is_data_result_var=is_data_result_var,

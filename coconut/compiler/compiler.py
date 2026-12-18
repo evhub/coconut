@@ -94,6 +94,9 @@ from coconut.constants import (
     case_data_base_prefix,
     data_fields_prefix,
     data_defaults_var,
+    data_seq_methods,
+    data_cmp_methods,
+    data_cmp_ops,
     funcwrapper,
     non_syntactic_newline,
     lazy_get_func,
@@ -6973,6 +6976,16 @@ if not TYPE_CHECKING:
         #  a data type with a from: _coconut.case_data is a tuple at runtime, which puts tuple before them, and they're
         #  listed again after the fields, which puts the fields' class before them even if they're tuples themselves
         shared_code = self.with_raw_funcdefs("".join(shared_stmts))
+        # (the methods that the shared statements define are warned about here, once, rather than in each variant)
+        self.warn_inconsistent_data_methods(
+            original,
+            data_loc,
+            int(body[0][0]),
+            "case data",
+            name,
+            lambda method_name: defined_before_use(shared_code, method_name, ignore_uses=True),
+            lambda method_name: True,
+        )
         variant_names = []
         for variant in variants:
             variant_loc, variant_decorators, variant_name, variant_args, variant_stmts = variant
@@ -7156,6 +7169,9 @@ if not TYPE_CHECKING:
             """Whether the shared statements of a case data replace our version of the given method (see shared_stmts_override)."""
             return self.shared_stmts_override(body_code, shared_code, method_name)
 
+        # a data type with sequence methods of its own (see assemble_data) can't use them to get its fields
+        own_seq_methods = any(self.data_defines(body_code, shared_code, method_name) for method_name in data_seq_methods)
+
         # a __new__ that the body (or the shared statements of a case data) defines replaces ours, and type checkers
         #  don't allow redefining it, so we leave ours out unless the body uses it first or the field defaults need it
         keep_new = arg_defaults or not self.data_body_overrides(body_code, shared_code, "__new__", unless_def_has=match_first_arg_var)
@@ -7199,7 +7215,7 @@ def __repr__(self):
                     ''',
                     ("_make", '''
 @_coconut.classmethod
-def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=_coconut.len):
+def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len={tuple_len}):
     result = new(cls, iterable)
     if len(result) < {req_args}:
         raise _coconut.TypeError("Expected at least {req_args} argument(s), got %d" % len(result))
@@ -7211,7 +7227,7 @@ def _asdict(self):
                     '''),
                     ("_replace", '''
 def _replace(_self, **kwds):
-    result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, _self)) + kwds.pop("{starred_arg}", _self.{starred_arg}))
+    result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, {self_iter})) + kwds.pop("{starred_arg}", _self.{starred_arg}))
     if kwds:
         raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
@@ -7219,7 +7235,7 @@ def _replace(_self, **kwds):
                     (starred_arg, '''
 @_coconut.property
 {starred_arg_property_def}
-    return self[{num_base_args}:]
+    return {starred_items}
                     '''),
                 ).format(
                     name=name,
@@ -7227,8 +7243,13 @@ def _replace(_self, **kwds):
                     starred_arg=starred_arg,
                     starred_arg_property_def=starred_arg_property_def,
                     req_args=req_args,
-                    num_base_args=str(len(base_args)),
+                    starred_items=(
+                        "_coconut.tuple.__getitem__(self, _coconut.slice(" + str(len(base_args)) + ", None))" if own_seq_methods
+                        else "self[" + str(len(base_args)) + ":]"
+                    ),
                     quoted_base_args_tuple=tuple_str_of(base_args, add_quotes=True),
+                    tuple_len="_coconut.tuple.__len__" if own_seq_methods else "_coconut.len",
+                    self_iter="_coconut.tuple.__iter__(_self)" if own_seq_methods else "_self",
                     kwd_only=("*, " if self.target.startswith("3") else ""),
                 )
             else:
@@ -7250,7 +7271,7 @@ def __new__({new_cls}, {all_args}){new_sig_end}
                     starred_arg,
                     '''
 def __repr__(self):
-    return "{name}(*{arg}=%r)" % (self[:],)
+    return "{name}(*{arg}=%r)" % ({self_items},)
                     ''',
                     ("_make", '''
 @_coconut.classmethod
@@ -7259,11 +7280,11 @@ def _make(cls, iterable, {kwd_only}new=_coconut.tuple.__new__, len=None):
                     '''),
                     ("_asdict", '''
 def _asdict(self):
-    return _coconut.OrderedDict([("{arg}", self[:])])
+    return _coconut.OrderedDict([("{arg}", {self_items})])
                     '''),
                     ("_replace", '''
 def _replace(_self, **kwds):
-    result = _self._make(kwds.pop("{arg}", _self))
+    result = _self._make(kwds.pop("{arg}", {self_iter}))
     if kwds:
         raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
@@ -7271,13 +7292,15 @@ def _replace(_self, **kwds):
                     (starred_arg, '''
 @_coconut.property
 {starred_arg_property_def}
-    return self[:]
+    return {self_items}
                     '''),
                 ).format(
                     name=name,
                     arg=starred_arg,
                     starred_arg_property_def=starred_arg_property_def,
                     kwd_only=("*, " if self.target.startswith("3") else ""),
+                    self_items="_coconut.tuple.__getitem__(self, _coconut.slice(None))" if own_seq_methods else "self[:]",
+                    self_iter="_coconut.tuple.__iter__(_self)" if own_seq_methods else "_self",
                 )
         elif keep_new and arg_defaults:
             extra_stmts += handle_indentation(
@@ -7327,7 +7350,22 @@ if not TYPE_CHECKING:
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, base_args, paramdefs, match_args_differ=starred_arg is not None, fields_def=fields_def, variant_of=variant_of)
+        return self.assemble_data(
+            original,
+            loc,
+            decorators,
+            name,
+            namedtuple_call,
+            inherit,
+            extra_stmts,
+            stmts,
+            base_args,
+            paramdefs,
+            match_args_differ=starred_arg is not None,
+            fields_def=fields_def,
+            variant_of=variant_of,
+            field_names=base_args + ([starred_arg] if starred_arg is not None else []),
+        )
 
     def get_type_param_args(self, paramdefs):
         """Get the arguments to subscript a generic class with for the given type parameter definitions."""
@@ -7641,6 +7679,98 @@ if not TYPE_CHECKING:
             or self.shared_stmts_override(body_code, shared_code, name)
         )
 
+    def data_defines(self, body_code, shared_code, name):
+        """Determine whether a data type (whose body is body_code) has its own version of the given method, rather than
+        the one that it would get from the tuple of its fields: its body defines it, or it's a case data variant whose case
+        data's shared statements (shared_code) define it."""
+        return defined_before_use(body_code, name, ignore_uses=True) or bool(shared_code) and defined_before_use(shared_code, name, ignore_uses=True)
+
+    def find_block_def(self, original, body_loc, name, fallback_loc):
+        """Get (loc, endpoint) for the name of the first definition of the given method in the block whose first
+        statement is at body_loc (e.g. the body of a data type) and not nested in another one, or (fallback_loc, None)
+        if there isn't one (or body_loc is None)."""
+        if body_loc is None:
+            return fallback_loc, None
+        op = data_cmp_ops.get(name)
+        def_regex = compile_regex(
+            r"\bdef\s+(" + re.escape(name) + r")\b|^(" + re.escape(name) + r")\s*(?::[^=\n]*)?=(?!=)"
+            + (r"|\bdef\s*(\(\s*" + re.escape(op) + r"\s*\))" if op is not None else "")
+        )
+        line_start = original.rfind("\n", 0, body_loc) + 1
+        body_indent = None
+        while line_start < len(original):
+            line_end = original.find("\n", line_start)
+            if line_end == -1:
+                line_end = len(original)
+            line = original[line_start:line_end]
+            # (the lines where the indentation changes start with markers for that)
+            content = line.lstrip(openindent + closeindent + " \t")
+            if content and not content.startswith("#"):
+                content_start = len(line) - len(content)
+                indent = len(line[:content_start].replace(openindent, "").replace(closeindent, ""))
+                if body_indent is None:
+                    body_indent = indent
+                elif indent < body_indent:
+                    break
+                if indent == body_indent:
+                    def_match = def_regex.search(content)
+                    if def_match:
+                        group = next(i for i in range(1, def_regex.groups + 1) if def_match.group(i) is not None)
+                        return line_start + content_start + def_match.start(group), line_start + content_start + def_match.end(group)
+            line_start = line_end + 1
+        return fallback_loc, None
+
+    def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own):
+        """Warn about the methods of the data type (or the shared statements of the case data, according to kind) at loc,
+        whose body starts at body_loc (or None if it's on the data line), which defines the ones that defines says it does (and
+        is_own says which of them it defines itself, rather than getting them from its case data), that are inconsistent
+        with the ones that it otherwise gets from the tuple of its fields."""
+        seq_defined = [method_name for method_name in data_seq_methods if defines(method_name)]
+        derives_iter = "__getitem__" in seq_defined and "__len__" in seq_defined
+        if seq_defined and len(seq_defined) < len(data_seq_methods) and not derives_iter and any(is_own(method_name) for method_name in seq_defined):
+            missing = [method_name for method_name in data_seq_methods if method_name not in seq_defined]
+            effects = []
+            for method_name in missing:
+                effects += {
+                    "__iter__": ["iteration"],
+                    "__getitem__": ["indexing", "slicing", "$[...]"],
+                    "__len__": ["len()", "truthiness"],
+                }[method_name]
+            needed = [method_name for method_name in missing if method_name != "__iter__"]
+            warn_loc, warn_endpoint = self.find_block_def(original, body_loc, next(method_name for method_name in seq_defined if is_own(method_name)), loc)
+            self.strict_err_or_warn(
+                "{kind} '{name}' defines {defined} but not {missing}, so {those} still {come} from the tuple of its fields and {match} its {defined}"
+                " (affecting {effects}); define {needed} to match{derived}, or none of them".format(
+                    kind=kind,
+                    name=name,
+                    defined=" and ".join(seq_defined),
+                    missing=" or ".join(missing),
+                    those="those" if len(missing) > 1 else "that",
+                    come="come" if len(missing) > 1 else "comes",
+                    match="don't match" if len(missing) > 1 else "doesn't match",
+                    effects=", ".join(effects[:-1]) + ", and " + effects[-1],
+                    needed=" and ".join(needed),
+                    derived=" (Coconut then adds a matching __iter__)" if "__iter__" in missing else "",
+                ),
+                original,
+                warn_loc,
+                noqa_able=True,
+                endpoint=warn_endpoint,
+            )
+        if defines("__eq__") and not defines("__hash__") and is_own("__eq__"):
+            warn_loc, warn_endpoint = self.find_block_def(original, body_loc, "__eq__", loc)
+            self.strict_err_or_warn(
+                "{kind} '{name}' defines __eq__ but not __hash__, so its hash still comes from the tuple of its fields, which breaks sets and dicts"
+                " whenever instances that are equal have different fields; define __hash__ to match, or set __hash__ = None to make it unhashable".format(
+                    kind=kind,
+                    name=name,
+                ),
+                original,
+                warn_loc,
+                noqa_able=True,
+                endpoint=warn_endpoint,
+            )
+
     def data_star_methods(self, shared_overrides, starred_arg, repr_def, *runtime_defs):
         """Get the template for the methods of a data type with a starred field, leaving out those that
         the shared statements of its case data replace (according to shared_overrides).
@@ -7654,17 +7784,76 @@ if not TYPE_CHECKING:
             out += "if not TYPE_CHECKING:\n" + handle_indentation(runtime_code, add_newline=True, extra_indent=1)
         return out
 
-    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", variant_of=None):
+    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", variant_of=None, field_names=None):
         """Create a data class definition from the given components.
 
         variant_of is, for a case data variant, whose type variables are handled by its case data,
         (the base class of the variants, which comes first in its bases, the code of the case data's shared statements).
+
+        field_names are the names of all the fields, including a starred one (by default, match_args).
 
         IMPORTANT: Any changes to assemble_data must be reflected in the
         definition of Expected in header.py_template.
         """
         if match_args_differ:
             self.starred_data_type_names.add(name)
+        if field_names is None:
+            field_names = match_args
+        data_name = name
+
+        # a data type is the tuple of its fields, so one whose body (or whose case data's shared statements) defines some of
+        #  tuple's methods gets versions of the others that go with those, where it can, rather than ones that use its fields,
+        #  in the same way that its __ne__ goes with its __eq__ (and warns where it can't, as for an __eq__ without a __hash__)
+        body_code = self.data_body_code(stmts)
+        shared_code = variant_of[1] if variant_of is not None else ""
+
+        def defines(method_name):
+            """Whether the data type has its own version of the given method (see data_defines)."""
+            return self.data_defines(body_code, shared_code, method_name)
+
+        def is_own(method_name):
+            """Whether the data type's body defines the given method itself (rather than getting it from the shared statements of
+            its case data, which warn about them themselves; see case_datadef_handle)."""
+            return defined_before_use(body_code, method_name, ignore_uses=True)
+        if "complex" in stmts:
+            body_loc = int(stmts[-2])
+        else:
+            body_loc = None
+        self.warn_inconsistent_data_methods(original, loc, body_loc, "data type" if variant_of is None else "case data variant", data_name, defines, is_own)
+        seq_defined = [method_name for method_name in data_seq_methods if defines(method_name)]
+        own_methods = []
+        if seq_defined:
+            # (its sequence methods are what it is as a sequence, but its fields are still what everything that's about
+            #  them as fields uses, including data patterns, which match it as they would an instance of a class)
+            if "__iter__" not in seq_defined and "__getitem__" in seq_defined and "__len__" in seq_defined:
+                own_methods.append("__iter__ = _coconut.data_seq_iter")
+            for method_name, method_def in (
+                ("__contains__", "_coconut.data_seq_contains"),
+                ("count", "_coconut.data_seq_count"),
+                ("index", "_coconut.data_seq_index"),
+            ):
+                if not defines(method_name) and method_name not in field_names:
+                    own_methods.append(method_name + " = " + method_def)
+            # (data types with a starred field already have their own)
+            if not match_args_differ:
+                for method_name, method_def in (
+                    ("_make", "_coconut.classmethod(_coconut.data_fields_make)"),
+                    ("_replace", "_coconut.data_fields_replace"),
+                    ("_asdict", "_coconut.data_fields_asdict"),
+                ):
+                    if not defines(method_name):
+                        own_methods.append(method_name + " = " + method_def)
+        cmp_defined = [method_name for method_name in data_cmp_methods if defines(method_name)]
+        if cmp_defined and len(cmp_defined) < len(data_cmp_methods):
+            # (object's versions just give NotImplemented, so Python uses the reflections of the ones that it defines, as for
+            #  any other class, and functools.total_ordering sees that it doesn't define them, so it can fill them in)
+            for method_name in data_cmp_methods:
+                if method_name not in cmp_defined:
+                    if self.target.startswith("3"):
+                        own_methods.append(method_name + " = _coconut.object." + method_name)
+                    else:
+                        # (where object doesn't have them, which is on Python 2, where _coconut.object is our own object)
+                        own_methods.append(method_name + ' = _coconut.vars(_coconut.object).get("' + method_name + '", _coconut.data_no_cmp)')
         # create class
         #  (the generated code before the class body goes with the data line, rather than whatever line comes before it)
         data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
@@ -7708,12 +7897,15 @@ if not TYPE_CHECKING:
         all_extra_stmts = handle_indentation(
             """
 __slots__ = ()
-{is_data_var} = True
+{is_data_var} = {is_data}
 {match_args_code}
             """,
             add_newline=True,
         ).format(
             is_data_var=is_data_var,
+            # (data patterns index into data types, so they match one with sequence methods of its own as they would an instance
+            #  of a class, by the names of its fields in __match_args__)
+            is_data="False" if seq_defined else "True",
             match_args_code=(
                 # (type checkers expect __match_args__ to list all the fields, including the starred one, and
                 #  the type-checker-only marker tells the code that only type checkers see to not use it)
@@ -7728,8 +7920,6 @@ __slots__ = ()
         #  function, since MyPy doesn't treat those as methods, so it needs the default one to type operators;
         #  for a case data variant, so are the ones that its case data's shared statements define and its body doesn't
         #  refer to, since they would otherwise hide the shared ones, which the variant inherits)
-        body_code = self.data_body_code(stmts)
-        shared_code = variant_of[1] if variant_of is not None else ""
         for method_name, method_def in (
             ("__add__", "def __add__(self, other): return _coconut.NotImplemented"),
             ("__mul__", "def __mul__(self, other): return _coconut.NotImplemented"),
@@ -7746,13 +7936,10 @@ __slots__ = ()
                 all_extra_stmts += "__hash__ = _coconut.case_data_hash\n"
         # (pickling and copying use the fields rather than __new__, which may not take them, unless the body customizes them)
         if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
-            all_extra_stmts += handle_indentation(
-                """
-if not TYPE_CHECKING:
-    __reduce__ = _coconut_data_reduce
-                """,
-                add_newline=True,
-            )
+            own_methods.append("__reduce__ = _coconut_data_reduce")
+        # (type checkers already see the methods that these replace as having the types that they have)
+        if own_methods:
+            all_extra_stmts += "if not TYPE_CHECKING:\n" + openindent + "\n".join(own_methods) + "\n" + closeindent
         all_extra_stmts += extra_stmts
         # (the generated statements go with the data line, rather than whatever line comes before them)
         all_extra_stmts = self.mark_lines_with_ln(all_extra_stmts, data_ln)

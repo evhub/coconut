@@ -1,6 +1,7 @@
 # (tests redefine things on purpose, which MyPy allows with --allow-redefinition)
 # pyright: reportRedeclaration=false
 import collections
+import copy
 
 from .util import *
 from .util import __doc__ as util_doc
@@ -1301,6 +1302,33 @@ def suite_test_part_4() -> bool:
     assert repr(MixedOne(1)) == "MixedOne(x=1)" and len(MixedOne(1)) == 1 and MixedOne(1).mixin() == "mixin" and MixedOne(1).shared() == "shared" == MixedTwo(1).shared()
     assert repr(MixedTwo(1)) == "own repr" and MixedTwo(1) `isinstance` ReprLenMixin and MixedTwo(1) `isinstance` CaseFromMixin
     assert list(GenOne(1)) == ["generic"] == list(GenNone()) and GenOne(1) + GenNone() == "generic add"
+    # data types with sequence methods of their own are those sequences, but are still made of their fields
+    st = SumTriple(1, 2)
+    # (type checkers still see the tuple of its fields, so they reject literal indices past them, like st[2])
+    assert list(st) == [1, 2, 3] and len(st) == 3 and st[len(st) - 1] == 3 and list(st$[1:]) == [2, 3] and st$[-1] == 3
+    assert 3 in st and 4 not in st and st.count(3) == 1 and st.index(3) == 2 and st.index(2, -2) == 1 and list(reversed(st)) == [3, 2, 1]
+    assert pickle_round_trip(st) == st and copy.copy(st) == st and copy.deepcopy(st) == st and repr(st) == "SumTriple(a=1, b=2)"
+    assert st._replace(a=10) == SumTriple(10, 2) and st._asdict() == {"a": 1, "b": 2} and st |> (.a = 5) == SumTriple(5, 2)
+    assert st |> fmap$(.*10) == SumTriple(10, 20) and makedata(SumTriple, 3, 4) == SumTriple(3, 4) and hash(st) == hash(SumTriple(1, 2))
+    match SumTriple(x, y) in st:
+        assert (x, y) == (1, 2)
+    else:
+        assert False
+    assert st matches SumTriple(_, _) and st matches SumTriple(a=1, b=_) and not (st matches SumTriple(_, 3)) and st matches [1, 2, 3]
+    assert list(Doubled((1, 2, 3))) == [2, 4, 6] and 4 in Doubled((1, 2)) and Doubled((1, 2, 3)).index(6) == 2 and Doubled((1, 2))$[1] == 4
+    assert pickle_round_trip(Doubled((1, 2))) == Doubled((1, 2)) and Doubled((1, 2)) |> fmap$(ident) == Doubled((1, 2))
+    rr = RepeatedRest(1, 2, 3)
+    assert list(rr) == [1, 2, 3, 2, 3] and len(rr) == 5 and rr.rest == (2, 3) and rr._asdict() == {"first": 1, "rest": (2, 3)}
+    assert pickle_round_trip(rr) == rr and rr._replace(first=0) == RepeatedRest(0, 2, 3) and repr(rr) == "RepeatedRest(first=1, *rest=(2, 3))"
+    assert CountIndex(3, 4).count == 3 and CountIndex(3, 4).index == 4 and 3 in CountIndex(3, 4) and 4 not in CountIndex(3, 4)
+    assert list(CornerSquare(1)) == ["corner"] * 4 and "corner" in CornerRect(1, 2) and pickle_round_trip(CornerRect(1, 2)) == CornerRect(1, 2)
+    assert CornerRect(1, 2) |> fmap$(.+1) == CornerRect(2, 3) and CornerRect(1, 2) matches CornerRect(1, 2)
+    # data types with only some of the ordering comparisons
+    assert Reversed(2) < Reversed(1) and Reversed(1) > Reversed(2) and not Reversed(2) > Reversed(1)
+    assert max([Reversed(1), Reversed(3), Reversed(2)]) == Reversed(1) and sorted([Reversed(1), Reversed(3)]) == [Reversed(3), Reversed(1)]
+    if sys.version_info >= (3,):  # (on Python 2, comparisons that aren't defined fall back on comparing types and ids)
+        assert_raises(-> Reversed(1) <= Reversed(2), TypeError)
+        assert TotalReversed(2) <= TotalReversed(1) and TotalReversed(1) >= TotalReversed(2) and not TotalReversed(1) <= TotalReversed(2)
     assert CaseGenericOps.__doc__ == "Generic shared methods."
 
     # match expressions

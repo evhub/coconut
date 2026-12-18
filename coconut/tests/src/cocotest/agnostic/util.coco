@@ -2561,13 +2561,14 @@ case data CaseOps:
     case OpsLit(n: int)
     case OpsNeg(e: CaseOps)
     case OpsOwn(n: int):
-        def __eq__(self, other) = False
+        # (equality and hashing that don't go together, which is what this tests, warn)
+        def __eq__(self, other) = False  # NOQA
         def __contains__(self, x) = x == "own"
 
     def __add__(self, other) = ("add", self, other)
     def __mul__(self, other) = ("mul", self, other)
     def __rmul__(self, other) = ("rmul", other, self)
-    def __eq__(self, other) = type(self).__name__ == type(other).__name__
+    def __eq__(self, other) = type(self).__name__ == type(other).__name__  # NOQA
     def __lt__(self, other) = "lt"
     def __contains__(self, x) = x == "in"
     def __repr__(self) = "<" + type(self).__name__ + ">"
@@ -2617,8 +2618,52 @@ case data CaseGenericOps[T]:
     case GenOne(x: T)
     case GenNone()
 
-    def __iter__(self) = iter(["generic"])
+    # (an __iter__ without a __getitem__ and __len__ to match, which is what this tests, warns)
+    def __iter__(self) = iter(["generic"])  # NOQA
     def __add__(self, other) = "generic add"
+
+
+# data types with sequence methods of their own, which are what they are as sequences, while everything that's about
+#  their fields still uses their fields
+data SumTriple(a, b):
+    def __iter__(self):
+        yield self.a
+        yield self.b
+        yield self.a + self.b
+    def __getitem__(self, i) = list(self)[i]
+    def __len__(self) -> int = 3
+
+# (__getitem__ and __len__ get a matching __iter__)
+data Doubled(xs):
+    def __getitem__(self, i) = self.xs[i] * 2
+    def __len__(self) -> int = len(self.xs)
+
+data RepeatedRest(first, *rest):
+    def __iter__(self) = iter([self.first] + list(self.rest) * 2)
+    def __getitem__(self, i) = list(self)[i]
+    def __len__(self) -> int = 1 + 2 * len(self.rest)
+
+# (fields that have the names of tuple's methods stay fields)
+data CountIndex(count, index):
+    def __iter__(self) = iter([self.count])
+    def __getitem__(self, i) = [self.count][i]
+    def __len__(self) -> int = 1
+
+case data Corners:
+    case CornerSquare(side)
+    case CornerRect(width, height)
+
+    def __iter__(self) = iter(["corner"] * 4)
+    def __getitem__(self, i) = ["corner"] * 4 |> .[i]
+    def __len__(self) -> int = 4
+
+# data types with only some of the ordering comparisons get the others from Python's reflections of them
+data Reversed(n):
+    def __lt__(self, other) = self.n > other.n
+
+@functools.total_ordering
+data TotalReversed(n):
+    def __lt__(self, other) = self.n > other.n
 
 
 # match expressions
