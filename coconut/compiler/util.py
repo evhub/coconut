@@ -1522,7 +1522,6 @@ def any_of(*exprs, **kwargs):
 class Wrap(ParseElementEnhance):
     """PyParsing token that wraps the given item in the given context manager."""
     global_instance_counter = 0
-    inside = False
     nesting_depths = defaultdict(int)
 
     def __init__(self, item, wrapper, greedy=False, include_in_packrat_context=True, packrat_nesting_group=None):
@@ -1538,11 +1537,10 @@ class Wrap(ParseElementEnhance):
     def wrapped_name(self):
         return get_name(self.expr) + " (Wrapped)"
 
-    @contextmanager
-    def wrapped_context(self):
-        """Context manager that edits the packrat_context.
+    def parse_wrapped(self, original, loc, args, kwargs):
+        """Parse the wrapped item inside of the right packrat_context.
 
-        Required to allow the packrat cache to distinguish between wrapped
+        The packrat_context is required to allow the packrat cache to distinguish between wrapped
         and unwrapped parses. Only supported natively on cPyparsing.
 
         If the wrapper is in a packrat_nesting_group, parses are also distinguished
@@ -1551,46 +1549,57 @@ class Wrap(ParseElementEnhance):
         all the wrappers around it, not just on whether there are any (e.g. a
         statement lambda in a comprehension that's in another comprehension, which
         would otherwise reuse what it was parsed as when only the inner comprehension
-        had been found)."""
-        was_inside, self.inside = self.inside, True
-        if self.include_in_packrat_context:
-            if self.packrat_nesting_group is None:
-                identifier = self.identifier
-            else:
-                Wrap.nesting_depths[self.packrat_nesting_group] += 1
-                identifier = (self.identifier, Wrap.nesting_depths[self.packrat_nesting_group])
-            old_packrat_context = ParserElement.packrat_context
-            new_packrat_context = old_packrat_context | frozenset((identifier,))
-            ParserElement.packrat_context = new_packrat_context
+        had been found).
+
+        (This isn't a context manager, since it runs for every wrapped parse, and a
+        generator-based context manager's overhead is a noticeable part of compile times.)"""
+        if not self.include_in_packrat_context:
+            return self.parse_wrapped_item(original, loc, args, kwargs)
+        nesting_group = self.packrat_nesting_group
+        if nesting_group is None:
+            identifier = self.identifier
+        else:
+            Wrap.nesting_depths[nesting_group] += 1
+            identifier = (self.identifier, Wrap.nesting_depths[nesting_group])
+        old_packrat_context = ParserElement.packrat_context
+        new_packrat_context = old_packrat_context | frozenset((identifier,))
+        ParserElement.packrat_context = new_packrat_context
         try:
-            yield
+            return self.parse_wrapped_item(original, loc, args, kwargs)
         finally:
-            if self.include_in_packrat_context:
-                internal_assert(ParserElement.packrat_context == new_packrat_context, "invalid popped Wrap identifier", self.identifier)
-                ParserElement.packrat_context = old_packrat_context
-                if self.packrat_nesting_group is not None:
-                    Wrap.nesting_depths[self.packrat_nesting_group] -= 1
-            self.inside = was_inside
+            if ParserElement.packrat_context != new_packrat_context:
+                internal_assert(False, "invalid popped Wrap identifier", self.identifier)
+            ParserElement.packrat_context = old_packrat_context
+            if nesting_group is not None:
+                Wrap.nesting_depths[nesting_group] -= 1
+
+    def parse_wrapped_item(self, original, loc, args, kwargs):
+        """Parse the wrapped item (evaluating it right away if greedy)."""
+        parse_loc, tokens = ParseElementEnhance.parseImpl(self, original, loc, *args, **kwargs)
+        if self.greedy:
+            if logger.tracing and not final_evaluate_tokens.enabled:
+                logger.log_tag("cached_parse invalidated by", self)
+            tokens = ParseResults(evaluate_tokens(tokens))
+        return parse_loc, tokens
 
     @override
     def parseImpl(self, original, loc, *args, **kwargs):
         """Wrapper around ParseElementEnhance.parseImpl."""
         if logger.tracing:  # avoid the overhead of the call if not tracing
             logger.log_trace(self.wrapped_name, original, loc)
-        with logger.indent_tracing():
+        # (the same as logger.indent_tracing(), without a context manager's overhead)
+        logger.trace_ind += 1
+        try:
             reparse = False
             parse_loc = None
             while parse_loc is None:  # lets wrapper catch errors to trigger a reparse
-                with self.wrapper(original, loc, self, **(dict(reparse=True) if reparse else {})):
-                    with self.wrapped_context():
-                        parse_loc, tokens = super(Wrap, self).parseImpl(original, loc, *args, **kwargs)
-                        if self.greedy:
-                            if logger.tracing and not final_evaluate_tokens.enabled:
-                                logger.log_tag("cached_parse invalidated by", self)
-                            tokens = ParseResults(evaluate_tokens(tokens))
+                with (self.wrapper(original, loc, self, reparse=True) if reparse else self.wrapper(original, loc, self)):
+                    parse_loc, tokens = self.parse_wrapped(original, loc, args, kwargs)
                 if reparse and parse_loc is None:
                     raise CoconutInternalException("illegal double reparse in", self)
                 reparse = True
+        finally:
+            logger.trace_ind -= 1
         if logger.tracing:  # avoid the overhead of the call if not tracing
             logger.log_trace(self.wrapped_name, original, loc, tokens)
         return parse_loc, tokens
@@ -1607,7 +1616,7 @@ def manage(item, manager, include_in_packrat_context, greedy=True, packrat_nesti
 
     include_in_packrat_context should be True if the manager changes whether a parse can succeed and False otherwise.
     packrat_nesting_group should be given if what a parse inside produces depends on all the managers in that group
-    that it's inside of (see Wrap.wrapped_context).
+    that it's inside of (see Wrap.parse_wrapped).
     """
     return Wrap(item, manager, include_in_packrat_context=include_in_packrat_context, greedy=greedy, packrat_nesting_group=packrat_nesting_group)
 
@@ -1692,6 +1701,55 @@ def are_alternatives(first_alternatives, second_alternatives):
     return False
 
 
+class NoopContext(object):
+    """A context manager that does nothing (and, unlike noop_ctx(), can be reused)."""
+    __slots__ = ()
+
+    def __enter__(self):
+        pass
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        pass
+
+
+noop_context = NoopContext()
+
+
+class DisableInsideItemManager(object):
+    """The manager of the items of disable_inside, which counts how many of them parsing is inside of.
+
+    (These managers are classes, rather than generator-based context managers, since they're
+    used for some very commonly parsed items, like implicit function calls.)"""
+    __slots__ = ("level",)
+
+    def __init__(self):
+        self.level = 0  # number of wrapped items deep we are
+
+    def __call__(self, original, loc, wrap):
+        return self
+
+    def __enter__(self):
+        self.level += 1
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.level -= 1
+
+
+class DisableInsideElemManager(object):
+    """The manager of the elems of disable_inside, which stops them from matching inside of its items
+    (or, if invert, outside of them)."""
+    __slots__ = ("item_manager", "invert")
+
+    def __init__(self, item_manager, invert):
+        self.item_manager = item_manager
+        self.invert = invert
+
+    def __call__(self, original, loc, wrap):
+        if (self.item_manager.level > 0) is self.invert:
+            return noop_context
+        raise ParseException(original, loc, wrap.errmsg, wrap)
+
+
 def disable_inside(item, *elems, **kwargs):
     """Prevent elems from matching inside of item (or inside of any of the items, if item is a tuple).
 
@@ -1700,26 +1758,11 @@ def disable_inside(item, *elems, **kwargs):
     _invert = kwargs.pop("_invert", False)
     internal_assert(not kwargs, "excess keyword arguments passed to disable_inside", kwargs)
 
-    level = [0]  # number of wrapped items deep we are; in a list to allow modification
-
-    @contextmanager
-    def manage_item(original, loc, self):
-        level[0] += 1
-        try:
-            yield
-        finally:
-            level[0] -= 1
-
+    manage_item = DisableInsideItemManager()
     for each_item in (item if isinstance(item, tuple) else (item,)):
         yield Wrap(each_item, manage_item, include_in_packrat_context=True)
 
-    @contextmanager
-    def manage_elem(original, loc, self):
-        if level[0] == 0 if not _invert else level[0] > 0:
-            yield
-        else:
-            raise ParseException(original, loc, self.errmsg, self)
-
+    manage_elem = DisableInsideElemManager(manage_item, _invert)
     for elem in elems:
         yield Wrap(elem, manage_elem)
 
