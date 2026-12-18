@@ -11,10 +11,19 @@ const ready = (async () => {
   status("Loading Python...");
   const pyodide = await loadPyodide();
   status("Installing Coconut...");
-  // Coconut's C-accelerated parser (cPyparsing) isn't available for the browser, so it uses pure-Python pyparsing 2.4.7,
+  // Coconut uses its faster parser, cPyparsing, if there's a wheel of it for this Pyodide (having its own name, it doesn't
+  //  conflict with the newer pyparsing that Pyodide's packages use), and otherwise pure-Python pyparsing 2.4.7,
   //  which has to be installed before any of Pyodide's packages pull in their own (newer) pyparsing
   await pyodide.loadPackage("micropip");
-  await pyodide.runPythonAsync('import micropip; await micropip.install("pyparsing==2.4.7")');
+  await pyodide.runPythonAsync(`
+import os, micropip
+try:
+    await micropip.install("cpyparsing")
+    import cPyparsing
+except Exception:
+    await micropip.install("pyparsing==2.4.7")
+    os.environ["COCONUT_PURE_PYTHON"] = "TRUE"
+`);
   await pyodide.loadPackage(["setuptools", "typing-extensions", "pygments", "prompt-toolkit"]);
   await pyodide.runPythonAsync('import micropip; await micropip.install("coconut", deps=False)');
   status("Preparing the compiler...");

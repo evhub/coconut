@@ -3032,9 +3032,11 @@ class TestShell(unittest.TestCase):
                 from interactive_tutorial import make_interactive_tutorial, is_example, pyodide_packages
             finally:
                 sys.path.pop(0)
-            page = make_interactive_tutorial(tutorial_text, ["pyparsing==2.4.7", "coconut"])
+            page = make_interactive_tutorial(tutorial_text, ["coconut"])
             num_examples = len([block for block in re.findall(r"```coconut\n(.*?)```", tutorial_text, re.DOTALL) if is_example(block)])
             assert page.count('<div class="example">') == num_examples, (page.count('<div class="example">'), num_examples)
+            # it uses cPyparsing where it can, and pure-Python pyparsing 2 otherwise
+            assert "cPyparsing>=" in page and "pyparsing>=2" in page, page[-5000:]
             # Pyodide's setuptools depends on Pyodide's pyparsing, which is pyparsing 3
             assert "setuptools" not in pyodide_packages, pyodide_packages
 
