@@ -2255,8 +2255,8 @@ cd' == b"abcd"
     assert lift((x, y=0) => (x, y))((.+1), y=(.*2))(3) == (4, 6)
     assert lift_apart((+))(ident, (.*2))(3, 4) == 11
     assert lift_apart((x, y=0) => (x, y))(ident, y=(.*2))(3, y=4) == (3, 8)
-    assert_raises(-> lift_apart((+))(ident, (.*2))(3), ValueError)
-    assert_raises(-> lift_apart((+))(ident, (.*2))(3, 4, 5), ValueError)
+    assert_raises(-> lift_apart((+))(ident, (.*2))(3), ValueError)  # type: ignore
+    assert_raises(-> lift_apart((+))(ident, (.*2))(3, 4, 5), ValueError)  # type: ignore
     side_effects: list[int] = []
     assert ident(2, side_effect=side_effects.append) == 2 and side_effects == [2]
     assert_raises(-> ident(1, unknown_kwarg=2), TypeError)  # type: ignore

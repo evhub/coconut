@@ -1210,12 +1210,15 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Gener
     _coconut_is_data: bool
     __match_args__ = ("result", "error")
     _coconut_data_defaults: _t.Mapping[int, None] = ...
+    # (with Expected's own type variable, so that Expected[int](...), and subclasses of Expected[int], check the result
+    #  they're given; MyPy before 2.5 also wrongly rejects a __new__ of a generic tuple class that returns the class with
+    #  a type variable of the __new__'s own)
     @_t.overload
-    def __new__(  # type: ignore[misc]
+    def __new__(
         cls,
-        result: _T,
+        result: _Tco,
         error: None = None,
-    ) -> Expected[_T]: ...
+    ) -> Expected[_Tco]: ...
     @_t.overload
     def __new__(
         cls,

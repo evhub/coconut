@@ -590,6 +590,9 @@ def expected_typing_test() -> bool:
         int_exp: Expected[int] = bad
         Expected()  # type: ignore[call-overload]
         Expected(1, ValueError())  # type: ignore[call-overload]
+        # (an Expected of a given type only takes a result of that type)
+        assert_type(Expected[float](1), Expected[float])
+        Expected[int]("a")  # type: ignore[call-overload]
         good.join()  # type: ignore[misc]
         good.expect_error(ValueError())  # type: ignore[arg-type]
         good.handle(ValueError, to_upper)  # type: ignore[arg-type]
