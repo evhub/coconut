@@ -17,6 +17,7 @@ from coconut.constants import (
     PY310,
     PYPY,
     coconut_kernel_kwargs,
+    get_bool_env_var,
 )
 from coconut.compiler import Compiler
 from coconut._pyparsing import (
@@ -47,6 +48,10 @@ from coconut.api import (
 
 
 parse_with_state = parse$(keep_internal_state=True)
+
+# the tests of Coconut's own API (test_setup_none and test_api) don't depend on how this file was compiled,
+#  so main_test.py skips them when it compiles this file in ways that can't change how they run
+SKIP_API_TESTS = get_bool_env_var("COCONUT_TEST_SKIP_API_EXTRAS", False)
 
 
 def assert_raises(c, Exc, not_Exc=None, err_has=None) -> None:
@@ -5354,9 +5359,11 @@ def test_extras() -> bool:
         assert test_xarray() is True # ..
         assert test_array_api() is True
     print(".")  # newline bc we print stuff after this
-    assert test_setup_none() is True  # ...
+    if not SKIP_API_TESTS:
+        assert test_setup_none() is True  # ...
     print(".")  # ditto
-    assert test_api() is True  # ....
+    if not SKIP_API_TESTS:
+        assert test_api() is True  # ....
     assert test_doctest() is True
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True

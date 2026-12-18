@@ -147,7 +147,6 @@ additional_dest = os.path.join(tests_dir, "dest", "additional_dest")
 
 src_cache_dir = os.path.join(src, coconut_cache_dir)
 cocotest_dir = os.path.join(src, "cocotest")
-agnostic_dir = os.path.join(cocotest_dir, "agnostic")
 
 runnable_coco = os.path.join(src, "runnable.coco")
 runnable_py = os.path.join(src, "runnable.py")
@@ -1625,26 +1624,6 @@ def using_coconut(fresh_logger=True, fresh_api=False):
         logger.copy_from(saved_logger)
 
 
-def remove_pys_in(dirpath):
-    removed_pys = 0
-    for fname in os.listdir(dirpath):
-        if fname.endswith(".py"):
-            rm_path(os.path.join(dirpath, fname))
-            removed_pys += 1
-    return removed_pys
-
-
-@contextmanager
-def using_pys_in(dirpath):
-    """Remove *.py in dirpath at start and finish."""
-    remove_pys_in(dirpath)
-    try:
-        yield
-    finally:
-        removed_pys = remove_pys_in(dirpath)
-        assert removed_pys > 0, os.listdir(dirpath)
-
-
 @contextmanager
 def using_sys_path(path, prepend=False):
     """Adds a path to sys.path."""
@@ -1814,9 +1793,13 @@ def run(
     convert_to_import=False,
     always_sys=False,
     manage_cache=True,
+    api_extras=False,
     **kwargs  # no comma for compat
 ):
-    """Compiles and runs tests."""
+    """Compiles and runs tests.
+
+    extras' tests of Coconut's own API take most of the time it takes to run, but don't depend on how
+    it was compiled, so they only run with api_extras, for the ways of running it that can affect them."""
     assert use_run_arg + run_directory < 2
 
     if manage_cache and "--no-cache" not in args:
@@ -1871,15 +1854,16 @@ def run(
                     comp_runner(agnostic_args, **kwargs)
                     run_src(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
 
-                if use_run_arg:
-                    _kwargs = kwargs.copy()
-                    _kwargs["assert_output"] = True
-                    _kwargs["check_errors"] = False
-                    _kwargs["stderr_first"] = True
-                    comp_extras(["--run"] + agnostic_args, **_kwargs)
-                else:
-                    comp_extras(agnostic_args, **kwargs)
-                    run_extras(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
+                with using_env_vars({"COCONUT_TEST_SKIP_API_EXTRAS": "TRUE"}) if not api_extras else noop_ctx():
+                    if use_run_arg:
+                        _kwargs = kwargs.copy()
+                        _kwargs["assert_output"] = True
+                        _kwargs["check_errors"] = False
+                        _kwargs["stderr_first"] = True
+                        comp_extras(["--run"] + agnostic_args, **_kwargs)
+                    else:
+                        comp_extras(agnostic_args, **kwargs)
+                        run_extras(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
 
 
 def comp_all(args=[], agnostic_target=None, **kwargs):
@@ -3794,11 +3778,37 @@ class TestShell(unittest.TestCase):
         assert runnable.success == "<success>"
 
     def test_find_packages(self):
-        with using_pys_in(agnostic_dir):
+        # (a small tree of packages rather than the test suite, which the other tests already compile)
+        proj_dir = tempfile.mkdtemp()
+        try:
+            files = {
+                os.path.join("pkg", "__init__.coco"): "from .mod import double\n",
+                os.path.join("pkg", "mod.coco"): "def double(x) = x |> (.*2)\n",
+                os.path.join("pkg", "sub", "__init__.coco"): "match def first([x] + _) = x\n",
+                os.path.join("pkg", "not_sub", "mod.coco"): "x = 1\n",
+                os.path.join("not_pkg", "inner_pkg", "__init__.coco"): "x = 1\n",
+                os.path.join("py_pkg", "__init__.py"): "x = 1\n",
+            }
+            for path, contents in files.items():
+                file_dir = os.path.join(proj_dir, os.path.dirname(path))
+                if not os.path.isdir(file_dir):
+                    os.makedirs(file_dir)
+                with univ_open(os.path.join(proj_dir, path), "w") as code_file:
+                    code_file.write(contents)
+            compiled = [os.path.join("pkg", "__init__.py"), os.path.join("pkg", "mod.py"), os.path.join("pkg", "sub", "__init__.py")]
+
             with using_coconut():
                 from coconut.api import find_packages, find_and_compile_packages
-                assert find_packages(cocotest_dir) == ["agnostic"]
-                assert find_and_compile_packages(cocotest_dir) == ["agnostic"]
+                assert find_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
+                assert find_packages(proj_dir, exclude=["pkg.sub"]) == ["pkg"]
+                assert not any(os.path.exists(os.path.join(proj_dir, path)) for path in compiled)
+                assert find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"]
+            assert all(os.path.isfile(os.path.join(proj_dir, path)) for path in compiled)
+            assert not os.path.exists(os.path.join(proj_dir, "not_pkg", "inner_pkg", "__init__.py"))
+
+            call_python(["-c", "import pkg, pkg.sub; assert pkg.double(2) == 4 and pkg.sub.first([1, 2]) == 1"], cwd=proj_dir)
+        finally:
+            shutil.rmtree(proj_dir)
 
     def test_build_meta(self):
         proj_dir = tempfile.mkdtemp()
@@ -4134,7 +4144,7 @@ class TestCompilation(unittest.TestCase):
             run_runnable(["-n", "--target", "psf"])
 
     def test_normal(self):
-        run()
+        run(api_extras=True)
 
     # (Pyright can't parse some of the newest Python's syntax, e.g. Python 3.15's unpacking in comprehensions)
     if PYRIGHT and sys.version_info[:2] < newest_python:
@@ -4172,7 +4182,7 @@ class TestCompilation(unittest.TestCase):
                     adaptive_any_of_env_var: "True",
                     reverse_any_of_env_var: "True",
                 }):
-                    run()
+                    run(api_extras=True)  # (these change how Coconut parses)
 
         def test_strict_keep_lines(self):
             run(["--strict", "--keep-lines"])
@@ -4181,7 +4191,7 @@ class TestCompilation(unittest.TestCase):
             run(["--and"])  # src and dest built by comp
 
         def test_run_arg(self):
-            run(use_run_arg=True)
+            run(use_run_arg=True, api_extras=True)  # (extras then runs in the same process as the command)
 
         def test_run_dir(self):
             run(run_directory=True)
