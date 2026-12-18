@@ -1367,9 +1367,12 @@ def suite_test_part_4() -> bool:
         assert Desc(1) == Desc(1) and Desc(1) != Desc(2) and hash(Desc(1)) == hash(Desc(1)) and Desc(1).n == 1, Desc
         assert pickle_round_trip(Desc(1)) == Desc(1) and copy.copy(Desc(1)) == Desc(1) and Desc(1) |> fmap$(.+1) == Desc(2), Desc
         assert Desc(1) matches Desc(1) and Desc(1)._replace(n=2) == Desc(2) and derive_data_methods(Desc) is Desc, Desc
-    # (cast to Any, since this deliberately passes the wrong type to check the error)
-    assert_raises(-> DescLt(1) > cast(typing.Any, 1), TypeError)
-    assert_raises(-> DescLt(1) <= cast(typing.Any, 1), TypeError)
+    # (cast to Any, since this deliberately passes the wrong type to check the error; the derived methods return
+    #  NotImplemented, which Python 2 follows by ordering the two types arbitrarily rather than raising a TypeError)
+    assert cast(typing.Any, DescLt(1)).__gt__(1) is NotImplemented and cast(typing.Any, DescLt(1)).__le__(1) is NotImplemented
+    if sys.version_info >= (3,):
+        assert_raises(-> DescLt(1) > cast(typing.Any, 1), TypeError)
+        assert_raises(-> DescLt(1) <= cast(typing.Any, 1), TypeError)
     assert DescLtGe.__ge__.__name__ == "__ge__" and DescLt.__gt__.__name__ == "__gt__" and DescLt.__gt__.__qualname__.endswith("DescLt.__gt__")
     sp = Span(3, 6)
     assert list(sp) == [3, 4, 5] and len(sp) == 3 and sp[0] == 3 and sp[-1] == 5 and list(reversed(sp)) == [5, 4, 3] and bool(sp) and not Span(3, 3)
