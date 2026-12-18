@@ -3624,7 +3624,9 @@ class Grammar(object):
         unparsed_stmt_start_ref = unsafe_simple_stmt_item
 
         anything_stmt = Forward()
-        stmt_ref = (
+        # (no statement starts at a dedent or at the end of the file, which are where every block and the file itself
+        #  try to parse one more statement, so those are checked first)
+        stmt_ref = ~(dedent | end_marker) + (
             compound_stmt
             | simple_stmt  # includes destructuring
             | cases_stmt  # must be after destructuring due to ambiguity
