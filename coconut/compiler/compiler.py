@@ -318,6 +318,7 @@ from coconut.compiler.util import (
     AssociativeFlattener,
     get_cache_items_for,
     clear_packrat_cache,
+    packrat_cache_in_use,
     add_packrat_cache_items,
     parse_elem_to_identifier,
     identifier_to_parse_elem,
@@ -3816,6 +3817,10 @@ else:
         def tail_transform(base):
             """Apply TRE or TCO to the given return statement.
             Returns (the transformed statement, or None if neither applies, whether TRE was done)."""
+            # (both only match return statements, so lines without 'return' in them, which most of a function's lines
+            #  are, don't need to be parsed, unless parsing them could change the packrat cache)
+            if "return" not in base and not packrat_cache_in_use():
+                return None, False
             if attempt_tre:
                 tre_base = self.post_transform(tre_return_grammar, base)
                 if tre_base is not None:

@@ -1237,6 +1237,13 @@ def get_pyparsing_cache():
             return {}
 
 
+def packrat_cache_in_use():
+    """Whether parsing anything now could change a packrat cache that matters: one that incremental parsing keeps
+    across parses, or one with entries from a parse that's still going on (which, on cPyparsing, any other parse
+    clears, changing where that parse's later errors and warnings end)."""
+    return ParserElement._incrementalEnabled or bool(get_pyparsing_cache())
+
+
 def should_clear_cache(force=False):
     """Determine if we should be clearing the packrat cache."""
     if force:
