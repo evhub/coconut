@@ -809,6 +809,36 @@ def parsing_context(inner_parse=None):
         yield
 
 
+@contextmanager
+def unshared_incremental_text(text, inner_parse=None):
+    """Context for parsing text that isn't a whole file (anything but inner_parse=False) without making incremental
+    parsing compare it to every other text it's parsed.
+
+    For each new text, incremental parsing finds what it has in common with every text it's parsed before, so that it
+    can reuse the cached parses of their common prefixes and suffixes, and keeps that list for as long as the cache
+    lasts. Coconut also parses many small texts along the way (each line for operator definitions, f-string expressions,
+    the rest of the file from each character of an f-string, ...), so without this, the lists (and the time it takes to
+    make them) would grow with the square of how many texts a process has parsed, never shrinking even when the cache is
+    cleared (e.g. after every file the command line compiles). So these texts are only compared with themselves (so
+    parsing the same text again still reuses its cached parses), and are forgotten once they're parsed."""
+    if not ParserElement._incrementalEnabled or inner_parse is False:
+        yield
+        return
+    all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+    if text in all_prefixes_and_suffixes:
+        yield
+        return
+    furthest_locs = ParserElement._furthest_locs
+    had_furthest_loc = text in furthest_locs
+    all_prefixes_and_suffixes[text] = [(text, len(text), len(text))]
+    try:
+        yield
+    finally:
+        all_prefixes_and_suffixes.pop(text, None)
+        if not had_furthest_loc:
+            furthest_locs.pop(text, None)
+
+
 class StartOfStrGrammar(object):
     """A container object that denotes grammars that should always be parsed at the start of the string."""
     __slots__ = ("grammar", "parse_element_index", "__weakref__")
@@ -879,7 +909,7 @@ def _prep_grammar(grammar, for_scan, streamline=False, add_unpack=False):
 
 def parse(grammar, text, inner=None, eval_parse_tree=True, **kwargs):
     """Parse text using grammar."""
-    with parsing_context(inner):
+    with parsing_context(inner), unshared_incremental_text(text, inner):
         result = prep_grammar(grammar, for_scan=False).parseString(text, **kwargs)
         if eval_parse_tree:
             result = unpack(result)
@@ -892,7 +922,7 @@ def all_matches(grammar, text, inner=None, eval_parse_tree=True):
     if CPYPARSING and isinstance(grammar, StartOfStrGrammar):
         grammar = grammar.grammar
         kwargs["maxStartLoc"] = 0
-    with parsing_context(inner):
+    with parsing_context(inner), unshared_incremental_text(text, inner):
         for tokens, start, stop in prep_grammar(grammar, for_scan=True).scanString(text, **kwargs):
             if eval_parse_tree:
                 tokens = unpack(tokens)
@@ -1051,7 +1081,7 @@ def transform(grammar, text, inner=None):
     if CPYPARSING and isinstance(grammar, StartOfStrGrammar):
         grammar = grammar.grammar
         kwargs["maxStartLoc"] = 0
-    with parsing_context(inner):
+    with parsing_context(inner), unshared_incremental_text(text, inner):
         result = prep_grammar(grammar, add_unpack=True, for_scan=True).transformString(text, **kwargs)
         if result == text:
             result = None
