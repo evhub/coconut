@@ -370,6 +370,10 @@ comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
 type_ignore_comment_regex = re.compile(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
 name_regex = re.compile(r"[^\W\d]\w*", re.U)
+# where names starting with reserved_prefix, like the temporary variables (see get_temp_var), might be: from reserved_prefix
+#  to the end of the name it's in, wherever it is, since a temporary variable can also be the start of a longer name (as in
+#  '__coconut_none_coalesce_0__') or come right after an escape in a string of code (as in '\n_coconut_match_temp_0 = 1')
+reserved_name_regex = re.compile(reserved_prefix + r"\w*", re.U)
 # a call of a name (for finding calls that are piped into)
 pipe_into_call_start_regex = re.compile(r"([^\W\d]\w*)[ \t]*\(", re.U)
 # the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
@@ -378,6 +382,15 @@ backward_pipe_start_regex = re.compile("<\\*{0,2}\\??\\||\u21a4")
 # the end or start of a function composition operator (.., ..>, <.., ..*>, <*?.., ..., or a unicode one like ∘ or ∘>)
 compose_op_end_regex = re.compile("(?:(?<!\\.)\\.\\.(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\\.\\.|\u2218(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\u2218)\\Z")
 compose_op_start_regex = re.compile("\\.\\.(?!\\.)|<\\*{0,2}\\??(?:\\.\\.|\u2218)|\u2218")
+
+
+def reserved_name_parts(found):
+    """Get the parts of a match of reserved_name_regex that could be a name: those that end where it ends or where an
+    underscore comes next, longest first."""
+    end = len(found)
+    while end > 0:
+        yield found[:end]
+        end = found.rfind("_", 0, end)
 
 
 def iter_strings(tokens):
@@ -735,6 +748,7 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.str_repl,
     ]
     postprocs = reformatprocs + [
+        lambda self: self.renumber_temp_vars_proc,
         lambda self: self.python_check_proc,
         lambda self: self.header_proc,
         lambda self: self.polish,
@@ -798,6 +812,13 @@ class Compiler(Grammar, CompilerSettings):
         # need to keep temp_var_counts in interpreter to avoid overwriting typevars
         if self.temp_var_counts is None or not keep_state:
             self.temp_var_counts = defaultdict(int)
+        # what temp_var_counts started at, and the base name of each temporary variable made since (see
+        #  renumber_temp_vars_proc)
+        self.temp_var_start_counts = dict(self.temp_var_counts)
+        self.temp_var_bases = {}
+        # the names starting with reserved_prefix that the code being compiled has in it (e.g. in its strings), which
+        #  temporary variables are never given
+        self.source_reserved_names = frozenset()
         # but always overwrite temp_vars_by_key since they store locs that will be invalidated
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
@@ -919,8 +940,11 @@ class Compiler(Grammar, CompilerSettings):
                 return got_name
         if self.minify:
             base_name = ""
-        var_name = reserved_prefix + "_" + base_name + "_" + str(self.temp_var_counts[base_name])
-        self.temp_var_counts[base_name] += 1
+        var_name = None
+        while var_name is None or var_name in self.source_reserved_names:
+            var_name = reserved_prefix + "_" + base_name + "_" + str(self.temp_var_counts[base_name])
+            self.temp_var_counts[base_name] += 1
+        self.temp_var_bases[var_name] = base_name
         if key is not None:
             self.temp_vars_by_key[key] = var_name
         return var_name
@@ -2765,6 +2789,11 @@ class Compiler(Grammar, CompilerSettings):
         use_cache = use_cache and codepath is not None
         with self.parsing(keep_state, codepath), self.using_file_directives(inputstring, codepath):
             self.header_source_path = get_source_path_from(codepath, destpath)
+            self.source_reserved_names = frozenset(
+                part
+                for found in reserved_name_regex.findall(inputstring)
+                for part in reserved_name_parts(found)
+            )
             if streamline:
                 self.streamline(parser, inputstring)
             # unpickling must happen after streamlining and must occur in the
@@ -5160,6 +5189,54 @@ if TYPE_CHECKING:
         if self.future_annotations:
             out = out.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
         return out
+
+    def renumber_temp_vars_proc(self, inputstring, **kwargs):
+        """Number the temporary variables (see get_temp_var) in the order that they first appear in the compiled code.
+
+        Otherwise, what they're numbered would depend on how many times the code that makes them was handled during
+        parsing, which depends on what the parsing cache had in it (e.g. compiling with --cache could number them
+        differently each time, and differently from compiling with --no-cache), rather than only on the compiled code.
+        Only names that temporary variables were given are renamed, and those never appear in the source (see
+        get_temp_var), so this can't change any of its strings or comments."""
+        # (inner code, like the expressions of f-strings, is renumbered along with the code that it's in)
+        if self.outer_ln is not None or not self.temp_var_bases:
+            return inputstring
+        temp_var_bases, self.temp_var_bases = self.temp_var_bases, {}
+
+        def temp_var_in(found):
+            """Get the temporary variable that the match of reserved_name_regex found starts with, if any."""
+            for part in reserved_name_parts(found):
+                if part in temp_var_bases:
+                    return part
+            return None
+
+        new_names = {}
+        next_nums = {}
+        for match in reserved_name_regex.finditer(inputstring):
+            name = temp_var_in(match.group())
+            if name is None or name in new_names:
+                continue
+            base_name = temp_var_bases[name]
+            num = next_nums.get(base_name, self.temp_var_start_counts.get(base_name, 0))
+            new_name = reserved_prefix + "_" + base_name + "_" + str(num)
+            while new_name in self.source_reserved_names:
+                num += 1
+                new_name = reserved_prefix + "_" + base_name + "_" + str(num)
+            new_names[name] = new_name
+            next_nums[base_name] = num + 1
+        # (so that the interpreter's next input numbers its temporary variables after the ones this one used)
+        for base_name in set(temp_var_bases.values()):
+            self.temp_var_counts[base_name] = next_nums.get(base_name, self.temp_var_start_counts.get(base_name, 0))
+        if all(old_name == new_name for old_name, new_name in new_names.items()):
+            return inputstring
+
+        def rename(match):
+            found = match.group()
+            name = temp_var_in(found)
+            if name is None:
+                return found
+            return new_names[name] + found[len(name):]
+        return reserved_name_regex.sub(rename, inputstring)
 
     def polish(self, inputstring, final_endline=True, **kwargs):
         """Does final polishing touches."""

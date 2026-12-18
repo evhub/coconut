@@ -3485,6 +3485,43 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
+    def test_cache_deterministic_output(self):
+        # compiling with the parsing cache, both the first time (which fills it) and the second time (which uses it),
+        #  should give exactly what compiling without it does, though what the cache has in it changes how many times
+        #  parsing handles the code that makes temporary variables (like the pattern-matching in the comprehension),
+        #  including where they're part of a longer name (as with ?? on Python 3.8+) or in a string of code that's
+        #  exec'd (as with copyclosure)
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "deterministic_cache.coco")
+            dest_file = os.path.join(cache_dir, "deterministic_cache.py")
+            with univ_open(src_file, "w") as f:
+                f.write(
+                    "data Box(x)\n\n"
+                    + "def unbox(b) = b.x if b matches Box(_) else None\n\n"
+                    + "def make_counter(step):\n"
+                    + "    recursive copyclosure def count(n, acc=0) = acc if n <= 0 else count(n - 1, acc + step)\n"
+                    + "    return count\n\n"
+                    + "strs = [v for v in [1, 'a', 2, 'b'] if v matches str()]\n"
+                    + "is_int = 1 matches int()\n"
+                    + "assert strs == ['a', 'b'] and is_int\n"
+                    + "assert unbox(Box(3)) == 3\n"
+                    + "assert make_counter(2)(10) == 20\n"
+                    + "assert (Box(None).x ?? unbox(Box(4))) == 4\n"
+                )
+            outputs = []
+            for extra_args in (["--no-cache"], [], []):
+                stdout, stderr, retcode = call_output(["coconut", src_file, dest_file, "--force", "--target", "sys"] + extra_args, color=False)
+                assert retcode == 0, (stdout, stderr)
+                with univ_open(dest_file, "r") as f:
+                    outputs.append(f.read())
+            assert outputs[0] == outputs[1] == outputs[2], outputs
+            # (the string of code that copyclosure execs has to use the same name for count as the code around it)
+            assert len(set(re.findall(r"_coconut_recursive_func_\d+", outputs[0]))) == 1, outputs[0]
+            call_python([dest_file])
+        finally:
+            shutil.rmtree(cache_dir)
+
     def test_use_mypy_types(self):
         # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --use-mypy-types
         #  (or its deprecated name, --no-infer-variance, or the same in a file directive or the project configuration)
