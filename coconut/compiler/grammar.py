@@ -129,6 +129,8 @@ from coconut.compiler.util import (
     tuple_str_of,
     alternatives,
     alternative,
+    strip_enclosing_parens,
+    split_at_top_level,
 )
 
 
@@ -427,8 +429,10 @@ def comp_pipe_handle(loc, tokens):
     if direction == "backwards":
         funcs.reverse()
         info_per_func.reverse()
-    func = funcs.pop(0)
-    func_infos = zip(funcs, info_per_func)
+    merged = merge_update_sections([(funcs[0], None)] + list(zip(funcs[1:], info_per_func)))
+    (func, _), func_infos = merged[0], merged[1:]
+    if not func_infos:
+        return func
     return "_coconut_base_compose(" + func + ", " + ", ".join(
         "(%s, %s, %s)" % (f, stars, none_aware) for f, (stars, none_aware) in func_infos
     ) + ")"
@@ -833,7 +837,10 @@ def compose_expr_handle(tokens):
     if len(tokens) == 1:
         return tokens[0]
     internal_assert(len(tokens) >= 1, "invalid function composition tokens", tokens)
-    return "_coconut_forward_compose(" + ", ".join(reversed(tokens)) + ")"
+    funcs = [func for func, _ in merge_update_sections([(func, (0, False)) for func in reversed(tokens)])]
+    if len(funcs) == 1:
+        return funcs[0]
+    return "_coconut_forward_compose(" + ", ".join(funcs) + ")"
 
 
 compose_expr_handle.ignore_one_token = True
@@ -921,6 +928,55 @@ def update_section_item(tokens):
 def update_section_handle(tokens):
     """Process update sections (.<path> <op> <value>)."""
     return "_coconut_updater(" + update_section_item(tokens) + ")"
+
+
+def is_parenthesized(code):
+    """Determine whether the given compiled code is a single parenthesized expression, as in (a, b) but not (a) + (b)."""
+    return code.startswith("(") and split_at_top_level(code, "", start=1, stop_at=")")[1] == len(code) - 1
+
+
+def updater_items(code):
+    """Get the code of each (path, op, value) tuple of the given compiled function, if it's exactly an update section or
+    update sections merged into one (as compiled by update_section_handle and merge_update_sections), in any number of
+    parentheses, and otherwise None (since Coconut code can't refer to _coconut_updater, only those compile to it)."""
+    code = strip_enclosing_parens(code)
+    func_start = "_coconut_updater("
+    if not code.startswith(func_start):
+        return None
+    args = code[len(func_start):]
+    # (the call has to be all of the code, as opposed to e.g. _coconut_updater(...)(x), so the parenthesis that
+    #  opens its arguments has to be the one that the code ends by closing)
+    items, end = split_at_top_level(args, ",", stop_at=")")
+    if end != len(args) - 1:
+        return None
+    items = [item.strip() for item in items]
+    if not all(is_parenthesized(item) for item in items):
+        return None
+    return items
+
+
+def merge_update_sections(funcs_and_infos):
+    """Merge each run of update sections that are composed one after another into a single update section, such that,
+    as with consecutive update sections in pipes (see Compiler.pipe_handle), (.x = 1) ..> (.y = 2) makes one copy.
+
+    Takes and returns a list of (compiled function, info) pairs, with the functions in the order they're applied,
+    where info is how a function is applied to the result of the function before it (as (stars, none_aware), as in
+    comp_pipe_handle). Since an update section's value is evaluated when it's created, and _coconut_updater applies its
+    updates in order, getting the same result as applying them one at a time, an update section only merges into the one
+    before it when it's applied to its result without stars or None-awareness (which, for the first update section of a
+    run, can be anything, as it is what the merged update section is applied with)."""
+    merged = []
+    for func, info in funcs_and_infos:
+        items = updater_items(func)
+        if items is not None and merged and merged[-1][2] is not None and info == (0, False):
+            _, prev_info, prev_items = merged[-1]
+            merged[-1] = (None, prev_info, prev_items + items)
+        else:
+            merged.append((func, info, items))
+    return [
+        (func if func is not None else "_coconut_updater(" + ", ".join(items) + ")", info)
+        for func, info, items in merged
+    ]
 
 
 def partial_arr_concat_handle(tokens):
