@@ -7900,13 +7900,13 @@ if not TYPE_CHECKING:
             ):
                 if not defines(method_name):
                     own_methods.append(method_name + " = " + method_def)
-        # (where namedtuple's fields are properties that index into it, which goes through its __getitem__, as they are
-        #  below Python 3.8 and on PyPy, whatever the target, they get ones that index into the tuple of its fields instead,
-        #  which the header works out once by trying a namedtuple; its starred field, if any, already has its own)
+        # (where namedtuple's fields are properties that go through its own __getitem__, as they do below Python 3.8 and on
+        #  PyPy, or its own __len__, as on GraalPy, whatever the target, they get ones that read the tuple of its fields
+        #  instead, which the header works out once by trying a namedtuple; its starred field, if any, already has its own)
         getter_names = field_names[:-1] if match_args_differ else field_names
         if getter_names:
             own_methods.append(
-                "if _coconut.namedtuple_fields_use_getitem: "
+                "if _coconut.namedtuple_fields_use_overrides: "
                 + "(" + ", ".join(getter_names) + ",) = _coconut.data_field_getters(" + str(len(getter_names)) + ")"
             )
         # create class

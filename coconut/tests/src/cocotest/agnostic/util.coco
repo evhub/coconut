@@ -2958,14 +2958,28 @@ class UTupleDict(dict):
         dict.__setitem__(self, key, tuple(value) if isinstance(value, list) else value)
 
 class UOrderedPair(collections.namedtuple("UOrderedPair", "lo hi")):
-    """A namedtuple whose _make, which namedtuple's _replace uses, checks that lo <= hi."""
+    """A namedtuple whose _make, which namedtuple's _replace uses on CPython, and whose __new__, which it uses on PyPy,
+    check that lo <= hi."""
     __slots__ = ()
+    def __new__(cls, lo, hi):
+        if lo > hi:
+            raise ValueError("lo > hi")
+        return super(UOrderedPair, cls).__new__(cls, lo, hi)
     @classmethod
     def _make(cls, iterable):  # type: ignore
         new = super(UOrderedPair, cls)._make(iterable)
         if new.lo > new.hi:
             raise ValueError("lo > hi")
         return new
+
+class UNewOrderedPair(collections.namedtuple("UNewOrderedPair", "lo hi")):
+    """A namedtuple whose __new__ checks that lo <= hi, which namedtuple's _replace goes through on PyPy but not on
+    CPython."""
+    __slots__ = ()
+    def __new__(cls, lo, hi):
+        if lo > hi:
+            raise ValueError("lo > hi")
+        return super(UNewOrderedPair, cls).__new__(cls, lo, hi)
 
 class UItemPair(collections.namedtuple("UItemPair", "a b")):
     """A namedtuple with a __getitem__ of its own, which getting its fields goes through where namedtuple's field

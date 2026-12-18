@@ -1554,6 +1554,11 @@ def suite_test_part_4() -> bool:
     assert_raises(-> UOrderedPair(1, 2) |> (.lo = 5) |> (.hi = 10), ValueError)
     assert_raises(-> ((.lo = 5) ..> (.hi = 10))(UOrderedPair(1, 2)), ValueError)
     assert UOrderedPair(1, 2) |> (.hi = 10) |> (.lo = 5) == UOrderedPair(5, 10) == ((.hi = 10) ..> (.lo = 5))(UOrderedPair(1, 2))
+    #  (whether namedtuple's _replace goes through __new__ depends on the Python, so updating does whatever replacing one
+    #  field at a time does)
+    one_at_a_time = safe_call(-> UNewOrderedPair(1, 2)._replace(lo=5)._replace(hi=10))
+    for updated in (safe_call(-> UNewOrderedPair(1, 2) |> (.lo = 5) |> (.hi = 10)), safe_call(-> ((.lo = 5) ..> (.hi = 10))(UNewOrderedPair(1, 2)))):
+        assert updated.result == one_at_a_time.result and type(updated.error) is type(one_at_a_time.error)
     ip = UItemPair(1, 2)
     assert ip |> (.a = 10) |> (.a *= 2) == ip._replace(a=10) |> (p -> p._replace(a=p.a * 2)) == ((.a = 10) ..> (.a *= 2))(ip)
     #  (including raising the same error, which the first update that fails raises)

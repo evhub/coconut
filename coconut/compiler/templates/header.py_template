@@ -220,11 +220,16 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         __slots__ = ()
         def __getitem__(self, index):
             return True
-    namedtuple_fields_use_getitem = namedtuple_fields_probe(False).field{COMMENT.whether_namedtuples_field_getters_index_into_it_through_its_getitem_as_below_Python_3_8_and_on_PyPy_rather_than_into_the_tuple_of_its_fields}
+        def __len__(self):
+            return 0
+    try:
+        namedtuple_fields_use_overrides = namedtuple_fields_probe(False).field is not False{COMMENT.whether_namedtuples_field_getters_go_through_its_own_getitem_as_below_Python_3_8_and_on_PyPy_or_its_own_len_as_on_GraalPy_rather_than_reading_the_tuple_of_its_fields}
+    except IndexError:
+        namedtuple_fields_use_overrides = True
     del namedtuple_fields_probe
     @staticmethod
     def data_field_getters(num_fields):
-        """The properties for the fields of a data type where namedtuple's index into it, which goes through its __getitem__, rather than into the tuple of its fields (see namedtuple_fields_use_getitem)."""
+        """The properties for the fields of a data type where namedtuple's go through its own __getitem__ or __len__ rather than reading the tuple of its fields (see namedtuple_fields_use_overrides)."""
         def field_getter(index):
             def data_field_get(self):
                 return _coconut_tuple_getitem(self, index)
@@ -1316,8 +1321,8 @@ def _coconut_field_round_trips(cls, name):
         return False
     for base in cls.__mro__:
         if name in base.__dict__:
-            if "_fields" in base.__dict__:{COMMENT.namedtuples_own_getter_unless_it_goes_through_a_getitem_other_than_tuples}
-                return not _coconut.namedtuple_fields_use_getitem or _coconut.next(b for b in cls.__mro__ if "__getitem__" in b.__dict__) is _coconut.tuple
+            if "_fields" in base.__dict__:{COMMENT.namedtuples_own_getter_unless_it_goes_through_a_getitem_or_len_other_than_tuples}
+                return not _coconut.namedtuple_fields_use_overrides or _coconut.all(_coconut.next(b for b in cls.__mro__ if method in b.__dict__) is _coconut.tuple for method in ("__getitem__", "__len__"))
             return _coconut.getattr(_coconut.getattr(base.__dict__[name], "fget", None), "__name__", None) == "data_field_get"{COMMENT.or_the_getter_that_data_types_get_where_namedtuples_go_through_getitem}
     return False
 def _coconut_update_copy(obj, new_obj, updates, items_only=False):
@@ -1341,7 +1346,7 @@ def _coconut_update_copy(obj, new_obj, updates, items_only=False):
             _coconut.setattr(new_obj, step, _coconut_update_value(_coconut.getattr(new_obj, step) if needs_old else _coconut_sentinel, step_updates))
         i = j
 def _coconut_replace_substitutes(cls):
-    """Whether cls._replace is namedtuple's or a data type's, which just substitute in new field values, using a cls._make that's also namedtuple's or a data type's."""
+    """Whether cls._replace is namedtuple's or a data type's, which just substitute in new field values, using a cls._make that's also namedtuple's or a data type's, and, if cls._replace is namedtuple's, which makes the new object by calling cls on PyPy, a cls.__new__ and cls.__init__ that are also namedtuple's."""
     for method, data_method in (("_replace", "data_fields_replace"), ("_make", "data_fields_make")):
         for base in cls.__mro__:
             if method in base.__dict__:
@@ -1349,6 +1354,11 @@ def _coconut_replace_substitutes(cls):
                     func = base.__dict__[method]
                     if _coconut.getattr(_coconut.getattr(func, "__func__", func), "__name__", None) != data_method:{COMMENT.data_types_own_replace_substitutes_too}
                         return False
+                elif method == "_replace":
+                    for constructor in ("__new__", "__init__"):
+                        owner = _coconut.next(b for b in cls.__mro__ if constructor in b.__dict__)
+                        if "_fields" not in owner.__dict__ and owner is not _coconut.tuple and owner is not _coconut.object:
+                            return False
                 break
         else:
             return False
@@ -3611,7 +3621,7 @@ def derive_data_methods(cls):
             raise _coconut.TypeError("derive_data_methods can't be applied to case data " + _coconut.repr(cls.__name__) + " as a whole; put @derive_data_methods before each of its case lines instead")
         raise _coconut.TypeError("derive_data_methods only works on data types, not " + _coconut.repr(cls) + " (for other classes, use functools.total_ordering to derive comparison methods, or inherit from collections.abc.Sequence to derive sequence methods)")
     def derive(name, method):
-        method.__name__ = name
+        method.__name__ = _coconut_py_str(name)
         method.__qualname__ = _coconut.getattr(cls, "__qualname__", cls.__name__) + "." + name
         method._coconut_is_derived = True
         _coconut.setattr(cls, name, method)
@@ -3931,7 +3941,7 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     _make = _coconut.classmethod(_coconut.data_fields_make)
     _replace = _coconut.data_fields_replace
     _asdict = _coconut.data_fields_asdict
-    if _coconut.namedtuple_fields_use_getitem:
+    if _coconut.namedtuple_fields_use_overrides:
         result, error = _coconut.data_field_getters(2)
     def __eq__(self, other):{COMMENT.an_Expected_made_by_another_copy_of_the_header_is_equal_to_ours_but_objects_of_a_subclass_are_still_only_equal_to_objects_of_that_same_subclass}
         return (self.__class__ is other.__class__ or self.__class__ is {_coconut_}Expected and _coconut_type(other).__dict__.get("_coconut_shared_as") == "Expected:1") and _coconut.tuple.__eq__(self, other)
