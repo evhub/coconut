@@ -894,6 +894,64 @@ def other_language_message(original, endpoint):
     return None
 
 
+# the header of a union up to its ':', as in 'union Shape', 'union Tree[T]', or 'union Shape from Base'
+union_header_re = re.compile(r"union[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?(?:[ \t]+from[ \t]+[^:\n]*[^:\s])?", re.U)
+
+
+def union_header_message(original, endpoint):
+    """Get the message (with where it points and its suggestion, if any) for a union whose header is wrong, as in
+    'union Shape' without its ':', 'union Shape(Base):' with its bases in parentheses (rather than after 'from'),
+    'union Shape: data Circle(r)' with a variant on the same line, or 'union:' without a name, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    full_line = original[line_start:line_end]
+    stripped_line = strip_comment(strip_line(full_line))
+    if not re.match(r"union\b", stripped_line):
+        return None
+    text_start = line_start + len(full_line) - len(strip_line(full_line))
+    block_follows = continued_on_next_line_re.match(original[line_end:]) is not None
+    header_match = union_header_re.match(stripped_line)
+    if header_match:
+        header = header_match.group(0)
+        rest = stripped_line[header_match.end():]
+        # (without ':', with the union's block after it)
+        if not rest.strip() and block_follows:
+            return (
+                "expected ':' after '" + header + "'",
+                text_start + len(header),
+                None if strwrapper in header or unwrapper in header else (header, header + ":"),
+            )
+        # (with something after its ':' on the same line, which needs to go in the union's block)
+        colon_match = re.match(r"[ \t]*:(?!=)[ \t]*(?=\S)", rest)
+        if colon_match and endpoint >= text_start + header_match.end() + colon_match.end():
+            return (
+                "a union's variants go on their own lines, in the indented block after '" + header + ":'",
+                text_start + header_match.end() + colon_match.end(),
+            )
+    # (with its bases in parentheses, as for a class, rather than after 'from')
+    bases_match = re.match(r"union[ \t]+([^\W\d]\w*(?:[ \t]*\[[^\[\]]*\])?)([ \t]*\(((?:[^()]|\([^()]*\))*)\))[ \t]*:\Z", stripped_line, re.U)
+    if bases_match and block_follows:
+        bases = bases_match.group(3).strip()
+        old = bases_match.group(1) + bases_match.group(2)
+        new = bases_match.group(1) + (" from " + bases if bases else "")
+        # (not showing what's in strings, whose text isn't in the processed line)
+        has_strings = strwrapper in old or unwrapper in old
+        if not bases:
+            message = "a union has no parentheses after its name"
+        elif has_strings:
+            message = "a union's base classes go after 'from', not in parentheses"
+        else:
+            message = "a union's base classes go after 'from', not in parentheses (as in 'union " + new + ":')"
+        return (
+            message,
+            text_start + bases_match.end(1) + len(bases_match.group(2)) - len(bases_match.group(2).lstrip(" \t")),
+            None if has_strings else (old, new),
+        )
+    # (without a name)
+    if re.match(r"union[ \t]*(?:\[[^\[\]]*\][ \t]*)?:\Z", stripped_line) and block_follows:
+        return ("expected a name after 'union'", text_start + len("union"))
+    return None
+
+
 def missing_case_data_message(original, endpoint):
     """Get the message (with where it points and its suggestion) for a 'case data' without its 'data', as in 'case
     Shape:' followed by variants like 'case Circle(r: float)', where the parser stopped at a variant, or None."""
@@ -914,9 +972,9 @@ def missing_case_data_message(original, endpoint):
     if name in reserved_vars or name in hard_keywords:
         return None
     return (
-        "expected 'data' after 'case' ('case data " + name + ":' defines a type whose variants are the 'case' lines in its block)",
-        header[0] + header_match.end(2),
-        (header_match.group(2) + name, "case data " + name),
+        "expected 'union' rather than 'case' to define a type whose variants are in its block (as in 'union " + name + ":' with a 'data Variant(fields)' line for each one)",
+        header[0] + header_match.start(2),
+        (header_match.group(2) + name, "union " + name),
     )
 
 
@@ -2258,7 +2316,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 (original[func_match.start(1):open_index + 1], func + "$("),
             )
 
-    # a 'case data' without its 'data', as in 'case Shape:' followed by 'case Circle(r: float)'
+    # a union whose header is wrong, as in 'union Shape' without its ':' or 'union Shape(Base):'
+    message_and_loc = union_header_message(original, endpoint)
+    if message_and_loc is not None:
+        return message_and_loc
+
+    # a 'case data' without its 'data', as in 'case Shape:' followed by 'case Circle(r: float)', which is a union
     message_and_loc = missing_case_data_message(original, endpoint)
     if message_and_loc is not None:
         return message_and_loc
@@ -2747,7 +2810,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 data_start = header_start + len(header_line) - len(strip_line(header_line)) + strip_line(header_line).index("data")
                 return ("expected a name after 'data'", data_start + len("data"))
 
-    # the variants of a 'case data' without its 'case', as in 'data Shape:' followed by 'case Circle(r: float)'
+    # the variants of a 'case data' without its 'case', as in 'data Shape:' followed by 'case Circle(r: float)', which is
+    #  a union
     if re.match(r"case[ \t]+[A-Za-z_]\w*[ \t]*\(", line_before):
         header = enclosing_header(original, endpoint)
         #  (or without its name, as in 'case data:')
@@ -2759,7 +2823,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         if header_match:
             header_start, header_line = header
             data_start = header_start + len(header_line) - len(strip_line(header_line))
-            return ("expected 'case' before 'data' (a sealed union of 'case' variants looks like 'case data Shape:')", data_start, ("data", "case data"))
+            return (
+                "expected 'union' rather than 'data' to define a type whose variants are in its block (as in 'union Shape:' with a 'data Variant(fields)' line for each one)",
+                data_start,
+                ("data", "union"),
+            )
 
     # a 'case def' case without its patterns, as in 'case = []' under 'case def f:'
     if re.match(r"case[ \t]*\Z", line_before) and re.match(r"(?:=(?![=>])|:(?!=))", stripped_after):
@@ -3764,13 +3832,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         return ("the last line of an assignment function ('def f(...) =') must be an expression", False)
                     break
 
-    # decorators that aren't followed by a function, class, or data type (including a 'case data' or one of its cases)
+    # decorators that aren't followed by a function, class, data type, or union (including a 'case data' or one of its
+    #  cases)
     #  (last, since, e.g., a misspelled 'def' after a decorator has a better explanation)
     #  (wherever on the line after it the parser stops, as in 'addpattern(f)' for '@addpattern(f)')
     if True:
         prev = next(previous_lines(original, endpoint), None)
         if prev is not None and strip_line(prev[1]).startswith("@") and not re.match(
-            r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def\b|class\b|(?:(?:match|case)[ \t]+)?data\b)",
+            r"(?:@|(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def\b|class\b|(?:(?:match|case)[ \t]+)?data\b|union\b)",
             strip_line(full_line) if line_end > endpoint else "",
         ):
             prev_start, prev_line = prev
@@ -3820,7 +3889,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             )
         if "|" in top_level_text(value):
             return (
-                "for a data type with several variants, use 'case data " + data_name + ":' with a 'case Variant(fields)' line for each one, instead of 'data " + data_name + " = ... | ...'",
+                "for a data type with several variants, use 'union " + data_name + ":' with a 'data Variant(fields)' line for each one, instead of 'data " + data_name + " = ... | ...'",
                 line_loc_of(original, endpoint),
             )
         return ("a data type's fields go in parentheses after its name, as in 'data " + data_name + "(x, y)'", line_loc_of(original, endpoint))
