@@ -2441,6 +2441,112 @@ def deprecated_syntax_fixes(tokens):
         if clauses and all(tokens[c].kind == NAME and tokens[c].text == "match" for c in clauses):
             fixes.append([(first, None, "match")] + [(c, None, "case") for c in clauses])
 
+    fixes += match_expr_fixes(tokens, lines)
+    return fixes
+
+
+def top_level_index(tokens, start, end, kind, text=None):
+    """Get the index of the first token in tokens[start:end + 1] of the given kind (and text) outside of any brackets
+    opened in that range, or None."""
+    depth = 0
+    for i in range(start, end + 1):
+        tok = tokens[i]
+        if tok.kind == OPEN:
+            depth += 1
+        elif tok.kind == CLOSE:
+            depth -= 1
+        elif depth == 0 and tok.kind == kind and (text is None or tok.text == text):
+            return i
+    return None
+
+
+def block_children(lines, k):
+    """Get the logical lines (see logical_lines) at the indentation of the first one in the block of lines[k]."""
+    indent = lines[k][0]
+    children = []
+    child_indent = None
+    for child in lines[k + 1:]:
+        if len(child[0]) <= len(indent):
+            break
+        if child_indent is None:
+            child_indent = child[0]
+        if child[0] == child_indent:
+            children.append(child)
+    return children
+
+
+def is_match_expr_header(tokens, lines, k):
+    """Whether the logical line lines[k] of tokens (see logical_lines) is the first line of a match expression: a
+    'match <value>:' after the '=' of an assignment (including of an assignment function, as in 'def f(x) = match x:')
+    or after a 'return', or a 'match <value>:' block that's the last thing in the block of an assignment function (or of a
+    'case def' case with an '='), with 'case's in its block."""
+    indent, first, last = lines[k]
+    if tokens[last].kind != COLON:
+        return False
+    # (the 'match' after an '=' or a 'return', which, as in 'match def f(x) = match x:', isn't always the first one)
+    depth = 0
+    assigned = False
+    for i in range(first + 1, last):
+        tok = tokens[i]
+        if tok.kind == OPEN:
+            depth += 1
+        elif tok.kind == CLOSE:
+            depth -= 1
+        elif depth == 0 and tok.kind == NAME and tok.text == "match":
+            before = tokens[i - 1]
+            if before.kind == OP and before.text == "=" or before.kind == KEYWORD and before.text == "return" and i - 1 == first:
+                assigned = True
+                break
+    if not assigned:
+        if not (tokens[first].kind == NAME and tokens[first].text == "match"):
+            return False
+        # (not 'match def f(...):' and the like, whose blocks are normal blocks)
+        if first < last and tokens[first + 1].kind in (KEYWORD, NAME) and tokens[first + 1].text in (
+            "def", "addpattern", "yield", "copyclosure", "recursive", "data", "class", "async",
+        ):
+            return False
+        # (the last thing in the block it's in, which has to be that of an assignment function)
+        parent = None
+        for parent_k in range(k - 1, -1, -1):
+            if len(lines[parent_k][0]) < len(indent):
+                parent = lines[parent_k]
+                break
+        if parent is None:
+            return False
+        _, parent_first, parent_last = parent
+        if not (tokens[parent_last].kind == OP and tokens[parent_last].text == "="):
+            return False
+        if not (
+            top_level_index(tokens, parent_first, parent_last, KEYWORD, "def") is not None
+            or tokens[parent_first].kind == NAME and tokens[parent_first].text == "case"
+            and parent_first < parent_last and tokens[parent_first + 1].kind == OPEN
+        ):
+            return False
+        for after_indent, _, _ in lines[k + 1:]:
+            if len(after_indent) <= len(indent):
+                if after_indent == indent:
+                    return False
+                break
+    children = block_children(lines, k)
+    return bool(children) and tokens[children[0][1]].kind == NAME and tokens[children[0][1]].text == "case"
+
+
+def match_expr_fixes(tokens, lines):
+    """Find the deprecated cases and else of match expressions in tokens, 'case <pattern>: <result>' and 'else: <result>'
+    (with a result on the same line or a block that ends with one), and rewrite each as 'case <pattern> = <result>' or
+    'case _ = <result>'. The cases of match statements, which are valid Python, are left as they are."""
+    fixes = []
+    for k in range(len(lines)):
+        if not is_match_expr_header(tokens, lines, k):
+            continue
+        for _, child_first, child_last in block_children(lines, k):
+            tok = tokens[child_first]
+            if tok.kind == NAME and tok.text == "case":
+                colon = top_level_index(tokens, child_first + 1, child_last, COLON)
+                if colon is not None:
+                    fixes.append([(colon, " ", "=")])
+            elif tok.kind == KEYWORD and tok.text == "else" and child_first < child_last and tokens[child_first + 1].kind == COLON:
+                fixes.append([(child_first, None, "case _"), (child_first + 1, " ", "=")])
     return fixes
 
 

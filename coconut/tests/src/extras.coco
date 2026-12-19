@@ -5487,6 +5487,20 @@ def test_formatter() -> bool:
         ("case x:\n    match 1:\n        y = 1\nelse:\n    y = 3\n", "match x:\n    case 1:\n        y = 1\nelse:\n    y = 3\n"),
         ("match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n", "match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n"),
         ("match x is int in y: pass\n", "match x is int in y: pass\n"),
+        # (the cases of a match expression get '=' rather than ':', and its else becomes a final 'case _ =', with either
+        #  kind of body, keeping comments where they were)
+        ("x = match y:\n    case 1: 2  # one\n    case [a] if a:  # block\n        b = a\n        b\n    else: 3\n", "x = match y:\n    case 1 = 2  # one\n    case [a] if a =  # block\n        b = a\n        b\n    case _ = 3\n"),
+        ('def f(x) =\n    """Doc."""\n    match x:\n        case {"a": b}: b\n        else :\n            0\n', 'def f(x) =\n    """Doc."""\n    match x:\n        case {"a": b} = b\n        case _ =\n            0\n'),
+        ("def f(x):\n    return match x:\n        case 1: 2\n        case _ = 3\n", "def f(x):\n    return match x:\n        case 1 = 2\n        case _ = 3\n"),
+        ("case def f:\n    case(x) = match x:\n        case 1: 2\n        case _: 3\n", "case def f:\n    case(x) = match x:\n        case 1 = 2\n        case _ = 3\n"),
+        ("match def f(x) = match x:\n    case 1: 2\n    case _: 3\n", "match def f(x) = match x:\n    case 1 = 2\n    case _ = 3\n"),
+        #  (but not in a match statement, where 'case <pattern>: <expr>' is valid Python, even at the end of an assignment
+        #  function's block, if it isn't the last thing in it)
+        ("match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n", "match x:\n    case 1: print(1)\n    case _: pass\nelse:\n    pass\n"),
+        ("def f(x):\n    match x:\n        case 1: 2\n", "def f(x):\n    match x:\n        case 1: 2\n"),
+        ("def f(x) =\n    match x:\n        case 1: print(1)\n    x\n", "def f(x) =\n    match x:\n        case 1: print(1)\n    x\n"),
+        #  (nor in a # fmt: off region)
+        ("# fmt: off\nx = match y:\n    case 1:  2\n# fmt: on\n", "# fmt: off\nx = match y:\n    case 1:  2\n# fmt: on\n"),
         # (a case data is rewritten as a union: its variants with 'data' rather than 'case', and its other statements
         #  in a with: block at the end, keeping its docstring, comments, and decorators where they were)
         ("case data Opt[T] from object:\n    case Some(x: T)\n    case Nada()\n", "union Opt[T] from object:\n    data Some(x: T)\n    data Nada()\n"),
@@ -5577,6 +5591,7 @@ def test_formatter() -> bool:
         (range_code, [(1, 7)], format_code(range_code)),
         #  (deprecated syntax is only replaced in the statements being formatted)
         ("a=f{}\nb=f{}\n", [(2, 2)], "a=f{}\nb = fs{}\n"),
+        ("x = match y:\n    case 1: 2\n    case _: 3\n", [(2, 2)], "x = match y:\n    case 1 = 2\n    case _: 3\n"),
         #  (# fmt: off regions are still left as they are)
         ("x=1\n# fmt: off\ny  =  2\n# fmt: on\nz=3\n", [(2, 5)], "x=1\n# fmt: off\ny  =  2\n# fmt: on\nz = 3\n"),
         #  (a statement with a multi-line string)
