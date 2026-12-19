@@ -605,6 +605,38 @@ case def int_missing:  # PURE
     type(x: str) -> int
     case(int(n)) = n
 
+# (in the methods of a union's with: block, self is the union, including in the type signatures of typed case defs)
+union Polygon:
+    data Tri(base: float, height: float)
+    data Quad(w: float, h: float)
+    with:
+        case def poly_area_complete:
+            type(self) -> float
+            case(Tri(b, h)) = b * h / 2
+            case(Quad(w, h)) = w * h
+
+        case def poly_area_missing:  # ERR
+            type(self) -> float
+            case(Quad(w, h)) = w * h
+
+        case def poly_scaled_complete:
+            type(self: Polygon, k: float) -> float
+            type(self, k: float, extra: float) -> float
+            case(Tri(b, h), k) = k * b * h / 2
+            case(Quad(w, h), k) = k * w * h
+            case(p, k, extra) = p.poly_scaled_complete(k) + extra
+
+        case def poly_scaled_missing:  # ERR
+            type(self, k: float) -> float
+            case(Tri(b, h), k) = k * b * h / 2
+
+        case def poly_untyped:
+            case(Tri(b, h)) = b * h
+
+        def poly_sides(self) -> int = match self:
+            case Tri(_, _) = 3
+            case Quad(_, _) = 4
+
 def area_expr_missing(shape: Shape) -> float = match shape:  # ERR
     case Circle(r) = r
 

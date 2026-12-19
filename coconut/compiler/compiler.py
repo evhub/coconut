@@ -7503,7 +7503,8 @@ if not TYPE_CHECKING:
 
     def annotate_union_self(self, code, self_type):
         """Annotate the self parameter of the methods in the given code from the with: block of a union with self_type,
-        the union (for methods whose self parameter is just a name, which isn't static or class methods)."""
+        the union (for methods that aren't static or class methods, whose self parameter is just a name or already
+        annotated as the union; see annotate_union_self_param), including in the type signatures of typed case defs."""
         out = []
         for raw_line in literal_lines(code, True):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
@@ -7511,47 +7512,140 @@ if not TYPE_CHECKING:
             if func_ref_match:
                 func_data = self.get_ref("func", func_ref_match.group(1))
                 decorators, funcdef = func_data[2:4]
-                param_match = self.plain_first_param_regex.match(funcdef)
+                new_funcdef = funcdef
                 if (
-                    param_match
-                    # (which are implicitly static or class methods)
-                    and param_match.group(1) not in ("__new__", "__init_subclass__", "__class_getitem__")
-                    and not self.method_kind_decorator_regex.search(decorators)
+                    not self.method_kind_decorator_regex.search(decorators)
                     # (MyPy reports the annotation where the parameter is, which below 3 is on a line with its type
                     #  comment, after which MyPy doesn't see an ignore comment)
                     and (self.target.startswith("3") or not self.use_mypy_types)
                 ):
-                    # (type checkers report annotating self with a type that isn't a supertype of the class it's in,
-                    #  which the union isn't for them, since they see it as the Union of the variants, where the
-                    #  parameter is, but still use the annotation)
-                    param_start, param_end = param_match.span(2)
-                    if self.target.startswith("3"):
-                        funcdef = funcdef[:param_start] + self.typedef_handle([param_match.group(2), self_type, ""]) + funcdef[param_end:]
-                        funcdef = self.add_comment_to_first_line(
-                            funcdef,
-                            " type: ignore[misc]" if self.use_mypy_types else " pyright: ignore[reportGeneralTypeIssues]",
-                        )
+                    case_def_match = self.case_def_prefix_regex.match(funcdef)
+                    if case_def_match:
+                        # the definition of a typed case def takes anything, and type checkers see its self parameter
+                        #  only in its type signatures and in the checks that its cases handle what those say they do
+                        #  (see base_case_funcdef_handle), which only type checkers see, so those get the annotation
+                        type_param_code, all_type_defs, check_defs = self.get_ref("case_def", case_def_match.group(2))
+                        name_match = self.def_name_regex.match(all_type_defs[0]) if all_type_defs else None
+                        # (which are implicitly static or class methods)
+                        if name_match and name_match.group(1) not in implicit_cls_methods:
+                            new_funcdef = (
+                                funcdef[:case_def_match.start(2)]
+                                + self.add_ref("case_def", (
+                                    type_param_code,
+                                    [self.annotate_union_self_param(type_def, self_type) for type_def in all_type_defs],
+                                    [self.annotate_union_self_param(check_def, self_type) for check_def in check_defs],
+                                ))
+                                + funcdef[case_def_match.end(2):]
+                            )
                     else:
-                        # (as in typedef_handle, the parameter, with the comma after it if there is one, goes on its own
-                        #  line with its type comment, after which the ignore comment goes)
-                        comma_match = self.leading_comma_regex.match(funcdef, param_end)
-                        if comma_match:
-                            param_end = comma_match.end()
-                        funcdef = (
-                            funcdef[:param_start]
-                            + non_syntactic_newline
-                            + funcdef[param_start:param_end]
-                            + self.wrap_comment(" type: " + self_type + "  # pyright: ignore[reportGeneralTypeIssues]")
-                            + non_syntactic_newline
-                            + funcdef[param_end:]
-                        )
+                        name_match = self.def_name_regex.match(funcdef)
+                        # (which are implicitly static or class methods)
+                        if name_match and name_match.group(1) not in implicit_cls_methods:
+                            new_funcdef = self.annotate_union_self_param(funcdef, self_type)
+                if new_funcdef != funcdef:
                     line = (
                         funcwrapper
-                        + self.add_ref("func", func_data[:3] + (funcdef,) + func_data[4:])
+                        + self.add_ref("func", func_data[:3] + (new_funcdef,) + func_data[4:])
                         + line[func_ref_match.end():]
                     )
             out += [bef_ind, line, aft_ind]
         return "".join(out)
+
+    def annotate_union_self_param(self, funcdef, self_type):
+        """Annotate the first parameter of the function definition funcdef with self_type, the union whose with: block it's
+        in, if it's just a name (see plain_first_param_regex) or already annotated with self_type, ignoring type checkers'
+        error that it isn't a supertype of the class that it's in."""
+        funcdef = self.strip_union_self_annotation(funcdef, self_type)
+        param_match = self.plain_first_param_regex.match(funcdef)
+        if not param_match:
+            return funcdef
+        # (type checkers report annotating self with a type that isn't a supertype of the class it's in,
+        #  which a union isn't for them, since they see it as the Union of the variants, where the
+        #  parameter is, but still use the annotation)
+        param_start, param_end = param_match.span(2)
+        if self.target.startswith("3"):
+            funcdef = funcdef[:param_start] + self.typedef_handle([param_match.group(2), self_type, ""]) + funcdef[param_end:]
+            return self.add_comment_to_first_line(
+                funcdef,
+                " type: ignore[misc]" if self.use_mypy_types else " pyright: ignore[reportGeneralTypeIssues]",
+            )
+        # (as in typedef_handle, the parameter, with the comma after it if there is one, goes on its own
+        #  line with its type comment, after which the ignore comment goes)
+        comma_match = self.leading_comma_regex.match(funcdef, param_end)
+        if comma_match:
+            param_end = comma_match.end()
+        return (
+            funcdef[:param_start]
+            + non_syntactic_newline
+            + funcdef[param_start:param_end]
+            + self.wrap_comment(" type: " + self_type + "  # pyright: ignore[reportGeneralTypeIssues]")
+            + non_syntactic_newline
+            + funcdef[param_end:]
+        )
+
+    def strip_union_self_annotation(self, funcdef, self_type):
+        """Remove the annotation of the first parameter of the function definition funcdef if it's exactly self_type, the
+        union whose with: block it's in, so that annotate_union_self_param annotates it the same way as when it has none."""
+        param_match = self.first_param_regex.match(funcdef)
+        if not param_match:
+            return funcdef
+        name_end = param_match.end()
+        if self.target.startswith("3"):
+            colon_match = self.annotation_colon_regex.match(funcdef, name_end)
+            if not colon_match:
+                return funcdef
+            annotation_start = colon_match.end()
+            # (below 3.7, the annotation is wrapped in a string, which is the replacement of a marker; see wrap_typedef)
+            marker_match = self.comma_then_marker_regex.match(funcdef, annotation_start)
+            replacement = None
+            if marker_match and not marker_match.group(1):
+                replacement = self.add_code_before_replacements.get(marker_match.group(2))
+            if replacement is not None:
+                if not (replacement.startswith(strwrapper) and replacement.endswith(unwrapper)):
+                    return funcdef
+                reftype, data = self.get_ref(None, replacement[len(strwrapper):-len(unwrapper)])
+                if reftype != "str":
+                    return funcdef
+                annotation = data[0]
+                annotation_end = marker_match.end()
+            else:
+                annotation_end = annotation_start
+                depth = 0
+                while annotation_end < len(funcdef) and (depth or funcdef[annotation_end] not in ",)="):
+                    c = funcdef[annotation_end]
+                    if c in "\n" + non_syntactic_newline:
+                        return funcdef
+                    elif c in "([{":
+                        depth += 1
+                    elif c in ")]}":
+                        depth -= 1
+                    annotation_end += 1
+                annotation = funcdef[annotation_start:annotation_end]
+            if annotation_end >= len(funcdef) or funcdef[annotation_end] not in ",)":
+                return funcdef
+            stripped = funcdef[:name_end] + funcdef[annotation_end:]
+        else:
+            # (the annotation is a type comment on the parameter's own line, which is the replacement of a marker; see typedef_handle)
+            marker_match = self.comma_then_marker_regex.match(funcdef, name_end)
+            if not marker_match:
+                return funcdef
+            replacement = self.add_code_before_replacements.get(marker_match.group(2))
+            comment_end = unwrapper + non_syntactic_newline
+            if replacement is None or not (replacement.startswith("#") and replacement.endswith(comment_end)):
+                return funcdef
+            reftype, comment = self.get_ref(None, replacement[1:-len(comment_end)])
+            if reftype != "comment" or not comment.startswith(" type:"):
+                return funcdef
+            annotation = assert_remove_prefix(comment, " type:")
+            stripped = (
+                funcdef[:param_match.start(2)].rstrip(non_syntactic_newline)
+                + param_match.group(2)
+                + (marker_match.group(1) or "")
+                + funcdef[marker_match.end():]
+            )
+        if "".join(annotation.split()) != "".join(self_type.split()):
+            return funcdef
+        return stripped
 
     def datadef_handle(self, original, loc, tokens):
         """Process data blocks."""

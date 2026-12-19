@@ -3070,6 +3070,24 @@ line 6''')
     assert 'class A(_coconut_union_E, _coconut.collections.namedtuple("A", (\'x\',)), _coconut.union_variant, Mixin, _coconut_union_from_E_1' in shared_methods_out, shared_methods_out
     # (type checkers see self in the methods of the with: block as the union, so that they can match it exhaustively)
     assert "    def __add__(self: E, other):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in shared_methods_out, shared_methods_out
+    # (including in the type signatures of a typed case def, which itself takes anything, and in the checks that its
+    #  cases handle every variant, and if self is annotated as the union already, which then gets the same ignore comment,
+    #  on any target)
+    case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
+    case_def_method_out = parse(case_def_method, "lenient")
+    assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
+    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A):\n" in case_def_method_out, case_def_method_out
+    assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
+    assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out
+    setup(line_numbers=False, target="3.5")
+    assert "    def g(self: 'E'):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse(case_def_method, "lenient")
+    setup(line_numbers=False)
+    universal_case_def_method_out = parse(case_def_method, "lenient")
+    assert "        def _coconut_case_def_exhaustiveness_check_0_0(\n            self,  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n\n            n  # type: int\n" in universal_case_def_method_out, universal_case_def_method_out
+    assert "    def g(\n        self  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n        ):\n" in universal_case_def_method_out, universal_case_def_method_out
+    setup(line_numbers=False, target="3.12")
+    assert "    def h[T](self: E, x: T) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A(x)\n    with:\n        def h[T](self, x: T) -> T = x\n", "lenient")
+    setup(line_numbers=False, target="3.8")
     assert 'namedtuple("A", ()), _coconut.union_variant):' in parse("union E from object:\n    data A()\n", "lenient")
     shared_new_out = parse("union E:\n    data A(x=1)\n    data B(*xs)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n        def __repr__(self) = 'E'\n        def _replace(self, **kwds) = self\n", "lenient")
     assert shared_new_out.count("    del __new__\n") == 1 and "def __new__(cls, *xs)" not in shared_new_out, shared_new_out

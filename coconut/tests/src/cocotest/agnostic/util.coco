@@ -2371,6 +2371,37 @@ union Shape:
                 case Rect(w, h):
                     return Rect(w * k, h * k)
 
+        # (as they do in the type signatures of a typed case def, whose cases then handle every variant, and in methods
+        #  with type parameters, or that annotate self as a Shape themselves)
+        case def sides:
+            type(self) -> int
+            case(Circle(_)) = 0
+            case(Square(_)) = 4
+            case(Rect(_, _)) = 4
+
+        case def stretched:
+            type(self: Shape, k: float) -> Shape
+            case(Circle(r), k) = Circle(r * k)
+            case(Square(s), k) = Rect(s * k, s)
+            case(Rect(w, h), k) = Rect(w * k, h)
+
+        case def describe:
+            type(self) -> str
+            type(self, short: bool) -> str
+            case(Circle(_)) = "circle"
+            case(Square(_) | Rect(_, _)) = "polygon"
+            case(Circle(_), True) = "c"
+            case(Circle(_), False) = "circle"
+            case(Square(_) | Rect(_, _), _) = "polygon"
+
+        case def is_round:
+            case(Circle(_)) = True
+            case(_) = False
+
+        def paired_with[T](self, x: T) -> (Shape; T) = (self, x)
+
+        def area(self: Shape) -> float = shape_area(self)
+
 def shape_area(shape: Shape) -> float:
     match shape:
         case Circle(r):

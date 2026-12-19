@@ -3871,9 +3871,20 @@ class Grammar(object):
         classmethod_decorator_regex = compile_regex(r"^[^\S\n]*@[^\S\n]*classmethod\b(?![.(])", options=re.M)
         func_ref_regex = compile_regex(re.escape(funcwrapper) + r"([0-9]+)")
         leading_comma_regex = compile_regex(r"[^\S\n]*,")
-        # a function definition's first line up to its first parameter, if that's just a name (without an annotation
-        #  or a default) and comes on the same line (see Compiler.annotate_union_self)
-        plain_first_param_regex = compile_regex(r"[^\S\n]*(?:async[^\S\n]+)?def[^\S\n]+(\w+)[^\S\n]*\([^\S\n]*(\w+)(?=[^\S\n]*[,)])")
+        # a function definition's first line up to its name (or the first name in a dotted name)
+        def_name_regex = compile_regex(r"[^\S\n]*(?:async[^\S\n]+)?def[^\S\n]+(\w+)")
+        # a function definition's first line up to the name of its first parameter, if that comes on the same line,
+        #  after any type parameters (see Compiler.annotate_union_self)
+        first_param_regex = compile_regex(def_name_regex.pattern + r"[^\S\n]*(?:\[[^\n]*?\][^\S\n]*)?\([^\S\n]*(\w+)")
+        # (if that parameter is just a name, without an annotation or a default)
+        plain_first_param_regex = compile_regex(first_param_regex.pattern + r"(?=[^\S\n]*[,)])")
+        annotation_colon_regex = compile_regex(r"[^\S\n]*:[^\S\n]*")
+        # a name with the spaces that add_code_before markers have around them (see Compiler.add_code_before_marker_with_replacement),
+        #  after a comma if there is one
+        comma_then_marker_regex = compile_regex(r"([^\S\n]*,)?[ ]*(\w+)[ ]*")
+        # the keywords before a typed case def's function definition (see Compiler.base_case_funcdef_handle), with the
+        #  reference to its type signatures and exhaustiveness checks
+        case_def_prefix_regex = compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))
         assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
         ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
         ln_number_regex = ln_number_regex
