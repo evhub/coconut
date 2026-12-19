@@ -95,9 +95,9 @@
     <div class="playground-panes">
       <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
 # Edit me, then press Run (or Ctrl+Enter)!
-case data Shape:
-    case Circle(radius: float)
-    case Rect(width: float, height: float)
+union Shape:
+    data Circle(radius: float)
+    data Rect(width: float, height: float)
 
 def area(shape: Shape) -> float = match shape:
     case Circle(r): 3.14159 * r ** 2
@@ -119,10 +119,8 @@ shapes |> map$(area) |> sorted |> print
     <div class="card">
       <h3>Type checking</h3>
       <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>match</code>:</p>
-      <pre class="output">shapes.coco:5: error: Argument of type
-"UnhandledCaseDataVariants[Rect]" cannot be
-assigned to parameter "leftover" of type
-"ExhaustiveMatch"</pre>
+      <pre class="output">shapes.coco:5: error: not every union
+variant is handled (unhandled: Rect)</pre>
     </div>
     <div class="card">
       <h3>Editors</h3>

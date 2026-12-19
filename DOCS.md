@@ -488,6 +488,7 @@ The style issues which will cause `--strict` to throw an error are:
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
 - `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement)
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/))
+- [`case data`](#case-data-deprecated), which will be removed in Coconut v4 (use [`union`](#union) instead, which `coconut --format` rewrites it to)
 
 Note that many of the above style issues will still show a warning if `--strict` is not present.
 
@@ -665,7 +666,7 @@ and puts `[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]` after the code in the rendered docu
 
 Coconut supports static type checking, including precise types for all of Coconut's built-ins, with either [Pyright](https://github.com/microsoft/pyright) (the recommended type checker, and the one Coconut itself is tested against first) or [MyPy](http://mypy-lang.org/). To use them, install `coconut[pyright]` or `coconut[mypy]` (or both), then pass `--pyright` or `--mypy`.
 
-With either, Coconut also rewrites the type checker's errors to talk about your Coconut code rather than the code it compiles to: for example, the type of `(.+1)` is shown as `(. + int)`, that of `(a=1, b="x")` as `(a: int, b: str)`, and that of `add$(?, 1)` as `partial[int]`, rather than as the internal classes they compile to, and a match that doesn't handle every [`case data`](#case-data) variant gets an error saying which variants it doesn't handle (see [exhaustiveness checking](#exhaustiveness-checking)). The same goes for the type-checking diagnostics from [Coconut's language server](#language-server).
+With either, Coconut also rewrites the type checker's errors to talk about your Coconut code rather than the code it compiles to: for example, the type of `(.+1)` is shown as `(. + int)`, that of `(a=1, b="x")` as `(a: int, b: str)`, and that of `add$(?, 1)` as `partial[int]`, rather than as the internal classes they compile to, and a match that doesn't handle every variant of a [`union`](#union) gets an error saying which variants it doesn't handle (see [exhaustiveness checking](#exhaustiveness-checking)). The same goes for the type-checking diagnostics from [Coconut's language server](#language-server).
 
 When type checking, compile for the Python version your code will run on (e.g. with `--target sys`, which the [language server](#language-server) uses by default), since type checkers see the most precise types there. On targets below 3.6 (including the default universal target), variable annotations compile to [type comments](https://peps.python.org/pep-0484/#type-comments), which type checkers don't count as the fields of a `@dataclass`, `NamedTuple`, or `TypedDict` (so, e.g., `Point(1, 2)` for a `@dataclass` `Point` is an error, though [`data` types](#data), whose fields aren't variable annotations, are checked the same on every target), and [anonymous `namedtuple`s](#anonymous-namedtuples) are plain tuples to type checkers.
 
@@ -820,7 +821,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
 
 The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
-The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), and `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses. It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
+The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses, and [`case data`](#case-data-deprecated) blocks become [`union`](#union)s (with `data` rather than `case` before each variant, and the other statements in a `with:` block at the end, keeping comments and decorators with what they're on). It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
 
 To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
 ```coconut
@@ -1862,7 +1863,7 @@ Empty() |> depth |> print
 Leaf(5) |> depth |> print
 Node(Leaf(2), Node(Empty(), Leaf(3))) |> depth |> print
 ```
-_Showcases how the combination of data types and match statements can be used to powerful effect to replicate the usage of algebraic data types in other functional programming languages. Note that for `Tree` to be used for each case rather than `Empty`/`Leaf`/`Node`, `Tree` needs to be a `data` type to ensure that [`data` matching rather than `class` matching](#semantics-specification) is performed. For a version that type checkers understand, see [`case data`](#case-data)._
+_Showcases how the combination of data types and match statements can be used to powerful effect to replicate the usage of algebraic data types in other functional programming languages. Note that for `Tree` to be used for each case rather than `Empty`/`Leaf`/`Node`, `Tree` needs to be a `data` type to ensure that [`data` matching rather than `class` matching](#semantics-specification) is performed. For a version that type checkers understand, see [`union`](#union)._
 
 ```coconut
 def duplicate_first([x] + xs as l) =
@@ -1929,7 +1930,7 @@ _Deprecated: Additionally, `cases` or `case` can be used as the top-level keywor
 Coconut can't know the types of the values being matched against, but type checkers can, so for each `match` block (including each [`match` expression](#match-expressions)), Coconut also generates code that only type checkers ever see, checking that the cases handle everything they need to. Nothing about this changes what the code does at runtime: the checks only produce type errors, which are reported by [MyPy](#mypy-integration) or Pyright (e.g. through `--mypy`, `--pyright`, or the [language server](#language-server)), pointing at the line of the `match`.
 
 Coconut checks for one of two things, depending on the match:
-- **Every match on a [`case data`](#case-data) type must handle all of its variants.** If some variant could get through a `match` block (or a [`case def`](#case-functions), for each of its `type(...)` signatures) without being handled by any case, that's a type error, e.g. `not every case data variant is handled (unhandled: Square)` for a match on a `Shape` that's missing a `Square` case. Matches on any other type (e.g. a match on an `int | str` that only handles `int`) are unaffected, since Python allows partial matches.
+- **Every match on a [`union`](#union) must handle all of its variants.** If some variant could get through a `match` block (or a [`case def`](#case-functions), for each of its `type(...)` signatures) without being handled by any case, that's a type error, e.g. `not every union variant is handled (unhandled: Square)` for a match on a `Shape` that's missing a `Square` case. (A case that handles a nested `union`, as in `case Op():`, handles all of its variants.) Matches on any other type (e.g. a match on an `int | str` that only handles `int`) are unaffected, since Python allows partial matches.
 - **Some matches must be total, meaning they must handle every possible value of the type being matched**, such that anything that gets through unhandled is a type error. That applies to:
   - `match` blocks whose last case is `case _: assert_never(<value>)` or `case <name>: assert_never(<name>)` (or whose `else` is just `assert_never(<value>)`), which is Python's standard way of asking for a total match (`from typing import assert_never` works on every target, since Coconut imports it from `typing_extensions` before Python 3.11); and
   - in [`--pure`](#pure-mode) mode, every `match` block and every `case def` (but not one-line `match <pattern> in <value>:` statements or destructuring assignments, which are partial by design).
@@ -2016,7 +2017,7 @@ where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to mat
 
 Thus, a `match` expression can't be used inside of a larger expression (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
 
-A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`case data`](#case-data) type that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _:` (or an `else`) always makes a `match` expression total.
+A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _:` (or an `else`) always makes a `match` expression total.
 
 ##### Example
 
@@ -2024,10 +2025,10 @@ A `match` expression compiles to a normal `case` block that assigns (or returns)
 ```coconut
 import math
 
-case data Shape:
-    case Circle(r: float)
-    case Square(side: float)
-    case Rect(w: float, h: float)
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
+    data Rect(w: float, h: float)
 
 def area(shape: Shape) -> float = match shape:
     case Circle(r): math.pi * r**2
@@ -2115,9 +2116,9 @@ Type checkers can narrow the type of the value with `matches` (via [`TypeGuard`]
 
 **Coconut:**
 ```coconut
-case data Shape:
-    case Circle(r: float)
-    case Rect(w: float, h: float)
+union Shape:
+    data Circle(r: float)
+    data Rect(w: float, h: float)
 
 shapes = [Circle(1), Rect(2, 3), Rect(4, 4)]
 squares = [s for s in shapes if s matches Rect(w, w)]
@@ -2207,7 +2208,7 @@ __slots__ = ()
 ```
 which will need to be put in the subclass body before any method or attribute definitions. If you need to inherit magic methods from a base class in your `data` type, such subclassing is the recommended method, as the `data ... from ...` syntax will overwrite any magic methods in the base class with magic methods built for the new `data` type.
 
-Type checkers, however, reject a `data` type that inherits from another `data` type with a different number of fields (e.g. `data Leaf(n) from Tree` where `Tree` is a `data` type with no fields), since the two `tuple` types they derive from conflict (`tuple[Any]` and `tuple[()]`). Inheriting from a normal `class` doesn't have this problem, and for an algebraic data type that type checkers understand, including [checking that matches handle every variant](#exhaustiveness-checking), use [`case data`](#case-data).
+Type checkers, however, reject a `data` type that inherits from another `data` type with a different number of fields (e.g. `data Leaf(n) from Tree` where `Tree` is a `data` type with no fields), since the two `tuple` types they derive from conflict (`tuple[Any]` and `tuple[()]`). Inheriting from a normal `class` doesn't have this problem, and for an algebraic data type that type checkers understand, including [checking that matches handle every variant](#exhaustiveness-checking), use [`union`](#union).
 
 Compared to [`namedtuple`s](#anonymous-namedtuples), from which `data` types are derived, `data` types:
 
@@ -2224,7 +2225,7 @@ Since a `data` type is a tuple of its fields, the methods it gets from `tuple` a
 - **Ordering.** A `data` type that defines some but not all of `__lt__`, `__le__`, `__gt__`, and `__ge__` still compares the tuples of its fields for the rest, so it warns, saying which ones it's missing. [`functools.total_ordering`](https://docs.python.org/3/library/functools.html#functools.total_ordering) can't fill them in, since `tuple` already defines all four, but [`derive_data_methods`](#derive_data_methods) can.
 - **Hashing.** A `data` type that defines `__eq__` but not `__hash__` still hashes its fields, which breaks sets and dicts whenever instances that are equal have different fields, so it warns; define a `__hash__` that goes with `__eq__` (or set `__hash__ = None` to make it unhashable).
 
-For a [`case data`](#case-data), the same goes for the methods that its shared statements define.
+For a [`union`](#union), the same goes for the methods that its `with:` block defines.
 
 ##### Rationale
 
@@ -2317,52 +2318,53 @@ data namedpt(name `isinstance` str, x `isinstance` int, y `isinstance` int):
 **Python:**
 _Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
 
-#### `case data`
+### `union`
 
-`case data` defines a sum type (also called a tagged union, sealed class, or enum with data): a type whose values are exactly the values of a fixed set of `data` types, called its variants. The syntax is
+`union` defines a sum type (also called a tagged union or sealed class): a class whose values are exactly the values of a fixed set of other types, called its variants, each of which is a [`data`](#data) type, a class, or another `union`. The syntax is
 ```
 [<decorators>]
-case data <name>[<type params>] [from <base class>]:
+union <name>[<type params>] [from <base class>]:
     [<docstring>]
-    [<decorators>]
-    case <variant>(<args>) [: <body>]
-    [<decorators>]
-    case <variant>(<args>) [: <body>]
+    <variant>
+    <variant>
     ...
-    [<shared statements>]
+    [with:
+        <body>]
 ```
-where each `case` line defines a variant exactly like a [`data`](#data) statement (with the same `<args>` and optional `<body>`), and any other statements in the block (such as method definitions) are shared by all the variants.
+where each `<variant>` is a `data`, `class`, or `union` statement (with any decorators before it), and the optional `with:` block is the body of `<name>` itself. The docstring, if any, comes first, the `with:` block, if any, comes last, and anything else in a `union` (such as a method definition outside of `with:`) is a syntax error, which keeps what's a variant and what's a member of `<name>` apart.
 
-The shared statements apply to each variant as if they were in its body, unless the variant's own body defines the same name. That includes special methods such as `__eq__`, `__hash__`, `__add__`, `__iter__`, `__len__`, `__getitem__`, or `__repr__`: a shared definition replaces the version that the variants would otherwise generate or get from `tuple`, just as it would in the body of a `data` statement. So, as for a `data` type with an `__eq__` in its body, a variant whose shared statements define `__eq__` but not `__hash__` keeps its usual `__hash__` and stays hashable. Base classes given with `from` come after the variants' fields, as for a `data ... from ...` statement, so their methods don't replace the ones the variants get from their fields.
+Each variant is defined exactly as its statement would define it on its own, except that it also inherits from `<name>`, which comes before any base classes of its own. In particular, `data` variants support everything data types do, including pattern matching, `._replace`, and [`fmap`](#fmap). The variants are bound in the scope that the `union` is in, just as if their statements were there (so `Circle(1)`, not `Shape.Circle(1)`), while `<name>` has only what its `with:` block defines.
 
-Each variant is an ordinary data type inheriting from `<name>`, so variants support everything data types do, including pattern matching, `._replace`, and [`fmap`](#fmap). At runtime, `<name>` is a base class of all of its variants, such that e.g. `isinstance(x, <name>)` and the class pattern `<name>()` check for any variant. For type checkers, however, `<name>` is the `Union` of its variants, which is what allows them to narrow a `<name>` down to the variants a pattern-match hasn't yet handled.
+**The `with:` block.** Everything that the `with:` block defines (methods, class attributes, and so on) is part of `<name>`, which every variant inherits from. It applies to each variant as if it were in the variant's body, unless the variant's own body defines the same name. That includes special methods such as `__eq__`, `__hash__`, `__add__`, `__iter__`, `__len__`, `__getitem__`, or `__repr__`: a definition in `with:` replaces the version that a `data` variant would otherwise generate or get from `tuple`, just as it would in the body of a `data` statement. So, as for a `data` type with an `__eq__` in its body, a variant whose union defines `__eq__` but not `__hash__` keeps its usual `__hash__` and stays hashable. Base classes given with `from` come after the variants' fields, as for a `data ... from ...` statement, so their methods don't replace the ones the variants get from their fields. (Coconut warns about a `with:` block that defines only some of a group of methods that have to agree, as it does for a [`data`](#data) body.)
 
-That's what lets Coconut [check that matches on a `case data` type handle every variant](#exhaustiveness-checking): if a `match` block or [`case def`](#case-functions) can let some variant through unhandled, your type checker will report it as a type error (e.g. `not every case data variant is handled (unhandled: Rect)`), such that adding a new variant to a `case data` type will point out everywhere that needs to handle it.
+**Nested unions.** A `union` inside a `union` is a variant whose own variants are variants of both: in the example below, `Add` is both an `Op` and an `Expr`, and a match on an `Expr` that handles `Op()` handles `Add` and `Mul`. A nested `union` can have a `with:` block of its own, whose definitions take precedence over the outer one's for its variants.
 
-Type parameters given to the `case data` block (e.g. `case data Tree[T]:`) are shared by all the variants, which can use them in their fields and can refer to the sum type itself recursively (e.g. `case Node(left: Tree[T], right: Tree[T])`).
+**Type checking.** At runtime, `<name>` is a base class of all of its variants, such that e.g. `isinstance(x, <name>)` and the class pattern `<name>()` check for any variant. For type checkers, however, `<name>` is the `Union` of its variants, which is what allows them to narrow a `<name>` down to the variants a pattern-match hasn't yet handled.
 
-Note that, since type checkers see `<name>` as a `Union` rather than a class, they will reject class-specific uses of it such as `<name>.__name__`, including getting a static method, class method, or class attribute from it: get those from one of the variants instead (e.g. `Circle.unit()` rather than `Shape.unit()` for a shared static method `unit`), as the type checker's error will suggest. They also reject `isinstance(x, <name>)` for sum types with type parameters, which some type checkers don't support.
+That's what lets Coconut [check that matches on a `union` handle every variant](#exhaustiveness-checking): if a `match` block or [`case def`](#case-functions) can let some variant through unhandled, your type checker will report it as a type error (e.g. `not every union variant is handled (unhandled: Rect)`), such that adding a new variant to a `union` will point out everywhere that needs to handle it.
 
-Inside of shared methods, however, type checkers see `self` as a `<name>` (Coconut annotates it as one, if it doesn't already have an annotation, in methods that aren't static or class methods), since it's always one of the variants, so shared methods can use `self` wherever a `<name>` is expected and match on it exhaustively. (The exception is code compiled for MyPy for a target below Python 3, where MyPy doesn't allow ignoring its error about the annotation, so `self` keeps the type of the base class there.)
+Type parameters given to the `union` (e.g. `union Tree[T]:`) are shared by all the variants, including those of nested unions, which can use them in their fields and can refer to the union itself recursively (e.g. `data Node(left: Tree[T], right: Tree[T])`). Variants can't have type parameters of their own.
 
-Like `class` and `data` statements, `case data` statements can be decorated. Decorators before the `case data` line apply to `<name>`, the base class of the variants, exactly as decorators on a `class` statement do: they are called on the base class once it has been created (with its shared statements), the last decorator first, and `<name>` is bound to whatever they return. As with any decorated class that other classes later inherit from, this happens _before_ the variants are defined, which means that:
+Note that, since type checkers see `<name>` as a `Union` rather than a class, they will reject class-specific uses of it such as `<name>.__name__`, including getting a static method, class method, or class attribute that its `with:` block defines: get those from one of the variants instead (e.g. `Circle.unit()` rather than `Shape.unit()` for a static method `unit`), as the type checker's error will suggest. They also reject `isinstance(x, <name>)` for unions with type parameters, which some type checkers don't support. Inside the methods of the `with:` block, however, type checkers see `self` as a `<name>` (Coconut annotates it as one, if it doesn't already have an annotation, in methods that aren't static or class methods), since it's always one of the variants, so those methods can use `self` wherever a `<name>` is expected and match on it exhaustively. (The exception is code compiled for MyPy for a target below Python 3, where MyPy doesn't allow ignoring its error about the annotation, so `self` keeps the type of the base class there.)
 
-- the variants inherit from the decorated class, such that a decorator that returns a different class changes what the variants inherit from (and `isinstance(x, <name>)` keeps working for them), while one that returns something that isn't a class makes defining the variants fail,
-- the decorators are not applied to the variants, and can't see them: when a decorator is called, `cls.__subclasses__()` is still empty. To do something with all of the variants, call a function on `<name>` after the block instead (which can then get them from `<name>.__subclasses__()`).
+**Decorators.** Decorators before the `union` line apply to `<name>`, exactly as decorators on a `class` statement do: they are called on `<name>` once it has been created (with its `with:` block), the last decorator first, and `<name>` is bound to whatever they return. As with any decorated class that other classes later inherit from, this happens _before_ the variants are defined, which means that the variants inherit from the decorated class (a decorator that returns something that isn't a class makes defining them fail), and the decorators can't see the variants (`cls.__subclasses__()` is still empty when they're called; to do something with all of the variants, call a function on `<name>` after the `union` instead). For type checkers, the decorators apply to the base class that the variants inherit from, not to the `Union` that `<name>` is. To decorate a variant, put the decorators before its line, as for any `data` or `class` statement (e.g. [`@derive_data_methods`](#derive_data_methods)).
 
-To decorate an individual variant, put the decorators before its `case` line, as for a `data` statement. For type checkers, the decorators before the `case data` line are applied to the base class that the variants inherit from (where the shared statements are), not to the `Union` that `<name>` is.
+`union` is only a keyword at the start of a `union` statement, so it still works as a name everywhere else (e.g. `union = a | b` or `xs.union(ys)`; see [Handling Keyword/Variable Name Overlap](#handling-keywordvariable-name-overlap)).
 
 ##### Example
 
 **Coconut:**
 ```coconut
-case data Shape:
-    case Circle(r: float)
-    case Square(side: float)
-    case Rect(w: float, h: float):
-        def is_square(self) -> bool = self.w == self.h
+import math
 
-    def kind(self) -> str = type(self).__name__.lower()
+union Shape:
+    """A shape in the plane."""
+    data Circle(r: float)
+    data Square(side: float)
+    data Rect(w: float, h: float):
+        def is_square(self) -> bool = self.w == self.h
+    with:
+        def kind(self) -> str = type(self).__name__.lower()
 
 case def area:
     type(shape: Shape) -> float
@@ -2370,19 +2372,60 @@ case def area:
     case(Square(s)) = s**2
     case(Rect(w, h)) = w * h
 
-case data Tree[T]:
-    case Leaf(value: T)
-    case Node(left: Tree[T], right: Tree[T])
+union Expr:
+    data Num(n: int)
+    union Op:
+        data Add(left: Expr, right: Expr)
+        data Mul(left: Expr, right: Expr)
+        with:
+            def operands(self) -> tuple[Expr, Expr] = (self.left, self.right)
+    class Hole
+
+case def size:
+    type(expr: Expr) -> int
+    case(Op() as op) = 1 + sum(size(x) for x in op.operands())
+    case(Num(_) or Hole()) = 1
+
+union Tree[T]:
+    data Leaf(value: T)
+    data Node(left: Tree[T], right: Tree[T])
 
 case def tree_sum:
     type(tree: Tree[int]) -> int
     case(Leaf(v)) = v
     case(Node(l, r)) = tree_sum(l) + tree_sum(r)
+
+assert Rect(2, 2).is_square() and Circle(1).kind() == "circle"
+assert area(Rect(2, 3)) == 6
+assert size(Add(Num(1), Mul(Num(2), Hole()))) == 5
+assert tree_sum(Node(Leaf(1), Node(Leaf(2), Leaf(3)))) == 6
 ```
 
 **Python:**
 _Can't be done without defining a base class, a class for each variant, and a separate `Union` type alias for type checkers. See the compiled code for the Python syntax._
 
+#### `case data` (deprecated)
+
+`case data` is the earlier spelling of [`union`](#union), which Coconut now warns about (an error with [`--strict`](#strict-mode)) and will remove in Coconut v4. It still works as it did, and compiles to exactly what the `union` it corresponds to does. To change a `case data` into a `union`, which [`coconut --format`](#formatting) does for you:
+- `case data <name>:` becomes `union <name>:`,
+- each `case <variant>(<args>)` becomes `data <variant>(<args>)`, and
+- the shared statements (everything else in the block, other than a docstring at its start) move into a `with:` block at the end.
+
+For example,
+```coconut
+case data Shape:
+    case Circle(r: float)
+    case Square(side: float)
+    def kind(self) -> str = type(self).__name__.lower()
+```
+becomes
+```coconut
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
+    with:
+        def kind(self) -> str = type(self).__name__.lower()
+```
 
 ### `final`
 
@@ -2586,6 +2629,7 @@ _Only supported on Python 3.15+._
 
 In Coconut, the following keywords are also valid variable names:
 - `data`
+- `union`
 - `match`
 - `case`
 - `cases`
@@ -3690,7 +3734,7 @@ case def <name>[<type vars>]:
 ```
 which can be interspersed with the `case(...)` statements.
 
-Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for type checkers from each `type(...)` signature (that has only positional arguments), considering the cases that take the same number of arguments. For example, a `case def` with `type(shape: Shape) -> float` for a [`case data`](#case-data) `Shape` must handle every variant of `Shape`, and in [`--pure`](#pure-mode) mode, a `case def` with `type(x: int | str) -> int` but only a `case(int(n))` case will produce a type error saying `str` is unhandled.
+Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for type checkers from each `type(...)` signature (that has only positional arguments), considering the cases that take the same number of arguments. For example, a `case def` with `type(shape: Shape) -> float` for a [`union`](#union) `Shape` must handle every variant of `Shape`, and in [`--pure`](#pure-mode) mode, a `case def` with `type(x: int | str) -> int` but only a `case(int(n))` case will produce a type error saying `str` is unhandled.
 
 ##### Example
 
@@ -4689,7 +4733,7 @@ Coconut provides the `derive_data_methods` class decorator to derive the compari
 
 `derive_data_methods` keeps whatever methods the `data` type defines itself, including ones that it inherits, and never derives `__hash__`, so a `data` type that defines `__eq__` should still define a `__hash__` to go with it. Everything about the fields themselves, such as accessing them by name, equality, pickling, [`fmap`](#fmap), and data patterns, still uses the fields, as it does for any other `data` type.
 
-For a [`case data`](#case-data), put `@derive_data_methods` before each `case` line, rather than before the `case data` line (which raises a `TypeError`); it then derives each variant's methods from the ones that the variant and the shared statements of its case data define.
+For a [`union`](#union), put `@derive_data_methods` before each of its `data` variants, rather than before the `union` line (which raises a `TypeError`); it then derives each variant's methods from the ones that the variant and the `with:` block of its union define.
 
 `derive_data_methods` only works on `data` types: for other classes, use `functools.total_ordering` for comparisons, or inherit from [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence) for sequence methods.
 

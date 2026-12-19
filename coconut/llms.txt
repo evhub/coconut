@@ -48,8 +48,8 @@ Write code that reads at a glance:
 - **Expressions, not steps.** Most functions should be a single `def f(...) = expr`. Name intermediate values in a `where:` block or a short block body rather than reassigning a variable step by step.
 - **One stage per line.** Put a pipeline with more than about three stages in parentheses, one `|>` stage per line, so it reads top to bottom.
 - **Avoid mutation.** Build new values with comprehensions, pipelines, `fmap`, `reduce`/`scan`, and update sections (`obj |> (.pos.x += 1)` instead of `obj.pos.x += 1`), replace a loop that repeatedly updates some state with `iterate` (or `unfold`) over a function from one state to the next, and keep mutable state at a program's edges (I/O, caches). (Under `--pure`, mark any such mutation with `# NOQA` and a comment saying why.)
-- **Data first.** Model the domain with `data` types, and with `case data` sum types when a value is one of several alternatives, and write functions on them with pattern matching (`case def` or `match`) instead of `isinstance` chains, tag strings, or flag attributes. Prefer `case def` to `addpattern def`, which redefines the function and so isn't pure; save `addpattern def` for adding a case to a function defined somewhere else.
-- **Let the type checker check your matches.** A `match` (block or expression) or typed `case def` on a `case data` type must handle every variant; type checkers (`--pyright`, `--mypy`) report what's missing (e.g. `not every case data variant is handled (unhandled: Square)`), so add the missing cases rather than a catch-all. End a `match` with `case _: assert_never(x)` (`from typing import assert_never`) to require it to handle every value of any type.
+- **Data first.** Model the domain with `data` types, and with `union` sum types when a value is one of several alternatives, and write functions on them with pattern matching (`case def` or `match`) instead of `isinstance` chains, tag strings, or flag attributes. Prefer `case def` to `addpattern def`, which redefines the function and so isn't pure; save `addpattern def` for adding a case to a function defined somewhere else.
+- **Let the type checker check your matches.** A `match` (block or expression) or typed `case def` on a `union` must handle every variant; type checkers (`--pyright`, `--mypy`) report what's missing (e.g. `not every union variant is handled (unhandled: Square)`), so add the missing cases rather than a catch-all. End a `match` with `case _: assert_never(x)` (`from typing import assert_never`) to require it to handle every value of any type.
 - **Types on top-level definitions**, written in Coconut's type syntax (`int[]`, `int?`, `int -> str`, `(int; str)`), checked with `--pyright` (or `--mypy`) when it's available.
 - **Errors as values** for expected failures: return `Expected` (or `Optional`) values, wrap raising calls in `safe_call`, and chain with `.and_then`/`fmap`; keep `try`/`except` for truly exceptional cases.
 - **Lazy in the middle, concrete at the edges:** keep iterators lazy through a pipeline and materialize (`|> list`, `|> tuple`) only where a concrete value is needed.
@@ -85,9 +85,9 @@ assert top_words("The cat saw the cat. The end!", 2) == ["the", "cat"]
 ```coconut
 import math
 
-case data Shape:                             # a sum type: a Shape is exactly one of these variants
-    case Square(side: float)
-    case Circle(radius: float)
+union Shape:                                 # a sum type: a Shape is exactly one of these variants
+    data Square(side: float)
+    data Circle(radius: float)
 
 case def area:                               # type checkers check that every variant is handled
     type(shape: Shape) -> float
@@ -236,15 +236,28 @@ assert seg |> (.end.x += 1) == Segment(Point(0, 0), Point(2, 1))   # nested path
 assert [seg] |> map$(.start = p) |> list == [Segment(p, Point(1, 1))]
 assert {"a": [1, 2]} |> (.["a"][0] = 0) == {"a": [0, 2]}           # also tuples, lists, and dicts
 
-case data Tree:                              # algebraic data types: case data defines a sum type
-    case Leaf(value)                         #  whose variants are data types
-    case Node(*children)                     # a starred field collects the remaining arguments
-    def size(self) -> int = depth(self) + 1  # methods shared by all the variants
+union Tree:                                  # algebraic data types: union defines a sum type
+    data Leaf(value)                         #  whose variants are data types (or classes, or unions)
+    data Node(*children)                     # a starred field collects the remaining arguments
+    with:                                    # the body of Tree itself, which every variant inherits
+        def size(self) -> int = depth(self) + 1
 case def depth:
     case(Leaf(_)) = 0
     case(Node(*children)) = children |> map$(depth) |> max |> (.+1)
 assert depth(Node(Leaf(1), Node(Leaf(2), Leaf(3)))) == 2
 assert Leaf(1) `isinstance` Tree and Node(Leaf(1)).size() == 2
+
+union Expr:
+    data Num(n: int)
+    union Op:                                # a nested union: Add and Mul are both Ops and Exprs
+        data Add(left: Expr, right: Expr)
+        data Mul(left: Expr, right: Expr)
+case def evaluate:
+    type(expr: Expr) -> int
+    case(Num(n)) = n
+    case(Add(l, r)) = evaluate(l) + evaluate(r)
+    case(Mul(l, r)) = evaluate(l) * evaluate(r)
+assert evaluate(Add(Num(1), Mul(Num(2), Num(3)))) == 7 and Mul(Num(1), Num(1)) `isinstance` Op
 
 data Interval(int() as lo, int() as hi if hi >= lo)   # patterns validate constructor arguments
 assert Interval(1, 3).hi == 3                         #  (Interval(3, 1) raises MatchError, as does
@@ -258,7 +271,7 @@ pt = (x=1, y=2)                                       # anonymous namedtuple, fo
 assert pt.x == 1 and pt == (1, 2)
 ```
 
-`data` and `case data` statements take decorators like classes do. Decorators before a `case data` line are applied to the sum type itself (the base class of its variants) before the variants are defined, so the variants inherit from the result but the decorators don't see them; decorators before a `case` line are applied to that variant. Type checkers see a `case data` type as the Union of its variants: in its shared methods, `self` is that Union (so a shared method can return `Neg(self)` or `match self:` exhaustively), but its static and class methods have to be called through a variant (`Circle.unit()`, not `Shape.unit()`).
+A `union` has an optional docstring, then its variants (`data`, `class`, or nested `union` statements, which are bound beside it, not in it: `Leaf(1)`, not `Tree.Leaf(1)`), then an optional `with:` block, last, for what every variant shares (anything else in it is an error); a variant's own body takes precedence over the `with:` block, and a nested union's `with:` block over its outer union's. `data`, `class`, and `union` statements take decorators: decorators before a `union` line are applied to the union itself (the base class of its variants) before the variants are defined, so the variants inherit from the result but the decorators don't see them; decorators before a variant are applied to that variant. Type checkers see a `union` as the Union of its variants: in the methods of its `with:` block, `self` is that Union (so a method can return `Neg(self)` or `match self:` exhaustively), but its static and class methods have to be called through a variant (`Circle.unit()`, not `Shape.unit()`). (`case data`, with `case` before each variant and the shared statements anywhere in it, is the deprecated old spelling; `coconut --format` rewrites it as a `union`.)
 
 ## Pattern matching
 
@@ -509,7 +522,7 @@ assert asyncio.run(main()) == ([0, 2, 4], 9, "stored 8")
 - `f x` is a function call (implicit application) and `2 x` is `2 * x` (implicit coefficients), so a missing comma doesn't cause an error: `foo(1, a b)` is `foo(1, a(b))`. When code compiles but behaves oddly, check argument lists for missing commas.
 - Precedence: pipes bind more loosely than arithmetic but more tightly than comparisons, so `x |> f == y` is `(x |> f) == y`. A lambda in a pipe extends to the end of the pipe, so `xs |> x => x + 1 |> print` is `xs |> (x => x + 1 |> print)`; parenthesize lambdas in pipes.
 - `data` types are immutable (they're tuples): instead of assigning to an attribute, make an updated copy with an update section, e.g. `obj |> (.pos.x = 0)` (which works for nested paths, unlike `._replace(...)`).
-- A `data` type is the tuple of its fields, so a body that changes what it is as a sequence defines `__iter__`, `__getitem__`, `__len__`, `__contains__`, `count`, and `index` together (`reversed` and `$[...]` go through them; field access, pickling, `fmap`, `._replace`, and data patterns still use the fields), one that defines any of `<`, `<=`, `>`, and `>=` defines all four (`functools.total_ordering` can't help, since `tuple` has them all), and one that defines `__eq__` defines a matching `__hash__`. Anything else warns (an error under `--strict`). Instead of defining them all, decorate the `data` type (or each `case` of a `case data`) with `@derive_data_methods`, which derives the other comparisons from any one of them, and the other sequence methods from `__getitem__` and `__len__` (it never derives `__hash__`).
+- A `data` type is the tuple of its fields, so a body that changes what it is as a sequence defines `__iter__`, `__getitem__`, `__len__`, `__contains__`, `count`, and `index` together (`reversed` and `$[...]` go through them; field access, pickling, `fmap`, `._replace`, and data patterns still use the fields), one that defines any of `<`, `<=`, `>`, and `>=` defines all four (`functools.total_ordering` can't help, since `tuple` has them all), and one that defines `__eq__` defines a matching `__hash__`. Anything else warns (an error under `--strict`). Instead of defining them all, decorate the `data` type (or each `data` variant of a `union`) with `@derive_data_methods`, which derives the other comparisons from any one of them, and the other sequence methods from `__getitem__` and `__len__` (it never derives `__hash__`).
 - Update sections need their own parentheses, like `(.+1)`: `map(.hp -= 1, xs)` is a syntax error, so write `xs |> map$(.hp -= 1)` (the parentheses of a call with just the update section count). They never mutate anything, so `(.items += [x])` sets `items` to a new list, `old.items + [x]`. They work on any object: `data` types, namedtuples, and dataclasses get copied with their replace method, `list`s, `dict`s, and `tuple`s with a new container, and anything else with `copy.copy` (then setting the new value on the copy). To make several updates, chain update sections, as in `obj |> (.x = 1) |> (.y = 2)` or `(.x = 1) ..> (.y = 2)`, which Coconut merges into a single update that copies `obj` once.
 - Type checkers see an implicit lambda that uses `_`, like `(=> _ + 1)`, as taking exactly one argument (whose type comes from where it's used, e.g. `map$(=> _ + 1)` on `int`s), and one that doesn't, like `(=> 0)`, as taking any arguments; to call one that uses `_` with no argument, write its parameter out: `((_=None) => _ or 0)`.
 - Exhaustiveness errors only show up when type checking (`--pyright`, `--mypy`, or the language server's type checking), never in a plain compile. Guarded cases (`case Circle(r) if r > 0`) don't count as handling anything, and matches using sequence, mapping, or string patterns aren't checked. Under `--pure`, every multi-case `match` (including match expressions) and typed `case def` must be total, so give guarded cases a final unguarded fallback.

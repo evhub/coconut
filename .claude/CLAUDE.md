@@ -34,7 +34,7 @@ Don't propose these again:
 - New syntax for chained destructuring like `x = [a] + rest = xs` (an `and` pattern already does it).
 - Making `->` lambdas or top-level `case` blocks `--strict` errors.
 - Making `inspect.signature` or `__name__` work on what `flip`, `const`, and `lift` return.
-- These redesigns of `case data` (which is being redesigned, so ask before changing it): a `sealed class` with its variants defined at the top level (`data Circle(r) from Shape`), a `case class` with `case` variants inside it, and variants namespaced under their union (`Shape.Circle`).
+- Other designs for sum types than `union` (which replaced `case data`, now deprecated until v4): a `sealed class` with its variants defined at the top level (`data Circle(r) from Shape`), a `case class` with `case` variants inside it, `data class` or `union class` rather than `union`, `union Shape(Base):` rather than `from`, shared statements anywhere in the body rather than in a trailing `with:` block, and variants namespaced under their union (`Shape.Circle`).
 
 ## Common Commands
 

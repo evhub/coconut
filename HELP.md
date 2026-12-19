@@ -1038,25 +1038,25 @@ _One note of warning here: be careful not to leave a blank line when substitutin
 
 Copy, paste! If everything is working, you can try going back to playing around with `vector_field` [applications](#applications) using our new methods.
 
-## Case Study 6: Binary Trees with `case data`
+## Case Study 6: Binary Trees with `union`
 
 For our last case study, we're going to build a binary tree, and in doing so, introduce a kind of type that's at the heart of functional programming: a _sum type_, a type whose values must be exactly one of a fixed set of alternatives. A binary tree is a perfect example: every tree is either empty, a leaf holding a value, or a node with a left subtree and a right subtree, and nothing else.
 
 ### Defining a Sum Type
 
-In Coconut, sum types are defined with `case data`, where each `case` line defines one of the alternatives, called _variants_, as its own `data` type:
+In Coconut, sum types are defined with `union`, where each `data` line inside of the `union` defines one of the alternatives, called _variants_, as its own `data` type:
 ```coconut
-case data Tree:
+union Tree:
     """A binary tree."""
-    case Empty()
-    case Leaf(n)
-    case Node(l, r)
+    data Empty()
+    data Leaf(n)
+    data Node(l, r)
 
 # Test cases:
 Node(Empty(), Leaf(10)) |> print  # Node(l=Empty(), r=Leaf(n=10))
 Leaf(10) `isinstance` Tree |> print  # True
 ```
-Copy, paste! Each variant is an ordinary `data` type, just like our `vector` from earlier, so we can construct them, print them, and pattern-match on them. And every variant is a `Tree`, so `` Leaf(10) `isinstance` Tree `` is `True`.
+Copy, paste! Each variant is an ordinary `data` type, just like our `vector` from earlier, so we can construct them, print them, and pattern-match on them. And every variant is a `Tree`, so `` Leaf(10) `isinstance` Tree `` is `True`. Notice that we wrote `Leaf(10)`, not `Tree.Leaf(10)`: the variants are defined right next to `Tree`, just as if their `data` statements had been written outside of it.
 
 Now let's write a function to compute the size of a tree, meaning the number of leaves in it. Since a `Tree` has exactly three variants, the most natural way to write `size` is with one case for each:
 ```coconut
@@ -1108,17 +1108,40 @@ An empty tree has no leaves, a leaf has just one, and a node's leaves are its le
 
 </details>
 
+### Sharing Methods with `with:`
+
+Since every variant is a `Tree`, a method that every tree should have can go in `Tree` itself. That's what a `with:` block at the end of a `union` is for: it's the body of the union itself, the class `Tree`, which every variant inherits from. For example, here's `Tree` again, this time with a `mirror` method that flips a tree from left to right:
+```coconut
+union Tree:
+    """A binary tree."""
+    data Empty()
+    data Leaf(n)
+    data Node(l, r)
+    with:
+        def mirror(self) = match self:
+            case Node(l, r): Node(r.mirror(), l.mirror())
+            case _: self
+
+# Test cases:
+Node(Leaf(1), Node(Leaf(2), Leaf(3))).mirror() |> print  # Node(l=Node(l=Leaf(n=3), r=Leaf(n=2)), r=Leaf(n=1))
+Leaf(10).mirror() |> print  # Leaf(n=10)
+Node(Leaf(1), Leaf(2)).mirror() |> leaves |> list |> print  # [2, 1]
+```
+Copy, paste! Inside of `mirror`, `self` is always one of the variants, so we can pattern-match on it just like `size` does, and `Empty()`, `Leaf(n)`, and `Node(l, r)` all have a `mirror` method, since they all inherit it from `Tree`. (A variant can still define its own version of a method in its own body, as in `data Node(l, r):` followed by an indented `def mirror(self) = ...`, which then takes precedence over the one in `with:`.)
+
+Notice, though, which names the `union` defines: only `Tree` and its variants, `Empty`, `Leaf`, and `Node`. `mirror` is a method of `Tree`, defined in its body, not a function of its own. That's why everything in a `union` other than its variants has to go in its `with:` block (and Coconut will tell you if you put, say, a method outside of it): so that it's always clear what's a variant and what's a part of `Tree`.
+
 ### Exhaustiveness Checking
 
 The big advantage of a sum type is that it lets the computer check your work: since a `Tree` can only ever be one of three things, a function on `Tree`s that forgets one of them is a bug, and one that can be caught before the code ever runs.
 
 Coconut lets your type checker do exactly that. To see it in action, put the following in a file `tree.coco`. This version of `Tree` adds type annotations to its fields, and gives `depth` a type signature with `type(...)` (which tells type checkers what `depth` accepts and returns), but `depth` is missing its `Node` case:
 ```coconut
-case data Tree:
+union Tree:
     """A binary tree."""
-    case Empty()
-    case Leaf(n: int)
-    case Node(l: Tree, r: Tree)
+    data Empty()
+    data Leaf(n: int)
+    data Node(l: Tree, r: Tree)
 
 case def depth:
     """Compute the depth of a tree."""
@@ -1132,7 +1155,7 @@ coconut tree.coco --pyright
 ```
 and Pyright will tell you exactly what's missing:
 ```
-tree.coco:7: error: not every case data variant is handled (unhandled: Node) [reportArgumentType]
+tree.coco:7: error: not every union variant is handled (unhandled: Node) [reportArgumentType]
     case def depth:
 ```
 (MyPy works too: install `coconut[mypy]` and pass `--mypy` instead.)
@@ -1142,7 +1165,9 @@ That is, `depth` doesn't handle `Node`. Add the missing case,
 ```
 and the error goes away.
 
-The same check applies to every `match` on a `case data` type (including `match` expressions), so if you later add a fourth variant to `Tree`, your type checker will point out every function that needs to handle it. For more on what Coconut checks and when, see the documentation on [exhaustiveness checking](./DOCS.md#exhaustiveness-checking).
+The same check applies to every `match` on a `union` (including `match` expressions), so if you later add a fourth variant to `Tree`, your type checker will point out every function that needs to handle it. For more on what Coconut checks and when, see the documentation on [exhaustiveness checking](./DOCS.md#exhaustiveness-checking).
+
+Finally, a `union`'s variants don't all have to be `data` types: they can also be classes, or even other `union`s, whose own variants are then variants of both (so a case that matches the inner `union` handles all of them). For all the details, see the documentation on [`union`](./DOCS.md#union). (If you come across `case data` in older Coconut code, that's the deprecated spelling of `union` that it replaced, which `coconut --format` rewrites for you.)
 
 ## Filling in the Gaps
 
