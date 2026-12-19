@@ -5157,6 +5157,19 @@ def test_typecheck_messages() -> bool:
         ('"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"', '"my_coconut_op_U24" and "_coconut_op_" and "_coconut_op_Uzz"'),
         # (the exhaustiveness checks are rewritten entirely, including the explanation after the first line)
         (
+            'Argument of type "UnhandledUnionVariants[Square | Rect]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_union"\n  "UnhandledUnionVariants[Square | Rect]" is not assignable to "ExhaustiveMatch"',
+            "not every union variant is handled (unhandled: Square | Rect)",
+        ),
+        (
+            'Argument 1 to "match_must_handle_union" has incompatible type "UnhandledUnionVariants[Leaf[int]]"; expected "ExhaustiveMatch" [arg-type]',
+            "not every union variant is handled (unhandled: Leaf[int])  [arg-type]",
+        ),
+        (
+            'Argument 1 to "match_must_handle_union" has incompatible type\n"UnhandledUnionVariants[Add | Mul]"; expected "ExhaustiveMatch"',
+            "not every union variant is handled (unhandled: Add | Mul)",
+        ),
+        # (as are the ones that versions of Coconut before union generated for case data)
+        (
             'Argument of type "UnhandledCaseDataVariants[Square | Rect]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"\n  "UnhandledCaseDataVariants[Square | Rect]" is not assignable to "ExhaustiveMatch"',
             "not every case data variant is handled (unhandled: Square | Rect)",
         ),
@@ -5172,18 +5185,18 @@ def test_typecheck_messages() -> bool:
             'Argument 1 to "match_must_be_total" has incompatible type\n"int | str"; expected "Never"',
             "not every possible value is handled, but this match must be total (unhandled: int | str)",
         ),
-        # (accessing an attribute of a case data type itself, which type checkers see as the Union of its cases, is explained)
+        # (accessing an attribute of a union itself, which type checkers see as the Union of its variants, is explained)
         (
             'Cannot access attribute "lit" for class "UnionType"\n  Attribute "lit" is unknown',
-            'Cannot access attribute "lit" for class "UnionType" (type checkers see a case data type as the Union of its cases, so if this is one, access "lit" through one of its cases instead)\n  Attribute "lit" is unknown',
+            'Cannot access attribute "lit" for class "UnionType" (type checkers see a union as the Union of its variants, so if this is one, access "lit" through one of its variants instead)\n  Attribute "lit" is unknown',
         ),
         (
             'Cannot access attribute "empty" for class "TypeAliasType"',
-            'Cannot access attribute "empty" for class "TypeAliasType" (type checkers see a case data type as the Union of its cases, so if this is one, access "empty" through one of its cases instead)',
+            'Cannot access attribute "empty" for class "TypeAliasType" (type checkers see a union as the Union of its variants, so if this is one, access "empty" through one of its variants instead)',
         ),
         (
             '"UnionType[Lit, Neg[int]]" has no attribute "lit"  [attr-defined]',
-            '"UnionType[Lit, Neg[int]]" has no attribute "lit" (type checkers see a case data type as the Union of its cases, so if this is one, access "lit" through one of its cases instead)  [attr-defined]',
+            '"UnionType[Lit, Neg[int]]" has no attribute "lit" (type checkers see a union as the Union of its variants, so if this is one, access "lit" through one of its variants instead)  [attr-defined]',
         ),
         # (anything else is left alone)
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),

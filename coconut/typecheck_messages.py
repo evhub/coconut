@@ -131,6 +131,14 @@ custom_op_regex = re.compile(r"(?<!\w)_coconut_op((?:_U[0-9a-f]+)+)\b")
 
 # the checks that Coconut generates for type checkers to make sure that pattern-matching
 #  handles everything it has to (see coconut/compiler/exhaustiveness.py), as Pyright and MyPy report them
+union_check_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "UnhandledUnionVariants\[(?P<unhandled>.*?)\]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_union"'),
+    # MyPy
+    re.compile(r'^Argument 1 to "match_must_handle_union" has incompatible type\s+"UnhandledUnionVariants\[(?P<unhandled>.*?)\]";\s+expected\s+"ExhaustiveMatch"'),
+)
+union_check_message = "not every union variant is handled (unhandled: {unhandled})"
+# (the same check as generated for case data by versions of Coconut before union replaced it)
 case_data_check_regexes = (
     # Pyright
     re.compile(r'^Argument of type "UnhandledCaseDataVariants\[(?P<unhandled>.*?)\]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"'),
@@ -146,16 +154,16 @@ total_check_regexes = (
 )
 total_check_message = "not every possible value is handled, but this match must be total (unhandled: {unhandled})"
 
-# what Pyright and MyPy say about an attribute of a Union type itself, which is what a case data type is to them,
-#  so they report accessing the static methods, class methods, and class attributes of a case data type
-#  (a generic case data type on a target of 3.12+ is defined with a type statement, so it's a TypeAliasType)
+# what Pyright and MyPy say about an attribute of a Union type itself, which is what a union is to them,
+#  so they report accessing the static methods, class methods, and class attributes of a union
+#  (a generic union on a target of 3.12+ is defined with a type statement, so it's a TypeAliasType)
 union_attr_regexes = (
     # Pyright
     re.compile(r'^Cannot access attribute "(?P<attr>\w+)" for class "(?:UnionType|TypeAliasType)"'),
     # MyPy
     re.compile(r'^"UnionType\[.*\]" has no attribute "(?P<attr>\w+)"'),
 )
-union_attr_hint = ' (type checkers see a case data type as the Union of its cases, so if this is one, access "{attr}" through one of its cases instead)'
+union_attr_hint = ' (type checkers see a union as the Union of its variants, so if this is one, access "{attr}" through one of its variants instead)'
 
 # what MyPy messages end with after the message itself (e.g. "  [arg-type]")
 mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
@@ -313,6 +321,7 @@ def rewrite_check_message(message):
     """Rewrite the messages of the type-checker-only exhaustiveness checks that Coconut generates, or return None."""
     first_line, newline, rest = message.partition("\n")
     for regexes, new_message in (
+        (union_check_regexes, union_check_message),
         (case_data_check_regexes, case_data_check_message),
         (total_check_regexes, total_check_message),
     ):
@@ -327,7 +336,7 @@ def rewrite_check_message(message):
 
 def add_union_attr_hint(message):
     """Explain a type checker's message about accessing an attribute of a Union type, if it's one, since that's
-    what accessing a static method, class method, or class attribute of a case data type gives."""
+    what accessing a static method, class method, or class attribute of a union gives."""
     first_line, newline, rest = message.partition("\n")
     for regex in union_attr_regexes:
         match = regex.match(first_line)
