@@ -32,6 +32,9 @@ Don't propose these again:
 - `--no-write` taking extra positional sources (use `--and`).
 - Generating data-type methods based on which ones the user defined.
 - New syntax for chained destructuring like `x = [a] + rest = xs` (an `and` pattern already does it).
+- Making `->` lambdas or top-level `case` blocks `--strict` errors.
+- Making `inspect.signature` or `__name__` work on what `flip`, `const`, and `lift` return.
+- These redesigns of `case data` (which is being redesigned, so ask before changing it): a `sealed class` with its variants defined at the top level (`data Circle(r) from Shape`), a `case class` with `case` variants inside it, and variants namespaced under their union (`Shape.Circle`).
 
 ## Common Commands
 
@@ -50,12 +53,12 @@ Tests take a long time: give them a long timeout, or run them in the background.
 - `make test-mypy`: `make test` with MyPy instead of Pyright. Run it too when you change type stubs or anything else type checkers see, since CI runs both type checkers.
 - `make test` doesn't run `main_test.py` (CLI, integrations, the AI guide, Jupyter, ...), `lsp_test.py`, or `constants_test.py`. CI runs all of them (`make test-all`). Run the ones your change touches, e.g. `pytest --strict-markers -s coconut/tests/lsp_test.py` or `pytest --strict-markers -s coconut/tests/main_test.py -k test_ai_docs`.
 - Tests are written in Coconut, as `assert`s in `.coco` files under `coconut/tests/src/`. CONTRIBUTING.md says which file each kind of test goes in.
-- **Never skip, weaken, or quarantine a test to get a run green**, and don't add a `# type: ignore` to valid code. A skipped test once hid a real Python 2 pickling bug. If a test itself is wrong, fix it and say why.
+- **Never skip, weaken, or quarantine a test to get a run green**, and don't add a `# type: ignore` to valid code without the maintainer's approval (approved ones work around a type checker's own bug, link its issue in a comment, and include `unused-ignore` among their codes, like the ones on `sum_evens` in `suite.coco`). A skipped test once hid a real Python 2 pickling bug. If a test itself is wrong, fix it and say why.
 
 These have broken CI repeatedly after `make test` passed:
 - **A stale `coconut/lsp/data/docs.json`.** After any change to DOCS.md, run `python -m coconut.lsp.generate_docs` (`lsp_test.py` checks it).
 - **A new built-in that `coconut/llms.txt` doesn't mention.** `test_ai_docs` checks that every built-in is mentioned and runs every example in the guide on every Python version.
-- **Python 2.7, PyPy, and old Python 3 versions.** The compiler, the header, and the agnostic tests all run on them in CI. Don't use Python-3-only stdlib (e.g. `ast.Starred`, `str.isidentifier`, `os.makedirs(exist_ok=...)`), and don't let tests depend on Python 3 reprs (`u''`), dict order, or pickling details without a guard.
+- **Python 2.7, PyPy, and old Python 3 versions.** The compiler, the header, and the agnostic tests all run on them in CI. Don't use Python-3-only stdlib (e.g. `ast.Starred`, `str.isidentifier`, `os.makedirs(exist_ok=...)`), and don't let tests depend on Python 3 reprs (`u''`), dict order, pickling details, or comparing unrelated types raising a `TypeError` (Python 2 orders them instead) without a guard. In messages, quote a name yourself (`"'" + cls.__name__ + "'"`) rather than with `_coconut.repr`, which shows Python 2's byte strings as `b'...'`.
 - **Errors only MyPy reports.**
 
 Keep these in sync with every feature change:
@@ -72,6 +75,7 @@ Pitfalls:
 - **The working directory comes first on `sys.path`.** `python -m coconut` run from the root of a different Coconut checkout uses that checkout's code, whatever `PYTHONPATH` says.
 - **Each package-mode compile writes its destination's `__coconut__.py`.** Compiling with different `--target`s into the same directory therefore breaks the files compiled there earlier.
 - **Grammar actions get pickled** into the computation graph and parse caches. Make them top-level functions or classes, not closures. To check, temporarily set `test_computation_graph_pickling = True` in `constants.py` and run `make test`.
+- **Data types can define their own `__iter__`, `__len__`, and `__getitem__`,** so everything Coconut generates about their fields reads the tuple of their fields directly (`_coconut.tuple.__iter__(self)`, `_coconut_tuple_getitem`). namedtuple's own methods go through those methods on some runtimes (`_make`, `_replace`, and `_asdict` everywhere, the field properties below Python 3.8 and on PyPy and GraalPy, `__repr__` on PyPy 2), so data types replace them with the `_coconut.data_fields_*` helpers in the header.
 
 ## Debugging CI
 
@@ -113,5 +117,5 @@ gh api repos/evhub/coconut/actions/jobs/<job_id>/logs                 # a job's 
 
 ## Branches and Releases
 - `master` - Stable releases
-- `develop` - Active development (default branch for contributions). Every push to `develop` that passes CI publishes `coconut-develop` to PyPI if `DEVELOP` in `coconut/root.py` has been bumped.
+- `develop` - Active development (default branch for contributions). When `DEVELOP` in `coconut/root.py` has been bumped, each CI job that passes on a push to `develop` publishes `coconut-develop` to PyPI (the first one to finish uploads it), so one failing job doesn't stop it from being published.
 - Only start a release when the maintainer asks for one. CONTRIBUTING.md has the process.

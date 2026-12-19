@@ -1129,8 +1129,11 @@ def suite_test_part_4() -> bool:
     assert cycle_slide("123", slide=1)$[:9] |> "".join == "123231312"
     assert "1234" |> windowsof_$(2) |> map$("".join) |> list == ["12", "23", "34"] == "1234" |> windowsof$(2) |> map$("".join) |> list
     assert try_divide(1, 2) |> fmap$(.+1) == Expected(1.5)
-    assert sum_evens(0, 5) == 6 == sum_evens(1, 6)
-    assert sum_evens(7, 3) == 0 == sum_evens(4, 4)
+    # (MyPy solves the parameters of a composition that starts with an overloaded function, here range, from only its first
+    #  overload, so from MyPy 2.5 on, which no longer gives up and makes sum_evens take anything, it thinks sum_evens takes one
+    #  argument; see https://github.com/python/mypy/issues/21560)
+    assert sum_evens(0, 5) == 6 == sum_evens(1, 6)  # type: ignore[call-arg, unused-ignore]
+    assert sum_evens(7, 3) == 0 == sum_evens(4, 4)  # type: ignore[call-arg, unused-ignore]
     assert num_it() |> list == [5]
     assert left_right_diff([10,4,8,3]) |> list == [15, 1, 11, 22]  # pyright: ignore[reportArgumentType]
     assert num_until_neg_sum([2,-1,0,1,-3,3,-3]) == 6
