@@ -1,0 +1,7 @@
+# title: Functional built-ins
+# blurb: Built-ins for what you'd otherwise write loops for, like <code>collectby</code>, <code>windowsof</code>, and <code>scan</code>.
+words = "a bb cc ddd".split()
+words |> collectby$(len) |> dict |> print
+
+range(5) |> windowsof$(2) |> list |> print
+range(1, 6) |> scan$((+)) |> list |> print

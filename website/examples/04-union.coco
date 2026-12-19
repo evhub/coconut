@@ -4,8 +4,9 @@ union Shape:
     data Circle(radius: float)
     data Rect(width: float, height: float)
 
-def area(shape: Shape) -> float = match shape:
-    case Circle(r): 3.14159 * r ** 2
-    case Rect(w, h): w * h
+case def area:
+    type(shape: Shape) -> float
+    case(Circle(r)) = 3.14159 * r ** 2
+    case(Rect(w, h)) = w * h
 
 [Circle(1), Rect(2, 3)] |> map$(area) |> list |> print

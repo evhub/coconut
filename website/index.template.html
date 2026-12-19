@@ -99,9 +99,10 @@ union Shape:
     data Circle(radius: float)
     data Rect(width: float, height: float)
 
-def area(shape: Shape) -> float = match shape:
-    case Circle(r): 3.14159 * r ** 2
-    case Rect(w, h): w * h
+case def area:
+    type(shape: Shape) -> float
+    case(Circle(r)) = 3.14159 * r ** 2
+    case(Rect(w, h)) = w * h
 
 shapes = [Circle(1), Rect(2, 3), Circle(0.5)]
 shapes |> map$(area) |> sorted |> print
@@ -118,7 +119,7 @@ shapes |> map$(area) |> sorted |> print
   <div class="cards">
     <div class="card">
       <h3>Type checking</h3>
-      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>match</code>:</p>
+      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>case def</code> and <code>match</code>:</p>
       <pre class="output">shapes.coco:5: error: not every union
 variant is handled (unhandled: Rect)</pre>
     </div>
