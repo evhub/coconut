@@ -877,6 +877,9 @@ class Compiler(Grammar, CompilerSettings):
         self.add_code_before_regexes = {}
         self.add_code_before_replacements = {}
         self.add_code_before_ignore_names = {}
+        # (whether each name in add_code_before is made only of word characters; see could_add_code_before_in)
+        self.add_code_before_is_word = {}
+        self.add_code_before_nonword_names = []
         self.remaining_original = None
         self.shown_warnings = set()
         self.stmt_warnings = None
@@ -5195,6 +5198,28 @@ if TYPE_CHECKING:
         for name in self.add_code_before:
             if name not in self.add_code_before_regexes:
                 self.add_code_before_regexes[name] = compile_regex(r"\b%s\b" % (name,))
+            if name not in self.add_code_before_is_word:
+                word_match = self.word_regex.match(name)
+                is_word = word_match is not None and word_match.end() == len(name)
+                self.add_code_before_is_word[name] = is_word
+                if not is_word:
+                    self.add_code_before_nonword_names.append(name)
+
+    def could_add_code_before_in(self, line):
+        """Whether any add_code_before regex could match line.
+
+        For a name made only of word characters (as every name so far is), its regex (r'\\bname\\b' or
+        r'( |\\b)name( |\\b)') matches exactly when the name is one of the line's whole words, which is much faster to
+        check for every name at once than searching the line for each one."""
+        if len(self.add_code_before_is_word) != len(self.add_code_before):
+            return True
+        for name in self.add_code_before_nonword_names:
+            if self.add_code_before_regexes[name].search(line):
+                return True
+        for word in self.word_regex.findall(line):
+            if word in self.add_code_before:
+                return True
+        return False
 
     def with_raw_funcdefs(self, inputstring):
         """Replace the deferred functions in the given code with their unprocessed definitions, for inspecting what the code defines."""
@@ -5247,7 +5272,7 @@ if TYPE_CHECKING:
                 ]
 
             # look for add_code_before regexes
-            else:
+            elif self.add_code_before and self.could_add_code_before_in(line):
                 inner_ignore_names = ignore_names
                 for name, raw_code in ordered(self.add_code_before.items()):
                     if name in ignore_names:
@@ -5278,6 +5303,9 @@ if TYPE_CHECKING:
                                 out += [bef_ind, code_to_add, "\n"]
                                 bef_ind = ""
 
+                out += [bef_ind, line, aft_ind]
+
+            else:
                 out += [bef_ind, line, aft_ind]
 
         return "".join(out)
