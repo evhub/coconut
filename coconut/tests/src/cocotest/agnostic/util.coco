@@ -2917,6 +2917,18 @@ def leafy_count(t: Leafy[int]) -> int = match t:
     case Sprout(_) = 1
     case Branch(l, r) = leafy_count(l) + leafy_count(r)
 
+# the variants of a union at runtime (which type checkers know the types of)
+def shape_variant_names(shape: Shape) -> typing.List[str] = [variant.__name__ for variant in type(shape).__union_variants__]
+
+# (which are what the variants' names are bound to, after any decorators)
+def resubclass[C <: type](cls: C) -> C =
+    typing.cast(C, type(cls.__name__, (cls,), {"__slots__": ()}))
+
+union Rebound:
+    @resubclass
+    data Rebound1(x: int)
+    data Rebound2()
+
 
 # match expressions
 

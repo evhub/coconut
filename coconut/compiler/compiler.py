@@ -7128,6 +7128,8 @@ if not TYPE_CHECKING:
     decorators_before_regex = compile_regex(r"(?:[^\S\n]*(?:@[^\n]*)?\n)*[^\S\n]*")
     # (a statement in a union that looks like a data variant without its 'data', as in 'Circle(r)')
     union_missing_data_regex = compile_regex(r"([A-Z]\w*)[^\S\n]*(?:\[[^\]\n]*\][^\S\n]*)?\(")
+    # (what looks like a definition of __union_variants__, for the error that it can't be defined in a union)
+    union_variants_attr_regex = compile_regex(r"(?<![\w.])__union_variants__(?=[^\S\n]*(?:\(|:|=(?!=)))")
 
     def case_datadef_handle(self, original, loc, tokens):
         """Process case data blocks, the deprecated spelling of unions, which they compile the same as (see
@@ -7229,15 +7231,22 @@ if not TYPE_CHECKING:
             if "data" in item:
                 _, variant_decorators, variant_name, variant_paramdefs, variant_args, variant_inherit, variant_stmts = item
                 self.check_union_variant_paramdefs(original, item_loc, variant_decorators, variant_paramdefs, "data")
+                self.check_union_variants_not_defined(original, item_loc, self.data_body_code(variant_stmts), "the body of one of its variants")
                 variants.append(("data", item_loc, [variant_decorators, variant_name, (), variant_args, variant_inherit, variant_stmts]))
             elif "match data" in item:
                 _, variant = item
                 # (which, unlike a match data on its own, are parsed with type parameters, for this error)
                 self.check_union_variant_paramdefs(original, item_loc, variant[0], variant[2], "data")
+                self.check_union_variants_not_defined(original, item_loc, self.data_body_code(variant[4]), "the body of one of its variants")
                 variants.append(("match data", item_loc, variant))
             elif "class" in item:
                 _, variant = item
                 self.check_union_variant_paramdefs(original, item_loc, variant[0], variant[2], "class")
+                # (a class body starts with its colon, after which a simple body is on the same line, at the top level,
+                #  while a block body is indented on the lines after it)
+                class_body_code = self.with_raw_funcdefs(variant[4])[1:]
+                for top_level in (0, 1):
+                    self.check_union_variants_not_defined(original, item_loc, class_body_code, "the body of one of its variants", top_level)
                 variants.append(("class", item_loc, variant))
             elif "union" in item:
                 variants.append(("union", item_loc, self.get_union_info(original, item_loc, item[1:], nested=True)))
@@ -7245,6 +7254,7 @@ if not TYPE_CHECKING:
                 _, stmts_loc, stmts = item
                 with_loc = item_loc
                 body_loc = int(stmts_loc)
+                self.check_union_variants_not_defined(original, body_loc, self.with_raw_funcdefs("".join(stmts)), "its 'with:' block")
                 # (the with: block goes before the variants, so its first line needs its line number)
                 shared_stmts.append(self.mark_first_line_with_ln("".join(stmts), lineno(body_loc, original)))
             elif "case" in item:
@@ -7296,6 +7306,17 @@ if not TYPE_CHECKING:
                 kwd + r"[^\S\n]+\w+[^\S\n]*(\[)",
             )
 
+    def check_union_variants_not_defined(self, original, loc, code, where, top_level=0):
+        """Raise an error if code, which is where (in a union, at loc), defines __union_variants__ at top_level (see
+        defined_before_use), which Coconut sets on the union to its variants (see make_union)."""
+        if defined_before_use(code, "__union_variants__", ignore_uses=True, top_level=top_level):
+            name_loc = self.union_variants_attr_regex.search(original, loc)
+            raise CoconutDeferredSyntaxError(
+                "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in " + where,
+                name_loc.start() if name_loc else loc,
+                r"__union_variants__",
+            )
+
     def make_union(self, original, info, loc=None, outer=None):
         """Make the union (or case data) that info describes (see get_union_info).
 
@@ -7327,11 +7348,13 @@ if not TYPE_CHECKING:
                 # (which go with the union line, rather than with the first decorator's line)
                 out.append(self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), lineno(data_loc, original))))
             param_args = self.get_type_param_args(paramdefs)
+            any_param_args = self.get_any_type_param_args(paramdefs)
             params = {
                 "paramdefs": paramdefs,
                 "native_params": native_params,
                 "args": param_args,
                 "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
+                "any_subscript": "[" + ", ".join(any_param_args) + "]" if any_param_args else "",
             }
             outer_from_bases = []
             outer_shared_code = ""
@@ -7373,6 +7396,31 @@ if not TYPE_CHECKING:
             # (a union in a union is a variant of it, whose own base classes come after it)
             base_bases = [outer["base"]] + own_from_bases + [base for base in outer_from_bases if base not in own_from_bases]
 
+        # (inside a class body, the variants, as forward references, have to be qualified by the classes they're in)
+        cls_context = self.current_parsing_context("class")
+        name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
+
+        # type checkers see __union_variants__ (which is set below, once the variants exist) as a ClassVar of the variants that
+        #  aren't unions, including those of the unions in it, which can't refer to type variables, so the variants of a generic
+        #  union are generic in Any there (a union in a union overrides the one it inherits with a narrower type, which Pyright
+        #  reports, since it could be reassigned)
+        variant_types = [
+            "_coconut.typing.Type[" + name_prefix + variant_name + params["any_subscript"] + "]"
+            for variant_name in self.union_leaf_variant_names(info)
+        ]
+        # (type checkers reject a Union of one type)
+        variant_type = variant_types[0] if len(variant_types) == 1 else "_coconut.typing.Union[" + ", ".join(variant_types) + "]"
+        variants_typedef = "_coconut.typing.ClassVar[_coconut.typing.Tuple[" + variant_type + ", ...]]"
+        variants_ignore = " pyright: ignore[reportIncompatibleVariableOverride]" if outer is not None else ""
+        if self.target_info >= (3, 6):
+            variants_decl = "__union_variants__: " + self.wrap_typedef(variants_typedef, for_py_typedef=True, always_wrap=True)
+            if variants_ignore:
+                variants_decl += self.wrap_comment(variants_ignore)
+        else:
+            variants_decl = "__union_variants__ = " + self.any_type_ellipsis() + self.wrap_comment(
+                " type: " + variants_typedef + ("  #" + variants_ignore if variants_ignore else ""),
+            )
+
         # base class (with the with: block)
         #  (which is defined under an internal name (see below), so it has to be given its real name)
         base_name_str = "_coconut_py_str(" + repr(name) + ")"
@@ -7386,9 +7434,12 @@ if not TYPE_CHECKING:
             openindent,
             info["docstring"],
             "__slots__ = ()", endline,
-            # (the names of the variants, for the error that instantiating the union itself raises, which type checkers
-            #  don't need to see, and would see as a different type in a union in it; see union_base in the header)
-            "if not TYPE_CHECKING:", endline,
+            "if TYPE_CHECKING:", endline,
+            openindent, variants_decl, endline, closeindent,
+            # (the names of the variants, which mark the base classes of unions as soon as they exist, before their variants
+            #  do, for the error that instantiating the union itself raises, which type checkers don't need to see, and would
+            #  see as a different type in a union in it; see union_base in the header)
+            "else:", endline,
             openindent,
             "_coconut_union_variants = ", tuple_str_of(self.union_leaf_variant_names(info), add_quotes=True), endline,
             closeindent,
@@ -7485,8 +7536,6 @@ if not TYPE_CHECKING:
         if params["paramdefs"] and self.target_info >= (3, 12):
             # (type checkers don't let the value of a type statement in a class body see the names in the class body,
             #  so there the variants are qualified by the classes they're in)
-            cls_context = self.current_parsing_context("class")
-            name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
             type_checking_def = "type " + name + params["native_params"] + " = " + " | ".join(name_prefix + member for member in union_members)
         elif params["paramdefs"]:
             type_checking_def = name + " = _coconut.typing.Union[" + ", ".join(union_members) + "]"
@@ -7494,12 +7543,15 @@ if not TYPE_CHECKING:
             # (the X | Y form, rather than Union[X, Y], also lets type checkers accept isinstance(x, name);
             #  it's fine on any target since it's only seen by type checkers, which require 3.10+ anyway)
             type_checking_def = name + " = " + " | ".join(union_members)
+        # (and the runtime sets __union_variants__, now that the variants exist, to what their names are bound to)
         out += [
             "if TYPE_CHECKING:", endline,
             openindent, type_checking_def, endline, closeindent,
+            "else:", endline,
+            openindent, base_name, ".__union_variants__ = ", tuple_str_of(variant_names), endline,
+        ] + ([] if self.no_wrap else runtime_def) + [
+            closeindent,
         ]
-        if not self.no_wrap:
-            out += ["else:", endline, openindent] + runtime_def + [closeindent]
         if outer is not None:
             return "".join(out), variant_names
         return self.back_to_last_line_number("".join(out), original, loc)
@@ -7991,6 +8043,31 @@ if not TYPE_CHECKING:
             variant_of=variant_of,
             field_names=base_args + ([starred_arg] if starred_arg is not None else []),
         )
+
+    def get_any_type_param_args(self, paramdefs):
+        """Get the arguments to subscript a generic class with for the given type parameter definitions, as for
+        get_type_param_args, but with Any for each type variable, ... for each parameter specification, and any number
+        of Anys for each type variable tuple, for type annotations that can't refer to type variables, such as ClassVars."""
+        if not paramdefs:
+            return []
+        if self.target_info < (3, 12):
+            kinds = [TypeVarFunc for TypeVarFunc, _ in self.current_parsing_context("typevars")["new_typevars"]]
+        else:
+            kinds = [
+                "ParamSpec" if paramdef.startswith("**") else "TypeVarTuple" if paramdef.startswith("*") else "TypeVar"
+                for paramdef in (paramdef.strip() for paramdef in paramdefs)
+            ]
+        any_args = []
+        for kind in kinds:
+            if kind == "ParamSpec":
+                any_args.append("...")
+            elif kind == "TypeVarTuple":
+                any_tuple = "_coconut.typing.Tuple[_coconut.typing.Any, ...]"
+                any_args.append("*" + any_tuple if self.target_info >= (3, 11) else "_coconut.typing.Unpack[" + any_tuple + "]")
+            else:
+                internal_assert(kind == "TypeVar", "invalid type parameter kind", kind)
+                any_args.append("_coconut.typing.Any")
+        return any_args
 
     def get_type_param_args(self, paramdefs):
         """Get the arguments to subscript a generic class with for the given type parameter definitions."""

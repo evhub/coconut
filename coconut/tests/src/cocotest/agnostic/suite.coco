@@ -1461,6 +1461,16 @@ def suite_test_part_4() -> bool:
     assert Checked(-1).n == -1 and Unchecked(1).n == 1 and Checked(1)._replace(n=2) == Checked(2)
     assert_raises(-> Checked(1)._replace(n=-1), MatchError)
     assert leafy_count(Branch(Sprout(1), Branch(Sprout(2), Sprout(3)))) == 3 and Sprout(1) `isinstance` Branch.__mro__[1]
+    # a union's variants are in its __union_variants__, which its variants inherit from their innermost union
+    assert Circle.__union_variants__ == (Circle, Square, Rect) and shape_variant_names(Rect(1, 2)) == ["Circle", "Square", "Rect"]
+    assert "__union_variants__" in vars(Circle.__bases__[0]) and "__union_variants__" not in vars(Circle)
+    assert ArithLit.__union_variants__ == (ArithLit, ArithAdd, ArithMul, ArithVar, ArithHole) == ArithHole.__union_variants__
+    assert ArithAdd.__union_variants__ == (ArithAdd, ArithMul) and "__union_variants__" in vars(ArithAdd.__bases__[0])
+    assert BinLeaf.__union_variants__ == (BinLeaf, BinNode) and Push.__union_variants__ == (Push, Bottom) == Bottom.__union_variants__
+    assert Tag.__union_variants__ == (Tag, Untagged) and UnionHolder.HeldNothing.__union_variants__ == (UnionHolder.HeldInt, UnionHolder.HeldNothing)
+    assert Meters.__union_variants__ == (Meters, Items, Kilos, Percent, Interval, Both) and Interval.__union_variants__ == (Interval, Both)
+    assert Rebound2.__union_variants__ == (Rebound1, Rebound2) and Rebound1.__bases__[0] is not Rebound1 and Rebound1.__bases__[0].__name__ == "Rebound1"
+    assert Rebound1(1).x == 1 and Rebound1(1) `isinstance` Rebound1 and pickle_round_trip(Rebound2()) == Rebound2()
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6

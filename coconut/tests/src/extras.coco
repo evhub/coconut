@@ -1975,6 +1975,8 @@ line 6''')
     assert error_span("union Q:\n    data A[T](x: T)\n") == (2, "[")
     assert error_span("union Q:\n    match data A[T](int(x))\n") == (2, "[")
     assert error_span("union Q:\n    class A[T]:\n        pass\n") == (2, "[")
+    assert error_span("union Q:\n    data A(x)\n    with:\n        y = 1\n        __union_variants__ = (A,)\n") == (5, "__union_variants__")
+    assert error_span("union Q:\n    class A:\n        @property\n        def __union_variants__(self) = ()\n") == (4, "__union_variants__")
     assert error_span("case def f:\n    type(x: int) -> int\n") == (1, "def f")
     assert error_span("_coconut_y = 1\n") == (1, "_coconut_y")
     with collect_warnings() as collected:
@@ -3107,11 +3109,15 @@ line 6''')
     # a union in a union subclasses the base class of the union it's in, and its variants are variants of both (as far as
     #  type checkers know too), while a class variant lists the union's base class, then its own, then the union's
     nested_out = parse('union Expr from Base:\n    """An expression."""\n    data Num(n: int)\n    union Op:\n        data Add(l: Expr, r: Expr)\n        class Neg(Mixin):\n            pass\n    class Hole\n    with:\n        def f(self) = 1\n', "lenient")
-    assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = (\'Num\', \'Add\', \'Neg\', \'Hole\')\n\n    def f(self: Expr):' in nested_out, nested_out
-    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = ('Add', 'Neg')\n_coconut_union_Op.__name__ = _coconut_union_Op.__qualname__ = _coconut_py_str('Op')\nclass Add(_coconut_union_Op, " in nested_out, nested_out
+    # (and each union's base class has the variants in __union_variants__, whose type, for type checkers, a union in a union
+    #  narrows, while the runtime sets it once they exist)
+    expr_variants_type = "'_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Num], _coconut.typing.Type[Add], _coconut.typing.Type[Neg], _coconut.typing.Type[Hole]], ...]]'"
+    op_variants_type = "'_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Add], _coconut.typing.Type[Neg]], ...]]'  # pyright: ignore[reportIncompatibleVariableOverride]"
+    assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: ' + expr_variants_type + '\n    else:\n        _coconut_union_variants = (\'Num\', \'Add\', \'Neg\', \'Hole\')\n\n    def f(self: Expr):' in nested_out, nested_out
+    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: " + op_variants_type + "\n    else:\n        _coconut_union_variants = ('Add', 'Neg')\n_coconut_union_Op.__name__ = _coconut_union_Op.__qualname__ = _coconut_py_str('Op')\nclass Add(_coconut_union_Op, " in nested_out, nested_out
     assert "class Neg(_coconut_union_Op, Mixin, _coconut.union_variant, Base):\n    pass\n" in nested_out and "class Hole(_coconut_union_Expr, _coconut.union_variant, Base): pass\n" in nested_out, nested_out
-    assert "if TYPE_CHECKING:\n    Op = Add | Neg\nelse:\n    Op = _coconut_union_Op\n" in nested_out, nested_out
-    assert nested_out.endswith("if TYPE_CHECKING:\n    Expr = Num | Add | Neg | Hole\nelse:\n    Expr = _coconut_union_Expr"), nested_out
+    assert "if TYPE_CHECKING:\n    Op = Add | Neg\nelse:\n    _coconut_union_Op.__union_variants__ = (Add, Neg)\n    Op = _coconut_union_Op\n" in nested_out, nested_out
+    assert nested_out.endswith("if TYPE_CHECKING:\n    Expr = Num | Add | Neg | Hole\nelse:\n    _coconut_union_Expr.__union_variants__ = (Num, Add, Neg, Hole)\n    Expr = _coconut_union_Expr"), nested_out
     # (what can go in the body of a union)
     for bad_union, union_err_has in [
         ("union Empty:\n    with:\n        def f(self) = 1\n", "a union must have at least one variant (a 'data', 'class', or 'union' statement in it) (line 1)"),
@@ -3124,20 +3130,40 @@ line 6''')
         ("union Shape:\n    data Circle[T](r: T)\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
         ("union Shape:\n    match data Circle[T](int(r))\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
         ("union Shape:\n    class Blob[T]:\n        pass\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
+        ("union Shape:\n    data Circle(r)\n    with:\n        __union_variants__ = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in its 'with:' block (line 4)"),
+        ("union Shape:\n    data Circle(r)\n    union Polygon:\n        data Rect(w, h)\n        with:\n            def __union_variants__(self) = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in its 'with:' block (line 6)"),
+        ("union Shape:\n    data Circle(r):\n        __union_variants__: tuple = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in the body of one of its variants (line 3)"),
+        ("union Shape:\n    match data Circle(int(r)):\n        __union_variants__ = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in the body of one of its variants (line 3)"),
+        ("union Shape:\n    class Blob: __union_variants__ = ()\n", "a union's '__union_variants__' is set by Coconut to its variants, so it can't be defined in the body of one of its variants (line 2)"),
     ]:
         assert_raises(-> parse(bad_union), CoconutSyntaxError, err_has=union_err_has)
     # decorators on a union apply to its base class, as they would to a class that other classes then inherit from:
     #  once it has its name, and before its variants, which inherit from whatever the decorators return, are defined
     #  (while decorators on a variant apply to that variant)
     undecorated_union = parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
-    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = ('Circle', 'Square')\n_coconut_union_Shape.__name__ = _coconut_union_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_union, undecorated_union
+    shape_variants_def = "    if TYPE_CHECKING:\n        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Circle], _coconut.typing.Type[Square]], ...]]'\n    else:\n        _coconut_union_variants = ('Circle', 'Square')\n"
+    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "_coconut_union_Shape.__name__ = _coconut_union_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_union, undecorated_union
     assert "union_named" not in undecorated_union
     decorated_union = parse("@ident\n@ident(ident)\nunion Shape:\n    @ident\n    data Circle(r)\n    data Square(s)\n", "lenient")
-    assert "@ident\n@ident(ident)\n@_coconut.union_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = ('Circle', 'Square')\n@ident\nclass Circle(" in decorated_union, decorated_union
+    assert "@ident\n@ident(ident)\n@_coconut.union_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "@ident\nclass Circle(" in decorated_union, decorated_union
     assert "_coconut_union_Shape.__name__" not in decorated_union
     assert "\nclass Square(" in decorated_union and "@ident\nclass Square(" not in decorated_union
-    assert decorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_union_Shape"), decorated_union
-    assert undecorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_union_Shape"), undecorated_union
+    assert decorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    _coconut_union_Shape.__union_variants__ = (Circle, Square)\n    Shape = _coconut_union_Shape"), decorated_union
+    assert undecorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    _coconut_union_Shape.__union_variants__ = (Circle, Square)\n    Shape = _coconut_union_Shape"), undecorated_union
+    # (whose type, for type checkers, can't refer to type variables, so the variants of a generic union are generic in Any,
+    #  is qualified by the classes that the union is in, and doesn't use a Union for one variant)
+    assert "        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Some[_coconut.typing.Any]], _coconut.typing.Type[Nada[_coconut.typing.Any]]], ...]]'\n" in union_out, union_out
+    assert "        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Type[Holder.Held], ...]]'\n" in parse("class Holder:\n    union Opt:\n        data Held(x)\n", "lenient")
+    assert "_coconut.typing.Type[F[..., _coconut.typing.Unpack[_coconut.typing.Tuple[_coconut.typing.Any, ...]], _coconut.typing.Any]]" in parse("union U[**P, *Ts, T]:\n    data F()\n    data G()\n", "lenient")
+    setup(line_numbers=False, target="3.12")
+    assert "_coconut.typing.Type[F[..., *_coconut.typing.Tuple[_coconut.typing.Any, ...], _coconut.typing.Any]]" in parse("union U[**P, *Ts, T]:\n    data F()\n    data G()\n", "lenient")
+    setup(line_numbers=False)
+    universal_variants_out = parse("union E:\n    data A()\n    union F:\n        data B()\n        data C()\n", "lenient")
+    assert "    if TYPE_CHECKING:\n        __union_variants__ = _coconut.typing.cast(_coconut.typing.Any, _coconut.Ellipsis)  # type: _coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[A], _coconut.typing.Type[B], _coconut.typing.Type[C]], ...]]\n    else:\n" in universal_variants_out, universal_variants_out
+    assert "  # type: _coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[B], _coconut.typing.Type[C]], ...]]  # pyright: ignore[reportIncompatibleVariableOverride]\n" in universal_variants_out, universal_variants_out
+    setup(line_numbers=False, target="3.8", no_wrap=True)
+    assert parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient").endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    _coconut_union_Shape.__union_variants__ = (Circle, Square)")
+    setup(line_numbers=False, target="3.8")
     # (decorators that aren't just a name or a call are assigned to a variable first below 3.9)
     complex_decorated_union = parse("@(ident if True else None)\nunion Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
     assert "_coconut_decorator_0 = (ident if True else None)\n@_coconut_decorator_0\n@_coconut.union_named(_coconut_py_str('Opt'))\nclass _coconut_union_Opt(_coconut.union_base, _coconut.typing.Generic[" in complex_decorated_union, complex_decorated_union
