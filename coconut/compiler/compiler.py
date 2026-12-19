@@ -238,8 +238,6 @@ from coconut.compiler.parse_errors import (
 from coconut.compiler.util import (
     defined_before_use,
     isolated_packrat_cache,
-    non_incremental_packrat_cache,
-    get_incremental_highest_loc,
     get_pyparsing_cache,
     anchor_col,
     ExceptionNode,
@@ -309,7 +307,6 @@ from coconut.compiler.util import (
     enable_incremental_parsing,
     mark_cache_stale_for,
     disable_incremental_parsing,
-    in_incremental_mode,
     move_loc_to_non_whitespace,
     move_endpt_to_non_whitespace,
     move_endpt_before_comments,
@@ -2214,22 +2211,6 @@ class Compiler(Grammar, CompilerSettings):
 
         return self.make_err(CoconutParseError, msg, original, loc, ln, include_causes=True, use_startpoint=None, **kwargs)
 
-    def make_parse_err_without_reuse(self, parser, pre_procd, err):
-        """Make the CoconutParseError for a parse of pre_procd that failed in incremental mode, with a version of
-        cPyparsing that doesn't record how far each parse got there, by parsing pre_procd again without incremental mode.
-
-        Reusing cached parses (especially of other texts) leaves the cache without the parses that show how far parsing
-        got, and that version of cPyparsing reuses a fatal failure (from after an ErrorStop) as one that lets parsing go
-        on to try something else, so the error's location, message, and possible causes could all be different from
-        what compiling pre_procd on its own would give."""
-        with non_incremental_packrat_cache():
-            try:
-                parse(parser, pre_procd, inner=False, eval_parse_tree=False)
-            except ParseBaseException as new_err:
-                return self.make_parse_err(new_err)
-        logger.log("Parsing again without incremental parsing to find a parse error unexpectedly succeeded.")
-        return self.make_parse_err(err)
-
     def make_internal_syntax_err(self, original, loc, msg, item, extra):
         """Make a CoconutInternalSyntaxError."""
         message = msg + ": " + repr(item)
@@ -2932,19 +2913,8 @@ class Compiler(Grammar, CompilerSettings):
                                 init_parser, line_parser = parser
                                 parsed = self.parse_line_by_line(init_parser, line_parser, pre_procd)
                             else:
-                                # (see make_parse_err_without_reuse)
-                                could_reuse = (
-                                    in_incremental_mode()
-                                    and get_incremental_highest_loc is None
-                                    and bool(get_pyparsing_cache())
-                                )
                                 mark_cache_stale_for(pre_procd)
-                                try:
-                                    parsed = parse(parser, pre_procd, inner=False)
-                                except ParseBaseException as err:
-                                    if not could_reuse:
-                                        raise
-                                    raise self.make_parse_err_without_reuse(parser, pre_procd, err)
+                                parsed = parse(parser, pre_procd, inner=False)
                         out = self.post(parsed, keep_state=keep_state, **postargs)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
