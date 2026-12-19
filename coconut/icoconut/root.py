@@ -35,6 +35,7 @@ from coconut.exceptions import (
 )
 from coconut.constants import (
     PY311,
+    package_name,
     codemirror_mode,
     mimetype,
     version_banner,
@@ -67,7 +68,7 @@ except ImportError:
     else:
         raise CoconutException(
             "--jupyter flag requires Jupyter library",
-            extra="run '{python} -m pip install coconut[jupyter]' to fix".format(python=sys.executable),
+            extra="run '{python} -m pip install {package}[jupyter]' to fix".format(python=sys.executable, package=package_name),
         )
 else:
     LOAD_MODULE = True

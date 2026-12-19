@@ -53,6 +53,7 @@ from coconut.terminal import (
 )
 from coconut.constants import (
     PY35,
+    package_name,
     default_encoding,
     fixpath,
     code_exts,
@@ -1394,7 +1395,7 @@ class Command(object):
                 except ImportError:
                     raise CoconutException(
                         "coconut --pyright requires Pyright",
-                        extra="run '{python} -m pip install coconut[pyright]' to fix".format(python=sys.executable),
+                        extra="run '{python} -m pip install {package}[pyright]' to fix".format(python=sys.executable, package=package_name),
                     )
                 project_file = self.make_pyright_project_file(paths)
                 try:
@@ -1711,7 +1712,7 @@ class Command(object):
             else:
                 break
         else:  # no break
-            raise CoconutException("'coconut --jupyter' requires Jupyter (run 'pip install coconut[jupyter]' to fix)")
+            raise CoconutException("'coconut --jupyter' requires Jupyter (run '{python} -m pip install {package}[jupyter]' to fix)".format(python=sys.executable, package=package_name))
         return jupyter
 
     def start_jupyter(self, args):

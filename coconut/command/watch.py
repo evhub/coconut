@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Fred Buchanan
+Authors: Evan Hubinger, Fred Buchanan, Claude
 License: Apache 2.0
 Description: Handles interfacing with watchdog to make --watch work.
 """
@@ -25,6 +25,7 @@ from functools import partial
 
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
+from coconut.constants import package_name
 
 try:
     from watchdog.events import FileSystemEventHandler
@@ -33,7 +34,7 @@ try:
 except ImportError:
     raise CoconutException(
         "--watch flag requires watchdog library",
-        extra="run '{python} -m pip install coconut[watch]' to fix".format(python=sys.executable),
+        extra="run '{python} -m pip install {package}[watch]' to fix".format(python=sys.executable, package=package_name),
     )
 
 # -----------------------------------------------------------------------------------------------------------------------

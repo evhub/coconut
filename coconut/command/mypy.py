@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Handles interfacing with MyPy to make --mypy work.
 """
@@ -24,6 +24,7 @@ import sys
 from coconut.exceptions import CoconutException
 from coconut.terminal import logger
 from coconut.constants import (
+    package_name,
     mypy_err_infixes,
     mypy_non_err_infixes,
     mypy_silent_err_prefixes,
@@ -35,7 +36,7 @@ try:
 except ImportError:
     raise CoconutException(
         "coconut --mypy requires MyPy",
-        extra="run '{python} -m pip install coconut[mypy]' to fix".format(python=sys.executable),
+        extra="run '{python} -m pip install {package}[mypy]' to fix".format(python=sys.executable, package=package_name),
     )
 
 # -----------------------------------------------------------------------------------------------------------------------

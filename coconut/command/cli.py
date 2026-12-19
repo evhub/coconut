@@ -26,6 +26,7 @@ from coconut._pyparsing import PYPARSING_INFO
 
 from coconut.constants import (
     documentation_url,
+    package_name,
     default_recursion_limit,
     main_sig,
     style_env_var,
@@ -300,7 +301,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--lsp",
     action="store_true",
-    help="start the Coconut language server (communicates over stdio; install coconut[lsp] for completions, hover, go to definition, and linting)",
+    help="start the Coconut language server (communicates over stdio; install " + package_name + "[lsp] for completions, hover, go to definition, and linting)",
 )
 
 arguments.add_argument(
