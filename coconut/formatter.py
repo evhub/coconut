@@ -182,7 +182,7 @@ custom_op_after = r"(?=\s|\b|$|" + _any_delimiter + r")"
 existing_operator_regex = re.compile(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$", re.U)
 
 # what statements that define functions and classes start with
-def_keywords = frozenset(("def", "class", "data"))
+def_keywords = frozenset(("def", "class", "data", "union"))
 def_modifiers = frozenset(("async", "match", "addpattern", "case", "copyclosure", "recursive", "yield"))
 
 # the most blank lines allowed in a row at the top level and in indented blocks
@@ -208,7 +208,7 @@ lower_than_pipe_ops = frozenset((
 lower_than_pipe_words = frozenset((
     "if", "else", "then", "not", "and", "or", "in", "is", "lambda", "\u03bb", "for", "async", "def", "where",
     "yield", "return", "match", "matches", "case", "cases", "import", "from", "del", "global", "nonlocal",
-    "raise", "pass", "break", "continue", "class", "data", "with", "while", "try", "except", "finally",
+    "raise", "pass", "break", "continue", "class", "data", "union", "with", "while", "try", "except", "finally",
 ))
 # words that start pattern matching, which shows the line it's on in its errors (soft keywords included, to be safe)
 pattern_matching_words = frozenset(("match", "matches", "case", "cases", "addpattern"))
@@ -1142,7 +1142,7 @@ class Formatter(object):
     def bracket_kind(tok, prev, prev_prev):
         """Get what kind of brackets an opening bracket starts."""
         if tok.text == "[":
-            if prev is not None and prev.kind == NAME and prev_prev is not None and prev_prev.text in ("def", "class", "data", "type"):
+            if prev is not None and prev.kind == NAME and prev_prev is not None and prev_prev.text in ("def", "class", "data", "union", "type"):
                 return "type params"
             if is_atom_end(prev) or prev is not None and (prev.text in ("$", "?") or prev.role == "partial"):
                 return "subscript"
@@ -2386,7 +2386,7 @@ def deprecated_syntax_fixes(tokens):
     for n, i in enumerate(meaningful):
         tok = tokens[i]
         if not (
-            (tok.kind == KEYWORD and tok.text in ("def", "class") or tok.kind == NAME and tok.text in ("data", "type"))
+            (tok.kind == KEYWORD and tok.text in ("def", "class") or tok.kind == NAME and tok.text in ("data", "union", "type"))
             and n + 2 < len(meaningful)
             and tokens[meaningful[n + 1]].kind == NAME
             and tokens[meaningful[n + 2]].kind == OPEN and tokens[meaningful[n + 2]].text == "["
@@ -2444,6 +2444,121 @@ def deprecated_syntax_fixes(tokens):
     return fixes
 
 
+def is_match_clause(tokens, lines, k):
+    """Whether the logical line lines[k] of tokens (see logical_lines) is in the block of a match statement."""
+    indent = lines[k][0]
+    for parent_indent, parent_first, parent_last in reversed(lines[:k]):
+        if len(parent_indent) < len(indent):
+            return tokens[parent_first].text == "match" and tokens[parent_last].kind == COLON
+    return False
+
+
+def line_end(tokens, i):
+    """Get the index of the newline that ends the physical line that tokens[i] is on (or of the last token)."""
+    while i < len(tokens) - 1 and tokens[i].kind != NEWLINE:
+        i += 1
+    return i
+
+
+def case_data_fixes(tokens):
+    """Find the case data blocks in tokens, which are deprecated, and rewrite each as a union: 'case data X:' as
+    'union X:', each 'case' variant as a 'data' variant, and its other statements (other than a docstring) in a with:
+    block at the end of it. Each fix replaces the whole block, as the text of its first token, so a case data in another
+    one is left for after the other one is rewritten (see fix_deprecated_syntax)."""
+    fixes = []
+    lines = logical_lines(tokens)
+    covered_until = -1
+    for k, (indent, first, last) in enumerate(lines):
+        if not (
+            first > covered_until
+            and last >= first + 3
+            and tokens[first].kind == NAME and tokens[first].text == "case"
+            and tokens[first + 1].kind == NAME and tokens[first + 1].text == "data"
+            and tokens[first + 2].kind == NAME
+            and tokens[last].kind == COLON
+            and not is_match_clause(tokens, lines, k)
+        ):
+            continue
+        # the statements in the block (with each one's decorators, and the lines in its own block)
+        children = []
+        for child in lines[k + 1:]:
+            if len(child[0]) <= len(indent):
+                break
+            children.append(child)
+        if not children:
+            continue
+        child_indent = children[0][0]
+        if not child_indent.startswith(indent) or any(not child[0].startswith(child_indent) for child in children):
+            continue
+        # (each item is [its kind, the index of its first token after its decorators, the index of the newline that ends it])
+        items = []
+        decorated = False
+        for child_ws, child_first, child_last in children:
+            if child_ws != child_indent:
+                items[-1][2] = line_end(tokens, child_last)
+                continue
+            child_end = line_end(tokens, child_last)
+            if decorated:
+                items[-1][1:] = [child_first, child_end]
+            else:
+                items.append([None, child_first, child_end])
+            was_decorated = decorated
+            decorated = tokens[child_first].kind == OP and tokens[child_first].text == "@"
+            if not decorated:
+                if (
+                    tokens[child_first].kind == NAME and tokens[child_first].text == "case"
+                    and child_first + 2 <= child_last
+                    and tokens[child_first + 1].kind == NAME
+                    and tokens[child_first + 2].kind == OPEN and tokens[child_first + 2].text == "("
+                ):
+                    items[-1][0] = "variant"
+                elif len(items) == 1 and not was_decorated and all(tokens[i].kind == STRING for i in range(child_first, child_last + 1)):
+                    items[-1][0] = "docstring"
+                else:
+                    items[-1][0] = "stmt"
+        if decorated or not any(kind == "variant" for kind, _, _ in items):
+            continue
+        # (the comments and blank lines before each item go with it)
+        header_end = line_end(tokens, last)
+        starts = [header_end + 1] + [end + 1 for _, _, end in items[:-1]]
+        block_end = items[-1][2]
+        unit = child_indent[len(indent):]
+
+        def render(start, end, variant_at=None, extra_indent=""):
+            out = []
+            for i in range(start, end + 1):
+                tok = tokens[i]
+                text = "data" if i == variant_at else tok.text
+                ws = tok.ws
+                if extra_indent and tok.kind != NEWLINE and i > 0 and tokens[i - 1].kind == NEWLINE:
+                    ws = extra_indent + ws
+                out.append(ws + text)
+            return "".join(out)
+        header = "union" + render(first + 2, header_end)
+        body = []
+        shared = []
+        for (kind, item_first, item_end), item_start in zip(items, starts):
+            if kind == "stmt":
+                shared.append((item_start, item_end))
+            else:
+                body.append(render(item_start, item_end, variant_at=item_first if kind == "variant" else None))
+        if shared:
+            # (with the blank lines before the first shared statement before the with: block, rather than in it)
+            first_start, first_end = shared[0]
+            while first_start < first_end and tokens[first_start].kind == NEWLINE:
+                body.append(tokens[first_start].text)
+                first_start += 1
+            shared[0] = (first_start, first_end)
+            body.append(child_indent + "with:\n")
+            body += [render(start, end, extra_indent=unit) for start, end in shared]
+        new_text = header + "".join(body)
+        if tokens[block_end].kind != NEWLINE:
+            new_text = new_text.rstrip("\n")
+        fixes.append([(first, None, new_text)] + [(i, "", "") for i in range(first + 1, block_end + 1)])
+        covered_until = block_end
+    return fixes
+
+
 def render_fixes(tokens, fixes):
     """Render tokens with the given fixes applied."""
     changes = {}
@@ -2462,15 +2577,31 @@ def render_fixes(tokens, fixes):
 
 
 def fix_deprecated_syntax(code):
-    """Replace the deprecated syntax in code that has a direct replacement (like fs{} for f{}), as long as
-    the result compiles to the same Python (except for messages that show the changed lines)."""
+    """Replace the deprecated syntax in code that has a direct replacement (like fs{} for f{}, or union for case data),
+    as long as the result compiles to the same Python (except for messages that show the changed lines)."""
+    code = apply_fixes(code, deprecated_syntax_fixes)
+    # (case data blocks are rewritten after the other fixes, since each fix rewrites a whole block, including any
+    #  other fixes in it, and a case data in another one is only rewritten once the other one is, so this goes on
+    #  until there are none left that can be)
+    for _ in range(max_fallback_attempts):
+        fixed = apply_fixes(code, case_data_fixes, reordered=True)
+        if fixed == code:
+            break
+        code = fixed
+    return code
+
+
+def apply_fixes(code, find_fixes, reordered=False):
+    """Apply the fixes that find_fixes finds in the tokens of code (see deprecated_syntax_fixes) that don't change what
+    the code does (and, if reordered, which can move statements, regardless of the order of its strings and comments)."""
     formatter = Formatter(code)
     tokens = formatter.tokens
-    fixes = deprecated_syntax_fixes(tokens)
+    fixes = find_fixes(tokens)
     if fixes:
         # (leaving the lines in # fmt: off regions and statements with # fmt: skip as they are)
         formatter.find_statements()
-        fixes = [fix for fix in fixes if not any(formatter.lines[tokens[i].line].verbatim for i, _, _ in fix)]
+        #  (newlines aren't on any line of their own)
+        fixes = [fix for fix in fixes if not any(tokens[i].line is not None and formatter.lines[tokens[i].line].verbatim for i, _, _ in fix)]
     if not fixes:
         return code
     original_lines = code.split("\n")
@@ -2482,7 +2613,7 @@ def fix_deprecated_syntax(code):
         for old_line, new_line in zip(original_lines, fixed.split("\n")):
             if old_line.rstrip() != new_line.rstrip():
                 changed.update((old_line, new_line))
-        return verifier.same_fixed(code, fixed, changed)
+        return verifier.same_fixed(code, fixed, changed, reordered=reordered)
 
     def keep(candidates):
         """Get the fixes among candidates that work (along with each other)."""
@@ -2632,14 +2763,25 @@ class Verifier(object):
         except CoconutSyntaxError:
             return False
 
-    def same_fixed(self, original, fixed, changed_lines):
+    def same_fixed(self, original, fixed, changed_lines, reordered=False):
         """Whether fixed (original with deprecated syntax replaced) does the same thing as the original code,
-        ignoring the strings that compiled code uses to show the given changed lines in messages."""
+        ignoring the strings that compiled code uses to show the given changed lines in messages
+        (and, if reordered, the order of the strings and comments in the code, but not in the Python it compiles to)."""
         masked = frozenset(any_whitespace_regex.sub("", line) for line in changed_lines if line.strip())
         try:
-            return self.summarize(fixed, masked) == self.summarize(original, masked)
+            fixed_summary = self.summarize(fixed, masked)
+            original_summary = self.summarize(original, masked)
         except CoconutSyntaxError:
             return False
+        if reordered:
+            fixed_summary, original_summary = self.unordered(fixed_summary), self.unordered(original_summary)
+        return fixed_summary == original_summary
+
+    @staticmethod
+    def unordered(summary):
+        """Get a summary (see summarize) without the order of the strings and comments in the code."""
+        target, strings, comments, compiled = summary
+        return (target, sorted(strings, key=repr), sorted(comments), compiled)
 
 
 verifier = Verifier()

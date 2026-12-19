@@ -5299,6 +5299,20 @@ def test_formatter() -> bool:
         ("case x:\n    match 1:\n        y = 1\nelse:\n    y = 3\n", "match x:\n    case 1:\n        y = 1\nelse:\n    y = 3\n"),
         ("match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n", "match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n"),
         ("match x is int in y: pass\n", "match x is int in y: pass\n"),
+        # (a case data is rewritten as a union: its variants with 'data' rather than 'case', and its other statements
+        #  in a with: block at the end, keeping its docstring, comments, and decorators where they were)
+        ("case data Opt[T] from object:\n    case Some(x: T)\n    case Nada()\n", "union Opt[T] from object:\n    data Some(x: T)\n    data Nada()\n"),
+        (
+            'case data Shape:\n    """A shape."""\n    # shared\n    def area(self) = 0\n    @ident\n    case Circle(r)  # round\n    case Square(s):\n        x = 1\n\n    y = 2\n',
+            'union Shape:\n    """A shape."""\n    @ident\n    data Circle(r)  # round\n\n    data Square(s):\n        x = 1\n\n    with:\n        # shared\n        def area(self) = 0\n\n        y = 2\n',
+        ),
+        ("class C:\n    case data E:\n        case A()\n        def f(self) = 1\n", "class C:\n    union E:\n        data A()\n        with:\n            def f(self) = 1\n"),
+        #  (including a case data in another one's other statements, which goes in the with: block of the other one)
+        ("case data E:\n    case A()\n    case data F:\n        case B()\n        y = 1\n", "union E:\n    data A()\n    with:\n        union F:\n            data B()\n            with:\n                y = 1\n"),
+        #  (but not in a # fmt: off region)
+        ("# fmt: off\ncase data E:\n    case A()\n    x  =  1\n# fmt: on\n", "# fmt: off\ncase data E:\n    case A()\n    x  =  1\n# fmt: on\n"),
+        # (unions are formatted like the classes and data types in them)
+        ("union Tree[ T ]:\n  data Leaf(x:T)\n  class Empty\n  with:\n   def f(self)=1\nz=1\n", "union Tree[T]:\n    data Leaf(x: T)\n    class Empty\n    with:\n        def f(self) = 1\n\n\nz = 1\n"),
     ):
         assert format_code(code) == formatted, (code, format_code(code), formatted)
         assert format_code(formatted) == formatted, (formatted, format_code(formatted))
