@@ -2329,6 +2329,8 @@ Third, the `._replace` method of pattern-matching data types (which [update sect
 
 For type checkers, a field that an argument's pattern binds to the whole argument has the type that the pattern checks for, if it checks for a built-in type or a `data` type (e.g. `x` is an `int` in both `data Point(int(x), int(y))` and ``data Point(x `isinstance` int, y `isinstance` int)``), and star and double star arguments' fields are tuples and dicts. Other fields are `Any`.
 
+Pattern-matching data types can also be the variants of a [`union`](#union).
+
 ##### Example
 
 **Coconut:**
@@ -2342,7 +2344,7 @@ _Can't be done without a series of method definitions for each data type. See th
 
 ### `union`
 
-`union` defines a sum type (also called a tagged union or sealed class): a class whose values are exactly the values of a fixed set of other types, called its variants, each of which is a [`data`](#data) type, a class, or another `union`. The syntax is
+`union` defines a sum type (also called a tagged union or sealed class): a class whose values are exactly the values of a fixed set of other types, called its variants, each of which is a [`data`](#data) type (including a [pattern-matching `data`](#match-data) type), a class, or another `union`. The syntax is
 ```
 [<decorators>]
 union <name>[<type params>] [from <base class>]:
@@ -2353,11 +2355,11 @@ union <name>[<type params>] [from <base class>]:
     [with:
         <body>]
 ```
-where each `<variant>` is a `data`, `class`, or `union` statement (with any decorators before it), and the optional `with:` block is the body of `<name>` itself. The docstring, if any, comes first, the `with:` block, if any, comes last, and anything else in a `union` (such as a method definition outside of `with:`) is a syntax error, which keeps what's a variant and what's a member of `<name>` apart.
+where each `<variant>` is a `data` (or [`match data`](#match-data)), `class`, or `union` statement (with any decorators before it), and the optional `with:` block is the body of `<name>` itself. The docstring, if any, comes first, the `with:` block, if any, comes last, and anything else in a `union` (such as a method definition outside of `with:`) is a syntax error, which keeps what's a variant and what's a member of `<name>` apart.
 
-Each variant is defined exactly as its statement would define it on its own, except that it also inherits from `<name>`, which comes before any base classes of its own. In particular, `data` variants support everything data types do, including pattern matching, `._replace`, and [`fmap`](#fmap). The variants are bound in the scope that the `union` is in, just as if their statements were there (so `Circle(1)`, not `Shape.Circle(1)`), while `<name>` has only what its `with:` block defines. Since the values of `<name>` are exactly the values of its variants, `<name>` itself can't be instantiated: calling it raises a `TypeError` that lists its variants (though a class outside of the `union` that inherits from `<name>` can be).
+Each variant is defined exactly as its statement would define it on its own, except that it also inherits from `<name>`, which comes before any base classes of its own. In particular, `data` variants support everything data types do, including pattern matching, `._replace`, and [`fmap`](#fmap), and `match data` variants check their arguments against their patterns just as they would on their own, raising a [`MatchError`](#matcherror) from both their constructors and `._replace`. The variants are bound in the scope that the `union` is in, just as if their statements were there (so `Circle(1)`, not `Shape.Circle(1)`), while `<name>` has only what its `with:` block defines. Since the values of `<name>` are exactly the values of its variants, `<name>` itself can't be instantiated: calling it raises a `TypeError` that lists its variants (though a class outside of the `union` that inherits from `<name>` can be).
 
-**The `with:` block.** Everything that the `with:` block defines (methods, class attributes, and so on) is part of `<name>`, which every variant inherits from. It applies to each variant as if it were in the variant's body, unless the variant's own body defines the same name. That includes special methods such as `__eq__`, `__hash__`, `__add__`, `__iter__`, `__len__`, `__getitem__`, or `__repr__`: a definition in `with:` replaces the version that a `data` variant would otherwise generate or get from `tuple`, just as it would in the body of a `data` statement. So, as for a `data` type with an `__eq__` in its body, a variant whose union defines `__eq__` but not `__hash__` keeps its usual `__hash__` and stays hashable. Base classes given with `from` come after the variants' fields, as for a `data ... from ...` statement, so their methods don't replace the ones the variants get from their fields. (Coconut warns about a `with:` block that defines only some of a group of methods that have to agree, as it does for a [`data`](#data) body.)
+**The `with:` block.** Everything that the `with:` block defines (methods, class attributes, and so on) is part of `<name>`, which every variant inherits from. It applies to each variant as if it were in the variant's body, unless the variant's own body defines the same name. That includes special methods such as `__eq__`, `__hash__`, `__add__`, `__iter__`, `__len__`, `__getitem__`, or `__repr__`: a definition in `with:` replaces the version that a `data` variant would otherwise generate or get from `tuple`, just as it would in the body of a `data` statement. So, as for a `data` type with an `__eq__` in its body, a variant whose union defines `__eq__` but not `__hash__` keeps its usual `__hash__` and stays hashable, and a `__new__` in `with:` replaces the constructor that checks a `match data` variant's patterns, as one in its body would, though its `._replace` still checks them. Base classes given with `from` come after the variants' fields, as for a `data ... from ...` statement, so their methods don't replace the ones the variants get from their fields. (Coconut warns about a `with:` block that defines only some of a group of methods that have to agree, as it does for a [`data`](#data) body.)
 
 **Nested unions.** A `union` inside a `union` is a variant whose own variants are variants of both: in the example below, `Add` is both an `Op` and an `Expr`, and a match on an `Expr` that handles `Op()` handles `Add` and `Mul`. A nested `union` can have a `with:` block of its own, whose definitions take precedence over the outer one's for its variants.
 

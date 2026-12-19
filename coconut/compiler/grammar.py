@@ -3609,6 +3609,19 @@ class Grammar(object):
             + Optional(keyword("from").suppress() + testlist, default="")
             + data_suite
         )
+        # (which, as for match_datadef, is only tried after union_data_variant, and only takes
+        #  type parameters for the error that union variants can't have them)
+        union_match_data_variant = Forward()
+        union_match_data_variant_ref = (
+            Optional(decorators, default="")
+            + Optional(keyword("match").suppress())
+            + keyword("data").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + match_data_args
+            + Optional(keyword("from").suppress() + testlist, default="")
+            + data_suite
+        )
         union_class_variant = Forward()
         union_class_variant_ref = (
             Optional(decorators, default="")
@@ -3643,6 +3656,7 @@ class Grammar(object):
             - Group(ZeroOrMore(
                 # (with locations so that line numbers can be kept accurate after reordering)
                 labeled_group(stores_loc_item + union_data_variant, "data")
+                | labeled_group(stores_loc_item + union_match_data_variant, "match data")
                 | labeled_group(stores_loc_item + union_class_variant, "class")
                 | labeled_group(stores_loc_item + nested_union, "union")
                 | labeled_group(stores_loc_item + union_with_block, "with")

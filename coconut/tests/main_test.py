@@ -637,6 +637,32 @@ union Polygon:
             case Tri(_, _) = 3
             case Quad(_, _) = 4
 
+# (a union's variants can be pattern-matching data types)
+union Measure:
+    match data Meters(float(m) if m >= 0)
+    match data Items(int(n))
+    data Ratio(p: float)
+    with:
+        case def measure_unit:
+            type(self) -> str
+            case(Meters(_)) = "m"
+            case(Items(_)) = ""
+            case(Ratio(_)) = "%"
+
+        case def measure_unit_missing:  # ERR
+            type(self) -> str
+            case(Meters(_)) = "m"
+            case(Ratio(_)) = "%"
+
+def measure_size_missing(x: Measure) -> float = match x:  # ERR
+    case Meters(m) = m
+    case Ratio(p) = p
+
+def measure_size_complete(x: Measure) -> float = match x:
+    case Meters(m) = m
+    case Items(n) = n
+    case Ratio(p) = p
+
 def area_expr_missing(shape: Shape) -> float = match shape:  # ERR
     case Circle(r) = r
 

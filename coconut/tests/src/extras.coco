@@ -1967,13 +1967,13 @@ line 6''')
     assert error_span("union Q:\n    case A(x)\n    data B()\nx = 1\n") == (2, "case")
     assert error_span("union Q:\n    data A(x)\n    with:\n        y = 1\n    with:\n        z = 1\n") == (5, "with")
     assert error_span("union Q:\n    data A(x)\n    with:\n        y = 1\n    data B()\n") == (5, "data")
-    assert error_span("union Q:\n    match data A(int(x))\n    data B()\n") == (2, "match data")
     assert error_span("union Q:\n    data A(x)\n    y = 1\n") == (3, "y")
     assert error_span("@deco\nunion Q:\n    @deco\n    def f(self) = 1\n    data A(x)\n") == (4, "def")
     assert error_span("union Q:\n    data A(x)\n    B(y)\n") == (3, "B")
     assert error_span("union Q:\n    \"\"\"Doc.\"\"\"\n    with:\n        y = 1\n") == (1, "union")
     assert error_span("union Q:\n    data A(x)\n    union R[T]:\n        data B(y: T)\n") == (3, "[")
     assert error_span("union Q:\n    data A[T](x: T)\n") == (2, "[")
+    assert error_span("union Q:\n    match data A[T](int(x))\n") == (2, "[")
     assert error_span("union Q:\n    class A[T]:\n        pass\n") == (2, "[")
     assert error_span("case def f:\n    type(x: int) -> int\n") == (1, "def f")
     assert error_span("_coconut_y = 1\n") == (1, "_coconut_y")
@@ -3092,6 +3092,15 @@ line 6''')
     shared_new_out = parse("union E:\n    data A(x=1)\n    data B(*xs)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n        def __repr__(self) = 'E'\n        def _replace(self, **kwds) = self\n", "lenient")
     assert shared_new_out.count("    del __new__\n") == 1 and "def __new__(cls, *xs)" not in shared_new_out, shared_new_out
     assert "def __repr__(self):\n    return \"B" not in shared_new_out and "def _replace(_self" not in shared_new_out and "def _asdict(self)" in shared_new_out, shared_new_out
+    # a union's pattern-matching data variants inherit from the union first, as its other data variants do, and the
+    #  with: block's __new__ replaces the one that checks their patterns, which their _replace keeps
+    match_data_variant_out = parse("union E:\n    match data A(int(x))\n    match data B(y)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n", "lenient")
+    assert 'class A(_coconut_union_E, _coconut.typing.NamedTuple("A", [("x", \'int\')]), _coconut.union_variant):' in match_data_variant_out, match_data_variant_out
+    assert "class B(_coconut_union_E, _coconut.collections.namedtuple(\"B\", ('y',)), _coconut.union_variant):" in match_data_variant_out, match_data_variant_out
+    assert match_data_variant_out.count("        def _replace(_self, *, _coconut_match_new=__new__, **kwds):\n") == 2, match_data_variant_out
+    assert match_data_variant_out.count("    if not TYPE_CHECKING:\n        del __new__\n") == 2, match_data_variant_out
+    assert "del __new__" not in parse("union E:\n    match data A(int(x))\n", "lenient")
+    assert "def _replace(_self" not in parse("union E:\n    match data A(int(x))\n    with:\n        def _replace(self, **kwds) = self\n", "lenient")
     assert "Opt = _coconut.typing.Union[Some[_coconut_typevar_T_0], Nada[_coconut_typevar_T_0]]" in union_out
     assert "Opt = _coconut_union_Opt" in union_out
     assert "Shape = Circle | Square" in parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
@@ -3109,11 +3118,11 @@ line 6''')
         ("union Shape:\n    case Circle(r)\n    case Square(side)\n", "the variants of a union are written as 'data <name>(<fields>)', not 'case <name>(<fields>)' (line 2)"),
         ("union Shape:\n    data Circle(r)\n    with:\n        x = 1\n    with:\n        y = 1\n", "a union can only have one 'with:' block (line 5)"),
         ("union Shape:\n    data Circle(r)\n    with:\n        x = 1\n    data Square(side)\n", "a union's 'with:' block has to come last in it, after all of its variants (line 5)"),
-        ("union Shape:\n    match data Circle(int(r))\n", "a union's variants can't be pattern-matching data types (whose fields are patterns), only data types with plain fields, classes, and unions (line 2)"),
         ("union Shape:\n    data Circle(r)\n    def area(self) = 0\n", "put anything else, such as the methods that all of its variants share, in its 'with:' block (at the end of it) (line 3)"),
         ("union Shape:\n    data Circle(r)\n    Square(side)\n", "expected 'data' before 'Square' to define a variant of the union (line 3)"),
         ("union Shape:\n    data Circle(r)\n    union Polygon[T]:\n        data Rect(w: T, h: T)\n", "a union in a union can't have type parameters of its own (give them to the outermost union, whose type parameters all of its variants share) (line 3)"),
         ("union Shape:\n    data Circle[T](r: T)\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
+        ("union Shape:\n    match data Circle[T](int(r))\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
         ("union Shape:\n    class Blob[T]:\n        pass\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
     ]:
         assert_raises(-> parse(bad_union), CoconutSyntaxError, err_has=union_err_has)

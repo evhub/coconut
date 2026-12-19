@@ -1043,6 +1043,12 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("union_variant_manage"),
             include_in_packrat_context=False,
         )
+        cls.union_match_data_variant <<= handle_and_manage(
+            cls.union_match_data_variant_ref,
+            cls.method("union_match_data_variant_handle"),
+            cls.method("union_variant_manage"),
+            include_in_packrat_context=False,
+        )
         cls.union_class_variant <<= handle_and_manage(
             cls.union_class_variant_ref,
             cls.method("union_class_variant_handle"),
@@ -6960,6 +6966,12 @@ if TYPE_CHECKING:
             decorators, name, match_tokens, inherit, stmts = tokens
         else:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
+        new_def, replace_def, namedtuple_call, fields = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields)
+
+    def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
+        """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definition of its
+        __new__, which checks them, the definition of its _replace, which checks them again, the class of its fields, its fields)."""
         self.data_type_names.add(name)
 
         if len(match_tokens) == 1:
@@ -6981,7 +6993,7 @@ if TYPE_CHECKING:
         pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if re.search(r"\bcls\b", matching + pattern_error) else "cls"
-        extra_stmts = handle_indentation(
+        new_def = handle_indentation(
             '''
 def __new__({new_cls}, {match_func_paramdef}):
     {check_var} = False
@@ -6998,10 +7010,9 @@ def __new__({new_cls}, {match_func_paramdef}):
             pattern_error=pattern_error,
             arg_tuple=tuple_str_of(matcher.name_list),
         )
-        extra_stmts += self.match_data_replace_def(loc, matches, matcher.name_list)
-
+        replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=self.match_data_field_types(loc, matches, matcher.name_list))
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, matcher.name_list)
+        return new_def, replace_def, namedtuple_call, matcher.name_list
 
     def match_data_replace_def(self, loc, matches, fields):
         """Get a _replace for a pattern-matching data type that reruns its constructor's checks.
@@ -7115,8 +7126,6 @@ if not TYPE_CHECKING:
     case_data_kwds_regex = compile_regex(r"\b(case)[^\S\n]+data\b")
     # (the decorators at the start of a statement, and any blank lines between them)
     decorators_before_regex = compile_regex(r"(?:[^\S\n]*(?:@[^\n]*)?\n)*[^\S\n]*")
-    # (a statement in a union that's a data type, which can't be a variant because it's a pattern-matching data type)
-    union_match_data_regex = compile_regex(r"(?:match[^\S\n]+)?data\b")
     # (a statement in a union that looks like a data variant without its 'data', as in 'Circle(r)')
     union_missing_data_regex = compile_regex(r"([A-Z]\w*)[^\S\n]*(?:\[[^\]\n]*\][^\S\n]*)?\(")
 
@@ -7179,6 +7188,12 @@ if not TYPE_CHECKING:
         decorators, name, paramdefs, classlist_toks, body = tokens
         return (decorators, name, paramdefs, classlist_toks, self.lazy_annotate_class_body(original, loc, classlist_toks, body))
 
+    def union_match_data_variant_handle(self, original, loc, tokens):
+        """Process the pattern-matching data variants of unions, whose patterns are compiled in their own parsing context, as
+        those of a match data would be, for the handler of their union to make (see union_stmt_handle and make_match_data_parts)."""
+        decorators, name, paramdefs, match_tokens, inherit, stmts = tokens
+        return (decorators, name, paramdefs, inherit, stmts) + self.make_match_data_parts(original, loc, decorators, name, match_tokens)
+
     def union_stmt_handle(self, original, loc, tokens):
         """Process unions, which define a sum type whose variants are data types, classes, or other unions.
 
@@ -7215,6 +7230,11 @@ if not TYPE_CHECKING:
                 _, variant_decorators, variant_name, variant_paramdefs, variant_args, variant_inherit, variant_stmts = item
                 self.check_union_variant_paramdefs(original, item_loc, variant_decorators, variant_paramdefs, "data")
                 variants.append(("data", item_loc, [variant_decorators, variant_name, (), variant_args, variant_inherit, variant_stmts]))
+            elif "match data" in item:
+                _, variant = item
+                # (which, unlike a match data on its own, are parsed with type parameters, for this error)
+                self.check_union_variant_paramdefs(original, item_loc, variant[0], variant[2], "data")
+                variants.append(("match data", item_loc, variant))
             elif "class" in item:
                 _, variant = item
                 self.check_union_variant_paramdefs(original, item_loc, variant[0], variant[2], "class")
@@ -7235,12 +7255,6 @@ if not TYPE_CHECKING:
                     suggestion=("case", "data"),
                 )
             elif "stmt" in item:
-                if self.union_match_data_regex.match(original, stmt_loc):
-                    raise CoconutDeferredSyntaxError(
-                        "a union's variants can't be pattern-matching data types (whose fields are patterns), only data types with plain fields, classes, and unions",
-                        stmt_loc,
-                        self.union_match_data_regex.pattern,
-                    )
                 missing_data_match = self.union_missing_data_regex.match(original, stmt_loc)
                 if missing_data_match:
                     variant_name = missing_data_match.group(1)
@@ -7416,20 +7430,29 @@ if not TYPE_CHECKING:
             )
         variant_names = []
         for variant_kind, variant_loc, variant in info["variants"]:
-            if variant_kind == "data":
-                variant_decorators, variant_name, _, variant_args, variant_inherit, variant_stmts = variant
+            if variant_kind in ("data", "match data"):
+                if variant_kind == "data":
+                    variant_decorators, variant_name, _, variant_args, variant_inherit, variant_stmts = variant
+                else:
+                    variant_decorators, variant_name, _, variant_inherit, variant_stmts = variant[:5]
                 variant_names.append(variant_name)
                 # (object, which would have to come last, is left out, as are its union's base classes that it already has)
                 variant_bases = [variant_base.strip() for variant_base in split_at_top_level(variant_inherit, ",")[0]] if variant_inherit else []
                 variant_bases = [variant_base for variant_base in variant_bases if variant_base and variant_base != "object"]
-                variant_def = self.make_datadef(original, variant_loc, [
-                    variant_decorators,
-                    variant_name,
-                    params["paramdefs"] if self.target_info >= (3, 12) else (),
-                    variant_args,
-                    ", ".join(variant_bases + ["_coconut.union_variant"] + [from_base for from_base in from_bases if from_base not in variant_bases]),
-                    variant_stmts,
-                ], generic_args=params["args"], variant_of=(base, shared_code, info["kind"] + " variant"))
+                variant_inherit = ", ".join(variant_bases + ["_coconut.union_variant"] + [from_base for from_base in from_bases if from_base not in variant_bases])
+                variant_paramdefs = params["paramdefs"] if self.target_info >= (3, 12) else ()
+                variant_of = (base, shared_code, info["kind"] + " variant")
+                if variant_kind == "data":
+                    variant_def = self.make_datadef(original, variant_loc, [
+                        variant_decorators,
+                        variant_name,
+                        variant_paramdefs,
+                        variant_args,
+                        variant_inherit,
+                        variant_stmts,
+                    ], generic_args=params["args"], variant_of=variant_of)
+                else:
+                    variant_def = self.make_match_data_variant(original, variant_loc, variant, variant_paramdefs, variant_inherit, variant_of)
             elif variant_kind == "class":
                 variant_decorators, variant_name, _, classlist_toks, body = variant
                 variant_names.append(variant_name)
@@ -7481,6 +7504,29 @@ if not TYPE_CHECKING:
             return "".join(out), variant_names
         return self.back_to_last_line_number("".join(out), original, loc)
 
+    def make_match_data_variant(self, original, loc, variant, paramdefs, inherit, variant_of):
+        """Make the pattern-matching data variant (see union_match_data_variant_handle) of a union at loc, which inherits
+        from inherit after its fields, and is generic in the given type parameters (on targets that have them), where
+        variant_of is as for make_datadef."""
+        decorators, name, _, _, stmts, new_def, replace_def, namedtuple_call, fields = variant
+        body_code = self.data_body_code(stmts)
+        shared_code = variant_of[1]
+        # a __new__ or _replace that the with: block of the union defines replaces the one that checks the patterns, as one
+        #  that the variant's body defines would (see shared_stmts_override), but our __new__ is only deleted after the
+        #  _replace that checks the patterns again has kept it, so that _replace still checks them
+        extra_stmts = new_def
+        if not self.shared_stmts_override(body_code, shared_code, "_replace"):
+            extra_stmts += replace_def
+        if self.shared_stmts_override(body_code, shared_code, "__new__"):
+            extra_stmts += handle_indentation(
+                """
+if not TYPE_CHECKING:
+    del __new__
+                """,
+                add_newline=True,
+            )
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, variant_of=variant_of)
+
     def union_leaf_variant_names(self, info):
         """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it."""
         out = []
@@ -7495,7 +7541,7 @@ if not TYPE_CHECKING:
         """Get the decorators of all the data variants of the union that info describes, including those of the unions in it."""
         out = []
         for variant_kind, _, variant in info["variants"]:
-            if variant_kind == "data":
+            if variant_kind in ("data", "match data"):
                 out.append(variant[0])
             elif variant_kind == "union":
                 out += self.union_data_variant_decorators(variant)

@@ -2868,6 +2868,55 @@ data OnlyIter(xs):
 data OnlyGetitem(xs):
     def __getitem__(self, i) = self.xs[i]  # NOQA
 
+# (a union's variants can be pattern-matching data types, whose constructors and ._replace check their patterns)
+union Measure:
+    """A measurement."""
+    match data Meters(float(m) if m >= 0)
+    match data Items(int(n) if n >= 0):
+        def doubled(self) -> Measure = Items(self.n * 2)
+    @derive_data_methods
+    match data Kilos(int(kg) or float(kg)):
+        def __lt__(self, other) = self.kg < other.kg
+    data Percent(p: float)
+    union MPair:
+        match data Interval(int(lo), int(hi) if lo <= hi)
+        data Both(a: Measure, b: Measure)
+
+    with:
+        def size(self) -> float = match self:
+            case Meters(m) = m
+            case Items(n) = n
+            case Kilos(kg) = kg
+            case Percent(p) = p / 100
+            case Interval(lo, hi) = hi - lo
+            case Both(a, b) = a.size() + b.size()
+
+        case def unit:
+            type(self) -> str
+            case(Meters(_)) = "m"
+            case(Items(_)) = ""
+            case(Kilos(_)) = "kg"
+            case(Percent(_)) = "%"
+            case(MPair()) = "pair"
+
+        def __repr__(self) -> str = type(self).__name__ + "(" + ", ".join(map(repr, self)) + ")"
+
+union Lenient:
+    match data Checked(int(n) if n > 0)
+    data Unchecked(n: int)
+
+    with:
+        # (a __new__ in the with: block replaces the constructor that checks the patterns, but ._replace still checks them)
+        def __new__(cls, *args) = makedata(cls, *args)
+
+union Leafy[T]:
+    match data Sprout(x)
+    data Branch(l: Leafy[T], r: Leafy[T])
+
+def leafy_count(t: Leafy[int]) -> int = match t:
+    case Sprout(_) = 1
+    case Branch(l, r) = leafy_count(l) + leafy_count(r)
+
 
 # match expressions
 

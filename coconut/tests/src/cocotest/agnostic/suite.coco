@@ -1437,6 +1437,30 @@ def suite_test_part_4() -> bool:
     assert_raises(-> ArithHole(1), TypeError, err_has="ArithHole() takes no arguments")  # type: ignore
     # (a class variant keeps its own __init__; Python 2 doesn't name the missing argument, so check the error is __init__'s)
     assert_raises(-> ArithVar(), TypeError, err_has="__init__()")  # type: ignore
+    # unions with pattern-matching data types as variants
+    assert Meters(2.0).size() == 2.0 and Items(3).size() == 3 and Kilos(2).size() == 2 and Percent(50).size() == 0.5
+    assert Both(Meters(1.0), Interval(1, 3)).size() == 3.0 and Interval(1, 3).unit() == "pair" == Both(Items(1), Items(2)).unit()
+    assert Meters(1.0).unit() == "m" and Kilos(1.5).unit() == "kg" and Items(2).doubled() == Items(4)
+    assert_raises(-> Meters(-1.0), MatchError)
+    assert_raises(-> Meters(1), MatchError)
+    assert_raises(-> Interval(3, 1), MatchError)
+    assert_raises(-> Interval(1, 3)._replace(hi=0), MatchError)
+    assert_raises(-> Interval(1, 3) |> (.lo = 4), MatchError)
+    assert Interval(1, 3)._replace(hi=5) == Interval(1, 5) and Interval(1, 3) |> (.hi += 1) == Interval(1, 4)
+    assert Meters(1.0) `isinstance` Measure and Interval(1, 2) `isinstance` MPair and Interval(1, 2) `isinstance` Measure and not (Meters(1.0) `isinstance` MPair)
+    assert_raises(-> Meters.__bases__[0](), TypeError, err_has="union 'Measure' can't be instantiated itself (instantiate one of its variants instead: Meters, Items, Kilos, Percent, Interval, Both)")
+    assert Kilos(1) < Kilos(2) and Kilos(2) >= Kilos(1.5) and sorted([Kilos(3), Kilos(1)]) == [Kilos(1), Kilos(3)]
+    assert repr(Items(1)) == "Items(1)" and repr(Interval(1, 2)) == "Interval(1, 2)" and Measure.__doc__ == "A measurement."
+    assert pickle_round_trip(Both(Meters(1.0), Interval(1, 2))) == Both(Meters(1.0), Interval(1, 2)) and copy.deepcopy(Interval(1, 2)) == Interval(1, 2)
+    assert Interval(1, 2) != Both(Items(1), Items(2)) and hash(Items(1)) == hash(Items(1)) and Items(1) != Meters(1.0)
+    assert Items(1) |> fmap$(.+1) == Items(2) and makedata(Meters, -1.0).m == -1.0
+    match Interval(lo, hi) in Interval(1, 2):
+        assert (lo, hi) == (1, 2)
+    else:
+        assert False
+    assert Checked(-1).n == -1 and Unchecked(1).n == 1 and Checked(1)._replace(n=2) == Checked(2)
+    assert_raises(-> Checked(1)._replace(n=-1), MatchError)
+    assert leafy_count(Branch(Sprout(1), Branch(Sprout(2), Sprout(3)))) == 3 and Sprout(1) `isinstance` Branch.__mro__[1]
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6
