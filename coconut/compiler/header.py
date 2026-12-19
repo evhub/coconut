@@ -1013,7 +1013,7 @@ def __call__(self, *args, **kwargs):
         ),
 
         # used in the second round
-        tco_comma="_coconut_tail_call, _coconut_tco, " if not no_tco else "",
+        tco_comma="_coconut_tail_call_of, _coconut_tco, " if not no_tco else "",
         call_set_names_comma="_coconut_call_set_names, " if target_info < (3, 6) else "",
         async_gen_comma="_coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen, " if target_info >= (3, 6) else "",
         handle_cls_args_comma="_coconut_handle_cls_stargs, " if not target.startswith("3") else "",

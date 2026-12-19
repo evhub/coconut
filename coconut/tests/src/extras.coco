@@ -2783,8 +2783,8 @@ line 6''')
     assert error_point("assert x > 0, 'm',  # comment\n") == (len("assert x > 0, 'm'"), "")
     # below 3.9, starred returns get parentheses, but other returns don't, so that TCO still sees through parentheses
     assert "return (*a, *b)" in parse("def f(a, b):\n    return *a, *b", "block")
-    assert "_coconut_tail_call(g, x)" in parse("def f(x) = (g(x))", "block")
-    assert "_coconut_tail_call((g), (map)(f, xs))" in parse("def h(xs) = (xs |> map$(f) |> g)", "block")
+    assert "_coconut_tail_call_of(g)(x)" in parse("def f(x) = (g(x))", "block")
+    assert "_coconut_tail_call_of((g))((map)(f, xs))" in parse("def h(xs) = (xs |> map$(f) |> g)", "block")
     # (tail calls to built-ins, which never make tail calls themselves, aren't tail call optimized)
     for builtin_tail_call in ("def f(x) = str(abs(x))", "def h(xs) = xs |> map$(f) |> list", "def h(xs) = (len(xs))", "def f(x) = print(x for x in y)"):
         assert "_coconut_tail_call" not in parse(builtin_tail_call, "block"), builtin_tail_call
@@ -3486,7 +3486,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "c = b = a = _coconut_case_match_to_0\n" in parse("match x:\n    case 0: pass\n    case (a as b) as c: pass\n", "lenient")
     # (and case other: assert_never(other) asks for a total match, as case _: assert_never(x) does)
     never_named = parse("def f(x) = match x:\n    case int(n) = n\n    case unreachable = assert_never(unreachable)\n", "lenient")
-    assert "_coconut.match_must_be_total(" in never_named and never_named.endswith("\n    unreachable = _coconut_case_match_to_0\n    return _coconut_tail_call(assert_never, unreachable)  # type: ignore"), never_named
+    assert "_coconut.match_must_be_total(" in never_named and never_named.endswith("\n    unreachable = _coconut_case_match_to_0\n    return _coconut_tail_call_of(assert_never)(unreachable)  # type: ignore"), never_named
     never_named_stmt = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n        case _ as unreachable:\n            assert_never(unreachable)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_named_stmt and "        unreachable = _coconut_case_match_to_0\n        assert_never(unreachable)  # type: ignore" in never_named_stmt, never_named_stmt
     # (but not one with a guard, or one that binds a name twice, which checks that the values are equal)
@@ -3766,7 +3766,7 @@ class C(_coconut_data_fields_C, _coconut.object):
     #  the last case of a case def, rather than that of the line after them)
     tre_line_numbers_out = parse("case def rec:\n    case(0) = True\n    case(n) = rec(n - 1)\n\n# c\ndef tre(n):\n    if not n:\n        return True\n    return tre(n - 1)\n\nz = 1\n", "lenient")
     for expected in (
-        "return _coconut_tail_call(rec, n - 1)  #3 (line in Coconut source)",
+        "return _coconut_tail_call_of(rec)(n - 1)  #3 (line in Coconut source)",
         "_coconut_recursive_func_0 = rec  #1 (line in Coconut source)",
         "while True:  #6 (line in Coconut source)",
         "_coconut_tre_check_0 = tre is _coconut_recursive_func_1  #9 (line in Coconut source)",
@@ -3981,7 +3981,7 @@ def local():
     # annotations are natively lazy on 3.14
     assert "_coconut_lazy_annotate" not in parse("def f(x: int) -> int = x", "block")
     assert "_coconut_lazy_annotate" not in parse("class C:\n    x: int = 1", "block")
-    assert "_coconut_tail_call(g, (t\"{x}\" for x in xs))" in parse('def f(xs) = g(t"{x}" for x in xs)', "block")
+    assert "_coconut_tail_call_of(g)((t\"{x}\" for x in xs))" in parse('def f(xs) = g(t"{x}" for x in xs)', "block")
 
     setup(line_numbers=False, target="3.11")
     assert parse("a[x, *y]")
@@ -4001,8 +4001,8 @@ def f[T](x):
     return x
 """.strip()
     # (f-strings compile to f-strings on 3.12+, which tail call optimization then has to look through)
-    assert "_coconut_tail_call(g, (f\"{x}\" for x in xs))" in parse('def f(xs) = g(f"{x}" for x in xs)', "block")
-    assert "_coconut_tail_call(g, [fr\"\\{x}\" for x in xs])" in parse('def f(xs) = g([rf"\\{x}" for x in xs])', "block")
+    assert "_coconut_tail_call_of(g)((f\"{x}\" for x in xs))" in parse('def f(xs) = g(f"{x}" for x in xs)', "block")
+    assert "_coconut_tail_call_of(g)([fr\"\\{x}\" for x in xs])" in parse('def f(xs) = g([rf"\\{x}" for x in xs])', "block")
 
     setup(line_numbers=False, target="3.13")
     native_union = parse("union Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")

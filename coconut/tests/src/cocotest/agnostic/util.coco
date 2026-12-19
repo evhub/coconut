@@ -51,11 +51,11 @@ def pickle_round_trip(obj) = (
 try:
     prepattern()  # type: ignore
 except NameError, TypeError:
-    def prepattern(base_func, **kwargs):
+    def prepattern(base_func: typing.Callable, allow_any_func: bool = False):
         """Decorator to add a new case to a pattern-matching function,
         where the new case is checked first."""
         def pattern_prepender(func):
-            return addpattern(func, base_func, **kwargs)
+            return addpattern(func, base_func, allow_any_func=allow_any_func)
         return pattern_prepender
 
 
@@ -463,6 +463,24 @@ def collatz_steps(n, steps=0) = (
     else collatz_steps(3 * n + 1, steps + 1)
 )
 def ternary_not_tail(n) = (() => n) if n is None else (n, n + 1) if n > 0 else () if n == 0 else -n
+
+# (tail calls of things that can't return tail calls themselves, which are called directly)
+def plain_pair(x) = (x, x)
+def tail_call_pair(x) = plain_pair(x)
+def plain_empty() = ()
+def tail_call_empty() = plain_empty()
+def tail_call_one(f) = f(1)
+def takes_func_args_kwargs(func=None, args=None, kwargs=None) = (func, args, kwargs)
+def tail_call_func_args_kwargs(x) = takes_func_args_kwargs(func=x, args=x, kwargs=x)
+data tail_called_data(x)
+def tail_call_data(x) = tail_called_data(x)
+def raise_value_error(x):
+    raise ValueError(x)
+def tail_call_raiser(x) = raise_value_error(x)
+class tail_call_methods:
+    def plain(self, x) = x + 1
+    def tail_call_plain(self, x) = self.plain(x)
+    def tail_call_tco(self, n) = n if n <= 0 else self.tail_call_tco(n - 1)
 
 # TCO/TRE tests:
 

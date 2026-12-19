@@ -3,6 +3,7 @@ from __coconut__ import *
 # (in a stub, only names imported as themselves are re-exported)
 from __coconut__ import (
     _coconut_tail_call as _coconut_tail_call,
+    _coconut_tail_call_of as _coconut_tail_call_of,
     _coconut_tco as _coconut_tco,
     _coconut_call_set_names as _coconut_call_set_names,
     _coconut_async_yield_from as _coconut_async_yield_from,

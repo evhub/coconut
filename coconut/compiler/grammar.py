@@ -856,10 +856,7 @@ compose_expr_handle.ignore_one_token = True
 def tco_return_handle(tokens):
     """Process tail-call-optimizable return statements."""
     internal_assert(len(tokens) >= 1, "invalid tail-call-optimizable return statement tokens", tokens)
-    if len(tokens) == 1:
-        return "return _coconut_tail_call(" + tokens[0] + ")"
-    else:
-        return "return _coconut_tail_call(" + tokens[0] + ", " + ", ".join(tokens[1:]) + ")"
+    return "return _coconut_tail_call_of(" + tokens[0] + ")(" + ", ".join(tokens[1:]) + ")"
 
 
 ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
@@ -3939,7 +3936,8 @@ class Grammar(object):
 
         original_function_call_tokens = (
             lparen.suppress() + rparen.suppress()
-            # we need to keep the parens here, since f(x for x in y) is fine but tail_call(f, x for x in y) is not
+            # we need to keep the parens here, since f(x for x in y) is fine but the tuple of the arguments that tail recursion
+            #  elimination can assign to the parameters, (x for x in y,), is not
             #  (but we only check for a comprehension if there's a for in the line, since otherwise
             #  we'd be fully parsing every argument list just to find out it isn't a comprehension)
             | condense(lparen + FollowedBy(regex_item(r"[^\n]*\bfor\b")) + originalTextFor(comprehension_expr) + rparen)

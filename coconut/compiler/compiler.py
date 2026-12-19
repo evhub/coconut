@@ -3823,7 +3823,7 @@ class Compiler(Grammar, CompilerSettings):
         if self.no_tco:
             tco_recurse = "return " + func_ref + "(" + args + ")"
         else:
-            tco_recurse = "return _coconut_tail_call(" + func_ref + (", " + args if args else "") + ")"
+            tco_recurse = "return _coconut_tail_call_of(" + func_ref + ")(" + args + ")"
 
         if func_args == args:
             tre_recurse = "continue"

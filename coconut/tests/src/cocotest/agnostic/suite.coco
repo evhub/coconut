@@ -2,6 +2,7 @@
 # pyright: reportRedeclaration=false
 import collections
 import copy
+import traceback
 import typing
 
 from .util import *
@@ -285,13 +286,13 @@ def suite_test() -> bool:
     assert x == 25
     v = vector(1, 2)
     try:
-        v.x = 3
+        v.x = 3  # type: ignore
     except AttributeError as err:
         assert err
     else:
         assert False
     try:
-        v.new_attr = True
+        v.new_attr = True  # type: ignore
     except AttributeError as err:
         assert err
     else:
@@ -759,6 +760,25 @@ def suite_test_part_3() -> bool:
     assert count_down_ternary(20000) == 20000
     assert collatz_steps(27) == 111
     assert ternary_not_tail(2) == (2, 3) and callable(ternary_not_tail(None)) and ternary_not_tail(0) == () and ternary_not_tail(-1) == 1
+    assert tail_call_pair(1) == (1, 1) and tail_call_empty() == ()
+    assert tail_call_func_args_kwargs(2) == (2, 2, 2)
+    assert tail_call_data(3) == tail_called_data(3)
+    assert tail_call_one(-> _ + 1) == 2 and tail_call_one(tail_call_pair) == (1, 1) and tail_call_one(tail_call_data) == tail_called_data(1)
+    assert tail_call_methods().tail_call_plain(1) == 2 and tail_call_one(tail_call_methods().tail_call_plain) == 2
+    assert tail_call_methods().tail_call_tco(10) == 0
+    try:
+        tail_call_one(5)
+    except TypeError as err:
+        assert "not callable" in str(err), err
+    else:
+        assert False
+    # (a plain function in a tail call is called from the frame of the function that calls it, as without tail call optimization)
+    try:
+        tail_call_raiser(1)
+    except ValueError:
+        assert "tail_call_raiser" in [frame[2] for frame in traceback.extract_tb(sys.exc_info()[2])]
+    else:
+        assert False
     # when self.method isn't the method being run, the tail call calls whatever it is
     assert methtest3_sub().sum_to(10) == ("sub", 10, 0)
     assert tre_swap(1, 2, 20001) == (2, 1) == tre_star(1, 2, 20001)

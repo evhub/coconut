@@ -3589,7 +3589,7 @@ Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_ca
 
 The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down`.
 
-Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern).
+Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern). Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a lambda, or a function compiled with `--no-tco`, is just called, as it would be without tail call optimization.
 
 Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. Tail recursion elimination isn't done on decorated functions or methods.
 
