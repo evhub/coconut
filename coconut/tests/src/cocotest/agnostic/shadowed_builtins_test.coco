@@ -149,8 +149,8 @@ def shadowed_builtins_test() -> bool:
 
     # match expressions
     def describe(shape) = match shape:
-        case Circle(r): "circle " + f"{r}"
-        case Square(s): "square " + f"{s}"
+        case Circle(r) = "circle " + f"{r}"
+        case Square(s) = "square " + f"{s}"
     assert describe(Circle(1)) == "circle 1"
     assert describe(Square(2)) == "square 2"
 

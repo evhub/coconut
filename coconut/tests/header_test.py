@@ -113,10 +113,10 @@ union Shape:
     with:
         def name(self) -> str = type(self).__name__
 def area(s: Shape) -> float = match s:
-    case Circle(r): 3.14 * r ** 2
-    case Square(side): side ** 2
-    case Rect(w, h): w * h
-    case Irregular(): 0.0
+    case Circle(r) = 3.14 * r ** 2
+    case Square(side) = side ** 2
+    case Rect(w, h) = w * h
+    case Irregular() = 0.0
 operator <+>
 def (<+>)(a, b) = a + b
 match def fact(0) = 1

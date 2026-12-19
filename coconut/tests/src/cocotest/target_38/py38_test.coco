@@ -32,7 +32,7 @@ def py38_test() -> bool:
         case (c,):
             assert c == 3 == v
     total = match u := 4, 5:
-        case (d, e): d + e
+        case (d, e) = d + e
     assert total == 9 and u == 4
     # on 3.8+, None-aware operators on anything but a name use assignment expressions rather than lambdas,
     #  so they can use class-level names and contain assignment expressions, await, and yield

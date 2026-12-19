@@ -1442,6 +1442,7 @@ def suite_test_part_4() -> bool:
     assert int_or_str_expr(1) == "int" and int_or_str_expr("a") == "str"
     assert count_down_expr(10000) == 10000  # tail recursion elimination
     assert token_len(Num(123)) == 3 and token_len(Op("**")) == 2 and token_len(Empty()) == 0
+    assert token_kind(Num(1), True) == "a num" and token_kind(Op("+"), False) == "other"
     assert first_or_default([None, 1], 2) == 2 and first_or_default([3], 2) == 3
     assert MatchExprKind().kind(1) == "int" and MatchExprKind().kind("a") == "str" and MatchExprKind().kind(None) == "other"
     try:

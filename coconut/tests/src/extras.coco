@@ -444,7 +444,7 @@ duplicate data field 'x' (line 1)
         ("if x: pass else: pass", "'else' has to start a new line, at the same indentation as the block it continues"),
         ("try: x = 1 except: pass", "'except' has to start a new line"),
         ("x = lambda x -> x", "not both"),
-        ("def f(s) = match s:\n    case (r,) => r\n    case _ => 0", "use ':' instead of '=>' after a case pattern"),
+        ("def f(s) = match s:\n    case (r,) => r\n    case _ => 0", "use '=' instead of '=>' after a case pattern in a match expression ('case <pattern> = <result>')"),
         ("match x:\n    case 1 => print(1)", "use ':' instead of '=>' after a case pattern"),
         ("print 'hello'", "use 'print(...)' instead"),
         ("class = 1", "'class' is a keyword, so it can't be used as a name"),
@@ -718,7 +718,6 @@ duplicate data field 'x' (line 1)
         ("case def sieve:\n    case([head] :: tail) = head\n    case = []", "expected the case's patterns after 'case' (as in 'case(...) = ...') (line 3)"),
         ("case def factorial:\n    case(0) =\n    case(n) = n * factorial(n-1)", "expected an expression after '=' (line 2)"),
         ("@memoize\naddpattern(fib)", "a decorator has to come right before a 'def' or 'class' (line 1)"),
-        ("case depth:\n    case(Node()) = 0", "expected 'def' after 'case' (as in 'case def depth:')"),
         ("\\ = 5", "expected a name after '\\' (as in '\\data')"),
         ("case def f:\n    case( `isinstance` int if n > 0) = 1", "expected an argument before '`isinstance`' (an infix call looks like 'a `f` b') (line 2)"),
         ("class Tree\ndata  from Tree", "expected a name after 'data' (line 2)"),
@@ -757,6 +756,13 @@ duplicate data field 'x' (line 1)
         ("match x:\n    case 1 -> 2\n    case _ -> 0", "use ':' instead of '->' after a case pattern ('case <pattern>: <result>') (line 2)"),
         ("def f(x):\n    match x:\n        case [a, b] -> a + b", "use ':' instead of '->' after a case pattern ('case <pattern>: <result>') (line 3)"),
         ("match x:\n    case (f) -> y\n        pass", "expected ':' (line 2)"),
+        ("y = match x:\n    case 1 -> 2\n    case _ = 0", "use '=' instead of '->' after a case pattern in a match expression ('case <pattern> = <result>') (line 2)"),
+        ("def f(x):\n    return match x:\n        case [a, b] -> a + b", "use '=' instead of '->' after a case pattern in a match expression ('case <pattern> = <result>') (line 3)"),
+        ("def f(x) = match x:\n    case (f) -> y\n        pass", "expected '=' (line 2)"),
+        ("x = match y:\n    case 1\n    case 2 = 3", "expected '=' (line 2)"),
+        ("x = match y:\n    case 0 =\n    case 1 = 2", "expected an expression after '=' (line 2)"),
+        ("x = match y:\ncase 1 = 2", "the cases of a match expression go inside its 'match' block, at the same indentation as its other 'case's (line 2)"),
+        ("x = match y:\n    case 1 = 2\ncase _ = 3", "the cases of a match expression go inside its 'match' block, at the same indentation as its other 'case's (line 3)"),
         ("case def f:\n    case(0) => 1", "use '=' instead of '=>' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(0) -> 1\n    case(n) = n", "use '=' instead of '->' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(0) -> int = 1", "a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def') (line 2)"),
@@ -889,6 +895,11 @@ duplicate data field 'x' (line 1)
         ("case def f:\n    case(0, xs: list[int]) = xs", "a 'case def' case's patterns can't have type annotations (put them in a 'type(...) -> <type>' line in the 'case def')"),
         ("match x:\n    case [a, b] when a > 0:\n        pass", "use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:')"),
         ("match x:\n    case 1:\n        pass\n    default:\n        pass", "use 'case _:' instead of 'default:' (the 'match' block on line 1 can only contain 'case' blocks)"),
+        ("x = match y:\n    case [a, b] when a > 0 = a", "use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0 = <result>')"),
+        ("x = match y:\n    case int n = n", "use 'int(n)' to match an instance of 'int' and call it 'n'"),
+        ("x = match y:\n    case 1 = 2\n    default: 3", "use 'case _ =' instead of 'default:' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
+        ("x = match y:\n    case 1 = 2\n    default = 3", "use 'case _ =' instead of 'default =' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
+        ("x = match y:\n    case 1 = 2\n    print(y)", "expected 'case' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
         ("f = x => (print(x); x)", "only statement lambdas can have more than one statement, separated by ';' (as in '(def x => print(x); ...)', which returns its last statement's value)"),
         ("ys = xs |> map$((x, y) => (print(x); y))", "only statement lambdas can have more than one statement, separated by ';' (as in '(def (x, y) => print(x); ...)'"),
         ("f(a; b)", "';' separates statements, so it can't go inside parentheses"),
@@ -1351,28 +1362,48 @@ duplicate data field 'x' (line 1)
 
     assert_raises(-> parse_with_state("out = where:\n    x = 1\n    y = x"), CoconutSyntaxError, err_has="expected expression as last statement")
     # match expressions can't go inside larger expressions
-    assert_raises(-> parse_with_state("x = 1 + match y:\n    case 1: 2"), CoconutParseError)
-    assert_raises(-> parse_with_state("f(match y:\n    case 1: 2\n)"), CoconutParseError)
-    assert_raises(-> parse_with_state("x = (match y:\n    case 1: 2\n)"), CoconutParseError)
-    assert_raises(-> parse_with_state("def f(y) = 1 + match y:\n    case 1: 2"), CoconutParseError)
-    assert_raises(-> parse_with_state("x += match y:\n    case 1: 2"), CoconutParseError)
-    assert_raises(-> parse_with_state("x = match y: case 1: 2"), CoconutParseError)
+    assert_raises(-> parse_with_state("x = 1 + match y:\n    case 1 = 2"), CoconutParseError)
+    assert_raises(-> parse_with_state("f(match y:\n    case 1 = 2\n)"), CoconutParseError)
+    assert_raises(-> parse_with_state("x = (match y:\n    case 1 = 2\n)"), CoconutParseError)
+    assert_raises(-> parse_with_state("def f(y) = 1 + match y:\n    case 1 = 2"), CoconutParseError)
+    assert_raises(-> parse_with_state("x += match y:\n    case 1 = 2"), CoconutParseError)
+    assert_raises(-> parse_with_state("x = match y: case 1 = 2"), CoconutParseError)
     # match expression cases must end in an expression
-    assert_raises(-> parse_with_state("x = match y:\n    case 1:\n        z = 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
-    assert_raises(-> parse_with_state("x = match y:\n    case 1:\n        return 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
+    assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        z = 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
+    assert_raises(-> parse_with_state("x = match y:\n    case 1 =\n        return 2"), CoconutSyntaxError, err_has="match expression case expected expression as last statement")
+    assert_raises(-> parse_with_state("def f(y) = match y:\n    case 1 = return 2"), CoconutSyntaxError, err_has="match expression case expected expression")
     assert_raises(-> parse_with_state("def f(y) = match y:\n    case 1: return 2"), CoconutSyntaxError, err_has="match expression case expected expression")
     assert_raises(-> parse_with_state("x = match y:\n    else: 3"), CoconutParseError)
-    assert_raises(-> parse_with_state("x = match y:\n    case 1: 2\n    else: 3\n    case 2: 4"), CoconutParseError)
-    # the else of a match expression goes inside it, unlike the else of a match statement
-    assert_raises(-> parse_with_state("x = match y:\n    case 1: 2\nelse: 3"), CoconutParseError)
+    assert_raises(-> parse_with_state("x = match y:\n    case 1 = 2\n    else: 3\n    case 2 = 4"), CoconutParseError)
+    # a match statement's cases can't be written like a match expression's
+    for match_stmt_code in (
+        "match x:\n    case 1 = 2",
+        "match x:\n    case 1 if x == 1 =\n        2",
+        "match x:\n    case 1 = 2\nelse: 3",
+        "def f(x):\n    match x:\n        case 1:\n            pass\n        case _ = 2",
+        "def f(x) =\n    match x:\n        case 1 = 2\n    x",
+        "def f(x) =\n    match x:\n        case 1 = 2\n    else: 3\n    x",
+        "cases x:\n    case 1 = 2",
+    ):
+        assert_raises(-> parse_with_state(match_stmt_code), CoconutSyntaxError, err_has="'case <pattern> = <result>' is only for match expressions, where the match's value is used (as in 'x = match ...:', 'return match ...:', or 'def f(...) = match ...:', or at the end of an assignment function); the cases of a match statement are written 'case <pattern>:', followed by statements")
+    # (but the cases of a 'case' block that's missing the 'def' of a 'case def' aren't a match statement's)
+    assert_raises(-> parse_with_state("case depth:\n    case(Node()) = 0"), CoconutSyntaxError, err_has="expected 'def' after 'case' (as in 'case def depth:') (line 1)")
+    # what a match expression gives when no other case matches goes inside it, unlike the else of a match statement
     for else_code in (
-        "x = match y:\n    case 1: 2\nelse: 3",
-        "def f(y):\n    return match y:\n        case 1: 2\n    else: 3",
-        "def f(y) = match y:\n    case 1: 2\nelse: 3",
+        "x = match y:\n    case 1 = 2\nelse: 3",
+        "def f(y):\n    return match y:\n        case 1 = 2\n    else: 3",
+        "def f(y) = match y:\n    case 1 = 2\nelse: 3",
         "def f(y) =\n    match y:\n        case 1:\n            2\n    else:\n        3",
         'def f(y) =\n    """doc"""\n    match y:\n        case 1: 2\n    else: 3\nx = 1',
     ):
-        assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a match expression goes inside its 'match' block, at the same indentation as its 'case's")
+        assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="what a match expression gives when no other case matches goes inside its 'match' block, as a final 'case _ = <result>' at the same indentation as its other 'case's")
+    # (including when the 'else' makes the match a match statement, whose cases are then written like a match expression's)
+    for else_code in (
+        "def f(y) =\n    match y:\n        case 1 =\n            2\n    else:\n        3",
+        'def f(y) =\n    """doc"""\n    match y:\n        case 1 = 2\n    else: 3\nx = 1',
+        "case def f:\n    case(y) =\n        match y:\n            case 1 = 2\n        # comment\n        else:  # comment\n\n            3",
+    ):
+        assert_raises(-> parse_with_state(else_code), CoconutSyntaxError, err_has="what a match expression gives when no other case matches goes inside its 'match' block, as a final 'case _ = <result>' at the same indentation as its other 'case's")
     for else_code in (
         "match y:\n    case 1:\n        pass\n    else:\n        pass",
         "def f(y):\n    match y:\n        case 1:\n            return 2\n        else:\n            return 3",
@@ -1381,10 +1412,11 @@ duplicate data field 'x' (line 1)
         assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'")
     # the block of an assignment function can end with a match expression (that anything else in it, like a docstring, comes before)
     for match_block_code in (
-        "def f(y) =\n    match y:\n        case 1: 2\n        case _: 3",
-        'def f(y) =\n    """doc"""\n    match y:\n        case 1:\n            2\n        else:\n            3',
-        "match def f(y) =\n    z = y\n    match z:\n        case 1: 2\n        case _: 3",
-        "class A:\n    def f(self, y) =\n        match y:\n            case 1: 2\n            case _: 3\n    x = 1",
+        "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = 3",
+        'def f(y) =\n    """doc"""\n    match y:\n        case 1 =\n            2\n        case _ =\n            3',
+        "match def f(y) =\n    z = y\n    match z:\n        case 1 = 2\n        case _ = 3",
+        "class A:\n    def f(self, y) =\n        match y:\n            case 1 = 2\n            case _ = 3\n    x = 1",
+        "case def f:\n    case(y) =\n        match y:\n            case 1 = 2\n            case _ = 3",
     ):
         match_block_compiled = parse_with_state(match_block_code)
         assert "return 2" in match_block_compiled and "return 3" in match_block_compiled, match_block_compiled
@@ -1394,8 +1426,8 @@ duplicate data field 'x' (line 1)
     assert "return y" in parse_with_state("def f(y) =\n    match def g(z):\n        return z\n    y")
     assert "return a" in parse_with_state("def f(y) =\n    match [a, b] in y:\n        pass\n    a")
     for final_block_code, final_block_msg in (
-        ("def f(y) =\n    match y:\n        case 1:\n            z = 2", "match expression case expected expression as last statement"),
-        ("def f(y) =\n    match y:\n        case 1: return 2", "match expression case expected expression"),
+        ("def f(y) =\n    match y:\n        case 1 =\n            z = 2", "match expression case expected expression as last statement"),
+        ("def f(y) =\n    match y:\n        case 1 = return 2", "match expression case expected expression"),
         ("def f(y) =\n    match [a, b] in y:\n        a + b", "not a destructuring 'match <pattern> in <value>:' block (use 'def f(...):' with 'return')"),
         ("def f(y) =\n    match def g(z):\n        return z", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
         ("def f(y) =\n    x = 1\n    def g(z):\n        return z\nx = 2", "not a 'def' block (to return g, end with 'g' on a line of its own)"),
@@ -1536,8 +1568,14 @@ line 6''')
         assert_raises(-> parse_with_state(v4_ambiguous), CoconutStyleError, err_has="will group differently in Coconut v4")
     # cases after a case that always matches can never run (which Python makes a syntax error)
     assert_raises(-> parse_with_state("match x:\n    case _:\n        pass\n    case 1:\n        pass"), CoconutStyleError, err_has="irrefutable pattern makes the remaining cases unreachable")
-    assert_raises(-> parse_with_state("y = match x:\n    case z: 1\n    else: 2"), CoconutStyleError, err_has="irrefutable pattern makes the remaining else unreachable")
+    assert_raises(-> parse_with_state("y = match x:\n    case z = 1\n    case _ = 2"), CoconutStyleError, err_has="irrefutable pattern makes the remaining cases unreachable")
+    assert_raises(-> parse_with_state("y = match x:\n    case z = 1\n    else: 2  # NOQA"), CoconutStyleError, err_has="irrefutable pattern makes the remaining else unreachable")
     assert parse_with_state("match x:\n    case _ if y:\n        pass\n    case 1:\n        pass")
+    # the deprecated ':' after a case's pattern and 'else' in a match expression are errors
+    assert_raises(-> parse_with_state("def f(x) = match x:\n    case 1: 2\n    case _ = 3"), CoconutStyleError, err_has=["'case <pattern>: <result>' in a match expression is deprecated and will be removed in Coconut v4 (use 'case <pattern> = <result>' instead, which 'coconut --format' does for you) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)", "\n  case 1: 2\n        ^~"])
+    assert_raises(-> parse_with_state("def f(x) =\n    match x:\n        case 1 = 2\n        case _:\n            3"), CoconutStyleError, err_has="'case <pattern>: <result>' in a match expression is deprecated and will be removed in Coconut v4 (use 'case <pattern> = <result>' instead, which 'coconut --format' does for you) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 4)")
+    assert_raises(-> parse_with_state("def f(x) = match x:\n    case 1 = 2\n    else: 3"), CoconutStyleError, err_has=["'else: <result>' in a match expression is deprecated and will be removed in Coconut v4 (use a final 'case _ = <result>' instead, which 'coconut --format' does for you) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 3)", "\n  else: 3\n  ^~~~/"])
+    assert parse_with_state("def f(x) = match x:\n    case 1: 2  # NOQA\n    else: 3  # NOQA")
     # x matches <pattern> is pointless with a pattern that always matches
     assert_raises(-> parse_with_state("x matches Foo"), CoconutStyleError, err_has="use 'matches ==Foo'")
     assert_raises(-> parse_with_state("x not matches _"), CoconutStyleError, err_has="always False")
@@ -1887,7 +1925,12 @@ line 6''')
     assert error_span('x = ("a"  # comment\n    f"{1}")\n') == (1, '"a"\n    f"{1}"')  # (the snippet has the comment at the end)
     assert error_span("def f(list) = list\n") == (1, "list")
     assert error_span("x = 1\nmatch x:\n    case _:\n        pass\n    case 1:\n        pass\n") == (3, "_")
-    assert error_span("x = 1\ny = match x:\n    case [a] if a: 1\n    case (\n        b\n    ): 2\n    else: 3\n") == (4, "(\n    b\n    )")
+    assert error_span("x = 1\ny = match x:\n    case [a] if a = 1\n    case (\n        b\n    ) = 2\n    case _ = 3\n") == (4, "(\n    b\n    )")
+    # (the deprecated ':' after a case's pattern and 'else' in a match expression point at what to replace)
+    assert error_span("x = 1\ny = match x:\n    case [a] if a: 1\n    case _ = 3\n") == (3, ":")
+    assert error_span("x = 1\ny = match x:\n    case (\n        a\n    ) if a:\n        1\n    case _ = 3\n") == (5, ":")
+    assert error_span("x = 1\ny = match x:\n    case 1 = 2\n    else :  3\n") == (4, "else")
+    assert error_span("x = 1\nmatch x:\n    case 1 = 2\n") == (3, "=")
     assert error_span("def f(y, x is int) = x\n") == (1, "x is int")
     assert error_span("x is int is str = 1\n") == (1, "x is int is str")
     assert error_span("f = map(.x + 1, [])\n") == (1, ".x +")
@@ -2146,15 +2189,15 @@ line 6''')
     # match expressions (match isn't mistaken for an undefined name, which would be an error in strict mode)
     assert parse(d"""
     def f(x) = match x:
-        case 0: 1
-        case _: 2
+        case 0 = 1
+        case _ = 2
     y = match f(0):
-        case 1: "one"
-        else: "other"
+        case 1 = "one"
+        case _ = "other"
     def g(x):
         return match x:
-            case [a]: a
-            case _: None
+            case [a] = a
+            case _ = None
     """)
 
     # update sections need their own parentheses
@@ -2244,8 +2287,8 @@ line 6''')
     assert "_coconut.match_must_be_total(" in parse("case def f:\n    type(x: int) -> int\n    case(0) = 1\n")
     assert "_coconut.match_must_be_total(" in parse("def f(x):\n    match x:\n        case int(n):\n            pass\n        case str(s):\n            pass\n")
     assert "match_must" not in parse("def f(x):\n    match int(n) in x:\n        pass\n")
-    assert "_coconut.match_must_be_total(" in parse("def f(x) = match x:\n    case int(n): n\n    case str(s): len(s)\n")
-    assert "match_must" not in parse("def f(x) = match x:\n    case int(n): n\n    else: 0\n")
+    assert "_coconut.match_must_be_total(" in parse("def f(x) = match x:\n    case int(n) = n\n    case str(s) = len(s)\n")
+    assert "match_must" not in parse("def f(x) = match x:\n    case int(n) = n\n    case _ = 0\n")
     # (reassigning a custom operator's function is reported in terms of the operator, which has no '\\' syntax to bypass the check)
     assert_raises(-> parse("operator <+>\n(<+>) = min\n(<+>) = max\n"), CoconutStyleError, err_has="disallowed reassignment of custom operator '<+>' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional) (remove --pure")
     assert parse(d"""
@@ -2321,12 +2364,12 @@ line 6''')
     """)
     assert parse(d"""
     def f(x) = match x:
-        case [a]: a
-        case (a, b): a + b
+        case [a] = a
+        case (a, b) = a + b
     def g(x):
         y = match x:
-            case "a" + rest: rest
-            case (str -> rest): rest
+            case "a" + rest = rest
+            case (str -> rest) = rest
         return y
     (a, 1) | (1, a) = (1, 2)
     match (2, 1):
@@ -3086,6 +3129,34 @@ line 6''')
         assert "'case data' is deprecated and will be removed in Coconut v4 (use 'union " in str(case_data_warning) and "'coconut --format' does for you" in str(case_data_warning), case_data_warning
         assert case_data_warning.location == case_data_loc, case_data_warning.location
     assert_raises(-> parse("case data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="case data must have at least one case (line 1)")
+    # the deprecated ':' after a case's pattern and 'else' in a match expression compile to exactly what the
+    #  'case <pattern> = <result>' and final 'case _ = <result>' that they're rewritten as do (but for messages that
+    #  show a case's line, like the warning a sequence pattern can give), and warn (errors with --strict)
+    for old_match_expr_src, new_match_expr_src, old_match_expr_warnings in [
+        (
+            "x = 1\ny = match x:\n    case 1: 2\n    case int(a) if a:  # comment\n        b = a\n        b\n    else :\n        3\n",
+            "x = 1\ny = match x:\n    case 1 = 2\n    case int(a) if a =  # comment\n        b = a\n        b\n    case _ =\n        3\n",
+            [("case", (2, 10, 2, 11)), ("case", (3, 20, 3, 21)), ("else", (6, 4, 6, 8))],
+        ),
+        (
+            # (where the two forms can be mixed)
+            "def f(x) =\n    match x:\n        case 1 = 2\n        case {'a': a}: a\n        case _ = 3\n",
+            "def f(x) =\n    match x:\n        case 1 = 2\n        case {'a': a} = a\n        case _ = 3\n",
+            [("case", (3, 21, 3, 22))],
+        ),
+        (
+            "def f(x) = match x:\n    case 1: 2  # NOQA\n    else: 3\n",
+            "def f(x) = match x:\n    case 1 = 2  # NOQA\n    case _ = 3\n",
+            [("else", (2, 4, 2, 8))],
+        ),
+    ]:
+        with collect_warnings() as collected:
+            old_match_expr_out = parse(old_match_expr_src, "lenient")
+        assert old_match_expr_out == parse(new_match_expr_src, "lenient"), (old_match_expr_out, new_match_expr_src)
+        assert [
+            ("case" if "'case <pattern>: <result>' in a match expression is deprecated" in warn.bare_message else "else" if "'else: <result>' in a match expression is deprecated" in warn.bare_message else warn.bare_message, warn.location)
+            for warn in collected
+        ] == old_match_expr_warnings, (old_match_expr_src, collected)
     assert_raises(-> parse("@deco\n@deco\ncase data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has=["written as 'case <name>(<fields>)', not 'data <name>(<fields>)'", "(but 'case data' is deprecated: use 'union Shape:' instead, whose variants are written that way) (line 4)"])
     # generic data types with typed fields get their fields from a generic class, since the functional NamedTuple
     #  that other data types inherit from can't be generic (see test_generic_data_type_checks in main_test.py
@@ -3281,47 +3352,48 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     never_else = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n    else:\n        typing.assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_else and "typing.assert_never(x)  # type: ignore" in never_else
     # (match expressions get the same checks)
-    match_expr = "def f(x) = match x:\n    case Circle(r): r\n    case Square(s): s\n"
+    match_expr = "def f(x) = match x:\n    case Circle(r) = r\n    case Square(s) = s\n"
     assert "_coconut.match_must_handle_union(_coconut.union_leftover(" in parse(match_expr, "lenient")
-    assert "match_must" not in parse(match_expr.replace("case Square(s)", "else"), "lenient")
+    assert "match_must" not in parse(match_expr.replace("case Square(s)", "case _"), "lenient")
     assert "match_must" not in parse(match_expr.replace("match x:", "match x:  # type: ignore"), "lenient")
     # (and returning ones only get past their cases when nothing matched, so they always raise there)
     assert parse(match_expr, "lenient").endswith("\n    raise _coconut_MatchError('def f(x) = match x:', _coconut_case_match_to_0)")
-    never_match_expr = parse("y = match x:\n    case int(n): n\n    case _: assert_never(x)\n", "lenient")
+    never_match_expr = parse("y = match x:\n    case int(n) = n\n    case _ = assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_match_expr and "y = assert_never(x)  # type: ignore" in never_match_expr
-    never_else_expr = parse("def f(x) = match x:\n    case int(n): n\n    else: typing.assert_never(x)\n", "lenient")
+    never_else_expr = parse("def f(x) = match x:\n    case int(n) = n\n    case _ = typing.assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_else_expr and "return typing.assert_never(x)  # type: ignore" in never_else_expr
-    # a final case _: is just another way of writing an else, so the two compile to exactly the same code
+    # a final case _ is just another way of writing an else, so the two compile to exactly the same code
     for else_code, wildcard_code in (
         ("def f(x):\n    match x:\n        case 0:\n            return 'zero'\n        case int(n) if n > 0:\n            return n\n    else:\n        return x\n", "def f(x):\n    match x:\n        case 0:\n            return 'zero'\n        case int(n) if n > 0:\n            return n\n        case _:\n            return x\n"),
         ("match x:\n    case 0: y = 1\n    case [a]: y = a\nelse: y = 2\n", "match x:\n    case 0: y = 1\n    case [a]: y = a\n    case _: y = 2\n"),
-        ("y = match x:\n    case 0: 1\n    case [a]:\n        b = a + 1\n        b * 2\n    else: 3\n", "y = match x:\n    case 0: 1\n    case [a]:\n        b = a + 1\n        b * 2\n    case _: 3\n"),
-        ("def f(x) = match x:\n    case [a]: a\n    else:\n        n = len(x)\n        *x, n\n", "def f(x) = match x:\n    case [a]: a\n    case _:\n        n = len(x)\n        *x, n\n"),
-        ("def f(x):\n    return match x:\n        case int(n): n\n        else: assert_never(x)\n", "def f(x):\n    return match x:\n        case int(n): n\n        case _: assert_never(x)\n"),
+        # (including the deprecated 'else' of a match expression)
+        ("y = match x:\n    case 0 = 1\n    case [a] =\n        b = a + 1\n        b * 2\n    else: 3\n", "y = match x:\n    case 0 = 1\n    case [a] =\n        b = a + 1\n        b * 2\n    case _ = 3\n"),
+        ("def f(x) = match x:\n    case [a] = a\n    else:\n        n = len(x)\n        *x, n\n", "def f(x) = match x:\n    case [a] = a\n    case _ =\n        n = len(x)\n        *x, n\n"),
+        ("def f(x):\n    return match x:\n        case int(n) = n\n        else: assert_never(x)\n", "def f(x):\n    return match x:\n        case int(n) = n\n        case _ = assert_never(x)\n"),
         ("def f(x):\n    match x:\n        case int(n):\n            pass\n    else:\n        assert_never(x)\n", "def f(x):\n    match x:\n        case int(n):\n            pass\n        case _:\n            assert_never(x)\n"),
     ):
         assert parse(else_code, "lenient") == parse(wildcard_code, "lenient"), (else_code, wildcard_code)
     # (but not a case _: with a guard, or one that's the only case)
-    assert "_coconut_MatchError" in parse("y = match x:\n    case 0: 1\n    case _ if z: 2\n", "lenient")
-    assert "_coconut_MatchError" not in parse("y = match x:\n    case 0: 1\n    case _: 2\n", "lenient")
-    assert parse("y = match x:\n    case _: 2\n", "lenient")
+    assert "_coconut_MatchError" in parse("y = match x:\n    case 0 = 1\n    case _ if z = 2\n", "lenient")
+    assert "_coconut_MatchError" not in parse("y = match x:\n    case 0 = 1\n    case _ = 2\n", "lenient")
+    assert parse("y = match x:\n    case _ = 2\n", "lenient")
     # a final case that just binds a name (or names) is compiled as an else that binds them first
     named_stmt = parse("def f(x):\n    match x:\n        case 0:\n            return 'zero'\n        case other:\n            return other\n", "lenient")
     assert named_stmt.endswith("\n    if _coconut_case_match_check_0 is False:\n        other = _coconut_case_match_to_0\n        return other"), named_stmt
     assert "_coconut_match_set_name" not in named_stmt and "match_already_handled" not in named_stmt, named_stmt
-    named_assign_expr = parse("y = match x:\n    case 0: 1\n    case (other):\n        z = other + 1\n        z * 2\n", "lenient")
+    named_assign_expr = parse("y = match x:\n    case 0 = 1\n    case (other) =\n        z = other + 1\n        z * 2\n", "lenient")
     assert named_assign_expr.endswith("\nif _coconut_case_match_check_0 is False:\n    other = _coconut_case_match_to_0\n    z = other + 1\n    y = z * 2"), named_assign_expr
     assert "_coconut_match_set_name" not in named_assign_expr and "_coconut_MatchError" not in named_assign_expr, named_assign_expr
-    named_return_expr = parse("def f(x) = match x:\n    case [a]: a\n    case _ as rest: rest\n", "lenient")
+    named_return_expr = parse("def f(x) = match x:\n    case [a] = a\n    case _ as rest = rest\n", "lenient")
     assert named_return_expr.endswith("\n    if _coconut_case_match_check_0 is True:\n        return a\n    rest = _coconut_case_match_to_0\n    return rest"), named_return_expr
     assert "c = b = a = _coconut_case_match_to_0\n" in parse("match x:\n    case 0: pass\n    case (a as b) as c: pass\n", "lenient")
     # (and case other: assert_never(other) asks for a total match, as case _: assert_never(x) does)
-    never_named = parse("def f(x) = match x:\n    case int(n): n\n    case unreachable: assert_never(unreachable)\n", "lenient")
+    never_named = parse("def f(x) = match x:\n    case int(n) = n\n    case unreachable = assert_never(unreachable)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_named and never_named.endswith("\n    unreachable = _coconut_case_match_to_0\n    return _coconut_tail_call(assert_never, unreachable)  # type: ignore"), never_named
     never_named_stmt = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n        case _ as unreachable:\n            assert_never(unreachable)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_named_stmt and "        unreachable = _coconut_case_match_to_0\n        assert_never(unreachable)  # type: ignore" in never_named_stmt, never_named_stmt
     # (but not one with a guard, or one that binds a name twice, which checks that the values are equal)
-    assert "_coconut_match_set_name_other" in parse("y = match x:\n    case 0: 1\n    case other if other: 2\n", "lenient")
+    assert "_coconut_match_set_name_other" in parse("y = match x:\n    case 0 = 1\n    case other if other = 2\n", "lenient")
     assert "_coconut_match_set_name_a == _coconut_case_match_to_0" in parse("match x:\n    case 0: pass\n    case a as a: pass\n", "lenient")
     # (the name gets the case's line number, as the check of any other case's pattern does)
     setup(line_numbers=True, target="3.8")
@@ -3527,7 +3599,7 @@ class C(_coconut_data_fields_C, _coconut.object):
     setup(line_numbers=False, target="3.8")
     # generated lines after a statement keep the right line numbers
     setup(line_numbers=True, target="3.8")
-    line_numbers_out = parse("def f(x) = match x:\n    case [y]: y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
+    line_numbers_out = parse("def f(x) = match x:\n    case [y] = y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
     assert "**_coconut_match_kwargs: _coconut.typing.Any):  # pyright: ignore[reportRedeclaration]  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
     # (as does the redefinition that shows type checkers a pattern-matching function's signature)
     assert "    def g(_coconut_match_arg_0: _coconut.typing.Any, /): ...  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
@@ -3881,6 +3953,8 @@ def f[T](x):
         ("i = 1\ni++\n", ("i++", "i += 1")),
         ("import {a, b} from c.d\n", ("import {a, b} from c.d", "from c.d import a, b")),
         ("def f(x) => x + 1\n", ("=>", "=")),
+        ("x = 1\ny = match x:\n    case 1 -> 2\n    case _ = 3\n", (" ->", " =")),
+        ("case f:\n    case(0) = 1\n", ("case", "case def")),
         ("x := 1\n", (":=", "=")),
         ("def f(x := 1): pass\n", (":=", "=")),
         ("if (n : = 10):\n    pass\n", (": =", ":=")),
@@ -3906,6 +3980,8 @@ def f[T](x):
     for deprecated_code, suggestion in (
         ("y = 1\nz = dict(...=y)\n", ("...=y", "y=")),
         ("s = f{}\n", ("f{}", "fs{}")),
+        ("x = 1\ny = match x:\n    case 1: 2\n    case _ = 3\n", (":", " =")),
+        ("x = 1\ny = match x:\n    case 1 = 2\n    else  : 3\n", ("else  :", "case _ =")),
         ("x = 1\nmatch x:\n    case =x:\n        pass\n", ("=", "==")),
         ("def f[T <= int](x: T) = x\n", ("<=", "<:")),
         ("def f[T <= (int, str)](x: T) = x\n", ("T <=", "T:")),
@@ -3928,6 +4004,8 @@ def f[T](x):
             parse(deprecated_code)
         assert [warn.suggestion for warn in collected] == [suggestion], (deprecated_code, collected)
     assert error_of("# coconut: --strict\ndef f[T: int](x: T) = x\n").suggestion == ("T:", "T <:")
+    assert error_of("# coconut: --strict\ndef f(x) = match x:\n    case 1: 2\n    case _ = 3\n").suggestion == (":", " =")
+    assert error_of("# coconut: --strict\ndef f(x) = match x:\n    case 1 = 2\n    else: 3\n").suggestion == ("else:", "case _ =")
     # (and --strict makes the deprecated '=x' pattern an error, rather than dropping the warning about it)
     assert error_of("# coconut: --strict\nx = 1\nmatch x:\n    case =x:\n        pass\n").suggestion == ("=", "==")
     assert parse("# coconut: --strict\nx = 1\nmatch x:\n    case =x:  # NOQA\n        pass\n")

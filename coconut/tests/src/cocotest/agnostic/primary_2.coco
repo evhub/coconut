@@ -2513,14 +2513,14 @@ cd' == b"abcd"
     assert name_case("s") == ("other", "s")
     assert name_case_subjects == [0, [1, 2], "s"]
     def name_case_expr(x) = match name_case_subject(x):
-        case 0: "zero"
-        case (other):
+        case 0 = "zero"
+        case (other) =
             doubled = other * 2
             doubled, other
     def name_case_assign(x):
         y = match name_case_subject(x):
-            case 0: "zero"
-            case _ as other: other + 1
+            case 0 = "zero"
+            case _ as other = other + 1
         return y
     def name_case_co(x):
         out = None
@@ -2536,8 +2536,8 @@ cd' == b"abcd"
     assert name_case_co(3) == 3
     assert name_case_subjects == [0, [1, 2], "s", 0, 0, 0, 3, 3, 3]
     def name_case_as(x) = match x:
-        case 0: "zero"
-        case (a as b) as c: (a, b, c)
+        case 0 = "zero"
+        case (a as b) as c = (a, b, c)
     assert name_case_as(0) == "zero"
     assert name_case_as(1) == (1, 1, 1)
     def name_case_twice(x):
@@ -2579,8 +2579,8 @@ cd' == b"abcd"
         return out
     assert name_case_loop([1, None, 2, "stop", 3]) == [1, 2]
     def name_case_count(n, acc=0) = match n:
-        case 0: acc
-        case other: name_case_count(other - 1, acc + 1)
+        case 0 = acc
+        case other = name_case_count(other - 1, acc + 1)
     assert name_case_count(10) == 10
     class NameCaseClass:
         v = 3

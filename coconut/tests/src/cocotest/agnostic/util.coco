@@ -2675,17 +2675,17 @@ union ArithExpr:
         def symbol(self) -> str = ""
 
 def arith_eval(e: ArithExpr, env: typing.Dict[str, int]) -> int = match e:
-    case ArithLit(n): n
-    case ArithAdd(l, r): arith_eval(l, env) + arith_eval(r, env)
-    case ArithMul(l, r): arith_eval(l, env) * arith_eval(r, env)
-    case ArithVar(name): env[name]
-    case ArithHole(): 0
+    case ArithLit(n) = n
+    case ArithAdd(l, r) = arith_eval(l, env) + arith_eval(r, env)
+    case ArithMul(l, r) = arith_eval(l, env) * arith_eval(r, env)
+    case ArithVar(name) = env[name]
+    case ArithHole() = 0
 
 # (a pattern for a union in a union matches all of its variants)
 def arith_kind(e: ArithExpr) -> str = match e:
-    case ArithLit(_): "lit"
-    case ArithOp(): "op " + e.symbol()
-    case ArithVar(_) | ArithHole(): "other"
+    case ArithLit(_) = "lit"
+    case ArithOp() = "op " + e.symbol()
+    case ArithVar(_) | ArithHole() = "other"
 
 # generic unions with class variants
 union Stack[T]:
@@ -2693,8 +2693,8 @@ union Stack[T]:
     class Bottom
 
 def stack_list(s: Stack[int]) -> typing.List[int] = match s:
-    case Push(x, rest): [x] + stack_list(rest)
-    case Bottom(): []
+    case Push(x, rest) = [x] + stack_list(rest)
+    case Bottom() = []
 
 
 # data types with sequence methods of their own, which are what they are as sequences, while everything that's about
@@ -2841,72 +2841,82 @@ data OnlyGetitem(xs):
 # match expressions
 
 def shape_area_expr(shape: Shape) -> float = match shape:
-    case Circle(r): 3 * r ** 2
-    case Square(s): s ** 2
-    case Rect(w, h): w * h
+    case Circle(r) = 3 * r ** 2
+    case Square(s) = s ** 2
+    case Rect(w, h) = w * h
 
 def command_reply(command: str) -> str:
     reply = match command.split():
-        case ["quit"] | ["exit"]: "Goodbye!"
-        case ["say", *words]: " ".join(words)
-        else: "Unknown command"
+        case ["quit"] | ["exit"] = "Goodbye!"
+        case ["say", *words] = " ".join(words)
+        case _ = "Unknown command"
     return reply
 
 def zero_or_other(x):
     return match x:
-        case 0: "zero"
-        case _: "other"
+        case 0 = "zero"
+        case _ = "other"
 
 def tree_depth_expr(t: BinTree[int]) -> int = match t:
-    case BinLeaf(_): 1
-    case BinNode(l, r):
+    case BinLeaf(_) = 1
+    case BinNode(l, r) =
         left_depth = tree_depth_expr(l)
         right_depth = tree_depth_expr(r)
         1 + max(left_depth, right_depth)
 
 def sign_expr(x: int) -> str:
     sign = match x:
-        case n if n > 0: "positive"
-        case 0: "zero"
-        else:
+        case n if n > 0 = "positive"
+        case 0 = "zero"
+        case _ =
             negative = "negative"
             negative
     return sign
 
 def int_or_str_expr(x: int | str) -> str = match x:
-    case int(_): "int"
-    case str(_): "str"
-    case _: typing.assert_never(x)
+    case int(_) = "int"
+    case str(_) = "str"
+    case _ = typing.assert_never(x)
 
 def count_down_expr(n: int, acc: int = 0) -> int = match n:
-    case 0: acc
-    case _: count_down_expr(n - 1, acc + 1)
+    case 0 = acc
+    case _ = count_down_expr(n - 1, acc + 1)
 
 case def token_len:
     type(tok: Token) -> int
     case(tok) = match tok:
-        case Num(n): len(str(n))
-        case Op(sym): len(sym)
-        case Empty(): 0
+        case Num(n) = len(str(n))
+        case Op(sym) = len(sym)
+        case Empty() = 0
+
+case def token_kind:
+    type(tok: Token, verbose: bool) -> str
+    case(tok, verbose) =
+        prefix = "a " if verbose else ""
+        match tok:
+            case Num(_) = prefix + "num"
+            case _ =
+                kind = "other"
+                prefix + kind
 
 match def first_or_default([x] + _, default) = match x:
-    case None: default
-    case _: x
+    case None = default
+    case _ = x
 
 class MatchExprKind:
     def kind(self, x) = match x:
-        case int(): "int"
-        case str(): "str"
-        else: "other"
+        case int() = "int"
+        case str() = "str"
+        case _ = "other"
 
 # (the block of an assignment function can end with a match expression, which is what it returns)
 
 def shape_name_block(shape: Shape) -> str =
     """Get the name of a shape."""
     match shape:
-        case Circle(_): "circle"
-        case Square(_): "square"
-        case Rect(_, _): "rect"
+        case Circle(_) = "circle"
+        case Square(_) = "square"
+        case Rect(_, _) = "rect"
 
 def sign_block(x: int) -> str =
     doubled = x * 2
@@ -2919,44 +2929,44 @@ def sign_block(x: int) -> str =
     match [only] in seen:
         seen.append(only)
     match doubled:
-        case n if n > 0:
+        case n if n > 0 =
             "positive"
-        case 0:
+        case 0 =
             zero = seen[1]
             zero
-        else:
+        case _ =
             negative = "negative"
             negative
 
 def count_down_block(n: int, acc: int = 0) -> int =
     """Count down (with tail recursion elimination)."""
     match n:
-        case 0: acc
-        case _: count_down_block(n - 1, acc + 1)
+        case 0 = acc
+        case _ = count_down_block(n - 1, acc + 1)
 
 match def first_or_default_block([x] + _, default) =
     """Get the first item, or the default if it's None."""
     match x:
-        case None: default
-        case _: x
+        case None = default
+        case _ = x
 
 class MatchExprBlockKind:
     def kind(self, x) =
         """Get the kind of x."""
         match x:
-            case int(): "int"
-            case str(): "str"
-            else: "other"
+            case int() = "int"
+            case str() = "str"
+            case _ = "other"
 
 def nested_match_block(x) =
     def inner(y) =
         match y:
-            case 0: "zero"
-            case _: "nonzero"
+            case 0 = "zero"
+            case _ = "nonzero"
     match x:
-        case [first] + _:
+        case [first] + _ =
             inner(first)
-        case _:
+        case _ =
             inner(x)
 
 

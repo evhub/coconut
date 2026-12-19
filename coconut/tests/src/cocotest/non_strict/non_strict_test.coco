@@ -126,6 +126,27 @@ def non_strict_test() -> bool:
         pass
     else:
         assert False
+    # deprecated until Coconut v4, which only allows 'case <pattern> = <result>' and a final 'case _ = <result>' in match expressions
+    old_match_expr = match [1, 2]:
+        case []: "empty"
+        case [x] + rest if len(rest) > 5: "long"
+        case [x] + rest:
+            rest_len = len(rest)
+            f"{x} then {rest_len} more"
+    assert old_match_expr == "1 then 1 more"
+    def old_match_expr_kind(x) = match x:
+        case int(): "int"
+        case str() = "str"  # (the two forms can be mixed)
+        else: "other"
+    assert old_match_expr_kind(1) == "int" and old_match_expr_kind("a") == "str" and old_match_expr_kind(None) == "other"
+    def old_match_expr_block(x) =
+        y = x * 2
+        match y:
+            case 0 = "zero"
+            else:
+                neg = y < 0
+                "negative" if neg else "positive"
+    assert old_match_expr_block(0) == "zero" and old_match_expr_block(-1) == "negative" and old_match_expr_block(1) == "positive"
     return True
 
 if __name__ == "__main__":
