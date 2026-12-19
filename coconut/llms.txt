@@ -252,12 +252,18 @@ union Expr:
     union Op:                                # a nested union: Add and Mul are both Ops and Exprs
         data Add(left: Expr, right: Expr)
         data Mul(left: Expr, right: Expr)
+    class Hole                               # a class variant: a plain class that's also an Expr
 case def evaluate:
     type(expr: Expr) -> int
     case(Num(n)) = n
     case(Add(l, r)) = evaluate(l) + evaluate(r)
     case(Mul(l, r)) = evaluate(l) * evaluate(r)
-assert evaluate(Add(Num(1), Mul(Num(2), Num(3)))) == 7 and Mul(Num(1), Num(1)) `isinstance` Op
+    case(Hole()) = 0
+case def is_op:
+    type(expr: Expr) -> bool
+    case(Op()) = True                        # a nested union's pattern matches any of its variants
+    case(Num(_) or Hole()) = False
+assert evaluate(Add(Num(1), Mul(Num(2), Hole()))) == 1 and is_op(Mul(Num(1), Num(1))) and not is_op(Hole())
 
 data Interval(int() as lo, int() as hi if hi >= lo)   # patterns validate constructor arguments
 assert Interval(1, 3).hi == 3                         #  (Interval(3, 1) raises MatchError, as does
@@ -271,7 +277,7 @@ pt = (x=1, y=2)                                       # anonymous namedtuple, fo
 assert pt.x == 1 and pt == (1, 2)
 ```
 
-A `union` has an optional docstring, then its variants (`data`, `class`, or nested `union` statements, which are bound beside it, not in it: `Leaf(1)`, not `Tree.Leaf(1)`), then an optional `with:` block, last, for what every variant shares (anything else in it is an error); a variant's own body takes precedence over the `with:` block, and a nested union's `with:` block over its outer union's. `data`, `class`, and `union` statements take decorators: decorators before a `union` line are applied to the union itself (the base class of its variants) before the variants are defined, so the variants inherit from the result but the decorators don't see them; decorators before a variant are applied to that variant. Type checkers see a `union` as the Union of its variants: in the methods of its `with:` block, `self` is that Union (so a method can return `Neg(self)` or `match self:` exhaustively), but its static and class methods have to be called through a variant (`Circle.unit()`, not `Shape.unit()`). (`case data`, with `case` before each variant and the shared statements anywhere in it, is the deprecated old spelling; `coconut --format` rewrites it as a `union`.)
+A `union` (`union Name[T] from Base:`, where the type parameters and `from` are optional) has an optional docstring, then its variants (`data`, `class`, or nested `union` statements, which are bound beside it, not in it: `Leaf(1)`, not `Tree.Leaf(1)`), then an optional `with:` block, last, which is the body of the union itself, so every variant inherits what it defines (anything else in a `union` is an error). A variant is defined just as its statement would be on its own, except that it inherits from the union first: a `class` variant is an ordinary class (with any base classes of its own after the union), and the variants of a nested `union` are variants of both it and the outer union, so the pattern `Op()` handles all of them. A variant's own body takes precedence over the `with:` block, and a nested union's `with:` block over its outer union's. `data`, `class`, and `union` statements take decorators: decorators before a `union` line are applied to the union itself (the base class of its variants) before the variants are defined, so the variants inherit from the result but the decorators don't see them; decorators before a variant are applied to that variant. Type checkers see a `union` as the Union of its variants, which is what lets them check that a match handles every variant: in the methods of its `with:` block, `self` is that Union (so a method can return `Neg(self)` or `match self:` exhaustively), but they reject class-specific uses of the union itself, so get its static methods, class methods, and class attributes from a variant (`Circle.unit()`, not `Shape.unit()`).
 
 ## Pattern matching
 

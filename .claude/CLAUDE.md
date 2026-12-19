@@ -64,7 +64,7 @@ These have broken CI repeatedly after `make test` passed:
 Keep these in sync with every feature change:
 - `DOCS.md`, and then `docs.json` as above.
 - `coconut/llms.txt`, the AI guide that `coconut --ai-docs` prints, which must always describe Coconut as it is on `develop`: update it in the same change as anything that changes syntax, built-ins, warnings, or the recommended way to do something. For the most important features only, also `HELP.md`, the tutorial. Use current idioms in both (e.g. `case def` rather than `addpattern def`).
-- **Deprecated features and behaviors appear only as deprecation notices in DOCS.md.** The tutorial and the AI guide teach only current Coconut: they never mention deprecated syntax or behavior, not even to warn against it.
+- **Deprecated features and behaviors (such as `case data`) appear only as deprecation notices in DOCS.md.** The tutorial and the AI guide teach only current Coconut: they never mention deprecated syntax or behavior, not even to warn against it.
 - **Type stubs.** `__coconut__/__init__.pyi` declares every built-in (`target_sys/builtins_typing_test.coco` checks that the types are precise). `coconut/__coconut__.pyi` re-exports what the header imports. `_coconut/__init__.pyi` declares the `_coconut` namespace that compiled code uses. Fix the stubs rather than adding `# type: ignore`s.
 - **New built-ins and keywords** go in `constants.py` and in sublime-coconut's syntax highlighting. Changes to `coconut/lsp/` and `coconut/typecheck_messages.py` get ported to sublime-coconut's bundled server.
 

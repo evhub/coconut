@@ -1167,7 +1167,7 @@ and the error goes away.
 
 The same check applies to every `match` on a `union` (including `match` expressions), so if you later add a fourth variant to `Tree`, your type checker will point out every function that needs to handle it. For more on what Coconut checks and when, see the documentation on [exhaustiveness checking](./DOCS.md#exhaustiveness-checking).
 
-Finally, a `union`'s variants don't all have to be `data` types: they can also be classes, or even other `union`s, whose own variants are then variants of both (so a case that matches the inner `union` handles all of them). For all the details, see the documentation on [`union`](./DOCS.md#union). (If you come across `case data` in older Coconut code, that's the deprecated spelling of `union` that it replaced, which `coconut --format` rewrites for you.)
+Finally, a `union`'s variants don't all have to be `data` types: they can also be classes, or even other `union`s, whose own variants are then variants of both (so a case that matches the inner `union` handles all of them). For all the details, see the documentation on [`union`](./DOCS.md#union).
 
 ## Filling in the Gaps
 
