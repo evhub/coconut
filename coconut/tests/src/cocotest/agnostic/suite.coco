@@ -1414,7 +1414,10 @@ def suite_test_part_4() -> bool:
     assert pickle_round_trip(arith_vars) == arith_vars and copy.copy(arith_vars) == arith_vars and copy.deepcopy(arith_vars) == arith_vars
     assert copy.copy(arith) == arith and pickle_round_trip(ArithHole()) `isinstance` ArithHole and copy.deepcopy(ArithHole()) `isinstance` ArithHole
     assert ArithLit(1)._replace(n=2) == ArithLit(2) and repr(ArithLit(1)) == "ArithLit(n=1)" and ArithLit(1) |> fmap$(.+1) == ArithLit(2)
-    assert stack_list(Push(1, Push(2, Bottom()))) == [1, 2] and Bottom() `isinstance` Stack  # type: ignore
+    assert stack_list(Push(1, Push(2, Bottom()))) == [1, 2]
+    # (a class variant of a generic union inherits from the union first, as its data variants do; type checkers see Stack
+    #  as the Union of its variants, so that's checked through their bases rather than with isinstance(..., Stack))
+    assert Bottom.__mro__[1] is Push.__mro__[1] and Bottom() `isinstance` Push.__mro__[1] and Bottom.__mro__[1].__name__ == "Stack"
     assert pickle_round_trip(Push(1, Bottom())).top == 1
     # (a union itself can't be instantiated, since its values are exactly those of its variants)
     assert_raises(-> ArithLit.__bases__[0](), TypeError, err_has="union 'ArithExpr' can't be instantiated itself (instantiate one of its variants instead: ArithLit, ArithAdd, ArithMul, ArithVar, ArithHole)")
