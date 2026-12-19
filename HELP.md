@@ -1065,12 +1065,12 @@ An empty tree has no leaves, a leaf has just one, and a node's leaves are its le
 
 </details>
 
-So far in this case study, we've pattern-matched on a function's arguments, which is what `case def` is for. But sometimes you'll want to pattern-match on some other value, like one you've computed. For that, there's the `match` _expression_, which looks just like a `match` block, except that each `case` gives a value rather than running statements, and the whole `match` evaluates to the value of the first `case` that matches (raising a `MatchError` if none do, unless there's an `else:` at the end to fall back on). A `match` expression can go on the right-hand side of an assignment, after `return`, or, as here, as the body of an assignment function, where it matches on the list of a tree's leaves:
+So far in this case study, we've pattern-matched on a function's arguments, which is what `case def` is for. But sometimes you'll want to pattern-match on some other value, like one you've computed. For that, there's the `match` _expression_, which looks like a `match` block, except that each `case` gives a value after an `=`, just like an assignment function or a `case(...) =` line does, rather than running statements. The whole `match` evaluates to the value of the first `case` that matches (raising a `MatchError` if none do, unless there's a `case _ =` at the end to fall back on). A `match` expression can go on the right-hand side of an assignment, after `return`, or, as here, as the body of an assignment function, where it matches on the list of a tree's leaves:
 ```coconut
 def describe(t) = match t |> leaves |> list:
-    case []: "a tree with no leaves"
-    case [n]: f"a tree with one leaf, holding {n}"
-    case [first] + _: f"a tree with {size(t)} leaves, starting with {first}"
+    case [] = "a tree with no leaves"
+    case [n] = f"a tree with one leaf, holding {n}"
+    case [first] + _ = f"a tree with {size(t)} leaves, starting with {first}"
 
 # Test cases:
 Empty() |> describe |> print  # a tree with no leaves

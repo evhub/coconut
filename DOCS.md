@@ -490,6 +490,7 @@ The style issues which will cause `--strict` to throw an error are:
 - `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement)
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/))
 - [`case data`](#case-data-deprecated), which will be removed in Coconut v4 (use [`union`](#union) instead, which `coconut --format` rewrites it to)
+- a `:` after a case's pattern in a [`match` expression](#match-expressions) (`case <pattern>: <result>`) and an `else` inside one, [which will be removed in Coconut v4](#old-match-expression-syntax-deprecated) (use `case <pattern> = <result>` and a final `case _ = <result>` instead, which `coconut --format` rewrites them to)
 
 Note that many of the above style issues will still show a warning if `--strict` is not present.
 
@@ -822,7 +823,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
 
 The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
-The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses, and [`case data`](#case-data-deprecated) blocks become [`union`](#union)s (with `data` rather than `case` before each variant, and the other statements in a `with:` block at the end, keeping comments and decorators with what they're on). It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
+The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses, the cases of [`match` expressions](#match-expressions) [written with `:`](#old-match-expression-syntax-deprecated) become `case <pattern> = <result>` (and their `else`, a final `case _ = <result>`), and [`case data`](#case-data-deprecated) blocks become [`union`](#union)s (with `data` rather than `case` before each variant, and the other statements in a `with:` block at the end, keeping comments and decorators with what they're on). It only makes each replacement if the result compiles to the same Python as before (apart from messages that show the changed line).
 
 To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
 ```coconut
@@ -1933,7 +1934,7 @@ Coconut can't know the types of the values being matched against, but type check
 Coconut checks for one of two things, depending on the match:
 - **Every match on a [`union`](#union) must handle all of its variants.** If some variant could get through a `match` block (or a [`case def`](#case-functions), for each of its `type(...)` signatures) without being handled by any case, that's a type error, e.g. `not every union variant is handled (unhandled: Square)` for a match on a `Shape` that's missing a `Square` case. (A case that handles a nested `union`, as in `case Op():`, handles all of its variants.) Matches on any other type (e.g. a match on an `int | str` that only handles `int`) are unaffected, since Python allows partial matches.
 - **Some matches must be total, meaning they must handle every possible value of the type being matched**, such that anything that gets through unhandled is a type error. That applies to:
-  - `match` blocks whose last case is `case _: assert_never(<value>)` or `case <name>: assert_never(<name>)` (or whose `else` is just `assert_never(<value>)`), which is Python's standard way of asking for a total match (`from typing import assert_never` works on every target, since Coconut imports it from `typing_extensions` before Python 3.11); and
+  - `match` blocks whose last case is `case _: assert_never(<value>)` or `case <name>: assert_never(<name>)` (`case _ = assert_never(<value>)` or `case <name> = assert_never(<name>)` in a [`match` expression](#match-expressions)), or whose `else` is just `assert_never(<value>)`, which is Python's standard way of asking for a total match (`from typing import assert_never` works on every target, since Coconut imports it from `typing_extensions` before Python 3.11); and
   - in [`--pure`](#pure-mode) mode, every `match` block and every `case def` (but not one-line `match <pattern> in <value>:` statements or destructuring assignments, which are partial by design).
 
 A case only counts as handling a value when its pattern is guaranteed to match it, so:
@@ -1993,14 +1994,15 @@ _Can't be done without a long series of checks for each `match` statement. See t
 Coconut's `match` expressions are [`case` blocks](#case) that evaluate to a value: each case gives a result, and the `match` expression evaluates to the result of the first case that matches. The syntax for a `match` expression is
 ```coconut
 match <value>:
-    case <pattern> [if <cond>]: <expr>
-    case <pattern> [if <cond>]:
+    case <pattern> [if <cond>] = <expr>
+    case <pattern> [if <cond>] =
         <stmts>
         <expr>
     ...
-    [else: <expr>]
 ```
-where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, and `<expr>` is the result of the `match` expression if that case is the first to match. As with [assignment functions](#assignment-functions), each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _:` gives the result when no other case matches. An `else` (which, unlike the `else` of a `case` block, goes inside the `match`, after the last case, and can also have a block body) is another way of writing the same thing: the two compile to the same code. A final case that just binds a name, such as `case other:`, compiles to an `else` that first binds that name to `<value>`. If there's neither and no case matches, a [`MatchError`](#matcherror) is raised.
+where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to match against, `<cond>` is an optional additional check, and `<expr>` is the result of the `match` expression if that case is the first to match. As with [assignment functions](#assignment-functions), a case's result comes after an `=`, and each case can also have a block body that executes `<stmts>` and then ends in its result `<expr>`. A final `case _ = <expr>` gives the result when no other case matches, and a final case that just binds a name, such as `case other = <expr>`, does the same after binding that name to `<value>`. If there's no such case and no case matches, a [`MatchError`](#matcherror) is raised.
+
+Since its cases give values rather than run statements, only a `match` expression's cases are written with `=`: the cases of a [`match` statement](#case), whose value isn't used, are still written `case <pattern>:` followed by statements (and `case <pattern> = <expr>` in one is a syntax error).
 
 `match` expressions can only be used as an entire value, specifically:
 - as the right-hand side of an assignment (`<var> = match <value>:`, where `<var>` can be any assignment target, such as `a, b` or `obj.attr`),
@@ -2011,14 +2013,14 @@ where `<pattern>` is any [`match` pattern](#match), `<value>` is the item to mat
       """<docstring>"""
       <stmts>
       match <value>:
-          case <pattern>: <expr>
+          case <pattern> = <expr>
           ...
   ```
   (only a `match <value>:` block that is the last thing in the block is a `match` expression; anywhere else in the block, it is a `match` statement as usual).
 
 Thus, a `match` expression can't be used inside of a larger expression (e.g. `1 + match x:` is a syntax error); assign its result to a variable first instead.
 
-A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _:` (or an `else`) always makes a `match` expression total.
+A `match` expression compiles to a normal `case` block that assigns (or returns) the result in each case, so it has no runtime overhead and type checkers infer its type from the types of the results of its cases. It also gets the same [exhaustiveness checking](#exhaustiveness-checking) as any other `case` block: a `match` expression on a [`union`](#union) that doesn't handle every variant is a type error, and in [`--pure`](#pure-mode) mode, every `match` expression must be total. A final unguarded catch-all case such as `case _ = <expr>` always makes a `match` expression total.
 
 ##### Example
 
@@ -2032,24 +2034,24 @@ union Shape:
     data Rect(w: float, h: float)
 
 def area(shape: Shape) -> float = match shape:
-    case Circle(r): math.pi * r**2
-    case Square(s): s**2
-    case Rect(w, h): w * h
+    case Circle(r) = math.pi * r**2
+    case Square(s) = s**2
+    case Rect(w, h) = w * h
 
 def respond(command: str) -> str:
     reply = match command.split():
-        case ["quit"] | ["exit"]: "Goodbye!"
-        case ["say", *words]: " ".join(words)
-        case _: "Unknown command"
+        case ["quit"] | ["exit"] = "Goodbye!"
+        case ["say", *words] = " ".join(words)
+        case _ = "Unknown command"
     return reply
 
 def describe(x):
     return match x:
-        case 0: "zero"
-        case int(n) if n > 0:
+        case 0 = "zero"
+        case int(n) if n > 0 =
             digits = len(str(n))
             f"a positive number with {digits} digits"
-        case _: "something else"
+        case _ = "something else"
 
 assert area(Rect(2, 3)) == 6
 assert respond("say hello world") == "hello world"
@@ -2091,6 +2093,25 @@ def describe(x):
             return f"a positive number with {digits} digits"
         case _:
             return "something else"
+```
+
+#### Old `match` expression syntax (deprecated)
+
+A `match` expression's cases used to be written like a `match` statement's, with a `:` after each case's pattern, and what it gave when no other case matched could be written as an `else` inside it, after its last case. Both still work, and compile to exactly what they're rewritten as, but Coconut now warns about them (an error with [`--strict`](#strict-mode)) and will remove them in Coconut v4. To update a `match` expression, which [`coconut --format`](#formatting) does for you:
+- each `case <pattern>: <expr>` becomes `case <pattern> = <expr>` (and `case <pattern>:` before a block body becomes `case <pattern> =`), and
+- `else: <expr>` becomes `case _ = <expr>`.
+
+For example,
+```coconut
+def describe(x) = match x:
+    case 0: "zero"
+    else: "nonzero"
+```
+becomes
+```coconut
+def describe(x) = match x:
+    case 0 = "zero"
+    case _ = "nonzero"
 ```
 
 
