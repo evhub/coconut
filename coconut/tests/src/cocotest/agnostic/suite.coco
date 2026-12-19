@@ -1416,6 +1416,12 @@ def suite_test_part_4() -> bool:
     assert ArithLit(1)._replace(n=2) == ArithLit(2) and repr(ArithLit(1)) == "ArithLit(n=1)" and ArithLit(1) |> fmap$(.+1) == ArithLit(2)
     assert stack_list(Push(1, Push(2, Bottom()))) == [1, 2] and Bottom() `isinstance` Stack  # type: ignore
     assert pickle_round_trip(Push(1, Bottom())).top == 1
+    # (a union itself can't be instantiated, since its values are exactly those of its variants)
+    assert_raises(-> ArithLit.__bases__[0](), TypeError, err_has="union 'ArithExpr' can't be instantiated itself (instantiate one of its variants instead: ArithLit, ArithAdd, ArithMul, ArithVar, ArithHole)")
+    assert_raises(-> ArithAdd.__bases__[0](), TypeError, err_has="union 'ArithOp' can't be instantiated itself (instantiate one of its variants instead: ArithAdd, ArithMul)")
+    assert_raises(-> Circle.__bases__[0](), TypeError, err_has="union 'Shape' can't be instantiated itself (instantiate one of its variants instead: Circle, Square, Rect)")
+    assert_raises(-> ArithHole(1), TypeError, err_has="ArithHole() takes no arguments")  # type: ignore
+    assert_raises(-> ArithVar(), TypeError, err_has="name")  # type: ignore
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6

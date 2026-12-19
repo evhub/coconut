@@ -3037,8 +3037,8 @@ line 6''')
     # a union in a union subclasses the base class of the union it's in, and its variants are variants of both (as far as
     #  type checkers know too), while a class variant lists the union's base class, then its own, then the union's
     nested_out = parse('union Expr from Base:\n    """An expression."""\n    data Num(n: int)\n    union Op:\n        data Add(l: Expr, r: Expr)\n        class Neg(Mixin):\n            pass\n    class Hole\n    with:\n        def f(self) = 1\n', "lenient")
-    assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n\n    def f(self: Expr):' in nested_out, nested_out
-    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n_coconut_union_Op.__name__ = _coconut_union_Op.__qualname__ = _coconut_py_str('Op')\nclass Add(_coconut_union_Op, " in nested_out, nested_out
+    assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = (\'Num\', \'Add\', \'Neg\', \'Hole\')\n\n    def f(self: Expr):' in nested_out, nested_out
+    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = ('Add', 'Neg')\n_coconut_union_Op.__name__ = _coconut_union_Op.__qualname__ = _coconut_py_str('Op')\nclass Add(_coconut_union_Op, " in nested_out, nested_out
     assert "class Neg(_coconut_union_Op, Mixin, _coconut.union_variant, Base):\n    pass\n" in nested_out and "class Hole(_coconut_union_Expr, _coconut.union_variant, Base): pass\n" in nested_out, nested_out
     assert "if TYPE_CHECKING:\n    Op = Add | Neg\nelse:\n    Op = _coconut_union_Op\n" in nested_out, nested_out
     assert nested_out.endswith("if TYPE_CHECKING:\n    Expr = Num | Add | Neg | Hole\nelse:\n    Expr = _coconut_union_Expr"), nested_out
@@ -3060,10 +3060,10 @@ line 6''')
     #  once it has its name, and before its variants, which inherit from whatever the decorators return, are defined
     #  (while decorators on a variant apply to that variant)
     undecorated_union = parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
-    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n_coconut_union_Shape.__name__ = _coconut_union_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_union, undecorated_union
+    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = ('Circle', 'Square')\n_coconut_union_Shape.__name__ = _coconut_union_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_union, undecorated_union
     assert "union_named" not in undecorated_union
     decorated_union = parse("@ident\n@ident(ident)\nunion Shape:\n    @ident\n    data Circle(r)\n    data Square(s)\n", "lenient")
-    assert "@ident\n@ident(ident)\n@_coconut.union_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n@ident\nclass Circle(" in decorated_union, decorated_union
+    assert "@ident\n@ident(ident)\n@_coconut.union_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n    if not TYPE_CHECKING:\n        _coconut_union_variants = ('Circle', 'Square')\n@ident\nclass Circle(" in decorated_union, decorated_union
     assert "_coconut_union_Shape.__name__" not in decorated_union
     assert "\nclass Square(" in decorated_union and "@ident\nclass Square(" not in decorated_union
     assert decorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_union_Shape"), decorated_union
@@ -3689,6 +3689,16 @@ class C(_coconut_data_fields_C, _coconut.object):
         assert isinstance(replaced_Circle(1), replaced_Shape) and replaced_Shape.__subclasses__() == [replaced_Circle, replaced_union_vars["Square"]]
         # (so one that doesn't return a class is an error once the first variant is defined, as with any base class)
         assert_raises(-> exec(parse("@(cls -> 1)\nunion Shape:\n    data Circle(r)\n", "exec"), {}), TypeError)
+        # a union itself can't be instantiated, since its values are exactly those of its variants, but a class outside of it
+        #  that inherits from it can be (and data variants are made without going through the union's __new__ on 3.6+, where
+        #  __init_subclass__ gives them the __new__ that comes after it)
+        union_new_vars: dict = {}
+        exec(parse("union Shape:\n    data Circle(r)\n    union Polygon:\n        data Square(s)\n    class Blob\nclass Outside(Shape)\n", "exec"), union_new_vars)
+        assert_raises(-> union_new_vars["Shape"](), TypeError, err_has="union 'Shape' can't be instantiated itself (instantiate one of its variants instead: Circle, Square, Blob)")
+        assert_raises(-> union_new_vars["Polygon"](1), TypeError, err_has="union 'Polygon' can't be instantiated itself (instantiate one of its variants instead: Square)")
+        assert_raises(-> union_new_vars["Blob"](1), TypeError, err_has="Blob() takes no arguments")
+        assert union_new_vars["Outside"]() `isinstance` union_new_vars["Shape"] and union_new_vars["Circle"](1).r == 1 and union_new_vars["Square"](s=2).s == 2
+        assert ("__new__" in vars(union_new_vars["Circle"])) == (sys.version_info >= (3, 6)) and "__new__" not in vars(union_new_vars["Blob"])
         # generic data types with typed fields work the same on every target (below 3.6, their fields come from an extra class at runtime too)
         for generic_data_target in ("", "3.5", "sys"):
             setup(line_numbers=False, target=generic_data_target)

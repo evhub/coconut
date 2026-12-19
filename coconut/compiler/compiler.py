@@ -7281,6 +7281,12 @@ if not TYPE_CHECKING:
             openindent,
             info["docstring"],
             "__slots__ = ()", endline,
+            # (the names of the variants, for the error that instantiating the union itself raises, which type checkers
+            #  don't need to see, and would see as a different type in a union in it; see union_base in the header)
+            "if not TYPE_CHECKING:", endline,
+            openindent,
+            "_coconut_union_variants = ", tuple_str_of(self.union_leaf_variant_names(info), add_quotes=True), endline,
+            closeindent,
         ] + shared_stmts + [
             closeindent,
         ]
@@ -7383,6 +7389,16 @@ if not TYPE_CHECKING:
         if outer is not None:
             return "".join(out), variant_names
         return self.back_to_last_line_number("".join(out), original, loc)
+
+    def union_leaf_variant_names(self, info):
+        """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it."""
+        out = []
+        for variant_kind, _, variant in info["variants"]:
+            if variant_kind == "union":
+                out += self.union_leaf_variant_names(variant)
+            else:
+                out.append(variant[1])
+        return out
 
     def union_data_variant_decorators(self, info):
         """Get the decorators of all the data variants of the union that info describes, including those of the unions in it."""

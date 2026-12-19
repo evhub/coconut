@@ -178,6 +178,27 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     class union_base{object}:
         """Base class of the base classes of all unions (which type checkers see as the Union of their variants instead). Each variant inherits from its union's base class first, and lists the bases from the union's 'from' again after its own bases (and its fields), which puts those after them in its MRO."""
         __slots__ = ()
+        def __new__(cls, *args, **kwargs):
+            """Raises a TypeError for a union itself, whose variants are what can be instantiated, and otherwise makes the object with the __new__ after this one (for a union variant whose __init_subclass__ below didn't give it that __new__ directly)."""
+            variants = cls.__dict__.get("_coconut_union_variants")
+            if variants is not None:
+                raise _coconut.TypeError("union '" + cls.__name__ + "' can't be instantiated itself (instantiate one of its variants instead: " + ", ".join(variants) + ")")
+            new = _coconut.super(_coconut.union_base, cls).__new__
+            if new is _coconut.object.__new__:{COMMENT.which_takes_no_arguments_for_a_class_with_its_own_new}
+                if (args or kwargs) and cls.__init__ is _coconut.object.__init__:
+                    raise _coconut.TypeError(cls.__name__ + "() takes no arguments")
+                return new(cls)
+            return new(cls, *args, **kwargs)
+        def __init_subclass__(cls, **kwargs):
+            """Gives each union variant that would otherwise get the __new__ above the __new__ that comes after it directly, so that making one doesn't have to go through the __new__ above (on 3.6+, which calls __init_subclass__), unless that's object's, which needs the __new__ above to leave out the arguments."""
+            _coconut.super(_coconut.union_base, cls).__init_subclass__(**kwargs)
+            if "_coconut_union_variants" not in cls.__dict__ and cls.__new__ is _coconut.union_base.__new__:
+                mro = cls.__mro__
+                for base in mro[mro.index(_coconut.union_base) + 1:]:
+                    if "__new__" in base.__dict__:
+                        if base is not _coconut.object:
+                            cls.__new__ = base.__dict__["__new__"]
+                        break
     class union_variant{object}:
         """Base class of all union variants."""
         __slots__ = ()
