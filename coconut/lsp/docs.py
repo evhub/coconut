@@ -122,6 +122,25 @@ def operator_at(line, col):
     return best
 
 
+# what's left of the rest of a line once strings, comments, and then brackets (from the innermost out) are removed
+line_string_re = re.compile(r"""(['"])(?:\\.|(?!\1).)*\1""")
+line_brackets_re = re.compile(r"\([^()\[\]{}]*\)|\[[^()\[\]{}]*\]|\{[^()\[\]{}]*\}")
+# the '=' between the pattern (and guard) of a match expression's case and its result, as in 'case <pattern> = <result>'
+case_result_equals_re = re.compile(r"(?<![=!<>:])=(?![=>])")
+
+
+def is_match_expr_case(rest):
+    """Whether rest, the rest of a line after a 'case' at its start, is the rest of a match expression's case, as in
+    'case <pattern> = <result>', rather than of a match statement's or a 'case def' case (as in 'case(<patterns>) =')."""
+    if rest.startswith("("):
+        return False
+    rest = line_string_re.sub("", rest).split("#", 1)[0]
+    stripped = None
+    while stripped != rest:
+        stripped, rest = rest, line_brackets_re.sub("", rest)
+    return bool(case_result_equals_re.search(rest))
+
+
 def keyword_entry(line, start, end):
     """If the word at line[start:end] is used as a Coconut keyword here, return its docs key."""
     word = line[start:end]
@@ -147,6 +166,9 @@ def keyword_entry(line, start, end):
         return "case data"
     if word == "data" and line[:start].strip() == "case":
         return "case data"
+    # (case <pattern> = <result>)
+    if word == "case" and before == "" and is_match_expr_case(after):
+        return "match expression"
     if word in ("match", "case") and statement_start:
         return word
     if word == "data" and statement_start and next_word:

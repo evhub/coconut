@@ -1499,6 +1499,11 @@ def test_docs():
     assert docs.keyword_entry("    return match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("def f(x) = match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("match x:", 0, 5) == "match"
+    assert docs.keyword_entry("    case [a] if a == 1 = a", 4, 8) == "match expression"
+    assert docs.keyword_entry("    case Point(x=1, s='a=b') =  # comment", 4, 8) == "match expression"
+    assert docs.keyword_entry("    case [a] if a == 1:", 4, 8) == "case"
+    assert docs.keyword_entry('    case Point(x=1, s="a=b"):  # =', 4, 8) == "case"
+    assert docs.keyword_entry("    case(0) = 1", 4, 8) == "case"
     assert docs.keyword_entry("y == match(x)", 5, 10) is None
     assert docs.keyword_entry("data = 5", 0, 4) is None
     assert docs.keyword_entry("data Point(x, y)", 0, 4) == "data"
