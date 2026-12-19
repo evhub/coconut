@@ -150,16 +150,16 @@ tee_type: _t.Any = ...
 reiterables: _t.Any = ...
 fmappables: _t.Any = ...
 str_like_types: _t.Tuple[_t.Type[_t.Any], ...] = ...
-class case_data:
-    """Base class of the base classes of all case data types."""
-class case_data_variant:
-    """Base class of all case data variants."""
-_T_case_data = _t.TypeVar("_T_case_data", bound=_t.Type[case_data])
-def case_data_named(name: str) -> _t.Callable[[_T_case_data], _T_case_data]:
-    """Decorator that gives the base class of a decorated case data type its name before its decorators see it."""
-# (the __hash__ of a case data variant that has an __eq__ of its own but gets its __hash__ from the shared statements
-#  of its case data, which type checkers see as having the type of that __hash__, whatever its return type)
-case_data_hash: _t.Any = ...
+class union_base:
+    """Base class of the base classes of all unions."""
+class union_variant:
+    """Base class of all union variants."""
+_T_union = _t.TypeVar("_T_union", bound=_t.Type[union_base])
+def union_named(name: str) -> _t.Callable[[_T_union], _T_union]:
+    """Decorator that gives the base class of a decorated union its name before its decorators see it."""
+# (the __hash__ of a union variant that has an __eq__ of its own but gets its __hash__ from the with: block
+#  of its union, which type checkers see as having the type of that __hash__, whatever its return type)
+union_hash: _t.Any = ...
 # (the __contains__, count, and index of data types, which go through their __iter__, and their _make, _replace, _asdict, and __repr__,
 #  and the properties of their fields where namedtuple's go through __getitem__ or __len__ (namedtuple_fields_use_overrides,
 #  as below Python 3.8, on PyPy, and on GraalPy), which get their fields without going through their sequence methods)
@@ -175,19 +175,19 @@ data_field_getters: _t.Any = ...
 def match_must_be_total(unhandled: _t.NoReturn) -> None:
     """Rejects anything left unhandled by a match that must be total."""
 class ExhaustiveMatch:
-    """What case_data_leftover returns when no case data variants are left unhandled."""
-_T_variant = _t.TypeVar("_T_variant", bound=case_data_variant)
-class UnhandledCaseDataVariants(_t.Generic[_T_variant]):
-    """What case_data_leftover returns when the given case data variants are left unhandled."""
+    """What union_leftover returns when no union variants are left unhandled."""
+_T_variant = _t.TypeVar("_T_variant", bound=union_variant)
+class UnhandledUnionVariants(_t.Generic[_T_variant]):
+    """What union_leftover returns when the given union variants are left unhandled."""
 # (an empty leftover has to come first, since otherwise some type checkers would match it to the next overload)
 @_t.overload
-def case_data_leftover(unhandled: _t.NoReturn) -> ExhaustiveMatch: ...  # type: ignore[overload-overlap]
+def union_leftover(unhandled: _t.NoReturn) -> ExhaustiveMatch: ...  # type: ignore[overload-overlap]
 @_t.overload
-def case_data_leftover(unhandled: _T_variant) -> UnhandledCaseDataVariants[_T_variant]: ...  # type: ignore[overload-overlap]
+def union_leftover(unhandled: _T_variant) -> UnhandledUnionVariants[_T_variant]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def case_data_leftover(unhandled: object) -> ExhaustiveMatch: ...
-def match_must_handle_case_data(leftover: ExhaustiveMatch) -> None:
-    """Rejects any case data variants left unhandled by a match."""
+def union_leftover(unhandled: object) -> ExhaustiveMatch: ...
+def match_must_handle_union(leftover: ExhaustiveMatch) -> None:
+    """Rejects any union variants left unhandled by a match."""
 def match_already_handled() -> _t.NoReturn:
     """Marks where no case matched something that a case handles as unreachable."""
 class _DataType(_t.Protocol):

@@ -43,9 +43,9 @@ max_exhaustiveness_branches = 128
 # full mode: anything left over is an error (for --pure and assert_never)
 total_check_func = "_coconut.match_must_be_total"
 
-# case data mode: only case data variants left over are an error
-case_data_check_func = "_coconut.match_must_handle_case_data"
-case_data_leftover_func = "_coconut.case_data_leftover"
+# union mode: only union variants left over are an error
+union_check_func = "_coconut.match_must_handle_union"
+union_leftover_func = "_coconut.union_leftover"
 
 # never returns when given something with nothing left in it, telling type checkers that can't
 #  otherwise tell (e.g. Pyright) that the code after it is unreachable
@@ -214,8 +214,8 @@ class TreeBuilder(object):
 
     def check(self, expr):
         """Check that nothing is left over in expr."""
-        if self.check_func == case_data_check_func:
-            out = self.line(self.check_func + "(" + case_data_leftover_func + "(" + expr + "))")
+        if self.check_func == union_check_func:
+            out = self.line(self.check_func + "(" + union_leftover_func + "(" + expr + "))")
         else:
             out = self.line(self.check_func + "(" + expr + ")")
         if self.unmatched:
@@ -318,7 +318,7 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, ge
 
     case_patterns is a list of lists of pattern tokens (one per subject expression), or None for
     a case that handles nothing (e.g. one with a guard). If total, anything left over is an error;
-    otherwise, only case data variants left over are an error. Returns None if no check is needed
+    otherwise, only union variants left over are an error. Returns None if no check is needed
     (the cases are trivially exhaustive) or the check can't be done. If unmatched, the tree is for
     where no case matched, so the branches for what the cases handle never return."""
     try:
@@ -327,7 +327,7 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, ge
             if patterns is None:
                 continue
             rows.append(tuple(pattern_coverage(pattern, data_type_names) for pattern in patterns))
-        builder = TreeBuilder(total_check_func if total else case_data_check_func, data_type_names, get_temp_var, ln_marker, unmatched)
+        builder = TreeBuilder(total_check_func if total else union_check_func, data_type_names, get_temp_var, ln_marker, unmatched)
         # trivially exhaustive matches don't need checking (though where no case
         #  matched, type checkers still need to be told that that can't happen)
         if any(all(is_any(cov) for cov in row) for row in rows):

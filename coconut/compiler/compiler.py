@@ -91,7 +91,7 @@ from coconut.constants import (
     none_coalesce_var,
     is_data_var,
     starred_data_var,
-    case_data_base_prefix,
+    union_base_prefix,
     data_fields_prefix,
     data_defaults_var,
     data_seq_methods,
@@ -1006,7 +1006,29 @@ class Compiler(Grammar, CompilerSettings):
         )
         cls.case_data_variant <<= manage(
             cls.case_data_variant_ref,
-            cls.method("case_data_variant_manage"),
+            cls.method("union_variant_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.union_stmt <<= handle_and_manage(
+            cls.union_ref,
+            cls.method("union_stmt_handle"),
+            cls.method("class_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.nested_union <<= manage(
+            cls.union_ref,
+            cls.method("union_variant_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.union_data_variant <<= manage(
+            cls.union_data_variant_ref,
+            cls.method("union_variant_manage"),
+            include_in_packrat_context=False,
+        )
+        cls.union_class_variant <<= handle_and_manage(
+            cls.union_class_variant_ref,
+            cls.method("union_class_variant_handle"),
+            cls.method("union_variant_manage"),
             include_in_packrat_context=False,
         )
 
@@ -6675,22 +6697,62 @@ if TYPE_CHECKING:
     def classdef_handle(self, original, loc, tokens):
         """Process class definitions."""
         decorators, name, paramdefs, classlist_toks, body = tokens
+        # (type params on >= 3.12 and type var assignments on < 3.12)
+        typevar_defs = "" if self.target_info >= (3, 12) else self.class_typevar_defs("".join(paramdefs))
+        body = self.lazy_annotate_class_body(original, loc, classlist_toks, body)
+        return typevar_defs + self.make_classdef(original, loc, decorators, name, paramdefs, classlist_toks, body)
 
+    def lazy_annotate_class_body(self, original, loc, classlist_toks, body):
+        """Backport Python 3.14's lazy annotations to the given body of the class being defined, whose base classes are
+        classlist_toks, if it needs them (which depends on the current class parsing context, so it has to be called in that
+        of the class)."""
+        cls_context = self.current_parsing_context("class")
+        if not (self.lazy_annotations and cls_context is not None and cls_context.get("lazy_annotations")):
+            return body
+        closure_names = cls_context.get("lazy_annotation_closure_names", [])
+        lazy_annotate_call = (
+            "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
+            + (", " + self.closure_dict_str(closure_names) if closure_names else "")
+            + (", string_annotations=True" if cls_context.get("lazy_string_annotations") else "")
+            + ")"
+        )
+        # type checkers don't need to see this, but they don't allow any statements other than
+        #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
+        #  (which some versions of MyPy only respect on the first line of a multi-line if)
+        # (this goes with the last line of code in the class, rather than getting the next line's number and comments,
+        #  then goes back to the class's last line, including any blank lines and comments after its code, which the
+        #  next statement's line number follows from)
+        last_ln_marker = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original), code_lines_only=True))
+        back_to_last_ln = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original)))
+        classlist_code = "".join("".join(arg) for arg in classlist_toks)
+        if "TypedDict" in classlist_code or "NamedTuple" in classlist_code:
+            lazy_annotate_stmt = (
+                "if not TYPE_CHECKING: " + self.type_ignore_comment() + last_ln_marker + "\n"
+                + openindent + lazy_annotate_call + last_ln_marker + closeindent
+            )
+        else:
+            lazy_annotate_stmt = "if not TYPE_CHECKING: " + lazy_annotate_call + last_ln_marker
+        return add_stmt_to_end_of_block(body, lazy_annotate_stmt + "\n" + back_to_last_ln)
+
+    def make_classdef(self, original, loc, decorators, name, paramdefs, classlist_toks, body, variant_bases=None):
+        """Make a class definition (other than the definitions of the type variables for its type parameters
+        that go before it below 3.12; see classdef_handle).
+
+        variant_bases are, for a union's class variant, (the base classes that go before its own,
+        the base classes that go after its own)."""
         out = ""
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
         if self.target_info >= (3, 12):
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
-        else:
-            out += self.class_typevar_defs("".join(paramdefs))
 
         out += decorators + "class " + name
 
         # handle classlist
         base_classes = []
         universal_cls_kwargs = None
-        if classlist_toks:
+        if classlist_toks or variant_bases is not None:
             pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, classlist_toks, keep_order=True)
 
             # check for just inheriting from object
@@ -6719,6 +6781,18 @@ if TYPE_CHECKING:
                     noqa_able=True,
                     suggestion=suggestion,
                 )
+
+            # the base classes of a union's class variant go around its own (except for any that it already has,
+            #  which can't be repeated, and object, which would have to come last)
+            if variant_bases is not None:
+                first_bases, last_bases = variant_bases
+                pos_args = first_bases + [arg for arg in pos_args if arg != "object"]
+                last_bases = [base for base in last_bases if base not in pos_args]
+                if star_args:
+                    # (as for positional arguments after star args; see split_function_call)
+                    star_args = star_args + [base if self.target_info >= (3, 5) else "*(" + base + ",)" for base in last_bases]
+                else:
+                    pos_args = pos_args + last_bases
 
             # universalize if not Python 3
             if not self.target.startswith("3"):
@@ -6751,7 +6825,7 @@ if TYPE_CHECKING:
             base_classes.append(self.get_generic_for_typevars())
 
         if not self.target.startswith("3"):
-            if not classlist_toks or universal_cls_kwargs is not None and not base_classes:
+            if not classlist_toks and variant_bases is None or universal_cls_kwargs is not None and not base_classes:
                 base_classes.append("_coconut.object")
             if universal_cls_kwargs is not None:
                 # the class's keyword arguments go to its first base class, which has its metaclass create it with
@@ -6765,33 +6839,6 @@ if TYPE_CHECKING:
                 if not self.use_mypy_types:
                     first_base_with_kwargs = "(" + first_base + " if TYPE_CHECKING else " + first_base_with_kwargs + ")"
                 base_classes.insert(0, first_base_with_kwargs)
-
-        # backport Python 3.14's lazy annotations
-        cls_context = self.current_parsing_context("class")
-        if self.lazy_annotations and cls_context is not None and cls_context.get("lazy_annotations"):
-            closure_names = cls_context.get("lazy_annotation_closure_names", [])
-            lazy_annotate_call = (
-                "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
-                + (", " + self.closure_dict_str(closure_names) if closure_names else "")
-                + (", string_annotations=True" if cls_context.get("lazy_string_annotations") else "")
-                + ")"
-            )
-            # type checkers don't need to see this, but they don't allow any statements other than
-            #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
-            #  (which some versions of MyPy only respect on the first line of a multi-line if)
-            # (this goes with the last line of code in the class, rather than getting the next line's number and comments,
-            #  then goes back to the class's last line, including any blank lines and comments after its code, which the
-            #  next statement's line number follows from)
-            last_ln_marker = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original), code_lines_only=True))
-            back_to_last_ln = self.wrap_line_number(self.last_ln_in(body, lineno(loc, original)))
-            if any("TypedDict" in base or "NamedTuple" in base for base in base_classes):
-                lazy_annotate_stmt = (
-                    "if not TYPE_CHECKING: " + self.type_ignore_comment() + last_ln_marker + "\n"
-                    + openindent + lazy_annotate_call + last_ln_marker + closeindent
-                )
-            else:
-                lazy_annotate_stmt = "if not TYPE_CHECKING: " + lazy_annotate_call + last_ln_marker
-            body = add_stmt_to_end_of_block(body, lazy_annotate_stmt + "\n" + back_to_last_ln)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -6974,44 +7021,28 @@ if not TYPE_CHECKING:
         )
 
     data_stmt_start_regex = compile_regex(r"\s*(data)\s+\w+\s*[(\[]")
+    case_data_kwds_regex = compile_regex(r"\b(case)[^\S\n]+data\b")
+    # (the decorators at the start of a statement, and any blank lines between them)
+    decorators_before_regex = compile_regex(r"(?:[^\S\n]*(?:@[^\n]*)?\n)*[^\S\n]*")
+    # (a statement in a union that's a data type, which can't be a variant because it's a pattern-matching data type)
+    union_match_data_regex = compile_regex(r"(?:match[^\S\n]+)?data\b")
 
     def case_datadef_handle(self, original, loc, tokens):
-        """Process case data blocks, which define a sum type whose variants are data types.
-
-        At runtime, the sum type is a base class of all of its variants; for type checkers,
-        it's the Union of its variants (which is what allows them to check exhaustiveness)."""
+        """Process case data blocks, the deprecated spelling of unions, which they compile the same as (see
+        union_stmt_handle): each 'case' line is a data variant, and the other statements are its with: block."""
         decorators, name, paramdefs, inherit, docstring, body = tokens
-        base_name = case_data_base_prefix + name
         # (with decorators, loc is at the first one, rather than at the case data line)
         data_loc = self.get_data_loc(original, loc, decorators)
-
-        # since the base class has to come before the variants, statements get reordered,
-        #  so make sure the first line of each piece has the right line number
-        def with_ln(code, item_loc):
-            """Mark the first line of code with the line number of item_loc."""
-            return self.mark_first_line_with_ln(code, lineno(item_loc, original))
-        endline = self.wrap_loc(original, data_loc) + "\n"
-
-        # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12)
-        native_params = typevar_code = ""
-        if self.target_info >= (3, 12):
-            if paramdefs:
-                native_params = "[" + ", ".join(paramdefs) + "]"
-        else:
-            # (which go with the case data line, rather than with the first decorator's line)
-            typevar_code = self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), lineno(data_loc, original)))
-        param_args = self.get_type_param_args(paramdefs)
-        params_subscript = "[" + ", ".join(param_args) + "]" if param_args else ""
-
-        # base class (with all the non-variant statements)
-        shared_stmts = []
         variants = []
+        shared_stmts = []
         for item in body:
             if "variant" in item:
-                variants.append(item)
+                variant_loc, variant_decorators, variant_name, variant_args, variant_stmts = item
+                variants.append(("data", int(variant_loc), [variant_decorators, variant_name, (), variant_args, "", variant_stmts]))
             elif "stmt" in item:
                 item_loc, stmt = item
-                shared_stmts.append(with_ln(stmt, int(item_loc)))
+                # (the statements get reordered, so the first line of each needs its line number)
+                shared_stmts.append(self.mark_first_line_with_ln(stmt, lineno(int(item_loc), original)))
             else:
                 raise CoconutInternalException("invalid case data body item", item)
         if not variants:
@@ -7020,43 +7051,224 @@ if not TYPE_CHECKING:
                 data_stmt_match = self.data_stmt_start_regex.match(original, int(item_loc))
                 if data_stmt_match:
                     raise CoconutDeferredSyntaxError(
-                        "the cases of a case data are written as 'case <name>(<fields>)', not 'data <name>(<fields>)'",
+                        "the cases of a case data are written as 'case <name>(<fields>)', not 'data <name>(<fields>)'"
+                        + " (but 'case data' is deprecated: use 'union " + name + ":' instead, whose variants are written that way)",
                         data_stmt_match.start(1),
                         r"data\b",
                     )
             raise CoconutDeferredSyntaxError("case data must have at least one case", data_loc)
-        # type checkers see self in a method of the base class as an instance of the base class, which isn't any of
-        #  the variants, so it can't be used where the case data type is expected (as in a method that returns
-        #  Neg(self)) or matched exhaustively, even though it's always one of the variants, so we tell them that it's an
-        #  instance of the case data type
-        shared_stmts = [self.annotate_case_data_self(stmt, name + params_subscript) for stmt in shared_stmts]
-        out = [typevar_code]
-        # the variants inherit from the base classes of the case data again after their fields (see below), so
-        #  any base class that's a call, which might not give the same class again, is only evaluated once
-        inherit_bases = []
-        if inherit:
-            for base in split_at_top_level(inherit, ",")[0]:
+        kwds_match = self.case_data_kwds_regex.search(original, data_loc)
+        kwds_loc, kwds_endpoint = kwds_match.span() if kwds_match else (data_loc, None)
+        self.strict_err_or_warn(
+            "'case data' is deprecated and will be removed in Coconut v4 (use 'union " + name + ":' instead, with 'data' rather than"
+            + " 'case' before each of its variants and its other statements in a 'with:' block at the end of it, which 'coconut --format' does for you)",
+            original,
+            kwds_loc,
+            endpoint=kwds_endpoint,
+            noqa_able=True,
+        )
+        return self.make_union(original, {
+            "decorators": decorators,
+            "name": name,
+            "paramdefs": paramdefs,
+            "inherit": inherit,
+            "docstring": docstring,
+            "variants": variants,
+            "shared_stmts": shared_stmts,
+            "data_loc": data_loc,
+            "body_loc": int(body[0][0]),
+            "kind": "case data",
+        }, loc=loc)
+
+    def union_class_variant_handle(self, original, loc, tokens):
+        """Process the class variants of unions, in their own parsing context, for the handler
+        of their union to make (see union_stmt_handle and make_classdef)."""
+        decorators, name, paramdefs, classlist_toks, body = tokens
+        return (decorators, name, paramdefs, classlist_toks, self.lazy_annotate_class_body(original, loc, classlist_toks, body))
+
+    def union_stmt_handle(self, original, loc, tokens):
+        """Process unions, which define a sum type whose variants are data types, classes, or other unions.
+
+        At runtime, the union is a base class of all of its variants; for type checkers,
+        it's the Union of its variants (which is what allows them to check exhaustiveness)."""
+        return self.make_union(original, self.get_union_info(original, loc, tokens), loc=loc)
+
+    def get_union_info(self, original, loc, tokens, nested=False):
+        """Get what make_union needs from the tokens of a union (which is in another union if nested)."""
+        decorators, name, paramdefs, inherit, docstring, body = tokens
+        # (with decorators, loc is at the first one, rather than at the union line)
+        data_loc = self.get_data_loc(original, loc, decorators)
+        if nested and paramdefs:
+            raise CoconutDeferredSyntaxError(
+                "a union in a union can't have type parameters of its own (give them to the outermost union, whose type parameters all of its variants share)",
+                data_loc,
+                r"union[^\S\n]+\w+[^\S\n]*(\[)",
+            )
+        variants = []
+        shared_stmts = []
+        body_loc = None
+        with_loc = None
+        for item in body:
+            item_loc = int(item[0])
+            # (errors point at what's after the decorators, if any)
+            stmt_loc = self.decorators_before_regex.match(original, item_loc).end()
+            if with_loc is not None:
+                raise CoconutDeferredSyntaxError(
+                    "a union can only have one 'with:' block" if "with" in item else "a union's 'with:' block has to come last in it, after all of its variants",
+                    stmt_loc,
+                    r"\w+|\S",
+                )
+            if "data" in item:
+                _, variant_decorators, variant_name, variant_paramdefs, variant_args, variant_inherit, variant_stmts = item
+                self.check_union_variant_paramdefs(original, item_loc, variant_decorators, variant_paramdefs, "data")
+                variants.append(("data", item_loc, [variant_decorators, variant_name, (), variant_args, variant_inherit, variant_stmts]))
+            elif "class" in item:
+                _, variant = item
+                self.check_union_variant_paramdefs(original, item_loc, variant[0], variant[2], "class")
+                variants.append(("class", item_loc, variant))
+            elif "union" in item:
+                variants.append(("union", item_loc, self.get_union_info(original, item_loc, item[1:], nested=True)))
+            elif "with" in item:
+                _, stmts_loc, stmts = item
+                with_loc = item_loc
+                body_loc = int(stmts_loc)
+                # (the with: block goes before the variants, so its first line needs its line number)
+                shared_stmts.append(self.mark_first_line_with_ln("".join(stmts), lineno(body_loc, original)))
+            elif "case" in item:
+                raise CoconutDeferredSyntaxError(
+                    "the variants of a union are written as 'data <name>(<fields>)', not 'case <name>(<fields>)'",
+                    stmt_loc,
+                    r"case\b",
+                    suggestion=("case", "data"),
+                )
+            elif "stmt" in item:
+                if self.union_match_data_regex.match(original, stmt_loc):
+                    raise CoconutDeferredSyntaxError(
+                        "a union's variants can't be pattern-matching data types (whose fields are patterns), only data types with plain fields, classes, and unions",
+                        stmt_loc,
+                        self.union_match_data_regex.pattern,
+                    )
+                raise CoconutDeferredSyntaxError(
+                    "a union can only have a docstring, then its variants ('data', 'class', or 'union' statements), then a 'with:' block;"
+                    + " put anything else, such as the methods that all of its variants share, in its 'with:' block (at the end of it)",
+                    stmt_loc,
+                    r"\w+|\S",
+                )
+            else:
+                raise CoconutInternalException("invalid union body item", item)
+        if not variants:
+            raise CoconutDeferredSyntaxError("a union must have at least one variant (a 'data', 'class', or 'union' statement in it)", data_loc, r"union\b")
+        return {
+            "decorators": decorators,
+            "name": name,
+            "paramdefs": paramdefs,
+            "inherit": inherit,
+            "docstring": docstring,
+            "variants": variants,
+            "shared_stmts": shared_stmts,
+            "data_loc": data_loc,
+            "body_loc": body_loc,
+            "kind": "union",
+        }
+
+    def check_union_variant_paramdefs(self, original, loc, decorators, paramdefs, kwd):
+        """Raise an error for type parameters on the variant of a union at loc, whose keyword is kwd."""
+        if paramdefs:
+            raise CoconutDeferredSyntaxError(
+                "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share)",
+                self.get_data_loc(original, loc, decorators),
+                kwd + r"[^\S\n]+\w+[^\S\n]*(\[)",
+            )
+
+    def make_union(self, original, info, loc=None, outer=None):
+        """Make the union (or case data) that info describes (see get_union_info).
+
+        For the outermost union (at loc), returns its code; for a union in a union, outer is what it gets from the unions it's
+        in (see below), and it returns (its code, the names of its variants that aren't unions, including those of the unions
+        in it), since the variants of a union in a union are also variants of the unions it's in."""
+        name = info["name"]
+        decorators = info["decorators"]
+        data_loc = info["data_loc"]
+        base_name = union_base_prefix + name
+        endline = self.wrap_loc(original, data_loc) + "\n"
+        out = []
+
+        # since the base class has to come before the variants, statements get reordered,
+        #  so make sure the first line of each piece has the right line number
+        def with_ln(code, item_loc):
+            """Mark the first line of code with the line number of item_loc."""
+            return self.mark_first_line_with_ln(code, lineno(item_loc, original))
+
+        # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12), which the variants of the outermost
+        #  union, including the variants of the unions in it, share
+        if outer is None:
+            paramdefs = info["paramdefs"]
+            native_params = ""
+            if self.target_info >= (3, 12):
+                if paramdefs:
+                    native_params = "[" + ", ".join(paramdefs) + "]"
+            else:
+                # (which go with the union line, rather than with the first decorator's line)
+                out.append(self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), lineno(data_loc, original))))
+            param_args = self.get_type_param_args(paramdefs)
+            params = {
+                "paramdefs": paramdefs,
+                "native_params": native_params,
+                "args": param_args,
+                "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
+            }
+            outer_from_bases = []
+            outer_shared_code = ""
+        else:
+            params = outer["params"]
+            outer_from_bases = outer["from_bases"]
+            outer_shared_code = outer["shared_code"]
+        params_subscript = params["subscript"]
+
+        # type checkers see self in a method of the base class as an instance of the base class, which isn't any of the variants,
+        #  so it can't be used where the union is expected (as in a method that returns Neg(self)) or matched exhaustively, even
+        #  though it's always one of the variants, so we tell them that it's an instance of the union
+        shared_stmts = [self.annotate_union_self(stmt, name + params_subscript) for stmt in info["shared_stmts"]]
+
+        # the variants inherit from the base classes given with from again after their own (see below), so any base class that's
+        #  a call, which might not give the same class again, is only evaluated once
+        own_from_bases = []
+        if info["inherit"]:
+            for base in split_at_top_level(info["inherit"], ",")[0]:
                 base = base.strip()
                 if "(" in base:
-                    base_var = case_data_base_prefix + "from_" + name + "_" + str(len(inherit_bases))
+                    base_var = union_base_prefix + "from_" + name + "_" + str(len(own_from_bases))
                     out += [base_var, " = ", base, endline]
                     base = base_var
                 if base:
-                    inherit_bases.append(base)
-        base_bases = ["_coconut.case_data"] + inherit_bases
-        if paramdefs and self.target_info < (3, 12):
-            base_bases.append(self.get_generic_for_typevars())
-        # the base class is defined under an internal name (see below), so it has to be given its real name
+                    own_from_bases.append(base)
+        # (the base classes given with from that the variants list again, including those of the unions that this union is in,
+        #  which come after its own, as its variants' own come before them; object, which every class ends with anyway,
+        #  would be a duplicate base below 3)
+        from_bases = []
+        for base in own_from_bases + outer_from_bases:
+            if base != "object" and base not in from_bases:
+                from_bases.append(base)
+        if outer is None:
+            base_bases = ["_coconut.union_base"] + own_from_bases
+            if params["paramdefs"] and self.target_info < (3, 12):
+                base_bases.append(self.get_generic_for_typevars())
+        else:
+            # (a union in a union is a variant of it, whose own base classes come after it)
+            base_bases = [outer["base"]] + own_from_bases + [base for base in outer_from_bases if base not in own_from_bases]
+
+        # base class (with the with: block)
+        #  (which is defined under an internal name (see below), so it has to be given its real name)
         base_name_str = "_coconut_py_str(" + repr(name) + ")"
         if decorators:
             # decorators apply to the base class, as they would to a class with later subclasses: before the
             #  variants are defined, such that they inherit from whatever the decorators return
             #  (and after the base class has its real name, so that's the name the decorators see)
-            out += [decorators, "@_coconut.case_data_named(", base_name_str, ")", endline]
+            out += [decorators, "@_coconut.union_named(", base_name_str, ")", endline]
         out += [
-            "class ", base_name, native_params, "(", ", ".join(base_bases), "):", endline,
+            "class ", base_name, params["native_params"], "(", ", ".join(base_bases), "):", endline,
             openindent,
-            docstring,
+            info["docstring"],
             "__slots__ = ()", endline,
         ] + shared_stmts + [
             closeindent,
@@ -7071,50 +7283,81 @@ if not TYPE_CHECKING:
         if self.no_wrap:
             out += ["if not TYPE_CHECKING:", endline, openindent] + runtime_def + [closeindent]
 
-        # variants, which are data types inheriting from the base class, which comes first in their bases, such that the
-        #  shared statements in it replace the methods that the variants would otherwise get from their fields' tuple
-        #  class and generate themselves (which they leave out if the shared statements define them; see assemble_data),
-        #  as if each variant's body had them, while the base classes of the case data come after their fields, as for
-        #  a data type with a from: _coconut.case_data is a tuple at runtime, which puts tuple before them, and they're
-        #  listed again after the fields, which puts the fields' class before them even if they're tuples themselves
-        shared_code = self.with_raw_funcdefs("".join(shared_stmts))
-        # (the methods that the shared statements define are warned about here, once, rather than in each variant)
-        self.warn_inconsistent_data_methods(
-            original,
-            data_loc,
-            int(body[0][0]),
-            "case data",
-            name,
-            lambda method_name: defined_before_use(shared_code, method_name, ignore_uses=True),
-            lambda method_name: True,
-            # (the methods that the shared statements define get derived for each variant that's decorated with derive_data_methods)
-            all(self.derives_data_methods(variant[1]) for variant in variants),
-        )
+        # variants, which inherit from the base class, which comes first in their bases, such that the with: block in it replaces
+        #  the methods that data variants would otherwise get from their fields' tuple class and generate themselves (which they
+        #  leave out if the with: block defines them; see assemble_data), as if each variant's body had them, while the base
+        #  classes of the union come after their own fields or base classes, as for a data type with a from: the variants list
+        #  them again after their own, which puts their own before them even if they're tuples themselves
+        #  (the with: blocks of the unions that this union is in apply to its variants too, after its own)
+        own_shared_code = self.with_raw_funcdefs("".join(shared_stmts))
+        shared_code = outer_shared_code + own_shared_code
+        base = base_name + params_subscript
+        data_variant_decorators = self.union_data_variant_decorators(info)
+        # (the methods that the with: block defines are warned about here, once, rather than in each data variant)
+        if data_variant_decorators:
+            self.warn_inconsistent_data_methods(
+                original,
+                data_loc,
+                info["body_loc"],
+                info["kind"],
+                name,
+                lambda method_name: defined_before_use(own_shared_code, method_name, ignore_uses=True),
+                lambda method_name: True,
+                # (the methods that the with: block defines get derived for each variant that's decorated with derive_data_methods)
+                all(self.derives_data_methods(variant_decorators) for variant_decorators in data_variant_decorators),
+            )
         variant_names = []
-        for variant in variants:
-            variant_loc, variant_decorators, variant_name, variant_args, variant_stmts = variant
-            variant_names.append(variant_name)
-            variant_def = self.make_datadef(original, int(variant_loc), [
-                variant_decorators,
-                variant_name,
-                paramdefs if self.target_info >= (3, 12) else (),
-                variant_args,
-                # (object, which every class ends with anyway, would be a duplicate base below 3)
-                ", ".join(["_coconut.case_data_variant"] + [base for base in inherit_bases if base != "object"]),
-                variant_stmts,
-            ], generic_args=param_args, variant_of=(base_name + params_subscript, shared_code))
-            # (with decorators, every line before the data type's body already has its line number)
-            out.append(variant_def if variant_decorators else with_ln(variant_def, int(variant_loc)))
+        for variant_kind, variant_loc, variant in info["variants"]:
+            if variant_kind == "data":
+                variant_decorators, variant_name, _, variant_args, variant_inherit, variant_stmts = variant
+                variant_names.append(variant_name)
+                # (object, which would have to come last, is left out, as are its union's base classes that it already has)
+                variant_bases = [variant_base.strip() for variant_base in split_at_top_level(variant_inherit, ",")[0]] if variant_inherit else []
+                variant_bases = [variant_base for variant_base in variant_bases if variant_base and variant_base != "object"]
+                variant_def = self.make_datadef(original, variant_loc, [
+                    variant_decorators,
+                    variant_name,
+                    params["paramdefs"] if self.target_info >= (3, 12) else (),
+                    variant_args,
+                    ", ".join(variant_bases + ["_coconut.union_variant"] + [from_base for from_base in from_bases if from_base not in variant_bases]),
+                    variant_stmts,
+                ], generic_args=params["args"], variant_of=(base, shared_code, info["kind"] + " variant"))
+            elif variant_kind == "class":
+                variant_decorators, variant_name, _, classlist_toks, body = variant
+                variant_names.append(variant_name)
+                variant_def = self.make_classdef(
+                    original,
+                    variant_loc,
+                    variant_decorators,
+                    variant_name,
+                    params["paramdefs"] if self.target_info >= (3, 12) else (),
+                    classlist_toks,
+                    body,
+                    variant_bases=([base], ["_coconut.union_variant"] + from_bases),
+                )
+            else:
+                internal_assert(variant_kind == "union", "invalid union variant kind", variant_kind)
+                # (every line before the body of a union's base class already has its line number)
+                variant_decorators = True
+                variant_def, nested_variant_names = self.make_union(original, variant, outer={
+                    "params": params,
+                    "base": base,
+                    "from_bases": from_bases,
+                    "shared_code": shared_code,
+                })
+                variant_names += nested_variant_names
+            # (with decorators, every line before the variant's body already has its line number)
+            out.append(variant_def if variant_decorators else with_ln(variant_def, variant_loc))
 
         # while the type checker sees the Union of the variants
         union_members = [variant_name + params_subscript for variant_name in variant_names]
-        if paramdefs and self.target_info >= (3, 12):
+        if params["paramdefs"] and self.target_info >= (3, 12):
             # (type checkers don't let the value of a type statement in a class body see the names in the class body,
             #  so there the variants are qualified by the classes they're in)
             cls_context = self.current_parsing_context("class")
             name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
-            type_checking_def = "type " + name + native_params + " = " + " | ".join(name_prefix + member for member in union_members)
-        elif paramdefs:
+            type_checking_def = "type " + name + params["native_params"] + " = " + " | ".join(name_prefix + member for member in union_members)
+        elif params["paramdefs"]:
             type_checking_def = name + " = _coconut.typing.Union[" + ", ".join(union_members) + "]"
         else:
             # (the X | Y form, rather than Union[X, Y], also lets type checkers accept isinstance(x, name);
@@ -7126,11 +7369,23 @@ if not TYPE_CHECKING:
         ]
         if not self.no_wrap:
             out += ["else:", endline, openindent] + runtime_def + [closeindent]
+        if outer is not None:
+            return "".join(out), variant_names
         return self.back_to_last_line_number("".join(out), original, loc)
 
-    def annotate_case_data_self(self, code, self_type):
-        """Annotate the self parameter of the methods in the given code from the body of a case data with self_type,
-        the case data type (for methods whose self parameter is just a name, which isn't static or class methods)."""
+    def union_data_variant_decorators(self, info):
+        """Get the decorators of all the data variants of the union that info describes, including those of the unions in it."""
+        out = []
+        for variant_kind, _, variant in info["variants"]:
+            if variant_kind == "data":
+                out.append(variant[0])
+            elif variant_kind == "union":
+                out += self.union_data_variant_decorators(variant)
+        return out
+
+    def annotate_union_self(self, code, self_type):
+        """Annotate the self parameter of the methods in the given code from the with: block of a union with self_type,
+        the union (for methods whose self parameter is just a name, which isn't static or class methods)."""
         out = []
         for raw_line in literal_lines(code, True):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
@@ -7149,7 +7404,7 @@ if not TYPE_CHECKING:
                     and (self.target.startswith("3") or not self.use_mypy_types)
                 ):
                     # (type checkers report annotating self with a type that isn't a supertype of the class it's in,
-                    #  which the case data type isn't for them, since they see it as the Union of the variants, where the
+                    #  which the union isn't for them, since they see it as the Union of the variants, where the
                     #  parameter is, but still use the annotation)
                     param_start, param_end = param_match.span(2)
                     if self.target.startswith("3"):
@@ -7190,8 +7445,8 @@ if not TYPE_CHECKING:
         generic_args are the type parameters (as subscript arguments) that the data type is generic in
         (by default, those of its own type parameters), which its fields' types can refer to.
 
-        variant_of is, for a case data variant (which is made in the handler for its case data),
-        (the base class of the variants, the code of the case data's shared statements)."""
+        variant_of is, for a union variant (which is made in the handler for its union),
+        (the base class of the variants, the code of the union's with: block, what kind of variant it is for messages)."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -7270,10 +7525,10 @@ if not TYPE_CHECKING:
         shared_code = variant_of[1] if variant_of is not None else ""
 
         def shared_overrides(method_name):
-            """Whether the shared statements of a case data replace our version of the given method (see shared_stmts_override)."""
+            """Whether the with: block of a union replaces our version of the given method (see shared_stmts_override)."""
             return self.shared_stmts_override(body_code, shared_code, method_name)
 
-        # a __new__ that the body (or the shared statements of a case data) defines replaces ours, and type checkers
+        # a __new__ that the body (or the with: block of a union) defines replaces ours, and type checkers
         #  don't allow redefining it, so we leave ours out unless the body uses it first or the field defaults need it
         keep_new = arg_defaults or not self.data_body_overrides(body_code, shared_code, "__new__", unless_def_has=match_first_arg_var)
 
@@ -7431,7 +7686,7 @@ if not TYPE_CHECKING:
                 arg_defaults=dict_to_str(arg_defaults),
             )
             # (once the field defaults have been taken from our __new__, it has to make way for
-            #  one that the shared statements of a case data define, which it would otherwise hide)
+            #  one that the with: block of a union defines, which it would otherwise hide)
             if shared_overrides("__new__"):
                 extra_stmts += handle_indentation(
                     """
@@ -7641,7 +7896,7 @@ if not TYPE_CHECKING:
 
         Type checkers can only solve such a type parameter from the type they expect the data type to be, which they
         don't know when the data type is called through something else, e.g. when Coconut tail-calls it, and there they
-        leave it unsolved, such that, given case data Either[L, R] with case Right(r: R), they wouldn't see Right(x) as
+        leave it unsolved, such that, given union Either[L, R] with data Right(r: R), they wouldn't see Right(x) as
         an Either[int, str], so the constructor returns the data type with Any for those type parameters instead."""
         if not generic_args:
             return None
@@ -7762,7 +8017,7 @@ if not TYPE_CHECKING:
         return data_loc
 
     def shared_stmts_override(self, body_code, shared_code, name):
-        """Determine whether the shared statements (shared_code) of a case data replace the given generated
+        """Determine whether the with: block (shared_code) of a union replaces the given generated
         method of one of its variants (whose body is body_code): they define it, and the variant's body doesn't
         refer to it at all (since a body that defines it itself replaces both, and one that uses the generated
         one, as in addpattern def __add__, needs it)."""
@@ -7774,8 +8029,8 @@ if not TYPE_CHECKING:
 
     def data_body_overrides(self, body_code, shared_code, name, unless_def_has=None):
         """Determine whether a data type leaves out the given generated method because its body (body_code)
-        replaces it, by defining it before using it (see defined_before_use), or because it's a case data
-        variant whose case data's shared statements (shared_code) replace it (see shared_stmts_override)."""
+        replaces it, by defining it before using it (see defined_before_use), or because it's a union
+        variant whose union's with: block (shared_code) replaces it (see shared_stmts_override)."""
         return (
             defined_before_use(body_code, name, unless_def_has=unless_def_has)
             or self.shared_stmts_override(body_code, shared_code, name)
@@ -7783,8 +8038,8 @@ if not TYPE_CHECKING:
 
     def data_defines(self, body_code, shared_code, name):
         """Determine whether a data type (whose body is body_code) has its own version of the given method, rather than
-        the one that it would get from the tuple of its fields: its body defines it, or it's a case data variant whose case
-        data's shared statements (shared_code) define it."""
+        the one that it would get from the tuple of its fields: its body defines it, or it's a union variant whose union's
+        with: block (shared_code) defines it."""
         return defined_before_use(body_code, name, ignore_uses=True) or bool(shared_code) and defined_before_use(shared_code, name, ignore_uses=True)
 
     def find_block_def(self, original, body_loc, name, fallback_loc):
@@ -7830,11 +8085,11 @@ if not TYPE_CHECKING:
         return bool(decorators) and self.derive_data_methods_decorator_regex.search(decorators) is not None
 
     def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own, derives, field_names=()):
-        """Warn about the methods of the data type (or the shared statements of the case data, according to kind) at loc,
+        """Warn about the methods of the data type (or the with: block of the union, according to kind) at loc,
         whose body starts at body_loc (or None if it's on the data line), which defines the ones that defines says it does (and
-        is_own says which of them it defines itself, rather than getting them from its case data), that are inconsistent
+        is_own says which of them it defines itself, rather than getting them from its union), that are inconsistent
         with the ones that it otherwise gets from the tuple of its fields, except for the ones that derive_data_methods
-        derives, if derives (whether it's decorated with derive_data_methods, or for a case data, all of its variants are).
+        derives, if derives (whether it's decorated with derive_data_methods, or for a union, all of its data variants are).
 
         field_names are the names of its fields, which it can't define methods with the names of."""
         # (each group is the methods that it should define all of, if it defines any of the ones that it's triggered by;
@@ -7929,7 +8184,7 @@ if not TYPE_CHECKING:
 
     def data_star_methods(self, shared_overrides, starred_arg, repr_def, *runtime_defs):
         """Get the template for the methods of a data type with a starred field, leaving out those that
-        the shared statements of its case data replace (according to shared_overrides).
+        the with: block of its union replaces (according to shared_overrides).
 
         runtime_defs are (name, definition) for the methods that are only for runtime."""
         out = '_coconut_data_star_field = "' + starred_arg + '"\n'
@@ -7943,8 +8198,8 @@ if not TYPE_CHECKING:
     def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", variant_of=None, field_names=None):
         """Create a data class definition from the given components.
 
-        variant_of is, for a case data variant, whose type variables are handled by its case data,
-        (the base class of the variants, which comes first in its bases, the code of the case data's shared statements).
+        variant_of is, for a union variant, whose type variables are handled by its union, (the base class of the variants,
+        which comes first in its bases, the code of the union's with: block, what kind of variant it is for messages).
 
         field_names are the names of all the fields, including a starred one (by default, match_args).
 
@@ -7957,7 +8212,7 @@ if not TYPE_CHECKING:
             field_names = match_args
         data_name = name
 
-        # a data type is the tuple of its fields, so one whose body (or whose case data's shared statements) defines some of
+        # a data type is the tuple of its fields, so one whose body (or whose union's with: block) defines some of
         #  tuple's methods but not the others that go with them warns, since the others still use its fields (as for an
         #  __eq__ without a __hash__)
         body_code = self.data_body_code(stmts)
@@ -7968,8 +8223,8 @@ if not TYPE_CHECKING:
             return self.data_defines(body_code, shared_code, method_name)
 
         def is_own(method_name):
-            """Whether the data type's body defines the given method itself (rather than getting it from the shared statements of
-            its case data, which warn about them themselves; see case_datadef_handle)."""
+            """Whether the data type's body defines the given method itself (rather than getting it from the with: block of
+            its union, which warns about them itself; see make_union)."""
             return defined_before_use(body_code, method_name, ignore_uses=True)
         if "complex" in stmts:
             body_loc = int(stmts[-2])
@@ -7979,7 +8234,7 @@ if not TYPE_CHECKING:
             original,
             loc,
             body_loc,
-            "data type" if variant_of is None else "case data variant",
+            "data type" if variant_of is None else variant_of[2],
             data_name,
             defines,
             is_own,
@@ -8019,7 +8274,7 @@ if not TYPE_CHECKING:
         elif variant_of is None:
             out += [self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), data_ln))]
         else:
-            internal_assert(not paramdefs, "case data variant with its own type parameters", paramdefs)
+            internal_assert(not paramdefs, "union variant with its own type parameters", paramdefs)
         out += [
             self.mark_lines_with_ln(fields_def, data_ln),
             decorators,
@@ -8027,8 +8282,8 @@ if not TYPE_CHECKING:
             name,
             "(",
         ]
-        # (the base class of a case data's variants comes before their fields, such that the methods of the shared
-        #  statements of the case data, which are in it, replace the ones the fields' tuple class has)
+        # (the base class of a union's variants comes before their fields, such that the methods of the with: block
+        #  of the union, which are in it, replace the ones the fields' tuple class has)
         if variant_of is not None:
             out += [variant_of[0], ", "]
         out += [namedtuple_call]
@@ -8069,7 +8324,7 @@ __slots__ = ()
         # (methods that the body defines itself are skipped, since type checkers don't allow redefining them,
         #  unless the body uses the default one first, as in addpattern def __add__, or defines a pattern-matching
         #  function, since MyPy doesn't treat those as methods, so it needs the default one to type operators;
-        #  for a case data variant, so are the ones that its case data's shared statements define and its body doesn't
+        #  for a union variant, so are the ones that its union's with: block defines and its body doesn't
         #  refer to, since they would otherwise hide the shared ones, which the variant inherits)
         for method_name, method_def in (
             ("__add__", "def __add__(self, other): return _coconut.NotImplemented"),
@@ -8083,8 +8338,8 @@ __slots__ = ()
                 all_extra_stmts += handle_indentation(method_def, add_newline=True)
             elif method_name == "__hash__" and self.shared_stmts_override(body_code, shared_code, "__hash__") and not self.shared_stmts_override(body_code, shared_code, "__eq__"):
                 # (a class with an __eq__ but no __hash__ of its own is unhashable, so a variant with an __eq__ (ours or its
-                #  body's) needs a __hash__ that gets the one that the shared statements define, as if its body had it)
-                all_extra_stmts += "__hash__ = _coconut.case_data_hash\n"
+                #  body's) needs a __hash__ that gets the one that the with: block defines, as if its body had it)
+                all_extra_stmts += "__hash__ = _coconut.union_hash\n"
         # (pickling and copying use the fields rather than __new__, which may not take them, unless the body customizes them)
         if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
             own_methods.append("__reduce__ = _coconut_data_reduce")
@@ -8943,7 +9198,7 @@ def {name}({match_func_paramdef}):
 
     def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, case_patterns):
         """Get a type-checker-only function checking that the cases of a case def handle
-        everything that the given type signature says they do (just the case data variants
+        everything that the given type signature says they do (just the union variants
         it says they do, unless in --pure mode)."""
         func_arg_tokens = self.split_params(typed_params)
         if func_arg_tokens is None:
@@ -11559,10 +11814,10 @@ else:
             cls_stack.pop()
 
     @contextmanager
-    def case_data_variant_manage(self, original, loc, item):
-        """Manage the class parsing context for case data variants, which are
+    def union_variant_manage(self, original, loc, item):
+        """Manage the class parsing context for the variants of unions (and case data), which are
         defined alongside their base class rather than inside of it."""
-        # variants are defined in the scope enclosing the case data block,
+        # variants are defined in the scope enclosing the union,
         #  but they still see its type parameters (which live in "typevars")
         cls_stack = self.parsing_context["class"]
         scope_stack = self.parsing_context["scope"]
@@ -11570,13 +11825,13 @@ else:
         outer_scope = scope_stack.pop() if scope_stack else None
         try:
             with self.class_manage(original, loc, item):
-                # names visible in the case data block (e.g. its type parameters) are visible in its variants
+                # names visible in the union (e.g. its type parameters) are visible in its variants
                 variant_scope = self.current_parsing_context("scope")
                 if outer_scope is not None and outer_scope["all_vars"] is not None and variant_scope["all_vars"] is not None:
                     variant_scope["all_vars"].update(outer_scope["all_vars"])
                 yield
-                # the variants are made in the handler for the case data block, so the type variables
-                #  that go before them (see class_typevar_defs) go before the case data block
+                # the variants are made in the handler for the (outermost) union, so the type variables
+                #  that go before them (see class_typevar_defs) go before the union
                 if outer_class is not None:
                     for typevar_defs, referenced_names in self.current_parsing_context("class").get("hoisted_typevar_defs", ()):
                         self.add_hoisted_typevar_defs(outer_class, typevar_defs, referenced_names)

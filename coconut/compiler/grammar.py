@@ -3527,7 +3527,7 @@ class Grammar(object):
             + data_suite
         )
 
-        # case data blocks define a sum type whose variants are data types inheriting from it
+        # case data blocks (the deprecated spelling of unions) define a sum type whose variants are data types inheriting from it
         case_data_variant = Forward()
         case_data_variant_ref = (
             Optional(decorators, default="")
@@ -3552,6 +3552,63 @@ class Grammar(object):
                 # variants must come first so that case lines aren't parsed as statements
                 # (with locations so that line numbers can be kept accurate after reordering)
                 labeled_group(stores_loc_item + case_data_variant, "variant")
+                | labeled_group(stores_loc_item + stmt, "stmt")
+            ))
+            - dedent.suppress()
+        )
+
+        # unions define a sum type whose variants are data types, classes, or other unions inheriting from it
+        #  (the variants are defined in the scope enclosing the union, and are made in the handler for the
+        #  outermost union, which is the only one with a handler of its own)
+        union_data_variant = Forward()
+        union_data_variant_ref = (
+            Optional(decorators, default="")
+            + keyword("data").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + data_args
+            + Optional(keyword("from").suppress() + testlist, default="")
+            + data_suite
+        )
+        union_class_variant = Forward()
+        union_class_variant_ref = (
+            Optional(decorators, default="")
+            + keyword("class").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + classlist
+            + class_suite
+        )
+        # (a union in a union is managed like its other variants, rather than handled itself)
+        union_stmt = Forward()
+        nested_union = Forward()
+        union_body = Forward()
+        union_ref = (
+            Optional(decorators, default="")
+            + keyword("union").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + Optional(keyword("from").suppress() + testlist, default="")
+            + colon.suppress()
+            - union_body
+        )
+        # the with: block, which is the body of the union's base class
+        union_with_block = keyword("with").suppress() + colon.suppress() - (
+            newline.suppress() + indent.suppress() + stores_loc_item + Group(OneOrMore(stmt)) - dedent.suppress()
+            | stores_loc_item + Group(simple_stmt)
+        )
+        union_body <<= (
+            newline.suppress()
+            - indent.suppress()
+            - Optional(docstring, default="")
+            - Group(ZeroOrMore(
+                # (with locations so that line numbers can be kept accurate after reordering)
+                labeled_group(stores_loc_item + union_data_variant, "data")
+                | labeled_group(stores_loc_item + union_class_variant, "class")
+                | labeled_group(stores_loc_item + nested_union, "union")
+                | labeled_group(stores_loc_item + union_with_block, "with")
+                # (everything else is an error, which the handler explains, including the variants of a case data)
+                | labeled_group(stores_loc_item + case_data_variant, "case")
                 | labeled_group(stores_loc_item + stmt, "stmt")
             ))
             - dedent.suppress()
@@ -3597,6 +3654,7 @@ class Grammar(object):
             async_stmt,
             decoratable_data_stmt,
             case_datadef,
+            union_stmt,
             match_stmt,
             passthrough_stmt,
         )
@@ -3773,7 +3831,7 @@ class Grammar(object):
         func_ref_regex = compile_regex(re.escape(funcwrapper) + r"([0-9]+)")
         leading_comma_regex = compile_regex(r"[^\S\n]*,")
         # a function definition's first line up to its first parameter, if that's just a name (without an annotation
-        #  or a default) and comes on the same line (see Compiler.annotate_case_data_self)
+        #  or a default) and comes on the same line (see Compiler.annotate_union_self)
         plain_first_param_regex = compile_regex(r"[^\S\n]*(?:async[^\S\n]+)?def[^\S\n]+(\w+)[^\S\n]*\([^\S\n]*(\w+)(?=[^\S\n]*[,)])")
         assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
         ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
