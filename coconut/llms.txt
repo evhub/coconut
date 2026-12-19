@@ -196,8 +196,10 @@ case def fact:                               # patterns can have defaults and gu
     case(0, acc=1) = acc
     case(int() as n, acc=1 if n > 0) = fact(n - 1, acc * n)
 
-def describe(0) = "zero"                     # addpattern def adds a case to an existing
-addpattern def describe(int()) = "an int"    #  pattern-matching function (prefer case def)
+# addpattern def adds a case to a pattern-matching function defined somewhere else (such as one you imported);
+#  for a function of your own, write all its cases in its case def
+addpattern def factorial(float(x) if x.is_integer()) = factorial(int(x))
+assert factorial(3.0) == 6
 
 case def my_min[T]:                          # many cases at once, with type parameters and
     type(xs: T[]) -> T                       #  optional (overloaded) type signatures
@@ -217,10 +219,10 @@ case def classify:                           # a case can have a full body, like
     case(_) = "negative"
 assert classify(0) == "zero" and classify(500) == "big positive" and classify(-1) == "negative"
 
-def count_down(n):                           # tail calls are optimized, so deep recursion is fine
-    if n <= 0:
-        return "done"
-    return count_down(n - 1)
+case def count_down:                         # tail calls are optimized, so deep recursion is fine
+    case(n if n <= 0) = "done"
+    case(n) = count_down(n - 1)
+assert count_down(100_000) == "done"
 
 recursive def sum_to(n, acc=0) = acc if n <= 0 else sum_to(n - 1, acc + n)  # compile error unless all of the recursion becomes a loop
 assert sum_to(10000) == 50005000
@@ -306,13 +308,14 @@ def describe(obj):
             return f"many, starting with {x}"
     return "unknown"
 
-def tree_sum(t: Tree) -> int = match t:      # match expressions: the first matching case gives the value after its =
-    case Leaf(value) = value                 #  (after =, after return, or as, or at the end of, a function body)
-    case Node(*children) = children |> map$(tree_sum) |> sum
+case def tree_sum:                           # functions of a union are typed case defs, which type
+    type(t: Tree) -> int                     #  checkers check handle every variant
+    case(Leaf(value)) = value
+    case(Node(*children)) = children |> map$(tree_sum) |> sum
 assert tree_sum(Node(Leaf(1), Node(Leaf(2), Leaf(3)))) == 6
 
-reply = match "say hi".split():
-    case ["quit"] = "bye"
+reply = match "say hi".split():              # match expressions: the first matching case gives the value after its =
+    case ["quit"] = "bye"                    #  (after =, after return, or as, or at the end of, a function body)
     case ["say", *words] =                   # a case's body can be a block ending in its value
         text = " ".join(words)
         text + "!"
@@ -530,7 +533,7 @@ assert asyncio.run(main()) == ([0, 2, 4], 9, "stored 8")
 
 ## Common pitfalls
 
-- An assignment function's block body must end in an expression or a match expression: `def f(x) =` followed by an `if`, `for`, or `with` block as the last thing in it is an error (use a conditional expression, or a normal `def` with `return`). To compute a value by pattern matching, use a match expression, either on the `def` line (`def f(x) = match x:` with `case <pattern> = <value>` lines; see "Pattern matching") or as the last thing in the block, after a docstring or other statements (`def f(x) =`, then `"""docstring"""`, then `match x:` with its `case` lines); a `match` block anywhere else in the body is a match statement. Match expressions only go after `=`, after `return`, as a whole function body, or at the end of an assignment function's block, never inside a larger expression (`1 + match x:` is an error), and their fallback is a final `case _ = <value>`, lined up with the other `case`s. Only a match expression's cases use `=`: a match statement's are `case <pattern>:` followed by statements (`case <pattern> = <value>` in one is an error).
+- An assignment function's block body must end in an expression or a match expression: `def f(x) =` followed by an `if`, `for`, or `with` block as the last thing in it is an error (use a conditional expression, or a normal `def` with `return`). To define a function by pattern matching on its arguments, use `case def`. To compute a value by pattern matching on something else, use a match expression, either on the `def` line (`def f(x) = match g(x):` with `case <pattern> = <value>` lines; see "Pattern matching") or as the last thing in the block, after a docstring or other statements (`def f(x) =`, then `"""docstring"""`, then `match g(x):` with its `case` lines); a `match` block anywhere else in the body is a match statement. Match expressions only go after `=`, after `return`, as a whole function body, or at the end of an assignment function's block, never inside a larger expression (`1 + match x:` is an error), and their fallback is a final `case _ = <value>`, lined up with the other `case`s. Only a match expression's cases use `=`: a match statement's are `case <pattern>:` followed by statements (`case <pattern> = <value>` in one is an error).
 - As in Python, sequence patterns (`[x, y]`, `[x, *rest]`, `case x, y:`) are for non-string sequences. To match any iterable, use `(| x, *rest |)` or `[x] :: rest`; to match strings, use string patterns like `"prefix_" + rest`.
 - Sequence patterns also match `data` types (which are tuples), so put data type patterns before general sequence patterns in a `match`.
 - Write an empty `frozenset` as `fs{}`, an empty `frozendict` as `fd{}`, and an empty dict as `d{}` (or `{}`).
