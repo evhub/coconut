@@ -31,6 +31,7 @@ import threading
 import traceback
 
 from coconut.lsp.sourcemap import CompiledDocument, word_occurrences
+from coconut.lsp.uris import uri_to_path
 
 SEVERITY_ERROR = 1
 SEVERITY_WARNING = 2
@@ -114,9 +115,9 @@ def _editable_location(dist):
     source_dir = None
     if isinstance(direct_url, dict):
         if (direct_url.get("dir_info") or {}).get("editable") and direct_url.get("url", "").startswith("file:"):
-            from urllib.parse import urlparse
-            from urllib.request import url2pathname
-            source_dir = url2pathname(urlparse(direct_url["url"]).path)
+            # (uri_to_path rather than url2pathname, which below Python 3.13 doesn't decode a percent-encoded
+            #  drive colon on Windows, as in file:///C%3A/...)
+            source_dir = uri_to_path(direct_url["url"])
     else:
         # editable installs made with 'setup.py develop' (as older versions of pip did) leave their .egg-info
         #  directory in the source directory instead
