@@ -523,14 +523,16 @@ duplicate data field 'x' (line 1)
         ("@f\nx = 1", "a decorator has to come right before a 'def' or 'class' (line 1)"),
         ("class A:\n    @property\n    x = 1", "a decorator has to come right before a 'def' or 'class' (line 2)"),
         ("@f\n", "a decorator has to come right before a 'def' or 'class'"),
-        # (a case data can be decorated, but not a match statement, including one that starts with 'case')
+        # (a union can be decorated, but not a match statement, including one that starts with 'case')
         ("@f\ncase x:\n    match 1:\n        pass", "a decorator has to come right before a 'def' or 'class' (line 1)"),
         ("@f\nmatch x:\n    case 1:\n        pass", "a decorator has to come right before a 'def' or 'class' (line 1)"),
-        ("case data Shape:\n    @f\n    x = 1\n    case Circle(r)", "a decorator has to come right before a 'def' or 'class' (line 2)"),
-        # (and errors in a decorated case data are the same as in an undecorated one)
-        ("@f\ncase data:\n    case A()", "expected a name after 'data' (line 2)"),
+        ("union Shape:\n    @f\n    x = 1\n    data Circle(r)", "a decorator has to come right before a 'def' or 'class' (line 2)"),
+        ("union Shape:\n    data Circle(r)\n    with:\n        @f\n        x = 1", "a decorator has to come right before a 'def' or 'class' (line 4)"),
+        # (and errors in a decorated union are the same as in an undecorated one)
+        ("@f\nunion:\n    data A()", "expected a name after 'union' (line 2)"),
+        ("@f\nunion Shape:\n    @g\n    data Circle(r float)", "expected ':' before the type annotation of 'r' (line 4)"),
+        # (as they are for the deprecated case data)
         ("@f\ncase data Shape\n    case Circle(r)", "expected ':' after 'case data Shape' (line 2)"),
-        ("@f\ncase data Shape:\n    @g\n    case Circle(r float)", "expected ':' before the type annotation of 'r' (line 4)"),
         # (errors about a line after a decorator point at that line, not the decorator)
         ("@f\ndeff g(): pass", "did you mean 'def'? (line 2)"),
         ("@f\nfunction g(x):\n    return x", "use 'def' instead of 'function' (line 2)"),
@@ -631,7 +633,7 @@ duplicate data field 'x' (line 1)
         ("cache = {: \"cached\"}", "expected a key before ':'"),
         ("lazy from collections OrderedDict", "expected 'import' after the module in 'from ... import ...'"),
         ("lazy from import name", "expected a module after 'from'"),
-        ("case data Shape:\n    case Circle(r: )\n    case Square(side: float)", "expected a type annotation after ':' (line 2)"),
+        ("union Shape:\n    data Circle(r: )\n    data Square(side: float)", "expected a type annotation after ':' (line 2)"),
         ("squares = [s for s in shapes if s Rect(w, w)]", "expected ',' or an operator between 's' and 'Rect(...)'"),
         ("case data Shape\n    case Circle(r: float)", "expected ':' after 'case data Shape'"),
         ("def mapreduce.using_processes(f, xs, *, reduce_func=None ordered=False):\n    pass", "expected ',' between parameters"),
@@ -641,9 +643,9 @@ duplicate data field 'x' (line 1)
         ("class ClassA[T: ]:\n    pass", "expected a bound after ':' (as in '[T: int]')"),
         ("x List[str] = [\"a\", \"b\"]", "expected ':' before the type annotation of 'x'"),
         ("x int = 1", "expected ':' before the type annotation of 'x'"),
-        ("case data Tree[T]:\n    case Leaf(value T)", "expected ':' before the type annotation of 'value' (line 2)"),
-        ("case data P:\n    case Pt(x y)", "expected ',' between fields (line 2)"),
-        ("case data Shape:\n    case Square(: float)", "expected a parameter before ':' (line 2)"),
+        ("union Tree[T]:\n    data Leaf(value T)", "expected ':' before the type annotation of 'value' (line 2)"),
+        ("union P:\n    data Pt(x y)", "expected ',' between fields (line 2)"),
+        ("union Shape:\n    data Square(: float)", "expected a parameter before ':' (line 2)"),
         ("case def f[T]:\n    type(x: , y: T) -> T", "expected a type annotation after ':' (line 2)"),
         ("result = a + where:\n    a = 1", "expected an expression after '+'"),
         ("lazy json", "expected 'import' (or 'from') after 'lazy' (as in 'lazy import json')"),
@@ -773,7 +775,7 @@ duplicate data field 'x' (line 1)
         ("class", "expected a class name after 'class'"),
         ("def f", "expected parameters after the function name (as in 'def f():')"),
         ("class A:\n    def g", "expected parameters after the function name (as in 'def g():') (line 2)"),
-        ("case data :\n    case Circle(r: float)", "expected a name after 'data' (line 1)"),
+        ("union :\n    data Circle(r: float)", "expected a name after 'union' (line 1)"),
         ("case data:\n    case Circle(r)\n    case Square(s)", "expected a name after 'data' (line 1)"),
         ("f x y = x + y", "expected 'def' before 'f' (a function definition looks like 'def f(x, y) = ...')"),
         ("fib n = fib(n-1) + fib(n-2)", "expected 'def' before 'fib' (a function definition looks like 'def fib(n) = ...')"),
@@ -790,7 +792,7 @@ duplicate data field 'x' (line 1)
         ("(a := := 1)", "':=' appears twice in a row"),
         ("class Point Point:\n    pass", "'Point' appears twice in a row"),
         ("def MyClass MyClass.my_method(self) = self", "'MyClass' appears twice in a row"),
-        ('case data :\n    """A binary tree."""\n    case Leaf(n: int)', "expected a name after 'data' (line 1)"),
+        ('union :\n    """A binary tree."""\n    data Leaf(n: int)', "expected a name after 'union' (line 1)"),
         ("v = 1\n.x += 7", "expected an object before '.x' (to set an attribute, use 'obj.x = ...') (line 2)"),
         ("class A:\n    def __init__(self, x):\n        .x = x", "expected an object before '.x' (as in 'self.x') (line 3)"),
         ("count: : int = 0", "':' appears twice in a row"),
@@ -1642,12 +1644,16 @@ line 6''')
     assert_raises(-> parse_with_state("data E(a, cache):\n    def (==)(self, other) = self.a == other.a"), CoconutStyleError, err_has=["data type 'E' defines __eq__ but not __hash__", "\n      ^~~~/"])
     assert parse_with_state("data E(a, cache):\n    def __eq__(self, other) = self.a == other.a\n    def __hash__(self) = hash(self.a)")
     assert parse_with_state("data E(a):\n    def __eq__(self, other) = self is other\n    __hash__ = None")
-    # (a case data whose shared statements define them warns once, and its variants warn for what they define themselves)
-    assert_raises(-> parse_with_state("case data T:\n    case A(x)\n    case B(x)\n\n    def __iter__(self) = iter([])"), CoconutStyleError, err_has=["case data 'T' defines __iter__", "\n      ^~~~~~~~/"])
-    assert_raises(-> parse_with_state("case data T:\n    case A(x):\n        def __eq__(self, other) = True\n    case B(x)"), CoconutStyleError, err_has="case data variant 'A' defines __eq__ but not __hash__")
-    assert parse_with_state("case data T:\n    case A(x):\n        def __eq__(self, other) = True\n    case B(x)\n\n    def __hash__(self) = 0")
-    assert_raises(-> parse_with_state("case data T:\n    case A(x):\n        def __ge__(self, other) = True\n    case B(x)"), CoconutStyleError, err_has="case data variant 'A' defines __ge__ but not __lt__, __le__, or __gt__")
-    assert parse_with_state("case data T:\n    case A(x):\n        def __len__(self) = 1\n    case B(x)\n\n    def __iter__(self) = iter([])\n    def __getitem__(self, i) = i\n    def __len__(self) = 0\n    def __contains__(self, x) = False\n    def count(self, x) = 0\n    def index(self, x) = 0")
+    # (a union whose with: block defines them warns once, and its variants warn for what they define themselves)
+    assert_raises(-> parse_with_state("union T:\n    data A(x)\n    data B(x)\n    with:\n        def __iter__(self) = iter([])"), CoconutStyleError, err_has=["union 'T' defines __iter__", "(line 5)", "\n      ^~~~~~~~/"])
+    assert_raises(-> parse_with_state("union T:\n    data A(x):\n        def __eq__(self, other) = True\n    data B(x)"), CoconutStyleError, err_has="union variant 'A' defines __eq__ but not __hash__")
+    assert parse_with_state("union T:\n    data A(x):\n        def __eq__(self, other) = True\n    data B(x)\n    with:\n        def __hash__(self) = 0")
+    assert_raises(-> parse_with_state("union T:\n    data A(x):\n        def __ge__(self, other) = True\n    data B(x)"), CoconutStyleError, err_has="union variant 'A' defines __ge__ but not __lt__, __le__, or __gt__")
+    assert parse_with_state("union T:\n    data A(x):\n        def __len__(self) = 1\n    data B(x)\n    with:\n        def __iter__(self) = iter([])\n        def __getitem__(self, i) = i\n        def __len__(self) = 0\n        def __contains__(self, x) = False\n        def count(self, x) = 0\n        def index(self, x) = 0")
+    # (a class variant is an ordinary class, which data types' warnings don't apply to)
+    assert parse_with_state("union T:\n    class A:\n        def __eq__(self, other) = True\n    data B(x)")
+    # (and case data, which union replaces, is an error with --strict)
+    assert_raises(-> parse_with_state("case data T:\n    case A(x)\n    case B(x)"), CoconutStyleError, err_has=["'case data' is deprecated and will be removed in Coconut v4 (use 'union T:' instead", "(remove --strict to downgrade to a warning) (line 1)", "\n  ^~~~~~~~~/"])
     # (derive_data_methods resolves the ones that it derives, but not the ones that it raises an error for, or __hash__)
     assert parse_with_state("@derive_data_methods\ndata R(n):\n    def __lt__(self, other) = self.n > other.n")
     assert parse_with_state("@derive_data_methods\ndata S(xs):\n    def __getitem__(self, i) = self.xs[i]\n    def __len__(self) = len(self.xs)\n    def __reversed__(self) = reversed(self.xs)")
@@ -1663,10 +1669,10 @@ line 6''')
     assert_raises(-> parse_with_state("@derive_data_methods\ndata M(rows):\n    def __getitem__(self, ij) = self.rows[ij[0]][ij[1]]"), CoconutStyleError, err_has=["defines __getitem__ but not __len__, so that still comes", "(affecting len(), truthiness, and reversed())"])
     assert_raises(-> parse_with_state("@derive_data_methods\ndata E(a, cache):\n    def __eq__(self, other) = self.a == other.a\n    def __lt__(self, other) = self.a < other.a"), CoconutStyleError, err_has="data type 'E' defines __eq__ but not __hash__")
     assert_raises(-> parse_with_state("@derive_data_methods.something\ndata R(n):\n    def __lt__(self, other) = True"), CoconutStyleError, err_has="defines __lt__ but not __le__")
-    assert parse_with_state("case data T:\n    @derive_data_methods\n    case A(x)\n    @derive_data_methods\n    case B(x)\n\n    def __gt__(self, other) = True")
-    assert_raises(-> parse_with_state("case data T:\n    @derive_data_methods\n    case A(x)\n    case B(x)\n\n    def __gt__(self, other) = True"), CoconutStyleError, err_has="case data 'T' defines __gt__ but not __lt__, __le__, or __ge__")
-    assert parse_with_state("case data T:\n    @derive_data_methods\n    case A(x):\n        def __ge__(self, other) = True\n    case B(x)")
-    assert parse_with_state("case data T:\n    @derive_data_methods\n    case A(x)\n    @derive_data_methods\n    case B(x)\n\n    def __getitem__(self, i) = i\n    def __len__(self) = 0")
+    assert parse_with_state("union T:\n    @derive_data_methods\n    data A(x)\n    @derive_data_methods\n    data B(x)\n    with:\n        def __gt__(self, other) = True")
+    assert_raises(-> parse_with_state("union T:\n    @derive_data_methods\n    data A(x)\n    data B(x)\n    with:\n        def __gt__(self, other) = True"), CoconutStyleError, err_has="union 'T' defines __gt__ but not __lt__, __le__, or __ge__")
+    assert parse_with_state("union T:\n    @derive_data_methods\n    data A(x):\n        def __ge__(self, other) = True\n    data B(x)")
+    assert parse_with_state("union T:\n    @derive_data_methods\n    data A(x)\n    @derive_data_methods\n    data B(x)\n    with:\n        def __getitem__(self, i) = i\n        def __len__(self) = 0")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("for x in y:\n    if x:\n        continue\n        print(x)\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("def f():\n    return x where:\n        x = 1\n    y = 2\n"), CoconutStyleError, err_has="unreachable")
@@ -1915,6 +1921,17 @@ line 6''')
     assert error_span("data D(*xs, y)\n") == (1, "*xs")
     assert error_span("data D(x=1, y)\n") == (1, "y")
     assert error_span("case data Q:\n    data A(x)\n    data B()\nx = 1\n") == (2, "data")
+    assert error_span("union Q:\n    case A(x)\n    data B()\nx = 1\n") == (2, "case")
+    assert error_span("union Q:\n    data A(x)\n    with:\n        y = 1\n    with:\n        z = 1\n") == (5, "with")
+    assert error_span("union Q:\n    data A(x)\n    with:\n        y = 1\n    data B()\n") == (5, "data")
+    assert error_span("union Q:\n    match data A(int(x))\n    data B()\n") == (2, "match data")
+    assert error_span("union Q:\n    data A(x)\n    y = 1\n") == (3, "y")
+    assert error_span("@deco\nunion Q:\n    @deco\n    def f(self) = 1\n    data A(x)\n") == (4, "def")
+    assert error_span("union Q:\n    data A(x)\n    B(y)\n") == (3, "B")
+    assert error_span("union Q:\n    \"\"\"Doc.\"\"\"\n    with:\n        y = 1\n") == (1, "union")
+    assert error_span("union Q:\n    data A(x)\n    union R[T]:\n        data B(y: T)\n") == (3, "[")
+    assert error_span("union Q:\n    data A[T](x: T)\n") == (2, "[")
+    assert error_span("union Q:\n    class A[T]:\n        pass\n") == (2, "[")
     assert error_span("case def f:\n    type(x: int) -> int\n") == (1, "def f")
     assert error_span("_coconut_y = 1\n") == (1, "_coconut_y")
     with collect_warnings() as collected:
@@ -2572,7 +2589,7 @@ line 6''')
     setup(line_numbers=False, target="2.7")
     # typed case defs on targets without annotations need type comments for their exhaustiveness checks too
     case_def_27 = parse("case def f:\n    type(x: int, y: str) -> int\n    case(int(n), _) = n\n", "lenient")
-    assert "match_must_handle_case_data" in case_def_27 and "# type: (...) -> None" in case_def_27 and "-> None:" not in case_def_27
+    assert "match_must_handle_union" in case_def_27 and "# type: (...) -> None" in case_def_27 and "-> None:" not in case_def_27
     assert "a[_coconut.tuple(_coconut.itertools.chain((x,), y))]" in parse("a[x, *y]")
     assert parse("from io import BytesIO", mode="lenient") == "from io import BytesIO"
     assert_raises(-> parse("def f(*, x=None) = x"), CoconutTargetError, err_has="\n        ^")
@@ -2610,7 +2627,7 @@ line 6''')
     assert parse("async def f(): yield 1")
     # case def exhaustiveness checks have to handle annotations the same way the case def's type signatures do
     case_def_35 = parse("case def f:\n    type(x: int, y: str) -> int\n    case(int(n), _) = n\n", "lenient")
-    assert "match_must_handle_case_data" in case_def_35 and "add_code_before" not in case_def_35
+    assert "match_must_handle_union" in case_def_35 and "add_code_before" not in case_def_35
     # PEP 828 yield from in async generators uses the async_generator backport's yield_from_ on 3.5
     assert "await _coconut.async_generator.yield_from_(range(5))" in parse("""async def agen():
     yield from range(5)""")
@@ -2993,47 +3010,83 @@ line 6''')
     # *Ts in subscripts in types and class bases compiles to Unpack (#662)
     assert "Generic[_coconut.typing.Unpack[Shape]]" in parse("class Array(Generic[*Shape]): pass")
     assert "tuple[int, _coconut.typing.Unpack[Shape]]" in parse("def f(x: tuple[int, *Shape]) -> None: pass")
-    # case data: a base class at runtime, the Union of the variants for type checkers
-    case_data_out = parse("case data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
-    assert "class _coconut_case_data_Opt(_coconut.case_data, _coconut.typing.Generic[" in case_data_out
-    # (with the base class first, such that the shared statements of the case data replace the methods that its
-    #  variants would otherwise get from their fields' tuple class or generate themselves; see CaseOps in the runtime tests)
-    assert "class Some(_coconut_case_data_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.case_data_variant" in case_data_out, case_data_out
-    # a variant leaves out the generated methods that the shared statements define (unless its body defines them too, as
-    #  for a data type), gets a __hash__ that finds theirs if it has an __eq__, and lists the case data's base classes
+    # union: a base class at runtime, the Union of the variants for type checkers
+    union_out = parse("union Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
+    assert "class _coconut_union_Opt(_coconut.union_base, _coconut.typing.Generic[" in union_out
+    # (with the base class first, such that the with: block of the union replaces the methods that its
+    #  variants would otherwise get from their fields' tuple class or generate themselves; see UnionOps in the runtime tests)
+    assert "class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.union_variant" in union_out, union_out
+    # a variant leaves out the generated methods that the with: block defines (unless its body defines them too, as
+    #  for a data type), gets a __hash__ that finds theirs if it has an __eq__, and lists the union's base classes
     #  after its fields, with any that's a call evaluated only once
-    shared_methods_out = parse("case data E from Mixin, make()[int]:\n    case A(x)\n    case B(x):\n        addpattern def __add__(self, (other is int)) = 2\n    def __add__(self, other) = 1\n    def __hash__(self) = 1\n", "lenient")
+    shared_methods_out = parse("union E from Mixin, make()[int]:\n    data A(x)\n    data B(x):\n        addpattern def __add__(self, (other is int)) = 2\n    with:\n        def __add__(self, other) = 1\n        def __hash__(self) = 1\n", "lenient")
     assert shared_methods_out.count("def __add__(self, other): return _coconut.NotImplemented") == 1, shared_methods_out
     assert shared_methods_out.count("def __mul__(self, other): return _coconut.NotImplemented") == 2, shared_methods_out
-    assert shared_methods_out.count("__hash__ = _coconut.case_data_hash") == 2 and "_coconut.tuple.__hash__" not in shared_methods_out, shared_methods_out
-    assert "_coconut_case_data_from_E_1 = make()[int]\nclass _coconut_case_data_E(_coconut.case_data, Mixin, _coconut_case_data_from_E_1):" in shared_methods_out, shared_methods_out
-    assert 'class A(_coconut_case_data_E, _coconut.collections.namedtuple("A", (\'x\',)), _coconut.case_data_variant, Mixin, _coconut_case_data_from_E_1' in shared_methods_out, shared_methods_out
-    assert 'namedtuple("A", ()), _coconut.case_data_variant):' in parse("case data E from object:\n    case A()\n", "lenient")
-    shared_new_out = parse("case data E:\n    case A(x=1)\n    case B(*xs)\n    def __new__(cls, *args) = makedata(cls, *args)\n    def __repr__(self) = 'E'\n    def _replace(self, **kwds) = self\n", "lenient")
+    assert shared_methods_out.count("__hash__ = _coconut.union_hash") == 2 and "_coconut.tuple.__hash__" not in shared_methods_out, shared_methods_out
+    assert "_coconut_union_from_E_1 = make()[int]\nclass _coconut_union_E(_coconut.union_base, Mixin, _coconut_union_from_E_1):" in shared_methods_out, shared_methods_out
+    assert 'class A(_coconut_union_E, _coconut.collections.namedtuple("A", (\'x\',)), _coconut.union_variant, Mixin, _coconut_union_from_E_1' in shared_methods_out, shared_methods_out
+    # (type checkers see self in the methods of the with: block as the union, so that they can match it exhaustively)
+    assert "    def __add__(self: E, other):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in shared_methods_out, shared_methods_out
+    assert 'namedtuple("A", ()), _coconut.union_variant):' in parse("union E from object:\n    data A()\n", "lenient")
+    shared_new_out = parse("union E:\n    data A(x=1)\n    data B(*xs)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n        def __repr__(self) = 'E'\n        def _replace(self, **kwds) = self\n", "lenient")
     assert shared_new_out.count("    del __new__\n") == 1 and "def __new__(cls, *xs)" not in shared_new_out, shared_new_out
     assert "def __repr__(self):\n    return \"B" not in shared_new_out and "def _replace(_self" not in shared_new_out and "def _asdict(self)" in shared_new_out, shared_new_out
-    assert "Opt = _coconut.typing.Union[Some[_coconut_typevar_T_0], Nada[_coconut_typevar_T_0]]" in case_data_out
-    assert "Opt = _coconut_case_data_Opt" in case_data_out
-    assert "Shape = Circle | Square" in parse("case data Shape:\n    case Circle(r)\n    case Square(s)\n", "lenient")
-    assert_raises(-> parse("case data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="at least one case")
-    assert_raises(-> parse("case data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has="written as 'case <name>(<fields>)', not 'data <name>(<fields>)'")
-    # decorators on a case data apply to its base class, as they would to a class that other classes then inherit from:
+    assert "Opt = _coconut.typing.Union[Some[_coconut_typevar_T_0], Nada[_coconut_typevar_T_0]]" in union_out
+    assert "Opt = _coconut_union_Opt" in union_out
+    assert "Shape = Circle | Square" in parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
+    # a union in a union subclasses the base class of the union it's in, and its variants are variants of both (as far as
+    #  type checkers know too), while a class variant lists the union's base class, then its own, then the union's
+    nested_out = parse('union Expr from Base:\n    """An expression."""\n    data Num(n: int)\n    union Op:\n        data Add(l: Expr, r: Expr)\n        class Neg(Mixin):\n            pass\n    class Hole\n    with:\n        def f(self) = 1\n', "lenient")
+    assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n\n    def f(self: Expr):' in nested_out, nested_out
+    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n_coconut_union_Op.__name__ = _coconut_union_Op.__qualname__ = _coconut_py_str('Op')\nclass Add(_coconut_union_Op, " in nested_out, nested_out
+    assert "class Neg(_coconut_union_Op, Mixin, _coconut.union_variant, Base):\n    pass\n" in nested_out and "class Hole(_coconut_union_Expr, _coconut.union_variant, Base): pass\n" in nested_out, nested_out
+    assert "if TYPE_CHECKING:\n    Op = Add | Neg\nelse:\n    Op = _coconut_union_Op\n" in nested_out, nested_out
+    assert nested_out.endswith("if TYPE_CHECKING:\n    Expr = Num | Add | Neg | Hole\nelse:\n    Expr = _coconut_union_Expr"), nested_out
+    # (what can go in the body of a union)
+    for bad_union, union_err_has in [
+        ("union Empty:\n    with:\n        def f(self) = 1\n", "a union must have at least one variant (a 'data', 'class', or 'union' statement in it) (line 1)"),
+        ("union Shape:\n    case Circle(r)\n    case Square(side)\n", "the variants of a union are written as 'data <name>(<fields>)', not 'case <name>(<fields>)' (line 2)"),
+        ("union Shape:\n    data Circle(r)\n    with:\n        x = 1\n    with:\n        y = 1\n", "a union can only have one 'with:' block (line 5)"),
+        ("union Shape:\n    data Circle(r)\n    with:\n        x = 1\n    data Square(side)\n", "a union's 'with:' block has to come last in it, after all of its variants (line 5)"),
+        ("union Shape:\n    match data Circle(int(r))\n", "a union's variants can't be pattern-matching data types (whose fields are patterns), only data types with plain fields, classes, and unions (line 2)"),
+        ("union Shape:\n    data Circle(r)\n    def area(self) = 0\n", "put anything else, such as the methods that all of its variants share, in its 'with:' block (at the end of it) (line 3)"),
+        ("union Shape:\n    data Circle(r)\n    Square(side)\n", "expected 'data' before 'Square' to define a variant of the union (line 3)"),
+        ("union Shape:\n    data Circle(r)\n    union Polygon[T]:\n        data Rect(w: T, h: T)\n", "a union in a union can't have type parameters of its own (give them to the outermost union, whose type parameters all of its variants share) (line 3)"),
+        ("union Shape:\n    data Circle[T](r: T)\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
+        ("union Shape:\n    class Blob[T]:\n        pass\n", "a union's variants can't have type parameters of their own (give them to the union, whose type parameters all of its variants share) (line 2)"),
+    ]:
+        assert_raises(-> parse(bad_union), CoconutSyntaxError, err_has=union_err_has)
+    # decorators on a union apply to its base class, as they would to a class that other classes then inherit from:
     #  once it has its name, and before its variants, which inherit from whatever the decorators return, are defined
-    #  (while decorators on a case apply to that variant)
-    undecorated_case_data = parse("case data Shape:\n    case Circle(r)\n    case Square(s)\n", "lenient")
-    assert "class _coconut_case_data_Shape(_coconut.case_data):\n    __slots__ = ()\n_coconut_case_data_Shape.__name__ = _coconut_case_data_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_case_data, undecorated_case_data
-    assert "case_data_named" not in undecorated_case_data
-    decorated_case_data = parse("@ident\n@ident(ident)\ncase data Shape:\n    @ident\n    case Circle(r)\n    case Square(s)\n", "lenient")
-    assert "@ident\n@ident(ident)\n@_coconut.case_data_named(_coconut_py_str('Shape'))\nclass _coconut_case_data_Shape(_coconut.case_data):\n    __slots__ = ()\n@ident\nclass Circle(" in decorated_case_data, decorated_case_data
-    assert "_coconut_case_data_Shape.__name__" not in decorated_case_data
-    assert "\nclass Square(" in decorated_case_data and "@ident\nclass Square(" not in decorated_case_data
-    assert decorated_case_data.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_case_data_Shape"), decorated_case_data
-    assert undecorated_case_data.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_case_data_Shape"), undecorated_case_data
+    #  (while decorators on a variant apply to that variant)
+    undecorated_union = parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
+    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n_coconut_union_Shape.__name__ = _coconut_union_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_union, undecorated_union
+    assert "union_named" not in undecorated_union
+    decorated_union = parse("@ident\n@ident(ident)\nunion Shape:\n    @ident\n    data Circle(r)\n    data Square(s)\n", "lenient")
+    assert "@ident\n@ident(ident)\n@_coconut.union_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n@ident\nclass Circle(" in decorated_union, decorated_union
+    assert "_coconut_union_Shape.__name__" not in decorated_union
+    assert "\nclass Square(" in decorated_union and "@ident\nclass Square(" not in decorated_union
+    assert decorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_union_Shape"), decorated_union
+    assert undecorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    Shape = _coconut_union_Shape"), undecorated_union
     # (decorators that aren't just a name or a call are assigned to a variable first below 3.9)
-    complex_decorated_case_data = parse("@(ident if True else None)\ncase data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
-    assert "_coconut_decorator_0 = (ident if True else None)\n@_coconut_decorator_0\n@_coconut.case_data_named(_coconut_py_str('Opt'))\nclass _coconut_case_data_Opt(_coconut.case_data, _coconut.typing.Generic[" in complex_decorated_case_data, complex_decorated_case_data
-    assert_raises(-> parse("@deco\ncase data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="case data must have at least one case (line 2)")
-    assert_raises(-> parse("@deco\n@deco\ncase data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has="written as 'case <name>(<fields>)', not 'data <name>(<fields>)' (line 4)")
+    complex_decorated_union = parse("@(ident if True else None)\nunion Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
+    assert "_coconut_decorator_0 = (ident if True else None)\n@_coconut_decorator_0\n@_coconut.union_named(_coconut_py_str('Opt'))\nclass _coconut_union_Opt(_coconut.union_base, _coconut.typing.Generic[" in complex_decorated_union, complex_decorated_union
+    # (and errors in a decorated union point at the union, not its decorators)
+    assert_raises(-> parse("@deco\nunion Empty:\n    with:\n        def f(self) = 1\n"), CoconutSyntaxError, err_has="a union must have at least one variant (a 'data', 'class', or 'union' statement in it) (line 2)")
+    assert_raises(-> parse("@deco\n@deco\nunion Shape:\n    case Circle(r)\n    case Square(side)\n"), CoconutSyntaxError, err_has="not 'case <name>(<fields>)' (line 4)")
+    # the deprecated case data compiles to exactly what the union that it's rewritten as does, and warns (an error with --strict)
+    for case_data_src, case_data_union_src, case_data_loc in [
+        ("case data Shape:\n    case Circle(r)\n    case Square(s)\n", "union Shape:\n    data Circle(r)\n    data Square(s)\n", (0, 0, 0, 9)),
+        ('@ident\ncase data Opt[T] from object:\n    """Doc."""\n    case Some(x: T):\n        def get(self) = self.x\n    case Nada()\n    def f(self) = 1\n', '@ident\nunion Opt[T] from object:\n    """Doc."""\n    data Some(x: T):\n        def get(self) = self.x\n    data Nada()\n    with:\n        def f(self) = 1\n', (1, 0, 1, 9)),
+    ]:
+        with collect_warnings() as collected:
+            case_data_out = parse(case_data_src, "lenient")
+        assert case_data_out == parse(case_data_union_src, "lenient"), (case_data_out, case_data_union_src)
+        case_data_warning, = collected
+        assert "'case data' is deprecated and will be removed in Coconut v4 (use 'union " in str(case_data_warning) and "'coconut --format' does for you" in str(case_data_warning), case_data_warning
+        assert case_data_warning.location == case_data_loc, case_data_warning.location
+    assert_raises(-> parse("case data Empty:\n    def f(self) = 1\n"), CoconutSyntaxError, err_has="case data must have at least one case (line 1)")
+    assert_raises(-> parse("@deco\n@deco\ncase data Shape:\n    data Circle(r)\n    data Square(side)\n"), CoconutSyntaxError, err_has=["written as 'case <name>(<fields>)', not 'data <name>(<fields>)'", "(but 'case data' is deprecated: use 'union Shape:' instead, whose variants are written that way) (line 4)"])
     # generic data types with typed fields get their fields from a generic class, since the functional NamedTuple
     #  that other data types inherit from can't be generic (see test_generic_data_type_checks in main_test.py
     #  for the type checking itself); for type checkers, that's a tuple class that declares the fields itself
@@ -3077,7 +3130,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
         other_data = parse(other_data_src, "lenient")
         assert "_coconut_data_fields_" not in other_data, other_data
         assert not re.search(r"_coconut\.data_fields\b", other_data), other_data
-    univ_case_data = parse("case data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
+    univ_union = parse("union Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
     assert """if TYPE_CHECKING:
     class _coconut_data_fields_Some(_coconut.typing.Tuple['_coconut_typevar_T_0'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_T_0]):
         __match_args__ = ('x',)
@@ -3091,10 +3144,10 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
 else:
     class _coconut_data_fields_Some(_coconut.typing.NamedTuple("Some", [("x", '_coconut_typevar_T_0')]), _coconut.typing.Generic[_coconut_typevar_T_0]):
         __slots__ = ()
-class Some(_coconut_case_data_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.case_data_variant, _coconut.object):
-""" in univ_case_data, univ_case_data
-    assert 'class Nada(_coconut_case_data_Opt[_coconut_typevar_T_0], _coconut.collections.namedtuple("Nada", ()), _coconut.case_data_variant, _coconut.object):' in univ_case_data, univ_case_data
-    assert "_coconut_data_fields_Nada" not in univ_case_data
+class Some(_coconut_union_Opt[_coconut_typevar_T_0], _coconut_data_fields_Some[_coconut_typevar_T_0], _coconut.union_variant, _coconut.object):
+""" in univ_union, univ_union
+    assert 'class Nada(_coconut_union_Opt[_coconut_typevar_T_0], _coconut.collections.namedtuple("Nada", ()), _coconut.union_variant, _coconut.object):' in univ_union, univ_union
+    assert "_coconut_data_fields_Nada" not in univ_union
     # a field named cls means the constructor's own cls needs another name, and a field that replaces one of
     #  tuple's methods is no more an error than it is for a NamedTuple made by calling it
     odd_data_src = "data Odd[T](cls: T, count: int, index)\n"
@@ -3219,7 +3272,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
     two_cases = "def f(x):\n    match x:\n        case Circle(r):\n            pass\n        case Square(s):\n            pass\n"
-    assert "_coconut.match_must_handle_case_data(_coconut.case_data_leftover(" in parse(two_cases, "lenient")
+    assert "_coconut.match_must_handle_union(_coconut.union_leftover(" in parse(two_cases, "lenient")
     assert "match_must" not in parse(two_cases.replace("Square(s)", "y"), "lenient")
     assert "match_must" not in parse(two_cases.replace("Square(s)", "[y]"), "lenient")
     assert "match_must" not in parse(two_cases.replace("match x:", "match x:  # type: ignore"), "lenient")
@@ -3229,7 +3282,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "_coconut.match_must_be_total(" in never_else and "typing.assert_never(x)  # type: ignore" in never_else
     # (match expressions get the same checks)
     match_expr = "def f(x) = match x:\n    case Circle(r): r\n    case Square(s): s\n"
-    assert "_coconut.match_must_handle_case_data(_coconut.case_data_leftover(" in parse(match_expr, "lenient")
+    assert "_coconut.match_must_handle_union(_coconut.union_leftover(" in parse(match_expr, "lenient")
     assert "match_must" not in parse(match_expr.replace("case Square(s)", "else"), "lenient")
     assert "match_must" not in parse(match_expr.replace("match x:", "match x:  # type: ignore"), "lenient")
     # (and returning ones only get past their cases when nothing matched, so they always raise there)
@@ -3276,7 +3329,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "if _coconut_case_match_check_0 is False:  #4 (line in Coconut source)\n    other = _coconut_case_match_to_0  #4 (line in Coconut source)\n    y = other  #5 (line in Coconut source)" in named_lines, named_lines
     setup(line_numbers=False, target="3.8")
     # (case def only has to handle everything its signatures accept under --pure)
-    assert "_coconut.match_must_handle_case_data(" in parse("case def f:\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
+    assert "_coconut.match_must_handle_union(" in parse("case def f:\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
     assert "match_must" not in parse("case def f:\n    case(0) = 1\n", "lenient")
     assert "match_must" not in parse("case def f:  # type: ignore\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
     # PEP 696 type parameter defaults are backported with typing_extensions
@@ -3299,14 +3352,14 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert parse("def f():\n    class Box:\n        def get[T](self, x: T) -> T = x\n    return Box\n", "lenient").startswith(
         'def f():\n    _coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\n    class Box():\n'
     )
-    # (including those of case defs, data types, and case data variants, which are defined beside their case data)
+    # (including those of case defs, data types, and union variants, which are defined beside their union)
     assert parse("class A:\n    case def f[T]:\n        type(self, x: T) -> T\n        case(self, x) = x\n", "lenient").startswith('_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\nclass A():\n')
     assert parse("data D(x):\n    def get[T](self, y: T) -> T = y\n", "lenient").startswith('_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\nclass D(')
-    assert parse("case data C[A]:\n    case S(x: A):\n        def get[T](self, y: T) -> T = y\n    def get2[T](self, y: T) -> T = y\n", "lenient").startswith(
+    assert parse("union C[A]:\n    data S(x: A):\n        def get[T](self, y: T) -> T = y\n    with:\n        def get2[T](self, y: T) -> T = y\n", "lenient").startswith(
         '_coconut_typevar_A_0 = _coconut.typing.TypeVar("_coconut_typevar_A_0", infer_variance=True)\n'
         + '_coconut_typevar_T_0 = _coconut.typing.TypeVar("_coconut_typevar_T_0", infer_variance=True)\n'
         + '_coconut_typevar_T_1 = _coconut.typing.TypeVar("_coconut_typevar_T_1", infer_variance=True)\n'
-        + "class _coconut_case_data_C("
+        + "class _coconut_union_C("
     )
     # (but not if their bounds, constraints, or defaults use names that the class body defines, which only it can see)
     in_class_bound = parse("class A:\n    class Inner: pass\n    def m[T <: Inner](self, x: T) -> T = x\n    class B[U: (Inner, int)]: pass\n", "lenient")
@@ -3569,43 +3622,43 @@ class C(_coconut_data_fields_C, _coconut.object):
         "z = 1  #9 (line in Coconut source)",
     ):
         assert expected in match_def_line_numbers_out, (expected, match_def_line_numbers_out)
-    # (and the typed fields of data types go with their data line, as in case data)
+    # (and the typed fields of data types go with their data line, as in a union)
     setup(line_numbers=True, target="3.12")
-    case_data_line_numbers_out = parse("case data T[X]:\n    case L(v: X)\n    case N(l: T[X])\n\nz = 1\n", "lenient")
+    union_line_numbers_out = parse("union T[X]:\n    data L(v: X)\n    data N(l: T[X])\n\nz = 1\n", "lenient")
     for expected in (
         "    class _coconut_data_fields_L[X](_coconut.typing.Tuple['X'], _coconut.data_fields):  #2 (line in Coconut source)",
         "        def __new__(cls, v: 'X'):  #2 (line in Coconut source)",
         "        def v(self) -> 'X':  #2 (line in Coconut source)",
         "    class _coconut_data_fields_L[X](_coconut.typing.NamedTuple):  #2 (line in Coconut source)",
         "        v: 'X'  #2 (line in Coconut source)",
-        "class L[X](_coconut_case_data_T[X], _coconut_data_fields_L[X], _coconut.case_data_variant):  #2 (line in Coconut source)",
+        "class L[X](_coconut_union_T[X], _coconut_data_fields_L[X], _coconut.union_variant):  #2 (line in Coconut source)",
         "        def l(self) -> 'T[X]':  #3 (line in Coconut source)",
         "        l: 'T[X]'  #3 (line in Coconut source)",
-        "class N[X](_coconut_case_data_T[X], _coconut_data_fields_N[X], _coconut.case_data_variant):  #3 (line in Coconut source)",
+        "class N[X](_coconut_union_T[X], _coconut_data_fields_N[X], _coconut.union_variant):  #3 (line in Coconut source)",
         "z = 1  #5 (line in Coconut source)",
     ):
-        assert expected in case_data_line_numbers_out, (expected, case_data_line_numbers_out)
-    # (a decorated case data's generated code goes with its case data line, rather than with its first decorator's,
-    #  as a decorated variant's goes with its case line)
+        assert expected in union_line_numbers_out, (expected, union_line_numbers_out)
+    # (a decorated union's generated code goes with its union line, rather than with its first decorator's,
+    #  as a decorated variant's goes with its data line)
     setup(line_numbers=True, target="3.8")
-    decorated_case_data_line_numbers_out = parse("@ident\n# c\n\n@(ident)\ncase data T[X]:\n    @ident\n    case L(v: X)\n    case N()\n    y = 1\n\nz = 1\n", "lenient")
+    decorated_union_line_numbers_out = parse("@ident\n# c\n\n@(ident)\nunion T[X]:\n    @ident\n    data L(v: X)\n    data N()\n    with:\n        y = 1\n\nz = 1\n", "lenient")
     for expected in (
         '_coconut_typevar_X_0 = _coconut.typing.TypeVar("_coconut_typevar_X_0", infer_variance=True)  #5 (line in Coconut source)',
         "_coconut_decorator_0 = (ident)  #4 (line in Coconut source)",
         "@ident  #1 (line in Coconut source)",
-        "@_coconut.case_data_named(_coconut_py_str('T'))  #5 (line in Coconut source)",
-        "class _coconut_case_data_T(_coconut.case_data, _coconut.typing.Generic[_coconut_typevar_X_0]):  #5 (line in Coconut source)",
+        "@_coconut.union_named(_coconut_py_str('T'))  #5 (line in Coconut source)",
+        "class _coconut_union_T(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_X_0]):  #5 (line in Coconut source)",
         "    __slots__ = ()  #5 (line in Coconut source)",
-        "    y = 1  #9 (line in Coconut source)",
+        "    y = 1  #10 (line in Coconut source)",
         "@ident  #6 (line in Coconut source)",
-        "class L(_coconut_case_data_T[_coconut_typevar_X_0], _coconut_data_fields_L[_coconut_typevar_X_0], _coconut.case_data_variant):  #7 (line in Coconut source)",
+        "class L(_coconut_union_T[_coconut_typevar_X_0], _coconut_data_fields_L[_coconut_typevar_X_0], _coconut.union_variant):  #7 (line in Coconut source)",
         "    _coconut_is_data = True  #7 (line in Coconut source)",
-        'class N(_coconut_case_data_T[_coconut_typevar_X_0], _coconut.collections.namedtuple("N", ()), _coconut.case_data_variant):  #8 (line in Coconut source)',
+        'class N(_coconut_union_T[_coconut_typevar_X_0], _coconut.collections.namedtuple("N", ()), _coconut.union_variant):  #8 (line in Coconut source)',
         "    T = _coconut.typing.Union[L[_coconut_typevar_X_0], N[_coconut_typevar_X_0]]  #5 (line in Coconut source)",
-        "    T = _coconut_case_data_T  #5 (line in Coconut source)",
-        "z = 1  #11 (line in Coconut source)",
+        "    T = _coconut_union_T  #5 (line in Coconut source)",
+        "z = 1  #12 (line in Coconut source)",
     ):
-        assert expected in decorated_case_data_line_numbers_out, (expected, decorated_case_data_line_numbers_out)
+        assert expected in decorated_union_line_numbers_out, (expected, decorated_union_line_numbers_out)
     # (as does a data type's, even after a decorator that's assigned to a variable first, whose line has no line number)
     decorated_data_line_numbers_out = parse("@ident\n@(ident)\ndata D(x)\nz = 1\n", "lenient")
     for expected in (
@@ -3626,21 +3679,21 @@ class C(_coconut_data_fields_C, _coconut.object):
         exec(parse("class SingleConstraint[T: (int,)]: pass", "exec"), single_constraint_vars)
         single_constraint_T = single_constraint_vars["SingleConstraint"].__parameters__[0]
         assert len(single_constraint_T.__constraints__) == 1 and single_constraint_T.__bound__ is None, (single_constraint_T.__constraints__, single_constraint_T.__bound__)
-        # the variants of a decorated case data inherit from what its decorators return, which is what its name is bound to
+        # the variants of a decorated union inherit from what its decorators return, which is what its name is bound to
         #  (this can't be in the main tests, since a decorator that returns a new class can't be typed as returning its argument)
-        replaced_case_data_vars: dict = {}
-        exec(parse("def replace(cls) = type(cls.__name__, (cls,), {'__slots__': (), 'replaced': True, 'seen': (cls.__name__, cls.__subclasses__())})\n@replace\ncase data Shape:\n    case Circle(r)\n    case Square(s)\n    def kind(self) = type(self).__name__\n", "exec"), replaced_case_data_vars)
-        replaced_Shape, replaced_Circle = replaced_case_data_vars["Shape"], replaced_case_data_vars["Circle"]
+        replaced_union_vars: dict = {}
+        exec(parse("def replace(cls) = type(cls.__name__, (cls,), {'__slots__': (), 'replaced': True, 'seen': (cls.__name__, cls.__subclasses__())})\n@replace\nunion Shape:\n    data Circle(r)\n    data Square(s)\n    with:\n        def kind(self) = type(self).__name__\n", "exec"), replaced_union_vars)
+        replaced_Shape, replaced_Circle = replaced_union_vars["Shape"], replaced_union_vars["Circle"]
         assert replaced_Shape.replaced and replaced_Shape.seen == ("Shape", []), replaced_Shape.seen
         assert replaced_Circle.__mro__[1:3] == replaced_Shape.__mro__[:2] and replaced_Circle(1).replaced and replaced_Circle(1).kind() == "Circle", replaced_Circle.__mro__
-        assert isinstance(replaced_Circle(1), replaced_Shape) and replaced_Shape.__subclasses__() == [replaced_Circle, replaced_case_data_vars["Square"]]
+        assert isinstance(replaced_Circle(1), replaced_Shape) and replaced_Shape.__subclasses__() == [replaced_Circle, replaced_union_vars["Square"]]
         # (so one that doesn't return a class is an error once the first variant is defined, as with any base class)
-        assert_raises(-> exec(parse("@(cls -> 1)\ncase data Shape:\n    case Circle(r)\n", "exec"), {}), TypeError)
+        assert_raises(-> exec(parse("@(cls -> 1)\nunion Shape:\n    data Circle(r)\n", "exec"), {}), TypeError)
         # generic data types with typed fields work the same on every target (below 3.6, their fields come from an extra class at runtime too)
         for generic_data_target in ("", "3.5", "sys"):
             setup(line_numbers=False, target=generic_data_target)
             generic_data_vars: dict = {}
-            exec(parse("data Pair[A, B](x: A, y: B = None):\n    def swap(self) = Pair(self.y, self.x)\ncase data Opt[T]:\n    case Some(x: T)\n    case Nada()\n    def get(self, default=None) = self.x if self `isinstance` Some else default\ndata Odd[T](cls: T, count: int, index)\n", "exec"), generic_data_vars)
+            exec(parse("data Pair[A, B](x: A, y: B = None):\n    def swap(self) = Pair(self.y, self.x)\nunion Opt[T]:\n    data Some(x: T)\n    data Nada()\n    with:\n        def get(self, default=None) = self.x if self `isinstance` Some else default\ndata Odd[T](cls: T, count: int, index)\n", "exec"), generic_data_vars)
             generic_Pair, generic_Some, generic_Nada, generic_Odd = generic_data_vars["Pair"], generic_data_vars["Some"], generic_data_vars["Nada"], generic_data_vars["Odd"]
             assert generic_Pair(1, "a") == generic_Pair[int, str](x=1, y="a") == generic_Pair(1, "a").swap().swap() != (1, "a"), generic_data_target
             assert generic_Pair(1) == generic_Pair(1, None) and generic_Pair(1, 2)._replace(y=3).y == 3 and generic_Pair._fields == ("x", "y"), generic_data_target
@@ -3755,9 +3808,9 @@ def f[T](x):
     assert "_coconut_tail_call(g, [fr\"\\{x}\" for x in xs])" in parse('def f(xs) = g([rf"\\{x}" for x in xs])', "block")
 
     setup(line_numbers=False, target="3.13")
-    native_case_data = parse("case data Opt[T]:\n    case Some(x: T)\n    case Nada()\n", "lenient")
-    assert "class _coconut_case_data_Opt[T](_coconut.case_data):" in native_case_data
-    assert "class Some[T](" in native_case_data and "type Opt[T] = Some[T] | Nada[T]" in native_case_data
+    native_union = parse("union Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
+    assert "class _coconut_union_Opt[T](_coconut.union_base):" in native_union
+    assert "class Some[T](" in native_union and "type Opt[T] = Some[T] | Nada[T]" in native_union
     assert "class Box[T = int, *Ts = *tuple[int, ...], **P = [int" in parse("class Box[T = int, *Ts = *tuple[int, ...], **P = [int]]: pass")
     assert "def f[T: (int, str) = int]" in parse("def f[T: (int, str) = int](x: T) -> T = x")
 

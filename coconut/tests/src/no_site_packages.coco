@@ -25,9 +25,9 @@ data Pair[T, U](first: T, second: U):
     def swap(self) -> Pair[U, T] = Pair(self.second, self.first)
 
 
-case data Tree[T]:
-    case Leaf(value: T)
-    case Node(left: Tree[T], right: Tree[T])
+union Tree[T]:
+    data Leaf(value: T)
+    data Node(left: Tree[T], right: Tree[T])
 
 
 case def depth:

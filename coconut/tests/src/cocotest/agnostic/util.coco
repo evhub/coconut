@@ -2340,28 +2340,29 @@ case def my_min[T]:
     case(x, y) = y
 
 
-# case data
+# unions
 
-case data Shape:
+union Shape:
     """A shape."""
-    case Circle(r: float)
-    case Square(side: float)
-    case Rect(w: float, h: float):
+    data Circle(r: float)
+    data Square(side: float)
+    data Rect(w: float, h: float):
         def is_square(self) -> bool = self.w == self.h
 
-    def kind(self) -> str = type(self).__name__.lower()
+    with:
+        def kind(self) -> str = type(self).__name__.lower()
 
-    # (type checkers see self in a shared method as a Shape, so it can be used as one and matched exhaustively)
-    def same(self) -> Shape = self
+        # (type checkers see self in a shared method as a Shape, so it can be used as one and matched exhaustively)
+        def same(self) -> Shape = self
 
-    def scaled(self, k: float) -> Shape:
-        match self:
-            case Circle(r):
-                return Circle(r * k)
-            case Square(s):
-                return Square(s * k)
-            case Rect(w, h):
-                return Rect(w * k, h * k)
+        def scaled(self, k: float) -> Shape:
+            match self:
+                case Circle(r):
+                    return Circle(r * k)
+                case Square(s):
+                    return Square(s * k)
+                case Rect(w, h):
+                    return Rect(w * k, h * k)
 
 def shape_area(shape: Shape) -> float:
     match shape:
@@ -2381,9 +2382,9 @@ case def shape_sides:
 
 # (the pyright: ignores on BinTree uses work around Pyright mis-specializing the fields of recursive
 #  generic data types when another module uses them first)
-case data BinTree[T]:
-    case BinLeaf(value: T)
-    case BinNode(left: BinTree[T], right: BinTree[T])
+union BinTree[T]:
+    data BinLeaf(value: T)
+    data BinNode(left: BinTree[T], right: BinTree[T])
 
 def tree_sum(t: BinTree[int]) -> int:
     match t:
@@ -2393,10 +2394,10 @@ def tree_sum(t: BinTree[int]) -> int:
             return tree_sum(l) + tree_sum(r)
     raise TypeError(t)
 
-case data Token from object:
-    case Num(n: int)
-    case Op(sym: str)
-    case Empty()
+union Token from object:
+    data Num(n: int)
+    data Op(sym: str)
+    data Empty()
 
 # exhaustive matches (any missing case would be a type error in the MyPy tests)
 def token_str(tok: Token) -> str:
@@ -2471,32 +2472,33 @@ class ShapeNamer:
         case(self, Square(_)) = "square"
         case(self, Rect(_, _)) = "rect"
 
-# decorated case data (the decorators are applied to the base class, before the variants are defined)
-case_data_log: typing.List[typing.Tuple[str, str, int]] = []  # (typing.List since list[...] fails at runtime below 3.9 with --no-wrap)
+# decorated unions (the decorators are applied to the base class, before the variants are defined)
+union_log: typing.List[typing.Tuple[str, str, int]] = []  # (typing.List since list[...] fails at runtime below 3.9 with --no-wrap)
 
-def log_case_data(tag: str):
+def log_union(tag: str):
     def logger[C <: type](cls: C) -> C:
-        case_data_log.append((tag, cls.__name__, len(cls.__subclasses__())))
+        union_log.append((tag, cls.__name__, len(cls.__subclasses__())))
         return cls
     return logger
 
-@log_case_data("outer")
-@log_case_data("inner")
-case data Tagged[T]:
+@log_union("outer")
+@log_union("inner")
+union Tagged[T]:
     """A possibly tagged value."""
-    @log_case_data("variant")
-    case Tag(tag: str, value: T)
-    case Untagged(value: T):
+    @log_union("variant")
+    data Tag(tag: str, value: T)
+    data Untagged(value: T):
         def get(self) -> T = self.value
 
-    def describe(self) -> str = type(self).__name__.lower()
+    with:
+        def describe(self) -> str = type(self).__name__.lower()
 
-    def untag(self) -> Tagged[T]:
-        match self:
-            case Tag(_, v):
-                return Untagged(v)
-            case Untagged(_):
-                return self
+        def untag(self) -> Tagged[T]:
+            match self:
+                case Tag(_, v):
+                    return Untagged(v)
+                case Untagged(_):
+                    return self
 
 def tagged_value(t: Tagged[int]) -> int:
     match t:
@@ -2506,7 +2508,7 @@ def tagged_value(t: Tagged[int]) -> int:
             return v
     raise TypeError(t)
 
-class CaseDataHolder:
+class UnionHolder:
     registry: typing.List[type] = []  # (typing.List since list[type] fails at runtime below 3.9 with --no-wrap)
 
     @classmethod
@@ -2514,18 +2516,18 @@ class CaseDataHolder:
         cls.registry.append(registered)
         return registered
 
-    @log_case_data("in class")
-    case data Held:
-        case HeldInt(x: int)
-        @log_case_data("in class variant")
-        @(log_case_data("in class variant 2"))
-        case HeldNothing()
+    @log_union("in class")
+    union Held:
+        data HeldInt(x: int)
+        @log_union("in class variant")
+        @(log_union("in class variant 2"))
+        data HeldNothing()
 
 # generic data types whose fields don't use all of their type parameters, which type checkers should still see
 #  constructed as the type expected of them when they're called through something else, as in a tail call
-case data Outcome[E, A]:
-    case Failure(error: E)
-    case Success(value: A)
+union Outcome[E, A]:
+    data Failure(error: E)
+    data Success(value: A)
 
 def outcome_success(x: int) -> Outcome[str, int] =
     Success(x)
@@ -2543,63 +2545,67 @@ data Bag[T, L](*items: T)
 def bag_of_two(x: int) -> Bag[int, bytes] =
     Bag(x, x)
 
-class GenericCaseDataHolder:
-    case data Either[L, R]:
-        case Left(left: L)
-        case Right(right: R)
+class GenericUnionHolder:
+    union Either[L, R]:
+        data Left(left: L)
+        data Right(right: R)
 
     @staticmethod
-    def right(x: int) -> GenericCaseDataHolder.Either[str, int] =
-        GenericCaseDataHolder.Right(x)
+    def right(x: int) -> GenericUnionHolder.Either[str, int] =
+        GenericUnionHolder.Right(x)
 
-@CaseDataHolder.register
-case data Registered from CaseDataHolder:
-    case RegisteredInt(x: int)
-    case RegisteredNothing()
+@UnionHolder.register
+union Registered from UnionHolder:
+    data RegisteredInt(x: int)
+    data RegisteredNothing()
 
-# the methods in the shared statements of a case data apply to every variant (unless the variant's body
+# the methods in the with: block of a union apply to every variant (unless the variant's body
 #  defines its own), including those that the variants would otherwise generate or get from their fields
-case data CaseOps:
-    case OpsLit(n: int)
-    case OpsNeg(e: CaseOps)
-    case OpsOwn(n: int):
+union UnionOps:
+    data OpsLit(n: int)
+    data OpsNeg(e: UnionOps)
+    data OpsOwn(n: int):
         # (equality and hashing that don't go together, which is what this tests, warn)
         def __eq__(self, other) = False  # NOQA
         def __contains__(self, x) = x == "own"
 
-    def __add__(self, other) = ("add", self, other)
-    def __mul__(self, other) = ("mul", self, other)
-    def __rmul__(self, other) = ("rmul", other, self)
-    def __eq__(self, other) = type(self).__name__ == type(other).__name__  # NOQA
-    # (an ordering comparison without the other three, which is what this tests, warns)
-    def __lt__(self, other) = "lt"  # NOQA
-    def __contains__(self, x) = x == "in"
-    def __repr__(self) = "<" + type(self).__name__ + ">"
-    def count(self, x) = 42
+    with:
+        def __add__(self, other) = ("add", self, other)
+        def __mul__(self, other) = ("mul", self, other)
+        def __rmul__(self, other) = ("rmul", other, self)
+        def __eq__(self, other) = type(self).__name__ == type(other).__name__  # NOQA
+        # (an ordering comparison without the other three, which is what this tests, warns)
+        def __lt__(self, other) = "lt"  # NOQA
+        def __contains__(self, x) = x == "in"
+        def __repr__(self) = "<" + type(self).__name__ + ">"
+        def count(self, x) = 42
 
 # (whose in, count(), and index() still search their fields, which is what this tests, so they warn)
-case data CaseSeq:
-    case SeqOne(x)
-    case SeqTwo(x, y):
+union UnionSeq:
+    data SeqOne(x)
+    data SeqTwo(x, y):
         def __len__(self) -> int = 2  # NOQA
 
-    def __iter__(self) = iter(["custom", "iter"])  # NOQA
-    def __len__(self) -> int = 7
-    def __getitem__(self, i) = "item"
+    with:
+        def __iter__(self) = iter(["custom", "iter"])  # NOQA
+        def __len__(self) -> int = 7
+        def __getitem__(self, i) = "item"
 
-# (a variant with an __eq__ of its own still gets its __hash__ from the shared statements, as if its body had it)
-case data CaseHash:
-    case HashOne(x)
-    case HashEq(x):
+# (a variant with an __eq__ of its own still gets its __hash__ from the with: block, as if its body had it)
+union UnionHash:
+    data HashOne(x)
+    data HashEq(x):
         def __eq__(self, other) = True
 
-    def __hash__(self) = 5
+    with:
+        def __hash__(self) = 5
 
-case data CaseStar:
-    case StarOnly(*xs)
-    case StarAfter(a, *xs)
+union UnionStar:
+    data StarOnly(*xs)
+    data StarAfter(a, *xs)
 
-    def __repr__(self) = "star"
+    with:
+        def __repr__(self) = "star"
 
 class ReprLenMixin:
     def __repr__(self) -> str = "mixin repr"
@@ -2608,23 +2614,80 @@ class ReprLenMixin:
     def shared(self) -> str = "mixin shared"
 
 # (while the classes after from come after the variants' fields, as for a data type)
-case data CaseFromMixin from ReprLenMixin:
-    case MixedOne(x)
-    case MixedTwo(x):
+union UnionFromMixin from ReprLenMixin:
+    data MixedOne(x)
+    data MixedTwo(x):
         def __repr__(self) -> str = "own repr"
 
-    # (while the shared statements come before them)
-    def shared(self) -> str = "shared"
+    with:
+        # (while the with: block comes before them)
+        def shared(self) -> str = "shared"
 
-@log_case_data("shared methods")
-case data CaseGenericOps[T]:
+@log_union("shared methods")
+union UnionGenericOps[T]:
     """Generic shared methods."""
-    case GenOne(x: T)
-    case GenNone()
+    data GenOne(x: T)
+    data GenNone()
 
-    # (an __iter__ without a __getitem__ and __len__ to match, which is what this tests, warns)
-    def __iter__(self) = iter(["generic"])  # NOQA
-    def __add__(self, other) = "generic add"
+    with:
+        # (an __iter__ without a __getitem__ and __len__ to match, which is what this tests, warns)
+        def __iter__(self) = iter(["generic"])  # NOQA
+        def __add__(self, other) = "generic add"
+
+# unions with classes and other unions as variants (whose with: blocks take precedence over the with: blocks of the
+#  unions they're in, and over the classes that class variants list, while the bodies of the variants themselves
+#  take precedence over all of them)
+class DescribeMixin:
+    def describe(self) -> str = "mixin"
+    def mixin_only(self) -> str = "mixin only"
+
+union ArithExpr:
+    """An arithmetic expression."""
+    data ArithLit(n: int)
+    union ArithOp:
+        """An arithmetic operation."""
+        data ArithAdd(l: ArithExpr, r: ArithExpr)
+        data ArithMul(l: ArithExpr, r: ArithExpr):
+            def symbol(self) -> str = "*"
+
+        with:
+            def symbol(self) -> str = "+"
+            def describe(self) -> str = "op " + self.symbol()
+    class ArithVar(DescribeMixin):
+        """A variable."""
+        __match_args__ = ("name",)
+        def __init__(self, name: str) -> None:
+            self.name = name
+        def __eq__(self, other) = isinstance(other, ArithVar) and self.name == other.name
+        def __hash__(self) = hash(self.name)
+    @ident
+    class ArithHole
+
+    with:
+        def describe(self) -> str = "expr"
+        def symbol(self) -> str = ""
+
+def arith_eval(e: ArithExpr, env: typing.Dict[str, int]) -> int = match e:
+    case ArithLit(n): n
+    case ArithAdd(l, r): arith_eval(l, env) + arith_eval(r, env)
+    case ArithMul(l, r): arith_eval(l, env) * arith_eval(r, env)
+    case ArithVar(name): env[name]
+    case ArithHole(): 0
+
+# (a pattern for a union in a union matches all of its variants)
+def arith_kind(e: ArithExpr) -> str = match e:
+    case ArithLit(_): "lit"
+    case ArithOp(): "op " + e.symbol()
+    case ArithVar(_) | ArithHole(): "other"
+
+# generic unions with class variants
+union Stack[T]:
+    data Push(top: T, rest: Stack[T])
+    class Bottom
+
+def stack_list(s: Stack[int]) -> typing.List[int] = match s:
+    case Push(x, rest): [x] + stack_list(rest)
+    case Bottom(): []
 
 
 # data types with sequence methods of their own, which are what they are as sequences, while everything that's about
@@ -2693,15 +2756,16 @@ data UncheckedUnrelated([a, b]):
 match def unrelated_fields(Unrelated(x, y)) = (x, y)
 addpattern def unrelated_fields(Unrelated(x, y, z)) = (x, y, z)
 
-case data Corners:
+union Corners:
     @derive_data_methods
-    case CornerSquare(side)
+    data CornerSquare(side)
     @derive_data_methods
-    case CornerRect(width, height)
+    data CornerRect(width, height)
 
-    def __iter__(self) = iter(["corner"] * 4)
-    def __getitem__(self, i) = ["corner"] * 4 |> .[i]
-    def __len__(self) -> int = 4
+    with:
+        def __iter__(self) = iter(["corner"] * 4)
+        def __getitem__(self, i) = ["corner"] * 4 |> .[i]
+        def __len__(self) -> int = 4
 
 # data types with ordering comparisons of their own define all four, since the rest would still compare their fields
 data Reversed(n):
@@ -2738,24 +2802,26 @@ data Span(lo, hi):
     def __getitem__(self, i) = range(self.lo, self.hi)[i]
     def __len__(self) -> int = max(self.hi - self.lo, 0)
 
-# (including for case data variants, from the shared statements of their case data)
-case data Card:
+# (including for union variants, from the with: blocks of their unions)
+union Card:
     @derive_data_methods
-    case NumCard(n)
+    data NumCard(n)
     @derive_data_methods
-    case FaceCard(name)
+    data FaceCard(name)
 
-    def rank(self) = self.n if isinstance(self, NumCard) else {"J": 11, "Q": 12, "K": 13}[self.name]
-    def __lt__(self, other) = self.rank() < other.rank()
+    with:
+        def rank(self) = self.n if isinstance(self, NumCard) else {"J": 11, "Q": 12, "K": 13}[self.name]
+        def __lt__(self, other) = self.rank() < other.rank()
 
-case data Run:
+union Run:
     @derive_data_methods
-    case Up(n)
+    data Up(n)
     @derive_data_methods
-    case Down(n)
+    data Down(n)
 
-    def __getitem__(self, i) = (range(self.n) if isinstance(self, Up) else range(self.n)[::-1])[i]
-    def __len__(self) -> int = self.n
+    with:
+        def __getitem__(self, i) = (range(self.n) if isinstance(self, Up) else range(self.n)[::-1])[i]
+        def __len__(self) -> int = self.n
 
 # (which raises a TypeError for data types whose __getitem__ or __len__ would still come from their fields)
 data OnlyIter(xs):

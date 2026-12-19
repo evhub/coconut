@@ -104,12 +104,19 @@ import os.path
 from collections import defaultdict, OrderedDict
 data Point(x: int, y: int):
     def __add__(self, other) = Point(self.x + other.x, self.y + other.y)
-case data Shape:
-    case Circle(r: float)
-    case Square(side: float)
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
+    union Polygon:
+        data Rect(w: float, h: float)
+        class Irregular
+    with:
+        def name(self) -> str = type(self).__name__
 def area(s: Shape) -> float = match s:
     case Circle(r): 3.14 * r ** 2
     case Square(side): side ** 2
+    case Rect(w, h): w * h
+    case Irregular(): 0.0
 operator <+>
 def (<+>)(a, b) = a + b
 match def fact(0) = 1
@@ -235,7 +242,7 @@ class TestHeader(unittest.TestCase):
         assert GenericData(1, 2).y == 2
         assert issubclass(GenericSubclass, GenericClass)
 
-        # generic classes can be subscripted, as the variants of a generic case data type do with their base class
+        # generic classes can be subscripted, as the variants of a generic union do with their base class
         class Variant(collections.namedtuple("Variant", "x"), GenericClass["T", "U"], object):
             __slots__ = ()
         assert isinstance(Variant(1), GenericClass)

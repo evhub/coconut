@@ -1371,6 +1371,13 @@ def primary_test_1_part_4() -> bool:
     operator = ->_
     assert operator(1) == 1
     operator()  # type: ignore
+    # union is only a keyword before the name of a union at the start of a statement, so it's a name everywhere else
+    union = {1} | {2}
+    assert union == {1, 2} and \union is union and {1}.union({3}) == {1, 3} and ((union=0) -> union + 1)() == 1
+    class Sets:
+        union = "attr"
+        def unite(self, *union) = union
+    assert Sets.union == "attr" and Sets().unite(1, 2) == (1, 2)
     assert isinstance((), tuple)
     assert [1,2;;3,4;;;5,6;;7,8] |> multi_enumerate |> list == [((0, 0, 0), 1), ((0, 0, 1), 2), ((0, 1, 0), 3), ((0, 1, 1), 4), ((1, 0, 0), 5), ((1, 0, 1), 6), ((1, 1, 0), 7), ((1, 1, 1), 8)]
     assert [1,2;;3,4;;;5,6;;7,8] |> multi_enumerate |> .[1:3] |> list == [((0, 0, 1), 2), ((0, 1, 0), 3)]

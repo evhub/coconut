@@ -1230,7 +1230,7 @@ def suite_test_part_4() -> bool:
         assert process_map(list .. .$[:2] .. loop, ([1], [2]))$[:2] |> tuple == ([1, 1], [2, 2])
         assert all(r == 4 for r in process_map(call$(?, [7,1,4,5]), [maxdiff1, maxdiff2, maxdiff3]))
 
-    # case data
+    # unions
     assert shape_area(Circle(1)) == 3 and shape_area(Square(2)) == 4 and shape_area(Rect(2, 3)) == 6
     assert shape_sides(Circle(1)) == 0 and shape_sides(Rect(1, 2)) == 4
     assert Rect(2, 2).is_square() and not Rect(1, 2).is_square()
@@ -1261,16 +1261,16 @@ def suite_test_part_4() -> bool:
     assert shape_kind(Rect(1, 2)) == "polygon" == shape_kind(Square(1), True)
     assert ShapeNamer().name(Rect(1, 2)) == "rect"
     assert pickle_round_trip(BinNode(BinLeaf(1), BinLeaf(2))) == BinNode(BinLeaf(1), BinLeaf(2))
-    assert case_data_log == [
+    assert union_log == [
         ("inner", "Tagged", 0),
         ("outer", "Tagged", 0),
         ("variant", "Tag", 0),
         ("in class", "Held", 0),
         ("in class variant 2", "HeldNothing", 0),
         ("in class variant", "HeldNothing", 0),
-        ("shared methods", "CaseGenericOps", 0),
+        ("shared methods", "UnionGenericOps", 0),
     ]
-    # (below Python 3.12, type checkers see a generic case data type as a plain Union of its cases, which has no __name__)
+    # (below Python 3.12, type checkers see a generic union as a plain Union of its variants, which has no __name__)
     assert Tagged.__name__ == "Tagged" and Tagged.__doc__ == "A possibly tagged value."  # type: ignore
     assert Tag `issubclass` Tagged and Untagged `issubclass` Tagged  # type: ignore
     if sys.version_info >= (3, 7):  # (before 3.7, typing makes Tagged[T] a subclass of Tagged of its own, which the variants subclass)
@@ -1278,15 +1278,15 @@ def suite_test_part_4() -> bool:
     assert Tag("a", 1) `isinstance` Tagged and Untagged(1) `isinstance` Tagged  # type: ignore
     assert Tag("a", 1).describe() == "tag" and Untagged(1).describe() == "untagged" and Untagged(1).get() == 1
     assert tagged_value(Tag("a", 1)) == 1 == tagged_value(Untagged(1))
-    assert CaseDataHolder.HeldInt(1) `isinstance` CaseDataHolder.Held and CaseDataHolder.HeldNothing() `isinstance` CaseDataHolder.Held
+    assert UnionHolder.HeldInt(1) `isinstance` UnionHolder.Held and UnionHolder.HeldNothing() `isinstance` UnionHolder.Held
     assert outcome_success(1) == Success(1) and outcome_failure("a") == Failure("a")
     assert labeled(1) == Labeled(1, "") and bag_of_two(1) == Bag(1, 1) and bag_of_two(1).items == (1, 1)
-    assert GenericCaseDataHolder.right(1) == GenericCaseDataHolder.Right(1)
+    assert GenericUnionHolder.right(1) == GenericUnionHolder.Right(1)
     assert value_kind(1) == "int" and value_kind("a") == "str"
     assert value_kind_(1) == "int" and value_kind_("a") == "str" and value_kind_(b"a") == "bytes"
-    assert len(CaseDataHolder.registry) == 1 and RegisteredInt(1) `isinstance` CaseDataHolder.registry[0]
-    assert RegisteredInt(1) `isinstance` Registered and RegisteredNothing() `isinstance` CaseDataHolder
-    # (the methods in the shared statements of a case data replace the ones that its variants would otherwise have)
+    assert len(UnionHolder.registry) == 1 and RegisteredInt(1) `isinstance` UnionHolder.registry[0]
+    assert RegisteredInt(1) `isinstance` Registered and RegisteredNothing() `isinstance` UnionHolder
+    # (the methods in the with: block of a union replace the ones that its variants would otherwise have)
     assert OpsLit(1) + OpsLit(2) == ("add", OpsLit(1), OpsLit(2)) and OpsNeg(OpsLit(1)) * 2 == ("mul", OpsNeg(OpsLit(1)), 2)
     assert 2 * OpsLit(1) == ("rmul", 2, OpsLit(1)) and (OpsOwn(1) + 2)[0] == "add"
     assert OpsLit(1) == OpsLit(2) and not (OpsLit(1) != OpsLit(2)) and OpsLit(1) != OpsOwn(1) and OpsOwn(1) != OpsOwn(1)
@@ -1305,7 +1305,7 @@ def suite_test_part_4() -> bool:
     assert repr(StarOnly(1, 2)) == "star" == repr(StarAfter(1, 2)) and StarAfter(1, 2, 3).xs == (2, 3)
     assert StarAfter(1, 2)._replace(a=3) == StarAfter(3, 2) and pickle_round_trip(StarOnly(1, 2)) == StarOnly(1, 2)
     assert repr(MixedOne(1)) == "MixedOne(x=1)" and len(MixedOne(1)) == 1 and MixedOne(1).mixin() == "mixin" and MixedOne(1).shared() == "shared" == MixedTwo(1).shared()
-    assert repr(MixedTwo(1)) == "own repr" and MixedTwo(1) `isinstance` ReprLenMixin and MixedTwo(1) `isinstance` CaseFromMixin
+    assert repr(MixedTwo(1)) == "own repr" and MixedTwo(1) `isinstance` ReprLenMixin and MixedTwo(1) `isinstance` UnionFromMixin
     assert list(GenOne(1)) == ["generic"] == list(GenNone()) and GenOne(1) + GenNone() == "generic add"
     # data types with sequence methods of their own are those sequences, but are still made of their fields
     st = SumTriple(1, 2)
@@ -1397,8 +1397,25 @@ def suite_test_part_4() -> bool:
     assert_raises(-> derive_data_methods(OnlyIter), TypeError, err_has=["can't derive __getitem__ or __len__ for data type 'OnlyIter'", "define __getitem__ and __len__ too"])
     assert_raises(-> derive_data_methods(OnlyGetitem), TypeError, err_has=["can't derive __len__ for data type 'OnlyGetitem'", "define __len__ too"])
     assert_raises(-> derive_data_methods(int), TypeError, err_has=["only works on data types", "functools.total_ordering", "collections.abc.Sequence"])
-    assert_raises(-> derive_data_methods(Shape), TypeError, err_has="put @derive_data_methods before each of its case lines instead")
-    assert CaseGenericOps.__doc__ == "Generic shared methods."
+    assert_raises(-> derive_data_methods(Shape), TypeError, err_has=["union 'Shape' as a whole", "put @derive_data_methods before each of its data variants instead"])
+    assert UnionGenericOps.__doc__ == "Generic shared methods."
+    # unions with classes and other unions as variants
+    arith = ArithAdd(ArithLit(2), ArithMul(ArithVar("x"), ArithHole()))
+    assert arith_eval(arith, {"x": 3}) == 2 and arith_eval(ArithMul(ArithLit(2), ArithVar("x")), {"x": 3}) == 6
+    assert arith_kind(arith) == "op +" and arith_kind(ArithMul(ArithLit(1), ArithLit(2))) == "op *" and arith_kind(ArithLit(1)) == "lit" and arith_kind(ArithHole()) == "other"
+    assert ArithLit(1).describe() == "expr" == ArithVar("x").describe() == ArithHole().describe()
+    assert ArithAdd(ArithLit(1), ArithLit(2)).describe() == "op +" and ArithMul(ArithLit(1), ArithLit(2)).describe() == "op *"
+    assert ArithVar("x").mixin_only() == "mixin only" and ArithVar("x").symbol() == "" == ArithLit(1).symbol()
+    assert arith `isinstance` ArithOp and arith `isinstance` ArithExpr and not (ArithLit(1) `isinstance` ArithOp) and ArithVar("x") `isinstance` ArithExpr
+    assert ArithVar("x") `isinstance` DescribeMixin and ArithHole() `isinstance` ArithExpr and ArithAdd `issubclass` ArithOp
+    assert ArithAdd.__bases__[0].__name__ == "ArithOp" and ArithAdd.__bases__[0].__doc__ == "An arithmetic operation." and ArithVar.__doc__ == "A variable."
+    assert ArithLit.__bases__[0].__name__ == "ArithExpr" == ArithHole.__bases__[0].__name__ and ArithAdd.__bases__[0].__bases__[0] is ArithLit.__bases__[0]
+    arith_vars = ArithAdd(ArithLit(2), ArithMul(ArithVar("x"), ArithLit(3)))
+    assert pickle_round_trip(arith_vars) == arith_vars and copy.copy(arith_vars) == arith_vars and copy.deepcopy(arith_vars) == arith_vars
+    assert copy.copy(arith) == arith and pickle_round_trip(ArithHole()) `isinstance` ArithHole and copy.deepcopy(ArithHole()) `isinstance` ArithHole
+    assert ArithLit(1)._replace(n=2) == ArithLit(2) and repr(ArithLit(1)) == "ArithLit(n=1)" and ArithLit(1) |> fmap$(.+1) == ArithLit(2)
+    assert stack_list(Push(1, Push(2, Bottom()))) == [1, 2] and Bottom() `isinstance` Stack  # type: ignore
+    assert pickle_round_trip(Push(1, Bottom())).top == 1
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6

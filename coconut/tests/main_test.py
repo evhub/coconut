@@ -464,13 +464,20 @@ def check_tutorial(tutorial):
 exhaustiveness_snip = """
 from typing import assert_never
 
-case data Shape:
-    case Circle(r: float)
-    case Square(side: float)
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
 
-case data Tree:
-    case Leaf(value: int)
-    case Node(left: Tree, right: Tree)
+union Tree:
+    data Leaf(value: int)
+    data Node(left: Tree, right: Tree)
+
+union Expr:
+    data Num(n: int)
+    union Op:
+        data Add(l: Expr, r: Expr)
+        data Neg(e: Expr)
+    class Hole
 
 def shape_missing(shape: Shape) -> None:
     match shape:  # ERR
@@ -511,6 +518,37 @@ def tree_complete(t: Tree) -> None:
             pass
         case Node(Node(_, _), _):
             pass
+
+# (a nested union's pattern handles all of its variants)
+def expr_missing(e: Expr) -> None:
+    match e:  # ERR
+        case Num(_):
+            pass
+        case Add(_, _):
+            pass
+        case Hole():
+            pass
+
+def expr_complete(e: Expr) -> None:
+    match e:
+        case Num(_):
+            pass
+        case Op():
+            pass
+        case Hole():
+            pass
+
+def expr_missing_class_variant(e: Expr) -> None:
+    match e:  # ERR
+        case Num(_) | Add(_, _) | Neg(_):
+            pass
+
+def op_complete(o: Op) -> int = match o:
+    case Add(_, _): 1
+    case Neg(_): 2
+
+def op_missing(o: Op) -> int = match o:  # ERR
+    case Add(_, _): 1
 
 def int_partial(x: int | str) -> None:
     match x:  # PURE
@@ -556,6 +594,11 @@ case def area_complete:
 case def area_ignored:  # type: ignore
     type(shape: Shape) -> float
     case(Circle(r)) = r
+
+case def eval_missing:  # ERR
+    type(e: Expr) -> int
+    case(Num(n)) = n
+    case(Op()) = 0
 
 case def int_missing:  # PURE
     type(x: int) -> int
@@ -737,9 +780,9 @@ match data MRest(int(x), *rest)
 match data MLeaf(int(v))
 match data MTree(l `isinstance` MLeaf, v)
 
-case data Shape:
-    case Circle(r: float)
-    case Square(s: float)
+union Shape:
+    data Circle(r: float)
+    data Square(s: float)
 
 def area(shape: Shape) -> float = match shape:
     case Circle(r): 3 * r * r
@@ -867,9 +910,9 @@ def first_x_and_rest(pts: List[Pt]) -> Tuple[str, List[str]]:
 
 # (type checkers' errors about these should be in terms of the Coconut code)
 type_checker_messages_snip = '''
-case data Shape:
-    case Circle(r: float)
-    case Square(s: float)
+union Shape:
+    data Circle(r: float)
+    data Square(s: float)
 
 def add(x: int, y: int) -> int = x + y
 case def area:
@@ -1004,24 +1047,25 @@ w: str = Gen[int]().get(1)  # ERR
 generic_data_snip = '''
 import typing
 data Pair[A, B](x: A, y: B)
-case data Maybe[A]:
-    case Nothing()
-    case Just(x: A)
-case data Either[A, B]:
-    case Left(a: A)
-    case Right(b: B)
-    def is_left(self) -> bool = self `isinstance` Left
-case data Num[N <: int]:
-    case Zero()
-    case Some(n: N, label: str)
+union Maybe[A]:
+    data Nothing()
+    data Just(x: A)
+union Either[A, B]:
+    data Left(a: A)
+    data Right(b: B)
+    with:
+        def is_left(self) -> bool = self `isinstance` Left
+union Num[N <: int]:
+    data Zero()
+    data Some(n: N, label: str)
 data WithDefault[A](x: A, n: int = 0):
     def get(self) -> A = self.x
 data Starred[A](first: int, *rest: A)
 data Partly[A](x: A, untyped)
 data Odd[T](cls: T, count: int, index: str)
-case data Tree[A]:
-    case Leaf(value: A)
-    case Node(left: Tree[A], right: Tree[A])
+union Tree[A]:
+    data Leaf(value: A)
+    data Node(left: Tree[A], right: Tree[A])
 def tree_sum(t: Tree[int]) -> int:
     match t:
         case Leaf(v):
@@ -1235,11 +1279,12 @@ class Outer:
     class Item:
         pass
     def item[T <: Item](self, x: T) -> T = x
-case data C[V]:
-    case S(v: V):
+union C[V]:
+    data S(v: V):
         def get_s[W](self, w: W) -> W = typing.cast(W, w)
-    case N()
-    def get_c[W](self, w: W) -> W = typing.cast(W, w)
+    data N()
+    with:
+        def get_c[W](self, w: W) -> W = typing.cast(W, w)
 def outer() -> None:
     class Local:
         def get[B](self, x: B) -> typing.List[B]:
@@ -2350,7 +2395,7 @@ class TestShell(unittest.TestCase):
                     if pyright:
                         type_checking_args = ["--pyright"]
                         # (Pyright reports other issues with the compiled pattern-matching code, so only look at ours)
-                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error: not every (?:case data variant|possible value) is handled"
+                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error: not every (?:union variant|possible value) is handled"
                     else:
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         type_checking_args = ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")]
@@ -2579,7 +2624,7 @@ class TestShell(unittest.TestCase):
                     # type checkers' errors talk about the Coconut code, not what it compiles to
                     #  (and MyPy shows the Coconut source line, not the compiled line)
                     for expected in (
-                        "messages_test.coco:7: error: not every case data variant is handled (unhandled: Square)",
+                        "messages_test.coco:7: error: not every union variant is handled (unhandled: Square)",
                         "(. + int)",
                         "(a: int, b: str)",
                         "partial[int]",

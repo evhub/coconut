@@ -52,9 +52,9 @@ data Vec(*xs)
 data Positive(n):
     def is_positive(self) = self.n > 0
 
-case data Shape:
-    case Circle(r)
-    case Square(s)
+union Shape:
+    data Circle(r)
+    data Square(s)
 
 import typing
 

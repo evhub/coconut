@@ -5,9 +5,9 @@ from .util import assert_raises
 
 data Point(x, y)
 
-case data Shape:
-    case Circle(r)
-    case Square(side)
+union Shape:
+    data Circle(r)
+    data Square(side)
 
 
 def side_of(shape: Shape) -> int:
