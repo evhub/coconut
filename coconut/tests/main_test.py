@@ -3200,6 +3200,25 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(pkg_dir)
 
+    def test_type_checker_arg_conflicts(self):
+        src_dir = tempfile.mkdtemp()
+        try:
+            src = os.path.join(src_dir, "conflict.coco")
+            with univ_open(src, "w") as src_file:
+                src_file.write("x = 1\n")
+            # (a bare --mypy, which takes the rest of the arguments, is checked as well as one with MyPy arguments)
+            for type_checker_args, flag in ((["--pyright"], "--pyright"), (["--mypy"], "--mypy"), (["--mypy", "--strict"], "--mypy")):
+                call_coconut(
+                    [src, "--no-write"] + type_checker_args,
+                    assert_output="cannot compile with --no-write when using " + flag,
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    check_type_errors=False,
+                    expect_retcode=1,
+                )
+        finally:
+            shutil.rmtree(src_dir)
+
     def test_separately_compiled_code(self):
         # a library and the code using it are compiled separately, with different options, so that each has its own
         #  copy of Coconut's built-ins, as happens when they're compiled by different versions of Coconut

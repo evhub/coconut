@@ -394,7 +394,8 @@ class Command(object):
                     serve_mcp()
                 return
 
-            type_checking_arg = "--mypy" if args.mypy else "--pyright" if args.pyright else None
+            # (args.mypy is [] for a bare --mypy, which takes the rest of the arguments)
+            type_checking_arg = "mypy" if args.mypy is not None else "pyright" if args.pyright else None
 
             # validate args and show warnings
             if args.stack_size and args.stack_size % 4 != 0:
@@ -405,6 +406,8 @@ class Command(object):
                 logger.warn("extraneous --run argument passed; --interact implies --run")
             if args.package and type_checking_arg:
                 logger.warn("extraneous --package argument passed; --{type_checking_arg} implies --package".format(type_checking_arg=type_checking_arg))
+            if args.standalone and type_checking_arg:
+                logger.warn("ignoring --standalone argument; --{type_checking_arg} implies --package".format(type_checking_arg=type_checking_arg))
 
             # validate args and raise errors
             if args.line_numbers and args.no_line_numbers:
@@ -413,8 +416,6 @@ class Command(object):
                 raise CoconutException("cannot --site-install and --site-uninstall simultaneously")
             if args.standalone and args.package:
                 raise CoconutException("cannot compile as both --package and --standalone")
-            if args.standalone and type_checking_arg:
-                raise CoconutException("cannot compile as both --package (implied by --{type_checking_arg}) and --standalone".format(type_checking_arg=type_checking_arg))
             if args.no_write and type_checking_arg:
                 raise CoconutException("cannot compile with --no-write when using --{type_checking_arg}".format(type_checking_arg=type_checking_arg))
             if args.module is not None:
