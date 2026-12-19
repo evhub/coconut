@@ -120,14 +120,13 @@ def document_symbols(doc, line_mapper=None):
             "children": [],
         }
 
-    def base_name(node):
-        """Get the name of the first base class of a class, if it's a name (or a subscript of one)."""
-        if not node.bases:
-            return None
-        base = node.bases[0]
-        if isinstance(base, ast.Subscript):
-            base = base.value
-        return base.id if isinstance(base, ast.Name) else None
+    def base_names(node):
+        """Get the names of the base classes of a class that are names (or subscripts of them)."""
+        for base in node.bases:
+            if isinstance(base, ast.Subscript):
+                base = base.value
+            if isinstance(base, ast.Name):
+                yield base.id
 
     def finish_union(sym):
         """Put the children of a union in order, and extend it to cover them (as a union in it does its own)."""
@@ -182,7 +181,9 @@ def document_symbols(doc, line_mapper=None):
                         sym["detail"] = "union"
                         unions[node.name] = sym
                         union_names.add(sym["name"])
-                    parent_union = unions.get(base_name(node))
+                    # (a variant's first base class is its union, except with older versions of Coconut, such as 3.3.1,
+                    #  where a case data variant's namedtuple comes first)
+                    parent_union = next((unions[name] for name in base_names(node) if name in unions), None)
                     if parent_union is not None:
                         parent_union["children"].append(sym)
                         continue
