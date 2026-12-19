@@ -138,6 +138,14 @@ def suite_test() -> bool:
     test_factorial(factorial5)
     test_factorial(factorial6)
     test_factorial(factorial7)
+    assert factorial6(3, 2) == 12 == factorial7(3, acc=2)
+    assert pick_sign(-1, "neg", "pos") == "neg"
+    assert pick_sign(1, "neg", "pos") == "pos"
+    assert clamp_index(-5, [1, 2]) == -1
+    assert clamp_index(-5, [1, 2], 7) == 7
+    assert clamp_index(5, [1, 2, 3]) == 2
+    assert clamp_index(1, []) == 0
+    assert clamp_index(5, [1], fallback=7) == 5
     test_factorial(fact, test_none=False)
     test_factorial(fact_, test_none=False)
     test_factorial(factorial, test_none=False)

@@ -766,6 +766,16 @@ duplicate data field 'x' (line 1)
         ("case def f:\n    case(0) => 1", "use '=' instead of '=>' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(0) -> 1\n    case(n) = n", "use '=' instead of '->' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(0) -> int = 1", "a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def') (line 2)"),
+        # (a guard goes after the last argument, since it applies to the whole case, rather than next to the argument it's about)
+        ("case def f:\n    case(n if n < 0, io) = n\n    case(n, io) = io", "a guard ('if <cond>') applies to the whole case, so it goes after the last argument (as in 'case(n, io if n < 0)') (line 2)"),
+        ("case def f:\n    case(n if n < 0, io if io) = n", "a guard ('if <cond>') applies to the whole case, so it goes after the last argument (line 2)"),
+        ("case def f:\n    case(n if n < 0,\n        io) = n", "a guard ('if <cond>') applies to the whole case, so it goes after the last argument (line 2)"),
+        ("match def f(n if n < 0, io) = n", "a guard ('if <cond>') applies to the whole function, so it goes after the last argument (as in 'match def f(n, io if n < 0)')"),
+        ("def f([x] + xs if x > 0, *rest) = x", "a guard ('if <cond>') applies to the whole function, so it goes after the last argument (as in 'def f([x] + xs, *rest if x > 0)')"),
+        ("match data Pos(x if x > 0, y)", "a guard ('if <cond>') applies to the whole data type, so it goes after the last field (as in 'match data Pos(x, y if x > 0)')"),
+        #  (but a conditional expression in a default can be what's missing its 'else')
+        ("case def f:\n    case(n, x=a if c, y) = n", "expected 'else' in conditional expression ('a if cond else b') (line 2)"),
+        ("def f(n, x=a if c, y) = n", "expected 'else' in conditional expression ('a if cond else b')"),
         ("def int add(x, y):\n    return x + y", "a function's return type goes after its parameters (as in 'def add(...) -> int:'), not before its name"),
         ("def void main():\n    pass", "a function's return type goes after its parameters (as in 'def main(...) -> None:'), not before its name"),
         ("def List[int] f(x) = x", "a function's return type goes after its parameters (as in 'def f(...) -> List[int]:'), not before its name"),
@@ -1180,6 +1190,11 @@ duplicate data field 'x' (line 1)
         ("f = (g ..>)", "expected an expression after '..>' (for an operator section, use '(g ..> .)')", ("(g ..>)", "(g ..> .)")),
         ("x = [a] + rest = [1, 2]", "use an 'and' pattern, as in 'x and [a] + rest = ...')", ("x = [a] + rest", "x and [a] + rest")),
         ("[a] + rest = x = y = [1, 2]", "use an 'and' pattern, as in '[a] + rest and x and y = ...')", ("[a] + rest = x = y", "[a] + rest and x and y")),
+        #  (as do guards in the middle of the arguments of a pattern-matching function or a 'case def' case)
+        ("case def f:\n    case(n if n < 0, io) = n\n    case(n, io) = io", "(as in 'case(n, io if n < 0)')", ("(n if n < 0, io)", "(n, io if n < 0)")),
+        ("addpattern def f(n if n < 0, io, ) = n", "(as in 'addpattern def f(n, io if n < 0)')", ("(n if n < 0, io, )", "(n, io if n < 0)")),
+        ("f = def (n if n < 0, io) => n", "(as in 'def (n, io if n < 0)')", ("(n if n < 0, io)", "(n, io if n < 0)")),
+        ("case def f:\n    case(n if n < 0, ) = n", "(as in 'case(n if n < 0)')", ("(n if n < 0, )", "(n if n < 0)")),
         ("f = (g <*?..)", "expected an expression after '<*?..' (for an operator section, use '(g <*?.. .)')", ("(g <*?..)", "(g <*?.. .)")),
         ("f = (xs ::)", "expected an expression after '::' (for an operator section, use '(xs :: .)')", ("(xs ::)", "(xs :: .)")),
         ("f = (x and)", "expected an expression after 'and' (for an operator section, use '(x and .)')", ("(x and)", "(x and .)")),
@@ -1978,6 +1993,8 @@ line 6''')
     assert error_span("union Q:\n    data A(x)\n    with:\n        y = 1\n        __union_variants__ = (A,)\n") == (5, "__union_variants__")
     assert error_span("union Q:\n    class A:\n        @property\n        def __union_variants__(self) = ()\n") == (4, "__union_variants__")
     assert error_span("case def f:\n    type(x: int) -> int\n") == (1, "def f")
+    assert error_span("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ)\n") == (2, "int")
+    assert error_span("case def g:\n    type(\n        n: int,\n        f: object = (x=1) => x,  # comment\n    ) -> object\n    case(n, f=1) = (n, f)\n") == (4, "(x=1) => x")
     assert error_span("_coconut_y = 1\n") == (1, "_coconut_y")
     with collect_warnings() as collected:
         parse("from os import *  # comment\n\n\n# comment\nx = 1\n")
@@ -2583,6 +2600,24 @@ line 6''')
     ):
         assert_raises(-> parse(unparseable_code), CoconutParseError, err_has="unknown operator '+*'")
     assert_raises(-> parse("x = 'a' 'b' + y? +* 2\n"), CoconutSyntaxError, err_has="None-coalescing '?' must have something after it")
+    # a default in a case def's type(...) signature is only seen by type checkers, so it never applies (and so it's an
+    #  error under --strict, unless it's '...')
+    type_default_msg = "defaults in 'type(...)' signatures are only seen by type checkers, so this one never applies (use '= ...' in the signature, and give the actual default in the 'case(...)' patterns, as in 'case(..., typ=int)') (add '# NOQA' to suppress)"
+    assert_raises(-> parse("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ)\n"), CoconutStyleError, err_has=type_default_msg)
+    assert_raises(-> parse("case def g:\n    type(n: int, *, typ: object = None) -> object\n    case(n, *, typ=None) = (n, typ)\n"), CoconutStyleError, err_has="as in 'case(..., typ=None)'")
+    assert_raises(-> parse("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ) +* 2\n"), CoconutParseError, err_has="unknown operator '+*'")
+    assert parse("case def g:\n    type(n: int, typ: object = int) -> object  # NOQA\n    case(n, typ=int) = (n, typ)\n")
+    #  (while '...' there is how to write it, which type checkers accept as the default of a parameter of any type in a
+    #  function that does nothing else, which is what such a signature compiles to)
+    ellipsis_default_code = "case def g:\n    type(n: int, typ: type = ..., f: object = ((x=1) => x)) -> object\n    case(n, typ=int, f=1) = typ(n)\n"
+    with collect_warnings() as collected:
+        ellipsis_default_compiled = parse(ellipsis_default_code.replace("f: object = ((x=1) => x)", "f: object = ..."), "lenient")
+    assert not collected, collected
+    assert "    def g(n: int, typ: type=..., f: object=...) -> object:\n\n        ...\n" in ellipsis_default_compiled, ellipsis_default_compiled
+    #  (but the defaults of a lambda in a signature aren't the signature's)
+    assert_raises(-> parse(ellipsis_default_code), CoconutStyleError, err_has="as in 'case(..., f=((x=1) => x))'")
+    #  (and signatures without such a default compile as they did)
+    assert "    def g(n: int) -> object:\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\n" in parse("case def g:\n    type(n: int) -> object\n    case(n) = n\n", "lenient")
     # nonlocal requires target="3" since it's Python 3 only
     setup(line_numbers=False, strict=True, pure=True, target="3")
     assert_raises(-> parse(d"""
@@ -2635,6 +2670,10 @@ line 6''')
     # typed case defs on targets without annotations need type comments for their exhaustiveness checks too
     case_def_27 = parse("case def f:\n    type(x: int, y: str) -> int\n    case(int(n), _) = n\n", "lenient")
     assert "match_must_handle_union" in case_def_27 and "# type: (...) -> None" in case_def_27 and "-> None:" not in case_def_27
+    # (and a '...' default in a type(...) signature is cast to Any, since type checkers only accept a literal '...' as the
+    #  default of a parameter of any type, which '...' isn't below Python 3)
+    ellipsis_default_27 = parse("case def g:\n    type(n: int, typ: type = ...) -> object\n    case(n, typ=int) = typ(n)\n", "lenient")
+    assert "typ=_coconut.typing.cast(_coconut.typing.Any, _coconut.Ellipsis)  # type: type" in ellipsis_default_27, ellipsis_default_27
     assert "a[_coconut.tuple(_coconut.itertools.chain((x,), y))]" in parse("a[x, *y]")
     assert parse("from io import BytesIO", mode="lenient") == "from io import BytesIO"
     assert_raises(-> parse("def f(*, x=None) = x"), CoconutTargetError, err_has="\n        ^")
@@ -4113,6 +4152,11 @@ def f[T](x):
         parse("xs = ys = [1]\nzs = xs ++ ys\n")
     assert "found '++', which is '+' followed by unary '+'" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("++", "+"), collected
+    # (a default in a case def's type(...) signature, which only type checkers see, warns, pointing at the default)
+    with collect_warnings() as collected:
+        parse("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ)\n")
+    assert len(collected) == 1 and "defaults in 'type(...)' signatures are only seen by type checkers, so this one never applies (use '= ...' in the signature, and give the actual default in the 'case(...)' patterns, as in 'case(..., typ=int)')" in collected[0].bare_message, collected
+    assert collected[0].suggestion is None, collected
     with collect_warnings() as collected:
         parse("xs = [1]\nys = [x * 2 | x <- xs]  # NOQA\nzs = [x for x in xs if x <- xs[0]]\n")
     assert len(collected) == 1 and "found '<-', which is '<' followed by unary '-', as in 'x < -xs' (to loop over 'xs', use 'for x in xs'" in collected[0].bare_message, collected

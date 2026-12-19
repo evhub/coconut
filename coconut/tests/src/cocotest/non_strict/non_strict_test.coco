@@ -147,6 +147,18 @@ def non_strict_test() -> bool:
                 neg = y < 0
                 "negative" if neg else "positive"
     assert old_match_expr_block(0) == "zero" and old_match_expr_block(-1) == "negative" and old_match_expr_block(1) == "positive"
+    # (a default in a case def's type(...) signature, which only type checkers see, warns, and doesn't change what the
+    #  code does: the function still has no default)
+    case def type_sig_default:
+        type(n: int, typ: object = int) -> object
+        case(n, typ) = (n, typ)
+    assert type_sig_default(1, str) == (1, str)
+    try:
+        type_sig_default(1)
+    except MatchError:
+        pass
+    else:
+        assert False
     return True
 
 if __name__ == "__main__":

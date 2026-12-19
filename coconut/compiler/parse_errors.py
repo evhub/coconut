@@ -1783,6 +1783,75 @@ def annotated_pattern_param_message(original, endpoint):
     return (what + " can't have type annotations (" + advice + ")", open_index + 1 + colon_index, suggestion)
 
 
+# what comes before the '(' of the parameters of a function definition that can be a pattern-matching function (including
+#  a statement lambda), as in 'addpattern def f', or of the fields of a data type, which can be patterns too
+pattern_params_header_re = re.compile(
+    r"(?:^|[^\w.])((?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*def(?:[ \t]+[^\W\d][\w.]*)?(?:[ \t]*\[[^\[\]]*\])?"
+    + r"|(?:match[ \t]+)?data[ \t]+[^\W\d]\w*)[ \t]*\Z",
+    re.U,
+)
+
+
+def misplaced_guard_message(original, endpoint):
+    """Get the message (with where it should point and its suggestion) for a guard in the middle of the patterns of a
+    'case def' case or of the parameters of a pattern-matching function (or the fields of a 'match data'), as in
+    'case(n if n < 0, io) = n', or None. A guard applies to the whole case, and so goes after the last argument (where
+    it can use all of them), as in 'case(n, io if n < 0) = n'.
+
+    The parser stops at the ',' after the guard, where a conditional expression would have its 'else'. (With a default,
+    as in 'case(n, x=a if c, y)', that might be what's missing, so that keeps the conditional expression's message.)"""
+    after = original[endpoint:]
+    loc = endpoint + len(after) - len(after.lstrip(" \t\x0c"))
+    if not original.startswith(",", loc):
+        return None
+    open_index = unclosed_bracket(original, loc)
+    if open_index is None or original[open_index] != "(":
+        return None
+    line_start, _ = line_bounds(original, open_index)
+    before_params = strip_line(original[line_start:open_index])
+    if re.match(r"case[ \t]*\Z", before_params) and in_case_def(original, open_index):
+        header, what, item_kind = "case", "case", "argument"
+    else:
+        header_match = pattern_params_header_re.search(before_params)
+        if header_match is None:
+            return None
+        header = header_match.group(1)
+        what, item_kind = ("data type", "field") if re.match(r"(?:match[ \t]+)?data\b", header) else ("function", "argument")
+    # (the argument with the guard, which is the last one before the ',')
+    item_start = open_index + 1 + top_level_text(original[open_index + 1:loc]).rfind(",") + 1
+    top_item = top_level_text(original[item_start:loc])
+    if_match = re.search(r"(?:^|[^\w.])(if)\b", top_item, re.U)
+    if not if_match or re.search(r"[^\w.](?:else|for)\b", top_item[if_match.end(1):], re.U):
+        return None
+    pattern = original[item_start:item_start + if_match.start(1)].strip(" \t\x0c")
+    guard = original[item_start + if_match.end(1):loc].strip(" \t\x0c")
+    if not pattern or not guard or re.search(r"(?<![=!<>:])=(?!=)", top_level_text(pattern)):
+        return None
+    message = "a guard ('if <cond>') applies to the whole " + what + ", so it goes after the last " + item_kind
+    guard_loc = item_start + if_match.start(1)
+    # (showing where the guard goes, when the arguments are on one line and have no guard at the end already)
+    close_index = closing_bracket(original, loc + 1, len(original))
+    if close_index is None:
+        return (message, guard_loc)
+    params = original[open_index:close_index + 1]
+    # (the arguments after the guard, without any trailing ',', which, after the last argument, would come before the guard)
+    rest = original[loc + 1:close_index].strip(" \t\x0c").rstrip(",").rstrip(" \t\x0c")
+    if (
+        re.search(r"(?:^|[^\w.])if\b", top_level_text(rest), re.U)
+        or any(c in params + header for c in indent_chars + strwrapper + unwrapper + "\x0c\n")
+    ):
+        return (message, guard_loc)
+    item = original[item_start:loc]
+    fixed_params = (
+        original[open_index:item_start] + item[:len(item) - len(item.lstrip(" \t"))] + pattern
+        + (", " + rest if rest else "") + " if " + guard + ")"
+    )
+    # (a statement lambda's parameters come after a space, as in 'def (x) => x')
+    if header.endswith("def"):
+        header += " "
+    return (message + " (as in '" + header + fixed_params + "')", guard_loc, (params, fixed_params))
+
+
 def missing_assign_def_message(original, endpoint):
     """Get the message (with its suggestion) for an assignment or one-line function definition without 'def',
     as in 'f(x, /) = x', 'f(x: int) = x', or 'f(x) -> int: ...', or None. With '=', only parameters that can't be
@@ -2416,6 +2485,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # a type annotation on a parameter of a pattern-matching function, as in 'match def f(x: int) = x'
     message = annotated_pattern_param_message(original, endpoint)
+    if message is not None:
+        return message
+
+    # a guard in the middle of the arguments of a 'case def' case or a pattern-matching function, as in
+    #  'case(n if n < 0, io) = n', rather than after the last one
+    message = misplaced_guard_message(original, endpoint)
     if message is not None:
         return message
 

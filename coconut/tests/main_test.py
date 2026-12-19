@@ -846,6 +846,16 @@ def area(shape: Shape) -> float = match shape:
     case Circle(r) = 3 * r * r
     case Square(s) = s * s
 
+# (a '...' default in a case def's type(...) signature is fine for a parameter of any type)
+case def scale_by:
+    type(x: float, factor: float = ...) -> float
+    case(x, factor=2.0) = x * factor
+case def repeat_by:
+    type(x: int, times: int = ...) -> int
+    type(x: str, times: int = ...) -> str
+    case(int(x), times=2) = x * times
+    case(str(x), times=2) = x * times
+
 # returning from every case of an exhaustive match shouldn't need a return after
 #  it, and the names that patterns capture should get the types they match
 def exhaustive(x: int | str) -> int:
@@ -919,6 +929,8 @@ ml: MLeaf = MTree(MLeaf(1), 2).l
 ops: int = (-)(10, 3) + (//)(7, 2) + (&)(6, 3)
 cmp: bool = (<)(1, 2) and (==)(1, 2)
 div: float = (/)(1, 2)
+scaled: float = scale_by(1.0) + scale_by(1.0, 3.0)
+repeated: str = repeat_by("a") + repeat_by("b", 3) + str(repeat_by(1, times=2))
 wrong_field: str = MPoint(1, 2).x  # ERR
 wrong_div: int = (/)(1, 2)  # ERR
 wrong: str = Point(1, 2).x  # ERR

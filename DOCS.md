@@ -3698,7 +3698,7 @@ where `<arg>` is defined as
 ```coconut
 [*|**] <pattern> [= <default>]
 ```
-where `<name>` is the name of the function, `<cond>` is an optional additional check, `<body>` is the body of the function, `<pattern>` is defined by Coconut's [`match` statement](#match), `<default>` is the optional default if no argument is passed, and `<return_type>` is the optional return type annotation (note that argument type annotations are not supported for pattern-matching functions). The `match` keyword at the beginning is optional, but is sometimes necessary to disambiguate pattern-matching function definition from normal function definition, since Python function definition will always take precedence. Note that the `async` and `match` keywords can be in any order.
+where `<name>` is the name of the function, `<cond>` is an optional additional check (a guard, which applies to all of the arguments together, so it goes after the last one, as in `def f(n, xs if len(xs) > n)`, and can use the variables of any of them), `<body>` is the body of the function, `<pattern>` is defined by Coconut's [`match` statement](#match), `<default>` is the optional default if no argument is passed, and `<return_type>` is the optional return type annotation (note that argument type annotations are not supported for pattern-matching functions). The `match` keyword at the beginning is optional, but is sometimes necessary to disambiguate pattern-matching function definition from normal function definition, since Python function definition will always take precedence. Note that the `async` and `match` keywords can be in any order.
 
 If `<pattern>` has a variable name (via any variable binding that binds the entire pattern, e.g. `x` in `int(x)` or `[a, b] as x`), the resulting pattern-matching function will support keyword arguments using that variable name.
 
@@ -3738,7 +3738,7 @@ case def <name>:
         <body>
     ...
 ```
-where the patterns in each `case` are checked in sequence until a match is found and the body under that match is executed, or a [`MatchError`](#matcherror) is raised. Each `case(...)` statement is effectively treated as a separate pattern-matching function signature that is checked independently, as if they had each been defined separately and then combined with [`addpattern`](#addpattern), except that a `case def` compiles to a single function that checks each case in turn, which makes it several times faster to call than the equivalent series of `addpattern def` functions.
+where the patterns in each `case` are checked in sequence until a match is found and the body under that match is executed, or a [`MatchError`](#matcherror) is raised. A case's `if <cond>` guard applies to the whole case, so it goes after the last argument, and can use the variables of all of its arguments (as in `case(x, y if x <= y)`). Each `case(...)` statement is effectively treated as a separate pattern-matching function signature that is checked independently, as if they had each been defined separately and then combined with [`addpattern`](#addpattern), except that a `case def` compiles to a single function that checks each case in turn, which makes it several times faster to call than the equivalent series of `addpattern def` functions.
 
 Any individual body can also be defined with [assignment function syntax](#assignment-functions) such that
 ```
@@ -3762,7 +3762,15 @@ case def <name>[<type vars>]:
 ```
 which can be interspersed with the `case(...)` statements.
 
-Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for type checkers from each `type(...)` signature (that has only positional arguments), considering the cases that take the same number of arguments. For example, a `case def` with `type(shape: Shape) -> float` for a [`union`](#union) `Shape` must handle every variant of `Shape`, and in [`--pure`](#pure-mode) mode, a `case def` with `type(x: int | str) -> int` but only a `case(int(n))` case will produce a type error saying `str` is unhandled.
+Since `type(...)` signatures are only seen by type checkers, a default in one never applies when the function is called. So a parameter with a default is written `<arg>: <type> = ...` in its `type(...)` signature, and its actual default goes in the `case(...)` patterns, as in
+```coconut
+case def greet:
+    type(name: str, greeting: str = ...) -> str
+    case(name, greeting="Hello") = f"{greeting}, {name}!"
+```
+(Coconut shows a warning, or an error with [`--strict`](#strict-mode), for any other default in a `type(...)` signature.)
+
+Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for type checkers from each `type(...)` signature that has only positional arguments without defaults (so long as no case has defaults or star arguments either), considering the cases that take the same number of arguments. For example, a `case def` with `type(shape: Shape) -> float` for a [`union`](#union) `Shape` must handle every variant of `Shape`, and in [`--pure`](#pure-mode) mode, a `case def` with `type(x: int | str) -> int` but only a `case(int(n))` case will produce a type error saying `str` is unhandled.
 
 ##### Example
 

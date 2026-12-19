@@ -79,4 +79,9 @@ def py3_test() -> bool:
             return acc
         return kwd_only_sum_to(n - step, acc=acc + n)
     assert kwd_only_sum_to(10) == 55 == kwd_only_sum_to(10, step=1)
+    # (a keyword-only parameter's default goes in the case(...)s, since type(...) signatures are only seen by type checkers)
+    case def scaled:
+        type(x: int, *, scale: int = ...) -> int
+        case(x, *, scale=2) = x * scale
+    assert scaled(3) == 6 == scaled(2, scale=3)
     return True

@@ -1327,7 +1327,7 @@ class Compiler(Grammar, CompilerSettings):
         )
         cls.case_funcdef_type <<= manage(
             cls.case_funcdef_type_ref,
-            cls.method("case_funcdef_clause_manage"),
+            cls.method("case_funcdef_clause_manage", is_type=True),
             include_in_packrat_context=False,
         )
         cls.yield_from <<= attach(cls.yield_from_ref, cls.method("yield_from_handle"))
@@ -6194,6 +6194,9 @@ if TYPE_CHECKING:
     def param_default_handle(self, original, loc, tokens):
         """Process parameter defaults, checking for mutable defaults in --pure mode."""
         default, = tokens
+        type_sig_depths = self.current_parsing_context("case_def_type")
+        if type_sig_depths is not None and type_sig_depths == (len(self.parsing_context["func"]), len(self.parsing_context["expr_setnames"])):
+            return self.case_def_type_default(original, loc, default)
         if self.pure and self.mutable_default_regex.match(default):
             # (pointing at the default, which ends at the end of its brackets)
             default_loc = loc
@@ -6212,6 +6215,52 @@ if TYPE_CHECKING:
             )
             if err is not None:
                 return err
+        return default
+
+    def case_def_type_default(self, original, loc, default):
+        """Process the default of a parameter of a case def's type(...) signature, which only type checkers see, and so
+        should be '...', with the actual default in the case(...) patterns (applying it would make what only type
+        checkers see change what the code does)."""
+        if default == "=" + self.ellipsis_handle():
+            # (type checkers accept '...' as the default of a parameter of any type only in a function that does nothing
+            #  else, which is what a signature with it compiles to (see base_case_funcdef_handle), and only as a literal
+            #  '...', which isn't what it compiles to below Python 3, so there it's cast to Any instead)
+            if self.ellipsis_handle() != "...":
+                return "=" + self.any_type_ellipsis()
+            return default
+        default_loc = loc
+        while default_loc < len(original) and original[default_loc] in "= \t\f":
+            default_loc += 1
+        _, default_endpoint = split_at_top_level(original, (), start=default_loc, stop_at=",)")
+        # (the name of the parameter starts right after the '(' or ',' before it)
+        param_start = loc
+        depth = 0
+        while param_start > 0:
+            c = original[param_start - 1]
+            if c in ")]}":
+                depth += 1
+            elif c in "([{" and depth > 0:
+                depth -= 1
+            elif c in "([{," and depth == 0:
+                break
+            param_start -= 1
+        name_match = self.param_name_regex.match(original, param_start)
+        default_text = self.reformat(original[default_loc:default_endpoint].rstrip(), ignore_errors=True)
+        if name_match is None or not default_text or "\n" in default_text or len(default_text) > 40:
+            example = ""
+        else:
+            example = ", as in 'case(..., " + name_match.group(1) + "=" + default_text + ")'"
+        err = self.strict_err_or_warn(
+            "defaults in 'type(...)' signatures are only seen by type checkers, so this one never applies (use '= ...' in"
+            + " the signature, and give the actual default in the 'case(...)' patterns" + example + ")",
+            original,
+            default_loc,
+            noqa_able=True,
+            endpoint=default_endpoint,
+            raise_err_func=self.deferred_error,
+        )
+        if err is not None:
+            return err
         return default
 
     def bracket_end(self, original, loc):
@@ -9490,16 +9539,23 @@ if not {check_var}:
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
                 all_typed_params.append(typed_params)
+                # (type checkers only accept a '...' default for a parameter of any type in a function that does nothing
+                #  else; see case_def_type_default)
+                func_arg_tokens = self.split_params(typed_params) if "=..." in typed_params else None
+                if func_arg_tokens is not None and any(arg[1:] == ["=", "..."] for arg in func_arg_tokens):
+                    body = self.ellipsis_handle()
+                else:
+                    body = "return " + self.any_type_ellipsis()
                 all_type_defs.append(handle_indentation("""
 def {name}{typed_params}{typed_ret}
     {docstring}
-    return {ellipsis}
+    {body}
                 """).format(
                     name=name,
                     typed_params=typed_params,
                     typed_ret=typed_ret,
                     docstring=docstring if docstring is not None else "",
-                    ellipsis=self.any_type_ellipsis(),
+                    body=body,
                 ))
             else:
                 raise CoconutInternalException("invalid case_funcdef case_toks", case_toks)
@@ -12334,11 +12390,17 @@ else:
                 cls_context["in_method"] = in_method
 
     @contextmanager
-    def case_funcdef_clause_manage(self, original, loc, item):
-        """Manage the scope for each case clause in a case def."""
-        with self.add_to_parsing_context({
+    def case_funcdef_clause_manage(self, original, loc, item, is_type=False):
+        """Manage the scope for each case clause in a case def (and, for its type(...) signatures,
+        which only type checkers see, the defaults of their parameters; see param_default_handle)."""
+        context = {
             "scope": self.get_empty_scope(),
-        }):
+        }
+        if is_type:
+            # (how deep in functions and lambdas the signature's own parameters are, so that the
+            #  parameters of any lambda in it don't count as the signature's)
+            context["case_def_type"] = (len(self.parsing_context["func"]), len(self.parsing_context["expr_setnames"]))
+        with self.add_to_parsing_context(context):
             yield
 
     @contextmanager

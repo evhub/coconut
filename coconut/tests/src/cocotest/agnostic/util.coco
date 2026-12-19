@@ -14,8 +14,6 @@ from collections import defaultdict, deque
 __doc__ = "docstring"
 
 # Helpers:
-___ = typing.cast(typing.Any, ...)
-
 def rand_list(n):
     '''Generate a random list of length n.'''
     return [random.randrange(10) for x in range(0, n)]
@@ -844,7 +842,7 @@ def factorial5(value):
     raise TypeError()
 case def factorial6[Num: (int, float)]:
     """Factorial function"""
-    type(n: Num, acc: Num = ___) -> Num
+    type(n: Num, acc: Num = ...) -> Num
     case (0, acc=1):
         return acc
     case (int(n), acc=1 if n > 0):
@@ -852,10 +850,20 @@ case def factorial6[Num: (int, float)]:
     case (int(n), acc=... if n < 0):
         return None
 case def factorial7[Num <: int | float]:
-    type(n: Num, acc: Num = ___) -> Num
+    type(n: Num, acc: Num = ...) -> Num
     case(0, acc=1) = acc
     case(int(n), acc=1 if n > 0) = factorial7(n - 1, acc * n)
     case(int(n), acc=... if n < 0) = None
+# (a case's guard goes after its last argument, and can use any of them, and the defaults go in the case(...)s, since
+#  type(...) signatures are only seen by type checkers)
+case def pick_sign:
+    type(n: int, neg: str, pos: str) -> str
+    case(n, neg, pos if n < 0) = neg
+    case(n, neg, pos) = pos
+case def clamp_index:
+    type(i: int, xs: int[], fallback: int = ...) -> int
+    case(i, xs, fallback=-1 if i < 0) = fallback
+    case(i, xs, fallback=len(xs) - 1 if xs else 0) = min(i, fallback)
 
 match def fact(n) = fact(n, 1)
 match addpattern def fact(0, acc) = acc

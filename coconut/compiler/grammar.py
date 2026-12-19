@@ -3922,6 +3922,8 @@ class Grammar(object):
         mutable_default_regex = compile_regex(
             r"=\s*(?:\[.*\]|\{.*\}|(?:_coconut\.)?(?:collections\.)?(?:list|dict|set|bytearray|deque|defaultdict|OrderedDict|Counter)\(.*\))\s*$",
         )
+        # (the name of a parameter of a function definition, from just after the '(' or ',' before it)
+        param_name_regex = compile_regex(r"\s*([^\W\d]\w*)")
         mutating_method_call_regex = compile_regex(
             r"^\(?[\w.\[\]'\"]+\.(?P<method>"
             + "|".join(pure_mutating_methods)
