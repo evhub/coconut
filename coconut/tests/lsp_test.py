@@ -1386,6 +1386,94 @@ def test_error_positions(code, line, col):
     assert (rng["end"]["line"], rng["end"]["character"]) >= (rng["start"]["line"], rng["start"]["character"])
 
 
+def error_diagnostics(code):
+    """The errors that compile_coconut finds in code, with their ranges and suggested fixes."""
+    return [
+        (diag["message"], diag["range"], diag.get("data", {}).get("fix"))
+        for diag in compile_coconut(code)["diagnostics"]
+        if diag["severity"] == 1
+    ]
+
+
+@pytest.fixture
+def incremental_compiles(monkeypatch):
+    """Compile with incremental parsing (as the language server's worker does), starting from an empty cache."""
+    from coconut.api import use_incremental_parsing
+    from coconut.lsp import compiler
+    if not use_incremental_parsing():
+        pytest.skip("incremental parsing isn't supported here")
+    use_incremental_parsing(False)  # (which empties the cache)
+    monkeypatch.setattr(compiler, "USE_INCREMENTAL", True)
+    yield
+    use_incremental_parsing(False)
+
+
+def check_incremental_errors(monkeypatch, texts):
+    """Check that compiling each of texts in turn with incremental parsing, which reuses what it can of parsing the
+    ones before it, finds the same errors (with the same ranges and fixes) as compiling it on its own without."""
+    from coconut.lsp import compiler
+    with monkeypatch.context() as patch:
+        patch.setattr(compiler, "USE_INCREMENTAL", False)
+        expected = [error_diagnostics(text) for text in texts]
+    for text, expected_errors in zip(texts, expected):
+        assert error_diagnostics(text) == expected_errors, text
+    return [[message for message, _, _ in errors] for errors in expected]
+
+
+def test_incremental_errors_in_another_document(incremental_compiles, monkeypatch):
+    # (another document's results don't show how far parsing this one got, nor do the results from parsing this one
+    #  before an edit or after finding the possible causes of an error)
+    elsif_code = "x = 1\nif x:\n    pass\nelsif x:\n"
+    class_code = "Stack(list):\n    pass\n"
+    messages = check_incremental_errors(monkeypatch, [
+        elsif_code,
+        class_code,
+        class_code.replace("pass", "pas"),
+        class_code,
+        class_code,
+    ])
+    assert messages[0] == ["use 'elif' instead of 'elsif'"]
+    assert messages[1:] == [["expected 'class' before 'Stack' to define a class"]] * 4
+
+
+@pytest.mark.parametrize("before_edit, after_edit", [
+    # an edit after the error, where parsing the error fails at the start of its statement after reusing results from
+    #  before the edit, rather than where compiling the code on its own finds it
+    ("xs = [\n    if not x\n]\n    assert f(2) == 3\n", "xs = [\n    if not x\n]\n    assertf(2) == 3\n"),
+    ('a, b, c d, e = (\n)\n    """doc"""\n', 'a, b, c d, e = (\n)\n   """doc"""\n'),
+])
+def test_incremental_errors_after_edit(incremental_compiles, monkeypatch, before_edit, after_edit):
+    messages = check_incremental_errors(monkeypatch, [before_edit, after_edit, before_edit, after_edit])
+    assert all(errors and errors[0] != "parsing failed" for errors in messages), messages
+
+
+def test_incremental_reuse_after_parse_error(incremental_compiles, monkeypatch):
+    # finding the possible causes of a parse error parses in a cache of its own, which shouldn't keep later compiles
+    #  from reusing the results of earlier ones
+    from coconut.api import use_incremental_parsing
+    from coconut._pyparsing import ParserElement
+    from coconut.terminal import logger
+    monkeypatch.setattr(logger, "verbose", False)  # (which resets the cache's stats after each parse)
+    code = "".join(
+        "def f{n}(x, y=[{n}]):\n    return (x, y) |> map$(str) |> list\n\nassert f{n}(1) == ['1', '[{n}]']\n".format(n=n)
+        for n in range(20)
+    )
+
+    def parses_in(code):
+        misses = ParserElement.packrat_cache_stats[1]
+        compile_coconut(code)
+        return ParserElement.packrat_cache_stats[1] - misses
+
+    compile_coconut(code)
+    errors = error_diagnostics(code + "assert f0(1) = 2\n")
+    assert errors and errors[0][0].startswith("parsing failed (possible cause"), errors
+    parses_reusing = parses_in(code + "y = 1\n")
+    use_incremental_parsing(False)  # (which empties the cache)
+    use_incremental_parsing()
+    parses_without_reusing = parses_in(code + "y = 2\n")
+    assert parses_reusing * 2 < parses_without_reusing
+
+
 def test_repair_source():
     assert repair_source("x = 1\ny = (\nz = 2", 1) == "x = 1\npass\nz = 2"
     assert repair_source("def f(x) =\n    x +\n", 0) == "if True:\n    x +\n"

@@ -748,12 +748,37 @@ def isolated_packrat_cache():
         return
     old_cache = ParserElement.packrat_cache
     old_cache_stats = ParserElement.packrat_cache_stats[:]
+    # (resetting the cache replaces these, rather than clearing them, so nothing from the parses in this context gets
+    #  into the ones put back)
+    old_incremental_state = [(attr, getattr(ParserElement, attr)) for attr in incremental_state_attrs if hasattr(ParserElement, attr)]
     force_reset_packrat_cache()
     try:
         yield
     finally:
         ParserElement.packrat_cache = old_cache
         ParserElement.packrat_cache_stats[:] = old_cache_stats
+        for attr, value in old_incremental_state:
+            setattr(ParserElement, attr, value)
+
+
+@contextmanager
+def non_incremental_packrat_cache():
+    """Give the parses in this context their own packrat cache, without incremental parsing, putting back the current
+    cache (and incremental parsing, if it's enabled) afterwards."""
+    with isolated_packrat_cache():
+        if not ParserElement._incrementalEnabled:
+            yield
+            return
+        incremental_info = ParserElement.getIncrementalInfo()
+        ParserElement._incrementalEnabled = False
+        ParserElement._incrementalWithResets = False
+        force_reset_packrat_cache()
+        try:
+            yield
+        finally:
+            ParserElement._packratEnabled = False
+            # (the size only matters for the cache this makes, which isolated_packrat_cache then replaces)
+            ParserElement.enableIncremental(default_incremental_cache_size, **incremental_info)
 
 
 @contextmanager
@@ -837,6 +862,7 @@ def unshared_incremental_text(text, inner_parse=None):
         all_prefixes_and_suffixes.pop(text, None)
         if not had_furthest_loc:
             furthest_locs.pop(text, None)
+        getattr(ParserElement, "_incremental_highest_locs", {}).pop(text, None)
 
 
 class StartOfStrGrammar(object):
@@ -1163,9 +1189,18 @@ assert _lookup_elem == 0, "lookup must start with elem"
 # incremental value indices
 _value_exc_loc_or_ret = 0
 # _value_furthest_loc = 1
+# _value_highest_loc_offset = 2  # (on versions of cPyparsing that have getIncrementalHighestLoc)
 _value_useful = -1
 assert _value_exc_loc_or_ret == 0, "value must start with exc loc / ret"
 assert _value_useful == -1, "value must end with usefullness obj"
+
+# the state of incremental parsing that resetting the packrat cache resets (along with the cache itself), on the
+#  versions of cPyparsing that have it
+incremental_state_attrs = ("_instring_prefixes_and_suffixes", "_furthest_locs", "_incremental_highest_locs")
+
+# on versions of cPyparsing that record how far each parse got in incremental mode, counting the parses that made the
+#  results it reused (which the cache doesn't show; see get_highest_parse_loc)
+get_incremental_highest_loc = getattr(ParserElement, "getIncrementalHighestLoc", None)
 
 
 def shallow_copy_elem(item):
@@ -1399,7 +1434,16 @@ def get_highest_parse_loc(original, include_stale=False):
     is for after parsing has failed: when reparsing a file with a parse error, the cache items reused at the start of
     the error's statement stand in for parsing the rest of it, so the stale entries from parsing the same original
     before are the only ones that show how far parsing got (whereas, during parsing, they'd show how far parsing
-    eventually gets, rather than how far it's gotten)."""
+    eventually gets, rather than how far it's gotten). That's only an approximation, though (reusing the results of
+    parsing other texts leaves no entries at all), so in incremental mode on versions of cPyparsing that record how far
+    each parse got, this uses that instead, whatever include_stale is."""
+    # in incremental mode, reusing a cached result skips caching all the parses that made it, and reusing a result
+    #  from parsing another text skips caching anything for this one, so if cPyparsing records how far parsing original
+    #  got, counting those parses, that's what the cache would show without incremental mode
+    if ParserElement._incrementalEnabled and get_incremental_highest_loc is not None:
+        highest_loc = get_incremental_highest_loc(original)
+        if highest_loc is not None:
+            return highest_loc
     # this is called for every error and warning, so it avoids get_cache_items_for's per-item overhead,
     #  and checks the location before doing a potentially expensive comparison of the original string
     highest_loc = 0
