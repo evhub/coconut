@@ -671,6 +671,28 @@ deprecated_builtin_replacements = {
 # those that are just other names for their replacements
 deprecated_builtin_aliases = ("of", "parallel_map", "concurrent_map", "recursive_iterator")
 
+# the forms of typing (and collections.abc) that Coconut has its own type annotation syntax for, which --strict
+#  disallows in type annotations, by where they come from (Concatenate has its own syntax only inside a Callable)
+coconut_type_syntax_forms = {
+    "typing.Callable": "Callable",
+    "typing_extensions.Callable": "Callable",
+    "collections.abc.Callable": "Callable",
+    "typing.Optional": "Optional",
+    "typing_extensions.Optional": "Optional",
+    "typing.Union": "Union",
+    "typing_extensions.Union": "Union",
+    "typing.Tuple": "Tuple",
+    "typing_extensions.Tuple": "Tuple",
+    "typing.Sequence": "Sequence",
+    "typing_extensions.Sequence": "Sequence",
+    "collections.abc.Sequence": "Sequence",
+    "typing.Iterable": "Iterable",
+    "typing_extensions.Iterable": "Iterable",
+    "collections.abc.Iterable": "Iterable",
+    "typing.Concatenate": "Concatenate",
+    "typing_extensions.Concatenate": "Concatenate",
+}
+
 # names that trigger __class__ to be bound to local vars
 super_names = (
     # we would include py_super, but it's not helpful, since

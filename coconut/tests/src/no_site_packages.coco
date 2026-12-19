@@ -4,13 +4,10 @@
 import sys
 from typing import Any, cast
 
-if TYPE_CHECKING:
-    from typing import Sequence
-
 
 # type parameters on classes and data types
 class Stack[T]:
-    def __init__(self, items: Sequence[T] = ()):
+    def __init__(self, items: T[] = ()):
         self.items = tuple(items)
 
     def push(self, item: T) -> Stack[T] = Stack(self.items + (item,))

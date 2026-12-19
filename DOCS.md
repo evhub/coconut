@@ -483,6 +483,7 @@ The style issues which will cause `--strict` to throw an error are:
 - use of backslash continuation (use [parenthetical continuation](#enhanced-parenthetical-continuation) instead)
 - Python-3.10/PEP-634-style dotted names in pattern-matching (Coconut style is to preface these with `==`)
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
+- use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations, as in `Optional[int]` rather than `int?` (the error says what to write instead)
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
 - unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield` or `yield None` after a `return`, the standard way to make a function a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
@@ -3010,6 +3011,8 @@ async (<args>) -> <ret>
     => typing.Callable[[<args>], typing.Awaitable[<ret>]]
 ```
 where `typing` is the Python 3.5 built-in [`typing` module](https://docs.python.org/3/library/typing.html). For more information on the Callable syntax, see [PEP 677](https://peps.python.org/pep-0677), which Coconut fully supports.
+
+Since Coconut's syntax is the idiomatic way to write these types, [`--strict`](#strict-mode) disallows writing the `typing` forms that these compile to in type annotations (wherever they're imported from, including `typing_extensions` and, for `Callable`, `Sequence`, and `Iterable`, `collections.abc`), and the error says what to write instead, as in `int?` for `Optional[int]` or `(int -> str)?` for `Optional[Callable[[int], str]]`. Variadic tuples like `Tuple[int, ...]`, which have no such syntax, and uses outside of type annotations, as in `cast(Optional[int], x)`, are fine, as is any annotation with a `# NOQA` comment.
 
 Additionally, many of Coconut's [operator functions](#operator-functions) will compile into equivalent [`Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) instead when inside a type annotation. See below for the full list and specification.
 

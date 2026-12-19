@@ -3264,6 +3264,21 @@ def is_same_bracket_level(original, loc1, loc2):
     return depth == 0
 
 
+def import_stmt_end(original, start):
+    """Find the end of the import statement that start is in: the first semicolon or newline after start outside
+    parentheses, not after a backslash (strings and comments are placeholders, so the parentheses can just be counted)."""
+    depth = 0
+    for i in range(start, len(original)):
+        c = original[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif depth <= 0 and (c == ";" or c == "\n" and original[i - 1] != "\\"):
+            return i
+    return len(original)
+
+
 def same_line(original, loc1, loc2):
     """Check if two locations are on the same line in the original string."""
     return lineno(loc1, original) == lineno(loc2, original)
@@ -3351,6 +3366,269 @@ def is_atomic_source(code):
         elif depth == 0 and not (c.isalnum() or c in "_.$" + strwrapper + unwrapper):
             return False
     return True
+
+
+# the tokens of (preprocessed) Coconut type annotations, for TypeSyntaxConverter (with any run of operator
+#  characters, as in '->' or '==', as one token, and whitespace and comments skipped)
+type_token_regex = re.compile(
+    r"(?P<skip>[ \t\f\r\n" + openindent + closeindent + r"]+|#\d+" + unwrapper + r")"
+    + r"|(?P<str>" + strwrapper + r"\d+" + unwrapper + r")"
+    + r"|(?P<name>[^\W\d]\w*)"
+    + r"|(?P<number>\.?\d[\w.]*)"
+    + r"|(?P<open>[(\[{])"
+    + r"|(?P<close>[)\]}])"
+    + r"|(?P<sep>[,;])"
+    + r"|(?P<op>[-+*/%@&|^~<>=!:?$.]+)"
+    + r"|(?P<other>.)",
+    re.U,
+)
+
+
+def tokenize_type(code):
+    """Tokenize the given (preprocessed) Coconut type annotation code into (kind, text, start, end) tuples."""
+    return [
+        (match.lastgroup, match.group(), match.start(), match.end())
+        for match in type_token_regex.finditer(code)
+        if match.lastgroup != "skip"
+    ]
+
+
+def match_type_brackets(tokens):
+    """Get a dict from the index of each opening bracket in tokens to the index of the bracket that closes it
+    (leaving out brackets that aren't closed by the matching kind of bracket)."""
+    matches = {}
+    stack = []
+    for i, (kind, text, _, _) in enumerate(tokens):
+        if kind == "open":
+            stack.append(i)
+        elif kind == "close":
+            if not stack:
+                continue
+            open_i = stack.pop()
+            if close_char_for(tokens[open_i][1]) == text:
+                matches[open_i] = i
+    return matches
+
+
+def type_atom_end(tokens, matches, i):
+    """Get the index after the atom (with any trailers) that starts at tokens[i], or None if it doesn't start one."""
+    kind, text, _, _ = tokens[i]
+    if kind in ("name", "number", "str") or (kind, text) == ("op", "..."):
+        i += 1
+    elif kind == "open" and i in matches:
+        i = matches[i] + 1
+    else:
+        return None
+    while i < len(tokens):
+        kind, text, _, _ = tokens[i]
+        if (kind, text) == ("op", ".") and i + 1 < len(tokens) and tokens[i + 1][0] == "name":
+            i += 2
+        elif kind == "open" and text in "([" and i in matches:
+            i = matches[i] + 1
+        elif (kind, text) == ("op", "?"):
+            i += 1
+        elif (kind, text) == ("op", "$") and i + 1 < len(tokens) and tokens[i + 1][1] == "[" and i + 1 in matches:
+            i = matches[i + 1] + 1
+        else:
+            break
+    return i
+
+
+def type_precedence(code):
+    """Get how tightly the given (preprocessed) Coconut type binds: "atom" for an atom with any trailers (as in 'int',
+    'List[int]', 'int?', or '(int -> str)'), "or" for a union of those (as in 'int | str'), and "test" for anything
+    else (as in 'int -> str', or anything else that might not bind tightly enough to be in a union)."""
+    tokens = tokenize_type(code)
+    matches = match_type_brackets(tokens)
+    num_parts = 0
+    i = 0
+    while True:
+        if i >= len(tokens):
+            return "test"
+        i = type_atom_end(tokens, matches, i)
+        if i is None:
+            return "test"
+        num_parts += 1
+        if i == len(tokens):
+            return "atom" if num_parts == 1 else "or"
+        if tokens[i][:2] != ("op", "|"):
+            return "test"
+        i += 1
+
+
+def paren_type_for(code, precedences):
+    """Parenthesize the given (preprocessed) Coconut type unless its precedence is one of the given ones."""
+    return code if type_precedence(code) in precedences else "(" + code + ")"
+
+
+class TypeSyntaxConverter(object):
+    """Converts the forms of typing (and collections.abc) that Coconut has its own type annotation syntax for, as in
+    'Optional[int]', into that syntax, as in 'int?', in (preprocessed) Coconut code.
+
+    resolve is called with the dotted name in front of a subscript, as in 'typing.Optional', and returns which form
+    it refers to (a value of coconut_type_syntax_forms) or None."""
+    # (what can come before and after any type in a type annotation without binding more tightly to part of it, as in
+    #  'x: <type> = ...', 'def f() -> <type>:', 'List[<type>, ...]', '(<type>; ...)', or 'T <: <type>')
+    safe_before = (("open", "("), ("open", "["), ("sep", ","), ("sep", ";"), ("op", ":"), ("op", "->"), ("op", "="), ("op", "<:"))
+    safe_after = (("close", ")"), ("close", "]"), ("sep", ","), ("sep", ";"), ("op", ":"), ("op", "="))
+    converted_forms = ("Callable", "Optional", "Union", "Tuple", "Sequence", "Iterable")
+
+    def __init__(self, code, resolve):
+        self.code = code
+        self.resolve = resolve
+        self.tokens = tokenize_type(code)
+        self.matches = match_type_brackets(self.tokens)
+
+    def token_index_at(self, loc):
+        """Get the index of the token that starts at loc, or None."""
+        for i, (_, _, start, _) in enumerate(self.tokens):
+            if start == loc:
+                return i
+            if start > loc:
+                break
+        return None
+
+    def form_at(self, i):
+        """Get (form, open bracket index) for a subscripted dotted name starting at token i, or None."""
+        if self.tokens[i][0] != "name" or i > 0 and self.tokens[i - 1][:2] == ("op", "."):
+            return None
+        parts = [self.tokens[i][1]]
+        j = i + 1
+        while j + 1 < len(self.tokens) and self.tokens[j][:2] == ("op", ".") and self.tokens[j + 1][0] == "name":
+            parts.append(self.tokens[j + 1][1])
+            j += 2
+        if j >= len(self.tokens) or self.tokens[j][:2] != ("open", "[") or j not in self.matches:
+            return None
+        return self.resolve(".".join(parts)), j
+
+    def elements(self, open_i):
+        """Get the (start, stop) token indices of each comma-separated element in the brackets opened at open_i,
+        or None if one is empty (except for a trailing comma)."""
+        close_i = self.matches[open_i]
+        elems = []
+        start = i = open_i + 1
+        while i < close_i:
+            if self.tokens[i][:2] == ("sep", ","):
+                elems.append((start, i))
+                start = i + 1
+            elif i in self.matches:
+                i = self.matches[i]
+            i += 1
+        if start < close_i:
+            elems.append((start, close_i))
+        if any(start == stop for start, stop in elems):
+            return None
+        return elems
+
+    def is_only(self, start, stop, kind, text=None):
+        """Whether the tokens from start to stop are just one token of the given kind (and text)."""
+        return stop == start + 1 and self.tokens[start][0] == kind and (text is None or self.tokens[start][1] == text)
+
+    def is_starred(self, start):
+        """Whether the element at start is starred, as in '*Ts'."""
+        return self.tokens[start][:2] in (("op", "*"), ("op", "**"))
+
+    def convert_range(self, start, stop):
+        """Get the code of the tokens from start to stop with the forms in it converted."""
+        out = []
+        last = self.tokens[start][2]
+        i = start
+        while i < stop:
+            converted = self.convert_form_at(i, start, stop)
+            if converted is None:
+                i += 1
+            else:
+                new_code, end_i = converted
+                out.append(self.code[last:self.tokens[i][2]] + new_code)
+                last = self.tokens[end_i - 1][3]
+                i = end_i
+        out.append(self.code[last:self.tokens[stop - 1][3]])
+        return "".join(out)
+
+    def convert_form_at(self, i, start=0, stop=None):
+        """Convert the form starting at token i (in the tokens from start to stop, which is what it's checked against
+        to see whether it needs parentheses), returning (new code, index of the token after it) or None."""
+        if stop is None:
+            stop = len(self.tokens)
+        found = self.form_at(i)
+        if found is None:
+            return None
+        form, open_i = found
+        close_i = self.matches[open_i]
+        if form not in self.converted_forms or close_i >= stop:
+            return None
+        converted = self.convert_form(form, open_i)
+        if converted is None:
+            return None
+        prec = type_precedence(converted)
+        if prec != "atom":
+            before = self.tokens[i - 1][:2] if i > start else None
+            after = self.tokens[close_i + 1][:2] if close_i + 1 < stop else None
+            or_op = ("op", "|") if prec == "or" else None
+            if not (before is None or before in self.safe_before or before == or_op) or not (after is None or after in self.safe_after or after == or_op):
+                converted = "(" + converted + ")"
+        return converted, close_i + 1
+
+    def convert_form(self, form, open_i):
+        """Convert the given form subscripted at open_i, or return None if it has no Coconut type syntax."""
+        elems = self.elements(open_i)
+        if not elems:
+            return None
+        if form == "Callable":
+            return self.convert_callable(elems)
+        if any(self.is_starred(start) or self.is_only(start, stop, "op", "...") for start, stop in elems):
+            return None
+        args = [self.convert_range(start, stop) for start, stop in elems]
+        if form in ("Optional", "Sequence", "Iterable"):
+            if len(args) != 1:
+                return None
+            return paren_type_for(args[0], ("atom",)) + {"Optional": "?", "Sequence": "[]", "Iterable": "$[]"}[form]
+        if form == "Union":
+            # (a string can't be in a '|' at runtime, as in '"Node" | None', which Union[...] is fine with)
+            if len(args) < 2 or any(self.is_only(start, stop, "str") for start, stop in elems):
+                return None
+            return " | ".join(paren_type_for(arg, ("atom", "or")) for arg in args)
+        if form == "Tuple":
+            # (Tuple[()] is the empty tuple)
+            if len(elems) == 1 and elems[0][1] == elems[0][0] + 2 and self.tokens[elems[0][0]][1] == "(":
+                return None
+            return "(" + "; ".join(args) + (";" if len(args) == 1 else "") + ")"
+        return None
+
+    def convert_callable(self, elems):
+        """Convert Callable[<params>, <ret>], as in Callable[[int], str] to 'int -> str', or return None."""
+        if len(elems) != 2:
+            return None
+        (params_start, params_stop), (ret_start, ret_stop) = elems
+        ret = self.convert_range(ret_start, ret_stop)
+        params_tok = self.tokens[params_start]
+        # Callable[..., <ret>]
+        if self.is_only(params_start, params_stop, "op", "..."):
+            return "-> " + ret
+        # Callable[<ParamSpec>, <ret>]
+        if self.is_only(params_start, params_stop, "name"):
+            return "(**" + params_tok[1] + ") -> " + ret
+        # Callable[[<args>], <ret>]
+        if params_tok[:2] == ("open", "[") and self.matches.get(params_start) == params_stop - 1:
+            param_elems = self.elements(params_start)
+            paramspec = None
+        # Callable[Concatenate[<args>, <ParamSpec>], <ret>]
+        else:
+            found = self.form_at(params_start)
+            if found is None or found[0] != "Concatenate" or self.matches[found[1]] != params_stop - 1:
+                return None
+            param_elems = self.elements(found[1])
+            if not param_elems or not self.is_only(param_elems[-1][0], param_elems[-1][1], "name"):
+                return None
+            paramspec = self.tokens[param_elems.pop()[0]][1]
+        if param_elems is None or any(self.is_starred(start) or self.is_only(start, stop, "op", "...") for start, stop in param_elems):
+            return None
+        params = [self.convert_range(start, stop) for start, stop in param_elems]
+        if paramspec is not None:
+            params.append("**" + paramspec)
+        elif len(params) == 1 and type_precedence(params[0]) == "atom":
+            return params[0] + " -> " + ret
+        return "(" + ", ".join(params) + ") -> " + ret
 
 
 # -----------------------------------------------------------------------------------------------------------------------

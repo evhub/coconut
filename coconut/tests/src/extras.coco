@@ -5284,6 +5284,113 @@ def test_typecheck_messages() -> bool:
     return True
 
 
+def test_annotation_typing_forms() -> bool:
+    # --strict disallows the forms of typing that Coconut has its own type syntax for in type annotations,
+    #  saying what to write instead (and suggesting it, which editors offer as a quick fix)
+    setup(line_numbers=False, strict=True)
+    imports = (
+        "from typing import Any, Optional, Union, Callable, Tuple, Sequence, Iterable, Concatenate, List, cast\n"
+        + "from typing import TypeVar, ParamSpec, TypeVarTuple\nimport typing as t\nimport collections.abc\n"
+        + "from collections import abc\nfrom typing_extensions import Optional as Opt\n"
+        + "P = ParamSpec('P')\nTs = TypeVarTuple('Ts')\n"
+    )
+    def style_err_of(code):
+        try:
+            parse_with_state(imports + code)
+        except CoconutStyleError as err:
+            return err
+        assert False, code
+    def check_typing_form(bad_code, typing_type, coconut_type):
+        typing_err = style_err_of(bad_code)
+        assert "use Coconut's type syntax '" + coconut_type + "' rather than '" + typing_type + "' (add '# NOQA' to suppress)" in str(typing_err), (bad_code, typing_err)
+        assert typing_err.suggestion == (typing_type, coconut_type), (bad_code, typing_err.suggestion)
+        assert parse_with_state(imports + bad_code.replace(typing_type, coconut_type)), bad_code
+        assert parse_with_state(imports + "\n".join(line + "  # NOQA" if typing_type in line else line for line in bad_code.split("\n"))), bad_code
+    for typing_type, coconut_type in (
+        ("Optional[int]", "int?"),
+        ("t.Optional[int]", "int?"),
+        ("Opt[int]", "int?"),
+        ("Union[int, str, None]", "int | str | None"),
+        ("Tuple[int, str]", "(int; str)"),
+        ("Tuple[int]", "(int;)"),
+        ("Sequence[int]", "int[]"),
+        ("abc.Sequence[int]", "int[]"),
+        ("Iterable[int]", "int$[]"),
+        ("Callable[[int], str]", "int -> str"),
+        ("collections.abc.Callable[[int, str], bool]", "(int, str) -> bool"),
+        ("Callable[[], int]", "() -> int"),
+        ("Callable[..., int]", "-> int"),
+        ("Callable[P, int]", "(**P) -> int"),
+        ("t.Callable[Concatenate[int, P], int]", "(int, **P) -> int"),
+        # (forms inside of a form are converted along with it, with parentheses where they'd otherwise mean something else)
+        ("Optional[Callable[[int], str]]", "(int -> str)?"),
+        ("Union[Callable[[int], str], Tuple[int, str]]", "(int -> str) | (int; str)"),
+        ("Callable[[Callable[[int], str]], Optional[str]]", "(int -> str) -> str?"),
+        ("Callable[[int], Callable[[int], str]]", "int -> int -> str"),
+        ("Callable[[Union[int, str]], bool]", "(int | str) -> bool"),
+        ("Callable[[Tuple[int, str]], bool]", "(int; str) -> bool"),
+        ("Optional[Union[int, str]]", "(int | str)?"),
+        ("Sequence[Optional[int]]", "int?[]"),
+        ('Optional["List[int]"]', '"List[int]"?'),
+    ):
+        check_typing_form("def f(x: " + typing_type + ") -> None: pass", typing_type, coconut_type)
+    # (in every kind of type annotation)
+    for typing_type, coconut_type in (("Optional[int]", "int?"), ("Union[int, str]", "int | str"), ("Callable[[int], str]", "int -> str")):
+        for annotated in (
+            "def f(x: {type} = cast(Any, None)) -> None: pass",
+            "def f() -> {type}: pass",
+            "x: {type} = cast(Any, None)",
+            "class A:\n    x: {type}",
+            "type X = {type}",
+            "def f[T <: {type}](x: T) -> T = x",
+            "data D(x: {type})",
+            "case def f:\n    type(x: {type}) -> None\n    case(_) = None",
+            "f = def (x: {type}) => x",
+        ):
+            check_typing_form(annotated.format(type=typing_type), typing_type, coconut_type)
+    # (and inside of other types, where a form only gets parentheses if it needs them)
+    for bad_code, suggestion in (
+        ("def f(x: List[Optional[int]]) -> None: pass", ("Optional[int]", "int?")),
+        ("def f(x: Tuple[Optional[int], ...]) -> None: pass", ("Optional[int]", "int?")),
+        ("def f(x: Callable[[int], str] | None) -> None: pass", ("Callable[[int], str]", "(int -> str)")),
+        ("def f(x: Union[int, str] | None) -> None: pass", ("Union[int, str]", "int | str")),
+        ("def f(x: (Callable[[int], str]; int)) -> None: pass", ("Callable[[int], str]", "int -> str")),
+        ("def f(x: Callable[[int], str] -> bool) -> None: pass", ("Callable[[int], str]", "(int -> str)")),
+    ):
+        typing_err = style_err_of(bad_code)
+        assert typing_err.suggestion == suggestion, (bad_code, typing_err.suggestion)
+        assert parse_with_state(imports + bad_code.replace(*suggestion)), bad_code
+    # (a form that spans lines gets no suggestion, since the code between its lines isn't kept as it was)
+    multiline_err = style_err_of("def f(\n    x: Callable[\n        [int],\n        str,\n    ],\n) -> None:\n    pass\n")
+    assert "use Coconut's type syntax 'int -> str' rather than 'Callable[ [int], str, ]'" in str(multiline_err), multiline_err
+    assert multiline_err.suggestion is None
+    # but not types that Coconut has no syntax for, ones that aren't typing's, or uses that aren't type annotations
+    for good_code in (
+        "def f(x: Tuple[int, ...]) -> Tuple[()]: pass",
+        "def f(x: Union['A', None]) -> Union[int]: pass",
+        "def f(x: Callable[[int, ...], int]) -> Callable[[*Ts], int]: pass",
+        "def f(x: Optional) -> Callable: pass",
+        "def f(x: tuple[int, str]) -> int | None: pass",
+        "x = cast(Optional[int], None)\ny = isinstance(x, Callable) or Sequence[int]",
+        "T = TypeVar('T', bound=Optional[int])\nOptInt = Optional[int]",
+        "def f(x: int[] = Union[int, str]) -> int[]: pass",
+        "class A(Sequence[int]):\n    pass",
+        # (including types that just have the same names as typing's)
+        "\\Union = Callable\ndef f(x: Union[int, str]) -> None: pass",
+        "from mylib import Optional as Maybe\ndef f(x: Maybe[int]) -> None: pass",
+    ):
+        assert parse_with_state(imports + good_code), good_code
+    assert parse_with_state(imports.replace("Optional, ", "") + "class Optional[T]:\n    pass\ndef f(x: Optional[int]) -> None: pass")
+    # (where a * import could have come from isn't known, as with undefined names)
+    with collect_warnings():
+        assert parse_with_state("from typing import *\ndef f(x: Optional[int]) -> None: pass")
+    # (and without --strict, it's fine)
+    setup(line_numbers=False)
+    assert parse_with_state(imports + "def f(x: Optional[int]) -> Callable[[int], str]: pass")
+    setup()
+    return True
+
+
 def test_formatter() -> bool:
     from coconut.formatter import format_code
     for code, formatted in (
@@ -5597,6 +5704,7 @@ def test_extras() -> bool:
     print(".")  # ditto
     if not SKIP_API_TESTS:
         assert test_api() is True  # ....
+        assert test_annotation_typing_forms() is True
     assert test_doctest() is True
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True

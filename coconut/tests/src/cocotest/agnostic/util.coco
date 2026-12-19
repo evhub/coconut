@@ -2473,7 +2473,7 @@ class ShapeNamer:
         case(self, Rect(_, _)) = "rect"
 
 # decorated unions (the decorators are applied to the base class, before the variants are defined)
-union_log: typing.List[typing.Tuple[str, str, int]] = []  # (typing.List since list[...] fails at runtime below 3.9 with --no-wrap)
+union_log: typing.List[(str; str; int)] = []  # (typing.List since list[...] fails at runtime below 3.9 with --no-wrap)
 
 def log_union(tag: str):
     def logger[C <: type](cls: C) -> C:

@@ -107,6 +107,7 @@ from coconut.constants import (
     other_language_constants,
     deprecated_builtin_replacements,
     deprecated_builtin_aliases,
+    coconut_type_syntax_forms,
     in_place_method_alternatives,
     generated_file_comment,
     generated_file_from_source_comment,
@@ -319,6 +320,8 @@ from coconut.compiler.util import (
     get_annotation_names,
     add_stmt_to_end_of_block,
     is_atomic_source,
+    import_stmt_end,
+    TypeSyntaxConverter,
     AssociativeFlattener,
     get_cache_items_for,
     clear_packrat_cache,
@@ -831,6 +834,11 @@ class Compiler(Grammar, CompilerSettings):
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
         self.lazy_from_import_locs = {}
+        # what each name that's imported is imported as (e.g. 'typing.Optional' for 'from typing import Optional', or
+        #  'typing' for 'import typing'), and the locations of the subscripted names in type annotations, as in
+        #  'Optional[int]', to check for the forms of typing that Coconut has its own type syntax for (with --strict)
+        self.import_targets = defaultdict(set)
+        self.annotation_subscript_locs = set()
         # names of data types defined so far, which pattern-matching uses to tell type checkers how they'll be matched
         self.data_type_names = set()
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
@@ -886,6 +894,7 @@ class Compiler(Grammar, CompilerSettings):
         shown_warnings, self.shown_warnings = self.shown_warnings, set()
         stmt_warnings, self.stmt_warnings = self.stmt_warnings, None
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
+        annotation_subscript_locs, self.annotation_subscript_locs = self.annotation_subscript_locs, set()
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
         try:
             with self.add_to_parsing_context({
@@ -907,6 +916,7 @@ class Compiler(Grammar, CompilerSettings):
             self.shown_warnings = shown_warnings
             self.stmt_warnings = stmt_warnings
             self.deferred_errs = deferred_errs
+            self.annotation_subscript_locs = annotation_subscript_locs
             self.parsing_context = parsing_context
 
     @contextmanager
@@ -2266,19 +2276,7 @@ class Compiler(Grammar, CompilerSettings):
         import_match = self.import_kwd_regex.search(original, loc)
         if not import_match:
             return loc, False
-        # find the end of the import statement (the first semicolon or newline outside parentheses, not after a backslash;
-        #  strings and comments are placeholders, so the parentheses can just be counted)
-        depth = 0
-        stmt_end = len(original)
-        for i in range(import_match.end(), len(original)):
-            c = original[i]
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-            elif depth <= 0 and (c == ";" or c == "\n" and original[i - 1] != "\\"):
-                stmt_end = i
-                break
+        stmt_end = import_stmt_end(original, import_match.end())
         name_regex = r"(?<![\w.])" + re.escape(name)
         # (preferring the name on its own, as in 'import a.b as b', to the start of a dotted name, as in 'import b.c')
         for regex in (name_regex + r"(?![\w.])", name_regex + r"\b"):
@@ -2365,9 +2363,77 @@ class Compiler(Grammar, CompilerSettings):
                 names.update(self.type_expr_name_regex.findall(text))
         return names
 
+    def is_reassigned_import(self, original, name):
+        """Whether name, which is imported, is also assigned to by something other than an import."""
+        info = self.name_info.get(name)
+        if info is None:
+            return False
+        import_locs = set()
+        for imp_loc in info["imported"]:
+            stmt_end = import_stmt_end(original, imp_loc)
+            for name_match in re.finditer(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", original[imp_loc:stmt_end], re.U):
+                import_locs.add(imp_loc + name_match.start())
+        # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, but those are
+        #  places they're referenced, unlike real assignments)
+        return bool(info["assigned"] - info["referenced"] - import_locs)
+
+    def resolve_typing_form(self, original, resolved, dotted_name):
+        """Get which of the forms of typing that Coconut has its own type syntax for (as in coconut_type_syntax_forms)
+        the given dotted name refers to, as in 'Optional' after 'from typing import Optional', or None (including for a
+        name that's also assigned to by something other than an import, which might be something else), caching it
+        in resolved."""
+        if dotted_name not in resolved:
+            name, dot, attrs = dotted_name.partition(".")
+            targets = self.import_targets.get(name)
+            if not targets or self.is_reassigned_import(original, name):
+                resolved[dotted_name] = None
+            else:
+                forms = set(coconut_type_syntax_forms.get(target + dot + attrs) for target in targets)
+                resolved[dotted_name] = forms.pop() if len(forms) == 1 else None
+        return resolved[dotted_name]
+
+    def check_annotation_typing_forms(self, original):
+        """Disallow, with --strict, the forms of typing that Coconut has its own type syntax for in type annotations,
+        as in 'Optional[int]' rather than 'int?' (which can only be checked once all the imports are known)."""
+        if not self.strict:
+            return
+        resolve = partial(self.resolve_typing_form, original, {})
+        checked_until = 0
+        for loc in sorted(self.annotation_subscript_locs):
+            # (forms inside a form that's converted are converted along with it)
+            if loc < checked_until:
+                continue
+            line_start = original.rfind("\n", 0, loc) + 1
+            line_end = original.find("\n", loc)
+            if line_end == -1:
+                line_end = len(original)
+            converter = TypeSyntaxConverter(original[line_start:line_end], resolve)
+            form_i = converter.token_index_at(loc - line_start)
+            converted = None if form_i is None else converter.convert_form_at(form_i)
+            if converted is None:
+                continue
+            new_code, end_i = converted
+            endpoint = line_start + converter.tokens[end_i - 1][3]
+            checked_until = endpoint
+            if self.has_noqa_comment(original, loc):
+                continue
+            old, new = (self.reformat(code, ignore_errors=True) for code in (original[loc:endpoint], new_code))
+            self.strict_err(
+                "use Coconut's type syntax '{new}' rather than '{old}' (add '# NOQA' to suppress)".format(
+                    new=" ".join(new.split()),
+                    old=" ".join(old.split()),
+                ),
+                original,
+                loc,
+                endpoint=endpoint,
+                # (only for code that's on one line, since the code between lines in brackets isn't kept as it was)
+                suggestion=(old, new) if "\n" not in old and non_syntactic_newline not in original[loc:endpoint] else None,
+            )
+
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
         self.check_other_language_operators(original)
+        self.check_annotation_typing_forms(original)
         # only check for unused imports/etc. if we're not keeping state accross parses
         if not keep_state:
             # (as with pyflakes, imports of names in __all__ are exports rather than unused, and so are imports
@@ -6326,6 +6392,15 @@ if TYPE_CHECKING:
 
     def item_handle(self, original, loc, tokens):
         """Process trailers."""
+        # (subscripted dotted names in type annotations, as in 'typing.Optional[int]', are checked for the forms of typing
+        #  that Coconut has its own type syntax for once all the imports are known; see check_annotation_typing_forms)
+        if self.strict and self.current_parsing_context("typedef") is not None:
+            for trailer in tokens[1:]:
+                if not isinstance(trailer, str) or not trailer.startswith((".", "[")):
+                    break
+                if trailer.startswith("["):
+                    self.annotation_subscript_locs.add(loc)
+                    break
         out = tokens.pop(0)
         for i, trailer in enumerate(tokens):
             if isinstance(trailer, str):
@@ -8742,6 +8817,16 @@ else:
             #  site (see name_handle), matching native lazy import reification
             if lazy == "emulated" and imp_from is not None:
                 self.lazy_from_import_locs.setdefault(imp_name, loc)
+        # ('import a.b' makes 'a' refer to 'a', 'import a.b as c' makes 'c' refer to 'a.b', and 'from a import b as c'
+        #  makes 'c' refer to 'a.b')
+        for imp in imports:
+            if imp[-1] == "*":
+                continue
+            if imp_from is None:
+                target = imp[0] if len(imp) == 2 else imp[0].split(".", 1)[0]
+            else:
+                target = imp_from + "." + imp[0]
+            self.import_targets[imp[-1].split(".", 1)[0]].add(target)
         # (for is_imported_module, what 'import a.b' and 'import a.b as c' make refer to modules: 'a' and 'a.b', and 'c')
         scope = self.current_parsing_context("scope")
         if imp_from is None and scope is not None:

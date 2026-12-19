@@ -49,30 +49,30 @@ def show(x: int) -> str = str(x)
 def is_pos(x: int) -> bool = x > 0
 def neg_float(x: int) -> float = -x / 1
 def to_upper(s: str) -> str = s.upper()
-def three(a: int, b: str, c: float) -> Tuple[int, str, float] = (a, b, c)
+def three(a: int, b: str, c: float) -> (int; str; float) = (a, b, c)
 def safe_div(x: int, y: int) -> float = x / y
-def kv_swap(kv: Tuple[int, str]) -> Tuple[str, int] = (kv[1], kv[0])
-def swap(k: int, v: str) -> Tuple[str, int] = (v, k)
+def kv_swap(kv: (int; str)) -> (str; int) = (kv[1], kv[0])
+def swap(k: int, v: str) -> (str; int) = (v, k)
 def neg_err(err: BaseException) -> int = -1
 def err_args(err: Exception) -> Tuple[Any, ...] = err.args
 def wrap_err(err: BaseException) -> BaseException = RuntimeError(err)
 def recover(err: BaseException) -> Expected[str] = Expected("recovered")
 def maybe_show(x: int) -> Expected[str] = Expected(str(x))
-def is_pos_and_show(x: int) -> Tuple[bool, str] = (is_pos(x), show(x))
-def pos_or_none(x: int) -> Optional[int] = x if x > 0 else None
-def int_and_str() -> Tuple[int, str] = (1, "a")
+def is_pos_and_show(x: int) -> (bool; str) = (is_pos(x), show(x))
+def pos_or_none(x: int) -> int? = x if x > 0 else None
+def int_and_str() -> (int; str) = (1, "a")
 def int_gen(n: int) -> Iterator[int]:
     yield from range(n)
-def next_digit(n: int) -> Optional[Tuple[int, int]] = None if n == 0 else (n % 10, n // 10)
-def digit_str_from_none(n: Optional[int]) -> Optional[Tuple[str, int]] = None if n == 0 else (str((n or 1234) % 10), (n or 1234) // 10)
-def count_from_none(n: Optional[int]) -> int = 0 if n is None else n + 1
+def next_digit(n: int) -> (int; int)? = None if n == 0 else (n % 10, n // 10)
+def digit_str_from_none(n: int?) -> (str; int)? = None if n == 0 else (str((n or 1234) % 10), (n or 1234) // 10)
+def count_from_none(n: int?) -> int = 0 if n is None else n + 1
 if TYPE_CHECKING:
     async def ainc(x: int) -> int = x + 1
     async def ashow(x: int) -> str = str(x)
     async def aadd(x: int, y: int) -> int = x + y
 
 data Vec2(x: int, y: int)
-data Unit(pos: Vec2, hp: int, name: str, shield: Optional[int])
+data Unit(pos: Vec2, hp: int, name: str, shield: int?)
 
 class Box[T]:
     def __init__(self, item: T) -> None:
@@ -101,7 +101,7 @@ class Rows:
     def __iter_getitem__(self, index: int) -> List[int]: ...
     @overload
     def __iter_getitem__(self, index: slice) -> "Rows": ...
-    def __iter_getitem__(self, index: Union[int, slice]) -> Union[List[int], "Rows"] =
+    def __iter_getitem__(self, index: int | slice) -> Union[List[int], "Rows"] =
         Rows(self.rows[index]) if isinstance(index, slice) else self.rows[index]
 
 
@@ -291,7 +291,7 @@ def iterator_builtins_typing_test() -> bool:
         assert_type(itr, iterate[int])
         assert_type(itr[5], int)
         assert_type(itr$[5], int)
-        sliced_itr: Iterable[int] = itr[1:]
+        sliced_itr: int$[] = itr[1:]
         assert_type(itr[1:][0], int)
         assert_type(len(itr[:3]), int)
         assert_type(itr.func, Callable[[int], int])
@@ -644,7 +644,7 @@ def function_builtins_typing_test() -> bool:
         assert_type(c, const[int])
         assert_type(c(1, a=2), int)
         assert_type(c.value, int)
-        const_func: Callable[[str], int] = c
+        const_func: str -> int = c
     assert c() == 10 == c(1, 2, a=3)
     assert c.value == 10
 
@@ -655,7 +655,7 @@ def function_builtins_typing_test() -> bool:
         assert_type(flip(three, 2)("a", 1, 1.0), Tuple[int, str, float])
         assert_type(flip(three, 2)("a", 1, c=1.0), Tuple[int, str, float])
         assert_type(flip(three, 1)(1, "a", 1.0), Tuple[int, str, float])
-        flipped_swap: Callable[[str, int], Tuple[str, int]] = flip(swap)
+        flipped_swap: (str, int) -> (str; int) = flip(swap)
         flip(swap)(1, "a")  # type: ignore[call-overload]
         flip(three, 2)(1, "a", 1.0)  # type: ignore[arg-type]
     assert flip(swap)("a", 1) == ("a", 1)
@@ -671,7 +671,7 @@ def function_builtins_typing_test() -> bool:
         assert_type(lift(inc)(len)([1]), int)
         assert_type(lift_apart(add)(inc, len)(1, "abc"), int)
         assert_type(lift_apart(three, inc, show, neg_float)(1, 2, 3), Tuple[int, str, float])
-        lifted_add: Callable[[int], int] = lift(add)(inc, inc)
+        lifted_add: int -> int = lift(add)(inc, inc)
         lift(add)(inc, inc)("1")  # type: ignore[arg-type]
         lift_apart(add)(inc, len)(1, 2)  # type: ignore[arg-type]
     assert lift(add)(inc, inc)(1) == 4
@@ -713,7 +713,7 @@ def function_builtins_typing_test() -> bool:
 
     # recursive_generator
     @recursive_generator
-    def nats(n: int) -> Iterable[int] = (n,) :: nats(n + 1)
+    def nats(n: int) -> int$[] = (n,) :: nats(n + 1)
     @recursive_generator
     def nats_list(n: int) -> List[int] = [n]
     if TYPE_CHECKING:
@@ -767,7 +767,7 @@ def syntax_typing_test() -> bool:
         assert_type((|*>)((1, 2), add), int)
         assert_type((<*|)(add, (1, 2)), int)
         assert_type((..?>)(inc, show)(1), Optional[str])
-        composed: Callable[[int], str] = inc ..> show
+        composed: int -> str = inc ..> show
         (inc ..> show)("1")  # type: ignore[arg-type]
         # lambdas' parameters get their types from what's star piped into them, and a lambda
         #  as the first function in a composition doesn't get the type of an unsolved type variable
@@ -901,7 +901,7 @@ def syntax_typing_test() -> bool:
         assert_type(point._replace(label="b").label, str)
         assert_type((outer=point, ys=[1.5]).outer.x, int)
         assert_type((outer=point, ys=[1.5]).ys, List[float])
-        point_as_tuple: Tuple[int, str] = point
+        point_as_tuple: (int; str) = point
         points = [(x=n, label=str(n)) for n in range(3)]
         assert_type(points[0].x, int)
         assert_type((index=1, count="a").count, str)

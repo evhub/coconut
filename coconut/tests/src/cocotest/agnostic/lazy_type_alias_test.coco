@@ -14,7 +14,7 @@ type RecList = int | typing.List[RecList]
 
 type LaterAlias = DefinedLater
 
-type Pair[T] = typing.Tuple[T, T]
+type Pair[T] = (T; T)
 
 type Bounded[T <: int] = typing.List[T]
 
@@ -50,7 +50,7 @@ def lazy_type_alias_test() -> bool:
 
     def local_alias():
         local_type = bytes
-        type LocalAlias = typing.Tuple[local_type, LocalAlias]  # pyright: ignore
+        type LocalAlias = (local_type; LocalAlias)  # pyright: ignore
         return LocalAlias
     local = any_of(local_alias())
     assert local.__value__ == typing.Tuple[bytes, local]
