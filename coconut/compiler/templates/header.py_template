@@ -185,8 +185,12 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                 raise _coconut.TypeError("union '" + cls.__name__ + "' can't be instantiated itself (instantiate one of its variants instead: " + ", ".join(variants) + ")")
             new = _coconut.super(_coconut.union_base, cls).__new__
             if new is _coconut.object.__new__:{COMMENT.which_takes_no_arguments_for_a_class_with_its_own_new}
-                if (args or kwargs) and cls.__init__ is _coconut.object.__init__:
-                    raise _coconut.TypeError(cls.__name__ + "() takes no arguments")
+                if args or kwargs:{COMMENT.look_for_init_in_the_mro_since_PyPy_2_makes_a_new_unbound_method_for_each_lookup_of_cls_init}
+                    for base in cls.__mro__:
+                        if "__init__" in base.__dict__:
+                            break
+                    if base is _coconut.object:
+                        raise _coconut.TypeError(cls.__name__ + "() takes no arguments")
                 return new(cls)
             return new(cls, *args, **kwargs)
         def __init_subclass__(cls, **kwargs):
