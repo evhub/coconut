@@ -777,7 +777,7 @@ data vector(x, y):
             return vector(self.x + x, self.y + y)
         else:
             raise TypeError()
-    def __add__(self, vector(x_, y_)) =  # type: ignore
+    def __add__(self, vector(x_, y_)) =
         vector(self.x + x_, self.y + y_)
     addpattern def __add__(self, int() as n) =
         vector(self.x + n, self.y + n)

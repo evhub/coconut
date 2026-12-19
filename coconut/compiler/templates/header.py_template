@@ -3112,6 +3112,7 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
 def _coconut_mark_as_match(base_func):{COMMENT._coconut_is_match_is_used_above_and_in_main_coco}
     base_func._coconut_is_match = True
     return base_func
+_coconut_mark_new_as_match = _coconut_mark_as_match{COMMENT.type_checkers_see_what_this_marks_as_it_is_defined}
 class _coconut_annotation_scope{object}:
     """The names (other than globals) that a _coconut_lazy_annotations can evaluate its annotations with."""
     __slots__ = ("classdict", "closure")

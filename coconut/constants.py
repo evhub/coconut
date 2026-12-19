@@ -349,8 +349,15 @@ data_cmp_ops = {
     "__ge__": ">=",
 }
 
+# the methods other than class methods that take their class as their first argument
+implicit_cls_methods = ("__new__", "__init_subclass__", "__class_getitem__")
+
 # prefer Matcher.get_temp_var to proliferating more vars here
 match_first_arg_var = reserved_prefix + "_match_first_arg"
+# (what the first parameter of a pattern-matching method that takes its class first is called, since type checkers require
+#  a name like it there; Python mangles it, so that, as with match_first_arg_var, nothing can pass it by keyword or refer to
+#  it by accident; see Compiler.match_func_first_arg)
+match_cls_arg_var = "__cls"
 match_to_args_var = reserved_prefix + "_match_args"
 match_to_kwargs_var = reserved_prefix + "_match_kwargs"
 function_match_error_var = reserved_prefix + "_FunctionMatchError"

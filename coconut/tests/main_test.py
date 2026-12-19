@@ -1307,6 +1307,86 @@ bad7: typing.Tuple[str, str] = Outer.Gen("a").pair(1)  # ERR
 bad8 = Outer().item(1)  # ERR
 '''
 
+# (methods defined by pattern-matching functions, in data types, union variants and classes, including __new__, class methods
+#  and operators, should get no errors or warnings that their definitions with plain defs wouldn't, nor make the
+#  data types define them twice; "# ERR" lines should get errors from both type checkers, which shows that they see
+#  the types of typed case defs, "# MYPY" lines from MyPy, which sees what a pattern-matching __new__ constructs, and
+#  "# PYRIGHT" lines from Pyright, which sees what pattern-matching methods return where it can infer that)
+case_def_methods_snip = '''
+data V(*pts: int):
+    case def __new__:
+        case(cls, v `isinstance` V) = v
+        case(cls, *pts) = pts |*> makedata$(cls)
+    case def __add__:
+        case(self, V(*other_pts)) = map((+), self.pts, other_pts) |*> V
+        case(self, int() as n) = self.pts |> map$(.+n) |*> V
+    def __sub__(self, V(*other_pts)) = map((-), self.pts, other_pts) |> sum
+    case def __truediv__:
+        type(self, other: V) -> float
+        type(self, other: int) -> V
+        case(self, V(*other_pts)) = map((/), self.pts, other_pts) |> sum
+        case(self, int() as n) = self.pts |> map$(.//n) |*> V
+    @classmethod
+    case def of:
+        case(cls, int() as n) = cls(n)
+        case(cls, n, m) = cls(n, m)
+union Shape:
+    data Circle(r: int):
+        case def __new__:
+            case(cls, str() as s) = makedata(cls, len(s))
+            case(cls, r) = makedata(cls, r)
+        case def __sub__:
+            case(self, Circle(r)) = r
+            case(self, int() as n) = n
+    data Square(side: int):
+        match def __sub__(self, Square(side)) = side
+class C:
+    case def __new__:
+        type(cls, x: int) -> C
+        type(cls, x: str) -> C
+        case(cls, x) = super().__new__(cls)
+    case def __mul__:
+        type(self, other: int) -> int
+        type(self, other: str) -> str
+        case(self, int() as n) = n
+        case(self, str() as s) = s
+    def __add__(self, int() as n) = n
+    @classmethod
+    match def make(cls, int() as n) = cls(n)
+    @staticmethod
+    case def st:
+        case(int() as n) = n
+class K:
+    case def __new__:
+        type(cls, shape: Shape) -> K
+        case(cls, Circle(_)) = super().__new__(cls)
+        case(cls, Square(_)) = super().__new__(cls)
+v: V = V(1, 2)
+ok1: V = V(v) + v + 1
+ok2: float = v / v
+ok3: V = v / 2
+ok4: V = V.of(1)
+c: Circle = Circle("ab")
+ok5: int = c - 1 + (Square(2) - Square(1))
+ok6: C = C(1)
+ok7: int = C(1) * 1 + C.make(1).st(1)
+ok8: str = C(1) * "a"
+ok9: K = K(Circle(1))
+bad1: str = V(1, 2)  # MYPY
+bad2: str = v - v  # PYRIGHT
+bad3: str = v / v  # ERR
+bad4: str = v / 2  # ERR
+bad5: str = c - 1  # PYRIGHT
+bad6: str = Square(2) - Square(1)  # PYRIGHT
+bad7: str = C(1)  # ERR
+bad8: str = C(1) * 1  # ERR
+bad9: str = C(1) + 1  # PYRIGHT
+bad10 = C(1.5)  # ERR
+bad11 = v / "a"  # ERR
+bad12: str = K(Square(1))  # ERR
+bad13 = K(1)  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -2813,6 +2893,40 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"method_typevar_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(method_typevar_dir)
+
+        def test_case_def_methods_type_check(self):
+            case_def_methods_dir = tempfile.mkdtemp()
+            try:
+                case_def_methods_coco = os.path.join(case_def_methods_dir, "case_def_methods_test.coco")
+                with open(case_def_methods_coco, "w") as case_def_methods_file:
+                    case_def_methods_file.write(case_def_methods_snip)
+
+                def marked_lines(marker):
+                    return set(i + 1 for i, line in enumerate(case_def_methods_snip.splitlines()) if line.endswith("# " + marker))
+                expected_errors = marked_lines("ERR")
+                expected_mypy_errors = expected_errors | marked_lines("MYPY")
+                expected_pyright_errors = expected_errors | marked_lines("PYRIGHT")
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_methods_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", case_def_methods_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        # (including Pyright's warnings, such as that __new__ and class methods should take a cls parameter)
+                        assert not re.search(r"case_def_methods_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
+                        assert not re.search(r"case_def_methods_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
+                        error_lines = set(int(ln) for ln in re.findall(r"case_def_methods_test\.coco:([0-9]+): error:", output))
+                        if "--mypy" in checker_args:
+                            assert error_lines == expected_mypy_errors, (target_args, checker_args, error_lines, expected_mypy_errors, output)
+                        elif target_args == ["--target", "sys"]:
+                            assert error_lines == expected_pyright_errors, (target_args, checker_args, error_lines, expected_pyright_errors, output)
+                        else:
+                            # (what Pyright infers pattern-matching functions to return depends on the target, since the universal target
+                            #  can't annotate their parameters, and what it infers a pattern-matching __new__ to construct varies too)
+                            assert expected_errors <= error_lines <= expected_pyright_errors | expected_mypy_errors, (target_args, checker_args, error_lines, expected_pyright_errors, output)
+            finally:
+                shutil.rmtree(case_def_methods_dir)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()

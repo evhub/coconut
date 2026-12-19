@@ -3393,11 +3393,23 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert data_with_eq.count("def __eq__(") == 1, data_with_eq
     assert "def __hash__(self):" in data_with_eq
     assert "def __add__(self, other): return _coconut.NotImplemented" in parse("data P(x):\n    addpattern def __add__(self, other) = 1\n", "lenient")
-    # (MyPy doesn't treat pattern-matching functions as methods, so it needs the default one to type operators)
-    assert "def __add__(self, other): return _coconut.NotImplemented" in parse("data P(x):\n    def __add__(self, int() as n) = n\n", "lenient")
+    # (including pattern-matching ones)
+    for pattern_matching_add in ("def __add__(self, int() as n) = n", "match def __add__(self, int() as n) = n", "case def __add__:\n        case(self, int() as n) = n"):
+        pattern_matching_add_out = parse("data P(x):\n    " + pattern_matching_add + "\n", "lenient")
+        assert "def __add__(self, other): return _coconut.NotImplemented" not in pattern_matching_add_out, pattern_matching_add_out
     data_with_new = parse("data V(*xs):\n    def __new__(cls, *xs) = makedata(cls, *xs)\n", "lenient")
     # (the class that type checkers see the fields of a data type with a starred field as coming from has a __new__ of its own)
     assert data_with_new.split("\nclass V(", 1)[1].count("def __new__(") == 1, data_with_new
+    case_def_new = parse("data V(*xs):\n    case def __new__:\n        case(cls, *xs) = makedata(cls, *xs)\n    @classmethod\n    case def make:\n        case(cls, x) = cls(x)\n", "lenient")
+    assert case_def_new.split("\nclass V(", 1)[1].count("def __new__(") == 1, case_def_new
+    # (a pattern-matching method that takes its class first calls that parameter __cls, which type checkers accept as
+    #  the class, and they see a pattern-matching __new__ as it's defined, so that they can see what it constructs)
+    assert "@_coconut_mark_new_as_match\n    def __new__(__cls=_coconut_sentinel, *_coconut_match_args: _coconut.typing.Any," in case_def_new, case_def_new
+    assert "@_coconut_mark_as_match\n    def make(__cls=_coconut_sentinel, *_coconut_match_args: _coconut.typing.Any," in case_def_new, case_def_new
+    # (and type checkers see the overloads of a typed case def as implemented by a function that takes anything,
+    #  and takes the class by the name the first overload calls it, since they check that it accepts each overload)
+    typed_case_def_new = parse("class C:\n    case def __new__:\n        type(klass, x: int) -> C\n        type(klass, x: str) -> C\n        case(klass, x) = super().__new__(klass)\n", "lenient")
+    assert "def __new__(klass, *_coconut_args: _coconut.typing.Any, **_coconut_kwargs: _coconut.typing.Any):" in typed_case_def_new, typed_case_def_new
     assert "def __new__(cls, x=1):" in parse("data D(x=1)", "lenient")
     assert "def __new__(_coconut_cls, cls=1):" in parse("data D(cls=1)", "lenient")
     # a data type with a starred field is the tuple of its other fields followed by the starred field's elements, which

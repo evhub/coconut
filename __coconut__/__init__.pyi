@@ -1479,6 +1479,12 @@ def prepattern(
 def _coconut_mark_as_match(func: _t.Callable[..., _T]) -> _t.Callable[..., _T]:
     return func
 
+# (a pattern-matching __new__ calls its first parameter __cls and doesn't annotate it, and since nothing binds that parameter,
+#  MyPy doesn't mind that it's optional, so a pattern-matching __new__ is seen as it's defined, which lets type checkers see
+#  what it constructs; see Compiler.match_func_first_arg)
+def _coconut_mark_new_as_match(func: _Tfunc) -> _Tfunc:
+    return func
+
 
 # (pattern-matching functions that aren't methods are redefined for type checkers as functions with the signature that
 #  their patterns give them, decorated with _coconut_match_signature(<the function>) to return what the function returns;

@@ -3828,6 +3828,8 @@ class Grammar(object):
         word_regex = compile_regex(r"\w+")
         temp_var_num_regex = compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
         method_kind_decorator_regex = compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
+        # (in the source of a function definition's decorators, where the decorators after the first are indented)
+        classmethod_decorator_regex = compile_regex(r"^[^\S\n]*@[^\S\n]*classmethod\b(?![.(])", options=re.M)
         func_ref_regex = compile_regex(re.escape(funcwrapper) + r"([0-9]+)")
         leading_comma_regex = compile_regex(r"[^\S\n]*,")
         # a function definition's first line up to its first parameter, if that's just a name (without an annotation

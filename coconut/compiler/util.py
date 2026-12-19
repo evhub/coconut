@@ -2531,20 +2531,25 @@ def ind_change(inputstr):
     return inputstr.count(openindent) - inputstr.count(closeindent)
 
 
-def defined_before_use(code, name, unless_def_has=None, ignore_uses=False):
+def defined_before_use(code, name, ignore_uses=False):
     """Determine whether the given compiled block defines the given name at its top level
     (with a def or an assignment) before anything in it refers to that name.
 
-    If unless_def_has is passed, a definition that includes it doesn't count.
+    The block can have the unprocessed function definitions that Compiler.with_raw_funcdefs gives, whose
+    keywords and references before the def (as for a match def's signature or a typed case def's types) still
+    make them definitions, except for addpattern, which uses the definition before it.
     If ignore_uses is passed, any definition at the top level counts, even after a use."""
-    def_regex = compile_regex(r"(?:async\s+)?def\s+" + re.escape(name) + r"\s*\(|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)")
+    def_regex = compile_regex(
+        r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+" + re.escape(name) + r"\s*\("
+        + r"|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)",
+    )
     use_regex = compile_regex(r"\b" + re.escape(name) + r"\b")
     level = 0
     for line in code.splitlines(True):
         content = line.lstrip(openindent + closeindent + " \t")
         level += ind_change(line[:len(line) - len(content)])
         if level == 0 and def_regex.match(content):
-            return unless_def_has is None or unless_def_has not in content
+            return True
         if not ignore_uses and use_regex.search(content):
             return False
         level += ind_change(content)

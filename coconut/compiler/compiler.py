@@ -125,6 +125,8 @@ from coconut.constants import (
     in_place_op_funcs,
     update_check_formats,
     match_first_arg_var,
+    match_cls_arg_var,
+    implicit_cls_methods,
     import_existing,
     use_adaptive_any_of,
     reverse_any_of,
@@ -368,6 +370,10 @@ typed_match_func_paramdef = "{match_first_arg_var}: _coconut.typing.Any = _cocon
     match_to_args_var=match_to_args_var,
     match_to_kwargs_var=match_to_kwargs_var,
 )
+# (the parameters of a pattern-matching method that takes its class first, whose first parameter
+#  is left unannotated so that type checkers see it as the class; see Compiler.match_func_first_arg)
+cls_match_func_paramdef = match_func_paramdef.replace(match_first_arg_var, match_cls_arg_var, 1)
+typed_cls_match_func_paramdef = typed_match_func_paramdef.replace(match_first_arg_var + ": _coconut.typing.Any = ", match_cls_arg_var + "=", 1)
 
 
 comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
@@ -4586,7 +4592,7 @@ else:
             def_stmt = self.add_comment_to_first_line(def_stmt, " pyright: ignore[reportRedeclaration]")
 
         # detect pattern-matching functions
-        is_match_func = func_paramdef == match_func_paramdef
+        is_match_func = func_paramdef in (match_func_paramdef, cls_match_func_paramdef)
 
         # handle addpattern functions
         if addpattern:
@@ -4985,13 +4991,21 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
             if check_defs and in_method and undotted_name is None:
                 # the exhaustiveness checks need to bind their arguments the same way the function does
                 method_kind_decorators = "".join("@" + kind + "\n" for kind in self.method_kind_decorator_regex.findall(decorators))
+                # (the methods that take their class first without being declared class methods, like __new__, bind it as class methods do)
+                if not method_kind_decorators and func_name in implicit_cls_methods:
+                    method_kind_decorators = "@classmethod\n"
                 check_defs = [method_kind_decorators + check_def for check_def in check_defs]
             type_code = self.deferred_code_proc(type_param_code) + "\n".join(type_def_lines + check_defs)
 
         # add attribute to mark pattern-matching functions
-        #  (after the typed case def's signatures get the other decorators, since type checkers see what it returns as taking anything)
+        #  (after the typed case def's signatures get the other decorators, since type checkers see what it returns as taking anything,
+        #  except for a pattern-matching __new__ that takes its class first, which they see as it's defined, so that they can see
+        #  what it constructs; see match_func_first_arg)
         if is_match_func:
-            decorators += "@_coconut_mark_as_match\n"  # binds most tightly
+            if func_name == "__new__" and func_paramdef == cls_match_func_paramdef:
+                decorators += "@_coconut_mark_new_as_match\n"  # binds most tightly
+            else:
+                decorators += "@_coconut_mark_as_match\n"  # binds most tightly
 
         # handle dotted function definition
         dotted_assign_comment = ""
@@ -7632,7 +7646,7 @@ if not TYPE_CHECKING:
 
         # a __new__ that the body (or the with: block of a union) defines replaces ours, and type checkers
         #  don't allow redefining it, so we leave ours out unless the body uses it first or the field defaults need it
-        keep_new = arg_defaults or not self.data_body_overrides(body_code, shared_code, "__new__", unless_def_has=match_first_arg_var)
+        keep_new = arg_defaults or not self.data_body_overrides(body_code, shared_code, "__new__")
 
         if generic_args is None:
             generic_args = self.get_type_param_args(paramdefs)
@@ -8129,12 +8143,12 @@ if not TYPE_CHECKING:
             and not compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)").search(body_code)
         )
 
-    def data_body_overrides(self, body_code, shared_code, name, unless_def_has=None):
+    def data_body_overrides(self, body_code, shared_code, name):
         """Determine whether a data type leaves out the given generated method because its body (body_code)
         replaces it, by defining it before using it (see defined_before_use), or because it's a union
         variant whose union's with: block (shared_code) replaces it (see shared_stmts_override)."""
         return (
-            defined_before_use(body_code, name, unless_def_has=unless_def_has)
+            defined_before_use(body_code, name)
             or self.shared_stmts_override(body_code, shared_code, name)
         )
 
@@ -8423,9 +8437,8 @@ __slots__ = ()
                 "__match_args__ = " + tuple_str_of(match_args, add_quotes=True)
             ),
         )
-        # (methods that the body defines itself are skipped, since type checkers don't allow redefining them,
-        #  unless the body uses the default one first, as in addpattern def __add__, or defines a pattern-matching
-        #  function, since MyPy doesn't treat those as methods, so it needs the default one to type operators;
+        # (methods that the body defines itself, with a def of either kind or a case def, are skipped, since type checkers
+        #  don't allow redefining them, unless the body uses the default one first, as in addpattern def __add__;
         #  for a union variant, so are the ones that its union's with: block defines and its body doesn't
         #  refer to, since they would otherwise hide the shared ones, which the variant inherits)
         for method_name, method_def in (
@@ -8436,7 +8449,7 @@ __slots__ = ()
             ("__eq__", "def __eq__(self, other):\n    return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)"),
             ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
         ):
-            if not self.data_body_overrides(body_code, shared_code, method_name, unless_def_has=match_first_arg_var):
+            if not self.data_body_overrides(body_code, shared_code, method_name):
                 all_extra_stmts += handle_indentation(method_def, add_newline=True)
             elif method_name == "__hash__" and self.shared_stmts_override(body_code, shared_code, "__hash__") and not self.shared_stmts_override(body_code, shared_code, "__eq__"):
                 # (a class with an __eq__ but no __hash__ of its own is unhashable, so a variant with an __eq__ (ours or its
@@ -8992,12 +9005,13 @@ raise {raise_from_var}
             raise CoconutInternalException("invalid match function definition tokens", tokens)
 
         check_var = self.get_temp_var("match_check", loc)
+        first_arg = self.match_func_first_arg()
         matcher = self.get_matcher(original, loc, check_var)
-        matcher.match_function_toks(matches)
+        matcher.match_function_toks(matches, first_arg=first_arg)
         if cond is not None:
             matcher.add_guard(cond)
 
-        before_colon = "def " + func + "(" + self.get_match_func_paramdef() + ")"
+        before_colon = "def " + func + "(" + self.get_match_func_paramdef(first_arg) + ")"
         # (statement lambdas are only called where they're defined, so they don't need a signature)
         if mark_ln:
             signature = self.match_func_signature(loc, matches)
@@ -9142,6 +9156,19 @@ raise {raise_from_var}
         _, func_arg_tokens = split_func_tokens
         return func_arg_tokens
 
+    def first_param_name(self, params, loc):
+        """Get the name of the first parameter in the given compiled parameters, in their parentheses,
+        or None if it doesn't take one positionally or they can't be split."""
+        func_arg_tokens = self.split_params(params)
+        if func_arg_tokens is None:
+            return None
+        pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
+        pos_args = pos_only_args + req_args + [name for name, default in default_args]
+        if not pos_args:
+            return None
+        first_arg = pos_args[0]
+        return first_arg[0] if isinstance(first_arg, tuple) else first_arg
+
     def base_case_funcdef_handle(self, original, loc, tokens):
         """Process case def function definitions."""
         if len(tokens) == 2:
@@ -9237,12 +9264,25 @@ def {name}{typed_params}{typed_ret}
             type_param_code = ""
 
         if len(all_type_defs) > 1:
+            # the implementation of the overloads takes anything, annotated as Any so that type checkers don't take
+            #  its first argument to be self, except that a method that takes its class first has to call it what the
+            #  first type signature does (type checkers want the name of a class parameter, and they check that
+            #  the implementation accepts each signature, so it has to accept its first argument by that name too)
+            first_param = ""
+            if self.match_func_first_arg() == match_cls_arg_var:
+                first_param = self.first_param_name(all_typed_params[0], loc) or "cls"
+                first_param += ", "
             all_type_defs.append(handle_indentation("""
-def {name}(*_coconut_args, **_coconut_kwargs):
+def {name}({first_param}{star_params}):
     {docstring}
     return {ellipsis}
             """).format(
                 name=name,
+                first_param=first_param,
+                star_params=(
+                    self.typedef_handle(["*_coconut_args", "_coconut.typing.Any", ", "])
+                    + self.typedef_handle(["**_coconut_kwargs", "_coconut.typing.Any", ""])
+                ),
                 docstring=docstring if docstring is not None else "",
                 ellipsis=self.any_type_ellipsis(),
             ))
@@ -9250,6 +9290,7 @@ def {name}(*_coconut_args, **_coconut_kwargs):
         # the code before and after the cases gets the case def's line number
         #  (and then we go back to the last line of the case def for whatever comes after it)
         case_def_ln = lineno(loc, original)
+        first_arg = self.match_func_first_arg()
         before_cases, after_cases = handle_indentation("""
 def {name}({match_func_paramdef}):
     {docstring}
@@ -9262,12 +9303,12 @@ def {name}({match_func_paramdef}):
         before_cases = self.mark_lines_with_ln(
             before_cases.format(
                 name=name,
-                match_func_paramdef=self.get_match_func_paramdef(),
+                match_func_paramdef=self.get_match_func_paramdef(first_arg),
                 docstring=docstring if docstring is not None else "",
                 check_var=check_var,
                 # (so that type checkers can tell the end of the function is unreachable when every case returns)
                 check_var_type=self.wrap_comment(" type: _coconut.bool"),
-                setup_code=match_funcdef_setup_code(annotated=self.match_func_params_annotated()),
+                setup_code=match_funcdef_setup_code(first_arg, annotated=self.match_func_params_annotated()),
                 match_to_kwargs_var=match_to_kwargs_var,
             ),
             case_def_ln,
@@ -11966,12 +12007,20 @@ else:
             in_method, cls_context["in_method"] = cls_context["in_method"], True
         # (match, not search, since searching ahead for the next def at every place a function could start is quadratic)
         func_name_match = self.funcdef_name_regex.match(original, loc)
+        func_name = (func_name_match.group(1) or func_name_match.group(2)) if func_name_match else None
+        # (the match includes the function's decorators, since loc is where they start)
+        takes_cls = in_class_body and not is_stmt_lambda and func_name_match is not None and (
+            func_name in implicit_cls_methods
+            or self.classmethod_decorator_regex.search(func_name_match.group(0)) is not None
+        )
         try:
             # handles support for function type variables and opens a new scope
             with self.scope_manage():
                 with self.add_to_parsing_context({
                     "func": {
-                        "name": (func_name_match.group(1) or func_name_match.group(2)) if func_name_match else None,
+                        "name": func_name,
+                        # whether it's a method that takes its class as its first argument (see match_func_first_arg)
+                        "takes_cls": takes_cls,
                         "in_class_body": in_class_body,
                         "in_function": in_function,
                         "is_async": is_async,
@@ -12093,13 +12142,27 @@ else:
         # (_coconut.typing.Any is only available at runtime from 3.5 on)
         return self.target_info >= (3, 5)
 
-    def get_match_func_paramdef(self):
-        """Get the parameters of a pattern-matching function.
+    def get_match_func_paramdef(self, first_arg=match_first_arg_var):
+        """Get the parameters of a pattern-matching function whose first parameter is called first_arg (see match_func_first_arg).
 
         Where the target allows it, they're annotated as Any, which keeps type checkers from treating the first one
         as self in methods (when it can be anything the patterns match) and lets them infer return types from the body
-        (which they don't do from each call for a function this complex)."""
+        (which they don't do from each call for a function this complex), except for the first parameter of a method
+        that takes its class first, which type checkers should see as the class."""
+        if first_arg == match_cls_arg_var:
+            return typed_cls_match_func_paramdef if self.match_func_params_annotated() else cls_match_func_paramdef
+        internal_assert(first_arg == match_first_arg_var, "invalid first parameter of a pattern-matching function", first_arg)
         return typed_match_func_paramdef if self.match_func_params_annotated() else match_func_paramdef
+
+    def match_func_first_arg(self):
+        """Get what the first parameter of the pattern-matching function being defined is called.
+
+        For a method that takes its class as its first argument (__new__, __init_subclass__, __class_getitem__, or a class
+        method), that's __cls, since type checkers require a name like cls there (and, unlike cls, Python mangles __cls in a
+        class body, so a keyword argument named cls still goes to the patterns); otherwise, it's a reserved name. Either way,
+        the patterns bind their own names."""
+        func_context = self.current_parsing_context("func")
+        return match_cls_arg_var if func_context is not None and func_context["takes_cls"] else match_first_arg_var
 
     def assignment_exprs_bind_in_class_body(self):
         """Determine whether an assignment expression here would bind its name directly in a class body."""
@@ -12868,7 +12931,7 @@ else:
         if before_prev is not None and indentation_of(before_prev[1]) == indentation and strip_line(before_prev[1]).startswith("@"):
             return
         is_match_func = (
-            match_func_paramdef in next(literal_lines(funcdef, True), "")
+            any(paramdef in next(literal_lines(funcdef, True), "") for paramdef in (match_func_paramdef, cls_match_func_paramdef))
             or "match" in prev_match.group(1) or "addpattern" in prev_match.group(1)
             or self.looks_like_pattern_params(prev_match.group(2))
         )
@@ -13338,7 +13401,7 @@ else:
         else:
             compiled = self.parse(inputstring, self.xonsh_parser, {"strip": True}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
         # xonsh's parser can't parse an annotated **kwargs after *args (and type checkers don't check xonsh code)
-        return compiled.replace(typed_match_func_paramdef, match_func_paramdef)
+        return compiled.replace(typed_match_func_paramdef, match_func_paramdef).replace(typed_cls_match_func_paramdef, cls_match_func_paramdef)
 
     def warm_up(self, streamline=False, enable_incremental_mode=False, set_debug_names=False):
         """Warm up the compiler by streamlining the file_parser."""

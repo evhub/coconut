@@ -2714,4 +2714,14 @@ cd' == b"abcd"
     assert bytes([98, 99]) == b"bc" and isinstance(bytes([98, 99]), py_bytes) and not isinstance(bytes([98, 99]), str)
     assert bytes(range(3)) == b"\x00\x01\x02" and bytes(bytearray(b"xy")) == b"xy" and len(bytes([200, 255])) == 2
 
+    # pattern-matching methods that take their class first can still be passed arguments named cls by keyword
+    #  (since the parameter their class goes to is called __cls, which Python mangles)
+    data KwCls(cls):
+        case def __new__:
+            case(klass, cls) = makedata(klass, cls)
+        @classmethod
+        match def make(klass, cls) = klass(cls)
+    assert KwCls(cls=5).cls == 5 == KwCls(5).cls
+    assert KwCls.make(cls=6) == KwCls(6)
+
     return True

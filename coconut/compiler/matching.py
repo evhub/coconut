@@ -47,6 +47,7 @@ from coconut.constants import (
     default_matcher_style,
     self_match_types,
     match_first_arg_var,
+    match_cls_arg_var,
     match_to_args_var,
     match_to_kwargs_var,
     strwrapper,
@@ -203,7 +204,8 @@ def match_funcdef_setup_code(
     """Get initial code to set up a match funcdef.
 
     If the function's parameters aren't annotated as Any, type checkers are told that first_arg is,
-    since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef)."""
+    since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef), unless it's
+    the class that a method like __new__ takes first, which they do treat it as (see Compiler.match_func_first_arg)."""
     # pop the FunctionMatchError from context
     # and fix args to include first_arg, which we have to do to make super work
     return handle_indentation("""
@@ -212,7 +214,7 @@ def match_funcdef_setup_code(
     {args} = ({first_arg},) + {args}
     """).format(
         function_match_error_var=function_match_error_var,
-        first_arg_is_any="" if annotated else handle_indentation("""
+        first_arg_is_any="" if annotated or first_arg == match_cls_arg_var else handle_indentation("""
 if TYPE_CHECKING:
     {first_arg} = _coconut.typing.cast(_coconut.typing.Any, {first_arg})
         """, add_newline=True).format(first_arg=first_arg),
@@ -678,10 +680,11 @@ if {assign_to} is _coconut_sentinel:
         else:
             self.add_check(str(min_len) + " <= _coconut.len(" + item + ") <= " + str(max_len))
 
-    def match_function_toks(self, match_arg_toks, include_setup=True):
+    def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var):
         """Match pattern-matching function tokens."""
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(match_arg_toks, self.loc)
         self.match_function(
+            first_arg=first_arg,
             pos_only_match_args=pos_only_args,
             match_args=req_args + default_args,
             star_arg=star_arg,

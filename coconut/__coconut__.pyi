@@ -59,6 +59,7 @@ from __coconut__ import (
     _coconut_assert as _coconut_assert,
     _coconut_raise as _coconut_raise,
     _coconut_mark_as_match as _coconut_mark_as_match,
+    _coconut_mark_new_as_match as _coconut_mark_new_as_match,
     _coconut_reiterable as _coconut_reiterable,
     _coconut_self_match_types as _coconut_self_match_types,
     _coconut_tuple_getitem as _coconut_tuple_getitem,
