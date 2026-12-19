@@ -800,6 +800,13 @@ data vector_with_id(x, y, i) from vector  # type: ignore
 data typed_vector(x:int=0, y:int=0):
     def __abs__(self):
         return (self.x**2 + self.y**2)**.5
+# (data types replace tuple's +, *, and reversed *, so their own can take and return anything)
+data dot_vector(*pts):
+    def __add__(self, dot_vector(*other_pts)) = map((+), self.pts, other_pts) |*> dot_vector
+    def __mul__(self, other) = map((*), self.pts, other.pts) |> sum
+    def __rmul__(self, other) = self.pts |> map$(.*other) |*> dot_vector
+data dot_point(x: int, y: int):
+    def __mul__(self, other) = self.x * other.x + self.y * other.y
 
 # Factorial:
 def factorial1(value):

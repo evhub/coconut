@@ -1387,6 +1387,68 @@ bad12: str = K(Square(1))  # ERR
 bad13 = K(1)  # ERR
 '''
 
+data_ops_snip = '''
+data vector(*pts):
+    """Immutable n-vector."""
+    def __new__(cls, *pts):
+        if len(pts) == 1 and pts[0] `isinstance` vector:
+            return pts[0]
+        return pts |*> makedata$(cls)
+    def __add__(self, vector(*other_pts)
+                if len(other_pts) == len(self.pts)) =
+        map((+), self.pts, other_pts) |*> vector
+    def __mul__(self, other):
+        match vector(*other_pts) in other:
+            assert len(other_pts) == len(self.pts)
+            return map((*), self.pts, other_pts) |> sum
+        else:
+            return self.pts |> map$(.*other) |*> vector
+    def __rmul__(self, other) = self * other
+data Point(x: int, y: int):
+    def __add__(self, other: Point) -> Point = Point(self.x + other.x, self.y + other.y)  # MYPY
+    def __mul__(self, other: Point) -> int = self.x * other.x + self.y * other.y  # MYPY
+    def __rmul__(self, other: int) -> Point = Point(other * self.x, other * self.y)  # MYPY
+data Untyped(x, y):
+    def __mul__(self, other) = self.x * other.x + self.y * other.y
+class Base:
+    def name(self) -> str = "base"
+data Scaled(x: int) from Base:
+    def __mul__(self, other: Scaled) -> int = self.x * other.x  # MYPY
+data Vec(n: int, *xs: float):
+    def __mul__(self, other: Vec) -> float = map((*), self.xs, other.xs) |> sum  # MYPY
+data Box[T](item: T):
+    def __add__(self, other: Box[T]) -> list[T] = [self.item, other.item]  # MYPY
+union Expr:
+    data Num(n: int):
+        def __add__(self, other: Expr) -> Expr = Add(self, other)  # MYPY
+    data Add(left: Expr, right: Expr)
+data Lit(n: int):
+    def (*)(self, other: Lit) -> int = self.n * other.n  # MYPY
+v: vector = vector(1, 2)
+ok1: int | vector = v * v
+ok2: vector = v + v
+ok3: vector = 2 * v
+ok4: Point = Point(1, 2) + Point(3, 4)
+ok5: int = Point(1, 2) * Point(3, 4) + Untyped(1, 2) * Untyped(3, 4)
+ok6: Point = 2 * Point(1, 2)
+ok7: int = Scaled(1) * Scaled(2)
+ok8: str = Scaled(1).name()
+ok9: float = Vec(1, 2.0) * Vec(1, 3.0)
+ok10: list[int] = Box(1) + Box(2)
+ok11: Expr = Num(1) + Num(2)
+ok12: int = Lit(1) * Lit(2)
+ok13: int = Point(1, 2).x + Box(1).item + Vec(1, 2.0).n
+match Point(x, y) in Point(1, 2):
+    ok14: int = x + y
+bad1: str = Point(1, 2) * Point(3, 4)  # ERR
+bad2: str = Point(1, 2) + Point(3, 4)  # ERR
+bad3 = Point(1, 2) + 1  # ERR
+bad4: str = Point(1, 2).x  # ERR
+bad5: str = Box(1) + Box(2)  # ERR
+bad6: str = Vec(1, 2.0) * Vec(1, 3.0)  # ERR
+bad7 = Point("a", 2)  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
@@ -2927,6 +2989,35 @@ class TestShell(unittest.TestCase):
                             assert expected_errors <= error_lines <= expected_pyright_errors | expected_mypy_errors, (target_args, checker_args, error_lines, expected_pyright_errors, output)
             finally:
                 shutil.rmtree(case_def_methods_dir)
+
+        def test_data_ops_type_check(self):
+            data_ops_dir = tempfile.mkdtemp()
+            try:
+                data_ops_coco = os.path.join(data_ops_dir, "data_ops_test.coco")
+                with open(data_ops_coco, "w") as data_ops_file:
+                    data_ops_file.write(data_ops_snip)
+
+                def marked_lines(marker):
+                    return set(i + 1 for i, line in enumerate(data_ops_snip.splitlines()) if line.endswith("# " + marker))
+                expected_errors = marked_lines("ERR")
+                # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, which Pyright
+                #  accepts, but MyPy checks an override against every base class, including tuple, so it still reports the
+                #  typed ones that take or return something else than tuple's do)
+                expected_mypy_errors = expected_errors | marked_lines("MYPY")
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(data_ops_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", data_ops_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert not re.search(r"data_ops_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
+                        assert not re.search(r"data_ops_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
+                        error_lines = set(int(ln) for ln in re.findall(r"data_ops_test\.coco:([0-9]+): error:", output))
+                        expected_error_lines = expected_mypy_errors if "--mypy" in checker_args else expected_errors
+                        assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
+            finally:
+                shutil.rmtree(data_ops_dir)
 
     def test_populating_cache_warning_once(self):
         cache_dir = tempfile.mkdtemp()

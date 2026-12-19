@@ -348,6 +348,9 @@ data_cmp_ops = {
     "__gt__": ">",
     "__ge__": ">=",
 }
+# the operators of tuple that data types replace with ones that return NotImplemented (type checkers see a data type whose
+#  body defines any of them as getting them first from _coconut.data_ops; see Compiler.make_datadef)
+data_tuple_ops = ("__add__", "__mul__", "__rmul__")
 
 # the methods other than class methods that take their class as their first argument
 implicit_cls_methods = ("__new__", "__init_subclass__", "__class_getitem__")

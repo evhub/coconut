@@ -99,6 +99,7 @@ from coconut.constants import (
     data_seq_search_methods,
     data_cmp_methods,
     data_cmp_ops,
+    data_tuple_ops,
     funcwrapper,
     non_syntactic_newline,
     lazy_get_func,
@@ -7812,6 +7813,14 @@ if not TYPE_CHECKING:
                     add_newline=True,
                 )
 
+        # data types replace tuple's +, *, and reversed * (see data_tuple_ops), so a body can define its own with any signature,
+        #  but type checkers hold those to tuple's, so they see a data type whose body defines any of them as getting them
+        #  first from _coconut.data_ops, whose versions take and return anything; that satisfies Pyright, which checks an
+        #  override against the first version of the method in each base class, but not MyPy, which checks every class in
+        #  the MRO, including tuple (the ones a data type doesn't define return NotImplemented, see assemble_data, which type
+        #  checkers see as they are, so data types that define none of them compile as they did)
+        data_ops = any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
+
         namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
         fields_def = ""
         if types and generic_args or starred_arg is not None:
@@ -7819,7 +7828,9 @@ if not TYPE_CHECKING:
             #  type parameters, since a functional NamedTuple can't be generic (the type parameters have no meaning in
             #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
             #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type)
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
+        elif data_ops:
+            fields_def, namedtuple_call = self.make_data_ops_base(name, namedtuple_args, types)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
 
@@ -7852,10 +7863,11 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None):
+    def make_data_fields_base(self, name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
         """Define a class with the given fields for a data type that is generic or has a starred field to inherit from,
-        where data_ln is the line number that the data type's generated code goes with, and new_return_type is
-        what type checkers should see the data type's constructor return (see data_new_return_type).
+        where data_ln is the line number that the data type's generated code goes with, new_return_type is
+        what type checkers should see the data type's constructor return (see data_new_return_type), and data_ops
+        is whether type checkers should see it get its operators from _coconut.data_ops first (see make_datadef).
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
@@ -7884,10 +7896,12 @@ if not TYPE_CHECKING:
         #  (that takes the class syntax, which needs variable annotations, which there are none of below 3.6) and can
         #  describe the data type (which it can't with a starred field, whose elements are the data type's own)
         if self.use_mypy_types and self.target_info >= (3, 6) and starred_arg is None:
+            # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
+            #  only helps type checkers other than MyPy anyway)
             type_checking_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
             runtime_is_type_checking_def = self.target_info >= (3, 12)
         else:
-            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type)
+            type_checking_def = self.make_data_fields_class(class_name, generic, namedtuple_args, field_types, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
             runtime_is_type_checking_def = False
 
         if runtime_is_type_checking_def:
@@ -7913,6 +7927,23 @@ if not TYPE_CHECKING:
             ])
         return fields_def, base
 
+    def make_data_ops_base(self, name, namedtuple_args, types):
+        """Define the base class of a data type whose fields can be a NamedTuple that type checkers see as getting its operators
+        from _coconut.data_ops first (see make_datadef), which at runtime is just that NamedTuple.
+
+        Returns (definition, base class)."""
+        base_name = data_fields_prefix + name
+        fields_def = "".join([
+            "if TYPE_CHECKING:\n",
+            openindent,
+            "class ", base_name, "(_coconut.data_ops, ", self.make_namedtuple_call(name, namedtuple_args, types), "):\n",
+            openindent, "pass\n", closeindent,
+            closeindent,
+            "else:\n",
+            openindent, base_name, " = ", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), "\n", closeindent,
+        ])
+        return fields_def, base_name
+
     def make_namedtuple_class(self, class_name, generic, namedtuple_args, field_types):
         """Define a NamedTuple with the given fields using the class syntax (which is the only way to define a generic one)."""
         out = ["class ", class_name, "(_coconut.typing.NamedTuple", (", " + generic if generic else ""), "):\n", openindent]
@@ -7926,10 +7957,11 @@ if not TYPE_CHECKING:
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None):
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, field_types, data_ln, starred_arg=None, starred_typedef=None, new_return_type=None, data_ops=False):
         """Define the class that type checkers see the fields of a data type as coming from where they can't be shown
         a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields (everything else
-        that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers).
+        that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which gets its
+        operators from _coconut.data_ops first if data_ops (see make_datadef).
 
         A starred field, which is always the last one, is the tuple of all the elements after the other fields.
 
@@ -7966,7 +7998,7 @@ if not TYPE_CHECKING:
         else:
             new_args = self.join_data_new_args(list(zip(new_arg_names, new_arg_types)), data_ln)
         out = [
-            "class ", class_name, "(_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
+            "class ", class_name, "(", ("_coconut.data_ops, " if data_ops else ""), "_coconut.typing.Tuple[", ", ".join(tuple_types), "], _coconut.data_fields", (", " + generic if generic else ""), "):\n",
             openindent,
             # (as at runtime, a starred field can't be matched positionally by a class pattern)
             "__match_args__ = ", tuple_str_of(namedtuple_args[:num_base_args], add_quotes=True), "\n",
@@ -8441,14 +8473,14 @@ __slots__ = ()
         #  don't allow redefining them, unless the body uses the default one first, as in addpattern def __add__;
         #  for a union variant, so are the ones that its union's with: block defines and its body doesn't
         #  refer to, since they would otherwise hide the shared ones, which the variant inherits)
-        for method_name, method_def in (
-            ("__add__", "def __add__(self, other): return _coconut.NotImplemented"),
-            ("__mul__", "def __mul__(self, other): return _coconut.NotImplemented"),
-            ("__rmul__", "def __rmul__(self, other): return _coconut.NotImplemented"),
+        for method_name, method_def in [
+            (op_name, "def " + op_name + "(self, other): return _coconut.NotImplemented")
+            for op_name in data_tuple_ops
+        ] + [
             ("__ne__", "__ne__ = _coconut.object.__ne__"),
             ("__eq__", "def __eq__(self, other):\n    return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)"),
             ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
-        ):
+        ]:
             if not self.data_body_overrides(body_code, shared_code, method_name):
                 all_extra_stmts += handle_indentation(method_def, add_newline=True)
             elif method_name == "__hash__" and self.shared_stmts_override(body_code, shared_code, "__hash__") and not self.shared_stmts_override(body_code, shared_code, "__eq__"):
