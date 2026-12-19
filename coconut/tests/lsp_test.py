@@ -1579,6 +1579,168 @@ def test_worker_env_never_shadows_stdlib(monkeypatch):
     assert env["PYTHONPATH"] == package_parent
 
 
+# runs coconut_info with the given directories on sys.path in place of any with a real copy of Coconut (run with -S,
+#  so that no editable install's import hook finds Coconut anyway)
+INSTALL_INFO_SCRIPT = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from coconut.lsp import compiler
+for name in list(sys.modules):
+    if name == "coconut" or name.startswith("coconut."):
+        del sys.modules[name]
+sys.path[:] = sys.argv[2:] + [p for p in sys.path if not os.path.isdir(os.path.join(p or os.curdir, "coconut"))]
+info = compiler.coconut_info()
+print(json.dumps({"info": info, "message": compiler.coconut_unavailable_message(info), "fatal": compiler.compile_coconut("x = 1")["fatal"]}))
+"""
+
+
+def write_dist_info(site_dir, name, direct_url=None):
+    dist_info = os.path.join(site_dir, name.replace("-", "_") + "-9.9.9.dist-info")
+    os.makedirs(dist_info)
+    with open(os.path.join(dist_info, "METADATA"), "w") as f:
+        f.write("Metadata-Version: 2.1\nName: " + name + "\nVersion: 9.9.9\n")
+    if direct_url is not None:
+        with open(os.path.join(dist_info, "direct_url.json"), "w") as f:
+            json.dump(direct_url, f)
+
+
+def write_broken_coconut(parent):
+    os.makedirs(os.path.join(parent, "coconut"))
+    with open(os.path.join(parent, "coconut", "__init__.py"), "w") as f:
+        f.write("raise ImportError('This version of Coconut requires a newer cPyparsing')\n")
+    return os.path.join(parent, "coconut")
+
+
+def install_command(info):
+    from coconut.lsp.compiler import coconut_install_command
+    return coconut_install_command(info)
+
+
+def coconut_info_with(*path):
+    from coconut.lsp import compiler
+    coconut_parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(compiler.__file__))))
+    proc = subprocess.run(
+        [sys.executable, "-S", "-c", INSTALL_INFO_SCRIPT, coconut_parent] + list(path),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    # (the compile request reports the same problem)
+    assert result["fatal"] == result["message"]
+    return result["info"], result["message"]
+
+
+def test_coconut_not_installed(tmp_path):
+    # (a directory named coconut without an __init__.py isn't Coconut)
+    os.makedirs(str(tmp_path / "coconut"))
+    info, message = coconut_info_with(str(tmp_path))
+    assert info["coconut_version"] is None and not info["coconut_installed"], info
+    assert info["coconut_distribution"] is None
+    assert "ModuleNotFoundError" in info["coconut_error"]
+    command = install_command(info)
+    assert command.endswith(" -m pip install --upgrade coconut"), command
+    assert message == "Coconut isn't installed for {exe}; install it with: {cmd}".format(exe=sys.executable, cmd=command)
+
+
+def test_coconut_fails_to_load(tmp_path):
+    location = write_broken_coconut(str(tmp_path))
+    info, message = coconut_info_with(str(tmp_path))
+    assert info["coconut_version"] is None and info["coconut_installed"], info
+    assert os.path.samefile(info["coconut_location"], location)
+    assert info["coconut_distribution"] is None and info["coconut_editable"] is None
+    assert info["coconut_error"] == "ImportError: This version of Coconut requires a newer cPyparsing"
+    # (not installed with pip, e.g. a source checkout: installing it with pip wouldn't change what's imported)
+    assert message.startswith("Coconut is installed for " + sys.executable + " (from "), message
+    assert message.endswith(" but failed to load (ImportError: This version of Coconut requires a newer cPyparsing)"), message
+
+
+@pytest.mark.parametrize("dist", ["coconut-develop", "coconut"])
+def test_coconut_distribution_fails_to_load(tmp_path, dist):
+    write_broken_coconut(str(tmp_path))
+    write_dist_info(str(tmp_path), dist)
+    info, message = coconut_info_with(str(tmp_path))
+    assert info["coconut_installed"] and info["coconut_distribution"] == dist and info["coconut_editable"] is None, info
+    # (installing coconut over coconut-develop would replace it with the latest release)
+    command = install_command(info)
+    assert command.endswith(" -m pip install --upgrade " + dist), command
+    assert message == (
+        "Coconut is installed for {exe} ({dist}) but failed to load (ImportError: This version of Coconut requires a newer cPyparsing); "
+        "to upgrade it: {cmd}"
+    ).format(exe=sys.executable, dist=dist, cmd=command)
+
+
+def test_coconut_editable_install_fails_to_load(tmp_path):
+    site_dir, checkout = str(tmp_path / "site"), str(tmp_path / "checkout")
+    write_broken_coconut(checkout)
+    write_dist_info(site_dir, "coconut-develop", {"url": path_to_uri(checkout), "dir_info": {"editable": True}})
+    info, message = coconut_info_with(site_dir, checkout)
+    assert info["coconut_distribution"] == "coconut-develop" and os.path.samefile(info["coconut_editable"], checkout), info
+    # (upgrading it would replace the editable install with a copy from PyPI)
+    assert "(an editable install of coconut-develop from " + info["coconut_editable"] + ")" in message, message
+    command = install_command(info)
+    assert command.endswith(" -m pip install -e " + info["coconut_editable"]), command
+    assert message.endswith("; to reinstall it: " + command), message
+
+
+def test_coconut_shadowed_distribution(tmp_path):
+    # a copy of Coconut that comes first on sys.path isn't the installed distribution
+    site_dir, checkout = str(tmp_path / "site"), str(tmp_path / "checkout")
+    write_broken_coconut(checkout)
+    write_broken_coconut(site_dir)
+    write_dist_info(site_dir, "coconut-develop")
+    info, message = coconut_info_with(checkout, site_dir)
+    assert info["coconut_installed"] and info["coconut_distribution"] is None, info
+    assert install_command(info) is None
+    assert "pip install" not in message
+    # but the distribution that is imported needn't be the first one on sys.path
+    other_site_dir = str(tmp_path / "other_site")
+    write_dist_info(other_site_dir, "coconut-develop")
+    info, message = coconut_info_with(other_site_dir, site_dir)
+    assert info["coconut_distribution"] == "coconut-develop", info
+    assert os.path.samefile(info["coconut_location"], os.path.join(site_dir, "coconut"))
+
+
+def test_server_reports_coconut_failing_to_load(tmp_path):
+    # the language server itself loads, but compiling needs cPyparsing, which is too old here
+    fake_dir = tmp_path / "old_cpyparsing"
+    fake_dir.mkdir()
+    (fake_dir / "cPyparsing.py").write_text("__version__ = '2.4.7.0.0.1'\n")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(fake_dir)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])))
+    env.pop("COCONUT_PURE_PYTHON", None)
+    c = LspClient(str(tmp_path), env=env)
+    try:
+        status = c.wait_notification("coconut/status")
+        assert status["coconut_version"] is None and status["coconut_installed"], status
+        assert "cPyparsing" in status["coconut_error"]
+        assert status["coconut_location"] and "coconut_distribution" in status and "coconut_editable" in status
+        uri = c.open(str(tmp_path / "a.coco"), "x = 1\n")
+        message = c.wait_notification("window/showMessage")["message"]
+        assert message.startswith("Coconut is installed for "), message
+        assert " but failed to load (ImportError: " in message and "cPyparsing" in message, message
+        # (not that this version of Coconut has no formatter)
+        with pytest.raises(LspError) as err:
+            c.request("textDocument/formatting", {"textDocument": td(uri), "options": {"tabSize": 4, "insertSpaces": True}}, timeout=120)
+        assert "can't format this file: Coconut is installed for " in str(err.value) and " but failed to load (" in str(err.value), str(err.value)
+    finally:
+        c.close()
+
+
+def test_coconut_install_command():
+    from coconut.lsp.compiler import coconut_install_command
+    exe = "/path with spaces/python"
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": False}) == '"' + exe + '" -m pip install --upgrade coconut'
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": True, "coconut_distribution": "coconut-develop"}, extras="lsp") == '"' + exe + '" -m pip install --upgrade "coconut-develop[lsp]"'
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": True, "coconut_distribution": "coconut-develop", "coconut_editable": "/src"}) == '"' + exe + '" -m pip install -e /src'
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": True}) is None
+
+
+def test_cli_info():
+    code, out, err = run_cli("info")
+    info = json.loads(out)
+    assert code == 0 and info["coconut_version"] and info["coconut_installed"], (info, err)
+    assert os.path.samefile(info["coconut_location"], os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
 def test_hover_docs_up_to_date():
     from coconut.lsp import generate_docs
     if not os.path.exists(generate_docs.DEFAULT_SOURCE):

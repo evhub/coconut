@@ -290,12 +290,15 @@ def main(argv=None):
         from coconut.lsp.mcp import serve_mcp
         return serve_mcp()
     if command == "info":
-        from coconut.lsp.compiler import coconut_info
+        from coconut.lsp.compiler import coconut_info, coconut_unavailable_message
         from coconut.lsp.intel import jedi_available
         info = coconut_info()
         info["jedi"] = jedi_available()
         print(json.dumps(info, indent=2))
-        return 0 if info.get("coconut_version") else 1
+        if not info.get("coconut_version"):
+            print(coconut_unavailable_message(info), file=sys.stderr)
+            return 1
+        return 0
     if command == "docs":
         return docs_command(args)
     if command == "format":
