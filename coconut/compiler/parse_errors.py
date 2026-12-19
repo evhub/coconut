@@ -196,9 +196,16 @@ follow_block_re = re.compile(r"(" + "|".join(follow_block_needs) + r")\b")
 final_definition_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*(def|data|class)[ \t]+([^\W\d]\w*)", re.U)
 
 # the first line of a match expression (the processed '<lhs> = match <value>:', 'return match <value>:',
-#  or 'def f(...) = match <value>:'), and where its 'else' goes
+#  or 'def f(...) = match <value>:'), and where what it gives when no other case matches goes
 match_expr_header_re = re.compile(r"(?:[^=!<>:]=|(?<![\w.])return)[ \t]*match\b.*:\Z", re.U)
-match_expr_else_message = "the 'else' of a match expression goes inside its 'match' block, at the same indentation as its 'case's"
+match_expr_else_message = (
+    "what a match expression gives when no other case matches goes inside its 'match' block, as a final"
+    + " 'case _ = <result>' at the same indentation as its other 'case's"
+)
+# the '=' between the pattern (and guard) of a match expression's case and its result, as in 'case <pattern> = <result>',
+#  in the top-level text after its 'case' (as group 1; not part of an operator like '==', nor the deprecated '=x'
+#  equality pattern, which comes at the start of the pattern or after an operator)
+case_equals_re = re.compile(r"(?<=[\w)\]}" + unwrapper + r"])[ \t]*(=)(?![=>])", re.U)
 
 # the end of a line followed by a more indented line, as when an expression is meant to continue on the next line
 continued_on_next_line_re = re.compile(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n(?:[ \t]*\n)*" + openindent)
@@ -621,13 +628,91 @@ def is_match_header(line):
     )
 
 
-def missing_end_colon_message(code, code_end):
-    """Get the message for a block's first line, whose code ends at code_end, missing the ':' at its end, pointing at its
-    last character, with a suggestion to add the ':' after its last name, number, or closing bracket."""
+def in_assign_def_block(original, header):
+    """Whether header, the (start index, line) of a processed line, is in the block of an assignment function (or of a
+    'case def' case with an '=')."""
+    outer_header = enclosing_header(original, header[0])
+    if outer_header is None:
+        return False
+    outer_code = strip_comment(strip_line(outer_header[1]))
+    return bool(
+        assign_def_header_re.match(outer_code)
+        or re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*=\Z", outer_code) and in_case_def(original, outer_header[0])
+    )
+
+
+def lines_after_block(original, header):
+    """Get (start index, line) for each line with code after the block of header, the (start index, line) of a processed
+    line, starting with the first line after it that's no more indented than header."""
+    header_indent = indentation_of(header[1])
+    start = line_bounds(original, header[0])[1] + 1
+    in_block = True
+    while start <= len(original):
+        end = original.find("\n", start)
+        if end == -1:
+            end = len(original)
+        line = original[start:end]
+        if strip_comment(strip_line(line)) and (not in_block or indentation_of(line) <= header_indent):
+            in_block = False
+            yield start, line
+        start = end + 1
+
+
+def in_match_expr(original, loc):
+    """Whether the line containing loc is in the block of a match expression: a 'match <value>:' block whose value is
+    assigned or returned (as in '<lhs> = match <value>:'), or one that's the last thing in the block of an assignment
+    function (or of a 'case def' case with an '=')."""
+    header = enclosing_header(original, loc)
+    if header is None:
+        return False
+    if match_expr_header_re.search(strip_comment(strip_line(header[1]))):
+        return True
+    if not is_match_header(header[1]) or not in_assign_def_block(original, header):
+        return False
+    # (only the last thing in the block, so not if there's anything after the 'match' block at its indentation)
+    for _, line in lines_after_block(original, header):
+        return indentation_of(line) < indentation_of(header[1])
+    return True
+
+
+def misplaced_match_expr_else(original, loc):
+    """For the line containing loc in the block of a 'match <value>:' block, get where the 'else' lined up with that
+    'match' starts if it would be the match expression at the end of an assignment function (or of a 'case def' case
+    with an '=') but for that 'else' (whose block is last instead), or None."""
+    header = enclosing_header(original, loc)
+    if header is None or not is_match_header(header[1]) or not in_assign_def_block(original, header):
+        return None
+    header_indent = indentation_of(header[1])
+    else_loc = None
+    for start, line in lines_after_block(original, header):
+        if else_loc is None:
+            if indentation_of(line) != header_indent or not re.match(r"else\b", strip_line(line)):
+                return None
+            else_loc = start + len(line) - len(strip_line(line))
+        elif indentation_of(line) <= header_indent:
+            return else_loc if indentation_of(line) < header_indent else None
+    return else_loc
+
+
+def case_equals_index(code):
+    """Get the index in code, a stripped processed line starting with 'case', of the '=' between the pattern (and guard)
+    of its case and its result, as in 'case <pattern> = <result>', or None."""
+    case_match = re.match(r"case\b", code)
+    if not case_match:
+        return None
+    equals_match = case_equals_re.search(top_level_text(code[case_match.end():]))
+    return case_match.end() + equals_match.start(1) if equals_match else None
+
+
+def missing_end_colon_message(code, code_end, sep=":"):
+    """Get the message for a block's first line, whose code ends at code_end, missing the ':' at its end (or sep, as in
+    the '=' of a match expression's case), pointing at its last character, with a suggestion to add it after its last
+    name, number, or closing bracket."""
     token_match = re.search(r"(?:[^\W\d]\w*|\d[\w.]*|[)\]}])\Z", code.rstrip(" \t"), re.U)
+    message = "expected '" + sep + "'"
     if token_match is None:
-        return ("expected ':'", code_end - 1)
-    return ("expected ':'", code_end - 1, (token_match.group(0), token_match.group(0) + ":"))
+        return (message, code_end - 1)
+    return (message, code_end - 1, (token_match.group(0), token_match.group(0) + (" " if sep == "=" else "") + sep))
 
 
 # a split pattern with a name on both sides, as in 'x :: rest' or 'h + t' (where one side has to be a sequence pattern in
@@ -976,6 +1061,19 @@ def missing_case_data_message(original, endpoint):
         header[0] + header_match.start(2),
         (header_match.group(2) + name, "union " + name),
     )
+
+
+def case_block_missing_def(original, loc):
+    """For the line containing loc in a 'case <name>:' block, which is the deprecated form of a match statement but
+    meant as a 'case def' here (since that line is one of its cases, as in 'case(0) = 1'), get the error for the 'def'
+    missing after the block's 'case', as (message, loc, suggestion), or None if it's not in such a block."""
+    header = enclosing_header(original, loc)
+    header_match = None if header is None else re.match(r"(case)[ \t]+([^\W\d]\w*)[ \t]*:", strip_line(header[1]), re.U)
+    if not header_match:
+        return None
+    header_start, header_line = header
+    case_start = header_start + len(header_line) - len(strip_line(header_line))
+    return ("expected 'def' after 'case' (as in 'case def " + header_match.group(2) + ":')", case_start + header_match.end(1), ("case", "case def"))
 
 
 def in_case_def(original, loc):
@@ -2271,9 +2369,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return message
 
     # case patterns from other languages: a type and a name, as in 'case int n:', a type annotation, as in
-    #  'case n: int:', and a 'when' guard, as in 'case n when n > 0:'
+    #  'case n: int:', and a 'when' guard, as in 'case n when n > 0:' (or in a match expression's case, as in
+    #  'case int n = <result>')
     case_line = strip_comment(strip_line(original[line_bounds(original, endpoint)[0]:line_bounds(original, endpoint)[1]])).rstrip()
-    case_match = re.match(r"case[ \t]+(.*):\Z", case_line)
+    case_equals = case_equals_index(case_line)
+    if case_equals is not None:
+        case_match = re.match(r"case[ \t]+(.*?)[ \t]*\Z", case_line[:case_equals])
+        case_example = "case n if n > 0 = <result>"
+    else:
+        case_match = re.match(r"case[ \t]+(.*):\Z", case_line)
+        case_example = "case n if n > 0:"
     if case_match:
         pattern = case_match.group(1)
         typed_match = re.match(r"([^\W\d][\w.]*)[ \t]+([^\W\d]\w*)[ \t]*\Z", pattern, re.U)
@@ -2297,7 +2402,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             )
         when_match = re.search(r"[ \t]when[ \t]", top_level_text(pattern))
         if when_match:
-            return ("use 'if' instead of 'when' for a case's guard (as in 'case n if n > 0:')", False, ("when", "if"))
+            return ("use 'if' instead of 'when' for a case's guard (as in '" + case_example + "')", False, ("when", "if"))
+
+    # a match expression's case lined up with the line its 'match' is on, rather than in its 'match' block, as in a
+    #  'case _ = <result>' after its other cases
+    if case_equals is not None and not in_match_expr(original, endpoint):
+        line_indent = indentation_of(full_line)
+        for _, prev_line in previous_lines(original, endpoint):
+            if indentation_of(prev_line) <= line_indent:
+                if indentation_of(prev_line) == line_indent and match_expr_header_re.search(strip_comment(strip_line(prev_line))):
+                    return ("the cases of a match expression go inside its 'match' block, at the same indentation as its other 'case's", True)
+                break
 
     # a type annotation on a parameter of a pattern-matching function, as in 'match def f(x: int) = x'
     message = annotated_pattern_param_message(original, endpoint)
@@ -2451,7 +2566,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         return (match_expr_else_message, else_loc)
                     return (
                         "an assignment function has to end with an expression for it to return, or with a match expression"
-                        + " (a 'match <value>:' block of 'case's that each end with an expression)",
+                        + " (a 'match <value>:' block of cases like 'case <pattern> = <result>')",
                         child_loc,
                     )
                 return (
@@ -2787,13 +2902,17 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             case_patterns = case_patterns_match.group(0)
             return ("expected 'case' before the case's patterns (as in 'case(...) = ...')", len(original) - len(stripped_after), (case_patterns, "case" + case_patterns))
 
-    # a 'case def' case with nothing after its '=', as in 'case(0) =' followed by the next case
+    # a 'case def' case with nothing after its '=', as in 'case(0) =' followed by the next case (or a match expression's
+    #  case, as in 'case 0 =')
     if not line_before.strip():
         prev = next(previous_lines(original, endpoint), None)
         prev_code = None if prev is None else strip_comment(strip_line(prev[1]))
         if (
             prev_code is not None
-            and re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*=\Z", prev_code)
+            and (
+                re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*=\Z", prev_code)
+                or case_equals_index(prev_code) == len(prev_code) - 1 and in_match_expr(original, prev[0])
+            )
             and indentation_of(full_line) <= indentation_of(prev[1])
         ):
             prev_start, prev_line = prev
@@ -2837,12 +2956,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # a 'case' block of 'case def' cases without its 'def', as in 'case f:' followed by 'case(0) = 1'
     if re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*\Z", line_before) and re.match(r"=(?![=>])", stripped_after):
-        header = enclosing_header(original, endpoint)
-        header_match = None if header is None else re.match(r"(case)[ \t]+([^\W\d]\w*)[ \t]*:", strip_line(header[1]), re.U)
-        if header_match:
-            header_start, header_line = header
-            case_start = header_start + len(header_line) - len(strip_line(header_line))
-            return ("expected 'def' after 'case' (as in 'case def " + header_match.group(2) + ":')", case_start + header_match.end(1), ("case", "case def"))
+        missing_def = case_block_missing_def(original, endpoint)
+        if missing_def is not None:
+            return missing_def
 
     # a method definition without the method's name, as in 'def MyClass.(self):'
     method_match = re.search(r"(?:^|[^\w.])def[ \t]+([^\W\d][\w.]*\.)\Z", stripped_before, re.U)
@@ -3178,6 +3294,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if stripped_after.startswith("=>") and block_keyword_of(full_line) == "case":
         if in_case_def(original, endpoint):
             return ("use '=' instead of '=>' after a 'case def' case's patterns ('case(<patterns>) = <result>')", False, ("=>", "="))
+        if in_match_expr(original, endpoint):
+            return ("use '=' instead of '=>' after a case pattern in a match expression ('case <pattern> = <result>')", False, ("=>", "="))
         return ("use ':' instead of '=>' after a case pattern ('case <pattern>: <result>')", False, (before[len(stripped_before):] + "=>", ":"))
     message = lambda_params_message(stripped_before, stripped_after)
     if message is None:
@@ -3623,14 +3741,16 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if sig_match:
                     where = "the return type annotation" if sig_match.group(1) else "the function's parameters"
                     return ("expected '=' or ':' after " + where, line_loc_of(original, endpoint) + len(sig_match.group(0).rstrip(" \t")))
-            # (a case with '->' and a result rather than ':', as in 'case 0 -> "zero"', as in other languages, where
-            #  the '->' made a view pattern, unless an indented block comes after it)
+            # (a case with '->' and a result rather than ':' (or, in a match expression, '='), as in 'case 0 -> "zero"', as
+            #  in other languages, where the '->' made a view pattern, unless an indented block comes after it)
             if block_kwd == "case" and not after.lstrip(" \t").lstrip("\n").startswith(openindent) and not in_case_def(original, endpoint):
                 arrow_index = top_level_text(stripped_line).find("->")
                 if arrow_index != -1 and line_loc_of(original, endpoint) is not None:
                     arrow_loc = line_loc_of(original, endpoint) + arrow_index
-                    # (replacing the space before the '->' too, for 'case 0: "zero"')
+                    # (replacing the space before the '->' too, for 'case 0: "zero"' or 'case 0 = "zero"')
                     arrow = stripped_line[len(stripped_line[:arrow_index].rstrip(" \t")):arrow_index + 2]
+                    if in_match_expr(original, endpoint):
+                        return ("use '=' instead of '->' after a case pattern in a match expression ('case <pattern> = <result>')", arrow_loc, (arrow, " ="))
                     return ("use ':' instead of '->' after a case pattern ('case <pattern>: <result>')", arrow_loc, (arrow, ":"))
             # (a 'def' or 'class' with nothing after it, which needs a name, not a ':')
             bare_kwd_match = re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*(def|class)[ \t]*\Z", stripped_line)
@@ -3642,10 +3762,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             if bare_name_match:
                 return ("expected parameters after the function name (as in 'def " + bare_name_match.group(1) + "():')", False)
             if block_kwd not in colonless_block_keywords or (block_kwd in ("match", "case") and stripped_line != block_kwd):
+                # (the cases of a match expression end their patterns with '=')
+                sep = "=" if block_kwd == "case" and in_match_expr(original, endpoint) else ":"
                 code_loc = line_loc_of(original, endpoint)
                 if code_loc is None:
-                    return ("expected ':'", False)
-                return missing_end_colon_message(stripped_line, code_loc + len(stripped_line.rstrip(" \t")))
+                    return ("expected '" + sep + "'", False)
+                return missing_end_colon_message(stripped_line, code_loc + len(stripped_line.rstrip(" \t")), sep)
         # (a keyword that takes an expression right before an 'if', as in 'match x in if x > 0:', unless the 'if' starts
         #  a Coconut-style conditional expression, as in 'x in if a then b else c')
         kwd_if_match = re.search(r"(?:^|[^\w.])(in|is|not|and|or)[ \t]+if\b", stripped_line, re.U)
@@ -3744,12 +3866,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         if match_expr_header_re.search(strip_comment(strip_line(prev_line))):
                             return (match_expr_else_message, True)
                         break
-                # (and an 'else' lined up with the 'case's of a match statement, which is where a match expression's goes)
+                # (and an 'else' lined up with the 'case's of a match statement, where a final 'case _:' could go instead)
                 else_header = enclosing_header(original, endpoint)
                 if else_header is not None and is_match_header(else_header[1]):
                     return (
                         "the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'"
-                        + " (only the 'else' of a match expression goes with its 'case's)",
+                        + " (or use a final 'case _:' instead)",
                         True,
                     )
             return ("'" + kwd + "' must come right after " + follow_block_needs[kwd] + " at the same indentation", True)
@@ -3771,6 +3893,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     + " 'match <pattern> in <value>:' block (use 'def " + outer_def.group(1) + "(...):' with 'return')",
                     header[0] + len(header[1]) - len(strip_line(header[1])),
                 )
+        # (in a match expression, whose cases each give a result)
+        if rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line) and in_match_expr(original, endpoint):
+            header_ln = str(get_ln(header[0]))
+            default_match = re.match(r"default[ \t]*(?::|=(?![=>]))", rest_of_line)
+            if default_match:
+                return (
+                    "use 'case _ =' instead of '" + default_match.group(0) + "' (the match expression on line " + header_ln
+                    + " can only contain cases, as in 'case <pattern> = <result>')",
+                    True,
+                    (default_match.group(0), "case _ ="),
+                )
+            return ("expected 'case' (the match expression on line " + header_ln + " can only contain cases, as in 'case <pattern> = <result>')", True)
         if rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line) and header is not None and is_match_header(header[1]):
             # (a 'default:' case, as in a 'switch' statement from other languages)
             if re.match(r"default[ \t]*:", rest_of_line):

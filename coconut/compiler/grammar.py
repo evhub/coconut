@@ -132,6 +132,13 @@ from coconut.compiler.util import (
     strip_enclosing_parens,
     split_at_top_level,
 )
+from coconut.compiler.parse_errors import (
+    misplaced_match_expr_else,
+    match_expr_else_message,
+    case_block_missing_def,
+    strip_line,
+    line_bounds,
+)
 
 
 # end: IMPORTS
@@ -1057,6 +1064,33 @@ def typedef_op_item_handle(loc, tokens):
         raise CoconutDeferredSyntaxError("operator Protocol for " + repr(op_name) + " operator not supported", loc)
 
     return proto
+
+
+case_def_case_regex = re.compile(r"case[ \t]*\(")
+
+
+def match_stmt_equals_case_handle(original, loc, tokens):
+    """Raise the error for a case written as a match expression's, as in 'case <pattern> = <result>', in a match
+    statement (or, for a match statement that would be the match expression at the end of an assignment function but
+    for an 'else' lined up with its 'match', the error for that 'else', and for a 'case def' case, as in 'case(0) = 1',
+    in a 'case <name>:' block, the error for the 'def' missing after its 'case')."""
+    line_start, line_end = line_bounds(original, loc)
+    if case_def_case_regex.match(strip_line(original[line_start:line_end])):
+        missing_def = case_block_missing_def(original, loc)
+        if missing_def is not None:
+            msg, def_loc, suggestion = missing_def
+            # (pointing at the 'case' that the 'def' goes after)
+            raise CoconutDeferredSyntaxError(msg, def_loc - len("case"), r"case\b", suggestion)
+    else_loc = misplaced_match_expr_else(original, loc)
+    if else_loc is not None:
+        raise CoconutDeferredSyntaxError(match_expr_else_message, else_loc, r"else\b")
+    raise CoconutDeferredSyntaxError(
+        "'case <pattern> = <result>' is only for match expressions, where the match's value is used (as in"
+        + " 'x = match ...:', 'return match ...:', or 'def f(...) = match ...:', or at the end of an assignment"
+        + " function); the cases of a match statement are written 'case <pattern>:', followed by statements",
+        loc,
+        "=",
+    )
 
 
 # end: HANDLERS
@@ -2860,13 +2894,15 @@ class Grammar(object):
         base_destructuring_stmt = Optional(keyword("match").suppress()) + many_match + equals.suppress() + test_expr
         destructuring_stmt_ref, match_dotted_name_const_ref = disable_inside(base_destructuring_stmt, must_be_dotted_name + ~lparen)
 
+        # (a case written as a match expression's, as in 'case <pattern> = <value>', in a match statement, whose value isn't used)
+        match_stmt_equals_case = attach(equals + nocolon_suite, match_stmt_equals_case_handle, ignore_arguments=True)
         # both syntaxes here must be kept the same except for the keywords
         case_match_co_syntax = Group(
             (keyword("match") | keyword("case")).suppress()
             + stores_loc_item
             + case_pattern
             + Optional(keyword("if").suppress() + namedexpr_test)
-            - full_suite
+            - (full_suite | match_stmt_equals_case)
         )
         # (match_case_tokens gives the code for each case its line number)
         cases_stmt_co_syntax = (
@@ -2879,7 +2915,7 @@ class Grammar(object):
             + stores_loc_item
             + case_pattern
             + Optional(keyword("if").suppress() + namedexpr_test)
-            - full_suite
+            - (full_suite | match_stmt_equals_case)
         )
         cases_stmt_py_syntax = (
             keyword("match") + testlist_star_namedexpr + colon.suppress() + newline.suppress()
@@ -3168,14 +3204,15 @@ class Grammar(object):
         )
 
         # match <value>:
-        #     case <pattern> [if <cond>]: <result expr>
-        #     case <pattern> [if <cond>]:
+        #     case <pattern> [if <cond>] = <result expr>
+        #     case <pattern> [if <cond>] =
         #         <stmts>
         #         <result expr>
-        #     [else: <result expr or block as above>]
         # (only allowed as <lhs> = match ..., return match ..., and def f(...) = match ...)
         # (the result's newline is kept separate, since it can contain comments that need to
         #  go after any type: ignore comment added to the result by the exhaustiveness check)
+        # (the deprecated 'case <pattern> [if <cond>]: <result>' and 'else: <result>', with either
+        #  kind of body, still work, and store where their ':' and 'else' are for the warnings about them)
         match_expr_result = testlist_star_expr + newline
         # (match_case_tokens gives the code for each case its line number)
         match_expr_body = (
@@ -3198,8 +3235,10 @@ class Grammar(object):
             + stores_loc_item
             + case_pattern
             + match_guard
-            - colon.suppress()
-            - match_expr_body
+            - (
+                labeled_group(stores_loc_item + equals.suppress() - match_expr_body, "equals")
+                | labeled_group(stores_loc_item + colon.suppress() - match_expr_body, "colon")
+            )
         )
         match_expr_tokens = (
             keyword("match").suppress()
@@ -3208,7 +3247,7 @@ class Grammar(object):
             + newline.suppress()
             + indent.suppress()
             - alternatives(Group(OneOrMore(match_expr_case)))
-            - Optional(keyword("else").suppress() - colon.suppress() - match_expr_body)
+            - Optional(labeled_group(stores_loc_item + keyword("else").suppress() - colon.suppress() - match_expr_body, "else"))
             - dedent.suppress()
         )
         assign_match_expr_stmt = Forward()

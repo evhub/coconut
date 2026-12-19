@@ -10542,9 +10542,10 @@ __annotations__["{name}"] = {annotation}
                 break
         return "\n".join(lines)
 
-    def check_unreachable_cases(self, original, cases, default):
+    def check_unreachable_cases(self, original, cases, default, pattern_endpoints=None):
         """Warn about cases (or an else) that come after a case that always matches, and so can never run
-        (which Python makes a syntax error)."""
+        (which Python makes a syntax error). If given, pattern_endpoints has where each case's pattern (or guard)
+        ends (as the location of the '=' or ':' after it); otherwise, it's found from the ':' after it."""
         for i, case in enumerate(cases):
             is_last = i == len(cases) - 1
             if is_last and default is None:
@@ -10559,6 +10560,8 @@ __annotations__["{name}"] = {annotation}
                 irrefutable = False
             if irrefutable:
                 pattern_loc, pattern_endpoint = self.find_case_pattern(original, int(case_loc))
+                if pattern_endpoints is not None:
+                    pattern_endpoint = pattern_endpoints[i]
                 self.strict_err_or_warn(
                     "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
                         what="else" if is_last else "cases",
@@ -10735,6 +10738,52 @@ __annotations__["{name}"] = {annotation}
         else:
             raise CoconutInternalException("invalid match expression body tokens", body)
 
+    # (the ':' of a deprecated 'else:' in a match expression, after the 'else')
+    match_expr_else_colon_regex = compile_regex(r"else[ \t]*:")
+
+    def match_expr_case_bodies(self, original, cases, default):
+        """Get (the cases, with the body of each in place of its '=' or ':' and body, the location of each one's '=' or ':',
+        the body of the else, or None) from the tokens of the cases and else of a match expression, warning about the
+        deprecated 'case <pattern>: <result>' and 'else: <result>' (an error with --strict)."""
+        new_cases = []
+        sep_locs = []
+        for case in cases:
+            sep_body = case[-1]
+            if "equals" in sep_body:
+                sep_loc, body = sep_body
+            elif "colon" in sep_body:
+                sep_loc, body = sep_body
+                colon_loc = int(sep_loc)
+                self.strict_err_or_warn(
+                    "'case <pattern>: <result>' in a match expression is deprecated and will be removed in Coconut v4"
+                    + " (use 'case <pattern> = <result>' instead, which 'coconut --format' does for you)",
+                    original,
+                    colon_loc,
+                    noqa_able=True,
+                    endpoint=colon_loc + 1,
+                    suggestion=(":", " ="),
+                )
+            else:
+                raise CoconutInternalException("invalid match expression case tokens", case)
+            new_cases.append(list(case[:-1]) + [body])
+            sep_locs.append(int(sep_loc))
+        if default is not None:
+            if "else" not in default:
+                raise CoconutInternalException("invalid match expression else tokens", default)
+            else_loc, default = default
+            else_loc = int(else_loc)
+            else_match = self.match_expr_else_colon_regex.match(original, else_loc)
+            self.strict_err_or_warn(
+                "'else: <result>' in a match expression is deprecated and will be removed in Coconut v4"
+                + " (use a final 'case _ = <result>' instead, which 'coconut --format' does for you)",
+                original,
+                else_loc,
+                noqa_able=True,
+                endpoint=else_loc + len("else"),
+                suggestion=(else_match.group(0), "case _ =") if else_match else None,
+            )
+        return new_cases, sep_locs, default
+
     def match_expr_handle(self, original, loc, set_result, tokens):
         """Compile a match expression into a case block that does set_result (an assignment or a return) on the result of whichever case matches."""
         if len(tokens) == 2:
@@ -10745,7 +10794,8 @@ __annotations__["{name}"] = {annotation}
         else:
             raise CoconutInternalException("invalid match expression tokens", tokens)
         returns = set_result == "return "
-        self.check_unreachable_cases(original, cases, default)
+        cases, sep_locs, default = self.match_expr_case_bodies(original, cases, default)
+        self.check_unreachable_cases(original, cases, default, pattern_endpoints=sep_locs)
         cases, irrefutable_case, bound_names = self.split_irrefutable_case(cases, default)
         if irrefutable_case is not None:
             default = irrefutable_case[-1]
