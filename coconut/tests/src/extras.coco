@@ -2788,7 +2788,24 @@ line 6''')
     # (tail calls to built-ins, which never make tail calls themselves, aren't tail call optimized)
     for builtin_tail_call in ("def f(x) = str(abs(x))", "def h(xs) = xs |> map$(f) |> list", "def h(xs) = (len(xs))", "def f(x) = print(x for x in y)"):
         assert "_coconut_tail_call" not in parse(builtin_tail_call, "block"), builtin_tail_call
-    for tail_call in ("def f(x) = getattr(x, 'g')(1)", "def f(x) = type(x)(1)", "def f(x) = str_of(x)", "def f(x) = (list)(x)(1)"):
+    # (nor are tail calls to what Coconut's syntax compiles to calls of, or to lambdas or the methods of string literals, which can't make tail calls either)
+    for builtin_tail_call in (
+        "def f(g) = g$(1)",
+        "def f(g, h) = g ..> h",
+        "def f(xs) = xs$[1]",
+        "def f(x) = (.+x)",
+        "def f(g, x) = g x",
+        "def f(x) = x?.real ?? 0",
+        "def f() = s{1, 2}",
+        "def f() = m{1, 2}",
+        "def f(x) = {**x, 'a': 1}",
+        'def g(x) = f"a{x}"',
+        "def f(xs) = ', '.join(xs)",
+        "def f(x) = (lambda: x)()",
+        "def f(x) = ((y -> y)(x))",
+    ):
+        assert "_coconut_tail_call" not in parse(builtin_tail_call, "block"), builtin_tail_call
+    for tail_call in ("def f(x) = getattr(x, 'g')(1)", "def f(x) = type(x)(1)", "def f(x) = str_of(x)", "def f(x) = (list)(x)(1)", "def f(g) = g$(1)(2)", "def f(x) = (lambda: x)()(1)", "def f(x) = (def y => y)(x)", "def f(x) = \"a\".join(x)(1)"):
         assert "_coconut_tail_call" in parse(tail_call, "block"), tail_call
     # tail recursion elimination rebinds a function's arguments directly when a tail call just passes all of them by position,
     #  and otherwise (keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError)

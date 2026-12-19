@@ -481,6 +481,12 @@ class tail_call_methods:
     def plain(self, x) = x + 1
     def tail_call_plain(self, x) = self.plain(x)
     def tail_call_tco(self, n) = n if n <= 0 else self.tail_call_tco(n - 1)
+# (tail calls of what Coconut's syntax compiles to calls of, and of lambdas, which can't return tail calls, aren't tail call optimized)
+def tail_call_partial(f, x) = f$(x)
+def tail_call_section(x) = (.+x)
+def tail_call_lambda(x) = (y -> y + 1)(x)
+def tail_call_partial_call(f, x) = f$(x)()
+def tail_call_lambda_call(f, x) = (-> f)()(x)
 
 # TCO/TRE tests:
 

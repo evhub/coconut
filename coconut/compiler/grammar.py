@@ -77,7 +77,7 @@ from coconut.constants import (
     reserved_vars,
     func_var,
     untcoable_funcs,
-    tco_unneeded_builtins,
+    tco_unneeded_funcs,
     early_passthrough_wrapper,
     new_operators,
     wildcard,
@@ -3959,8 +3959,18 @@ class Grammar(object):
             + maybeparens(
                 lparen,
                 disallow_keywords(untcoable_funcs, with_suffix="(")
-                # (pipes into built-ins, like xs |> list, compile to calls of the built-in in parentheses)
-                + ~((lparen + any_keyword_in(tco_unneeded_builtins) + rparen | any_keyword_in(tco_unneeded_builtins)) + parens + (rparen | end_marker))
+                + ~(
+                    (
+                        # (pipes into built-ins, like xs |> list, compile to calls of the built-in in parentheses)
+                        lparen + any_keyword_in(tco_unneeded_funcs) + rparen
+                        | any_keyword_in(tco_unneeded_funcs)
+                        # (lambdas, like the ones that x ?? y compiles to on some targets, and the methods of string
+                        #  literals, like the format that f-strings compile to on some targets, can't return tail calls either)
+                        | FollowedBy(lparen + keyword("lambda")) + parens
+                        | string_atom + dot + unsafe_name
+                    )
+                    + parens + (rparen | end_marker)
+                )
                 + condense(
                     any_of(
                         unsafe_name,

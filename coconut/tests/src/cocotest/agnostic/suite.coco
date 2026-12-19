@@ -1827,6 +1827,11 @@ def tco_test() -> bool:
     assert is_even_ternary(5000) and is_odd_ternary(5001)
     assert hasattr(ret_none, "_coconut_tco_func")
     assert hasattr(tricky_tco, "_coconut_tco_func")
+    assert not hasattr(tail_call_partial, "_coconut_tco_func") and tail_call_partial(-> _ + 1, 1)() == 2
+    assert not hasattr(tail_call_section, "_coconut_tco_func") and tail_call_section(1)(2) == 3
+    assert not hasattr(tail_call_lambda, "_coconut_tco_func") and tail_call_lambda(1) == 2
+    assert hasattr(tail_call_partial_call, "_coconut_tco_func") and tail_call_partial_call(-> _ + 1, 1) == 2
+    assert hasattr(tail_call_lambda_call, "_coconut_tco_func") and tail_call_lambda_call(-> _ + 1, 1) == 2
     assert methtest().recurse_n_times(100_000) == "done!"
     assert counted_countdown(3) == 0
     assert counted_calls == [(3,), (2,), (1,), (0,)]
