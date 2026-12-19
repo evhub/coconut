@@ -157,7 +157,7 @@ _Note: You can compile and run your code all in one step if you use Coconut's `-
 
 Compiling single files is not the only way to use the Coconut command-line utility, however. We can also compile all the Coconut files in a given directory simply by passing that directory as the first argument, which will get rid of the need to run the same Coconut header code in each file by storing it in a `__coconut__.py` file in the same directory.
 
-The Coconut  compiler supports a large variety of different compilation options, the help for which can always be accessed by entering `coconut -h` into the command line. One of the most useful of these is `--line-numbers` (or `-l` for short). Using `--line-numbers` will add the line numbers of your source code as comments in the compiled code, allowing you to see what line in your source code corresponds to a line in the compiled code where an error occurred, for ease of debugging.
+The Coconut compiler supports a large variety of different compilation options, the help for which can always be accessed by entering `coconut -h` into the command line. One of the most useful of these is `--line-numbers` (or `-l` for short). Using `--line-numbers` will add the line numbers of your source code as comments in the compiled code, allowing you to see what line in your source code corresponds to a line in the compiled code where an error occurred, for ease of debugging.
 
 _Note: When writing new Coconut code, we recommend compiling with `--strict`, which turns warnings into errors and enables extra style checks to keep your code clean. See [Checking Your Code](#checking-your-code) for more ways to have Coconut check your code._
 
@@ -184,7 +184,7 @@ These case studies are not intended to provide a complete picture of all of Coco
 
 In the first case study we will be defining a `factorial` function, that is, a function that computes `n!` where `n` is an integer `>= 0`. This is somewhat of a toy example, since Python can fairly easily do this, but it will serve as a good showcase of some of the basic features of Coconut and how they can be used to great effect.
 
-To start off with, we're going to have to decide what sort of an implementation of `factorial` we want. There are many different ways to tackle this problem, but for the sake of concision we'll split them into four major categories: imperative, recursive, iterative, and `addpattern`.
+To start off with, we're going to have to decide what sort of an implementation of `factorial` we want. There are many different ways to tackle this problem, but for the sake of concision we'll split them into four major categories: imperative, recursive, iterative, and `case def`.
 
 ### Imperative Method
 
@@ -257,8 +257,9 @@ def factorial(n):
         x `isinstance` int = n
     except MatchError:
         pass
-    else: if x > 0:  # in Coconut, statements can be nested on the same line
-        return x * factorial(x-1)
+    else:
+        if x > 0:
+            return x * factorial(x-1)
     raise TypeError("the argument to factorial must be an integer >= 0")
 
 # Test cases:
@@ -312,41 +313,9 @@ def factorial(n):
 3 |> factorial |> print  # 6
 ```
 
-**Your turn:** before we move on, let's get some more practice with `match`. Say you're writing software for a recycling facility, which needs to know which bin each item goes in: `"aluminum"` goes in the `"metal"` bin, `"paper"` and `"cardboard"` go in the `"paper"` bin, `"plastic"` goes in the `"plastic"` bin, and anything else isn't recyclable. Write a function `bin_for` that uses a `match` statement to return the right bin for an item (or raise a `ValueError` for anything that isn't recyclable), then use it to count how many items go in each bin:
-```coconut
-import collections
-
-items = ["aluminum", "plastic", "plastic", "paper", "plastic", "aluminum", "cardboard"]
-
-# Test cases:
-items |> map$(bin_for) |> collections.Counter |> print  # Counter({'plastic': 3, 'metal': 2, 'paper': 2})
-bin_for("banana peel")  # ValueError
-```
-_Hint: in a pattern, `"paper" | "cardboard"` matches either `"paper"` or `"cardboard"`._
-
-<details>
-<summary>Show solution</summary>
-
-```coconut
-def bin_for(item):
-    """Get the recycling bin that item goes in."""
-    match item:
-        case "aluminum":
-            return "metal"
-        case "paper" | "cardboard":
-            return "paper"
-        case "plastic":
-            return "plastic"
-    else:
-        raise ValueError(f"not recyclable: {item!r}")
-```
-Notice that we didn't need to keep any counts ourselves: `map$(bin_for)` turns the items into bins, and [`collections.Counter`](https://docs.python.org/3/library/collections.html#collections.Counter) does the counting.
-
-</details>
-
 Up until now, for the recursive method, we have only dealt with pattern-matching, but there's actually another way that Coconut allows us to improve our `factorial` function. Coconut performs automatic tail call optimization, which means that whenever a function directly returns a call to another function, Coconut will optimize away the additional call. Thus, we can improve our `factorial` function by rewriting it to use a tail call:
 ```coconut
-def factorial(n, acc=1):
+recursive def factorial(n, acc=1):
     """Compute n! where n is an integer >= 0."""
     match n:
         case 0:
@@ -364,6 +333,8 @@ def factorial(n, acc=1):
 ```
 
 Copy, paste! This new `factorial` function is equivalent to the original version, with the exception that it will never raise a `RuntimeError` due to reaching Python's maximum recursion depth, since Coconut will optimize away the tail call.
+
+Notice that we also defined this version with `recursive def` instead of just `def`. That tells Coconut that `factorial` is meant to run as a loop, so Coconut checks that it really does: if any of the calls that `factorial` makes to itself can't be turned into a loop, like the `return n * factorial(n-1)` from before (which still has to do the multiplication after the call returns), it's a compile error rather than a function that might run out of stack.
 
 ### Iterative Method
 
@@ -457,7 +428,7 @@ First, `case def`. A `case def` defines a function out of a series of `case(...)
 
 Second, pattern-matching function definition. The patterns in each `case(...)` line are matched against the arguments passed to the function, so `case(0)` will only match a call like `factorial(0)`, while `case(int() as n if n > 0)` will match any call with a single positive `int` argument. In this case, we're also using one new pattern-matching construct, the `as` match, which matches against the pattern on the left and assigns the result to the name on the right.
 
-Third, assignment function notation. This one's pretty straightforward. If a function (or a case) is defined with an `=` instead of a `:`, its body is required to be an expression, which is automatically returned.
+Third, assignment function notation. This one's pretty straightforward. If a function (or a case) is defined with an `=` instead of a `:`, its body is an expression (or a block whose last line is one), whose value is automatically returned.
 
 Not only can we rewrite the iterative approach using `case def`, as we did above, we can also rewrite the recursive approach, like so:
 ```coconut
@@ -474,21 +445,31 @@ case def factorial:
 ```
 Copy, paste! It should work exactly like before, except, as above, with `TypeError` replaced by `MatchError`.
 
-Finally, pattern-matching functions can also be defined one case at a time, which is useful when you want to add cases to a function somewhere other than where it was first defined. Any function definition can use patterns in place of its arguments, and [`addpattern def`](./DOCS.md#addpattern) adds a new case to an existing pattern-matching function:
+**Your turn:** before we move on, let's get some more practice with `case def`. Say you're writing software for a recycling facility, which needs to know which bin each item goes in: `"aluminum"` goes in the `"metal"` bin, `"paper"` and `"cardboard"` go in the `"paper"` bin, `"plastic"` goes in the `"plastic"` bin, and anything else isn't recyclable. Write a `case def` function `bin_for` that returns the right bin for an item (or raises a `ValueError` for anything that isn't recyclable), then use it to count how many items go in each bin:
 ```coconut
-def factorial(0) = 1
-
-addpattern def factorial(int() as n if n > 0) =
-    """Compute n! where n is an integer >= 0."""
-    n * factorial(n - 1)
+items = ["aluminum", "plastic", "plastic", "paper", "plastic", "aluminum", "cardboard"]
 
 # Test cases:
--1 |> factorial |> print  # MatchError
-0.5 |> factorial |> print  # MatchError
-0 |> factorial |> print  # 1
-3 |> factorial |> print  # 6
+items |> map$(bin_for) |> multiset |> print  # multiset({'plastic': 3, 'metal': 2, 'paper': 2})
+bin_for("banana peel")  # ValueError
 ```
-This is exactly equivalent to the `case def` version above. But since `addpattern def` works by redefining the function, which isn't very functional, prefer `case def` whenever you can write all the cases in one place, and save `addpattern def` for when you really do need to extend a function after the fact.
+_Hint: in a pattern, `"paper" | "cardboard"` matches either `"paper"` or `"cardboard"`, and a last case like `case(item):` matches anything that the cases before it didn't._
+
+<details>
+<summary>Show solution</summary>
+
+```coconut
+case def bin_for:
+    """Get the recycling bin that item goes in."""
+    case("aluminum") = "metal"
+    case("paper" | "cardboard") = "paper"
+    case("plastic") = "plastic"
+    case(item):
+        raise ValueError(f"not recyclable: {item!r}")
+```
+Since the last case doesn't have a value to return, it's written with a `:` and a block, just like a normal `def`. Notice also that we didn't need to keep any counts ourselves: `map$(bin_for)` turns the items into bins, and Coconut's built-in [`multiset`](./DOCS.md#multiset) (a [`collections.Counter`](https://docs.python.org/3/library/collections.html#collections.Counter) that also supports set operations) does the counting.
+
+</details>
 
 ## Case Study 2: `quick_sort`
 
@@ -513,7 +494,7 @@ case def quick_sort:
 [4,3,2,1,0] |> quick_sort |> print  # [0, 1, 2, 3, 4]
 [3,0,4,2,1] |> quick_sort |> print  # [0, 1, 2, 3, 4]
 ```
-Copy, paste! Two new feature here: head-tail pattern-matching and `where` statements.
+Copy, paste! Two new features here: head-tail pattern-matching and `where` statements.
 
 First, `where` statements are extremely straightforward. In fact, I bet you've already figured out what they do from the code above. A `where` statement is just a way to compute something in the context of some set of assignment statements.
 
@@ -539,9 +520,9 @@ def quick_sort(l):
 [4,3,2,1,0] |> quick_sort |> list |> print  # [0, 1, 2, 3, 4]
 [3,0,4,2,1] |> quick_sort |> list |> print  # [0, 1, 2, 3, 4]
 ```
-Copy, paste! This `quick_sort` algorithm works uses a bunch of new constructs, so let's go over them.
+Copy, paste! This `quick_sort` algorithm uses a bunch of new constructs, so let's go over them.
 
-First, the `::` operator, which appears here both in pattern-matching and by itself. In essence, the `::` operator is lazy `+` for iterators. On its own, it takes two iterators and concatenates, or chains, them together, and it does this lazily, not evaluating anything until its needed, so it can be used for making infinite iterators. In pattern-matching, it inverts that operation, destructuring the beginning of an iterator into a pattern, and binding the rest of that iterator to a variable.
+First, the `::` operator, which appears here both in pattern-matching and by itself. In essence, the `::` operator is lazy `+` for iterators. On its own, it takes two iterators and concatenates, or chains, them together, and it does this lazily, not evaluating anything until it's needed, so it can be used for making infinite iterators. In pattern-matching, it inverts that operation, destructuring the beginning of an iterator into a pattern, and binding the rest of that iterator to a variable.
 
 Which brings us to the second new thing, `match ... in ...` notation. The notation
 ```coconut
@@ -560,7 +541,7 @@ else:
 ```
 that avoids the need for an additional level of indentation when only one `match` is being performed.
 
-The third new construct is the [Coconut built-in `reiterable`](./DOCS.md#reiterable). There is a problem in doing immutable functional programming with Python iterators: whenever an element of an iterator is accessed, it's lost. `reiterable` solves this problem by allowing the iterable it's called on to be iterated over multiple times while still yielding the same result each time
+The third new construct is the [Coconut built-in `reiterable`](./DOCS.md#reiterable). There is a problem in doing immutable functional programming with Python iterators: whenever an element of an iterator is accessed, it's lost. `reiterable` solves this problem by allowing the iterable it's called on to be iterated over multiple times while still yielding the same result each time.
 
 Finally, although it's not a new construct, since it exists in Python 3, the use of `yield from` here deserves a mention. In Python, `yield` is the statement used to construct iterators, functioning much like `return`, with the exception that multiple `yield`s can be encountered, and each one will produce another element. `yield from` is very similar, except instead of adding a single element to the produced iterator, it adds another whole iterator.
 
@@ -594,7 +575,7 @@ In functional programming, it is often very desirable to define _immutable_ obje
 
 ### 2-Vector
 
-Coconut's `data` statement brings the power and utility of _immutable, algebraic data types_ to Python, and it is this that we will be using to construct our `vector` type. The demonstrate the syntax of `data` statements, we'll start by defining a simple 2-vector. Our vector will have one special method `__abs__` which will compute the vector's magnitude, defined as the square root of the sum of the squares of the elements. Here's our 2-vector:
+Coconut's `data` statement brings the power and utility of _immutable, algebraic data types_ to Python, and it is this that we will be using to construct our `vector` type. To demonstrate the syntax of `data` statements, we'll start by defining a simple 2-vector. Our vector will have one special method `__abs__` which will compute the vector's magnitude, defined as the square root of the sum of the squares of the elements. Here's our 2-vector:
 ```coconut
 data vector2(x, y):
     """Immutable 2-vector."""
@@ -628,16 +609,14 @@ v |> print  # vector2(x=2, y=3)
 
 ### n-Vector Constructor
 
-Now that we've got the 2-vector under our belt, let's move to back to our original, more complicated problem: n-vectors, that is, vectors of arbitrary length. We're going to try to make our n-vector support all the basic vector operations, but we'll start out with just the `data` definition and the constructor:
+Now that we've got the 2-vector under our belt, let's move back to our original, more complicated problem: n-vectors, that is, vectors of arbitrary length. We're going to try to make our n-vector support all the basic vector operations, but we'll start out with just the `data` definition and the constructor:
 ```coconut
 data vector(*pts):
     """Immutable n-vector."""
-    def __new__(cls, *pts):
+    case def __new__:
         """Create a new vector from the given pts."""
-        match [v `isinstance` vector] in pts:
-            return v  # vector(v) where v is a vector should return v
-        else:
-            return pts |*> makedata$(cls)  # accesses base constructor
+        case(cls, v `isinstance` vector) = v  # vector(v) where v is a vector should return v
+        case(cls, *pts) = pts |*> makedata$(cls)  # accesses base constructor
 
 # Test cases:
 vector(1, 2, 3) |> print  # vector(*pts=(1, 2, 3))
@@ -646,7 +625,7 @@ vector(4, 5) |> vector |> print  # vector(*pts=(4, 5))
 
 Copy, paste! The big new thing here is how to write `data` constructors. Since `data` types are immutable, `__init__` construction won't work. Instead, a different special method `__new__` is used, which must return the newly constructed instance, and unlike most methods, takes the class not the object as the first argument. Since `__new__` needs to return a fully constructed instance, in almost all cases it will be necessary to access the underlying `data` constructor. To achieve this, Coconut provides the [built-in `makedata` function](./DOCS.md#makedata), which takes a data type and calls its underlying `data` constructor with the rest of the arguments.
 
-In this case, the constructor checks whether nothing but another `vector` was passed, in which case it returns that, otherwise it returns the result of passing the arguments to the underlying constructor, the form of which is `vector(*pts)`, since that is how we declared the data type. We use sequence pattern-matching to determine whether we were passed a single vector, which is just a list or tuple of patterns to match against the contents of the sequence.
+In this case, the constructor has two cases, so we define it with a `case def`, just like `factorial`: a method can be a `case def` like any other function, with its first argument (here, the class `cls`) in each of its cases. The first case checks whether nothing but another `vector` was passed, in which case it returns that. Otherwise, the second case returns the result of passing the arguments to the underlying constructor, the form of which is `vector(*pts)`, since that is how we declared the data type.
 
 One important pitfall that's worth pointing out here: in this case, you must use `` v `isinstance` vector `` rather than `vector() as v`, since, as we'll see later, patterns like `vector()` behave differently for `data` types than normal classes. In this case, `vector()` would only match a _zero-length_ vector, not just any vector.
 
@@ -672,6 +651,8 @@ Next up is vector addition. The goal here is to add two vectors of equal length 
 
 There are a couple of new constructs here, but the main notable one is the pattern-matching `vector(*other_pts)` which showcases the syntax for pattern-matching against data types: it mimics exactly the original `data` declaration of that data type. In this case, `vector(*other_pts)` will only match a vector, raising a `MatchError` otherwise, and if it does match a vector, will assign the vector's `pts` attribute to the variable `other_pts`.
 
+Notice also that, since `__add__` only has one case, we didn't need a `case def` for it: any function definition can use patterns in place of its arguments, which makes it work just like a `case def` with that one case.
+
 Next is vector subtraction, which is just like vector addition, but with `(-)` instead of `(+)`:
 ```coconut
     def __sub__(self, vector(*other_pts)
@@ -689,30 +670,27 @@ One thing to note here is that unlike the other operator functions, `(-)` can ei
 
 The last method we'll implement is multiplication. This one is a little bit tricky, since mathematically, there are a whole bunch of different ways to multiply vectors. For our purposes, we're just going to look at two: between two vectors of equal length, we want to compute the dot product, defined as the sum of the corresponding elements multiplied together, and between a vector and a scalar, we want to compute the scalar multiple, which is just each element multiplied by that scalar. Here's our implementation:
 ```coconut
-    def __mul__(self, other):
+    case def __mul__:
         """Scalar multiplication and dot product."""
-        match vector(*other_pts) in other:
+        case(self, vector(*other_pts)) =
             assert len(other_pts) == len(self.pts)
-            return map((*), self.pts, other_pts) |> sum  # dot product
-        else:
-            return self.pts |> map$(.*other) |*> vector  # scalar multiple
+            map((*), self.pts, other_pts) |> sum  # dot product
+        case(self, other) = self.pts |> map$(.*other) |*> vector  # scalar multiple
     def __rmul__(self, other) =
         """Necessary to make scalar multiplication commutative."""
         self * other
 ```
 
-The first thing to note here is that unlike with addition and subtraction, where we wanted to raise an error if the vector match failed, here, we want to do scalar multiplication if the match fails, so instead of using destructuring assignment, we use a `match` statement. The second thing to note here is the combination of pipeline-style programming, partial application, operator functions, and higher-order functions we're using to compute the dot product and scalar multiple. For the dot product, we map multiplication over the two vectors, then sum the result. For the scalar multiple, we take the original points, map multiplication by the scalar over them, then use them to make a new vector.
+The first thing to note here is that unlike with addition and subtraction, where we wanted to raise an error if the vector match failed, here, we want to do scalar multiplication if the match fails, so instead of putting the pattern right in the `def`, we use a `case def` with a second case for anything that isn't a vector. The first case's body is a block, which first checks that the two vectors have the same length, and then gives the dot product on its last line. The second thing to note here is the combination of pipeline-style programming, partial application, operator functions, and higher-order functions we're using to compute the dot product and scalar multiple. For the dot product, we map multiplication over the two vectors, then sum the result. For the scalar multiple, we take the original points, map multiplication by the scalar over them, then use them to make a new vector.
 
 Finally, putting everything together:
 ```coconut
 data vector(*pts):
     """Immutable n-vector."""
-    def __new__(cls, *pts):
+    case def __new__:
         """Create a new vector from the given pts."""
-        match [v `isinstance` vector] in pts:
-            return v  # vector(v) where v is a vector should return v
-        else:
-            return pts |*> makedata$(cls)  # accesses base constructor
+        case(cls, v `isinstance` vector) = v  # vector(v) where v is a vector should return v
+        case(cls, *pts) = pts |*> makedata$(cls)  # accesses base constructor
     def __abs__(self) =
         """Return the magnitude of the vector."""
         self.pts |> map$(.**2) |> sum |> (.**0.5)
@@ -727,13 +705,12 @@ data vector(*pts):
     def __neg__(self) =
         """Retrieve the negative of the vector."""
         self.pts |> map$(-) |*> vector
-    def __mul__(self, other):
+    case def __mul__:
         """Scalar multiplication and dot product."""
-        match vector(*other_pts) in other:
+        case(self, vector(*other_pts)) =
             assert len(other_pts) == len(self.pts)
-            return map((*), self.pts, other_pts) |> sum  # dot product
-        else:
-            return self.pts |> map$(.*other) |*> vector  # scalar multiplication
+            map((*), self.pts, other_pts) |> sum  # dot product
+        case(self, other) = self.pts |> map$(.*other) |*> vector  # scalar multiple
     def __rmul__(self, other) =
         """Necessary to make scalar multiplication commutative."""
         self * other
@@ -858,12 +835,10 @@ Now that we've built all the functions we need for our vector field, it's time t
 ```coconut
 data vector(*pts):
     """Immutable n-vector."""
-    def __new__(cls, *pts):
+    case def __new__:
         """Create a new vector from the given pts."""
-        match [v `isinstance` vector] in pts:
-            return v  # vector(v) where v is a vector should return v
-        else:
-            return pts |*> makedata$(cls)  # accesses base constructor
+        case(cls, v `isinstance` vector) = v  # vector(v) where v is a vector should return v
+        case(cls, *pts) = pts |*> makedata$(cls)  # accesses base constructor
     def __abs__(self) =
         """Return the magnitude of the vector."""
         self.pts |> map$(.**2) |> sum |> (.**0.5)
@@ -878,13 +853,12 @@ data vector(*pts):
     def __neg__(self) =
         """Retrieve the negative of the vector."""
         self.pts |> map$(-) |*> vector
-    def __mul__(self, other):
+    case def __mul__:
         """Scalar multiplication and dot product."""
-        match vector(*other_pts) in other:
+        case(self, vector(*other_pts)) =
             assert len(other_pts) == len(self.pts)
-            return map((*), self.pts, other_pts) |> sum  # dot product
-        else:
-            return self.pts |> map$(.*other) |*> vector  # scalar multiplication
+            map((*), self.pts, other_pts) |> sum  # dot product
+        case(self, other) = self.pts |> map$(.*other) |*> vector  # scalar multiple
     def __rmul__(self, other) =
         """Necessary to make scalar multiplication commutative."""
         self * other
@@ -934,7 +908,7 @@ _Hint: Look back at how we implemented scalar multiplication._
 
 Here's my solution for you to check against:
 ```coconut
-    def __truediv__(self, other) = self.pts |> map$(x => x/other) |*> vector
+    def __truediv__(self, other) = self.pts |> map$(./other) |*> vector
 ```
 
 </details>
@@ -990,12 +964,10 @@ import math  # necessary for math.acos in .angle
 
 data vector(*pts):
     """Immutable n-vector."""
-    def __new__(cls, *pts):
+    case def __new__:
         """Create a new vector from the given pts."""
-        match [v `isinstance` vector] in pts:
-            return v  # vector(v) where v is a vector should return v
-        else:
-            return pts |*> makedata$(cls)  # accesses base constructor
+        case(cls, v `isinstance` vector) = v  # vector(v) where v is a vector should return v
+        case(cls, *pts) = pts |*> makedata$(cls)  # accesses base constructor
     def __abs__(self) =
         """Return the magnitude of the vector."""
         self.pts |> map$(.**2) |> sum |> (.**0.5)
@@ -1010,18 +982,17 @@ data vector(*pts):
     def __neg__(self) =
         """Retrieve the negative of the vector."""
         self.pts |> map$(-) |*> vector
-    def __mul__(self, other):
+    case def __mul__:
         """Scalar multiplication and dot product."""
-        match vector(*other_pts) in other:
+        case(self, vector(*other_pts)) =
             assert len(other_pts) == len(self.pts)
-            return map((*), self.pts, other_pts) |> sum  # dot product
-        else:
-            return self.pts |> map$(.*other) |*> vector  # scalar multiplication
+            map((*), self.pts, other_pts) |> sum  # dot product
+        case(self, other) = self.pts |> map$(.*other) |*> vector  # scalar multiple
     def __rmul__(self, other) =
         """Necessary to make scalar multiplication commutative."""
         self * other
     # New one-line functions necessary for finding the angle between vectors:
-    def __truediv__(self, other) = self.pts |> map$(x => x/other) |*> vector
+    def __truediv__(self, other) = self.pts |> map$(./other) |*> vector
     def unit(self) = self / abs(self)
     def angle(self, other `isinstance` vector) = math.acos(self.unit() * other.unit())
 
@@ -1073,20 +1044,6 @@ Node(Leaf(1), Node(Leaf(2), Leaf(3))) |> size |> print  # 3
 ```
 Copy, paste! Notice how the patterns mirror the definition of `Tree` exactly: to take apart a `Node(l, r)`, we just write the pattern `Node(l, r)`.
 
-Another way to write functions like `size` is with a `match` _expression_, which looks just like a `match` block, except that each `case` gives a value rather than running statements, and the whole `match` evaluates to the value of the first `case` that matches (raising a `MatchError` if none do, unless there's an `else:` at the end to fall back on). A `match` expression can go on the right-hand side of an assignment, after `return`, or, as here, as the body of an assignment function:
-```coconut
-def describe(t) = match t:
-    case Empty(): "an empty tree"
-    case Leaf(n): f"a leaf holding {n}"
-    case Node(_, _): f"a node with {size(t)} leaves"
-
-# Test cases:
-Empty() |> describe |> print  # an empty tree
-Leaf(10) |> describe |> print  # a leaf holding 10
-Node(Leaf(1), Leaf(2)) |> describe |> print  # a node with 2 leaves
-```
-Copy, paste! `case def` is the most natural fit when you're matching on a function's arguments, as with `size`, but `match` expressions let you compute a value by pattern-matching on anything, anywhere you'd assign or return it.
-
 **Your turn:** write a function `leaves` that returns an iterator of all the values in a tree's leaves, from left to right. Try to make it lazy, using the `::` operator we saw in the `quick_sort` case study.
 ```coconut
 # Test cases:
@@ -1108,6 +1065,20 @@ An empty tree has no leaves, a leaf has just one, and a node's leaves are its le
 
 </details>
 
+So far in this case study, we've pattern-matched on a function's arguments, which is what `case def` is for. But sometimes you'll want to pattern-match on some other value, like one you've computed. For that, there's the `match` _expression_, which looks just like a `match` block, except that each `case` gives a value rather than running statements, and the whole `match` evaluates to the value of the first `case` that matches (raising a `MatchError` if none do, unless there's an `else:` at the end to fall back on). A `match` expression can go on the right-hand side of an assignment, after `return`, or, as here, as the body of an assignment function, where it matches on the list of a tree's leaves:
+```coconut
+def describe(t) = match t |> leaves |> list:
+    case []: "a tree with no leaves"
+    case [n]: f"a tree with one leaf, holding {n}"
+    case [first] + _: f"a tree with {size(t)} leaves, starting with {first}"
+
+# Test cases:
+Empty() |> describe |> print  # a tree with no leaves
+Leaf(10) |> describe |> print  # a tree with one leaf, holding 10
+Node(Leaf(1), Node(Leaf(2), Leaf(3))) |> describe |> print  # a tree with 3 leaves, starting with 1
+```
+Copy, paste! So when you're matching on a function's arguments, as with `size` and `leaves`, use `case def`, and when you need to compute a value by pattern-matching on anything else, use a `match` expression, anywhere you'd assign or return that value.
+
 ### Sharing Methods with `with:`
 
 Since every variant is a `Tree`, a method that every tree should have can go in `Tree` itself. That's what a `with:` block at the end of a `union` is for: it's the body of the union itself, the class `Tree`, which every variant inherits from. For example, here's `Tree` again, this time with a `mirror` method that flips a tree from left to right:
@@ -1118,16 +1089,16 @@ union Tree:
     data Leaf(n)
     data Node(l, r)
     with:
-        def mirror(self) = match self:
-            case Node(l, r): Node(r.mirror(), l.mirror())
-            case _: self
+        case def mirror:
+            case(Node(l, r)) = Node(r.mirror(), l.mirror())
+            case(self) = self
 
 # Test cases:
 Node(Leaf(1), Node(Leaf(2), Leaf(3))).mirror() |> print  # Node(l=Node(l=Leaf(n=3), r=Leaf(n=2)), r=Leaf(n=1))
 Leaf(10).mirror() |> print  # Leaf(n=10)
 Node(Leaf(1), Leaf(2)).mirror() |> leaves |> list |> print  # [2, 1]
 ```
-Copy, paste! Inside of `mirror`, `self` is always one of the variants, so we can pattern-match on it just like `size` does, and `Empty()`, `Leaf(n)`, and `Node(l, r)` all have a `mirror` method, since they all inherit it from `Tree`. (A variant can still define its own version of a method in its own body, as in `data Node(l, r):` followed by an indented `def mirror(self) = ...`, which then takes precedence over the one in `with:`.)
+Copy, paste! A method can be a `case def`, as we saw with `vector`'s `__mul__`, and since `self` is always one of the variants, `mirror`'s cases can pattern-match on it just like `size` does: a `Node` is mirrored by swapping (and mirroring) its subtrees, and any other tree is its own mirror image. And `Empty()`, `Leaf(n)`, and `Node(l, r)` all have a `mirror` method, since they all inherit it from `Tree`. (A variant can still define its own version of a method in its own body, as in `data Node(l, r):` followed by an indented `def mirror(self) = ...`, which then takes precedence over the one in `with:`.)
 
 Notice, though, which names the `union` defines: only `Tree` and its variants, `Empty`, `Leaf`, and `Node`. `mirror` is a method of `Tree`, defined in its body, not a function of its own. That's why everything in a `union` other than its variants has to go in its `with:` block (and Coconut will tell you if you put, say, a method outside of it): so that it's always clear what's a variant and what's a part of `Tree`.
 
@@ -1165,7 +1136,7 @@ That is, `depth` doesn't handle `Node`. Add the missing case,
 ```
 and the error goes away.
 
-The same check applies to every `match` on a `union` (including `match` expressions), so if you later add a fourth variant to `Tree`, your type checker will point out every function that needs to handle it. For more on what Coconut checks and when, see the documentation on [exhaustiveness checking](./DOCS.md#exhaustiveness-checking).
+The same check applies to every `case def` whose `type(...)` signature takes a `union`, and to every `match` on one (including `match` expressions), so if you later add a fourth variant to `Tree`, your type checker will point out every function that needs to handle it. For more on what Coconut checks and when, see the documentation on [exhaustiveness checking](./DOCS.md#exhaustiveness-checking).
 
 Finally, a `union`'s variants don't all have to be `data` types: they can also be classes, or even other `union`s, whose own variants are then variants of both (so a case that matches the inner `union` handles all of them). For all the details, see the documentation on [`union`](./DOCS.md#union).
 
@@ -1293,12 +1264,8 @@ def square(n) = n * n  # unary function
 
 Another useful trick with function composition involves composing a function with a higher-order function:
 ```coconut
-def inc_or_dec(t):
-    # Our higher-order function, which returns another function
-    if t:
-        return x => x+1
-    else:
-        return x => x-1
+# Our higher-order function, which returns another function
+def inc_or_dec(t) = (.+1) if t else (.-1)
 
 def square(n) = n * n
 
@@ -1306,7 +1273,6 @@ square_inc = inc_or_dec(True) ..> square
 square_dec = inc_or_dec(False) ..> square
 square_inc(4)  # 25
 square_dec(4)  # 9
-
 ```
 
 _Note: Coconut also supports the function composition operators `..`, `..*>`, `<*..`, `..**>`, and `<**..`._
@@ -1453,16 +1419,17 @@ Unfortunately, in Python, such type annotation syntax only exists in Python 3. N
 ```coconut
 def int_map(
     f: int -> int,
-    xs: int[],
+    xs: int$[],
 ) -> int[] =
     xs |> map$(f) |> list
 ```
+Here, `int -> int` is a function from an `int` to an `int`, `int$[]` is any iterable of `int`s, and `int[]` is a sequence of `int`s, such as a list. Coconut's type syntax also has `(int; str)` for a tuple of an `int` and a `str`, and `int?` for an `int` or `None`, so you'll rarely need to import any of those from `typing`.
 
 ### Checking Your Code
 
 Coconut can check your code for a lot more than just syntax errors:
 - **`--strict`** enables a set of style checks (like the ban on Python `lambda` that we mentioned earlier) and turns all of Coconut's warnings into errors. We recommend always using `--strict` for new code.
-- **`--pure`** additionally enforces functional programming norms: no variable reassignment, no mutating objects, and (when type-checking) every multi-case `match` must handle every possible value. It's optional, but if you want to write purely functional code, `--pure` will keep you honest.
+- **`--pure`** additionally enforces functional programming norms: no variable reassignment, no mutating objects, and (when type-checking) every multi-case `match` and every `case def` with a `type(...)` signature must handle every possible value. It's optional, but if you want to write purely functional code, `--pure` will keep you honest.
 - **`--pyright`** runs [Pyright](https://github.com/microsoft/pyright) on the compiled code, mapping any errors back to your Coconut source, which is how you get the [exhaustiveness checking](#exhaustiveness-checking) we saw in the last case study. (MyPy works too, with `--mypy`.)
 
 You can also turn on any of these for a whole project in your `pyproject.toml`:
@@ -1481,4 +1448,4 @@ If you're having an AI assistant write Coconut for you, point it at Coconut's [g
 
 Also, if you have any other questions not covered in this tutorial, feel free to [raise an issue on GitHub](https://github.com/evhub/coconut/issues/new)!
 
-Finally, Coconut is a new, growing language, and if you'd like to get involved in the development of Coconut, all the code is available completely open-source on Coconut's [GitHub](https://github.com/evhub/coconut). Contributing is a simple as forking the code, making your changes, and proposing a pull request! See Coconuts [contributing guidelines](./CONTRIBUTING.md) for more information.
+Finally, Coconut is a new, growing language, and if you'd like to get involved in the development of Coconut, all the code is available completely open-source on Coconut's [GitHub](https://github.com/evhub/coconut). Contributing is as simple as forking the code, making your changes, and proposing a pull request! See Coconut's [contributing guidelines](./CONTRIBUTING.md) for more information.
