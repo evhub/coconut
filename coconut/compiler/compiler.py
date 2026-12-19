@@ -7026,6 +7026,8 @@ if not TYPE_CHECKING:
     decorators_before_regex = compile_regex(r"(?:[^\S\n]*(?:@[^\n]*)?\n)*[^\S\n]*")
     # (a statement in a union that's a data type, which can't be a variant because it's a pattern-matching data type)
     union_match_data_regex = compile_regex(r"(?:match[^\S\n]+)?data\b")
+    # (a statement in a union that looks like a data variant without its 'data', as in 'Circle(r)')
+    union_missing_data_regex = compile_regex(r"([A-Z]\w*)[^\S\n]*(?:\[[^\]\n]*\][^\S\n]*)?\(")
 
     def case_datadef_handle(self, original, loc, tokens):
         """Process case data blocks, the deprecated spelling of unions, which they compile the same as (see
@@ -7147,6 +7149,15 @@ if not TYPE_CHECKING:
                         "a union's variants can't be pattern-matching data types (whose fields are patterns), only data types with plain fields, classes, and unions",
                         stmt_loc,
                         self.union_match_data_regex.pattern,
+                    )
+                missing_data_match = self.union_missing_data_regex.match(original, stmt_loc)
+                if missing_data_match:
+                    variant_name = missing_data_match.group(1)
+                    raise CoconutDeferredSyntaxError(
+                        "expected 'data' before '" + variant_name + "' to define a variant of the union",
+                        stmt_loc,
+                        r"\w+",
+                        suggestion=(variant_name, "data " + variant_name),
                     )
                 raise CoconutDeferredSyntaxError(
                     "a union can only have a docstring, then its variants ('data', 'class', or 'union' statements), then a 'with:' block;"
