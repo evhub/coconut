@@ -29,7 +29,7 @@ DOCS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "do
 
 # Coconut keywords beyond Python's (soft keywords are only keywords in certain positions)
 COCONUT_KEYWORDS = (
-    "data", "match", "matches", "case", "cases", "where", "addpattern", "copyclosure", "recursive", "operator", "then",
+    "data", "union", "match", "matches", "case", "cases", "where", "addpattern", "copyclosure", "recursive", "operator", "then",
     "async", "await", "type", "λ",
 )
 
@@ -151,6 +151,11 @@ def keyword_entry(line, start, end):
         return word
     if word == "data" and statement_start and next_word:
         return "data"
+    if word == "union" and statement_start and next_word:
+        return "union"
+    # (a with: block without anything to enter is the with: block of a union)
+    if word == "with" and before == "" and re.match(r"\s*:\s*(?:#.*)?$", after):
+        return "union"
     if word == "where" and after.strip() == ":":
         return "where"
     if word == "operator" and before == "":

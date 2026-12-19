@@ -357,7 +357,11 @@ def test_suggested_fix_code_actions(client, project):
         ("concat_fix.coco", "xs = ys = [1]\nzs = xs ++ ys\n", "xs = ys = [1]\nzs = xs + ys\n"),
         ("cons_pattern_fix.coco", "def first(x :: rest) = x\n", "def first([x] :: rest) = x\n"),
         ("cons_case_fix.coco", "xs = [1]\nmatch xs:\n    case h + t:\n        pass\n", "xs = [1]\nmatch xs:\n    case [h] + t:\n        pass\n"),
-        ("case_data_fix.coco", "case Shape:\n    case Circle(r: float)\n    case Square(side: float)\n", "case data Shape:\n    case Circle(r: float)\n    case Square(side: float)\n"),
+        ("case_data_fix.coco", "case Shape:\n    case Circle(r: float)\n    case Square(side: float)\n", "union Shape:\n    case Circle(r: float)\n    case Square(side: float)\n"),
+        ("union_case_fix.coco", "union Shape:\n    case Circle(r: float)\n", "union Shape:\n    data Circle(r: float)\n"),
+        ("union_missing_data_fix.coco", "union Shape:\n    Circle(r: float)\n", "union Shape:\n    data Circle(r: float)\n"),
+        ("union_colon_fix.coco", "union Shape\n    data Circle(r: float)\n", "union Shape:\n    data Circle(r: float)\n"),
+        ("union_bases_fix.coco", "union Shape(object):\n    data Circle(r: float)\n", "union Shape from object:\n    data Circle(r: float)\n"),
         ("pattern_as_fix.coco", "match def f(int() n) = n\n", "match def f(int() as n) = n\n"),
         ("annotated_pattern_fix.coco", "match def f(x: int) = x\n", "match def f(int(x)) = x\n"),
         ("annotated_pattern_default_fix.coco", "def f((a, b), p: Point = None) = a\n", "def f((a, b), Point() as p = None) = a\n"),
@@ -532,6 +536,31 @@ def test_document_symbols(client, main_uri):
     assert [c["name"] for c in point["children"]] == ["norm"]
     fact = symbols[2]
     assert fact["range"]["start"]["line"] == 8 and fact["range"]["end"]["line"] == 9
+
+
+def test_union_document_symbols(client, project):
+    text = (
+        "union Expr:\n"
+        "    data Num(n: int)\n"
+        "    union Op:\n"
+        "        data Add(left: Expr, right: Expr)\n"
+        "    class Hole\n"
+        "    with:\n"
+        "        def size(self) -> int = 1\n"
+        "x = Num(1)\n"
+    )
+    uri = client.open(os.path.join(project, "union_symbols.coco"), text)
+    client.diagnostics(uri)
+    symbols = client.request("textDocument/documentSymbol", {"textDocument": td(uri)})
+    # (a union is shown with its variants, including those of the unions in it, and the methods of its with: block in it)
+    assert [s["name"] for s in symbols] == ["Expr", "x"]
+    expr = symbols[0]
+    assert expr["detail"] == "union"
+    assert expr["range"]["start"]["line"] == 0 and expr["range"]["end"]["line"] == 6
+    assert [c["name"] for c in expr["children"]] == ["Num", "Op", "Hole", "size"]
+    num, op, hole, size = expr["children"]
+    assert num["detail"] == "data" and op["detail"] == "union"
+    assert [c["name"] for c in op["children"]] == ["Add"]
 
 
 def test_workspace_symbols(client, main_uri):
@@ -1382,6 +1411,10 @@ def test_docs():
     assert docs.keyword_entry("y == match(x)", 5, 10) is None
     assert docs.keyword_entry("data = 5", 0, 4) is None
     assert docs.keyword_entry("data Point(x, y)", 0, 4) == "data"
+    assert docs.keyword_entry("union Shape:", 0, 5) == "union"
+    assert docs.keyword_entry("    with:  # shared", 4, 8) == "union"
+    assert docs.keyword_entry("union = {1} | {2}", 0, 5) is None
+    assert docs.lookup("union")["url"].endswith("#union")
     assert docs.search("pattern matching")
 
 
