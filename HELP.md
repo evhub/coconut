@@ -453,7 +453,7 @@ case def factorial:
 ```
 Copy, paste! This should work exactly like before, except now it raises `MatchError` as a fall through instead of `TypeError`. There are three major new concepts to talk about here: `case def` itself, pattern-matching function definition, and assignment function notation.
 
-First, `case def`. A `case def` defines a function out of a series of `case(...)` lines, each of which gives the patterns to match the function's arguments against, just like the `case` statements in a `match` block. When the function is called, the cases are tried in order, and the first one that matches is the one that gets run. If none of them match, the function raises a `MatchError`.
+First, `case def`. A `case def` defines a function out of a series of `case(...)` lines, each of which gives the patterns to match the function's arguments against, just like the `case` statements in a `match` block. When the function is called, the cases are tried in order, and the first one that matches is the one that gets run. If none of them match, the function raises a `MatchError`. Each case here fits on one line, but a case's body can be a whole block, just like a function's: `case(...):` followed by statements, or `case(...) =` followed by a block whose last line is its value.
 
 Second, pattern-matching function definition. The patterns in each `case(...)` line are matched against the arguments passed to the function, so `case(0)` will only match a call like `factorial(0)`, while `case(int() as n if n > 0)` will match any call with a single positive `int` argument. In this case, we're also using one new pattern-matching construct, the `as` match, which matches against the pattern on the left and assigns the result to the name on the right.
 

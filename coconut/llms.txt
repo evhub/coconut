@@ -48,7 +48,7 @@ Write code that reads at a glance:
 - **Expressions, not steps.** Most functions should be a single `def f(...) = expr`. Name intermediate values in a `where:` block or a short block body rather than reassigning a variable step by step.
 - **One stage per line.** Put a pipeline with more than about three stages in parentheses, one `|>` stage per line, so it reads top to bottom.
 - **Avoid mutation.** Build new values with comprehensions, pipelines, `fmap`, `reduce`/`scan`, and update sections (`obj |> (.pos.x += 1)` instead of `obj.pos.x += 1`), replace a loop that repeatedly updates some state with `iterate` (or `unfold`) over a function from one state to the next, and keep mutable state at a program's edges (I/O, caches). (Under `--pure`, mark any such mutation with `# NOQA` and a comment saying why.)
-- **Data first.** Model the domain with `data` types, and with `union` sum types when a value is one of several alternatives, and write functions on them with pattern matching (`case def` or `match`) instead of `isinstance` chains, tag strings, or flag attributes. Prefer `case def` to `addpattern def`, which redefines the function and so isn't pure; save `addpattern def` for adding a case to a function defined somewhere else.
+- **Data first.** Model the domain with `data` types, and with `union` sum types when a value is one of several alternatives, and write functions on them with pattern matching (`case def` or `match`) instead of `isinstance` chains, tag strings, or flag attributes. Give each branch its own case, with a block body when it needs statements, rather than a case that just calls a helper function holding the real logic. Prefer `case def` to `addpattern def`, which redefines the function and so isn't pure; save `addpattern def` for adding a case to a function defined somewhere else.
 - **Let the type checker check your matches.** A `match` (block or expression) or typed `case def` on a `union` must handle every variant; type checkers (`--pyright`, `--mypy`) report what's missing (e.g. `not every union variant is handled (unhandled: Square)`), so add the missing cases rather than a catch-all. End a `match` with `case _: assert_never(x)` (`from typing import assert_never`) to require it to handle every value of any type.
 - **Types on top-level definitions**, written in Coconut's type syntax (`int[]`, `int?`, `int -> str`, `(int; str)`), checked with `--pyright` (or `--mypy`) when it's available.
 - **Errors as values** for expected failures: return `Expected` (or `Optional`) values, wrap raising calls in `safe_call`, and chain with `.and_then`/`fmap`; keep `try`/`except` for truly exceptional cases.
@@ -186,7 +186,7 @@ def norm(x, y) =                             # assignment function with a block 
     sq = x**2 + y**2                         #  the last line must be an expression
     sq ** 0.5
 
-case def factorial:                          # a pattern-matching function, one case per line
+case def factorial:                          # a pattern-matching function, whose cases are tried in order
     case(0) = 1
     case(int(n) if n > 0) = n * factorial(n - 1)
 
@@ -206,6 +206,16 @@ case def my_min[T]:                          # many cases at once, with type par
     type(x: T, y: T) -> T
     case(x, y if x <= y) = x
     case(x, y) = y
+
+case def classify:                           # a case can have a full body, like any def: statements
+    type(n: int) -> str                      #  under case(...): (with return), or a block after
+    case(0):                                 #  case(...) = whose last line is the value
+        return "zero"
+    case(n if n > 0) =
+        size = "big" if n > 100 else "small"
+        f"{size} positive"
+    case(_) = "negative"
+assert classify(0) == "zero" and classify(500) == "big positive" and classify(-1) == "negative"
 
 def count_down(n):                           # tail calls are optimized, so deep recursion is fine
     if n <= 0:
