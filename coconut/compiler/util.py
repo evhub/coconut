@@ -1169,7 +1169,7 @@ assert _lookup_elem == 0, "lookup must start with elem"
 
 # incremental value indices
 _value_exc_loc_or_ret = 0
-# _value_furthest_loc = 1
+_value_furthest_loc = 1
 # _value_highest_loc_offset = 2  # (on versions of cPyparsing that have getIncrementalHighestLoc)
 _value_useful = -1
 assert _value_exc_loc_or_ret == 0, "value must start with exc loc / ret"
@@ -1405,6 +1405,66 @@ def get_cache_items_for(original, only_useful=False, exclude_stale=True):
                 continue
         if got_orig == original:
             yield lookup, value
+
+
+def add_incremental_text(text):
+    """In incremental mode, make the texts parsed after this compare themselves to text (as they do to every whole
+    file parsed before them), so that they can reuse the cache items from parsing text for what they have in common
+    with it, even though text hasn't been parsed in this process (as for the items loaded from a cache file)."""
+    if in_incremental_mode():
+        all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+        if text not in all_prefixes_and_suffixes:
+            all_prefixes_and_suffixes[text] = [(text, len(text), len(text))]
+
+
+def get_cache_items_reused_from(other, original, include_stale=False):
+    """Get the cache items from parsing other (which must have been loaded from a cache file, so that they start out
+    stale) that parsing original reused, moved to where they are in original.
+
+    Incremental parsing reuses the items for other where it's in a common prefix or suffix of original and other, but
+    only ever caches anything for original when it doesn't, so without these, a cache saved after parsing an edited
+    file would only cover what was parsed again after the edit. Stale items (ones parsing original didn't use) that it
+    could have used are included too if include_stale (see Compiler.pickle_cache)."""
+    if other == original:  # then get_cache_items_for already gets them
+        return
+    for got_other, prefix_len, suffix_len in ParserElement._instring_prefixes_and_suffixes.get(original, ()):
+        if got_other is other:
+            break
+    else:
+        return
+    other_len = len(other)
+    shift = len(original) - other_len
+    for lookup, value in get_pyparsing_cache().items():
+        if lookup[_lookup_orig] is not other:
+            continue
+        (usefulness,) = value[_value_useful]
+        if not usefulness or usefulness >= 2 and not include_stale:
+            continue
+        loc = lookup[_lookup_loc]
+        furthest_loc = value[_value_furthest_loc]
+        # these are the same conditions under which cPyparsing reuses an item for another string
+        #  (where a prefix hit takes precedence over a suffix hit, though both might apply)
+        if loc < prefix_len - 1 and furthest_loc < prefix_len - 1:
+            yield lookup[:_lookup_orig] + (original,) + lookup[_lookup_orig + 1:], value
+        elif loc > other_len - suffix_len:
+            exc_loc_or_ret = value[_value_exc_loc_or_ret]
+            if exc_loc_or_ret is not True:
+                # (a fatal failure's exception loc is cached as ~loc)
+                exc_loc_or_ret = exc_loc_or_ret + shift if exc_loc_or_ret >= 0 else ~(~exc_loc_or_ret + shift)
+            yield (
+                (lookup[_lookup_elem], original, loc + shift) + lookup[_lookup_loc + 1:],
+                (exc_loc_or_ret, furthest_loc + shift) + value[_value_furthest_loc + 1:],
+            )
+
+
+def unique_cache_items(*all_cache_items):
+    """Chain the given iterables of cache items, leaving out the items whose lookups an earlier item had."""
+    seen_lookups = set()
+    for cache_items in all_cache_items:
+        for lookup, value in cache_items:
+            if lookup not in seen_lookups:
+                seen_lookups.add(lookup)
+                yield lookup, value
 
 
 def get_highest_parse_loc(original, include_stale=False):

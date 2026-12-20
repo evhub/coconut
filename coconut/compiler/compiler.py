@@ -331,6 +331,9 @@ from coconut.compiler.util import (
     TypeSyntaxConverter,
     AssociativeFlattener,
     get_cache_items_for,
+    get_cache_items_reused_from,
+    add_incremental_text,
+    unique_cache_items,
     clear_packrat_cache,
     packrat_cache_in_use,
     add_packrat_cache_items,
@@ -338,6 +341,7 @@ from coconut.compiler.util import (
     identifier_to_parse_elem,
     validate_parse_elem_identifiers,
     iter_identifiers,
+    _lookup_orig,
     _lookup_loc,
     _value_exc_loc_or_ret,
 )
@@ -744,6 +748,8 @@ class Compiler(Grammar, CompilerSettings):
     # (the warning about populating the parsing cache is shown once per process, rather than for every file compiled,
     #  and this is on the class since each --jobs job gets its own copy of the compiler)
     shown_populating_cache_warning = False
+    # the text that the incremental cache items loaded from the current file's cache file are for
+    cache_file_original = None
 
     preprocs = [
         lambda self: self.prepare,
@@ -2568,7 +2574,10 @@ class Compiler(Grammar, CompilerSettings):
 
         Stale incremental cache items (ones loaded from cache_path that parsing original didn't use) are left out unless
         include_stale, which is for when parsing original failed, since the next parse of original needs them to tell how
-        far parsing got (see get_highest_parse_loc)."""
+        far parsing got (see get_highest_parse_loc).
+
+        The loaded items that parsing original reused are included too when the file has changed since they were saved,
+        so that the cache keeps covering the whole file after each edit, rather than just what was parsed again."""
         internal_assert(all_parse_elements is not None, "pickle_cache requires cPyparsing")
         if not save_new_cache_items:
             logger.log("Skipping saving cache items due to environment variable.")
@@ -2579,9 +2588,17 @@ class Compiler(Grammar, CompilerSettings):
         # incremental cache
         pickleable_cache_items = []
         if ParserElement._incrementalEnabled and include_incremental:
+            all_cache_items = get_cache_items_for(original, only_useful=True, exclude_stale=not include_stale)
+            if self.cache_file_original is not None and self.cache_file_original != original:
+                # (the items for original take precedence over the reused items for the same lookups, though they're
+                #  only ever made where no reused item applies)
+                all_cache_items = unique_cache_items(
+                    all_cache_items,
+                    get_cache_items_reused_from(self.cache_file_original, original, include_stale=include_stale),
+                )
             # note that exclude_stale is fine here because that means it was never used,
             #  since _parseIncremental sets usefullness to True when a cache item is used
-            for lookup, value in get_cache_items_for(original, only_useful=True, exclude_stale=not include_stale):
+            for lookup, value in all_cache_items:
                 if incremental_mode_cache_size is not None and len(pickleable_cache_items) > incremental_mode_cache_size:
                     logger.log(
                         "Got too large incremental cache: "
@@ -2682,11 +2699,18 @@ class Compiler(Grammar, CompilerSettings):
             if maybe_elem is not None:
                 internal_assert(value[_value_exc_loc_or_ret] is True or isinstance(value[_value_exc_loc_or_ret], int), "attempting to unpickle hybrid cache item", value[_value_exc_loc_or_ret])
                 lookup = (maybe_elem,) + pickleable_lookup[1:]
+                # (every item is for the same text, which pickling only stores once)
+                if self.cache_file_original is None:
+                    self.cache_file_original = lookup[_lookup_orig]
                 usefullness = value[-1][0]
                 internal_assert(usefullness, "loaded useless cache item", (lookup, value))
                 stale_value = value[:-1] + ([usefullness + 1],)
                 new_cache_items.append((lookup, stale_value))
         add_packrat_cache_items(new_cache_items)
+        # the items are for the text the file was before (or still is), which incremental parsing only reuses items for
+        #  if it knows about it, as it does for every text it's parsed
+        if self.cache_file_original is not None:
+            add_incremental_text(self.cache_file_original)
 
         # adaptive cache
         for identifier, (adaptive_usage, expr_order) in all_adaptive_items:
@@ -2718,6 +2742,7 @@ class Compiler(Grammar, CompilerSettings):
         if not SUPPORTS_INCREMENTAL:
             raise CoconutException("the parsing cache requires cPyparsing (run '{python} -m pip install --upgrade cPyparsing' to fix)".format(python=sys.executable))
         filename = os.path.basename(codepath)
+        self.cache_file_original = None
 
         if len(inputstring) < disable_incremental_for_len:
             incremental_enabled = enable_incremental_parsing(reason="input length")
@@ -2943,6 +2968,7 @@ class Compiler(Grammar, CompilerSettings):
             finally:
                 if cache_path is not None and pre_procd is not None:
                     self.pickle_cache(pre_procd, cache_path, include_incremental=incremental_enabled, include_stale=parsed is None)
+                self.cache_file_original = None
             self.run_final_checks(pre_procd, keep_state)
         return out
 
