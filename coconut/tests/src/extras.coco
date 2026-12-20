@@ -2686,11 +2686,12 @@ line 6''')
         ("from os import path\nfinal path = 1\nprint(path)\n", False, "assignment shadows imported 'path' (use explicit '\\path' syntax when purposefully redefining imported names)"),
         ("from os import path\nf = path -> path\nprint(path)\n", False, "assignment shadows imported 'path' (use explicit '\\path' syntax when purposefully redefining imported names)"),
     ):
-        setup(line_numbers=False, strict=True, pure=greedy_name_pure, target="sys")
+        # (target 3.8, since some of these use assignment expressions)
+        setup(line_numbers=False, strict=True, pure=greedy_name_pure, target="3.8")
         assert_raises(-> parse(greedy_name_code), CoconutStyleError, err_has=greedy_name_msg + " (remove --")
         #  (without the computation graph, these checks only run with --strict)
         if USE_COMPUTATION_GRAPH:
-            setup(line_numbers=False, pure=greedy_name_pure, target="sys")
+            setup(line_numbers=False, pure=greedy_name_pure, target="3.8")
             with collect_warnings() as collected:
                 parse(greedy_name_code)
             assert [warn.bare_message for warn in collected] == [greedy_name_msg], (greedy_name_code, collected)
