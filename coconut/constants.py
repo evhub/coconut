@@ -1371,7 +1371,7 @@ python_op_magic_methods = {
     },
 }
 
-# in-place mutating methods of built-in types that --pure disallows calling as statements
+# in-place mutating methods of built-in types that --pure warns about calling as statements
 pure_mutating_methods = (
     "append",
     "extend",

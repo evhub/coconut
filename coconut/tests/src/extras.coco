@@ -2470,15 +2470,23 @@ line 6''')
     ):
         assert_raises(-> parse(reassigning_code), CoconutStyleError, err_has="disallowed reassignment of variable 'n'")
     setup(line_numbers=False, strict=True, pure=True, target="sys")
-    # mutation is disallowed in pure mode
-    assert_raises(-> parse(d"""
+    # calling methods with the names of in-place mutating methods gets warned about in pure mode,
+    #  but only warned about, even with --strict, since whether they mutate anything is only a guess
+    def mutating_method_warnings(code) =
+        with collect_warnings() as collected:
+            parse(code)
+        [warn.bare_message for warn in collected if "mutating method" in warn.bare_message]
+    append_warning, = mutating_method_warnings(d"""
     xs = [1]
     xs.append(2)
-    """), CoconutStyleError, err_has="mutating method 'append'")
-    assert_raises(-> parse(d"""
+    """)
+    assert append_warning.startswith("possible call to in-place mutating method 'append'"), append_warning
+    assert "only a guess from the method's name" in append_warning and "remove --pure to dismiss" in append_warning, append_warning
+    assert "mutating method 'extend'" in mutating_method_warnings(d"""
     xs = [1]
     [2] |> xs.extend
-    """), CoconutStyleError, err_has="mutating method 'extend'")
+    """)[0]
+    assert not mutating_method_warnings("xs = [1]\nxs.append(2)  # NOQA\n")
     # (but calling a function of a module that has the name of a mutating method is fine)
     for module_call_code in (
         "import vec as V\nV.update(1, [])\n",
@@ -2487,7 +2495,7 @@ line 6''')
         "import m as V\ndef f(x):\n    V.update(x)\n    return x\n",
         "def f(x):\n    import m as V\n    V.update(x)\n    return x\n",
     ):
-        parse(module_call_code)
+        assert not mutating_method_warnings(module_call_code), module_call_code
     # (unless it's the method of something that's not an imported module)
     for mutating_code in (
         "from m import d\nd.update(1)\n",
@@ -2495,7 +2503,7 @@ line 6''')
         "import m as V\nclass A:\n    V = {}\n    V.update(1)\n",
         "class A:\n    import m as V\n    def f(self):\n        V.update(1)\n",
     ):
-        assert_raises(-> parse(mutating_code), CoconutStyleError, err_has="mutating method 'update'")
+        assert "mutating method 'update'" in mutating_method_warnings(mutating_code)[0], mutating_code
     assert_raises(-> parse(d"""
     xs = [1]
     xs[0] = 2
@@ -2547,11 +2555,11 @@ line 6''')
         ("a = [1]\na.b += 1\n", "mutation"),
         ("xs = [1]\nxs[0] = y where:\n    y = 2\n", "mutation"),
         ("xs = [1]\nxs[0] = where:\n    y = 2\n    y\n", "mutation"),
-        ("xs = [1]\nxs.append(y) where:\n    y = 2\n", "mutating method 'append'"),
         ("def f():\n    global x where:\n        y = 2\n", "global statements are disabled"),
         ("z = 1\nz = y where:\n    y = 2\n", "disallowed reassignment of variable 'z'"),
     ):
         assert_raises(-> parse(disallowed_code), CoconutStyleError, err_has=disallowed_err_has)
+    assert "mutating method 'append'" in mutating_method_warnings("xs = [1]\nxs.append(y) where:\n    y = 2\n")[0]
     assert parse(d"""
     z = y + 1 where:
         y = 2

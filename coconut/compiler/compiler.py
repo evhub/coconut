@@ -1644,6 +1644,17 @@ class Compiler(Grammar, CompilerSettings):
             kwargs.setdefault("raise_err_func", self.deferred_error)
             return self.strict_err_or_warn(msg, original, loc, pure_err=True, **kwargs)
 
+    def pure_warn(self, msg, original, loc, noqa_able=False, **kwargs):
+        """If in pure mode, warn, even in strict mode, since this is for the checks that can only guess at whether
+        the code is impure (such as from the name of a method), which shouldn't be errors."""
+        internal_assert("extra" not in kwargs, "cannot pass extra=... to pure_warn")
+        if self.pure:
+            if noqa_able:
+                if self.has_noqa_comment(original, loc):
+                    return
+                msg += " (add '# NOQA' to suppress)"
+            self.syntax_warning(msg, original, loc, extra="remove --pure to dismiss", **kwargs)
+
     @contextmanager
     def complain_on_err(self):
         """Complain about any parsing-related errors raised inside."""
@@ -6456,15 +6467,14 @@ if TYPE_CHECKING:
         if self.pure:
             match = self.mutating_method_call_regex.match(stmt)
             # (calling a function of a module, as in 'import vec as V; V.update(v, x)', mutates no object)
+            # (only a warning, even with --strict, since whether the method mutates anything is only a guess from its name)
             if match and not self.is_imported_module(stmt[:match.start("method") - 1].lstrip("(").strip()):
-                err = self.pure_error(
-                    "disallowed call to in-place mutating method '{method}' (mutating objects is prohibited in --pure mode; build a new value instead, e.g. with a comprehension or pipeline)".format(method=match.group("method")),
+                self.pure_warn(
+                    "possible call to in-place mutating method '{method}' (mutating objects is prohibited in --pure mode, though this is only a guess from the method's name; build a new value instead, e.g. with a comprehension or pipeline)".format(method=match.group("method")),
                     original,
                     loc,
                     noqa_able=True,
                 )
-                if err is not None:
-                    return err
         return stmt
 
     methodcaller_literal_arg_regex = compile_regex(

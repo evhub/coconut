@@ -658,10 +658,14 @@ def test_coconut_lsp_flags_set_defaults(project):
     # flags passed to 'coconut --lsp' become the server's default settings
     c = LspClient(project, cmd=[sys.executable, "-m", "coconut", "--lsp", "--strict", "--pure"])
     try:
-        uri = c.open(os.path.join(project, "impure_cli.coco"), PURE_CODE)
-        diags = [d for d in c.diagnostics(uri) if "mutating method" in d["message"]]
+        uri = c.open(os.path.join(project, "impure_cli.coco"), PURE_CODE + "x = 1\nx = 2\n")
+        diags = c.diagnostics(uri)
+        reassigned = [d for d in diags if "reassignment of variable 'x'" in d["message"]]
         # reported once (as a style error), even though the server also recompiles without --strict
-        assert len(diags) == 1 and diags[0]["code"] == "CoconutStyleError", diags
+        assert len(reassigned) == 1 and reassigned[0]["code"] == "CoconutStyleError", diags
+        # only a warning, even with --strict, since whether a method mutates anything is only a guess from its name
+        mutating = [d for d in diags if "mutating method" in d["message"]]
+        assert len(mutating) == 1 and mutating[0]["severity"] == 2, diags
     finally:
         c.close()
 
