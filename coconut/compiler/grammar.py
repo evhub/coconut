@@ -47,6 +47,7 @@ from coconut._pyparsing import (
     originalTextFor,
     nestedExpr,
     FollowedBy,
+    NoMatch,
     restOfLine,
 )
 
@@ -1928,29 +1929,47 @@ class Grammar(object):
             | typedef_ellipsis
             | ellipsis
         )
+        # the letters of string prefixes and of set and dict literals that a name can start with, as far into the name as
+        #  trying every kind of known_atom gets: r, u, f, t, d, b, s, or m (in either case, and including the long s,
+        #  which CaselessLiteral matches as an s), fs or sf, or any order of d and r and of one of b, f, or t with them
+        #  (as in dfr"..." or rb"...")
+        literal_prefix_regex = (
+            r"[uUmM]"
+            + r"|[sS\u017f][fF]?"
+            + r"|[fF](?:[sS\u017f]|[dD][rR]?|[rR][dD]?)?"
+            + r"|[tTbB](?:[dD][rR]?|[rR][dD]?)?"
+            + r"|[dD](?:[rR][bBfFtT]?|[bBfFtT][rR]?)?"
+            + r"|[rR](?:[dD][bBfFtT]?|[bBfFtT][dD]?)?"
+        )
+        quote_or_lbrace = r"[" + strwrapper + r"\u201c\u201d\u2018\u2019{]"
         # what a known_atom can start with: a number, an ellipsis, a string (or the invalid unicode quotation marks that
-        #  string_item checks for), a bracket, a constant, or any of the letters of string prefixes and set and dict
-        #  literals (in either case, and including the long s, which CaselessLiteral matches as an s), whether or not
-        #  a string or a brace follows, so that parsing still gets exactly as far into the name as it would without
-        #  this (which is checked first since otherwise every other name, before getting to refname, would have to go
-        #  through every kind of known_atom)
+        #  string_item checks for), a bracket, a constant, or the letters above followed by a string or a brace (which is
+        #  checked first since otherwise every other name, before getting to refname, would have to go through every
+        #  kind of known_atom)
         known_atom_start = regex_item(
-            r"[0-9.\u2026\[{" + strwrapper + r"\u201c\u201d\u2018\u2019rRuUfFtTdDbBsSmM\u017f]"
+            r"[0-9.\u2026\[{" + strwrapper + r"\u201c\u201d\u2018\u2019]"
             + r"|\(\|"
             + r"|(?:" + "|".join(const_vars) + r")\b"
+            + r"|(?:" + literal_prefix_regex + r")" + quote_or_lbrace
         )
         # for known_atom, type should be known at compile time
-        known_atom = FollowedBy(known_atom_start) + (
-            const_atom
-            | string_atom
-            | list_item
-            | dict_literal
-            | dict_comp
-            | set_literal
-            # set_letter_literal must come before dict_letter_literal, since f{} is still a frozenset
-            | set_letter_literal
-            | dict_letter_literal
-            | lazy_list
+        known_atom = (
+            FollowedBy(known_atom_start) + (
+                const_atom
+                | string_atom
+                | list_item
+                | dict_literal
+                | dict_comp
+                | set_literal
+                # set_letter_literal must come before dict_letter_literal, since f{} is still a frozenset
+                | set_letter_literal
+                | dict_letter_literal
+                | lazy_list
+            )
+            # a name that starts with the letters of a string prefix or of a set or dict literal fails exactly where
+            #  trying every kind of known_atom would have: right after those letters (without skipping whitespace,
+            #  as inside the combine of each kind), where no string or brace is
+            | regex_item(literal_prefix_regex) + NoMatch().leaveWhitespace()
         )
         atom = (
             # known_atom must come before name to properly parse string prefixes
