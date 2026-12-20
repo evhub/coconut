@@ -2654,6 +2654,73 @@ line 6''')
     with collect_warnings() as collected:
         parse("for i in range(3):  # NOQA\n    print(i)\n")
     assert not collected, collected
+    # every check of a name gives the same diagnostics without --strict as with it, as warnings, including for the names that get
+    #  handled as soon as they're parsed, in parses that can go unused (those of classes, data types, unions, type aliases, final
+    #  variables, and the targets of assignment expressions, lambdas, and comprehensions), whose warnings are each shown once,
+    #  and only for the parse that gets compiled
+    pure_reassign_msg = "(all variable reassignment is prohibited in --pure mode; try reworking to be more functional or bypass with explicit"
+    for greedy_name_code, greedy_name_pure, greedy_name_msg in (
+        ("x = 1\nclass x: pass\nprint(x)\n", True, f"disallowed reassignment of variable 'x' {pure_reassign_msg} '\\x' syntax if necessary)"),
+        ("x = 1\nfinal x = 2\nprint(x)\n", True, f"disallowed reassignment of variable 'x' {pure_reassign_msg} '\\x' syntax if necessary)"),
+        ("x = 1\ndata x(a)\nprint(x)\n", True, f"disallowed reassignment of variable 'x' {pure_reassign_msg} '\\x' syntax if necessary)"),
+        ("x = 1\ny = (x := 2)\nprint(x, y)\n", True, f"disallowed reassignment of variable 'x' {pure_reassign_msg} '\\x' syntax if necessary)"),
+        #  (including for a name that's also handled as it's parsed in a parse that goes unused)
+        ("x = 1\n(y=y, x=) = (x=11, y=11)\nprint(x, y)\n", True, f"disallowed reassignment of variable 'x' {pure_reassign_msg} '\\x' syntax if necessary)"),
+        ("def f(x) = 1\nclass f: pass\nprint(f)\n", True, f"disallowed redefinition of 'f' {pure_redef_msg}; or bypass with explicit '\\f' syntax if necessary)"),
+        ("def f(x) = 1\nunion f:\n    data A()\nprint(f)\n", True, f"disallowed redefinition of 'f' {pure_redef_msg}; or bypass with explicit '\\f' syntax if necessary)"),
+        ("class list: pass\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("final list = 1\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("data list(a)\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("union list:\n    data A()\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("type list = int\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("def final list(x) = x\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("if (list := 1): pass\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("y = (list := 1)\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("f = (list) -> list\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("f = (x, list) -> x\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("f = def (list) => list\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("f = def (x) => print(list := x)\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("f = def (x) => [list for list in x]\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("ys = [list for list in [1]]\n", False, "assignment shadows builtin 'list' (use explicit '\\list' syntax when purposefully assigning to builtin names)"),
+        ("from os import path\nclass path: pass\nprint(path)\n", False, "assignment shadows imported 'path' (use explicit '\\path' syntax when purposefully redefining imported names)"),
+        ("from os import path\nfinal path = 1\nprint(path)\n", False, "assignment shadows imported 'path' (use explicit '\\path' syntax when purposefully redefining imported names)"),
+        ("from os import path\nf = path -> path\nprint(path)\n", False, "assignment shadows imported 'path' (use explicit '\\path' syntax when purposefully redefining imported names)"),
+    ):
+        setup(line_numbers=False, strict=True, pure=greedy_name_pure, target="sys")
+        assert_raises(-> parse(greedy_name_code), CoconutStyleError, err_has=greedy_name_msg + " (remove --")
+        #  (without the computation graph, these checks only run with --strict)
+        if USE_COMPUTATION_GRAPH:
+            setup(line_numbers=False, pure=greedy_name_pure, target="sys")
+            with collect_warnings() as collected:
+                parse(greedy_name_code)
+            assert [warn.bare_message for warn in collected] == [greedy_name_msg], (greedy_name_code, collected)
+    #  (and nothing for a parse that goes unused, even one that's handled as it's parsed, like the lambda that a view pattern
+    #  in a string pattern is first parsed as, or for code that's never parsed, as after an unclosed bracket)
+    for greedy_name_code in (
+        "y = (list)\nprint(y)\n",
+        "y = (list) + 1\nprint(y)\n",
+        '(int -> n) + "G" = "8G"\nprint(n)\n',
+        'match (int -> n) + "px" in "100px":\n    print(n)\n',
+        "class list(: pass\n",
+        "class list:\n    x = (\n",
+        "class list: pass\ny = (\n",
+    ):
+        for greedy_name_strict in (True, False):
+            setup(line_numbers=False, strict=greedy_name_strict, target="sys")
+            with collect_warnings() as collected:
+                if "(\n" in greedy_name_code or "(:" in greedy_name_code:
+                    assert_raises(-> parse(greedy_name_code), CoconutSyntaxError, err_has="unclosed open '('")
+                else:
+                    parse(greedy_name_code)
+            assert not collected, (greedy_name_code, greedy_name_strict, collected)
+    #  (while a statement before one that doesn't parse gets the same warning, once, as any other assignment does)
+    if USE_COMPUTATION_GRAPH:
+        setup(line_numbers=False, pure=True, target="sys")
+        for greedy_name_code in ("x = 1\nclass x: pass\ny = 1 +* 2\n", "x = 1\nx = 2\ny = 1 +* 2\n"):
+            with collect_warnings() as collected:
+                assert_raises(-> parse(greedy_name_code), CoconutParseError, err_has="unknown operator '+*'")
+            assert [warn.bare_message for warn in collected] == [f"disallowed reassignment of variable 'x' {pure_reassign_msg} '\\x' syntax if necessary)"], (greedy_name_code, collected)
+    setup(line_numbers=False, strict=True, pure=True, target="sys")
     # in --pure mode, _ is the name for what goes unused, which can be bound any number of times, so it can't be read, other than
     #  as the parameter of an implicit lambda
     setup(line_numbers=False, strict=True, pure=True, target="sys")

@@ -163,28 +163,39 @@ indexable_evaluated_tokens_types = (ParseResults, list, tuple)
 
 
 def evaluate_all_tokens(all_tokens, expand_inner=True, **kwargs):
-    """Recursively evaluate all the tokens in all_tokens."""
+    """Recursively evaluate all the tokens in all_tokens.
+
+    Returns (evaluated tokens, ExceptionNode to short-circuit with, warnings for the WarningsNode of the evaluated tokens)."""
     all_evaluated_toks = []
     later_exc_node = None
+    warnings = None
     for toks in all_tokens:
         evaluated_toks = evaluate_tokens(toks, **kwargs)
-        # if we're a final parse, ExceptionNodes will just be raised, but otherwise, if we see any, we need to
-        #  short-circuit the computation and return them, since they imply this parse contains invalid syntax
-        if isinstance(evaluated_toks, ExceptionNode):
-            # (except that the rest still gets evaluated after an error that a syntax error in it should win over)
-            if isinstance(evaluated_toks, LaterExceptionNode):
+        if isinstance(evaluated_toks, special_evaluated_nodes):
+            # what's evaluated is used without the warnings found evaluating it, which go with what this evaluates to
+            if isinstance(evaluated_toks, WarningsNode):
+                if warnings is None:
+                    warnings = evaluated_toks.warnings
+                else:
+                    warnings += evaluated_toks.warnings
+                evaluated_toks = evaluated_toks.tokens
+            # if we're a final parse, ExceptionNodes will just be raised, but otherwise, if we see any, we need to
+            #  short-circuit the computation and return them, since they imply this parse contains invalid syntax
+            #  (except that the rest still gets evaluated after an error that a syntax error in it should win over)
+            elif isinstance(evaluated_toks, LaterExceptionNode):
                 if later_exc_node is None:
                     later_exc_node = evaluated_toks
                 continue
-            return None, evaluated_toks
-        elif expand_inner and isinstance(evaluated_toks, MergeNode):
+            else:
+                return None, evaluated_toks, None
+        if expand_inner and isinstance(evaluated_toks, MergeNode):
             all_evaluated_toks = ParseResults(all_evaluated_toks)
             all_evaluated_toks += evaluated_toks  # use += to avoid an unnecessary copy
         else:
             all_evaluated_toks.append(evaluated_toks)
     if later_exc_node is not None:
-        return None, later_exc_node
-    return all_evaluated_toks, None
+        return None, later_exc_node, None
+    return all_evaluated_toks, None, warnings
 
 
 def make_modified_tokens(old_tokens, new_toklist=None, new_tokdict=None, cls=ParseResults):
@@ -229,8 +240,9 @@ def evaluate_tokens(tokens, **kwargs):
             if old_toklist == eval_old_toklist:
                 new_toklist = eval_new_toklist
                 break
+        warnings = None
         if new_toklist is None:
-            new_toklist, exc_node = evaluate_all_tokens(old_toklist, is_final=is_final, evaluated_toklists=evaluated_toklists)
+            new_toklist, exc_node, warnings = evaluate_all_tokens(old_toklist, is_final=is_final, evaluated_toklists=evaluated_toklists)
             if exc_node is not None:
                 return exc_node
             # overwrite evaluated toklists rather than appending, since this
@@ -246,8 +258,11 @@ def evaluate_tokens(tokens, **kwargs):
                     new_value = None
                 else:
                     new_value = evaluate_tokens(value, is_final=is_final, evaluated_toklists=evaluated_toklists)
-                    if isinstance(new_value, ExceptionNode):
-                        return new_value
+                    if isinstance(new_value, special_evaluated_nodes):
+                        if not isinstance(new_value, WarningsNode):
+                            return new_value
+                        warnings = new_value.warnings if warnings is None else warnings + new_value.warnings
+                        new_value = new_value.tokens
                 new_occurrences.append(_ParseResultsWithOffset(new_value, position))
             new_tokdict[name] = new_occurrences
 
@@ -256,6 +271,8 @@ def evaluate_tokens(tokens, **kwargs):
         if DEVELOP:  # avoid the overhead of the call if not develop
             internal_assert(set(tokens._ParseResults__tokdict.keys()) <= set(new_tokens._ParseResults__tokdict.keys()), "evaluate_tokens on ParseResults failed to maintain tokdict keys", (tokens, "->", new_tokens))
 
+        if warnings is not None:
+            return WarningsNode(new_tokens, warnings)
         return new_tokens
 
     else:
@@ -292,16 +309,22 @@ def evaluate_tokens(tokens, **kwargs):
                     return result[0]
                 else:
                     return MergeNode(result)
+            elif isinstance(result, WarningsNode):
+                return evaluate_warnings_node(result, is_final)
             else:
                 return result
 
         elif isinstance(tokens, list):
-            result, exc_node = evaluate_all_tokens(tokens, is_final=is_final, evaluated_toklists=evaluated_toklists)
-            return result if exc_node is None else exc_node
+            result, exc_node, warnings = evaluate_all_tokens(tokens, is_final=is_final, evaluated_toklists=evaluated_toklists)
+            if exc_node is not None:
+                return exc_node
+            return result if warnings is None else WarningsNode(result, warnings)
 
         elif isinstance(tokens, tuple):
-            result, exc_node = evaluate_all_tokens(tokens, expand_inner=False, is_final=is_final, evaluated_toklists=evaluated_toklists)
-            return tuple(result) if exc_node is None else exc_node
+            result, exc_node, warnings = evaluate_all_tokens(tokens, expand_inner=False, is_final=is_final, evaluated_toklists=evaluated_toklists)
+            if exc_node is not None:
+                return exc_node
+            return tuple(result) if warnings is None else WarningsNode(tuple(result), warnings)
 
         elif isinstance(tokens, ExceptionNode):
             if is_final:
@@ -311,8 +334,26 @@ def evaluate_tokens(tokens, **kwargs):
         elif isinstance(tokens, DeferredNode):
             return tokens
 
+        elif isinstance(tokens, WarningsNode):
+            return evaluate_warnings_node(tokens, is_final)
+
         else:
             raise CoconutInternalException("invalid computation graph tokens", tokens)
+
+
+def evaluate_warnings_node(node, is_final):
+    """Evaluate a WarningsNode that's among the tokens of a parse or is what a node evaluated to, showing its warnings
+    if it's a final parse and otherwise giving a WarningsNode of what it evaluates to (see WarningsNode)."""
+    result = node.tokens
+    if isinstance(result, ParseResults):
+        result = make_modified_tokens(result, cls=MergeNode)
+    elif isinstance(result, list):
+        result = result[0] if len(result) == 1 else MergeNode(result)
+    if is_final:
+        for warning in node.warnings:
+            warning.evaluate()
+        return result
+    return WarningsNode(result, node.warnings)
 
 
 class MergeNode(ParseResults):
@@ -419,8 +460,13 @@ class ComputationNode(pickleable_obj):
 
         if logger.tracing:  # avoid the overhead of the call if not tracing
             logger.log_trace(self.name, using_original, using_loc, evaluated_toks, self.tokens)
-        if isinstance(evaluated_toks, ExceptionNode):
-            return evaluated_toks  # short-circuit if we got an ExceptionNode
+        warnings = None
+        if isinstance(evaluated_toks, special_evaluated_nodes):
+            if not isinstance(evaluated_toks, WarningsNode):
+                return evaluated_toks  # short-circuit if we got an ExceptionNode
+            # (the action gets the tokens without the warnings found evaluating them, which go with what it returns)
+            warnings = evaluated_toks.warnings
+            evaluated_toks = evaluated_toks.tokens
         try:
             result = using_action(
                 using_original,
@@ -445,6 +491,8 @@ class ComputationNode(pickleable_obj):
                 dropped_keys -= set(out._ParseResults__tokdict.keys())
             if dropped_keys:
                 logger.log_tag(self.name, "DROP " + repr(dropped_keys), wrap=False)
+        if warnings is not None:
+            return add_warnings(out, warnings)
         return out
 
     def __repr__(self):
@@ -507,6 +555,12 @@ class ManagedNode(pickleable_obj):
         using_original = self.original if ComputationNode.override_original is None else ComputationNode.override_original
         with self.manager(using_original, self.loc + ComputationNode.add_to_loc, self):
             evaluated_toks = evaluate_tokens(self.tokens)
+        if isinstance(evaluated_toks, WarningsNode):
+            return add_warnings(self.evaluated_result(evaluated_toks.tokens), evaluated_toks.warnings)
+        return self.evaluated_result(evaluated_toks)
+
+    def evaluated_result(self, evaluated_toks):
+        """Get what evaluating the managed tokens gives, from the tokens they evaluated to."""
         # a single token without any names is used as it is, just as if the manager wasn't there, rather than
         #  merged into the outer tokens (returning a list makes evaluate_tokens do that), since merging turns
         #  the outer tokens' new toklist into a ParseResults, which evaluate_tokens then reuses as the value of
@@ -539,6 +593,44 @@ class LaterExceptionNode(ExceptionNode):
     the same statement should be reported instead of: what comes after it still gets evaluated, so that any syntax
     error found by handling it is raised first."""
     __slots__ = ()
+
+
+class WarningsNode(pickleable_obj):
+    """What a node in the computation graph evaluated to (tokens), together with warnings that were found evaluating it
+    but are only to be shown if the parse it's in gets used (as nodes that show them when evaluated), the way that an
+    ExceptionNode's error only gets raised then (see Compiler.name_handle).
+
+    Since what's greedy gets evaluated as it's parsed, including in parses that don't get used, evaluating anything
+    that the tokens of a WarningsNode are in gives a WarningsNode of what they evaluate to, with its warnings (so that
+    actions get the tokens without them, and what they return gets them), until the evaluation that's final, which
+    shows them. Among the tokens of a parse, and as what a node evaluates to, a WarningsNode stands for its tokens
+    as they would be there without the warnings."""
+    __slots__ = ("tokens", "warnings")
+
+    def __init__(self, tokens, warnings):
+        self.tokens = tokens
+        self.warnings = warnings
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.tokens, self.warnings))
+
+    def __repr__(self):
+        """Get a representation of the tokens and the warnings found evaluating them."""
+        return "WarningsNode(" + repr(self.tokens) + ", " + repr(self.warnings) + ")"
+
+
+# the nodes that evaluate_tokens can evaluate to that aren't tokens
+special_evaluated_nodes = (ExceptionNode, WarningsNode)
+
+
+def add_warnings(tokens, warnings):
+    """Add the given warnings (found evaluating what tokens came from) to what a node evaluated to (see WarningsNode)."""
+    if isinstance(tokens, ExceptionNode):
+        return tokens
+    if isinstance(tokens, WarningsNode):
+        return WarningsNode(tokens.tokens, warnings + tokens.warnings)
+    return WarningsNode(tokens, warnings)
 
 
 class CombineToNode(Combine, pickleable_obj):

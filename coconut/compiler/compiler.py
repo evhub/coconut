@@ -248,6 +248,7 @@ from coconut.compiler.util import (
     anchor_col,
     ExceptionNode,
     LaterExceptionNode,
+    WarningsNode,
     ComputationNode,
     StartOfStrGrammar,
     MatchAny,
@@ -873,7 +874,7 @@ class Compiler(Grammar, CompilerSettings):
         self.lambda_builder_names = set()
         # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
         #  and of imports in class bodies, which make class attributes)
-        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "module_assigned": set()})
+        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "module_assigned": set(), "handled": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -921,6 +922,7 @@ class Compiler(Grammar, CompilerSettings):
         self.remaining_original = None
         self.shown_warnings = set()
         self.stmt_warnings = None
+        self.collected_name_warnings = None
         self.deferred_errs = {}
         if not keep_state:
             self.computation_graph_caches = defaultdict(staledict)
@@ -943,6 +945,7 @@ class Compiler(Grammar, CompilerSettings):
         remaining_original, self.remaining_original = self.remaining_original, None
         shown_warnings, self.shown_warnings = self.shown_warnings, set()
         stmt_warnings, self.stmt_warnings = self.stmt_warnings, None
+        collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, None
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
         annotation_subscript_locs, self.annotation_subscript_locs = self.annotation_subscript_locs, set()
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
@@ -965,6 +968,7 @@ class Compiler(Grammar, CompilerSettings):
             self.remaining_original = remaining_original
             self.shown_warnings = shown_warnings
             self.stmt_warnings = stmt_warnings
+            self.collected_name_warnings = collected_name_warnings
             self.deferred_errs = deferred_errs
             self.annotation_subscript_locs = annotation_subscript_locs
             self.parsing_context = parsing_context
@@ -1620,6 +1624,10 @@ class Compiler(Grammar, CompilerSettings):
         """Show a CoconutSyntaxWarning. Usage:
             self.syntax_warning(message, original, loc)
         """
+        # (see name_handle)
+        if self.collected_name_warnings is not None:
+            self.collected_name_warnings.append((message, loc, kwargs))
+            return
         key = (message, loc)
         if key not in self.shown_warnings:
             dont_reuse_failures_over(original, loc)
@@ -13279,6 +13287,52 @@ else:
         return bool(scopes) and scopes[-1] == "class"
 
     def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
+        """Handle the given base name (see base_name_handle).
+
+        The names of classes and of final variables and the names that expressions bind (the parameters of lambdas,
+        the variables of comprehensions, and the targets of assignment expressions) are handled greedily, as soon as
+        they're parsed, so their handlers also run for parses that don't get used. What they find is an error with
+        --strict, which gets wrapped so that it's only raised if the parse gets used, so, without --strict, the warnings
+        they find go with what they return, in a WarningsNode, which shows them only once the parse it's in is final
+        (see greedy_name_warnings_handle), rather than right away (or not at all)."""
+        if not (USE_COMPUTATION_GRAPH and not self.strict and (classname or expr_setname or is_final)):
+            return self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final)
+        warnings = []
+        collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, warnings
+        try:
+            result = self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final)
+        finally:
+            self.collected_name_warnings = collected_name_warnings
+        if not warnings or isinstance(result, ExceptionNode):
+            return result
+        # (relative to loc, since incremental parsing can reuse what's returned here at a different loc)
+        relative_warnings = []
+        for message, warning_loc, kwargs in warnings:
+            relative_kwargs = []
+            for key, value in sorted(kwargs.items()):
+                if key == "endpoint" and isinstance(value, int) and not isinstance(value, bool):
+                    key, value = "endpoint_offset", value - loc
+                relative_kwargs.append((key, value))
+            relative_warnings.append((message, warning_loc - loc, tuple(relative_kwargs)))
+        show_warnings = ComputationNode(
+            self.method("greedy_name_warnings_handle", warnings=tuple(relative_warnings)),
+            original,
+            loc,
+            ParseResults([]),
+            trim_arity=False,
+        )
+        return WarningsNode(result, (show_warnings,))
+
+    def greedy_name_warnings_handle(self, original, loc, tokens, warnings):
+        """Show the warnings that the handler of a name that gets handled greedily found (see name_handle), now that
+        the parse that it's in is final."""
+        for message, loc_offset, kwargs in warnings:
+            kwargs = dict(kwargs)
+            if "endpoint_offset" in kwargs:
+                kwargs["endpoint"] = loc + kwargs.pop("endpoint_offset")
+            self.syntax_warning(message, original, loc + loc_offset, **kwargs)
+
+    def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
         """Handle the given base name."""
         if classname:
             internal_assert(outer_setname and not expr_setname, "classname should always imply outer_setname", tokens)
@@ -13369,10 +13423,17 @@ else:
         scope = self.current_parsing_context("scope")
         self.internal_assert(scope is not None, original, loc, "no scope context")
 
+        # whether this is the first time that a handler that isn't greedy has handled the name here (since the greedy ones
+        #  for the same name can also handle it in parses that don't get used, as for the parameters of a lambda that an
+        #  assignment expression gets parsed as first, which mustn't keep the warnings about it from being shown)
+        handled_key = (assign, loc)
+        is_new = handled_key not in self.name_info[name]["handled"]
+        if not is_greedy:
+            self.name_info[name]["handled"].add(handled_key)
+
         # track assigned/referenced early so that even if we return early with an
         #  error, the name is marked as used (e.g. for unused import checking)
         if assign:
-            is_new = loc not in self.name_info[name]["assigned"]
             self.name_info[name]["assigned"].add(loc)
             if expr_setname:
                 self.name_info[name]["expr_assigned"].add(loc)
@@ -13390,7 +13451,6 @@ else:
             elif not expr_setname and scope["all_vars"] is not None:
                 scope["all_vars"].add(name)
         else:
-            is_new = loc not in self.name_info[name]["referenced"]
             self.name_info[name]["referenced"].add(loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
             #  (as in 'globals().update(...)')
@@ -13444,9 +13504,13 @@ else:
             # in strict mode, errors are wrapped and we should always do that
             self.strict
             # in non-strict mode, only check when using computation graph
-            #  and not for greedy handlers (to avoid spurious warnings)
-            #  and only if it's a new assignment (to avoid duplicate warnings)
-            or (is_new and not is_greedy and USE_COMPUTATION_GRAPH)
+            or USE_COMPUTATION_GRAPH and (
+                # (greedy handlers, which can run more than once for a name, as for parses that don't get used, show their
+                #  warnings when what they return gets evaluated, as for each parse that gets used; see name_handle)
+                is_greedy
+                # and otherwise only if it's a new assignment (to avoid duplicate warnings)
+                or is_new
+            )
         )
 
         # a name bound on every iteration of a loop is rebound each time, which, for a final name, will be an error in
