@@ -2497,6 +2497,13 @@ class Grammar(object):
         #  of parses; see Compiler.bind)
         stmt_lambdef_start = regex_item(r":|(?:async|copyclosure|match|def)\b")
 
+        # what a lambda without a statement can start with: a lambda arrow (for an implicit lambda), what a keyword lambda
+        #  starts with, the parenthesis that its parameters can start with, or a name followed by a lambda arrow (with only
+        #  whitespace between them, since that's all the tokens between them skip), so that, wherever this fails, trying it
+        #  would have failed (which is checked first, before entering has_expr_setname_manage, since such a lambda is tried
+        #  wherever a test could start, and a name is a test far more often than it's the parameter of a lambda)
+        expr_lambdef_start = regex_item(r"[(:\u03bb]|lambda\b|[=-]>|[\u21d2\u2192]|\\?\w+[ \t\f]*(?:[=-]>|[\u21d2\u2192])")
+
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (
             attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
