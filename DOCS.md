@@ -624,29 +624,6 @@ The line magic `%load_ext coconut` will load Coconut as an extension, providing 
 
 _Note: Unlike the normal Coconut command-line, `%%coconut` defaults to the `sys` target rather than the `universal` target._
 
-#### `marimo` Support
-
-[`marimo`](https://marimo.io/) notebooks only have Python (plus SQL and Markdown) cells, so Coconut code can't be written directly in a `marimo` cell, but there are two ways to use Coconut from one:
-
-- Write Coconut code in `.coco` files and import it. Importing `coconut.api` turns on [automatic compilation](#automatic-compilation), so a cell that does `import coconut.api` can then import Coconut modules just like Python modules. `marimo` doesn't watch `.coco` files for changes, so to pick up edits to an imported Coconut module, [`importlib.reload`](https://docs.python.org/3/library/importlib.html#importlib.reload) it (which recompiles it) or restart the notebook.
-- Evaluate Coconut expressions with [`coconut.api.coconut_eval`](#coconut_eval). Since `marimo` works out which variables each cell defines from its Python code, assign the result of each `coconut_eval` call to a variable (statement lambdas work for functions that need statements), rather than defining variables with [`coconut_exec`](#coconut_exec).
-
-For example:
-```coconut_python
-@app.cell
-def _():
-    import coconut.api  # compiles .coco modules when they're imported
-    from coconut.api import coconut_eval
-    from my_coconut_module import collatz
-    return coconut_eval, collatz
-
-@app.cell
-def _(coconut_eval, collatz):
-    square = coconut_eval("(.**2)")
-    list(map(square, collatz(6)))
-    return (square,)
-```
-
 #### Quarto Support
 
 [Quarto](https://quarto.org/) (the successor to R Markdown, which RStudio and Positron also support) runs the code in a document with a Jupyter kernel, so it can run Coconut code using the [Coconut kernel](#kernel). Set `jupyter: coconut` in the document's front matter and write Coconut code in `{coconut}` code cells. Cells run in order in the same session, so later cells can use what earlier ones define. For example, `quarto render fib.qmd` runs the cells in
