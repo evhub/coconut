@@ -1957,6 +1957,15 @@ def suite_test_part_4() -> bool:
     assert seq_or_pair_total([1, 2, 3, 4]) == 10
     assert seq_or_pair_total((1, 2)) == 0
     assert seq_or_pair_total(None) == 0
+    str_match_args = StrMatchArgs()
+    assert str_match_args_kind(str_match_args) == "a=1"
+    str_match_args.a = 2
+    assert str_match_args_kind(str_match_args) == "a=2"
+    str_match_args.a = 3
+    assert str_match_args_kind(str_match_args) == "other"
+    assert str_match_args_kind(1) == "no"
+    assert_raises(-> positional_class_kind(str_match_args, StrMatchArgs), TypeError, err_has="__match_args__ must be a tuple")
+    assert positional_class_kind(1, StrMatchArgs) == "no"
 
     # must come at end
     assert fibs_calls[0] == 1

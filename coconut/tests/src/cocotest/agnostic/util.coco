@@ -3399,3 +3399,26 @@ case def seq_or_pair_total:
     case((a, b, c)) = a + b + c
     case((a, b, c, d)) = a + b + c + d
     case(_) = 0
+
+# as in Python, a class pattern only looks at the class's __match_args__ (which then has to be a tuple) if it has positional
+#  sub-patterns
+class StrMatchArgs:
+    __match_args__ = "a"
+    a = 1
+
+def str_match_args_kind(x) -> str:
+    match x:
+        case StrMatchArgs(a=1):
+            return "a=1"
+        case class StrMatchArgs(.a=2):
+            return "a=2"
+        case StrMatchArgs():
+            return "other"
+    return "no"
+
+# (the class gets passed in, since type checkers rightly reject a positional sub-pattern for StrMatchArgs itself)
+def positional_class_kind(x, cls) -> str:
+    match x:
+        case cls(a):
+            return "positional"
+    return "no"
