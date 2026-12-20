@@ -81,13 +81,16 @@ def primary_test_1() -> bool:
     range10 = range(0,10)
     reiter_range10 = reiterable(range10)
     reiter_iter_range10 = reiterable(iter(range10))
+    reiter_gen_range10 = reiterable(x for x in range10)
     for iter1, iter2 in [
         tee(range10),
         tee(iter(range10)),
         (reiter_range10, reiter_range10),
         (reiter_iter_range10, reiter_iter_range10),
+        (reiter_gen_range10, reiter_gen_range10),
     ]:
         assert iter1$[2:8] |> list == [2, 3, 4, 5, 6, 7] == (.$[])(iter2, slice(2, 8)) |> list, (iter1, iter2)
+    assert reiter_gen_range10 |> list == list(range10) == reiter_gen_range10 |> list and reiter_gen_range10$[9] == 9 and (reiter_gen_range10 |> tee)[0] is reiter_gen_range10
     \data = 5
     assert \data == 5
     \\data = 3

@@ -688,12 +688,14 @@ class reiterable(_coconut_has_iter):
     and the underlying iterator is only ever advanced by one thread at a time."""
     __slots__ = ("lock", "cache", "source")
     def __new__(cls, iterable):
-        if _coconut_is_reiterable(iterable):
+        # (generators, like the ones that lazy lists and :: make, are neither reiterable nor copyable, which is slow to check for anything else)
+        is_generator = _coconut_type(iterable) is _coconut.types.GeneratorType
+        if not is_generator and _coconut_is_reiterable(iterable):
             return iterable
         self = _coconut.super({_coconut_}reiterable, cls).__new__(cls, iterable)
         self.lock = _coconut.threading.RLock()
         # (objects that look like they can be copied are copied instead of cached; tee objects can be copied, but their copies aren't thread-safe)
-        if not _coconut.isinstance(iterable, _coconut.tee_type) and (_coconut.getattr(iterable, "__getitem__", None) is not None or _coconut.isinstance(iterable, (_coconut.abc.Sized, _coconut.abc.Container))):
+        if not is_generator and not _coconut.isinstance(iterable, _coconut.tee_type) and (_coconut.getattr(iterable, "__getitem__", None) is not None or _coconut.isinstance(iterable, (_coconut.abc.Sized, _coconut.abc.Container))):
             self.source = None
             self.cache = None
         else:
