@@ -6356,7 +6356,7 @@ Can optionally be called to warm up the compiler and get it ready for parsing. P
 
 **coconut.api.use_incremental_parsing**(_on_=`True`)
 
-Turns the compiler's incremental parsing mode (see [`warm_up`](#warm_up)) on or off, returning whether it is now on (incremental parsing requires [`cPyparsing`](https://github.com/evhub/cpyparsing) on Python 3.8+). Incremental parsing makes recompiling a slightly modified version of previously compiled code much faster, such as when compiling code repeatedly as it is edited, but it uses more memory and is only recommended for inputs under 20 KB (`coconut.constants.disable_incremental_for_len`). Turning it off clears its cache.
+Turns the compiler's incremental parsing mode (see [`warm_up`](#warm_up)) on or off, returning whether it is now on (incremental parsing requires [`cPyparsing`](https://github.com/evhub/cpyparsing) on Python 3.8+). Incremental parsing makes recompiling a slightly modified version of previously compiled code much faster, such as when compiling code repeatedly as it is edited, but it uses more memory and is only recommended for inputs under 40 KB (`coconut.constants.disable_incremental_for_len`). Turning it off clears its cache.
 
 #### `collect_warnings`
 
