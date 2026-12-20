@@ -1622,7 +1622,14 @@ class Grammar(object):
             | fixto(keyword("is"), "_coconut.operator.is_")
             | fixto(keyword("in"), "_coconut_in")
         )
-        partialable_op = ~keyword("if") + (base_op_item | infix_op)
+        # (every operator starts with one of these, so trying them all fails without getting past where they start
+        #  wherever this doesn't match, which, since the left operand of every parenthesized expression is tried as
+        #  that of a left operator section, is most places this is tried)
+        partialable_op_start = regex_item(
+            r"[!$%&*+,\-./:<=>?@^`|~\xab\xac\xbb\xd7\xf7\u207b\u2191\u21a4\u21a6\u2218\u2229\u222a\u2260\u2264\u2265\u2286\u2287\u228a\u228b]"
+            r"|(?:and|assert|if|in|is|not|or|raise)\b"
+        )
+        partialable_op = FollowedBy(partialable_op_start) + ~keyword("if") + (base_op_item | infix_op)
         partial_op_item_tokens = (
             # (the stored locations are used to check that the operand doesn't bind less tightly than the operator)
             # ('.$[' always starts an iterator indexing implicit partial, never a right partial of '$' given a list: otherwise
@@ -2275,8 +2282,11 @@ class Grammar(object):
                 lambdef | none_coalesce_expr
             )
         )
+        # (every composition pipe starts with one of these, checked before trying them all after the first operand of
+        #  every expression that isn't followed by something that always ends it)
+        comp_pipe_op_start = FollowedBy(regex_item(r"[.<\u2218]"))
         comp_pipe_expr = (
-            none_coalesce_expr + ~(op_may_follow + comp_pipe_op + ~section_end)
+            none_coalesce_expr + ~(op_may_follow + comp_pipe_op_start + comp_pipe_op + ~section_end)
             | comp_pipe_item
         )
 
@@ -2344,8 +2354,11 @@ class Grammar(object):
 
         normal_pipe_expr = Forward()
         normal_pipe_expr_tokens = OneOrMore(pipe_item) + last_pipe_item
+        # (every pipe starts with one of these, checked before trying them all after every expression that isn't
+        #  followed by something that always ends it)
+        pipe_op_start = FollowedBy(regex_item(r"[|<*?\u21a4\u21a6]"))
         pipe_expr = (
-            comp_pipe_expr + ~(op_may_follow + pipe_item_op)
+            comp_pipe_expr + ~(op_may_follow + pipe_op_start + pipe_item_op)
             | normal_pipe_expr
         )
 
