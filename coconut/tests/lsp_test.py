@@ -1454,6 +1454,70 @@ def test_incremental_errors_after_edit(incremental_compiles, monkeypatch, before
     assert all(errors and errors[0] != "parsing failed" for errors in messages), messages
 
 
+def check_incremental_compiles(monkeypatch, texts):
+    """Check that compiling each of texts in turn with incremental parsing, which reuses the failures of parsing the
+    ones before it, gives the same compiled code, warnings, and errors as compiling it on its own without."""
+    from coconut.lsp import compiler
+
+    def compiled_and_diagnostics(text):
+        result = compile_coconut(text)
+        return result["compiled"], [
+            (diag["message"], diag["range"], diag["severity"])
+            for diag in result["diagnostics"]
+            if diag.get("source") == "coconut"
+        ]
+    with monkeypatch.context() as patch:
+        patch.setattr(compiler, "USE_INCREMENTAL", False)
+        expected = [compiled_and_diagnostics(text) for text in texts]
+    for text, expected_results in zip(texts, expected):
+        assert compiled_and_diagnostics(text) == expected_results, text
+    return expected
+
+
+def test_incremental_warnings_after_edit(incremental_compiles, monkeypatch):
+    # the statements in a block are handled (showing their warnings) as they're parsed, before a syntax error further
+    #  down makes parsing the block fail, so reusing that failure from before an edit mustn't skip their warnings
+    code = "if True:\n    class A(object):\n        pass\n    x = ,1\n"
+    results = check_incremental_compiles(monkeypatch, [code, "y = 1\n" + code, code])
+    assert all(any("inheriting from object" in message for message, _, _ in diagnostics) for _, diagnostics in results), results
+
+
+def test_incremental_inner_parse_warnings(incremental_compiles, monkeypatch):
+    # the expressions of an f-string are parsed on their own, and the warnings made while compiling them span what
+    #  they're about (as far as parsing it got) both with incremental parsing, whose cache is kept, and without
+    code = 'x = f"{f"infinite"}"\n'
+    results = check_incremental_compiles(monkeypatch, [code, "y = 1\n" + code])
+    assert all(
+        any("f-string with no expressions" in message and rng == {"start": {"line": line, "character": 7}, "end": {"line": line, "character": 18}} for message, rng, _ in diagnostics)
+        for line, (_, diagnostics) in enumerate(results)
+    ), results
+
+
+def test_incremental_skipped_failures(incremental_compiles, monkeypatch):
+    # what's compiled mustn't depend on what was done in the attempts at parsing that incremental parsing skips by
+    #  reusing their failures (see test_cache_skipped_failures in main_test.py)
+    code = (
+        "data TestPair(x, y)\n"
+        + "test_pairs = [TestPair(1, 2), TestPair(3, 4)]\n\n"
+        + "def count_down(n, acc=[]):\n"
+        + "    if not n:\n"
+        + "        return acc\n"
+        + "    acc.append(n)\n"
+        + "    return count_down(n - 1)\n\n"
+        + "class Counter:\n"
+        + "    def count_down(n, acc=count_down(0)):\n"
+        + "        if not n:\n"
+        + "            return acc\n"
+        + "        acc.append(n)\n"
+        + "        return count_down(n - 1)\n\n"
+        + "def firsts() = [(def -> fst)() for TestPair(fst, snd) in test_pairs]\n\n"
+        + "nested = list((def => (def => x)())() for x in range(2))\n"
+    )
+    edited = code.replace("\nclass Counter:\n", "\nedited = True\n\nclass Counter:\n")
+    results = check_incremental_compiles(monkeypatch, [code, code, edited, code])
+    assert all(compiled is not None for compiled, _ in results), results
+
+
 def test_incremental_reuse_after_parse_error(incremental_compiles, monkeypatch):
     # finding the possible causes of a parse error parses in a cache of its own, which shouldn't keep later compiles
     #  from reusing the results of earlier ones

@@ -69,6 +69,7 @@ from coconut.compiler.util import (
     getline,
     compile_regex,
     names_in_code,
+    dont_reuse_failures_over,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -686,6 +687,7 @@ class Matcher(object):
                 full_msg += " (" + extra + ")"
             if self.style.endswith("strict"):
                 full_msg += " (remove --strict to dismiss)"
+            dont_reuse_failures_over(self.original, self.loc)
             logger.warn_err(self.comp.make_err(CoconutSyntaxWarning, full_msg, self.original, self.loc))
 
     def add_guard(self, cond):

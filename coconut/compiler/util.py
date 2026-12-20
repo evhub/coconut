@@ -38,6 +38,7 @@ import weakref
 import warnings
 from functools import reduce
 from collections import defaultdict
+from bisect import bisect_left
 from contextlib import contextmanager
 from pprint import pformat, pprint
 from weakref import ref as wkref
@@ -725,12 +726,18 @@ def in_incremental_mode():
 
 
 def force_reset_packrat_cache():
-    """Forcibly reset the packrat cache and all packrat stats."""
+    """Forcibly reset the packrat cache and all packrat stats, keeping how incremental parsing is set up."""
     if ParserElement._incrementalEnabled:
+        # (both of these have to be found before incremental parsing is disabled, since disabling it changes them: without
+        #  the settings it was enabled with, it would be enabled again with the defaults, which, for incremental mode, cache
+        #  successes as well, so that the cache of each parse in incremental mode after one in an isolated_packrat_cache
+        #  would get much larger)
+        cache_size = incremental_mode_cache_size if in_incremental_mode() else default_incremental_cache_size
+        incremental_info = ParserElement.getIncrementalInfo()
         ParserElement._incrementalEnabled = False
         ParserElement.enableIncremental(
-            incremental_mode_cache_size if in_incremental_mode() else default_incremental_cache_size,
-            **ParserElement.getIncrementalInfo()  # no comma for py2
+            cache_size,
+            **incremental_info  # no comma for py2
         )
     else:
         ParserElement._packratEnabled = False
@@ -991,36 +998,51 @@ def cached_parse(
         #  final_evaluate_tokens.enabled back to True, which speeds up the rest of the
         #  parse and tells us that something greedy happened so we can't cache
         final_evaluate_tokens.enabled = False
-        try:
-            if scan_string:
-                for tokens, start, stop in all_matches(grammar, text, inner, eval_parse_tree=False):
-                    break
-                else:  # no break
-                    tokens = start = stop = None
-            else:
-                stop, tokens = parse(grammar, text, inner, eval_parse_tree=False, returnLoc=True)
-            if not include_tokens:
-                tokens = bool(tokens)
-            if not final_evaluate_tokens.enabled:
-                is_at_end = True if stop is None else stop >= len(text)
-                if cache_prefixes or is_at_end:
-                    prefix = text if stop is None else text[:stop + 1]
-                    if scan_string:
-                        computation_graph_cache[(prefix, is_at_end)] = tokens, start, stop
-                    else:
-                        computation_graph_cache[(prefix, is_at_end)] = tokens
-        finally:
-            if DEVELOP:
-                logger.record_stat("cached_parse", False)
-                logger.log_tag(
-                    "cached_parse miss " + ("-> stored" if not final_evaluate_tokens.enabled else "(not stored)"),
-                    text,
-                    multiline=True,
-                )
-            final_evaluate_tokens.enabled = True
+        # without incremental parsing, the parse gets a packrat cache of its own (see parsing_context), which is kept for
+        #  evaluating what it parsed, so that the errors and warnings made while evaluating it (e.g. for an f-string in the
+        #  expression of another one) see how far parsing it got, as they do with incremental parsing, whose cache is kept
+        #  (the parse itself then doesn't need a context of its own, which it would get a new cache from)
+        eval_in_parse_context = include_tokens and eval_parse_tree and not ParserElement._incrementalEnabled
+        with parsing_context(inner) if eval_in_parse_context else noop_context:
+            parse_inner = False if eval_in_parse_context else inner
+            try:
+                if scan_string:
+                    for tokens, start, stop in all_matches(grammar, text, parse_inner, eval_parse_tree=False):
+                        break
+                    else:  # no break
+                        tokens = start = stop = None
+                else:
+                    stop, tokens = parse(grammar, text, parse_inner, eval_parse_tree=False, returnLoc=True)
+                if not include_tokens:
+                    tokens = bool(tokens)
+                if not final_evaluate_tokens.enabled:
+                    is_at_end = True if stop is None else stop >= len(text)
+                    if cache_prefixes or is_at_end:
+                        prefix = text if stop is None else text[:stop + 1]
+                        if scan_string:
+                            computation_graph_cache[(prefix, is_at_end)] = tokens, start, stop
+                        else:
+                            computation_graph_cache[(prefix, is_at_end)] = tokens
+            finally:
+                if DEVELOP:
+                    logger.record_stat("cached_parse", False)
+                    logger.log_tag(
+                        "cached_parse miss " + ("-> stored" if not final_evaluate_tokens.enabled else "(not stored)"),
+                        text,
+                        multiline=True,
+                    )
+                final_evaluate_tokens.enabled = True
+            if eval_in_parse_context:
+                tokens = unpack(tokens)
+                eval_parse_tree = False
 
     if include_tokens and eval_parse_tree:
-        tokens = unpack(tokens)
+        # (in a packrat context of its own, like the parse that's being evaluated: evaluating parse results clears the
+        #  packrat cache, which, without incremental parsing, would otherwise be the cache of the parse that this is
+        #  in, so that the errors and warnings made later in that parse wouldn't see how far it had gotten, making them
+        #  end where they start, unlike with incremental parsing)
+        with parsing_context(inner):
+            tokens = unpack(tokens)
     if scan_string:
         return tokens, start, stop
     else:
@@ -1170,7 +1192,7 @@ assert _lookup_elem == 0, "lookup must start with elem"
 # incremental value indices
 _value_exc_loc_or_ret = 0
 _value_furthest_loc = 1
-# _value_highest_loc_offset = 2  # (on versions of cPyparsing that have getIncrementalHighestLoc)
+_value_highest_loc_offset = 2
 _value_useful = -1
 assert _value_exc_loc_or_ret == 0, "value must start with exc loc / ret"
 assert _value_useful == -1, "value must end with usefullness obj"
@@ -1546,6 +1568,73 @@ def mark_cache_stale_for(original, mark_stale=True):
     add_packrat_cache_items(new_items)
 
 
+# for each text parsed in incremental mode, the (loc, start of the whitespace before loc) of each place where parsing it
+#  did something that reusing the cached failures of the parses over that place would skip (see dont_reuse_failures_over)
+failures_not_to_reuse = {}
+
+
+def dont_reuse_failures_over(original, loc):
+    """Make the failures cached for the parses of original that were parsing over loc (when this is called) not be
+    reused by later parses (once remove_failures_not_to_reuse removes them), since that would skip what was done at loc.
+
+    Coconut handles each statement as soon as it's parsed, and some things (e.g. type parameters) as soon as they're
+    parsed, even inside a parse that goes on to fail (e.g. each statement in a block that turns out to have a syntax error
+    in it further down shows its warnings before that error does), which plain parsing (like incremental parsing within
+    a single parse) only ever skips for what it's already done in the same parse. But reusing a cached failure from an
+    earlier parse skips the whole parse that failed, so that what was done along the way (e.g. showing those warnings)
+    would only be done the first time a text with that failure in it is parsed. So everything that does something there
+    that doesn't just go into what parsing returns calls this."""
+    dont_reuse_failures_over.count += 1
+    if in_incremental_mode():
+        # (a parse that's parsing over loc has started a parse at loc or at the whitespace before it; see
+        #  remove_failures_not_to_reuse)
+        ws_start = loc
+        while ws_start > 0 and original[ws_start - 1] in default_whitespace_chars:
+            ws_start -= 1
+        failures_not_to_reuse.setdefault(original, []).append((loc, ws_start))
+
+
+# how many times dont_reuse_failures_over has been called, for checking whether anything has called it
+dont_reuse_failures_over.count = 0
+
+
+def remove_failures_not_to_reuse():
+    """Remove the cached failures that dont_reuse_failures_over said not to reuse, which must be done once the parse that
+    it was called during is done (but before the cache is saved), since the failures are only cached once they fail."""
+    if not failures_not_to_reuse:
+        return
+    places_by_original = {}
+    for original, places in failures_not_to_reuse.items():
+        places = sorted(set(places))
+        places_by_original[original] = ([loc for loc, _ in places], [ws_start for _, ws_start in places])
+    failures_not_to_reuse.clear()
+    if not in_incremental_mode():
+        return
+    cache = get_pyparsing_cache()
+    del_keys = []
+    for lookup, value in cache.items():
+        locs_and_ws_starts = places_by_original.get(lookup[_lookup_orig])
+        if locs_and_ws_starts is None:
+            continue
+        exc_loc = value[_value_exc_loc_or_ret]
+        # (a success is parsed again whenever it's reused)
+        if exc_loc is True or isinstance(exc_loc, tuple):
+            continue
+        # a parse was parsing over loc if it started at or before loc, and it or a parse it did (or a parse that made a
+        #  result that it reused) started at or after the whitespace before loc, since it's parsed what was at loc (or a
+        #  parse it did has) by the time it does anything there (which would be the first place at or after where it
+        #  started that isn't whitespace, if it did it before parsing anything else)
+        start_loc = lookup[_lookup_loc]
+        locs, ws_starts = locs_and_ws_starts
+        i = bisect_left(locs, start_loc)
+        # (the whitespace before each place starts no earlier than the whitespace before the places before it, so only
+        #  the first place at or after where the parse started needs checking)
+        if i < len(locs) and ws_starts[i] <= start_loc + value[_value_highest_loc_offset]:
+            del_keys.append(lookup)
+    for lookup in del_keys:
+        del cache[lookup]
+
+
 def enable_incremental_parsing(reason="explicit enable_incremental_parsing call"):
     """Enable incremental parsing mode where prefix/suffix parses are reused."""
     # (without the computation graph, parse results hold indices into their compile's references, so a later
@@ -1717,7 +1806,13 @@ class Wrap(ParseElementEnhance):
         all the wrappers around it, not just on whether there are any (e.g. a
         statement lambda in a comprehension that's in another comprehension, which
         would otherwise reuse what it was parsed as when only the inner comprehension
-        had been found).
+        had been found). And since the parses inside a wrapper in a packrat_nesting_group
+        record what they find in the wrapper's context (e.g. the variables of a
+        comprehension, for the statement lambdas in it), when successes are cached
+        (which incremental mode doesn't do), they're also distinguished by where the
+        wrapper started, so that a wrapper never reuses what a parse inside another
+        wrapper (that started somewhere else) found, which would leave it out of the
+        wrapper's own context.
 
         (This isn't a context manager, since it runs for every wrapped parse, and a
         generator-based context manager's overhead is a noticeable part of compile times.)"""
@@ -1728,7 +1823,10 @@ class Wrap(ParseElementEnhance):
             identifier = self.identifier
         else:
             Wrap.nesting_depths[nesting_group] += 1
-            identifier = (self.identifier, Wrap.nesting_depths[nesting_group])
+            if ParserElement._incrementalEnabled:
+                identifier = (self.identifier, Wrap.nesting_depths[nesting_group])
+            else:
+                identifier = (self.identifier, Wrap.nesting_depths[nesting_group], loc)
         old_packrat_context = ParserElement.packrat_context
         new_packrat_context = old_packrat_context | frozenset((identifier,))
         ParserElement.packrat_context = new_packrat_context

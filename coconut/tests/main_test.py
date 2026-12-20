@@ -4369,6 +4369,63 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
+    def test_cache_skipped_failures(self):
+        # recompiling with the parsing cache (with --force) reuses the failures of parses from the compiles before it,
+        #  skipping the attempts at parsing that fail, so what's compiled mustn't depend on what was done in those
+        #  attempts: the statement lambdas in comprehensions (whose code is made while parsing the comprehension, and
+        #  which, when the for target is a pattern, the comprehension is first parsed without, finding a name that
+        #  isn't one of its variables), a statement lambda in another one in a comprehension (whose code depends on
+        #  whether the code of the inner one was made before the outer one is handled), and the tail call in a function
+        #  after a method of the same name with the same return statement, which doesn't call the method itself (and
+        #  so isn't a tail call in it); the same goes for recompiling an edited version of the file
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "cache_skipped_failures.coco")
+            dest_file = os.path.join(cache_dir, "cache_skipped_failures.py")
+            before_edit = (
+                "data TestPair(x, y)\n"
+                + "test_pairs = [TestPair(1, 2), TestPair(3, 4)]\n\n"
+                + "def count_down(n, acc=[]):\n"
+                + "    if not n:\n"
+                + "        return acc\n"
+                + "    acc.append(n)\n"
+                + "    return count_down(n - 1)\n\n"
+                + "class Counter:\n"
+                + "    def count_down(n, acc=count_down(0)):\n"
+                + "        if not n:\n"
+                + "            return acc\n"
+                + "        acc.append(n)\n"
+                + "        return count_down(n - 1)\n\n"
+                + "def firsts() = [(def -> fst)() for TestPair(fst, snd) in test_pairs]\n\n"
+                + "nested = list((def => (def => x)())() for x in range(2))\n\n"
+                + "assert firsts() == [1, 3]\n"
+                + "assert len(count_down(10000)) == 10000\n"
+                + "assert nested == [0, 1]\n"
+            )
+            after_edit = before_edit.replace("\nclass Counter:\n", "\nedited = True\n\nclass Counter:\n")
+
+            def compile_source(source, *extra_args):
+                with univ_open(src_file, "w") as f:
+                    f.write(source)
+                stdout, stderr, retcode = call_output(["coconut", src_file, dest_file, "--force", "--target", "sys"] + list(extra_args), color=False)
+                assert retcode == 0, (stdout, stderr)
+                with univ_open(dest_file, "r") as f:
+                    return f.read()
+
+            expected_before_edit = compile_source(before_edit, "--no-cache")
+            # (the compiled code mustn't have the name of the data type, which isn't one of the comprehension's
+            #  variables, as a variable that the statement lambda closes over)
+            assert "lambda: TestPair" not in expected_before_edit, expected_before_edit
+            call_python([dest_file])
+            expected_after_edit = compile_source(after_edit, "--no-cache")
+            assert compile_source(before_edit) == expected_before_edit
+            assert compile_source(before_edit) == expected_before_edit
+            assert compile_source(after_edit) == expected_after_edit
+            call_python([dest_file])
+            assert compile_source(before_edit) == expected_before_edit
+        finally:
+            shutil.rmtree(cache_dir)
+
     def test_use_mypy_types(self):
         # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --use-mypy-types
         #  (or its deprecated name, --no-infer-variance, or the same in a file directive or the project configuration)

@@ -336,6 +336,8 @@ from coconut.compiler.util import (
     add_incremental_text,
     same_incremental_text,
     unique_cache_items,
+    dont_reuse_failures_over,
+    remove_failures_not_to_reuse,
     clear_packrat_cache,
     packrat_cache_in_use,
     add_packrat_cache_items,
@@ -852,6 +854,8 @@ class Compiler(Grammar, CompilerSettings):
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
         self.lambda_setnames = defaultdict(set)
+        # the names of the builders made by handle_expr_scope_closure (see code_added_before_in_lambda)
+        self.lambda_builder_names = set()
         # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
         #  and of imports in class bodies, which make class attributes)
         self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "module_assigned": set()})
@@ -987,6 +991,17 @@ class Compiler(Grammar, CompilerSettings):
         if key is not None:
             self.temp_vars_by_key[key] = var_name
         return var_name
+
+    def loc_in_context(self, loc):
+        """Get a key for loc (for get_temp_var) that's different in each of the packrat contexts that what's parsed there
+        can be parsed in (e.g. inside of different lambdas and comprehensions; see Wrap.parse_wrapped).
+
+        That's for code that's made once for what's at loc and kept outside of what parsing it returns (e.g. in
+        add_code_before), which, when what's made depends on that context (e.g. the variables of the lambdas and
+        comprehensions it's in), has to be made separately for each one, since what's parsed at loc in one context, such
+        as in a failed attempt at parsing a comprehension around it as something else, isn't necessarily what's
+        compiled, and which attempts there are depends on what the cache had in it."""
+        return (loc, getattr(ParserElement, "packrat_context", None))
 
     @classmethod
     def method(cls, method_name, is_action=None, **kwargs):
@@ -1582,6 +1597,7 @@ class Compiler(Grammar, CompilerSettings):
         """
         key = (message, loc)
         if key not in self.shown_warnings:
+            dont_reuse_failures_over(original, loc)
             warning = self.make_err(CoconutSyntaxWarning, message, original, loc, **kwargs)
             if self.stmt_warnings is None:
                 logger.warn_err(warning)
@@ -2322,11 +2338,16 @@ class Compiler(Grammar, CompilerSettings):
         outer_ln = self.outer_ln
         if outer_ln is None:
             outer_ln = self.adjust(lineno(loc, original))
+        dont_reuse_count = dont_reuse_failures_over.count
         with self.inner_environment(ln=outer_ln):
             self.streamline(parser, inputstring, inner=True)
             pre_procd = self.pre(inputstring, **preargs)
             parsed = self.cached_parse("inner_parse_eval", parser, pre_procd)
-            return self.post(parsed, **postargs)
+            result = self.post(parsed, **postargs)
+        # (see stmt_warnings_manage)
+        if dont_reuse_failures_over.count != dont_reuse_count:
+            dont_reuse_failures_over(original, loc)
+        return result
 
     @contextmanager
     def parsing(self, keep_state=False, codepath=None):
@@ -3039,6 +3060,7 @@ class Compiler(Grammar, CompilerSettings):
                             + str(sys.getrecursionlimit()) + " (you may also need to increase --stack-size)",
                         )
             finally:
+                remove_failures_not_to_reuse()
                 if cache_path is not None and pre_procd is not None:
                     self.pickle_cache(pre_procd, cache_path, include_incremental=incremental_enabled, include_stale=parsed is None)
                 self.cache_file_original = None
@@ -3418,26 +3440,28 @@ class Compiler(Grammar, CompilerSettings):
             op_name = None
             # whitespace, just the word operator, or a backslash continuation means it's not
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
+            # (the errors for the line don't show how far parsing it got, which only incremental parsing, whose cache is
+            #  kept after the parses above, would know)
             if op is not None and op and not op.endswith("\\") and not self.whitespace_regex.search(op):
                 if stripped_line != base_line:
-                    raise self.make_err(CoconutSyntaxError, ("custom operator import" if imp_from is not None else "operator declaration statement") + " only allowed at top level", raw_line, ln=self.adjust(ln))
+                    raise self.make_err(CoconutSyntaxError, ("custom operator import" if imp_from is not None else "operator declaration statement") + " only allowed at top level", raw_line, ln=self.adjust(ln), endpoint=False)
                 if op in all_keywords:
-                    raise self.make_err(CoconutSyntaxError, "cannot redefine keyword " + repr(op), raw_line, ln=self.adjust(ln))
+                    raise self.make_err(CoconutSyntaxError, "cannot redefine keyword " + repr(op), raw_line, ln=self.adjust(ln), endpoint=False)
                 if op.isdigit():
-                    raise self.make_err(CoconutSyntaxError, "cannot redefine number " + repr(op), raw_line, ln=self.adjust(ln))
+                    raise self.make_err(CoconutSyntaxError, "cannot redefine number " + repr(op), raw_line, ln=self.adjust(ln), endpoint=False)
                 if self.existing_operator_regex.match(op):
-                    raise self.make_err(CoconutSyntaxError, "cannot redefine existing operator " + repr(op), raw_line, ln=self.adjust(ln))
+                    raise self.make_err(CoconutSyntaxError, "cannot redefine existing operator " + repr(op), raw_line, ln=self.adjust(ln), endpoint=False)
                 for sym in reserved_compiler_symbols + reserved_command_symbols:
                     if sym in op:
                         sym_repr = ascii(sym.replace(strwrapper, '"'))
-                        raise self.make_err(CoconutSyntaxError, "invalid custom operator", raw_line, ln=self.adjust(ln), extra="cannot contain " + sym_repr)
+                        raise self.make_err(CoconutSyntaxError, "invalid custom operator", raw_line, ln=self.adjust(ln), endpoint=False, extra="cannot contain " + sym_repr)
                 op_name = custom_op_var
                 for c in op:
                     op_name += "_U" + hex(ord(c))[2:]
                 # if we're keeping state, then we're at the interpreter, so to support reevaluation
                 #  (which the interpreter often does), we need to allow repeated operator declarations
                 if not keep_state and op_name in self.operators:
-                    raise self.make_err(CoconutSyntaxError, "custom operator already declared", raw_line, ln=self.adjust(ln))
+                    raise self.make_err(CoconutSyntaxError, "custom operator already declared", raw_line, ln=self.adjust(ln), endpoint=False)
                 self.operators.append(op_name)
                 # (every replacement keeps all the whitespace around the operator, so that the code, when it's shown with the
                 #  operators' names turned back into the operators, as in an error message, is the code as it was written)
@@ -3992,6 +4016,21 @@ else:
             partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name),
         ))
 
+    def tre_transform(self, tre_return_grammar, text):
+        """Transform the TRE return statement in text with tre_return_grammar (from tre_return_grammar).
+
+        That's parsed with a packrat cache of its own, since what tre_return_grammar matches depends on the function that
+        tre_func_name was last set to match, which the packrat cache wouldn't tell apart (tre_func_name is the same
+        grammar element whatever function it matches), so that incremental parsing, which keeps its cache across parses
+        (and, for a line of code, reuses it for that line wherever it is), would reuse the failure of a return statement
+        that calls one function to match TRE for another (in the same file, or in another parse of it) for a function
+        that it does call (e.g. 'return f(x)' in a function named f after a method named f with the same line, which
+        can't be TRE for the method, since it doesn't call it on its first argument), and since the grammar elements
+        that tre_return_grammar makes for each function are made again for each compile, its cache items could never
+        be reused by another compile anyway, but would be kept for as long as the cache is."""
+        with isolated_packrat_cache():
+            return self.post_transform(tre_return_grammar, text)
+
     def detect_is_gen(self, raw_lines):
         """Determine if the given function code is for a generator."""
         level = 0  # indentation level
@@ -4030,12 +4069,12 @@ else:
             return set()
         ternary = split_tail_ternary(assert_remove_prefix(base, "return")) if "else" in base else None
         if ternary is None:
-            return set([0]) if self.post_transform(tre_return_grammar, base) is not None else set()
+            return set([0]) if self.tre_transform(tre_return_grammar, base) is not None else set()
         conds_and_vals, last_val = ternary
         tail_calls = set()
         num_refs = 0
         for cond, val in conds_and_vals + [(None, last_val)]:
-            if self.post_transform(tre_return_grammar, "return " + val) is not None:
+            if self.tre_transform(tre_return_grammar, "return " + val) is not None:
                 tail_calls.add(num_refs)
             # (each value comes before its condition)
             num_refs += len(self_ref_regex.findall(val)) + (0 if cond is None else len(self_ref_regex.findall(cond)))
@@ -4089,7 +4128,7 @@ else:
             if "return" not in base and not packrat_cache_in_use():
                 return None, False
             if attempt_tre:
-                tre_base = self.post_transform(tre_return_grammar, base)
+                tre_base = self.tre_transform(tre_return_grammar, base)
                 if tre_base is not None:
                     return tre_base, True
             if attempt_tco:
@@ -5341,6 +5380,21 @@ if TYPE_CHECKING:
                 if not is_word:
                     self.add_code_before_nonword_names.append(name)
 
+    def add_code_before_in_line_order(self, line):
+        """Get the (name, raw code) of each add_code_before name in line, in the order of where each name first is in
+        line.
+
+        That's the order their code is added before line in, which only depends on the compiled code, whereas the order
+        they were added to add_code_before in depends on the order their handlers ran in during parsing, including in
+        failed attempts at parsing what they're in, which incremental parsing can skip by reusing their failures."""
+        found = []
+        for i, (name, raw_code) in enumerate(ordered(self.add_code_before.items())):
+            match = self.add_code_before_regexes[name].search(line)
+            if match is not None:
+                found.append((match.start(), i, name, raw_code))
+        found.sort()
+        return [(name, raw_code) for _, _, name, raw_code in found]
+
     def could_add_code_before_in(self, line):
         """Whether any add_code_before regex could match line.
 
@@ -5369,8 +5423,13 @@ if TYPE_CHECKING:
             out += [bef_ind, line, aft_ind]
         return "".join(out)
 
-    def deferred_code_proc(self, inputstring, add_code_at_start=False, ignore_names=(), ignore_errors=False, **kwargs):
-        """Process all forms of previously deferred code. All such deferred code needs to be handled here so we can properly handle nested deferred code."""
+    def deferred_code_proc(self, inputstring, add_code_at_start=False, ignore_names=(), ignore_errors=False, no_replace_names=(), **kwargs):
+        """Process all forms of previously deferred code. All such deferred code needs to be handled here so we can properly handle nested deferred code.
+
+        The code for the add_code_before names in ignore_names has already been added (e.g. before the line that the code
+        being processed is going to be added before), so it isn't added again, but what refers to them still needs to be
+        replaced with their add_code_before_replacements, except in the code (and replacements) of the names in
+        no_replace_names, where it already has been or mustn't be (e.g. in the code for a name, which defines it)."""
         put_code_to_add_before_in = kwargs.get("put_code_to_add_before_in", None)  # keep put_code_to_add_before_in in kwargs
         self.compile_add_code_before_regexes()
 
@@ -5392,8 +5451,8 @@ if TYPE_CHECKING:
                 original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope, func_scope = self.get_ref("func", func_id)
 
                 # process inner code (we use tempsep to tell what was newly added before the funcdef)
-                decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, **kwargs)
-                raw_funcdef = self.deferred_code_proc(tempsep + funcdef, ignore_names=ignore_names, **kwargs)
+                decorators = self.deferred_code_proc(decorators, add_code_at_start=True, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
+                raw_funcdef = self.deferred_code_proc(tempsep + funcdef, ignore_names=ignore_names, no_replace_names=no_replace_names, **kwargs)
 
                 pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
                 func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
@@ -5410,34 +5469,42 @@ if TYPE_CHECKING:
             # look for add_code_before regexes
             elif self.add_code_before and self.could_add_code_before_in(line):
                 inner_ignore_names = ignore_names
-                for name, raw_code in ordered(self.add_code_before.items()):
+                for name, raw_code in self.add_code_before_in_line_order(line):
+                    regex = self.add_code_before_regexes[name]
+                    # (replacing an earlier name can change the line)
+                    if not regex.search(line):
+                        continue
+                    replacement = self.add_code_before_replacements.get(name)
+
+                    # a name whose code has already been added still needs its replacement
                     if name in ignore_names:
+                        if replacement is not None and name not in no_replace_names:
+                            replacement = self.deferred_code_proc(replacement, ignore_names=ignore_names, no_replace_names=no_replace_names + (name,), **kwargs)
+                            line, _ = regex.subn(lambda match: replacement, line)
                         continue
 
-                    regex = self.add_code_before_regexes[name]
-                    if regex.search(line):
+                    # once a name is found, don't add its code again for the same line
+                    inner_ignore_names += (name,) + self.add_code_before_ignore_names.get(name, ())
+                    # (the names that add_code_before_ignore_names gives for a name are already replaced in its code)
+                    inner_no_replace_names = no_replace_names + (name,) + self.add_code_before_ignore_names.get(name, ())
 
-                        # once a name is found, don't search for it again in the same line
-                        inner_ignore_names += (name,) + self.add_code_before_ignore_names.get(name, ())
+                    # handle replacement
+                    if replacement is not None:
+                        replacement = self.deferred_code_proc(replacement, ignore_names=inner_ignore_names, no_replace_names=inner_no_replace_names, **kwargs)
+                        line, _ = regex.subn(lambda match: replacement, line)
 
-                        # handle replacement
-                        replacement = self.add_code_before_replacements.get(name)
-                        if replacement is not None:
-                            replacement = self.deferred_code_proc(replacement, ignore_names=inner_ignore_names, **kwargs)
-                            line, _ = regex.subn(lambda match: replacement, line)
+                    if raw_code:
+                        # process inner code
+                        code_to_add = self.deferred_code_proc(raw_code, ignore_names=inner_ignore_names, no_replace_names=inner_no_replace_names, **kwargs)
 
-                        if raw_code:
-                            # process inner code
-                            code_to_add = self.deferred_code_proc(raw_code, ignore_names=inner_ignore_names, **kwargs)
-
-                            # add code and update indents
-                            if put_code_to_add_before_in is not None:
-                                put_code_to_add_before_in[name] = code_to_add
-                            elif add_code_at_start:
-                                out.insert(0, code_to_add + "\n")
-                            else:
-                                out += [bef_ind, code_to_add, "\n"]
-                                bef_ind = ""
+                        # add code and update indents
+                        if put_code_to_add_before_in is not None:
+                            put_code_to_add_before_in[name] = code_to_add
+                        elif add_code_at_start:
+                            out.insert(0, code_to_add + "\n")
+                        else:
+                            out += [bef_ind, code_to_add, "\n"]
+                            bef_ind = ""
 
                 out += [bef_ind, line, aft_ind]
 
@@ -9972,7 +10039,8 @@ if TYPE_CHECKING:
 
     def stmt_lambdef_handle(self, original, loc, tokens):
         """Process multi-line lambdef statements."""
-        name = self.get_temp_var("lambda", loc)
+        # (what a statement lambda compiles to depends on the lambdas and comprehensions it's in; see loc_in_context)
+        name = self.get_temp_var("lambda", self.loc_in_context(loc))
 
         if len(tokens) == 4:
             got_kwds, params, stmts_toks, followed_by = tokens
@@ -10184,6 +10252,22 @@ if TYPE_CHECKING:
         callee_match = self.callee_end_regex.search(text, max(0, paren_index - max_name_lookbehind), paren_index)
         return callee_match is not None and callee_match.group(1) not in keyword_vars
 
+    def code_added_before_in_lambda(self, body):
+        """Whether body, of a statement lambda, uses anything whose code gets added before the line that uses it.
+
+        That includes the builders of the statement lambdas in it that close over the variables of lambdas and
+        comprehensions that it's in (see handle_expr_scope_closure), whose code is only added once those are parsed, but
+        needs to be added inside of it (where its own variables are) all the same. So whether there are any doesn't
+        depend on whether their code was already added by an attempt at parsing what this is in that went on to fail
+        (which, with incremental parsing, where successes aren't cached, depends on which attempts incremental parsing
+        skips by reusing their failures from an earlier parse), nor on which other names have been made (as checking
+        whether each of them is in body would, since one can start with another)."""
+        self.compile_add_code_before_regexes()
+        for name in self.word_regex.findall(body):
+            if name in self.add_code_before or name in self.lambda_builder_names:
+                return True
+        return any(code_name in body for code_name in self.add_code_before_nonword_names)
+
     def stmt_lambdef_type_checking_lambda(self, params, body):
         """Get the lambda that type checkers should see for a statement lambda with the given parameters
         that just returns body, or None if there isn't one."""
@@ -10193,7 +10277,7 @@ if TYPE_CHECKING:
         if (
             self.yield_or_await_regex.search(body)
             or self.super_or_class_cell_regex.search(body)
-            or any(code_name in body for code_name in self.add_code_before)
+            or self.code_added_before_in_lambda(body)
         ):
             return None
         if isinstance(params, str):
@@ -10453,9 +10537,11 @@ def {func_name}({item_var}):
                 msg = "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result)
             self.strict_err_or_warn(msg, original, loc, noqa_able=True)
 
-        func_name = self.get_temp_var("matches", loc)
-        match_to_var = self.get_temp_var("match_to", loc)
-        check_var = self.get_temp_var("match_check", loc)
+        # (what the function compiles to depends on the lambdas and comprehensions it's in; see loc_in_context)
+        loc_in_context = self.loc_in_context(loc)
+        func_name = self.get_temp_var("matches", loc_in_context)
+        match_to_var = self.get_temp_var("match_to", loc_in_context)
+        check_var = self.get_temp_var("match_check", loc_in_context)
 
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match(pattern, match_to_var)
@@ -10517,15 +10603,20 @@ def {func_name}({match_to_var}):{type_comment}
                 expr_setnames_context = expr_setnames_context["parent"]
 
             def use_builder_if_needed():
+                # (an attempt inside of a failed attempt at parsing one of the enclosing lambdas or comprehensions
+                #  doesn't count; see handle_expr_scope_closure)
+                if not all(setnames_context["succeeded"] for setnames_context in setnames_contexts):
+                    return
                 # names can be missing from the contexts when parts of the enclosing lambdas or comprehensions
                 #  are cached from an earlier parse attempt (which also binds them in the contexts it parsed them in),
-                #  so we use the names bound by all the enclosing contexts that any attempt at parsing this has seen
+                #  so we use the names bound by all the enclosing contexts that any successful attempt at parsing this
+                #  has seen
                 all_setnames = self.matches_setnames[func_name]
                 for setnames_context in setnames_contexts:
                     all_setnames |= setnames_context["new_names"]
                 used_setnames = all_setnames & pattern_names
                 if used_setnames:
-                    builder_name = self.get_temp_var("matches_builder", loc)
+                    builder_name = self.get_temp_var("matches_builder", self.loc_in_context(loc))
                     builder_params = ", ".join(sorted(used_setnames))
                     builder_code = handle_indentation(
                         """
@@ -10651,6 +10742,17 @@ def {builder_name}({builder_params}):
                 parent_context = parent_context["parent"]
         return parent_setnames
 
+    def expr_setnames_contexts_out_to(self, outermost_context):
+        """Get the expr_setnames contexts from the current one out to outermost_context."""
+        contexts = []
+        context = self.current_parsing_context("expr_setnames")
+        while context is not None:
+            contexts.append(context)
+            if context is outermost_context:
+                break
+            context = context["parent"]
+        return contexts
+
     def handle_expr_scope_closure(self, name, loc, in_class_body=False):
         """Extracts the definition of a name to a separate function that closes on the values that
         all the variables of the enclosing lambdas and comprehensions have where it's defined."""
@@ -10665,21 +10767,29 @@ def {builder_name}({builder_params}):
         if not contexts:
             return name
 
-        builder_name = self.get_temp_var("lambda_builder", loc)
-        locals_var = self.get_temp_var("lambda_locals", loc)
-        refs_var = self.get_temp_var("lambda_refs", loc)
+        loc_in_context = self.loc_in_context(loc)
+        builder_name = self.get_temp_var("lambda_builder", loc_in_context)
+        locals_var = self.get_temp_var("lambda_locals", loc_in_context)
+        refs_var = self.get_temp_var("lambda_refs", loc_in_context)
+        succeeded_contexts = self.expr_setnames_contexts_out_to(contexts[-1])
+        self.lambda_builder_names.add(builder_name)
 
         # we only know all of the enclosing lambdas' and comprehensions' variables once they're done being parsed
         def stmt_lambdef_callback():
+            # (an attempt at parsing this that's inside of a failed attempt at parsing one of the enclosing lambdas or
+            #  comprehensions doesn't count, since what it found depends on what failed, and incremental parsing skips
+            #  failed attempts that it can reuse the failures of from an earlier parse)
+            if not all(context["succeeded"] for context in succeeded_contexts):
+                return
             # this can be parsed more than once, and the last attempt at parsing it isn't necessarily the one that's
-            #  used (e.g. it might have failed before getting to the for clauses), so we use the names bound by all
-            #  the enclosing contexts that any attempt at parsing this has seen
+            #  used, so we use the names bound by all the enclosing contexts that any successful attempt at parsing
+            #  this has seen
             all_setnames = self.lambda_setnames[builder_name]
             for setnames_context in contexts:
                 all_setnames |= setnames_context["new_names"]
             names = sorted(all_setnames)
             # that can include names that aren't actually variables of the enclosing lambdas and comprehensions
-            #  (e.g. the 'Pair' in 'for Pair(a, b) in', from trying to parse it as a normal for target), which is
+            #  (e.g. names in a pattern that the pattern doesn't bind), which is
             #  why names that aren't local where the function is defined are looked up from there instead; names
             #  that aren't bound yet there (e.g. the variables of later for clauses) are left unbound, just as they
             #  are there (the actual code for the function will automatically be added by add_code_before for name)
@@ -12117,12 +12227,17 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         finally:
             for name in name_obj_dict:
                 popped_ctx = self.parsing_context[name].pop()
-                # scope callbacks are deferred checks (e.g. for undefined names), which
-                #  we skip if an error is propagating, since names defined after the
-                #  error was hit would show up as undefined, hiding the actual error
-                if "callbacks" in popped_ctx and (succeeded or name != "scope"):
-                    for callback in popped_ctx["callbacks"]:
-                        callback()
+                # callbacks only run once what's in the context has been parsed successfully: scope callbacks are
+                #  deferred checks (e.g. for undefined names), which we skip if an error is propagating, since names
+                #  defined after the error was hit would show up as undefined, hiding the actual error, and the
+                #  callbacks of lambdas and comprehensions (expr_setnames) build the code for what's defined in them,
+                #  which must not depend on the failed attempts at parsing them, since incremental parsing skips the
+                #  attempts whose failures it reuses from an earlier parse (see handle_expr_scope_closure)
+                if "callbacks" in popped_ctx:
+                    popped_ctx["succeeded"] = succeeded
+                    if succeeded:
+                        for callback in popped_ctx["callbacks"]:
+                            callback()
 
     def funcname_typeparams_handle(self, original, loc, tokens):
         """Handle function names with type parameters."""
@@ -12469,6 +12584,7 @@ else:
         (The warnings of the statements in a statement's body are shown when those statements are evaluated.)"""
         shown_warnings = self.shown_warnings.copy()
         stmt_warnings, self.stmt_warnings = self.stmt_warnings, []
+        dont_reuse_count = dont_reuse_failures_over.count
         try:
             yield
         except CoconutException:
@@ -12478,6 +12594,11 @@ else:
         else:
             for warning in self.stmt_warnings:
                 logger.warn_err(warning)
+            # (what's done in an inner parse, such as that of an f-string's expressions, is done at its own locations
+            #  in its own text, but it's done here in this one, so that the failures this statement is in mustn't be
+            #  reused either)
+            if dont_reuse_failures_over.count != dont_reuse_count:
+                dont_reuse_failures_over(original, loc)
         finally:
             self.stmt_warnings = stmt_warnings
 
