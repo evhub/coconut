@@ -802,7 +802,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
   )
   ```
   (except for pipelines that use pattern matching, which shows the line it's on in its errors, so that splitting it would change those); and
-- lines that are 120 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma), and the value of an assignment, `return`, `yield`, or `assert` and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
+- lines that are 120 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them: what's inside a pair of brackets goes on its own lines (all on one line if it fits, or else with each item on its own line and a trailing comma; for a function definition, or a case of a [`case def`](#case-functions), those are its parameters, unless the value after them is longer), and the value of an assignment, `return`, `yield`, or `assert` and the condition of an `if`, `elif`, `while`, or `for` get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line), as in:
   ```coconut
   def process(
       first_argument, second_argument, third_argument, fourth_argument, fifth_argument, sixth_argument, seventh_arg
@@ -820,7 +820,7 @@ Other than replacing deprecated syntax (see below), the formatter only changes w
               fifth=fifth_argument,
           )
   ```
-  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching).
+  (only for lines that are a whole statement, or that are inside brackets and have no unclosed brackets, and, as with pipelines, not for lines that use pattern matching, other than the cases of a `case def`, whose errors show the `case def` line).
 
 The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 

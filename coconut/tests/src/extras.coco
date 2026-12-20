@@ -5768,6 +5768,13 @@ def test_formatter() -> bool:
         ("value = some_value if some_condition else other\n", "value = (\n    some_value\n    if some_condition\n    else other\n)\n"),
         ("def g(first, second: int, third=None) -> int:\n    return first\n", "def g(\n    first, second: int, third=None\n) -> int:\n    return first\n"),
         ("def f(x) = some_function(first_arg, second_arg)\n", "def f(x) = some_function(\n    first_arg, second_arg\n)\n"),
+        ("def f(xs) = [x for x in xs if x > limit_value]\n", "def f(xs) = [\n    x for x in xs if x > limit_value\n]\n"),
+        # (the cases of a case def split their parameters like a def, rather than a short value after them, with no comma
+        #  after a guard, which goes at the end, and a guard that doesn't fit on the line of its pattern on its own line)
+        ("case def f:\n    case(first, rest if rest) = go(first)\n", "case def f:\n    case(\n        first, rest if rest\n    ) = go(first)\n"),
+        ("case def f:\n    case(first, rest if rest and ok(first)):\n        return go(first)\n", "case def f:\n    case(\n        first,\n        rest if rest and ok(first)\n    ):\n        return go(first)\n"),
+        ("case def f:\n    case(first, rest if rest and is_ok(first, rest)) = go(first)\n", "case def f:\n    case(\n        first,\n        rest\n        if rest and is_ok(first, rest)\n    ) = go(first)\n"),
+        ("case def f:\n    case(xs) = [x for x in xs if x > limit_val]\n", "case def f:\n    case(xs) = [\n        x for x in xs if x > limit_val\n    ]\n"),
         ("from some.module import first, second, third\n", "from some.module import (\n    first,\n    second,\n    third,\n)\n"),
         ("ys = [f(x) for x in some_iterable if pred(x)]\n", "ys = [\n    f(x)\n    for x in some_iterable\n    if pred(x)\n]\n"),
         ("z = obj.method(first_arg).other(second_arg).third()\n", "z = (\n    obj.method(first_arg)\n    .other(second_arg)\n    .third()\n)\n"),
@@ -5797,6 +5804,8 @@ def test_formatter() -> bool:
     longer_call = "result = some_function(argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five)\n"
     assert format_code(longer_call) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five\n)\n"
     assert format_code(longer_call, line_length=200) == longer_call
+    long_case = "case def rebuild:\n    case(example, ()) = example\n    case(example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)) = rebuild(example, ())\n"
+    assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
     assert_raises(-> format_code(long_call, line_length=0), CoconutException)
     # lines from a # fmt: off comment to a # fmt: on comment (or the end), and statements with # fmt: skip, are left as they are
     for code, formatted in (

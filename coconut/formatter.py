@@ -2099,11 +2099,13 @@ class LineWrapper(object):
     def statement_lines(self, tokens, indent):
         """Get the lines to replace a single-line statement with, or None."""
         first = tokens[0]
-        # function and class definitions, which split their parameters
+        # function and class definitions, which split their parameters, as do the cases of a case def, as in
+        #  case(x, xs if cond) = ..., rather than a short value after them
         k = 0
         while k < len(tokens) and tokens[k].text == "async":
             k += 1
-        if k < len(tokens) and tokens[k].text in def_keywords and (tokens[k].kind == KEYWORD or k + 1 < len(tokens) and tokens[k + 1].kind == NAME):
+        is_case = first.kind == NAME and first.text == "case" and len(tokens) > 1 and tokens[1].text == "(" and not tokens[1].ws
+        if is_case or k < len(tokens) and tokens[k].text in def_keywords and (tokens[k].kind == KEYWORD or k + 1 < len(tokens) and tokens[k + 1].kind == NAME):
             # (splitting the parameters, rather than the type parameters, if there are any)
             pairs = [(start, end) for start, end in self.bracket_pairs(tokens) if start > k]
             pairs.sort(key=lambda pair: tokens[pair[0]].text != "(")
@@ -2115,10 +2117,16 @@ class LineWrapper(object):
                 or len(render_tokens(tokens[assign[0] + 1:])) >= len(render_tokens(tokens[pairs[0][0] + 1:pairs[0][1]]))
             ):
                 new_lines = self.value_lines(tokens, assign[0] + 1, len(tokens), indent)
+                if new_lines is None:
+                    # (values that are already in brackets get split there)
+                    new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=assign[0] + 1)
                 if new_lines is not None:
                     return new_lines
             if pairs and (not assign or pairs[0][0] < assign[0]):
-                return self.bracket_lines(tokens, pairs[0][0], pairs[0][1], indent)
+                start, end = pairs[0]
+                # (a guard, which goes after the last parameter of a case, can't have a comma after it)
+                has_guard = is_case and bool(self.top_level_indices(tokens[start + 1:end], lambda tok: tok.kind == KEYWORD and tok.text == "if"))
+                return self.bracket_lines(tokens, start, end, indent, trailing_comma=not has_guard)
             return None
         # from ... import ..., which gets parentheses around what it imports
         if first.text == "from":
@@ -2229,12 +2237,12 @@ class LineWrapper(object):
         start, end = pairs[-1]
         return self.bracket_lines(tokens, start, end, indent)
 
-    def bracket_lines(self, tokens, start, end, indent, explode=False):
+    def bracket_lines(self, tokens, start, end, indent, explode=False, trailing_comma=True):
         """Get the lines to split tokens into to put what's between the brackets at tokens[start] and tokens[end]
-        on their own lines."""
+        on their own lines (with a trailing comma if they're split at commas, unless not trailing_comma)."""
         head, body, tail = tokens[:start + 1], tokens[start + 1:end], tokens[end:]
         nxt = tokens[end + 1] if end + 1 < len(tokens) else None
-        trailing_comma = tokens[start].text != "(|" and (nxt is None or nxt.text not in no_trailing_comma_after)
+        trailing_comma = trailing_comma and tokens[start].text != "(|" and (nxt is None or nxt.text not in no_trailing_comma_after)
         return (
             self.item_lines(head, indent)
             + self.body_lines(body, indent + indent_unit, explode=explode, trailing_comma=trailing_comma)
@@ -2257,9 +2265,14 @@ class LineWrapper(object):
         return self.item_lines(tokens, indent)
 
     def item_lines(self, tokens, indent):
-        """Get the lines to put tokens on, split at their brackets if they don't fit on one."""
+        """Get the lines to put tokens on, split at their brackets if they don't fit on one (or, for a pattern with a
+        guard, as in the last parameter of case(x, xs if cond), before the guard)."""
         text = render_tokens(tokens)
         if not self.fits(indent, text):
+            # (an if with no else is a guard, unless it's part of a comprehension)
+            guards = self.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))
+            if guards and guards[0] > 0 and [tokens[i].text for i in guards] == ["if"]:
+                return self.item_lines(tokens[:guards[0]], indent) + self.body_lines(tokens[guards[0]:], indent)
             new_lines = self.right_hand_lines(tokens, indent)
             if new_lines is not None:
                 return new_lines
