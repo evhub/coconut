@@ -2169,7 +2169,9 @@ class Grammar(object):
         power_ref = exp_dubstar + ZeroOrMore(unary) + await_item + Optional(power)
         power_in_impl_call = Forward()
 
-        impl_call_arg = condense((
+        # (every argument starts with a word character, a backslash, or a dot, checked first since an argument is tried
+        #  after every operand that could be a function, and almost never there)
+        impl_call_arg = FollowedBy(regex_item(r"[\w\\.]")) + condense((
             disallow_keywords(reserved_vars) + dotted_refname
             | number
             | keyword_atom
