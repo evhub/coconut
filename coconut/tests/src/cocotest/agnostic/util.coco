@@ -3235,3 +3235,129 @@ def pair_kind(x) -> tuple:
         case int(n):
             return ("int", n)
     return ("other", x)
+
+# matches and case defs whose cases check some of the same things about what they match (its class, whether it's a
+#  sequence or a mapping and how long it is, or how many arguments a function got), which they only check once, except
+#  across what could change it in between (a guard, a view pattern's function, or an iterator pattern, which consumes an
+#  iterator), and which cases that won't match check first
+def seq_shape(xs) -> str:
+    # (the sequence cases of a match go from the longest to the shortest, since in the cases after a sequence case,
+    #  Pyright wrongly sees what they match as no longer than what that case matches)
+    match xs:
+        case [[x], y, z, w]:
+            return "nested"
+        case [x, y, z]:
+            return "triple"
+        case [x, y] if x > y:
+            return "desc"
+        case [x, y]:
+            return "pair"
+        case [x]:
+            return "one"
+        case []:
+            return "empty"
+        case {"k": k}:
+            return "k"
+        case {"j": j}:
+            return "j"
+        case {"i": i} if i:
+            return "i"
+        case {"h": h}:
+            return "h"
+        case [x, y, *rest]:
+            return "many"
+    return "other"
+
+def interleaved_shape(x) -> str:
+    match x:
+        case [a, b, c]:
+            return "three"
+        case {"a": a}:
+            return "a"
+        case [a, b]:
+            return "two"
+        case {"b": b}:
+            return "b"
+        case [a]:
+            return "one"
+        case {"c": c}:
+            return "c"
+    return "other"
+
+def mutating_guard_shape(xs) -> str:
+    match xs:
+        case [x, y, z, w]:
+            return "four"
+        case [x, y, z]:
+            return "three"
+        case [x, y] if xs.pop() is None:
+            return "never"
+        case [x, y]:
+            return "two"
+        case [x]:
+            return "one"
+        case []:
+            return "empty"
+    return "other"
+
+class UGuardA:
+    a = 0
+
+class UGuardB:
+    a = 0
+
+def become_guard_b(x) -> bool:
+    x.__class__ = UGuardB
+    return False
+
+def class_changing_guard(x) -> str:
+    match x:
+        case UGuardB(a=1):
+            return "b1"
+        case UGuardB(a=2):
+            return "b2"
+        case UGuardB(a=3):
+            return "b3"
+        case UGuardA() if become_guard_b(x):
+            return "never"
+        case UGuardB():
+            return "b"
+    return "other"
+
+def iter_shape(it) -> str:
+    match it:
+        case (| a, b, c |):
+            return "three"
+        case (| a, b |):
+            return "two"
+        case (| |):
+            return "empty"
+    return "other"
+
+def split_shape(it) -> tuple:
+    match it:
+        case [x, y] :: rest:
+            return ("two and", x, y, list(rest))
+        case [x] :: rest:
+            return ("one and", x, list(rest))
+        case [] :: rest:
+            return ("none", list(rest))
+    return ("other",)
+
+case def shape_cd:
+    case(UDataPair(a, b)) = "data"
+    case(UPlainPair(a, b) if a == b) = "same plain"
+    case(UPlainPair(a, b)) = "plain"
+    case(UDataPair(a, b), c) = "data and"
+    case([]) = "empty"
+    case([x]) = "one"
+    case([x, y], scale=1) = "pair " + str(scale)
+    case((| x, y, z |)) = "three items"
+    case(x, y) = "two args"
+    case(x, y, *rest) = "args"
+
+case def kwarg_cd:
+    case(UDataPair(a, b), key=1) = ("data", key)
+    case(UPlainPair(a, b), key=2) = ("plain", key)
+    case(UDataDefault(a), *, flag) = ("default", flag)
+    case(x, **kwargs) = ("other", x, kwargs)

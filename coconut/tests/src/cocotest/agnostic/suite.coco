@@ -1857,6 +1857,84 @@ def suite_test_part_4() -> bool:
     assert imported_pair_kind(plain_pair) == ("other", plain_pair)
     assert imported_pair_kind((1, 2)) == ("other", (1, 2))
 
+    # matches and case defs whose cases check some of the same things (see seq_shape)
+    assert seq_shape([]) == "empty" == seq_shape(())
+    assert seq_shape([1]) == "one" == seq_shape((1,))
+    assert seq_shape([2, 1]) == "desc"
+    assert seq_shape([1, 2]) == "pair" == seq_shape((1, 1))
+    assert seq_shape([1, 2, 3]) == "triple"
+    assert seq_shape([[1], 2, 3, 4]) == "nested"
+    assert seq_shape([1, 2, 3, 4]) == "many" == seq_shape([[1, 2], 2, 3, 4])
+    assert seq_shape({"k": 1}) == "k"
+    assert seq_shape({"j": 1}) == "j"
+    assert seq_shape({"i": 1}) == "i"
+    assert seq_shape({"i": 0}) == "other"
+    assert seq_shape({"h": 1}) == "h"
+    assert seq_shape({"i": 0, "h": 1}) == "h"
+    assert seq_shape({"k": 1, "j": 2}) == "k"
+    assert seq_shape(5) == "other" == seq_shape(None)
+    assert interleaved_shape([1]) == "one"
+    assert interleaved_shape({"a": 1}) == "a"
+    assert interleaved_shape((1, 2)) == "two"
+    assert interleaved_shape({"b": 1}) == "b"
+    assert interleaved_shape([1, 2, 3]) == "three"
+    assert interleaved_shape({"c": 1}) == "c"
+    assert interleaved_shape({"d": 1}) == "other" == interleaved_shape([]) == interleaved_shape(1)
+    assert mutating_guard_shape([1, 2, 3, 4]) == "four"
+    assert mutating_guard_shape([1, 2, 3]) == "three"
+    # (the guard pops the second item, so the later cases see one)
+    assert mutating_guard_shape([1, 2]) == "one"
+    assert mutating_guard_shape([1]) == "one"
+    assert mutating_guard_shape([]) == "empty"
+    assert mutating_guard_shape(None) == "other"
+    # (the guard makes what it matches a UGuardB, so the last case matches it)
+    guarded_a = UGuardA()
+    assert class_changing_guard(guarded_a) == "b"
+    assert isinstance(guarded_a, UGuardB)
+    guarded_b = UGuardB()
+    guarded_b.a = 2
+    assert class_changing_guard(guarded_b) == "b2"
+    guarded_b.a = 3
+    assert class_changing_guard(guarded_b) == "b3"
+    assert class_changing_guard(UGuardB()) == "b"
+    assert class_changing_guard(None) == "other"
+    assert iter_shape([1, 2]) == "two" == iter_shape((1, 2))
+    assert iter_shape([1, 2, 3]) == "three"
+    assert iter_shape(iter([1, 2, 3])) == "three"
+    # (the first case consumes the iterator, so the second sees what's left of it)
+    assert iter_shape(iter([1, 2])) == "empty"
+    assert iter_shape(x for x in [1, 2, 3, 4]) == "empty"
+    assert iter_shape([]) == "empty"
+    assert iter_shape(1) == "other"
+    assert split_shape([1, 2, 3]) == ("two and", 1, 2, [3])
+    assert split_shape(iter([1, 2, 3])) == ("two and", 1, 2, [3])
+    assert split_shape([1]) == ("one and", 1, [])
+    assert split_shape([]) == ("none", [])
+    assert split_shape(None) == ("other",)
+    assert shape_cd(UDataPair(1, 2)) == "data"
+    assert shape_cd(UPlainPair(1, 1)) == "same plain"
+    assert shape_cd(UPlainPair(1, 2)) == "plain"
+    assert shape_cd(UDataPair(1, 2), 3) == "data and"
+    assert shape_cd([]) == "empty" == shape_cd(())
+    assert shape_cd([1]) == "one"
+    assert shape_cd([1, 2]) == "pair 1"
+    assert shape_cd([1, 2], 3) == "pair 3" == shape_cd([1, 2], scale=3)
+    assert shape_cd(x for x in [1, 2, 3]) == "three items"
+    assert shape_cd([1, 2, 3]) == "three items"
+    assert shape_cd(1, 2) == "two args" == shape_cd(UPlainPair(1, 2), 3)
+    assert shape_cd(1, 2, 3) == "args"
+    assert_raises(-> shape_cd(1), MatchError)
+    assert_raises(-> shape_cd(), MatchError)
+    assert_raises(-> shape_cd([1], scale=2), MatchError)
+    assert kwarg_cd(UDataPair(1, 2)) == ("data", 1)
+    assert kwarg_cd(UDataPair(1, 2), key=3) == ("data", 3) == kwarg_cd(UDataPair(1, 2), 3)
+    assert kwarg_cd(UPlainPair(1, 2)) == ("plain", 2)
+    assert kwarg_cd(UPlainPair(1, 2), key=4) == ("plain", 4)
+    assert kwarg_cd(UDataDefault(1), flag=True) == ("default", True)
+    assert kwarg_cd(UDataDefault(1)) == ("other", UDataDefault(1), {})
+    assert kwarg_cd(UDataDefault(1), other=5) == ("other", UDataDefault(1), {"other": 5})
+    assert kwarg_cd(5, key=1) == ("other", 5, {"key": 1})
+
     # must come at end
     assert fibs_calls[0] == 1
     assert lols[0] == 5

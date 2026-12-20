@@ -116,6 +116,20 @@ def is_sequence_check(item):
     return "(_coconut.isinstance(" + item + ", (_coconut.tuple, _coconut.list)) or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
 
 
+def len_check(min_len, max_len, item_len):
+    """Get the check that item_len is in range(min_len, max_len+1) (or None if it always is)."""
+    if max_len is None:
+        if min_len:
+            return item_len + " >= " + str(min_len)
+        return None
+    elif min_len == max_len:
+        return item_len + " == " + str(min_len)
+    elif not min_len:
+        return item_len + " <= " + str(max_len)
+    else:
+        return str(min_len) + " <= " + item_len + " <= " + str(max_len)
+
+
 def is_mapping_check(item):
     """Check whether item is a collections.abc.Mapping, quickly for dicts (and their subclasses,
     which are always Mappings), since checking against the ABC itself is slow."""
@@ -246,6 +260,105 @@ def group_definite_names(child_group):
     return set.intersection(*child_names)
 
 
+dotted_name_regex = re.compile(r"[^\W\d]\w*(\.[^\W\d]\w*)*\Z", re.U)
+
+
+class CaseFact(object):
+    """Something about what a case of a match (or of a case def) is matched against that the case checks before anything
+    else (and so before any of its own code that could change it): key identifies it across cases, def_expr computes it
+    (before the case, which it can then be shared with later cases through), use_fmt is the check of the case in terms of
+    it (as {fact}), inline_expr is that check without it (or None if checking it before the case isn't worth it when no
+    other case shares it, since checking it again in the case is slow), implies is the key of a fact that this one
+    implies, if the case checks that just before, stable is whether it can't change between cases (see
+    Matcher.may_change_facts), and unknown is what it's shared as if it can't be computed, which use_fmt never accepts."""
+    __slots__ = ("key", "def_expr", "use_fmt", "inline_expr", "implies", "stable", "unknown")
+
+    def __init__(self, key, def_expr, use_fmt="{fact}", inline_expr=True, implies=None, stable=False, unknown="False"):
+        self.key = key
+        self.def_expr = def_expr
+        self.use_fmt = use_fmt
+        self.inline_expr = def_expr if inline_expr is True else inline_expr
+        self.implies = implies
+        self.stable = stable
+        self.unknown = unknown
+
+
+def case_prefilters(matchers, get_fact_var, only_shared=False):
+    """Get what each of the given matchers, one for each case of a match (or of a case def) in order, checks first, as a
+    (code defining the facts that it shares with later cases, condition) pair, or (None, None) for nothing, to check before
+    running the case at all (see Matcher.leading_facts), so that a case that won't match is skipped as soon as possible,
+    and what several cases check is only checked once. Only runtime code uses these (type checkers see no difference: the
+    facts are only defined if not TYPE_CHECKING, and the condition is only checked if not TYPE_CHECKING, as in
+    'if TYPE_CHECKING or <condition>:'), so moving checks into them doesn't stop type checkers from narrowing anything.
+
+    Since a case that matches still checks everything itself, only what's worth checking first is: the first case, and
+    the first case that checks a fact, check it themselves, which only makes it worth sharing with any other cases if
+    there are at least two of them, and only checks of what's being matched (rather than of how many arguments a
+    function got, which are only there to make it safe to check its arguments) are worth checking first, if they're
+    shared, or if only_shared is false, which it should be when what a case does before its checks is slow."""
+    # facts that aren't stable can only be shared between cases from one case that may change them to the next, and
+    #  a fact can only be computed once what a case checks before it holds (as the argument of a function that it's
+    #  about only exists once the function's arguments have been checked), so it's shared as unknown otherwise, and only
+    #  with cases that check the same things before it
+    def use_key(fact, i, j):
+        return (
+            None if fact.stable else runs[i],
+            tuple((earlier_fact.key, earlier_fact.use_fmt) for earlier_fact in all_leading_facts[i][:j]),
+            fact.key,
+        )
+    all_leading_facts = []
+    runs = []
+    run = 0
+    users = {}
+    for i, matcher in enumerate(matchers):
+        all_leading_facts.append(matcher.leading_facts())
+        runs.append(run)
+        for j, fact in enumerate(all_leading_facts[i]):
+            users.setdefault(use_key(fact, i, j), []).append(i)
+        if matcher.may_change_facts():
+            run += 1
+
+    prefilters = [(None, None)]
+    fact_vars = {}
+    for i in range(1, len(matchers)):
+        # (conds is of (fact, use key or None to check it inline) pairs)
+        conds = []
+        for j, fact in enumerate(all_leading_facts[i]):
+            fact_key = use_key(fact, i, j)
+            fact_users = users[fact_key]
+            if len(fact_users) >= 3 and i != fact_users[0]:
+                conds.append((fact, fact_key))
+            elif not only_shared and fact.inline_expr is not None:
+                conds.append((fact, None))
+            else:
+                # (what comes after it might not be safe to check without it)
+                break
+        while conds and conds[-1][0].key[0] == "arity":
+            conds.pop()
+        if not conds or only_shared and all(fact_key is None for _, fact_key in conds):
+            prefilters.append((None, None))
+            continue
+        defs = []
+        cond_strs = []
+        for fact, fact_key in conds:
+            if fact_key is None:
+                cond_strs.append("(" + fact.inline_expr + ")")
+            else:
+                fact_var = fact_vars.get(fact_key)
+                if fact_var is None:
+                    fact_var = fact_vars[fact_key] = get_fact_var()
+                    fact_def = fact.def_expr
+                    if cond_strs:
+                        fact_def = "(" + fact_def + ") if " + " and ".join(cond_strs) + " else " + fact.unknown
+                    defs.append(fact_var + " = " + fact_def + "\n")
+                cond_strs.append(fact.use_fmt.format(fact=fact_var))
+        prefilters.append((
+            "if not TYPE_CHECKING:\n" + openindent + "".join(defs) + closeindent if defs else "",
+            " and ".join(cond_strs),
+        ))
+    return prefilters
+
+
 class BoundNames(object):
     """The names that are bound by the time a child matcher's own checks run: those of its ancestors (whose checks
     all run before any of their children's) and those that the child groups before it always bind (since each
@@ -290,6 +403,11 @@ class Matcher(object):
         "include_type_checking_shadow",
         "args_len_used",
         "kwargs_may_change",
+        "case_facts",
+        "pure_defs",
+        "fact_aliases",
+        "fact_roots",
+        "runs_other_code",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -359,7 +477,69 @@ class Matcher(object):
         #  copy for them so that its other cases still see all the keyword arguments)
         self.args_len_used = False
         self.kwargs_may_change = False
+        # (what the checks that are case facts are, and which defs are just of names, for leading_facts, and what the
+        #  names that are just other names for what's being matched, whose facts are case facts, are other names for)
+        self.case_facts = {}
+        self.pure_defs = set()
+        self.fact_aliases = {}
+        self.fact_roots = set()
+        # (whether this matcher runs code other than its checks of what's being matched, for may_change_facts)
+        self.runs_other_code = False
         self.increment()
+
+    def add_fact_root(self, item):
+        """Register item as something whose facts are case facts (see case_prefilters)."""
+        self.fact_roots.add(item)
+
+    def resolve_fact_item(self, item):
+        """Get the case fact root that item is another name for, or None if there isn't one."""
+        item = self.fact_aliases.get(item, item)
+        return item if item in self.fact_roots else None
+
+    def add_fact_check(self, check, fact):
+        """Add check, which fact (a CaseFact, or None if it isn't one) is, as a check."""
+        self.add_check(check)
+        if fact is not None:
+            self.case_facts[check] = fact
+
+    def add_pure_def(self, def_item, alias_of=None):
+        """Add def_item, which only defines a name as a name, or as something computed purely from the names of what's
+        being matched (if alias_of, as alias_of, which then has the same case facts), as a def."""
+        self.add_def(def_item)
+        self.pure_defs.add(def_item)
+        if alias_of is not None:
+            self.fact_aliases[def_item.split(" = ", 1)[0]] = alias_of
+
+    def leading_facts(self):
+        """Get the case facts (see case_prefilters) that this matcher checks before running any other code (other than defs
+        of names as other names), in order."""
+        facts = []
+        for checks, defs in self.checkdefs:
+            for check in checks:
+                fact = self.case_facts.get(check)
+                if fact is None:
+                    return facts
+                if facts and fact.implies == facts[-1].key:
+                    facts.pop()
+                if fact.key[0] == "arity" and facts and facts[-1].key[0] == "arity":
+                    # (all the checks of the arguments of a function go in one fact)
+                    last_fact = facts.pop()
+                    fact = CaseFact(
+                        key=last_fact.key + fact.key[1:],
+                        def_expr=last_fact.def_expr + " and " + fact.def_expr,
+                        stable=True,
+                    )
+                facts.append(fact)
+            for def_item in defs:
+                if def_item not in self.pure_defs:
+                    return facts
+        return facts
+
+    def may_change_facts(self):
+        """Whether this matcher (or any of its children) might change any case facts that aren't stable (by consuming an
+        iterator or running code that isn't a check of what's being matched, such as a guard or a view pattern's function),
+        which can then no longer be shared with later cases."""
+        return self.runs_other_code or bool(self.guards) or any(child.may_change_facts() for child in self.iter_children())
 
     def make_child(self):
         """Get an unregistered child matcher object."""
@@ -484,7 +664,7 @@ class Matcher(object):
         deprecated sequence matching rules (not Python's PEP 634 rules) when cond is true.
         If the overall match then succeeds, a deprecation warning is issued at runtime."""
         flag_var = self.get_temp_var()
-        self.add_def(flag_var + " = " + cond)
+        self.add_pure_def(flag_var + " = " + cond)
         self.old_rule_flags.append(flag_var)
 
     def iter_children(self):
@@ -570,6 +750,7 @@ class Matcher(object):
     def add_default_expr(self, assign_to, default):
         """Add code that evaluates expr in the context of any names that have been matched so far
         and assigns the result to assign_to if assign_to is currently _coconut_sentinel."""
+        self.runs_other_code = True
         default_expr, = default
         if "const" in default:
             self.add_def(handle_indentation("""
@@ -674,9 +855,24 @@ if {assign_to} is _coconut_sentinel:
             if varname not in self.reset_names:
                 self.reset_names.append(varname)
         else:
-            self.add_def(set_name_var + " = " + item)
+            set_name_def = set_name_var + " = " + item
+            # (an argument of a function, or the arguments after some of them, is just taken out of its arguments)
+            if is_simple_name(item) or item.startswith(match_to_args_var + "["):
+                self.add_pure_def(set_name_def)
+            else:
+                self.add_def(set_name_def)
             with self.down_a_level():
                 self.register_name(varname)
+
+    def add_iterable_check(self, item):
+        """Check that item is iterable, before matching what it iterates over (which might consume it)."""
+        self.runs_other_code = True
+        fact_item = self.resolve_fact_item(item)
+        check = "_coconut.isinstance(" + item + ", _coconut.abc.Iterable)"
+        self.add_fact_check(
+            check,
+            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr="_coconut.isinstance(" + fact_item + ", _coconut.abc.Iterable)", inline_expr=None),
+        )
 
     def match_all_in(self, matches, item):
         """Matches all matches to elements of item."""
@@ -687,15 +883,10 @@ if {assign_to} is _coconut_sentinel:
         """Checks that the length of item (which item_len is, if given) is in range(min_len, max_len+1)."""
         if item_len is None:
             item_len = "_coconut.len(" + item + ")"
-        if max_len is None:
-            if min_len:
-                self.add_check(item_len + " >= " + str(min_len))
-        elif min_len == max_len:
-            self.add_check(item_len + " == " + str(min_len))
-        elif not min_len:
-            self.add_check(item_len + " <= " + str(max_len))
-        else:
-            self.add_check(str(min_len) + " <= " + item_len + " <= " + str(max_len))
+        check = len_check(min_len, max_len, item_len)
+        if check is not None:
+            self.add_check(check)
+        return check
 
     def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var):
         """Match pattern-matching function tokens."""
@@ -771,17 +962,19 @@ if {assign_to} is _coconut_sentinel:
                 if default is None:
                     if not names:
                         req_len = i + 1
+                        # (which is always there once the length of args has been checked)
+                        self.add_fact_root(args + "[" + str(i) + "]")
                         self.match(match, args + "[" + str(i) + "]")
                     else:
                         self.kwargs_may_change = True
                         arg_checks[i] = (
                             # if i < req_len
-                            " and ".join('"' + name + '" not in ' + kwargs for name in names),
+                            lambda kwargs, names=names: " and ".join('"' + name + '" not in ' + kwargs for name in names),
                             # if i >= req_len
-                            exactly_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
+                            lambda kwargs, i=i, names=names: exactly_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]),
                         )
                         tempvar = self.get_temp_var()
-                        self.add_def(
+                        self.add_pure_def(
                             tempvar + " = "
                             + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else "
                             + "".join(
@@ -795,7 +988,7 @@ if {assign_to} is _coconut_sentinel:
                 else:
                     if not names:
                         tempvar = self.get_temp_var()
-                        self.add_def(tempvar + " = " + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else _coconut_sentinel")
+                        self.add_pure_def(tempvar + " = " + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else _coconut_sentinel")
                         # go down to end to ensure we've matched as much as possible before evaluating the default
                         with self.down_to_end():
                             self.add_default_expr(tempvar, default)
@@ -807,10 +1000,10 @@ if {assign_to} is _coconut_sentinel:
                             # if i < req_len
                             None,
                             # if i >= req_len
-                            at_most_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
+                            lambda kwargs, i=i, names=names: at_most_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]),
                         )
                         tempvar = self.get_temp_var()
-                        self.add_def(
+                        self.add_pure_def(
                             tempvar + " = "
                             + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else "
                             + "".join(
@@ -825,17 +1018,19 @@ if {assign_to} is _coconut_sentinel:
                             with self.down_a_level():
                                 self.match(match, tempvar)
 
-        # length checking
+        # length checking (which is a case fact, as what the keyword arguments are before any case
+        #  takes any out of its copy of them, which the function keeps in kwargs + "_store")
         max_len = None if allow_star_args else len(pos_only_match_args) + len(match_args)
         if req_len or max_len is not None:
-            self.check_len_in(req_len, max_len, args, args_len())
+            check = self.check_len_in(req_len, max_len, args, args_len())
+            if check is not None:
+                self.case_facts[check] = CaseFact(key=("arity", check), def_expr="(" + check + ")", stable=True)
         for i, (lt_check, ge_check) in ordered(arg_checks.items()):
-            if i < req_len:
-                if lt_check is not None:
-                    self.add_check(lt_check)
-            else:
-                if ge_check is not None:
-                    self.add_check(ge_check)
+            make_check = lt_check if i < req_len else ge_check
+            if make_check is not None:
+                check = make_check(kwargs)
+                store_check = "(" + make_check(kwargs + "_store") + ")"
+                self.add_fact_check(check, CaseFact(key=("arity", store_check), def_expr=store_check, stable=True))
 
     def match_in_kwargs(self, match_args, kwargs):
         """Matches against kwargs."""
@@ -845,7 +1040,7 @@ if {assign_to} is _coconut_sentinel:
                 raise CoconutDeferredSyntaxError("keyword-only pattern-matching function arguments must be named", self.loc)
             self.kwargs_may_change = True
             tempvar = self.get_temp_var()
-            self.add_def(
+            self.add_pure_def(
                 tempvar + " = "
                 + "".join(
                     kwargs + '.pop("' + name + '") if "' + name + '" in ' + kwargs + " else "
@@ -876,7 +1071,11 @@ if {assign_to} is _coconut_sentinel:
         else:
             matches, rest = tokens
 
-        self.add_check(is_mapping_check(item))
+        fact_item = self.resolve_fact_item(item)
+        self.add_fact_check(
+            is_mapping_check(item),
+            None if fact_item is None else CaseFact(key=("map", fact_item), def_expr=is_mapping_check(fact_item)),
+        )
 
         if rest is None:
             # self.rule_conflict_warn(
@@ -977,8 +1176,9 @@ if {assign_to} is _coconut_sentinel:
             seq_groups.append((group_type, group_contents))
         return seq_type, seq_groups
 
-    def handle_sequence(self, seq_type, seq_groups, item, iter_match=False):
-        """Handle a processed sequence match."""
+    def handle_sequence(self, seq_type, seq_groups, item, iter_match=False, seq_fact_item=None):
+        """Handle a processed sequence match (where, if seq_fact_item is given, it's what item is another name for,
+        which has just been checked to be a sequence)."""
         # length check
         if not iter_match:
             min_len_int = 0
@@ -999,7 +1199,17 @@ if {assign_to} is _coconut_sentinel:
                     raise CoconutInternalException("invalid sequence match group type", gtype)
             min_len = add_int_and_strs(min_len_int, min_len_strs)
             max_len = min_len if bounded else None
-            self.check_len_in(min_len, max_len, item)
+            check = self.check_len_in(min_len, max_len, item)
+            if check is not None and seq_fact_item is not None and isinstance(min_len, int):
+                # (its length is shared as -1 when it isn't a sequence, which no check of its length accepts)
+                self.case_facts[check] = CaseFact(
+                    key=("seq_len", seq_fact_item),
+                    def_expr="_coconut.len(" + seq_fact_item + ") if " + is_sequence_check(seq_fact_item) + " else -1",
+                    use_fmt=("0 <= " if not min_len and max_len else "") + len_check(min_len, max_len, "{fact}"),
+                    inline_expr=is_sequence_check(seq_fact_item) + " and " + len_check(min_len, max_len, "_coconut.len(" + seq_fact_item + ")"),
+                    implies=("seq", seq_fact_item),
+                    unknown="-1",
+                )
 
         # match head
         start_ind_int = 0
@@ -1221,7 +1431,11 @@ if {assign_to} is _coconut_sentinel:
         internal_assert(len(tokens) >= 1, "invalid sequence match tokens", tokens)
 
         # abc check
-        self.add_check(is_sequence_check(item))
+        fact_item = self.resolve_fact_item(item)
+        self.add_fact_check(
+            is_sequence_check(item),
+            None if fact_item is None else CaseFact(key=("seq", fact_item), def_expr=is_sequence_check(fact_item)),
+        )
         # TODO: in Coconut v4, switch to PEP 634 rules and don't match strings here
         self.add_old_rule_check("_coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
@@ -1229,7 +1443,7 @@ if {assign_to} is _coconut_sentinel:
         seq_type, seq_groups = self.proc_sequence_match(tokens)
 
         # match sequence
-        self.handle_sequence(seq_type, seq_groups, item)
+        self.handle_sequence(seq_type, seq_groups, item, seq_fact_item=fact_item)
 
     def match_lazy(self, tokens, item):
         """Matches lazy lists."""
@@ -1237,7 +1451,7 @@ if {assign_to} is _coconut_sentinel:
         internal_assert(seq_type == "(|", "invalid lazy list match tokens", tokens)
 
         # abc check
-        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+        self.add_iterable_check(item)
 
         # match sequence
         temp_item_var = self.get_temp_var()
@@ -1255,7 +1469,7 @@ if {assign_to} is _coconut_sentinel:
         internal_assert(len(tokens) >= 1, "invalid implicit tuple tokens", tokens)
 
         # abc check
-        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+        self.add_iterable_check(item)
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
         self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
@@ -1270,7 +1484,7 @@ if {assign_to} is _coconut_sentinel:
         internal_assert(len(tokens) >= 1, "invalid star match tokens", tokens)
 
         # abc check
-        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+        self.add_iterable_check(item)
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
         self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
 
@@ -1281,7 +1495,7 @@ if {assign_to} is _coconut_sentinel:
         internal_assert(len(tokens) >= 1, "invalid lazy star match tokens", tokens)
 
         # abc check
-        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+        self.add_iterable_check(item)
 
         self.handle_star_sequence(tokens, item)
 
@@ -1316,7 +1530,7 @@ if {assign_to} is _coconut_sentinel:
         internal_assert(len(tokens) >= 1, "invalid iterable match tokens", tokens)
 
         # abc check
-        self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Iterable)")
+        self.add_iterable_check(item)
 
         # match iterable
         _, seq_groups = self.proc_sequence_match(tokens, iter_match=True)
@@ -1503,7 +1717,11 @@ if {assign_to} is _coconut_sentinel:
             yield item
         else:
             item_var = self.get_temp_var()
-            self.add_def(item_var + " = " + item)
+            fact_item = self.resolve_fact_item(item)
+            if fact_item is None:
+                self.add_def(item_var + " = " + item)
+            else:
+                self.add_pure_def(item_var + " = " + item, alias_of=fact_item)
             with self.down_a_level():
                 yield item_var
 
@@ -1518,12 +1736,19 @@ if {assign_to} is _coconut_sentinel:
         (or None if they don't see this matcher), for the caller to show them with add_type_checking_def."""
         check = "_coconut.isinstance(" + item + ", " + cls_name + ")"
         if not isinstance_checked:
-            self.add_check(check)
+            self.add_fact_check(check, self.isinstance_fact(item, cls_name))
             return None
         elif self.hidden_from_type_checkers:
             return None
         else:
             return "assert " + check
+
+    def isinstance_fact(self, item, cls_name):
+        """Get the case fact that item is an instance of cls_name, or None if it isn't one."""
+        fact_item = self.resolve_fact_item(item)
+        if fact_item is None or not dotted_name_regex.match(cls_name):
+            return None
+        return CaseFact(key=("isinstance", fact_item, cls_name), def_expr="_coconut.isinstance(" + fact_item + ", " + cls_name + ")")
 
     def add_type_checking_def(self, type_checking_lines, runtime_lines):
         """Add a def that type checkers see as type_checking_lines and that runs as runtime_lines
@@ -1874,9 +2099,13 @@ else:
         #  is only looked up once item is one, so that matching anything else is quick (for type checkers, which see the
         #  check as always true, everything is as it was before: is_data_result_var is always defined, and each branch
         #  narrows item)
-        self.add_def(cls_var + " = " + cls_name)
+        isinstance_fact = self.isinstance_fact(item, cls_name)
+        if isinstance_fact is None:
+            self.add_def(cls_var + " = " + cls_name)
+        else:
+            self.add_pure_def(cls_var + " = " + cls_name)
         with self.down_a_level():
-            self.add_check("(TYPE_CHECKING or _coconut.isinstance(" + item + ", " + cls_var + "))")
+            self.add_fact_check("(TYPE_CHECKING or _coconut.isinstance(" + item + ", " + cls_var + "))", isinstance_fact)
             self.add_def(is_data_result_var + " = " + is_data_expr)
 
         if_data, if_class = self.branches(2)
@@ -1956,6 +2185,7 @@ else:
     def match_view(self, tokens, item):
         """Matches view patterns"""
         view_func, view_pattern = tokens
+        self.runs_other_code = True
 
         func_result_var = self.get_temp_var()
         self.add_def(
@@ -1987,6 +2217,7 @@ except _coconut.Exception as _coconut_view_func_exc:
     def match_infix(self, tokens, item):
         """Matches infix patterns."""
         match, infix_toks = tokens[0], tokens[1:]
+        self.runs_other_code = True
 
         for toks in infix_toks:
             if len(toks) == 1:
@@ -2498,8 +2729,8 @@ if {check_var} and ({old_rule_flags}):
             lineno(self.loc if loc is None else loc, self.original),
         )
 
-    def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False):
-        """Construct code for performing the match then executing stmts."""
+    def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False, set_check_var_only=False):
+        """Construct code for performing the match then executing stmts (or just for setting check_var, if set_check_var_only)."""
         out = []
         if set_check_var:
             out.append(
@@ -2507,6 +2738,8 @@ if {check_var} and ({old_rule_flags}):
                 + (self.comp.wrap_comment(" type: _coconut.bool") if declare_check_var else "")
                 + "\n"
             )
+        if set_check_var_only:
+            return "".join(out)
         out.append(self.out())
         if stmts is not None:
             out.append(

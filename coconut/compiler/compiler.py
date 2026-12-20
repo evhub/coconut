@@ -182,6 +182,7 @@ from coconut.terminal import (
 )
 from coconut.compiler.matching import (
     Matcher,
+    case_prefilters,
     match_funcdef_setup_code,
     match_args_len_code,
     get_match_names,
@@ -9551,6 +9552,19 @@ raise {raise_from_var}
         # (the last case can have the keyword arguments themselves, since no other case needs them afterwards)
         last_match_case_ind = max([i for i, case_toks in enumerate(cases) if "match" in case_toks] or [None])
         args_len_used = False
+        # (the matchers of all the cases come first, so that they can share what they check; see case_prefilters)
+        matchers = {}
+        for case_ind, case_toks in enumerate(cases):
+            if "match" in case_toks:
+                matcher = self.get_matcher(original, loc, check_var)
+                matcher.match_function_toks(case_toks[1], include_setup=False)
+                if len(case_toks) == 4:
+                    matcher.add_guard(case_toks[2])
+                matchers[case_ind] = matcher
+        prefilters = dict(zip(
+            ordered(matchers),
+            case_prefilters([matchers[case_ind] for case_ind in ordered(matchers)], lambda: self.get_temp_var("case_fact")),
+        ))
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
                 if len(case_toks) == 3:
@@ -9562,15 +9576,11 @@ raise {raise_from_var}
                     case_patterns.append(self.get_case_def_patterns(matches, cond, loc))
                     if case_patterns[-1] is False:
                         case_patterns = None
-                matcher = self.get_matcher(original, loc, check_var)
-                matcher.match_function_toks(matches, include_setup=False)
-                if cond is not None:
-                    matcher.add_guard(cond)
+                matcher = matchers[case_ind]
                 args_len_used = args_len_used or matcher.args_len_used
                 before_body, after_body = handle_indentation("""
 if not {check_var}:
-    {match_to_kwargs_var} = {match_to_kwargs_var}_store{copy}
-    {match_out}
+    {match_code}
     if {check_var}:
         {body}
                 """).split("{body}")
@@ -9578,10 +9588,13 @@ if not {check_var}:
                 before_body = self.mark_lines_with_ln(
                     before_body.format(
                         check_var=check_var,
-                        match_to_kwargs_var=match_to_kwargs_var,
-                        # (a case that can't change the keyword arguments, or the last case, doesn't need a copy of them)
-                        copy=".copy()" if matcher.kwargs_may_change and case_ind != last_match_case_ind else "",
-                        match_out=matcher.out(),
+                        match_code=self.prefiltered_match_code(
+                            match_to_kwargs_var + " = " + match_to_kwargs_var + "_store"
+                            # (a case that can't change the keyword arguments, or the last case, doesn't need a copy of them)
+                            + (".copy()" if matcher.kwargs_may_change and case_ind != last_match_case_ind else "") + "\n"
+                            + matcher.out(),
+                            prefilters[case_ind],
+                        ),
                     ),
                     lineno(int(case_loc), original),
                 )
@@ -10793,8 +10806,8 @@ __annotations__["{name}"] = {annotation}
         """Get an ellipsis cast to Any type."""
         return "_coconut.typing.cast(_coconut.typing.Any, {ellipsis})".format(ellipsis=self.ellipsis_handle())
 
-    def match_case_tokens(self, match_var, check_var, original, tokens, top):
-        """Build code for matching the given case."""
+    def match_case_matcher(self, match_var, check_var, original, tokens):
+        """Build the matcher for the given case."""
         if len(tokens) == 3:
             loc, matches, stmts = tokens
             cond = None
@@ -10802,18 +10815,38 @@ __annotations__["{name}"] = {annotation}
             loc, matches, cond, stmts = tokens
         else:
             raise CoconutInternalException("invalid case match tokens", tokens)
-        loc = int(loc)
-        matching = self.get_matcher(original, loc, check_var)
+        matching = self.get_matcher(original, int(loc), check_var)
+        matching.add_fact_root(match_var)
         matching.match(matches, match_var)
         if cond:
             matching.add_guard(cond)
+        return matching
+
+    def prefiltered_match_code(self, match_code, prefilter):
+        """Put match_code, the code that matches a case, after the definitions of the facts that the case shares with later
+        cases, and under the condition it checks first, if any (see case_prefilters)."""
+        fact_defs, cond = prefilter
+        if cond is None:
+            return match_code
+        return fact_defs + "if TYPE_CHECKING or " + cond + ":\n" + openindent + match_code + closeindent
+
+    def match_case_tokens(self, match_var, check_var, original, tokens, top, matching=None, prefilter=(None, None)):
+        """Build code for matching the given case (whose matcher is matching, if it's already been built)."""
+        if matching is None:
+            matching = self.match_case_matcher(match_var, check_var, original, tokens)
+        loc = int(tokens[0])
+        stmts = tokens[-1]
         # the code that checks the case's pattern gets the case's line number (rather than the line number
         #  of the match/case line before it, which is what lines without line numbers would otherwise get)
         # check_var is declared as a bool, and checked with is True and is False rather than for truthiness,
         #  so that type checkers (e.g. Pyright) can tell that once one case matches, no later case runs, and
         #  that the code after the cases can only be reached through a case or the exhaustiveness check
+        match_code = (
+            matching.build(set_check_var=top, declare_check_var=top, set_check_var_only=True)
+            + self.prefiltered_match_code(matching.out(), prefilter)
+        )
         return (
-            self.mark_lines_with_ln(matching.build(set_check_var=top, declare_check_var=top) + "if " + check_var + " is True:\n", lineno(loc, original))
+            self.mark_lines_with_ln(match_code + "if " + check_var + " is True:\n", lineno(loc, original))
             + openindent + matching.guards_for_type_checkers() + "".join(stmts) + closeindent
         )
 
@@ -10957,14 +10990,18 @@ __annotations__["{name}"] = {annotation}
 
     def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code):
         """Build the code for all the given cases, with the given exhaustiveness check code after them."""
+        matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
+        # (a single case has nothing to share)
+        # (what a case of a match does before its checks is quick, so it's only worth checking what cases share first)
+        prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"), only_shared=True)
         out = ""
-        for i, case in enumerate(cases):
+        for i, (case, matching, prefilter) in enumerate(zip(cases, matchers, prefilters)):
             if i == 0:
-                out += self.match_case_tokens(match_var, check_var, original, case, True)
+                out += self.match_case_tokens(match_var, check_var, original, case, True, matching, prefilter)
             else:
                 out += (
                     self.match_case_else_line(check_var, original, case) + openindent
-                    + self.match_case_tokens(match_var, check_var, original, case, False) + closeindent
+                    + self.match_case_tokens(match_var, check_var, original, case, False, matching, prefilter) + closeindent
                 )
         if exhaustiveness_code:
             out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
