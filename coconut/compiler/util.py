@@ -52,6 +52,7 @@ from coconut._pyparsing import (
     ZeroOrMore,
     OneOrMore,
     Optional,
+    FollowedBy,
     SkipTo,
     CharsNotIn,
     ParseElementEnhance,
@@ -2147,9 +2148,20 @@ def any_keyword_in(kwds):
 
 def base_keyword(name, explicit_prefix=False, require_whitespace=False):
     """Construct a grammar which matches name as a Python keyword."""
-    base_kwd = regex_item(name + r"\b" + (r"(?=\s)" if require_whitespace else ""))
+    kwd_regex = name + r"\b" + (r"(?=\s)" if require_whitespace else "")
+    base_kwd = regex_item(kwd_regex)
     if explicit_prefix and name in reserved_vars + allow_explicit_keyword_vars:
-        return combine(Optional(explicit_prefix.suppress()) + base_kwd)
+        # this matches exactly what combine(Optional(explicit_prefix.suppress()) + base_kwd) would, and fails at the
+        #  same place (after the prefix, if the prefix is there), but since a keyword is tried in many more places than
+        #  it's found, it first checks in one parse that either the prefix or the keyword is next (rather than taking
+        #  six parses to find that neither is), and it then finds a keyword without a prefix in one parse
+        return (
+            FollowedBy(regex_item(r"(?:" + explicit_prefix.pattern + r")|" + kwd_regex))
+            + (
+                base_kwd
+                | explicit_prefix.suppress() + regex_item(kwd_regex).leaveWhitespace()
+            )
+        )
     else:
         return base_kwd
 
