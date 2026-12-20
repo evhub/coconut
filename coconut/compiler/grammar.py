@@ -2517,6 +2517,8 @@ class Grammar(object):
 
         typedef_callable_arg = Group(
             test("arg")
+            # *Ts, as in (int, *Ts) -> str (PEP 677), which is Unpack[Ts] below 3.11, as in a subscript
+            | typedef_star_subscript("arg")
             | (dubstar.suppress() + refname)("paramspec")
         )
         typedef_callable_params = Optional(Group(

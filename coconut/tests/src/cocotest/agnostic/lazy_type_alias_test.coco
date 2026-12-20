@@ -49,9 +49,12 @@ def lazy_type_alias_test() -> bool:
     assert_raises(-> rec_list[int], TypeError)
     ints_tuple_args = any_of(IntsTuple).__value__.__args__
     assert ints_tuple_args[0] is int and len(ints_tuple_args) == 2, ints_tuple_args
-    # (as are starred items in tuple types in annotations)
+    # (as are starred items in tuple and callable types in annotations)
     def prepend[*Ts](x: (*Ts;)) -> (int; *Ts) = (1,) + x
     assert prepend(("a", b"b")) == (1, "a", b"b")
+    def repeat(n: int, s: str) -> str = s * n
+    def apply_int[*Ts](func: (int, *Ts) -> str, *args: *Ts) -> str = func(1, *args)
+    assert apply_int(repeat, "a") == "a"
 
     assert typing.Optional[RecList] == typing.Union[RecList, None] == rec_list | None
     assert pickle.loads(pickle.dumps(RecList)) is RecList
