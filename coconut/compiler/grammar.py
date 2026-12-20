@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from coconut.root import _coconut_partial as partial
 from coconut._pyparsing import (
     USE_LINE_BY_LINE,
+    Empty,
     Forward,
     Group,
     Literal,
@@ -1315,9 +1316,15 @@ class Grammar(object):
             regex_item(r"0[0_]*[1-9][0-9_]*(?![0-9_.eEjJi\u23e8])"),
             "leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')",
         )
+        # fast path for the most common kind of number, a decimal integer that nothing after it could continue (or make
+        #  an invalid one, like 0777), which parses to the same tokens as maybe_imag_num but without the dozens of parses
+        #  it takes to get there (the empty match after it is tried right where it ends, without skipping whitespace,
+        #  as maybe_imag_num's checks for what could continue it are, so that parsing gets exactly as far as before)
+        simple_decimal_int = regex_item(r"(?:0+|[1-9][0-9]*)(?![\w.\u23e8])") + Empty().leaveWhitespace()
         # (every number starts with a digit or a dot, which is checked first, since numbers are tried before names)
         number = FollowedBy(regex_item(r"[0-9.]")) + (
-            non_decimal_num
+            simple_decimal_int
+            | non_decimal_num
             | leading_zero_int
             # must come last
             | maybe_imag_num
