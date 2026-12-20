@@ -3842,6 +3842,13 @@ else:
     async_gen_case_def_35 = parse(async_iterator_import + "case yield async def h:\n    type(x: int) -> AsyncIterator[int]\n" + gen_case, "lenient")
     assert "if TYPE_CHECKING:\n    def h(x: 'int') -> 'AsyncIterator[int]':\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n    @_coconut.async_generator.async_generator\n    @_coconut_mark_as_match\n    async def h(" in async_gen_case_def_35, async_gen_case_def_35
     assert async_gen_case_def_35.count("@_coconut.async_generator.async_generator") == 1, async_gen_case_def_35
+    # (below 3.3, where a generator can't return a value, a generator's signatures raise StopIteration instead, as a return
+    #  in a generator gets compiled to there)
+    for old_target in ("2", "3.2", "universal"):
+        setup(line_numbers=False, target=old_target)
+        old_gen_case_def = parse(iterator_import + "yield case def g:\n    type(x: int) -> Iterator[int]\n" + gen_case, "lenient")
+        assert "\n        raise _coconut.StopIteration(_coconut.typing.cast(_coconut.typing.Any, " in old_gen_case_def, (old_target, old_gen_case_def)
+        assert "return _coconut.typing.cast(" not in old_gen_case_def, (old_target, old_gen_case_def)
     setup(line_numbers=False, target="3.8")
     # and the keywords that can go with 'case def' can go in any order, with each other and with 'case', in any function or method
     from itertools import permutations

@@ -10058,11 +10058,19 @@ if TYPE_CHECKING:
         if is_gen:
             body_start = len(type_def) - len(body + closeindent)
             body_indent = type_def[type_def.rfind("\n", 0, body_start) + 1:body_start]
-            # (an async generator can't return a value)
+            # (an async generator can't return a value, and nor can a generator below Python 3.3, where it raises
+            #  StopIteration instead, as a return in a generator gets compiled to there, which type checkers also see as not
+            #  falling off the end of it)
+            if decl_async:
+                end = ""
+            elif self.target_info < (3, 3):
+                end = "\n" + body_indent + "raise _coconut.StopIteration(" + self.any_type_ellipsis() + ")"
+            else:
+                end = "\n" + body_indent + body
             type_def = (
                 type_def[:body_start]
                 + "yield " + self.any_type_ellipsis()
-                + ("" if decl_async else "\n" + body_indent + body)
+                + end
                 + closeindent
             )
         # (an async def without a yield in it is a coroutine, so an async generator's signature that isn't a generator isn't async)
