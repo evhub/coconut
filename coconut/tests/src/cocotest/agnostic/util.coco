@@ -3422,3 +3422,11 @@ def positional_class_kind(x, cls) -> str:
         case cls(a):
             return "positional"
     return "no"
+
+# (which, as in Python, has to be exactly a tuple, rather than an instance of a subclass of tuple)
+class TupleSubclass(tuple):
+    pass
+
+class TupleSubclassMatchArgs:
+    __match_args__ = TupleSubclass(("a",))
+    a = 1

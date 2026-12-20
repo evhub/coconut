@@ -1819,14 +1819,15 @@ raise _coconut.TypeError("too many positional args in class match (pattern requi
         # handle all other classes
         other_cls_matcher.add_check("not " + self_match_var)
         # (as in Python, __match_args__ only gets looked at, and so only has to be a tuple, if the pattern has positional
-        #  sub-patterns, or the starred or double-starred ones that Coconut also allows, which use it too)
+        #  sub-patterns, or the starred or double-starred ones that Coconut also allows, which use it too; Python also
+        #  requires it to be exactly a tuple, rather than an instance of a subclass of tuple)
         if pos_matches or star_match is not None or dubstar_match is not None:
             match_args_var = other_cls_matcher.get_temp_var()
             other_cls_matcher.add_def(
                 handle_indentation(
                     """
 {match_args_var} = _coconut.getattr({cls_name}, '__match_args__', ()) {type_any}
-if not _coconut.isinstance({match_args_var}, _coconut.tuple):
+if _coconut_type({match_args_var}) is not _coconut.tuple:
     raise _coconut.TypeError("{cls_name}.__match_args__ must be a tuple")
 if _coconut.len({match_args_var}) < {num_pos_matches}:
     raise _coconut.TypeError("too many positional args in class match (pattern requires {num_pos_matches}; '{cls_name}' only supports %s)" % (_coconut.len({match_args_var}),))
