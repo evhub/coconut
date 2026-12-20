@@ -236,7 +236,7 @@ def flatten_symbols(symbols, container=None):
 DEF_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?:@[^\n]*\n[ \t]*)*"
     r"(?:(?:async|match|case|addpattern|copyclosure|recursive|yield)\s+)*"
-    r"(?P<kw>def|class|data|union|operator)\s+(?P<name>[A-Za-z_]\w*)",
+    r"(?P<kw>def|class|data|union|operator)\s+(?:final\s+)?(?P<name>[A-Za-z_]\w*)",
     re.MULTILINE,
 )
 ASSIGN_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*(?::[^=\n]+)?=(?!=)", re.MULTILINE)

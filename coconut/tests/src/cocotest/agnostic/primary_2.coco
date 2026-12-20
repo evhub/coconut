@@ -731,9 +731,9 @@ def primary_test_2_part_3() -> bool:
     # 9. Typed final
     final final_typed_val: int = 999
     assert final_typed_val == 999
-    # 10. Final in for loop (new final binding per iteration)
+    # 10. Final in for loop, which rebinds it on every iteration, so it gets a warning (an error in v4), but compiles as without final
     final_result = []
-    for final final_i in [1, 2, 3]:
+    for final final_i in [1, 2, 3]:  # NOQA
         final_result.append(final_i)
     assert final_result == [1, 2, 3]
     # 11. Escape hatch - can bypass with backslash
@@ -762,6 +762,47 @@ def primary_test_2_part_3() -> bool:
         return final_inner_fn() + final_nested
     assert final_outer_fn() == 5
     assert final_nested == 1
+    # 15. Final definitions (with final before the name they define), which compile as without final
+    def final final_func(x) = x + 1
+    assert final_func(1) == 2
+    match def final final_match_func(int(x)) = x
+    addpattern def final_match_func(str(s)) = len(s)  # (a def can follow a final def, as in --pure mode)
+    assert final_match_func(3) == 3 == final_match_func("abc")
+    case def final final_case_func:
+        case(0) = "zero"
+        case(n) = n
+    assert final_case_func(0) == "zero" and final_case_func(5) == 5
+    recursive def final final_rec_func(n, acc=0) = acc if n <= 0 else final_rec_func(n - 1, acc + n)
+    assert final_rec_func(10) == 55
+    copyclosure def final final_cc_func() = final_func(2)
+    assert final_cc_func() == 3
+    yield def final final_gen_func():
+        pass
+    assert final_gen_func() |> list == []
+    def x `final final_infix_func` y = x * y
+    assert 2 `final_infix_func` 3 == 6
+    def final_deco(f) = (*args) => f(*args) * 10
+    @final_deco
+    def final final_decorated(x) = x
+    assert final_decorated(2) == 20
+    class final FinalDefClass:
+        type final Inner = int | str
+        def final method(self) = 1
+        @staticmethod
+        def final static() = 2
+    assert FinalDefClass().method() == 1 and FinalDefClass.static() == 2
+    class FinalSubclass(FinalDefClass)  # (final doesn't make a class unsubclassable, unlike typing.final)
+    assert FinalSubclass().method() == 1
+    data final FinalData(x, y)
+    assert FinalData(1, 2).y == 2
+    match data final FinalMatchData(int(x))
+    assert FinalMatchData(1).x == 1
+    union final FinalUnion:
+        data FinalVariantA(x)
+        data final FinalVariantB()
+    assert FinalVariantA(1) `isinstance` FinalUnion and FinalVariantB() `isinstance` FinalUnion
+    final_alias_val: FinalDefClass.Inner = 1
+    assert final_alias_val == 1
 
     # d-string (PEP 822) tests
     assert d"""

@@ -1504,6 +1504,77 @@ duplicate data field 'x' (line 1)
     assert_raises(-> parse_with_state("def f(final x): x = 2"), CoconutSyntaxError, err_has="final")
     assert_raises(-> parse_with_state("final x = 1\nmatch y:\n    case x: pass"), CoconutSyntaxError, err_has="final")
     assert_raises(-> parse_with_state("final x = 1\nfinal x = 2"), CoconutSyntaxError, err_has="final")
+    # 'def final f', 'class final C', 'data final D', and so on make the names they define final
+    for final_def_code, final_def_name in (
+        ("def final f(x) = x\nf = 1", "f"),
+        ("def final f(x):\n    return x\nf = 1", "f"),
+        ("match def final f(int(x)) = x\nf = 1", "f"),
+        ("case def final f:\n    case(x) = x\nf = 1", "f"),
+        ("async def final f() = 1\nf = 1", "f"),
+        ("yield def final f():\n    pass\nf = 1", "f"),
+        ("copyclosure def final f() = 1\nf = 1", "f"),
+        ("recursive def final f(n) = f(n - 1) if n else 0\nf = 1", "f"),
+        ("def x `final f` y = x\nf = 1", "f"),
+        ("@(x => x)\ndef final f() = 1\nf = 1", "f"),
+        ("def final f() = 1\nwith g() as f: pass", "f"),
+        ("def final f() = 1\nimport f", "f"),
+        ("class final C: pass\nC = 1", "C"),
+        ("class A:\n    class final C: pass\n    C = 1", "C"),
+        ("data final D(x)\nD = 1", "D"),
+        ("match data final D(int(x))\nD = 1", "D"),
+        ("union final U:\n    data A()\nU = 1", "U"),
+        ("union U:\n    data final A()\nA = 1", "A"),
+        ("type final T = int\nT = 1", "T"),
+        ("from os import final path\npath = 1", "path"),
+        # (as in --pure mode, defining a function or class with the name of a final variable reassigns it)
+        ("final x = 1\ndef x() = 1", "x"),
+        ("final x = 1\nclass x: pass", "x"),
+    ):
+        assert_raises(-> parse_with_state(final_def_code), CoconutSyntaxError, err_has=f"disallowed reassignment of final variable '{final_def_name}'")
+    #  (but, as in --pure mode, another definition of the same name can come after a final one, as with addpattern def, which
+    #  compiles as without final, and the name stays final)
+    for final_redef_code in (
+        "match def final f(0) = 1\naddpattern def f(n) = n",
+        "case def final f:\n    case(0) = 1\naddpattern def f(n) = n",
+        "def final f(x) = x\n@f.register\ndef f(x: int) = x",
+        "class final C: pass\nclass C(C): pass",
+        "type final T = int\ntype T = str",
+    ):
+        assert parse(final_redef_code, "lenient").replace("final ", "") == parse(final_redef_code.replace("final ", ""), "lenient"), final_redef_code
+    assert_raises(-> parse_with_state("match def final f(0) = 1\naddpattern def f(n) = n\nf = 1"), CoconutSyntaxError, err_has="disallowed reassignment of final variable 'f'")
+    # a loop binds its variables again on every iteration, as does anything in its body that binds a name in its scope, so binding
+    #  a final variable in one gets a warning (an error under --strict), and will be an error in v4
+    final_loop_msg = "final variable 'i' is rebound on every iteration of the for loop that binds it (which will be an error in Coconut v4; remove 'final', or use a comprehension, recursion, or a built-in like 'map', 'filter', 'reduce', 'scan', 'iterate', or 'unfold' instead of the loop, or 'consume(map(f, xs))' for side effects) (add '# NOQA' to suppress)"
+    with collect_warnings() as collected:
+        final_loop_compiled = parse("for final i in range(3):\n    print(i)", "lenient")
+    assert [warn.bare_message for warn in collected] == [final_loop_msg], collected
+    #  (pointing at just the name)
+    assert collected[0].args[1][collected[0].args[2]:collected[0].args[5]] == "i", collected[0].args
+    #  (and it still compiles as without final)
+    assert final_loop_compiled == parse("for i in range(3):\n    print(i)", "lenient")
+    for final_loop_code, final_loop_has in (
+        ("while True:\n    final y = 1\n    break", "final variable 'y' is rebound on every iteration of the while loop it's bound in (which will be an error in Coconut v4; remove 'final'"),
+        ("for x in range(3):\n    def final g() = x", "final variable 'g' is rebound on every iteration of the for loop it's bound in"),
+        ("for x in range(3):\n    if x:\n        class final C: pass", "final variable 'C' is rebound on every iteration of the for loop it's bound in"),
+        ("for x in range(3):\n    from os import final path", "final variable 'path' is rebound on every iteration of the for loop it's bound in"),
+        ("n = 3\nwhile n:\n    n -= 1\n    with open(n) as final fh: pass", "final variable 'fh' is rebound on every iteration of the while loop it's bound in"),
+        ("for [final a, b] in [[1, 2]]:\n    print(a, b)", "final variable 'a' is rebound on every iteration of the for loop that binds it"),
+    ):
+        with collect_warnings() as collected:
+            parse_with_state(final_loop_code)
+        assert len(collected) == 1 and final_loop_has in collected[0].bare_message, (final_loop_code, collected)
+    #  (but not for final variables bound in a function, class, lambda, or comprehension in the loop, which are new each time,
+    #  or in the loop's else clause, which only runs once, or with a NOQA)
+    for final_loop_ok_code in (
+        "for x in range(3):\n    def g():\n        final y = x\n        return y\n    print(g())",
+        "for x in range(3):\n    class C:\n        final y = 1\n    print(C)",
+        "for x in range(3):\n    print([y for final y in range(x)])",
+        "for x in range(3):\n    pass\nelse:\n    final y = 1",
+        "for final i in range(3):  # NOQA\n    print(i)",
+    ):
+        with collect_warnings() as collected:
+            parse_with_state(final_loop_ok_code)
+        assert not collected, (final_loop_ok_code, collected)
 
     # typing.Unpack syntax: **Type -> _coconut.typing.Unpack[Type]
     assert "_coconut.typing.Unpack[int]" in parse_with_state("def f(**kwargs: **int): pass", "block")
@@ -2368,26 +2439,27 @@ line 6''')
     assert parse("from typing import overload\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x) = x\nprint(f)\n")
     assert parse("class A:\n    @property\n    def x(self) = 1\n    @x.setter\n    def x(self, v) = None\nprint(A)\n")
     assert parse("def f(x) = x\ndef g(x):\n    def f(y) = y\n    return f(x)\nprint(f, g)\n")
-    # (but not 'def obj.method(...)', which sets an attribute rather than assigning obj)
-    assert parse("class A\nfor cls in (A,):\n    def cls.m(self) = 1\n")
+    # (but not 'def obj.method(...)', which sets an attribute rather than assigning obj, even in the body of a loop)
+    assert parse("class A\nfor cls in (A,):  # NOQA\n    def cls.m(self) = 1\n")
     # (addpattern def of an imported or assigned function defines a new one, which reassigns it, so case def is suggested)
     assert_raises(-> parse("from os.path import join\naddpattern def join(int(x)) = x\nprint(join)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'join' by 'addpattern def'", "in one 'case def join:' where it's defined, or, if that isn't your code, in a new function"))
     assert_raises(-> parse("match def g(int(x)) = x\nh = g\naddpattern def h(str(x)) = x\nprint(h)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'h' by 'addpattern def'", "in one 'case def h:' where it's defined, or in a new function with 'case def' whose last case calls 'h'; or use explicit '\\h' syntax"))
     assert parse("from os.path import join\naddpattern def \\join(int(x)) = x\nprint(join)\n")
-    # (a for loop that reuses the variable of an earlier loop, which stays bound after it, gets that explained)
+    # (a for loop that reuses the variable of an earlier loop, which stays bound after it, gets that explained, where the
+    #  loops themselves are allowed with '# NOQA', since every for loop rebinds its variable on every iteration; see below)
     assert_raises(
-        -> parse("def f(xs, ys):\n    for t in xs:\n        print(t)\n    for t in ys:\n        print(t)\n"),
+        -> parse("def f(xs, ys):\n    for t in xs:  # NOQA\n        print(t)\n    for t in ys:  # NOQA\n        print(t)\n"),
         CoconutStyleError,
         err_has=(
             "disallowed reassignment of variable 't' by a for loop (a for loop's variable stays bound after the loop, so reusing it in a later loop reassigns it, and all variable reassignment is prohibited in --pure mode; give each loop its own variable, or use a comprehension or a built-in such as 'map' or 'filter' instead; or bypass with explicit '\\t' syntax if necessary) (remove --pure",
             "(line 4)",
         ),
     )
-    assert_raises(-> parse("def f(xs):\n    for (i, t) in xs: print(i, t)\n    if xs:\n        match for [t] in xs: print(t)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' by a for loop (")
-    assert parse("def f(xs, ys):\n    for t in xs:\n        print(t)\n    for \\t in ys:\n        print(t)\n")
+    assert_raises(-> parse("def f(xs):\n    for (i, t) in xs: print(i, t)  # NOQA\n    if xs:\n        match for [t] in xs: print(t)  # NOQA\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' by a for loop (")
+    assert parse("def f(xs, ys):\n    for t in xs:  # NOQA\n        print(t)\n    for \\t in ys:\n        print(t)\n")
     #  (but not a loop inside of the loop whose variable it reuses, or anything else that reuses a loop's variable)
-    assert_raises(-> parse("def f(xs, ys):\n    for t in xs:\n        print(t)\n        for t in ys:\n            print(t)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' (all")
-    assert_raises(-> parse("def f(xs):\n    for t in xs:\n        print(t)\n    t = 1\n    return t\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' (all")
+    assert_raises(-> parse("def f(xs, ys):\n    for t in xs:  # NOQA\n        print(t)\n        for t in ys:  # NOQA\n            print(t)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' (all")
+    assert_raises(-> parse("def f(xs):\n    for t in xs:  # NOQA\n        print(t)\n    t = 1\n    return t\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' (all")
     # the patterns of the cases of one match block are alternatives, as are the patterns
     #  of one or pattern, so they can bind the same names without reassigning them
     assert parse(d"""
@@ -2469,6 +2541,82 @@ line 6''')
         "def f(x):\n    match x:\n        case (n := len) -> 1:\n            return n\n        case (n := str) -> '':\n            return n\n",
     ):
         assert_raises(-> parse(reassigning_code), CoconutStyleError, err_has="disallowed reassignment of variable 'n'")
+    setup(line_numbers=False, strict=True, pure=True, target="sys")
+    # a loop binds what its body and its target (and a while loop's condition) bind in its scope again on every iteration, which
+    #  is a reassignment in --pure mode
+    pure_loop_hint = "use a comprehension, recursion, or a built-in like 'map', 'filter', 'reduce', 'scan', 'iterate', or 'unfold' instead of the loop, or 'consume(map(f, xs))' for side effects"
+    assert_raises(-> parse("for i in range(3):\n    print(i)\n"), CoconutStyleError, err_has=f"disallowed rebinding of variable 'i' on every iteration of the for loop that binds it (all variable reassignment is prohibited in --pure mode; {pure_loop_hint}) (add '# NOQA' to suppress) (remove --pure to dismiss; remove --strict to downgrade to a warning)")
+    assert error_span("for i in range(3):\n    print(i)\n") == (1, "i")
+    assert_raises(-> parse("total = 0\nfor x in range(3):  # NOQA\n    total += x\n"), CoconutStyleError, err_has=f"disallowed rebinding of variable 'total' on every iteration of the for loop it's bound in (all variable reassignment is prohibited in --pure mode; {pure_loop_hint})")
+    assert error_span("total = 0\nfor x in range(3):  # NOQA\n    total += x\n") == (3, "total")
+    for pure_loop_code, rebound_name, rebound_where in (
+        ("n = 3\nwhile n:  # NOQA\n    n -= 1\n", "n", "the while loop it's bound in"),
+        ("for x in range(3):  # NOQA\n    y = x\n    print(y)\n", "y", "the for loop it's bound in"),
+        ("for x in range(3):  # NOQA\n    def f(z) = z\n    print(f(x))\n", "f", "the for loop it's bound in"),
+        ("for x in range(3):  # NOQA\n    class C:\n        pass\n    print(C, x)\n", "C", "the for loop it's bound in"),
+        ("for x in range(3):  # NOQA\n    import os\n    print(os, x)\n", "os", "the for loop it's bound in"),
+        ("for x in ['a']:  # NOQA\n    with open(x) as fh:\n        print(fh)\n", "fh", "the for loop it's bound in"),
+        ("for x in range(3):  # NOQA\n    try:\n        print(x)\n    except Exception as e:\n        print(e)\n", "e", "the for loop it's bound in"),
+        ("for x in [[1]]:  # NOQA\n    match [a] in x:\n        print(a)\n", "a", "the for loop it's bound in"),
+        ("for [a] in [[1]]:\n    print(a)\n", "a", "the for loop that binds it"),
+        ("operator <+>\nfor x in range(3):  # NOQA\n    def (<+>)(a, b) = a\n", "<+>", "the for loop it's bound in"),
+    ):
+        assert_raises(-> parse(pure_loop_code), CoconutStyleError, err_has=f"{'custom operator' if rebound_name == '<+>' else 'variable'} '{rebound_name}' on every iteration of {rebound_where} (all variable reassignment is prohibited in --pure mode")
+    #  (but what a function, class, lambda, or comprehension in the loop binds inside of itself is bound anew every time, as is
+    #  what an else clause binds, which only runs once, while _ is never reassigned in --pure mode, and NOQA or '\\' bypasses it)
+    for pure_loop_ok_code in (
+        "for _ in range(3):\n    print(1)\n",
+        "for x in range(3):  # NOQA\n    print([k for k in range(x)])\n",
+        "for x in range(3):  # NOQA\n    def f(y):  # NOQA\n        z = y + 1\n        return z\n    print(f(x))\n",
+        "for x in range(3):  # NOQA\n    class C:  # NOQA\n        z = 1\n    print(C.z, x)\n",
+        "for x in range(3):  # NOQA\n    pass\nelse:\n    done = True\n",
+        "for \\i in range(3):\n    print(i)\n",
+        "for i in range(3):  # NOQA\n    print(i)\n",
+    ):
+        parse(pure_loop_ok_code)
+    #  (an async for loop's target and a while loop's condition are in the loop too, but not an assignment expression in a lambda
+    #  in the loop, which binds its target when the lambda is called)
+    setup(line_numbers=False, strict=True, pure=True, target="3.8")
+    assert_raises(-> parse("async def f(xs):\n    async for q in xs:\n        print(q)\n"), CoconutStyleError, err_has="disallowed rebinding of variable 'q' on every iteration of the for loop that binds it")
+    assert_raises(-> parse("import os\nwhile (line := os.getcwd()):\n    break\n"), CoconutStyleError, err_has=f"disallowed rebinding of variable 'line' on every iteration of the while loop whose condition binds it (all variable reassignment is prohibited in --pure mode; {pure_loop_hint})")
+    parse("for x in range(3):  # NOQA\n    print((y => (w := y) + 1)(x))\n")
+    #  (while one in a comprehension binds its target in the scope around the comprehension, unlike the comprehension's own
+    #  variables, as with a pattern's in a match comprehension)
+    assert_raises(-> parse("for x in range(3):  # NOQA\n    print([(w := k) for k in range(x)])\n"), CoconutStyleError, err_has="disallowed rebinding of variable 'w' on every iteration of the for loop it's bound in")
+    parse("for x in range(3):  # NOQA\n    print([k for [k] in [[x]]])\n")
+    #  (and without --strict, they're warnings, shown once each)
+    setup(line_numbers=False, pure=True, target="sys")
+    with collect_warnings() as collected:
+        parse("for i in range(3):\n    print(i)\n")
+    assert [warn.bare_message for warn in collected] == [f"disallowed rebinding of variable 'i' on every iteration of the for loop that binds it (all variable reassignment is prohibited in --pure mode; {pure_loop_hint}) (add '# NOQA' to suppress)"], collected
+    with collect_warnings() as collected:
+        parse("for i in range(3):  # NOQA\n    print(i)\n")
+    assert not collected, collected
+    # in --pure mode, _ is the name for what goes unused, which can be bound any number of times, so it can't be read, other than
+    #  as the parameter of an implicit lambda
+    setup(line_numbers=False, strict=True, pure=True, target="sys")
+    assert_raises(-> parse("_ = 1\nprint(_)\n"), CoconutStyleError, err_has="disallowed read of '_' ('_' is the name for what goes unused, which --pure mode lets be bound any number of times, so reading it is prohibited in --pure mode; give what it's bound to a name of its own) (add '# NOQA' to suppress) (remove --pure to dismiss; remove --strict to downgrade to a warning)")
+    assert error_span("_ = 1\nprint(_)\n") == (2, "_")
+    for underscore_read_code in (
+        "def f(_) = _\n",
+        "f = (_) => _\n",
+        "f = (=> [_ for _ in range(3)])\n",
+    ):
+        assert_raises(-> parse(underscore_read_code), CoconutStyleError, err_has="disallowed read of '_'")
+    for underscore_ok_code in (
+        "f = (=> _ + 1)\n",
+        "f = (=> _.x)\n",
+        "f = (=> (y => _))\n",
+        "match [_, x] in [1, 2]:\n    print(x)\n",
+        "def f(v):\n    match v:\n        case [_]:\n            return 1\n        case _:\n            return 2\n",
+        "_ = 1\nprint(_)  # NOQA\n",
+        "_ = 1\nprint(\\_)\n",
+    ):
+        parse(underscore_ok_code)
+    setup(line_numbers=False, pure=True, target="sys")
+    with collect_warnings() as collected:
+        parse("_ = 1\nprint(_)\n")
+    assert len(collected) == 1 and "disallowed read of '_'" in collected[0].bare_message, collected
     setup(line_numbers=False, strict=True, pure=True, target="sys")
     # calling methods with the names of in-place mutating methods gets warned about in pure mode,
     #  but only warned about, even with --strict, since whether they mutate anything is only a guess

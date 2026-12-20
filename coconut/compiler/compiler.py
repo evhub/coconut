@@ -317,6 +317,7 @@ from coconut.compiler.util import (
     move_endpt_before_comments,
     handle_and_manage,
     manage,
+    manage_evaluation,
     final,
     current_alternatives,
     are_alternatives,
@@ -409,6 +410,14 @@ backward_pipe_start_regex = re.compile("<\\*{0,2}\\??\\||\u21a4")
 # the end or start of a function composition operator (.., ..>, <.., ..*>, <*?.., ..., or a unicode one like ∘ or ∘>)
 compose_op_end_regex = re.compile("(?:(?<!\\.)\\.\\.(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\\.\\.|\u2218(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\u2218)\\Z")
 compose_op_start_regex = re.compile("\\.\\.(?!\\.)|<\\*{0,2}\\??(?:\\.\\.|\u2218)|\u2218")
+
+
+def loop_part(item, manager):
+    """Manage a part of a loop with the given manager (see Compiler.loop_manage) both while it's parsed, for the handlers in
+    it that run then (greedy ones, such as those for the names of classes and of final variables), and whenever it's
+    evaluated, for the rest, without evaluating it as soon as it's parsed, which would run its handlers even when the parse
+    goes unused (as for the target of a for loop that turns out to be a match for loop's pattern)."""
+    return manage(manage_evaluation(item, manager), manager, include_in_packrat_context=False, greedy=False)
 
 
 def reserved_name_parts(found):
@@ -814,6 +823,8 @@ class Compiler(Grammar, CompilerSettings):
             "pure_vars": {},
             # (the locations in pure_vars of the names of functions and classes, and of type aliases)
             "pure_def_locs": set(),
+            # (and the locations in final_vars of those names, which, as in --pure mode, a def can follow)
+            "final_def_locs": set(),
             "all_vars": None if inner else set(),
             "parent": parent,
             "callbacks": [],
@@ -1114,6 +1125,13 @@ class Compiler(Grammar, CompilerSettings):
             # yield from compiles differently in async functions
             include_in_packrat_context=True,
         )
+
+        # handle parsing_context for the parts of loops that run on every iteration
+        cls.while_loop_cond <<= loop_part(cls.namedexpr_test, cls.method("loop_manage", kind="while", part="cond"))
+        cls.while_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="while", part="body"))
+        cls.for_loop_target <<= loop_part(cls.assignlist, cls.method("loop_manage", kind="for", part="target"))
+        cls.for_loop_match_target <<= loop_part(cls.many_match, cls.method("loop_manage", kind="for", part="target"))
+        cls.for_loop_body <<= loop_part(cls.nocolon_suite, cls.method("loop_manage", kind="for", part="body"))
 
         # handle parsing_context for type aliases
         cls.type_alias_stmt <<= handle_and_manage(
@@ -4434,8 +4452,9 @@ else:
         if line_end == -1:
             line_end = len(original)
         indentation = indentation_of(original[line_start:line_end])
+        # (including 'def final f', which a def of the same name can follow, as in --pure mode)
         def_re = compile_regex(
-            r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def[ \t]+" + re.escape(name) + r"[ \t]*[(\[:]",
+            r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:final[ \t]+)?" + re.escape(name) + r"[ \t]*[(\[:]",
         )
         for prev_start, prev_line in previous_lines(original, loc):
             prev_indentation = indentation_of(prev_line)
@@ -12927,6 +12946,96 @@ else:
             yield
 
     @contextmanager
+    def loop_manage(self, original, loc, item, kind, part):
+        """Manage a part of a loop that runs on every iteration: the target of a for loop (part="target"), the condition
+        of a while loop (part="cond"), or the body of either (part="body"), where whatever binds a name in the loop's own
+        scope rebinds it on every iteration (see binding_loop)."""
+        with self.add_to_parsing_context({
+            "loop": {
+                "kind": kind,
+                "part": part,
+                "scope": self.current_parsing_context("scope"),
+                # (how many function, class, lambda, and comprehension bodies were around the loop)
+                "expr_scope_depth": len(self.parsing_context["expr_scope"]),
+            },
+        }):
+            yield
+
+    def root_scope(self, scope):
+        """Get the outermost scope around the given scope (that of the module, or of an inner environment)."""
+        while scope["parent"] is not None:
+            scope = scope["parent"]
+        return scope
+
+    def is_implicit_lambda_param(self, original, expr_setnames_context):
+        """Whether a '_' that's read here, in the given expr_setnames context (see has_expr_setname_manage), is the
+        parameter of an implicit lambda, as in '=> _ + 1', rather than a '_' bound by a lambda or comprehension around it
+        or outside of any of them."""
+        context = expr_setnames_context
+        while context is not None:
+            if wildcard in context["new_names"]:
+                return False
+            if not context["outside"] and self.implicit_lambda_start_regex.match(original, context["loc"]):
+                return True
+            context = context["parent"]
+        return False
+
+    loop_alternatives_hint = (
+        "use a comprehension, recursion, or a built-in like 'map', 'filter', 'reduce', 'scan', 'iterate', or 'unfold'"
+        + " instead of the loop, or 'consume(map(f, xs))' for side effects"
+    )
+
+    def loop_binding_warning(self, name, is_final, loop_context, original, loc, endpoint, raise_err_func, root_scope):
+        """Warn about the name at loc, which is final or else being checked by --pure mode, being bound on every iteration
+        of the loop of loop_context (see binding_loop), or, in strict mode, get an error for name_handle to return.
+
+        Returns (whether the binding is reported, the error or None)."""
+        if self.has_noqa_comment(original, loc):
+            return False, None
+        if name in self.operators:
+            what = "custom operator '{op}'".format(op=self.unmangle_custom_ops(name))
+        else:
+            what = "variable '{name}'".format(name=name)
+        loop = "the {kind} loop {binding}".format(
+            kind=loop_context["kind"],
+            binding={
+                "target": "that binds it",
+                "cond": "whose condition binds it",
+                "body": "it's bound in",
+            }[loop_context["part"]],
+        )
+        if is_final:
+            msg = "final {what} is rebound on every iteration of {loop} (which will be an error in Coconut v4; remove 'final', or {hint})"
+        else:
+            msg = "disallowed rebinding of {what} on every iteration of {loop} (all variable reassignment is prohibited in --pure mode; {hint})"
+        msg = msg.format(what=what, loop=loop, hint=self.loop_alternatives_hint)
+        kwargs = dict(noqa_able=True, pure_err=not is_final, endpoint=endpoint)
+        # (handlers can also run for parses that don't get used, as greedy ones, such as those for the names of classes and
+        #  of final variables, do, and as any handler can inside of a greedy one, such as the one for a lambda that a
+        #  parenthesized assignment expression gets parsed as first, so, without errors to wrap, the warnings wait until
+        #  everything has been parsed, which also shows each one only once)
+        if not self.strict:
+            root_scope["callbacks"].append(partial(self.strict_err_or_warn, msg, original, loc, ln=self.outer_ln, **kwargs))
+            return True, None
+        return True, self.strict_err_or_warn(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
+
+    def binding_loop(self, var_scope, is_namedexpr_target):
+        """Get the context (see loop_manage) of the innermost loop that a name being bound in var_scope here is bound on every
+        iteration of, or None: the loop has to be in var_scope itself, rather than around a function or class (with its own
+        scope) that the name is bound in, nor around an expression lambda that the name is bound in (as an assignment
+        expression's target can be), which binds it anew every time it's called, as does a comprehension the names that it
+        binds itself (such as those of a pattern in a match comprehension), though not the target of an assignment expression
+        in it, which is bound in the scope around it."""
+        expr_scopes = self.parsing_context["expr_scope"]
+        for loop_context in reversed(self.parsing_context["loop"]):
+            if loop_context["scope"] is var_scope:
+                inner_expr_scopes = expr_scopes[loop_context["expr_scope_depth"]:]
+                if "lambda" in inner_expr_scopes or "comprehension" in inner_expr_scopes and not is_namedexpr_target:
+                    return None
+                return loop_context
+        return None
+
+    @contextmanager
     def class_manage(self, original, loc, item):
         """Manage the class parsing context."""
         cls_stack = self.parsing_context["class"]
@@ -13192,6 +13301,15 @@ else:
             always_wrap=is_greedy,
         )
 
+        # where the name starts and ends in the source (the loc of a name declared final with 'final <name>' is
+        #  that of its 'final')
+        name_start = loc
+        if not original.startswith(("\\" if escaped else "") + name, loc):
+            final_kwd_match = self.final_kwd_regex.match(original, loc)
+            if final_kwd_match:
+                name_start = final_kwd_match.end()
+        name_end = name_start + len(name) + (1 if escaped else 0)
+
         if not escaped:
             typevar_info = self.current_parsing_context("typevars")
             if typevar_info is not None:
@@ -13290,6 +13408,7 @@ else:
 
         # final variable checking (setting final_vars happens at the end)
         final_vars = var_scope["final_vars"]
+        final_def_locs = var_scope["final_def_locs"]
         if (
             assign
             and not escaped
@@ -13297,6 +13416,10 @@ else:
             and not expr_setname
             and name in final_vars
             and final_vars[name] != loc  # allow reassign in same loc (speculative parsing duplicate)
+            # (as in --pure mode, which makes every name final, a def of a name that a final def bound first isn't a
+            #  reassignment here, since it usually adds a pattern with 'addpattern def', or adds to an '@overload' or a
+            #  property's '.setter'; see the pure variable checking below)
+            and not (outer_setname and final_vars[name] in final_def_locs)
         ):
             return local_raise_or_wrap_error(
                 CoconutSyntaxError,
@@ -13315,6 +13438,31 @@ else:
             #  and only if it's a new assignment (to avoid duplicate warnings)
             or (is_new and not is_greedy and USE_COMPUTATION_GRAPH)
         )
+
+        # a name bound on every iteration of a loop is rebound each time, which, for a final name, will be an error in
+        #  Coconut v4, and which --pure mode disallows (other than for _, which is never reassigned in --pure mode)
+        loop_reported = False
+        loop_context = self.binding_loop(var_scope, self.namedexpr_op_regex.match(original, name_end)) if (
+            assign
+            and not escaped
+            and not expr_setname
+            and (is_final or self.pure and name != wildcard)
+            # (deleting a name, as in 'del x', doesn't bind it)
+            and not self.del_target_prefix_regex.search(original, original.rfind("\n", 0, loc) + 1, loc)
+        ) else None
+        if loop_context is not None:
+            loop_reported, err = self.loop_binding_warning(
+                name,
+                is_final,
+                loop_context,
+                original,
+                name_start,
+                name_end,
+                raise_err_func=local_raise_or_wrap_error,
+                root_scope=self.root_scope(var_scope),
+            )
+            if err is not None:
+                return err
 
         # pure variable checking (setting pure_vars happens at the end)
         if self.pure:
@@ -13339,6 +13487,8 @@ else:
                 and not escaped
                 and not expr_setname
                 and safe_to_show_warnings
+                # (a binding that's been reported for rebinding the name on every iteration of a loop gets just that)
+                and not loop_reported
             ) else ()
             if reassigned_locs:
                 is_addpattern_def = outer_setname and self.addpattern_def_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc])
@@ -13482,9 +13632,35 @@ else:
             in_stmt_lambda = any(func_context["is_stmt_lambda"] for func_context in self.parsing_context["func"])
             parent_scope["callbacks"].append(partial(self.check_undefined_name, original, loc, name, scope, expr_setnames_context, self.outer_ln, in_stmt_lambda))
 
+        # in --pure mode, _ is never reassigned however many times it's bound, as a name for what goes unused, so reading it
+        #  could get any of the values that it's been bound to (other than in an implicit lambda, as in '=> _ + 1', where _ is
+        #  the lambda's parameter, which is bound anew every time the lambda is called)
+        if (
+            self.pure
+            and not assign
+            and not escaped
+            and name == wildcard
+            and safe_to_show_warnings
+            and not self.is_implicit_lambda_param(original, expr_setnames_context)
+        ):
+            err = self.pure_error(
+                "disallowed read of '_' ('_' is the name for what goes unused, which --pure mode lets be bound any number of times, so reading it is prohibited in --pure mode; give what it's bound to a name of its own)",
+                original,
+                loc,
+                noqa_able=True,
+                raise_err_func=local_raise_or_wrap_error,
+                endpoint=name_end,
+            )
+            if err is not None:
+                return err
+
         # only mark as final after all checks pass
         if is_final:
             final_vars[name] = loc
+            # (the name of a function or class, or of a type alias, rather than the first name of a dotted function name, as in
+            #  'def final obj.method(...)')
+            if outer_setname and not self.dotted_name_rest_regex.match(original, name_end):
+                final_def_locs.add(loc)
         if (
             self.pure
             and assign
@@ -13917,8 +14093,9 @@ else:
         if prev_stmt is None:
             return
         prev_start, prev_line = prev_stmt
+        # (including 'def final f', which a def of the same name can follow, as in --pure mode)
         prev_match = re.match(
-            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def" + name_regex + r"[ \t]*([(\[].*)",
+            r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def(?:[ \t]+final)?" + name_regex + r"[ \t]*([(\[].*)",
             strip_comment(strip_line(prev_line)),
             re.U,
         )

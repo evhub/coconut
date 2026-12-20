@@ -1578,6 +1578,14 @@ def test_docs():
     assert docs.keyword_entry("union Shape:", 0, 5) == "union"
     assert docs.keyword_entry("    with:  # shared", 4, 8) == "union"
     assert docs.keyword_entry("union = {1} | {2}", 0, 5) is None
+    # (the name a definition declared final defines, as in 'def final f', is the one after 'final')
+    from coconut.lsp.symbols import scan_symbols, KIND_FUNCTION, KIND_CLASS, KIND_STRUCT
+    assert [sym[:2] for sym in scan_symbols("def final f(x) = x\nmatch def final g(int(x)) = x\nclass final C: pass\ndata final D(x)\n")] == [
+        ("f", KIND_FUNCTION),
+        ("g", KIND_FUNCTION),
+        ("C", KIND_CLASS),
+        ("D", KIND_STRUCT),
+    ]
     assert docs.lookup("union")["url"].endswith("#union")
     assert docs.search("pattern matching")
 

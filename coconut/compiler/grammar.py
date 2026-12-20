@@ -3049,16 +3049,24 @@ class Grammar(object):
             - ZeroOrMore(addspace(keyword("elif") - condense(namedexpr_test - suite)))
             - Optional(else_stmt)
         )
-        while_stmt = addspace(keyword("while") - condense(namedexpr_test - suite - Optional(else_stmt)))
+        # (the parts of a loop that run on every iteration, which rebind whatever names they bind in the loop's scope; see
+        #  Compiler.loop_manage)
+        while_loop_cond = Forward()
+        while_loop_body = Forward()
+        for_loop_target = Forward()
+        for_loop_match_target = Forward()
+        for_loop_body = Forward()
 
-        for_stmt = addspace(keyword("for") + assignlist + keyword("in") - condense(new_testlist_star_expr - suite - Optional(else_stmt)))
+        while_stmt = addspace(keyword("while") - condense(while_loop_cond - (colon + while_loop_body) - Optional(else_stmt)))
 
-        suite_with_else_tokens = colon.suppress() + condense(nocolon_suite + Optional(else_stmt))
+        for_stmt = addspace(keyword("for") + for_loop_target + keyword("in") - condense(new_testlist_star_expr - (colon + for_loop_body) - Optional(else_stmt)))
+
+        suite_with_else_tokens = colon.suppress() + condense(for_loop_body + Optional(else_stmt))
 
         base_match_for_stmt = Forward()
         base_match_for_stmt_ref = (
             keyword("for").suppress()
-            + many_match
+            + for_loop_match_target
             + keyword("in").suppress()
             - new_testlist_star_expr
             - suite_with_else_tokens
@@ -3573,7 +3581,7 @@ class Grammar(object):
         async_with_for_stmt_ref = (
             labeled_group(
                 (keyword("async") + keyword("with") + keyword("for")).suppress()
-                + assignlist + keyword("in").suppress()
+                + for_loop_target + keyword("in").suppress()
                 - test
                 - suite_with_else_tokens,
                 "normal",
@@ -3583,7 +3591,7 @@ class Grammar(object):
                     keyword("match"),
                     required=(keyword("async"), keyword("with")),
                 ) + keyword("for")).suppress()
-                + many_match + keyword("in").suppress()
+                + for_loop_match_target + keyword("in").suppress()
                 - test
                 - suite_with_else_tokens,
                 "match",
@@ -4164,6 +4172,10 @@ class Grammar(object):
         )
         # (what comes after the first name of a dotted name, as in 'def obj.method(...)')
         dotted_name_rest_regex = compile_regex(r"[ \t]*\.")
+        # (the 'final' before a name declared final, as in 'final x = 1', up to the name)
+        final_kwd_regex = compile_regex(r"final[ \t]+")
+        # (the start of an implicit lambda, as in '=> _ + 1')
+        implicit_lambda_start_regex = compile_regex(r"[ \t]*(?:[=-]>|[\u21d2\u2192])")
         # (the clauses of a statement that can make other clauses of it not run)
         branch_clause_regex = compile_regex(r"(if|elif|else|try|except|case)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')

@@ -494,6 +494,7 @@ The style issues which will cause `--strict` to throw an error are:
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/))
 - [`case data`](#case-data-deprecated), which will be removed in Coconut v4 (use [`union`](#union) instead, which `coconut --format` rewrites it to)
 - a `:` after a case's pattern in a [`match` expression](#match-expressions) (`case <pattern>: <result>`) and an `else` inside one, [which will be removed in Coconut v4](#old-match-expression-syntax-deprecated) (use `case <pattern> = <result>` and a final `case _ = <result>` instead, which `coconut --format` rewrites them to)
+- binding a [`final`](#final) variable in a loop, as in `for final i in items` or a `final y = ...` in the body of a `for` or `while` loop, which rebinds it on every iteration ([which will be an error in Coconut v4](#loops); bind it outside of the loop, or use a comprehension, recursion, or a built-in like `map`, `reduce`, `scan`, `iterate`, or `unfold` instead of the loop)
 
 Note that many of the above style issues will still show a warning if `--strict` is not present.
 
@@ -505,6 +506,8 @@ If the `--pure` flag is enabled, Coconut will enforce functional programming nor
 
 The following are disallowed in `--pure` mode:
 - variable reassignment (all variables are implicitly [`final`](#final)), including defining a function or class with the name of a variable or import, or assigning to the name of a function or class (though a `def` can follow a `def` of the same name, as with [`addpattern def`](#addpattern-functions) and `@overload`), where the patterns of the different `case`s of one [`match`](#match) block (or of one [`match` expression](#match-expressions)), and the different patterns of one `|`/`or` pattern, can bind the same names, since only one of them ends up binding them (assigning to such a name anywhere else, including in the body of a `case`, is still a reassignment)
+- binding a name in a loop, which rebinds it on every iteration: the variables of a `for` loop (including `async for` and [`match for`](#match-for)), and any name bound in the body of a `for` or `while` loop or in a `while` loop's condition (by an assignment, augmented assignment, or assignment expression, a `def`, `class`, or `data` statement, an import, `with ... as`, `except ... as`, pattern-matching, etc.), in the loop's own scope, rather than in a function, class, or lambda defined in the loop (though the name of a function or class defined in the loop is bound in the loop's scope) or as a comprehension's variable (use a comprehension, recursion, or a built-in like `map`, `filter`, [`reduce`](#reduce), [`scan`](#scan), [`iterate`](#iterate), or [`unfold`](#unfold) instead, or [`consume(map(f, xs))`](#consume) for side effects)
+- reading `_`, which, as the name for what goes unused, can be bound any number of times (`_` is exempt from the checks above), other than as the parameter of an [implicit lambda](#implicit-lambdas) (as in `=> _ + 1`), which is bound anew every time the lambda is called (patterns like `case _:` or `[_, x]` don't read `_`, so they're fine; to use a value, give it a name of its own)
 - `global` and `nonlocal` statements
 - mutating attributes or items, e.g. `obj.attr = x`, `xs[i] = x`, `xs[i] += x`, or `del d[k]` (except for initializing attributes of `self`/`cls` in constructors such as `__init__`, `__new__`, and `__post_init__`)
 - mutable default arguments, e.g. `def f(xs=[])`
@@ -513,7 +516,7 @@ The following are disallowed in `--pure` mode:
 
 Additionally, in `--pure` mode, every multi-case `match` block (including every [`match` expression](#match-expressions)) and every [`case def`](#case-functions) must be total: Coconut generates [exhaustiveness checks](#exhaustiveness-checking) that make it a type error for any value to get through a `match` block (or to match a `case def`'s `type(...)` signature) without being handled by one of its cases. Note that cases with guards (`if <cond>`) never count as handling anything, so a match whose cases all have guards needs a final unguarded case (like Haskell's `otherwise`). Since these are type errors, they're only reported when the code is type-checked (e.g. with `--mypy` or `--pyright`), and since they're only seen by type checkers, they never change what the code does. One-line `match <pattern> in <value>:` statements and destructuring assignments are exempt, since they're partial by design.
 
-Instead of mutating objects, `--pure` code should build new ones: use [data types](#data) and [update sections](#update-sections) (e.g. `obj |> (.attr = x)` instead of `obj.attr = x`) instead of mutable classes, and comprehensions, [pipelines](#pipes), and [`fmap`](#fmap) instead of loops that mutate.
+Instead of mutating objects, `--pure` code should build new ones: use [data types](#data) and [update sections](#update-sections) (e.g. `obj |> (.attr = x)` instead of `obj.attr = x`) instead of mutable classes, and comprehensions, [pipelines](#pipes), [`fmap`](#fmap), and recursion instead of loops.
 
 #### Project Configuration
 
@@ -2444,10 +2447,34 @@ Coconut supports `final` declarations to mark variables as constant, preventing 
 final x = 1
 final x: int = 1
 def f(final x): ...
-for final i in items: ...
+from math import final pi
 ```
 
-Once a variable is declared `final`, it cannot be reassigned within that scope. Attempting to reassign a final variable will result in a compile-time error.
+Once a variable is declared `final`, it cannot be reassigned within that scope. Attempting to reassign a final variable will result in a compile-time error. In [`--pure`](#pure-mode) mode, all variables are implicitly `final`.
+
+`final` is only a compile-time check: `final x = 1` compiles to just `x = 1`.
+
+#### Definitions
+
+`final` also works on the names of definitions, where it goes right before the name:
+```coconut
+def final f(x) = x + 1
+match def final g(int(x)) = x
+class final C: ...
+data final Point(x, y)
+union final Shape:
+    data Circle(r)
+    data Square(side)
+type final IntOrStr = int | str
+```
+
+Since [`--pure`](#pure-mode) makes every name final, a final definition follows the same rules as a definition in `--pure` mode: another definition of the same name (a `def`, `class`, or `type`) can come after it, as with [`addpattern def`](#addpattern-functions) (which adds a pattern to the function), `@overload`, or a property's `.setter`; anything else that binds the name again is a reassignment, as is defining a function or class with the name of a final variable.
+
+Note that `class final C` only keeps the name of the class from being reassigned, and is checked only at compile time: unlike [`typing.final`](https://docs.python.org/3/library/typing.html#typing.final), it doesn't mean that the class can't be subclassed (nor, on a method, that it can't be overridden). For that, use the `@typing.final` decorator, which type checkers enforce.
+
+#### Loops
+
+A `for` loop binds its variables again on every iteration, as does anything that binds a name in the body of a `for` or `while` loop (in the loop's own scope), so binding a final variable in a loop, as in `for final i in items: ...` or a `final y = ...` (or `def final g(...)`) in a loop's body, rebinds it every time. Coconut warns about these (an error with [`--strict`](#strict-mode)), and they will be an error in Coconut v4. Instead, bind the variable outside of the loop, or replace the loop with a comprehension, recursion, or a built-in like `map`, [`reduce`](#reduce), [`scan`](#scan), [`iterate`](#iterate), or [`unfold`](#unfold) (or [`consume(map(f, xs))`](#consume) for side effects). The variables of comprehensions, and what functions, classes, or lambdas defined in a loop bind inside of themselves, are new bindings every time, so they're fine.
 
 #### Shadowing
 

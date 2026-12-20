@@ -444,7 +444,7 @@
   },
   "final": {
     "category": "Keywords",
-    "description": "Coconut supports `final` declarations to mark variables as constant, preventing reassignment within the same scope. `final` is supported anywhere a variable can be declared, such as:\n```coconut\nfinal x = 1\nfinal x: int = 1\ndef f(final x): ...\nfor final i in items: ...\n```\n\nOnce a variable is declared `final`, it cannot be reassigned within that scope. Attempting to reassign a final variable will result in a compile-time error.",
+    "description": "Coconut supports `final` declarations to mark variables as constant, preventing reassignment within the same scope. `final` is supported anywhere a variable can be declared, such as:\n```coconut\nfinal x = 1\nfinal x: int = 1\ndef f(final x): ...\nfrom math import final pi\n```\n\nOnce a variable is declared `final`, it cannot be reassigned within that scope. Attempting to reassign a final variable will result in a compile-time error. In [`--pure`](https://coconut.readthedocs.io/en/latest/DOCS.html#pure-mode) mode, all variables are implicitly `final`.\n\n`final` is only a compile-time check: `final x = 1` compiles to just `x = 1`.",
     "title": "final",
     "url": "https://coconut.readthedocs.io/en/latest/DOCS.html#final"
   },
