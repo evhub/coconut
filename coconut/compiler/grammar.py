@@ -2373,7 +2373,13 @@ class Grammar(object):
         comparison_ref = tokenlist(expr, op_may_follow + comp_op, suppress=False, allow_trailing=False)
         # x [not] matches <pattern> has the same precedence as x [not] in y, but doesn't chain
         matches_test = Forward()
-        matches_test_ref = expr + addspace(Optional(keyword("not")) + keyword("matches")) - matches_pattern
+        matches_test_ref = (
+            expr
+            # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
+            + FollowedBy(regex_item(r":|(?:not|matches)\b"))
+            + addspace(Optional(keyword("not")) + keyword("matches"))
+            - matches_pattern
+        )
         not_test = Forward()
         not_test_ref = ZeroOrMore(keyword("not")) + (matches_test | comparison)
         # we condense "and" and "or" into one, since Python handles the precedence, not Coconut
