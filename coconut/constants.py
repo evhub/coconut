@@ -161,6 +161,11 @@ use_line_by_line_parser = False
 
 # 0 for always disabled; float("inf") for always enabled
 #  (this determines when compiler.util.enable_incremental_parsing() is used)
+# incremental parsing makes the first parse about twice as slow (it doesn't memoize successes) and takes several times
+#  the memory (for the cache of every failure), which for a large file outweighs what it saves later: for a 100 KB file,
+#  the first compile with the parsing cache took 6.6s rather than 3.4s, with a peak RSS of 279 MB rather than 50 MB and
+#  a 5.4 MB cache file, while recompiling it after an edit was only 10-25% faster (2.5-3.3s), and an 85 KB file's first
+#  compile took 16.6s rather than 8.9s, with a peak RSS of 602 MB
 disable_incremental_for_len = 20480
 
 # note that _parseIncremental produces much smaller caches
