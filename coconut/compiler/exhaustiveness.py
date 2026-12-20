@@ -26,11 +26,15 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import re
+import itertools
+
 from coconut.constants import (
     openindent,
     closeindent,
     strwrapper,
     self_match_types,
+    wildcard,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -39,6 +43,9 @@ from coconut.constants import (
 
 # the largest number of branches we'll generate for a single exhaustiveness check
 max_exhaustiveness_branches = 128
+
+# the largest number of ways of calling a case def (see case_def_exhaustiveness_tree) that we'll check for a single type signature
+max_case_def_call_shapes = 32
 
 # full mode: anything left over is an error (for --pure and assert_never)
 total_check_func = "_coconut.match_must_be_total"
@@ -160,6 +167,48 @@ def pattern_coverage(tokens, data_type_names):
         )
     # sequence, mapping, string, view, search, etc. patterns can't be expressed to type checkers
     raise Unanalyzable()
+
+
+def combine_names(name_lists):
+    """Combine the lists of names bound by patterns that all match, or return None if one is None or they share a name."""
+    names = []
+    for name_list in name_lists:
+        if name_list is None:
+            return None
+        for name in name_list:
+            if name in names:
+                return None
+            names.append(name)
+    return names
+
+
+def pattern_names(tokens):
+    """Get the names that the given pattern tokens bind, or None if they bind some name more than once, which makes the
+    pattern check that the values it binds to that name are equal, as a guard would. Only looks inside the patterns that
+    pattern_coverage understands (the names bound by any others don't matter, since their coverage can't be analyzed)."""
+    if "var" in tokens:
+        setvar, = tokens
+        return [] if setvar == wildcard else [setvar]
+    if "paren" in tokens or "isinstance_is" in tokens:
+        return pattern_names(tokens[0])
+    if "as" in tokens:
+        return combine_names([pattern_names(tokens[0])] + [[] if name == wildcard else [name] for name in tokens[1:]])
+    if "and" in tokens:
+        return combine_names([pattern_names(match) for match in tokens])
+    if "or" in tokens:
+        # (each alternative binds its own names)
+        names = []
+        for match in tokens:
+            alt_names = pattern_names(match)
+            if alt_names is None:
+                return None
+            names += [name for name in alt_names if name not in names]
+        return names
+    if "data" in tokens or "class" in tokens or "data_or_class" in tokens:
+        cls_name, matches = tokens
+        # (the pattern is the last of the tokens of each argument that split_class_args accepts)
+        return combine_names([pattern_names(match_arg[-1]) for match_arg in matches])
+    return []
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -326,7 +375,10 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, ge
         for patterns in case_patterns:
             if patterns is None:
                 continue
-            rows.append(tuple(pattern_coverage(pattern, data_type_names) for pattern in patterns))
+            row = tuple(pattern_coverage(pattern, data_type_names) for pattern in patterns)
+            # (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
+            if combine_names([pattern_names(pattern) for pattern in patterns]) is not None:
+                rows.append(row)
         builder = TreeBuilder(total_check_func if total else union_check_func, data_type_names, get_temp_var, ln_marker, unmatched)
         # trivially exhaustive matches don't need checking (though where no case
         #  matched, type checkers still need to be told that that can't happen)
@@ -352,3 +404,193 @@ def exhaustiveness_check(subject_exprs, case_patterns, total, data_type_names, g
     if unmatched_check_var is not None:
         out = "if " + unmatched_check_var + " is False:" + ln_marker + "\n" + openindent + out + closeindent
     return out
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CASE DEFS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_kwd_names, data_type_names):
+    """Get what the patterns of the given case of a case def look at in a call that passes num_args positional arguments,
+    the keyword arguments named in kwd_args, and, if extras, other keyword arguments that only a **kwargs parameter takes
+    (see case_def_exhaustiveness_tree): a dict from the index of each argument that a pattern looks at (the first
+    num_pos_subjects positional arguments, then those in kwd_args) to that pattern, or None if the case never matches such
+    a call. Raises Unanalyzable if that can't be expressed to a type checker.
+
+    This binds the arguments the same way that Matcher.match_function does at runtime."""
+    pos_params, star_match, kwd_params, dubstar_match = case
+    all_matches = [match for match, _, _ in pos_params + kwd_params] + [match for match in (star_match, dubstar_match) if match is not None]
+    # (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
+    if combine_names([pattern_names(match) for match in all_matches]) is None:
+        return None
+    # (a positional pattern without a default that can't be passed by keyword, and every one before it, is required)
+    req_len = max([i + 1 for i, (_, has_default, names) in enumerate(pos_params) if not has_default and not names] or [0])
+    if num_args < req_len or (star_match is None and num_args > len(pos_params)) or (extras and dubstar_match is None):
+        return None
+
+    def kwd_index(name):
+        """The index of the argument passed as the keyword argument name."""
+        return num_pos_subjects + kwd_args.index(name)
+
+    def check_default(match):
+        """Check a pattern that gets its default, which we can only analyze if it matches anything."""
+        if not is_any(pattern_coverage(match, data_type_names)):
+            raise Unanalyzable()
+
+    arg_patterns = {}
+    used_kwds = []
+    for i, (match, has_default, names) in enumerate(pos_params):
+        passed = [name for name in names if name in kwd_args]
+        if i < req_len:
+            # (which has to be passed positionally)
+            if passed:
+                return None
+            arg_patterns[i] = match
+        else:
+            # (which has to be passed exactly once, or at most once if it has a default)
+            num_given = (1 if num_args > i else 0) + len(passed)
+            if num_given > 1 or num_given == 0 and not has_default:
+                return None
+            if num_args > i:
+                arg_patterns[i] = match
+            elif passed:
+                arg_patterns[kwd_index(passed[0])] = match
+                used_kwds.append(passed[0])
+            else:
+                check_default(match)
+    # (which matches the positional arguments after those of the positional patterns, if any)
+    if star_match is not None:
+        check_default(star_match)
+    for match, has_default, names in kwd_params:
+        # (which takes the first of its names that's passed)
+        passed = [name for name in names if name in kwd_args]
+        if passed:
+            arg_patterns[kwd_index(passed[0])] = match
+            used_kwds.append(passed[0])
+        elif not has_default:
+            return None
+        else:
+            check_default(match)
+    # (which matches the keyword arguments that no other pattern took, if any)
+    if dubstar_match is None:
+        if any(name not in used_kwds for name in kwd_args):
+            return None
+    else:
+        check_default(dubstar_match)
+    # (an extra keyword argument can't have the name of a parameter of the signature that can be passed by keyword,
+    #  but it could have any other name, which a pattern could take)
+    if extras and any(name not in sig_kwd_names for _, _, names in pos_params + kwd_params for name in names):
+        raise Unanalyzable()
+    return arg_patterns
+
+
+def case_def_exhaustiveness_tree(signature, cases, total, data_type_names, get_temp_var, ln_marker=""):
+    """Get the code checking that the cases of a case def handle every call that the given type signature of it allows
+    (just the union variants in them, unless total), or None if no check is needed or none can be done.
+
+    signature is (pos_params, star_param, kwd_params, dubstar_param), where pos_params is a list of (name, optional,
+    pos_only) for its positional parameters, kwd_params is a list of (name, optional) for its keyword-only parameters,
+    and star_param and dubstar_param are the names of its *args and **kwargs parameters, if any. cases has, for each
+    case, None if it handles nothing (e.g. one with a guard), or (pos_params, star_match, kwd_params, dubstar_match),
+    where pos_params and kwd_params are lists of (match, has_default, names) for its positional and keyword-only
+    patterns, names being the names it can be passed by as a keyword argument, and star_match and dubstar_match are its
+    *args and **kwargs patterns, if any.
+
+    Each way of calling it (passing some number of positional arguments, some set of its optional keyword-only
+    parameters, and, if it has **kwargs, other keyword arguments or not) is checked separately, against the cases
+    that match such calls, since a case only handles the calls that pass the arguments that it takes (or that it has
+    defaults for). Arguments for positional parameters are assumed to be passed positionally. Any way of calling it
+    for which some case that might match it can't be analyzed isn't checked."""
+    sig_pos_params, sig_star_param, sig_kwd_params, sig_dubstar_param = signature
+    num_sig_pos = len(sig_pos_params)
+    cases = [case for case in cases if case is not None]
+    min_args = len([name for name, optional, _ in sig_pos_params if not optional])
+    if sig_star_param is None:
+        num_pos_subjects_max = num_sig_pos
+        arg_nums = range(min_args, num_pos_subjects_max + 1)
+    else:
+        # (any positional arguments after the last one that a case's positional patterns could look at only go to *args
+        #  patterns, so all calls with more positional arguments than that are checked as one)
+        num_pos_subjects_max = max([num_sig_pos] + [len(case[0]) for case in cases])
+        arg_nums = range(min_args, num_pos_subjects_max + 2)
+    # (for each keyword-only parameter, the keyword arguments for it that a call can pass)
+    kwd_args_options = [[(), (name,)] if optional else [(name,)] for name, optional in sig_kwd_params]
+    extras_options = [False] if sig_dubstar_param is None else [False, True]
+    num_shapes = len(arg_nums) * len(extras_options)
+    for options in kwd_args_options:
+        num_shapes *= len(options)
+    if num_shapes > max_case_def_call_shapes:
+        return None
+    sig_kwd_names = [name for name, _, pos_only in sig_pos_params if not pos_only] + [name for name, _ in sig_kwd_params]
+
+    checked = []
+    trees = []
+    for num_args in arg_nums:
+        for kwd_args_parts in itertools.product(*kwd_args_options):
+            kwd_args = tuple(name for part in kwd_args_parts for name in part)
+            for extras in extras_options:
+                num_pos_subjects = min(num_args, num_pos_subjects_max)
+                subjects = [("arg", i) for i in range(num_pos_subjects)] + [("kwd", name) for name in kwd_args]
+                try:
+                    rows = []
+                    for case in cases:
+                        arg_patterns = bind_case_def_case(case, num_args, kwd_args, extras, num_pos_subjects, sig_kwd_names, data_type_names)
+                        if arg_patterns is not None:
+                            rows.append(tuple(
+                                pattern_coverage(arg_patterns[j], data_type_names) if j in arg_patterns else ANY
+                                for j in range(len(subjects))
+                            ))
+                except Unanalyzable:
+                    continue
+                if any(all(is_any(cov) for cov in row) for row in rows):
+                    continue
+                if rows:
+                    # (only the arguments that some pattern looks at matter)
+                    cols = [j for j in range(len(subjects)) if any(not is_any(row[j]) for row in rows)]
+                    checked_subjects = [subjects[j] for j in cols]
+                    key = (tuple(checked_subjects), tuple(tuple(row[j] for j in cols) for row in rows))
+                elif total:
+                    checked_subjects = subjects[:1]
+                    key = (tuple(checked_subjects), ())
+                else:
+                    # (when no case matches such calls, that's only an error in union mode if some argument could be a
+                    #  union variant, which each argument is checked for, except that every element of *args is the same)
+                    checked_subjects = [subject for subject in subjects if subject[0] == "kwd" or subject[1] <= num_sig_pos]
+                    if not checked_subjects:
+                        continue
+                    key = (tuple(checked_subjects), ())
+                if key in checked:
+                    continue
+                checked.append(key)
+
+                setup = []
+                exprs = []
+                for kind, ref in subjects:
+                    if kind == "kwd":
+                        exprs.append(ref)
+                    elif ref < num_sig_pos:
+                        exprs.append(sig_pos_params[ref][0])
+                    else:
+                        # (an element of *args, which, unlike indexing it, works for a TypeVarTuple too)
+                        arg_var = get_temp_var("exhaustiveness_arg")
+                        setup.append((arg_var, arg_var + " = _coconut.next(_coconut.iter(" + sig_star_param + "))"))
+                        exprs.append(arg_var)
+                builder = TreeBuilder(total_check_func if total else union_check_func, data_type_names, get_temp_var, ln_marker)
+                try:
+                    if rows:
+                        tree = builder.build(tuple(exprs), rows)
+                    elif not checked_subjects:
+                        # (a call with no arguments, which no case handles)
+                        tree = builder.check("()")
+                    else:
+                        tree = "".join(builder.check(exprs[subjects.index(subject)]) for subject in checked_subjects)
+                except Unanalyzable:
+                    continue
+                trees.append("".join(
+                    builder.line(arg_def) for arg_var, arg_def in setup
+                    if re.search(r"\b" + re.escape(arg_var) + r"\b", tree)
+                ) + tree)
+    if not trees:
+        return None
+    return "".join(trees)

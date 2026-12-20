@@ -526,6 +526,14 @@ def tree_complete(t: Tree) -> None:
         case Node(Node(_, _), _):
             pass
 
+# (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
+def tree_same_missing(t: Tree) -> None:
+    match t:  # ERR
+        case Leaf(_):
+            pass
+        case Node(x, x):
+            pass
+
 # (a nested union's pattern handles all of its variants)
 def expr_missing(e: Expr) -> None:
     match e:  # ERR
@@ -611,6 +619,10 @@ case def int_missing:  # PURE
     type(x: int) -> int
     type(x: str) -> int
     case(int(n)) = n
+
+case def same_missing:  # ERR
+    type(t: Tree, u: Tree) -> bool
+    case(x, x) = True
 
 # (in the methods of a union's with: block, self is the union, including in the type signatures of typed case defs)
 union Polygon:
@@ -755,6 +767,203 @@ def any_or_shape_missing(shape: Shape | Any) -> None:
     match shape:  # ERR
         case Circle(r):
             pass
+"""
+
+# (calls that pass or omit optional arguments are checked separately, against the cases that take what they pass)
+case_def_exhaustiveness_snip = """
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
+
+case def area_default_missing:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale=1.0) = scale * r
+
+case def area_default_complete:
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale=1.0) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+# (a case that takes an optional argument without a default doesn't handle the calls that omit it)
+case def area_default_required:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+# (and one that doesn't take it doesn't handle the calls that pass it)
+case def area_only_omitted:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r)) = r
+    case(Square(a), scale=1.0) = scale * a
+
+case def area_split_complete:
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r)) = r
+    case(Circle(r), scale) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+case def area_optional_shape_missing:  # ERR
+    type(scale: float, s: Shape = ...) -> float
+    case(scale, Circle(r)) = scale * r
+    case(scale) = scale
+
+case def area_optional_shape_complete:
+    type(scale: float, s: Shape = ...) -> float
+    case(scale, Circle(r)) = scale * r
+    case(scale, Square(a)) = scale * a
+    case(scale) = scale
+
+# (a call that passes no arguments isn't handled, but it passes no union variants either)
+case def area_no_args_partial:  # PURE
+    type(s: Shape = ...) -> float
+    case(Circle(r)) = r
+    case(Square(a)) = a
+
+case def area_no_args_complete:
+    type(s: Shape = ...) -> float
+    case(Circle(r)) = r
+    case(Square(a)) = a
+    case() = 0.0
+
+case def no_params_partial:  # PURE
+    type() -> int
+    case(x) = x
+
+case def area_kwd_case_complete:
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), *, scale=1.0) = scale * r
+    case(Square(a), *, scale=1.0) = scale * a
+    case(s, scale) = 0.0
+
+case def area_guarded_default_missing:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale=1.0 if scale > 0) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+case def total_area_complete:
+    type(*shapes: Shape) -> float
+    case() = 0.0
+    case(Circle(r), *rest) = r + total_area_complete(*rest)
+    case(Square(a), *rest) = a + total_area_complete(*rest)
+
+case def total_area_missing:  # ERR
+    type(*shapes: Shape) -> float
+    case() = 0.0
+    case(Circle(r), *rest) = r + total_area_missing(*rest)
+
+case def second_area_missing:  # ERR
+    type(*shapes: Shape) -> float
+    case() = 0.0
+    case(_) = 0.0
+    case(_, Circle(r), *rest) = r
+
+case def area_star_case_complete:
+    type(s: Shape) -> float
+    case(Circle(r), *_) = r
+    case(Square(a), *_) = a
+
+case def area_star_case_missing:  # ERR
+    type(s: Shape) -> float
+    case(Circle(r), *_) = r
+
+case def area_dubstar_case_complete:
+    type(s: Shape) -> float
+    case(Circle(r), **_) = r
+    case(Square(a), **_) = a
+
+case def area_dubstar_sig_complete:
+    type(s: Shape, **opts: int) -> float
+    case(Circle(r), **opts) = r
+    case(Square(a), **opts) = a
+
+# (a case without **kwargs doesn't handle calls that pass extra keyword arguments)
+case def area_dubstar_sig_missing:  # ERR
+    type(s: Shape, **opts: int) -> float
+    case(Circle(r), **opts) = r
+    case(Square(a)) = a
+
+data Canvas(name: str):
+    case def paint_complete:
+        type(self, s: Shape, scale: float = ...) -> float
+        case(self, Circle(r), scale=1.0) = scale * r
+        case(self, Square(a), scale=1.0) = scale * a
+
+    case def paint_missing:  # ERR
+        type(self, s: Shape, scale: float = ...) -> float
+        case(self, Circle(r), scale=1.0) = scale * r
+        case(self, Square(a), scale) = scale * a
+"""
+
+# (keyword-only parameters, and the self of a union's methods (which MyPy below Python 3 sees as the base class), on Python 3)
+case_def_exhaustiveness_py3_snip = """
+case def area_kwd_complete:
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), *, scale=1.0) = scale * r
+    case(Square(a), *, scale=1.0) = scale * a
+
+case def area_kwd_missing:  # ERR
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), *, scale=1.0) = scale * r
+    case(Square(a), *, scale) = scale * a
+
+# (a positional pattern with the name of a keyword-only parameter takes it)
+case def area_kwd_positional_complete:
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), scale=1.0) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+case def area_kwd_required_complete:
+    type(s: Shape, *, scale: float) -> float
+    case(Circle(r), *, scale) = scale * r
+    case(Square(a), scale) = scale * a
+
+case def area_kwd_shape_missing:  # ERR
+    type(x: float, *, shape: Shape) -> float
+    case(x, *, Circle(r) as shape) = x * r
+
+case def area_kwd_shape_complete:
+    type(x: float, *, shape: Shape) -> float
+    case(x, *, Circle(r) as shape) = x * r
+    case(x, *, Square(a) as shape) = x * a
+
+case def area_dubstar_kwd_missing:  # ERR
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), **kwargs) = r
+    case(Square(a)) = a
+
+case def area_dubstar_kwd_complete:
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), **kwargs) = r
+    case(Square(a), **kwargs) = a
+
+union Polygon:
+    data Tri(base: float, height: float)
+    data Quad(w: float, h: float)
+    with:
+        case def scaled_area_complete:
+            type(self, k: float = ...) -> float
+            case(Tri(b, h), k=1.0) = k * b * h / 2
+            case(Quad(w, h), k=1.0) = k * w * h
+
+        case def scaled_area_missing:  # ERR
+            type(self, k: float = ...) -> float
+            case(Tri(b, h), k=1.0) = k * b * h / 2
+            case(Quad(w, h), k) = k * w * h
+
+        case def kwd_area_complete:
+            type(self, *, k: float = ...) -> float
+            case(Tri(b, h), *, k=1.0) = k * b * h / 2
+            case(Quad(w, h), *, k=1.0) = k * w * h
+
+        case def kwd_area_missing:  # ERR
+            type(self, *, k: float = ...) -> float
+            case(Tri(b, h), *, k=1.0) = k * b * h / 2
+            case(Quad(w, h), *, k) = k * w * h
+
+        case def star_area_missing:  # ERR
+            type(self, *ks: float) -> float
+            case(Tri(b, h), *ks) = b * h / 2
+            case(Quad(w, h)) = w * h
 """
 
 addpattern_snip = '''
@@ -2823,6 +3032,47 @@ class TestShell(unittest.TestCase):
                 # the errors say what's unhandled, rather than talking about the checks Coconut generates
                 for checker_output in (output, pure_output, pyright_output):
                     assert "(unhandled: " in checker_output and "match_must" not in checker_output and "Unhandled" not in checker_output, checker_output
+            finally:
+                shutil.rmtree(exhaustiveness_dir)
+
+        def test_case_def_exhaustiveness(self):
+            exhaustiveness_dir = tempfile.mkdtemp()
+            try:
+                exhaustiveness_coco = os.path.join(exhaustiveness_dir, "case_def_exhaustiveness_test.coco")
+
+                def check_errors(snip, target, *extra_args, **kwargs):
+                    pyright = kwargs.pop("pyright", False)
+                    with open(exhaustiveness_coco, "w") as exhaustiveness_file:
+                        exhaustiveness_file.write(snip)
+                    if pyright:
+                        type_checking_args = ["--pyright"]
+                        # (Pyright reports other issues with the compiled pattern-matching code, so only look at ours)
+                        error_regex = r"case_def_exhaustiveness_test\.coco:([0-9]+): error: not every (?:union variant|possible value) is handled"
+                    else:
+                        # (MyPy's cache can report stale errors for files of the same name in other directories)
+                        type_checking_args = ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")]
+                        error_regex = r"case_def_exhaustiveness_test\.coco:([0-9]+): error:"
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", exhaustiveness_coco, "--force", "--no-cache", "--target", target] + list(extra_args) + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(error_regex, output))
+                    # lines marked "# ERR" should get exhaustiveness errors, and lines marked "# PURE" only under --pure
+                    snip_lines = snip.splitlines()
+                    expected_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR" in line or "--pure" in extra_args and "# PURE" in line)
+                    assert error_lines == expected_errors, (target, extra_args, pyright, error_lines, expected_errors, output)
+                    # the errors say what's unhandled, rather than talking about the checks Coconut generates
+                    assert "(unhandled: " in output and "match_must" not in output and "Unhandled" not in output, output
+
+                # (keyword-only parameters in type signatures need Python 3)
+                for target in ("sys", "3.8", "3.5", "universal"):
+                    snip = case_def_exhaustiveness_snip if target == "universal" else case_def_exhaustiveness_snip + case_def_exhaustiveness_py3_snip
+                    check_errors(snip, target)
+                    check_errors(snip, target, pyright=True)
+                full_snip = case_def_exhaustiveness_snip + case_def_exhaustiveness_py3_snip
+                check_errors(full_snip, "sys", "--pure")
+                check_errors(full_snip, "sys", "--pure", pyright=True)
             finally:
                 shutil.rmtree(exhaustiveness_dir)
 

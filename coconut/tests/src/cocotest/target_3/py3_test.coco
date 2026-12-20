@@ -84,4 +84,12 @@ def py3_test() -> bool:
         type(x: int, *, scale: int = ...) -> int
         case(x, *, scale=2) = x * scale
     assert scaled(3) == 6 == scaled(2, scale=3)
+    # (whose cases handle the calls that pass a keyword-only argument and the calls that don't)
+    from .util import Shape, Circle, Square, Rect
+    case def shape_width:
+        type(shape: Shape, *, pad: float = ...) -> float
+        case(Circle(r), *, pad=0.0) = 2 * r + 2 * pad
+        case(Square(s), *, pad=0.0) = s + 2 * pad
+        case(Rect(w, _), *, pad=0.0) = w + 2 * pad
+    assert shape_width(Circle(1)) == 2 and shape_width(Rect(3, 1), pad=1) == 5
     return True

@@ -1273,6 +1273,9 @@ def suite_test_part_4() -> bool:
     # unions
     assert shape_area(Circle(1)) == 3 and shape_area(Square(2)) == 4 and shape_area(Rect(2, 3)) == 6
     assert shape_sides(Circle(1)) == 0 and shape_sides(Rect(1, 2)) == 4
+    assert shape_scaled_area(Circle(1)) == 3 and shape_scaled_area(Square(2), 2) == 16 and shape_scaled_area(Rect(2, 3), k=2) == 24
+    assert shapes_sides() == 0 and shapes_sides(Circle(1), Square(2), Rect(1, 2)) == 8
+    assert Circle(1).padded_width() == 2 and Rect(3, 1).padded_width(1) == 5 and Square(2).padded_width(pad=1) == 4
     assert Rect(2, 2).is_square() and not Rect(1, 2).is_square()
     assert Square(1).kind() == "square"
     assert Square(1).same() == Square(1) and Rect(1, 2).scaled(2) == Rect(2, 4) and Circle(1).scaled(3) == Circle(3)

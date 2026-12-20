@@ -349,7 +349,7 @@ from coconut.compiler.util import (
 )
 from coconut.compiler.exhaustiveness import (
     exhaustiveness_check,
-    exhaustiveness_tree,
+    case_def_exhaustiveness_tree,
     pattern_coverage,
     is_any,
     Unanalyzable,
@@ -389,6 +389,8 @@ typed_cls_match_func_paramdef = typed_match_func_paramdef.replace(match_first_ar
 
 comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
 type_ignore_comment_regex = re.compile(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
+# the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
+ellipsis_default_regex = re.compile(r"=\.\.\.(?=\s*[,)])")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
 name_regex = re.compile(r"[^\W\d]\w*", re.U)
 # where names starting with reserved_prefix, like the temporary variables (see get_temp_var), might be: from reserved_prefix
@@ -9672,8 +9674,8 @@ raise {raise_from_var}
         all_case_code = []
         all_type_defs = []
         all_typed_params = []
-        # the positional patterns of each case (None for cases that handle nothing), or None if they can't be analyzed
-        case_patterns = []
+        # the parameters of each case (None for cases that handle nothing), for the exhaustiveness checks
+        case_params = []
         # (the last case can have the keyword arguments themselves, since no other case needs them afterwards)
         last_match_case_ind = max([i for i, case_toks in enumerate(cases) if "match" in case_toks] or [None])
         args_len_used = False
@@ -9706,10 +9708,7 @@ raise {raise_from_var}
                     cond = None
                 else:
                     case_loc, matches, cond, body = case_toks
-                if case_patterns is not None:
-                    case_patterns.append(self.get_case_def_patterns(matches, cond, loc))
-                    if case_patterns[-1] is False:
-                        case_patterns = None
+                case_params.append(self.get_case_def_params(matches, cond, loc))
                 matcher = matchers[case_ind]
                 args_len_used = args_len_used or matcher.args_len_used
                 before_body, after_body = handle_indentation("""
@@ -9846,41 +9845,49 @@ if TYPE_CHECKING:
 
         check_defs = []
         # type: ignore on the case def line ignores the type errors there, including exhaustiveness errors
-        if case_patterns is not None and not self.has_type_ignore_comment(original, loc):
+        if not self.has_type_ignore_comment(original, loc):
             for i, typed_params in enumerate(all_typed_params):
-                check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, case_patterns)
+                check_def = self.case_def_exhaustiveness_check(original, loc, i, type_params, typed_params, case_params)
                 if check_def is not None:
                     check_defs.append(check_def)
 
         return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs)) + unwrapper + func_code
 
-    def get_case_def_patterns(self, matches, cond, loc):
-        """Get the positional patterns of a case def case for exhaustiveness checking.
-        Returns None for cases that handle nothing and False if the case can't be analyzed."""
+    def get_case_def_params(self, matches, cond, loc):
+        """Get the parameters of a case def case for exhaustiveness checking (see case_def_exhaustiveness_tree),
+        or None for a case that handles nothing (one with a guard)."""
         if cond is not None:
             return None
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(matches, loc)
-        if default_args or star_arg is not None or kwd_only_args or dubstar_arg is not None or any(has_default(arg) for arg in pos_only_args):
-            return False
-        return pos_only_args + req_args
+        pos_params = []
+        for i, arg in enumerate(pos_only_args + req_args + default_args):
+            match, default = arg if has_default(arg) else (arg, None)
+            # (the names that each pattern can be passed by as a keyword argument, as in Matcher.match_in_args_kwargs,
+            #  which positional-only ones can't be)
+            names = [] if i < len(pos_only_args) else get_match_names(match)
+            pos_params.append((match, default is not None, names))
+        kwd_params = [(match, default is not None, get_match_names(match)) for match, default in kwd_only_args]
+        return pos_params, star_arg, kwd_params, dubstar_arg
 
-    def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, case_patterns):
+    def case_def_exhaustiveness_check(self, original, loc, sig_index, type_params, typed_params, case_params):
         """Get a type-checker-only function checking that the cases of a case def handle
-        everything that the given type signature says they do (just the union variants
-        it says they do, unless in --pure mode)."""
+        every call that the given type signature allows (just the union variants in
+        those calls, unless in --pure mode)."""
         func_arg_tokens = self.split_params(typed_params)
         if func_arg_tokens is None:
             return None
         pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
-        if default_args or star_arg is not None or kwd_only_args or dubstar_arg is not None or any(has_default(arg) for arg in pos_only_args):
-            return None
-        param_names = pos_only_args + req_args
-        if not param_names:
-            return None
-        # cases taking a different number of arguments can't handle calls with this signature
-        tree = exhaustiveness_tree(
-            param_names,
-            [patterns if patterns is not None and len(patterns) == len(param_names) else None for patterns in case_patterns],
+        signature = (
+            [(arg[0], True, True) if has_default(arg) else (arg, False, True) for arg in pos_only_args]
+            + [(name, False, False) for name in req_args]
+            + [(name, True, False) for name, _ in default_args],
+            star_arg,
+            [(name, default is not None) for name, default in kwd_only_args],
+            dubstar_arg,
+        )
+        tree = case_def_exhaustiveness_tree(
+            signature,
+            case_params,
             self.pure,
             self.data_type_names,
             self.get_temp_var,
@@ -9888,6 +9895,10 @@ if TYPE_CHECKING:
         )
         if tree is None:
             return None
+        # (type checkers only accept a '...' default for a parameter of any type in a function that does nothing else,
+        #  so the check's parameters get it cast to Any instead, as they already do below Python 3; see case_def_type_default)
+        if self.ellipsis_handle() == "...":
+            typed_params = ellipsis_default_regex.sub(lambda m: "=" + self.any_type_ellipsis(), typed_params)
         return (
             "def " + self.get_temp_var(("case_def_exhaustiveness_check", str(sig_index)), loc) + type_params + typed_params
             # (works for targets with and without annotations)

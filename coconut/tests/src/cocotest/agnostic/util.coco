@@ -2434,6 +2434,13 @@ union Shape:
             case(Circle(_), False) = "circle"
             case(Square(_) | Rect(_, _), _) = "polygon"
 
+        # (whose cases handle the calls that pass its optional argument and the calls that don't)
+        case def padded_width:
+            type(self, pad: float = ...) -> float
+            case(Circle(r), pad=0.0) = 2 * r + 2 * pad
+            case(Square(s), pad=0.0) = s + 2 * pad
+            case(Rect(w, _), pad=0.0) = w + 2 * pad
+
         case def is_round:
             case(Circle(_)) = True
             case(_) = False
@@ -2457,6 +2464,20 @@ case def shape_sides:
     case(Circle(_)) = 0
     case(Square(_)) = 4
     case(Rect(_, _)) = 4
+
+# (the cases of a typed case def handle each way of calling it that its type signature allows, with or without its
+#  optional arguments)
+case def shape_scaled_area:
+    type(shape: Shape, k: float = ...) -> float
+    case(Circle(r), k=1.0) = 3 * (k * r) ** 2
+    case(Square(s), k=1.0) = (k * s) ** 2
+    case(Rect(w, h), k=1.0) = k * w * k * h
+
+case def shapes_sides:
+    type(*shapes: Shape) -> int
+    case() = 0
+    case(Circle(_), *rest) = shapes_sides(*rest)
+    case(Square(_) | Rect(_, _), *rest) = 4 + shapes_sides(*rest)
 
 # (the pyright: ignores on BinTree uses work around Pyright mis-specializing the fields of recursive
 #  generic data types when another module uses them first)
