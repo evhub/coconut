@@ -502,6 +502,13 @@ def primary_test_2_part_2() -> bool:
         b = c where:
             c = a + 1
     assert uses_outer_where() == 3
+    # (match is still just a name in an assignment function that ends with a where statement, as in Python)
+    def match_as_name(s) =
+        match = s.upper()
+        match: str = match * 2
+        match + suffix where:
+            suffix = "!"
+    assert match_as_name("a") == "AA!"
     # where statements only rename their names where they're used as names: not attributes, keyword argument
     #  names, or strings (but they do in the expressions of f-strings, and in parameters along with their uses)
     class HasItems:

@@ -1956,6 +1956,12 @@ class LastIndentedBlock(Empty):
         level = 0
         for marker in self.indent_marker_regex.finditer(instring, loc):
             if marker.group() == openindent:
+                # (the header is a single logical line, after which only blank lines and comments can come before its
+                #  block: otherwise, as for 'match = x' and then 'y where:' with its block, the block isn't the header's)
+                if level == 0:
+                    for line in instring[loc:marker.start()].split("\n")[1:]:
+                        if line.strip() and not line.lstrip().startswith("#"):
+                            return False, marker.end()
                 level += 1
             else:
                 level -= 1
