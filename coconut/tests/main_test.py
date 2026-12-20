@@ -96,6 +96,7 @@ from coconut.constants import (
     default_use_cache_dir,
     base_dir,
     fixpath,
+    info_tabulation,
 )
 
 from coconut.api import (
@@ -361,6 +362,12 @@ always_err_strs = (
     "*** glibc detected ***",
     "INTERNAL ERROR",
 )
+# progress messages like "Compiling         <path> ...", whose paths can contain anything (like coconut-prelude's Control/Exception.coco)
+progress_line_starts = tuple(
+    label + " " * (info_tabulation - len(label))
+    for label in ("Compiling", "Compiled", "Compiled to", "Left unchanged")
+)
+
 ignore_error_lines_with = (
     # ignore SyntaxWarnings containing assert_raises or raise
     "raise",
@@ -1734,7 +1741,7 @@ def call(
     for line in lines:
         for errstr in always_err_strs:
             assert errstr not in line, "{errstr!r} in {line!r}".format(errstr=errstr, line=line)
-        if check_errors and not any(ignore in line for ignore in ignore_error_lines_with):
+        if check_errors and not line.startswith(progress_line_starts) and not any(ignore in line for ignore in ignore_error_lines_with):
             assert "Traceback (most recent call last):" not in line, "Traceback in " + repr(line)
             assert "Exception" not in line, "Exception in " + repr(line)
             assert "Error" not in line, "Error in " + repr(line)
