@@ -9160,7 +9160,8 @@ else:
         if star_import:
             if lazy:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import *", original, loc)
-            self.strict_warn("found * import; these disable Coconut's undefined name detection", original, loc)
+            if not self.has_noqa_comment(original, loc):
+                self.strict_warn("found * import; these disable Coconut's undefined name detection (add '# NOQA' to suppress)", original, loc)
         if imp_from == "*" or (imp_from is None and star_import):
             if not (len(imports) == 1 and imports[0] == "*"):
                 raise self.make_err(CoconutSyntaxError, "only [from *] import * allowed, not from * import name", original, loc)

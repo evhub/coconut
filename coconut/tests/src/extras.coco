@@ -2008,6 +2008,10 @@ line 6''')
         parse("from os import *  # comment\n\n\n# comment\nx = 1\n")
     star_import_warning, = collected
     assert star_import_warning.location == (0, 0, 0, len("from os import *")), star_import_warning.location
+    assert "(add '# NOQA' to suppress)" in str(star_import_warning), star_import_warning
+    with collect_warnings() as collected:
+        parse("from os import *  # NOQA\nx = 1\n")
+    assert not collected, collected
     assert_raises(-> parse_with_state('["abc", "def" "ghi"]'), CoconutStyleError, err_has="implicit string concatenation")
 
     # scope-aware undefined name tests
