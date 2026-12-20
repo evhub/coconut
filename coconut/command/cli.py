@@ -223,7 +223,7 @@ arguments.add_argument(
 arguments.add_argument(
     "--use-mypy-types", "--usemypytypes",
     action="store_true",
-    help="compile types in a form that MyPy can check (implied by --mypy): type parameters compile to TypeVars without infer_variance=True on targets below 3.12, partials of built-ins like map$(f) get simpler types, and classes with keyword arguments get base classes that MyPy can check on Python 2 targets",
+    help="compile types in a form that MyPy can check (implied by --mypy): type parameters compile to TypeVars without infer_variance=True on targets below 3.12, partials of built-ins like map$(f) get simpler types, classes with keyword arguments get base classes that MyPy can check on Python 2 targets, and MyPy is shown the types of the names that patterns capture on targets 3.10 and up",
 )
 
 # (the deprecated name of --use-mypy-types)

@@ -88,6 +88,8 @@ python_name_regex = compile_regex(r"[A-Za-z_]\w*$")
 shadow_subject_regex = compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
 # the names that lines of generated code (which can start with indentation markers) assign to
 assigned_name_regex = compile_regex(r"[ \t" + openindent + closeindent + r"]*([A-Za-z_]\w*)[ \t]*=(?!=)")
+# (the names that a Python pattern's mapping patterns bind with **rest; strings in it have been replaced by markers)
+mapping_rest_regex = compile_regex(r"\*\*([A-Za-z_]\w*)")
 
 
 def type_checkers_always_pass(check):
@@ -377,6 +379,160 @@ def case_prefilters(matchers, get_fact_var, only_shared=False):
     return prefilters
 
 
+# (the most cases that type_checking_declarations makes for one case of a case def whose patterns have alternatives)
+max_declaration_alternatives = 16
+
+
+def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_subject=False):
+    """Get code that only type checkers see that declares the names that the type checking shadows (see
+    Matcher.type_checking_shadow) of the given matchers (whose out() made them), the cases of one match (or case def), in
+    order, or the one matcher of anything else, bind, by binding them with Python's match statement, before anything else
+    binds them. This is for MyPy (with use_mypy_types; see Matcher.names_declaration): it gives an unannotated name the
+    type of the first assignment it sees of it, which in Coconut's matching code is otherwise to _coconut_sentinel, which
+    it sees as Any (as it then sees the name wherever it could have come from more than one assignment, which it doesn't
+    merge for a name of type Any), rather than the types that the shadows narrow it to.
+
+    The cases of a match (for which same_subject is passed) are declared by one match statement with all of their patterns,
+    as the equivalent match in Python would be, so that each name gets the union of the types its captures get (or, as
+    MyPy does there, an error if it was bound before to something incompatible), and the names that any matcher binds some
+    other way, which could be anything, aren't declared at all (their patterns don't bind them). The cases of a case def
+    match different arguments, which type checkers see as Any (as do the cases of a match whose shadows match anything
+    else), so they're declared by matching _coconut_sentinel, which they also see as Any, against a sequence pattern of
+    each case's patterns. If given, mark_case(code, i) marks the code for matchers[i] with its line number. Below Python
+    3.10, or if none of the matchers' shadows bind any names, this is empty.
+
+    What the shadow of a single matcher matches that's in unavailable (that its checks assign, and that type checkers
+    can't see assigned before them) is replaced by _coconut_sentinel."""
+    if mark_case is None:
+        def mark_case(code, i):
+            return code
+
+    # the names that some matcher binds other than with its shadow's captures, which aren't declared
+    undeclared = set()
+    for matcher in matchers:
+        undeclared.update(name for name in matcher.all_names() if name not in matcher.type_checking_shadow_names)
+        for _, _, _, _, _, lost_names in matcher.type_checking_shadow_info:
+            undeclared.update(lost_names)
+
+    def get_all_parts():
+        """Get, for each matcher, (what it matches, what its match statement matches, the definitions of its
+        class_vars, its cases) for each match statement of its shadow that binds any names that are declared.
+        (These get temporary variables of their own, rather than those of the shadow, since temporary variables are
+        numbered in the order they first appear (see renumber_temp_vars_proc), and these come before Coconut's matching
+        code, whose temporary variables are thus numbered as they would be without them.)"""
+        all_parts = []
+        for matcher in matchers:
+            parts = []
+            for tokens, bound, class_names, item, uses_copy, _ in matcher.type_checking_shadow_info:
+                bound = bound[:]
+                num_bound = len(bound)
+                class_vars = {}
+                class_var_defs = []
+                for cls_name in class_names:
+                    class_vars[cls_name] = matcher.comp.get_temp_var("match_decl")
+                    class_var_defs.append(class_vars[cls_name] + " = _coconut.match_class(" + cls_name + ", " + cls_name + ")\n")
+                # (class_vars has all the classes that the patterns need already, so no more get added)
+                cases = matcher.python_cases(tokens, bound, class_vars, suppress=undeclared)
+                if len(bound) > num_bound:
+                    subject = matcher.comp.get_temp_var("match_decl") if uses_copy else item
+                    parts.append((item, subject, class_var_defs, [(pattern, irrefutable) for pattern, _, irrefutable, _ in cases]))
+            all_parts.append(parts)
+        return all_parts
+    all_parts = get_all_parts()
+
+    # MyPy reports the name that a mapping pattern binds with **rest as used before its definition if that's the first
+    # time it sees it bound and it's bound again later (as all names here are), so those names aren't declared either
+    rest_names = set(
+        rest_match.group(1)
+        for parts in all_parts
+        for _, _, _, cases in parts
+        for pattern, _ in cases
+        for rest_match in mapping_rest_regex.finditer(pattern)
+    )
+    if rest_names:
+        undeclared.update(rest_names)
+        all_parts = get_all_parts()
+    if not any(all_parts):
+        return ""
+
+    def declaration_match(subject, cases_by_matcher):
+        """Get a match statement that matches subject against the given cases, for each matcher, in order.
+        (Python only allows a case that always matches as the last case, unless it has a guard, so the others get one.)"""
+        last = (len(cases_by_matcher) - 1, len(cases_by_matcher[-1]) - 1)
+        code = mark_case("match " + subject + ":\n", 0) + openindent
+        for i, cases in enumerate(cases_by_matcher):
+            case_code = ""
+            for j, (pattern, irrefutable) in enumerate(cases):
+                guard = " if TYPE_CHECKING" if irrefutable and (i, j) != last else ""
+                case_code += "case " + pattern + guard + ":\n" + openindent + "pass\n" + closeindent
+            code += mark_case(case_code, i)
+        return code + closeindent
+
+    def class_var_defs_of(parts_list):
+        """Get the definitions of the class_vars that the given parts need."""
+        defs = []
+        for parts in parts_list:
+            for _, _, class_var_defs, _ in parts:
+                defs.extend(class_var_def for class_var_def in class_var_defs if class_var_def not in defs)
+        return "".join(defs)
+
+    # one matcher (whose shadow's match statements bind different names)
+    if len(matchers) == 1:
+        code = ""
+        for item, subject, class_var_defs, cases in all_parts[0]:
+            code += "".join(class_var_defs)
+            if item.split("[", 1)[0] in unavailable:
+                subject = "_coconut_sentinel"
+            elif subject != item:
+                code += subject + " = " + item + "\n"
+            code += declaration_match(subject, [cases])
+        return mark_case(code, 0)
+
+    used_parts = [(i, parts) for i, parts in enumerate(all_parts) if parts]
+    items = set(item for _, parts in used_parts for item, _, _, _ in parts)
+    prelude = class_var_defs_of(all_parts)
+
+    # the cases of a match (which all match one thing, if their shadows match what the match does, which type checkers
+    #  can see assigned before them, unlike what the checks of any of them assign)
+    if (
+        same_subject
+        and len(items) == 1
+        and all(len(parts) == 1 for _, parts in used_parts)
+        and not any(list(items)[0].split("[", 1)[0] in matcher.names_assigned_by_checks() for matcher in matchers)
+    ):
+        item, subject, _, _ = used_parts[0][1][0]
+        if subject != item:
+            prelude += subject + " = " + item + "\n"
+        cases_by_matcher = [[] for _ in matchers]
+        for i, parts in used_parts:
+            cases_by_matcher[i] = parts[0][3]
+        while not cases_by_matcher[-1]:
+            cases_by_matcher.pop()
+        return mark_case(prelude, 0) + declaration_match(subject, cases_by_matcher)
+
+    # the cases of a case def (each of which matches its own arguments), or of a match whose shadows match anything else
+    cases_by_matcher = [[] for _ in matchers]
+    for i, parts in used_parts:
+        num_alternatives = 1
+        for _, _, _, cases in parts:
+            num_alternatives *= len(cases)
+        if num_alternatives > max_declaration_alternatives:
+            # (none of them get declared rather than only some, which would make the others' captures errors)
+            return ""
+        combinations = [[]]
+        for _, _, _, cases in parts:
+            combinations = [combination + [case] for combination in combinations for case in cases]
+        for combination in combinations:
+            if len(combination) == 1:
+                cases_by_matcher[i].append(combination[0])
+            else:
+                # (a sequence pattern never always matches)
+                cases_by_matcher[i].append(("[" + ", ".join(pattern for pattern, _ in combination) + "]", False))
+    while not cases_by_matcher[-1]:
+        cases_by_matcher.pop()
+    return mark_case(prelude, 0) + declaration_match("_coconut_sentinel", cases_by_matcher)
+
+
 class BoundNames(object):
     """The names that are bound by the time a child matcher's own checks run: those of its ancestors (whose checks
     all run before any of their children's) and those that the child groups before it always bind (since each
@@ -417,6 +573,10 @@ class Matcher(object):
         "reset_names",
         "is_child",
         "top_level_matches",
+        "or_branches",
+        "type_checking_shadow_info",
+        "type_checking_shadow_names",
+        "names_declaration",
         "match_depth",
         "include_type_checking_shadow",
         "shares_subject",
@@ -505,6 +665,18 @@ class Matcher(object):
         # (the ones for the temporary variables that out() found that its checks define and the code after them reads)
         self.escaping_temp_decls = []
         self.top_level_matches = []
+        # (the or patterns this matcher matched and the child group it matched their alternatives with, for
+        #  type_checking_shadow_stmts, which needs to know which names each alternative binds)
+        self.or_branches = []
+        # (for type_checking_declarations: for each match statement of the type checking shadow, (the tokens it matched, the
+        #  names bound before it, the classes its patterns need class_vars for, what it matched, whether its match statement
+        #  matches a copy of that, the names that an alternative can bind without its pattern binding them), and the names
+        #  they bind)
+        self.type_checking_shadow_info = []
+        self.type_checking_shadow_names = []
+        # (code that only type checkers see that goes in place of the declarations of the names this matcher binds, or None for
+        #  this matcher to declare them itself; see type_checking_declarations)
+        self.names_declaration = None
         self.match_depth = 0
         # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
         #  to define with match_args_len_code, and whether they can change match_to_kwargs_var, which a case def then has to
@@ -2248,6 +2420,7 @@ else:
     def match_or(self, tokens, item):
         """Matches or."""
         new_matchers = self.branches(len(tokens))
+        self.or_branches.append((tokens, new_matchers))
         for m, tok in zip(new_matchers, tokens):
             m.match(tok, item)
 
@@ -2540,22 +2713,35 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         return wildcard, True
 
-    def python_cases(self, tokens, bound, class_vars):
+    def python_cases(self, tokens, bound, class_vars, suppress=()):
         """Translate the given match tokens into Python patterns like python_pattern, but splitting
-        top-level alternatives into separate cases. Returns a list of (pattern, names, irrefutable)."""
+        top-level alternatives into separate cases. Returns a list of (pattern, names, irrefutable, other_names), where
+        other_names are the names that Coconut's matching code can bind when the case matches but the pattern doesn't
+        (when an alternative binds some of its names with patterns that python_pattern can't translate), or None if
+        it might be any of them."""
         while "paren" in tokens:
             tokens = tokens[0]
         if "or" not in tokens:
             num_bound = len(bound)
-            pattern, irrefutable = self.python_pattern(tokens, bound, class_vars)
-            return [(pattern, bound[num_bound:], irrefutable)]
+            pattern, irrefutable = self.python_pattern(tokens, bound, class_vars, suppress)
+            # (any names the pattern doesn't bind are ones that no case binds)
+            return [(pattern, bound[num_bound:], irrefutable, [])]
+        alt_matchers = None
+        for or_tokens, or_matchers in self.or_branches:
+            if or_tokens is tokens:
+                alt_matchers = or_matchers
+                break
         cases = []
         all_bound = bound[:]
-        for match in tokens:
+        for i, match in enumerate(tokens):
             alt_bound = bound[:]
-            pattern, irrefutable = self.python_pattern(match, alt_bound, class_vars)
+            pattern, irrefutable = self.python_pattern(match, alt_bound, class_vars, suppress)
             alt_names = alt_bound[len(bound):]
-            cases.append((pattern, alt_names, irrefutable))
+            if alt_matchers is None:
+                other_names = None
+            else:
+                other_names = [name for name in alt_matchers[i].all_names() if name not in alt_names]
+            cases.append((pattern, alt_names, irrefutable, other_names))
             all_bound.extend(name for name in alt_names if name not in all_bound)
             # (later alternatives can never match, and Python doesn't allow them)
             if irrefutable:
@@ -2574,14 +2760,28 @@ except _coconut.Exception as _coconut_view_func_exc:
         see as the same as what it was (e.g. Pyright sees a tuple[int, ...] that (a, b) may or may not have matched as a
         tuple[int, int] | tuple[int, ...], which can't be indexed past 1), so if what this matcher matches gets matched
         again after it (see shares_subject), the match statements match a copy of it instead, which leaves it as it was
-        for the cases after this one (including their own match statements) and any exhaustiveness check after them."""
-        match_stmts, _ = self.type_checking_shadow_stmts()
+        for the cases after this one (including their own match statements) and any exhaustiveness check after them.
+
+        With MyPy's --allow-redefinition, an unannotated name has the union of the types of the assignments that reach it,
+        and Coconut's matching code assigns the names it binds things whose types type checkers can't see narrowed (e.g.
+        what a class pattern matches, whose class it checks in another block), so for MyPy (with use_mypy_types), the
+        names that the match statements don't bind (all of them, below Python 3.10) are then bound to _coconut_sentinel,
+        which it sees as Any, as it sees them without that option. (Pyright sees the same unions, but always has, and
+        they're often right, so what it sees is left as it was.)"""
+        match_stmts, shadow_names = self.type_checking_shadow_stmts()
+        if self.comp.use_mypy_types:
+            unshadowed_names = [name for name in self.all_names() if name not in shadow_names]
+            if unshadowed_names:
+                match_stmts += " = ".join(unshadowed_names) + " = _coconut_sentinel\n"
         if not match_stmts:
             return ""
         return "if TYPE_CHECKING:\n" + openindent + match_stmts + closeindent
 
     def type_checking_shadow_stmts(self):
-        """Get (the match statements for type_checking_shadow, the names they bind)."""
+        """Get (the match statements for type_checking_shadow, the names they bind).
+        (Also sets type_checking_shadow_info and type_checking_shadow_names, for type_checking_declarations.)"""
+        self.type_checking_shadow_info = []
+        self.type_checking_shadow_names = []
         if self.comp.target_info < (3, 10):
             return "", []
         bound = []
@@ -2600,12 +2800,18 @@ except _coconut.Exception as _coconut_view_func_exc:
             if not new_names:
                 continue
 
-            def bind_never(names):
-                """Bind the given names to Never in a case body.
+            def bind_others(names, other_names=()):
+                """Bind the given names to Never in a case body, except for other_names (those that Coconut's matching
+                code can bind when the case matches but its pattern doesn't), which are bound to _coconut_sentinel,
+                which type checkers see as Any, since they could be bound to anything.
                 (The pass keeps MyPy from calling the body unreachable when an earlier case always matches.)"""
                 code = "pass\n"
-                if names:
-                    code += " = ".join(names) + " = _coconut.typing.cast(_coconut.typing.NoReturn, None)\n"
+                never_names = [name for name in names if other_names is not None and name not in other_names]
+                if never_names:
+                    code += " = ".join(never_names) + " = _coconut.typing.cast(_coconut.typing.NoReturn, None)\n"
+                any_names = [name for name in names if name not in never_names]
+                if any_names:
+                    code += " = ".join(any_names) + " = _coconut_sentinel\n"
                 return code
             if self.shares_subject:
                 subject = self.get_temp_var()
@@ -2614,16 +2820,22 @@ except _coconut.Exception as _coconut_view_func_exc:
                 subject = item
                 match_stmt = ""
             match_stmt += "match " + subject + ":\n" + openindent
-            for pattern, case_names, irrefutable in cases:
-                match_stmt += "case " + pattern + ":\n" + openindent + bind_never([name for name in new_names if name not in case_names]) + closeindent
+            lost_names = []
+            for pattern, case_names, irrefutable, other_names in cases:
+                missing_names = [name for name in new_names if name not in case_names]
+                match_stmt += "case " + pattern + ":\n" + openindent + bind_others(missing_names, other_names) + closeindent
+                lost_names.extend(name for name in missing_names if (other_names is None or name in other_names) and name not in lost_names)
                 if irrefutable:
                     break
             else:
-                match_stmt += "case _:\n" + openindent + bind_never(new_names) + closeindent
+                match_stmt += "case _:\n" + openindent + bind_others(new_names) + closeindent
             match_stmt += closeindent
             for cls_name, cls_var in class_vars.items():
                 match_stmt = cls_var + " = _coconut.match_class(" + cls_name + ", " + cls_name + ")\n" + match_stmt
             match_stmts.append(match_stmt)
+
+            self.type_checking_shadow_info.append((tokens, bound[:num_bound], list(class_vars), item, subject != item, lost_names))
+        self.type_checking_shadow_names = bound
         return "".join(match_stmts), bound
 
     def out(self, old_rules_flag=None):
@@ -2823,15 +3035,38 @@ if {check_var} and ({old_rule_flags}):
                     self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel")
 
         if not self.is_child:
-            type_checking_lines = (
-                self.type_checking_setup
-                + self.all_type_checking_decls()
-                + [name + " = _coconut_sentinel" for name in self.all_names()]
-            )
-            if type_checking_lines:
-                out[type_checking_ind] = "if TYPE_CHECKING:\n" + openindent + "".join(line + "\n" for line in type_checking_lines) + closeindent
+            type_checking_lines = self.type_checking_setup + self.all_type_checking_decls()
+            # (MyPy first sees the names declared with the types the shadow gives them, if they're declared here)
+            declarations = self.names_declaration
+            if declarations is None:
+                declarations = ""
+                if self.include_type_checking_shadow and self.comp.use_mypy_types:
+                    declared = set(assigned_name_regex.match(line).group(1) for line in type_checking_lines)
+                    declarations = type_checking_declarations([self], unavailable=self.names_assigned_by_checks() - declared)
+            names_lines = [name + " = _coconut_sentinel" for name in self.all_names()]
+            if type_checking_lines or declarations or names_lines:
+                out[type_checking_ind] = (
+                    "if TYPE_CHECKING:\n" + openindent
+                    + "".join(line + "\n" for line in type_checking_lines)
+                    + declarations
+                    + "".join(line + "\n" for line in names_lines)
+                    + closeindent
+                )
 
         return "".join(out)
+
+    def names_assigned_by_checks(self):
+        """Get the names that the defs of this matcher and its children assign."""
+        names = set()
+        for _, defs in self.checkdefs:
+            for def_item in defs:
+                for line in def_item.splitlines():
+                    assigned_name_match = assigned_name_regex.match(line)
+                    if assigned_name_match is not None:
+                        names.add(assigned_name_match.group(1))
+        for child in self.iter_children():
+            names.update(child.names_assigned_by_checks())
+        return names
 
     def init_child_old_rules_flag(self, child, out, old_rule_flags):
         """If child might use old sequence matching rules, get a flag for it to set,

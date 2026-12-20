@@ -184,6 +184,7 @@ from coconut.terminal import (
 from coconut.compiler.matching import (
     Matcher,
     case_prefilters,
+    type_checking_declarations,
     match_funcdef_setup_code,
     match_args_len_code,
     get_match_names,
@@ -9861,6 +9862,10 @@ raise {raise_from_var}
             args_orig_var, reset_args = self.match_subject_reset(match_to_args_var)
             for case_ind in list(ordered(matchers))[1:]:
                 matchers[case_ind].type_checking_setup.append(reset_args)
+        declarations_placeholder = self.type_checking_declarations_placeholder([matchers[case_ind] for case_ind in ordered(matchers)], check_var)
+        match_outs = {}
+        for case_ind in ordered(matchers):
+            match_outs[case_ind] = matchers[case_ind].out()
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
                 if len(case_toks) == 3:
@@ -9885,7 +9890,7 @@ if not {check_var}:
                             match_to_kwargs_var + " = " + match_to_kwargs_var + "_store"
                             # (a case that can't change the keyword arguments, or the last case, doesn't need a copy of them)
                             + (".copy()" if matcher.kwargs_may_change and case_ind != last_match_case_ind else "") + "\n"
-                            + matcher.out(),
+                            + match_outs[case_ind],
                             prefilters[case_ind],
                         ),
                     ),
@@ -9987,7 +9992,13 @@ if TYPE_CHECKING:
             ),
             case_def_ln,
         )
-        all_case_code = "\n".join(all_case_code)
+        all_case_code = self.fill_type_checking_declarations(
+            "\n".join(all_case_code),
+            declarations_placeholder,
+            [matchers[case_ind] for case_ind in ordered(matchers)],
+            [lineno(int(cases[case_ind][0]), original) for case_ind in ordered(matchers)],
+            same_subject=False,
+        )
         after_cases = self.mark_lines_with_ln(
             after_cases.format(
                 error=self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var),
@@ -11210,6 +11221,48 @@ __annotations__["{name}"] = {annotation}
         """Get an ellipsis cast to Any type."""
         return "_coconut.typing.cast(_coconut.typing.Any, {ellipsis})".format(ellipsis=self.ellipsis_handle())
 
+    def type_checking_declarations_placeholder(self, matchers, check_var):
+        """If MyPy should see declarations of the names that the given matchers, the cases of one match (or case def) whose
+        check_var is check_var, bind (see type_checking_declarations), which go where the first of them would declare its
+        own, have that one put a placeholder for them there instead (and the others declare none of their own), which
+        fill_type_checking_declarations replaces with them once the code of all of the cases has been made (when all of
+        their type checking shadows have been, which the declarations are made from), and get it (otherwise None)."""
+        if len(matchers) < 2 or not self.use_mypy_types or self.target_info < (3, 10) or not any(matcher.all_names() for matcher in matchers):
+            return None
+        placeholder = reserved_prefix + "_names_declaration_for" + check_var
+        matchers[0].names_declaration = placeholder + "\n"
+        for matching in matchers[1:]:
+            matching.names_declaration = ""
+        return placeholder
+
+    def fill_type_checking_declarations(self, code, placeholder, matchers, lns, same_subject):
+        """Replace the line of the given placeholder (from type_checking_declarations_placeholder, or None for no placeholder)
+        in the given code with the declarations of the names that the given matchers, which all match the same thing if
+        same_subject (the cases of a match, rather than those of a case def), bind, giving the code for each of them the
+        corresponding line number in lns."""
+        if placeholder is None:
+            return code
+        declarations = type_checking_declarations(
+            matchers,
+            lambda case_code, i: self.mark_lines_with_ln(case_code, lns[i]),
+            same_subject=same_subject,
+        )
+        ln_markers = "(?:" + re.escape(lnwrapper) + "[0-9]+" + re.escape(unwrapper) + ")*"
+        placeholder_line = re.escape(placeholder) + ln_markers + "\n"
+        if not declarations:
+            # (if the placeholder is all that's in its if TYPE_CHECKING block, the block goes too)
+            code, num_subs = re.subn(
+                "if TYPE_CHECKING:" + ln_markers + "\n" + re.escape(openindent) + placeholder_line + re.escape(closeindent),
+                "",
+                code,
+                count=1,
+            )
+            if num_subs:
+                return code
+        code, num_subs = re.subn(placeholder_line, lambda match: declarations, code, count=1)
+        internal_assert(num_subs == 1, "failed to find the placeholder for the declarations of the names that a match binds", placeholder)
+        return code
+
     def match_case_matcher(self, match_var, check_var, original, tokens):
         """Build the matcher for the given case."""
         if len(tokens) == 3:
@@ -11236,10 +11289,13 @@ __annotations__["{name}"] = {annotation}
             return match_code
         return fact_defs + "if TYPE_CHECKING or " + cond + ":\n" + openindent + match_code + closeindent
 
-    def match_case_tokens(self, match_var, check_var, original, tokens, top, matching=None, prefilter=(None, None)):
-        """Build code for matching the given case (whose matcher is matching, if it's already been built)."""
+    def match_case_tokens(self, match_var, check_var, original, tokens, top, matching=None, prefilter=(None, None), match_out=None):
+        """Build code for matching the given case (whose matcher is matching, if it's already been built, and whose out() is
+        match_out, if it's already been called)."""
         if matching is None:
             matching = self.match_case_matcher(match_var, check_var, original, tokens)
+        if match_out is None:
+            match_out = matching.out()
         loc = int(tokens[0])
         stmts = tokens[-1]
         # the code that checks the case's pattern gets the case's line number (rather than the line number
@@ -11249,7 +11305,7 @@ __annotations__["{name}"] = {annotation}
         #  that the code after the cases can only be reached through a case or the exhaustiveness check
         match_code = (
             matching.build(set_check_var=top, declare_check_var=top, set_check_var_only=True)
-            + self.prefiltered_match_code(matching.out(), prefilter)
+            + self.prefiltered_match_code(match_out, prefilter)
         )
         return (
             self.mark_lines_with_ln(match_code + "if " + check_var + " is True:\n", lineno(loc, original))
@@ -11423,15 +11479,24 @@ __annotations__["{name}"] = {annotation}
         # (a single case has nothing to share)
         # (what a case of a match does before its checks is quick, so it's only worth checking what cases share first)
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"), only_shared=True)
+        declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
+        match_outs = [matching.out() for matching in matchers]
         out = ""
-        for i, (case, matching, prefilter) in enumerate(zip(cases, matchers, prefilters)):
+        for i, (case, matching, prefilter, match_out) in enumerate(zip(cases, matchers, prefilters, match_outs)):
             if i == 0:
-                out += self.match_case_tokens(match_var, check_var, original, case, True, matching, prefilter)
+                out += self.match_case_tokens(match_var, check_var, original, case, True, matching, prefilter, match_out)
             else:
                 out += (
                     self.match_case_else_line(check_var, original, case) + openindent
-                    + self.match_case_tokens(match_var, check_var, original, case, False, matching, prefilter) + closeindent
+                    + self.match_case_tokens(match_var, check_var, original, case, False, matching, prefilter, match_out) + closeindent
                 )
+        out = self.fill_type_checking_declarations(
+            out,
+            declarations_placeholder,
+            matchers,
+            [lineno(int(case[0]), original) for case in cases],
+            same_subject=True,
+        )
         if exhaustiveness_code:
             out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
         return out

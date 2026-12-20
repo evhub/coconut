@@ -2024,6 +2024,88 @@ bad7 = Point("a", 2)  # ERR
 
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
 
+# (MyPy should see the types of the names that patterns bind on Python 3.10+ targets, rather than Any: lines marked "# ERR"
+#  should get MyPy errors, including, as for Python's match statement, a name that a pattern captures with a type
+#  incompatible with what it was bound to before, which MyPy allows with --allow-redefinition; with that, no target should
+#  get any errors that aren't in the code, which some used to)
+mypy_match_bindings_snip = '''
+import typing
+
+data Point(x: int, y: int)
+
+class Box:
+    __match_args__ = ("item",)
+    def __init__(self, item: int) -> None:
+        self.item = item
+
+def describe(x: int | str) -> str:
+    match x:
+        case int(n) if n > 0:
+            bad1: str = n  # ERR
+            return str(n + 1)
+        case int(n):
+            return "non-positive"
+        case str(s):
+            return s
+
+def first_or_len(xs: int[]) -> int:
+    match xs:
+        case [a]:
+            bad2: str = a  # ERR
+            return a
+        case [a, b]:
+            return a + b
+        case _:
+            return len(xs)
+
+def shapes(p: Point | Box) -> int:
+    match p:
+        case Point(x, y):
+            bad3: str = x  # ERR
+            return x + y
+        case Box(item):
+            return item
+    return 0
+
+def either(x: int | str) -> int:
+    match x:
+        case int(n) or str(n):
+            ok: int | str = n
+            bad4: int = n  # ERR
+    return 0
+
+def in_loop(xs: typing.List[int | str]) -> int:
+    total = 0
+    for x in xs:
+        match x:
+            case int(n):
+                total += n
+            case str(n):
+                bad5: int = n  # ERR
+                total += len(n)
+    return total
+
+def statements(x: int | str, y: int | str) -> int:
+    match int(n) in x:
+        bad6: str = n  # ERR
+        return n
+    match str(n) in y:  # ERR (redefinition)
+        return len(n)
+    return 0
+
+match def double(int(n)) -> int:
+    bad7: str = n  # ERR
+    return n * 2
+
+def destructure(xs: typing.Tuple[int, str], p: Point) -> int:
+    (int(a), str(b)) = xs
+    bad8: str = a  # ERR
+    Point(x, y) = p
+    bad9: str = y  # ERR
+    return a + len(b) + x + y
+'''
+
+
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
 
 ignore_type_errs_with = (
@@ -3077,6 +3159,42 @@ class TestShell(unittest.TestCase):
                 check_errors=False,
                 check_type_errors=False,
             )
+
+        def test_mypy_match_bindings(self):
+            mypy_dir = tempfile.mkdtemp()
+            try:
+                mypy_coco = os.path.join(mypy_dir, "match_bindings_test.coco")
+                with open(mypy_coco, "w") as mypy_file:
+                    mypy_file.write(mypy_match_bindings_snip)
+                snip_lines = mypy_match_bindings_snip.splitlines()
+                expected_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR" in line)
+                redefinition_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR (redefinition)" in line)
+
+                def get_error_lines(target, *extra_mypy_args):
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", mypy_coco, "--force", "--no-cache", "--target", target, "--mypy", "--cache-dir", os.path.join(mypy_dir, ".mypy_cache")]
+                        + list(extra_mypy_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    # (errors in the compiled code that couldn't be mapped back to the source would show up as .py errors)
+                    assert not re.search(r"match_bindings_test\.py:[0-9]+:[0-9:]* error:", output), (target, extra_mypy_args, output)
+                    return set(int(ln) for ln in re.findall(r"match_bindings_test\.coco:([0-9]+): error:", output)), output
+
+                error_lines, output = get_error_lines("sys")
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+                assert re.search(r"Incompatible types in\s+capture pattern", output), output
+
+                error_lines, output = get_error_lines("sys", "--allow-redefinition")
+                assert error_lines == expected_errors - redefinition_errors, (error_lines, expected_errors - redefinition_errors, output)
+
+                # (below Python 3.10, MyPy sees the names that patterns bind as Any)
+                for target in ("universal", "3.5", "3.8"):
+                    error_lines, output = get_error_lines(target, "--allow-redefinition")
+                    assert not error_lines, (target, error_lines, output)
+            finally:
+                shutil.rmtree(mypy_dir)
 
         def test_mypy_source_lines(self):
             mypy_dir = tempfile.mkdtemp()
