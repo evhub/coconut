@@ -10845,6 +10845,10 @@ def {builder_name}({builder_params}):
             else:
                 return ":\n" + self.wrap_type_comment(typedef, is_return=True)
         else:  # argument typedef
+            # (*args and **kwargs come with their stars)
+            stars = ""
+            if tokens[0] in ("*", "**"):
+                stars, tokens = tokens[0], tokens[1:]
             if len(tokens) == 3:
                 varname, typedef, comma = tokens
                 default = ""
@@ -10854,11 +10858,12 @@ def {builder_name}({builder_params}):
                 raise CoconutInternalException("invalid type annotation tokens", tokens)
             typedef = self.rename_typevars_in_str_typedef(typedef)
             if self.target.startswith("3"):
-                return varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + default + comma
+                return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + default + comma
             else:
                 # (each typed argument goes on its own line, since some versions of MyPy apply
-                #  an argument's type comment to the first argument on its line)
-                return non_syntactic_newline + varname + default + comma + self.wrap_type_comment(typedef, add_newline=True)
+                #  an argument's type comment to the first argument on its line, and the stars of *args and **kwargs
+                #  go on the same line as their names, since MyPy 2.5 ignores the type comment of '*\nargs')
+                return non_syntactic_newline + stars + varname + default + comma + self.wrap_type_comment(typedef, add_newline=True)
 
     def typed_assign_stmt_handle(self, tokens):
         """Process Python 3.6 variable type annotations."""

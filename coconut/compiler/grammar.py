@@ -1676,9 +1676,10 @@ class Grammar(object):
         typedef_ref = setname + colon.suppress() + typedef_test + arg_comma
         # *args: *Ts (PEP 646) and **kwargs: **TD (PEP 692)
         star_unpack_typedef_ref = star.suppress() + typedef_test
-        varargs_typedef_ref = setname + colon.suppress() + (star_unpack_typedef | typedef_test) + arg_comma
+        # (these include the star, so that the star can go on the same line as the name when type comments are used)
+        varargs_typedef_ref = star + setname + colon.suppress() + (star_unpack_typedef | typedef_test) + arg_comma
         unpack_typedef_ref = dubstar.suppress() + typedef_test
-        kwargs_typedef_ref = setname + colon.suppress() + (unpack_typedef | typedef_test) + arg_comma
+        kwargs_typedef_ref = dubstar + setname + colon.suppress() + (unpack_typedef | typedef_test) + arg_comma
         default = condense(equals + test)
         # defaults for parameters (as opposed to keyword arguments in calls), which --pure checks
         param_default = Forward()
@@ -1715,8 +1716,10 @@ class Grammar(object):
                     condense(
                         # everything here must end with arg_comma
                         tfpdef_default
-                        | star + (condense(setname + arg_comma) | varargs_typedef)
-                        | dubstar + (condense(setname + arg_comma) | kwargs_typedef)
+                        | star + condense(setname + arg_comma)
+                        | varargs_typedef
+                        | dubstar + condense(setname + arg_comma)
+                        | kwargs_typedef
                         | star_sep_arg
                         | slash_sep_arg
                     )
