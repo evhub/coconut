@@ -766,7 +766,7 @@ def primary_test_2_part_3() -> bool:
     def final final_func(x) = x + 1
     assert final_func(1) == 2
     match def final final_match_func(int(x)) = x
-    addpattern def final_match_func(str(s)) = len(s)  # (a def can follow a final def, as in --pure mode)
+    addpattern def final_match_func(str(s)) = len(s)  # (addpattern def can add to a final def, as in --pure mode)
     assert final_match_func(3) == 3 == final_match_func("abc")
     case def final final_case_func:
         case(0) = "zero"

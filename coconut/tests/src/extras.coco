@@ -1531,17 +1531,53 @@ duplicate data field 'x' (line 1)
         ("final x = 1\nclass x: pass", "x"),
     ):
         assert_raises(-> parse_with_state(final_def_code), CoconutSyntaxError, err_has=f"disallowed reassignment of final variable '{final_def_name}'")
-    #  (but, as in --pure mode, another definition of the same name can come after a final one, as with addpattern def, which
-    #  compiles as without final, and the name stays final)
+    #  (but, as in --pure mode, a later definition of a final function can add to it, with addpattern def, @overload, or a
+    #  property's .setter, .getter, or .deleter, which compiles as without final, and the name stays final)
     for final_redef_code in (
         "match def final f(0) = 1\naddpattern def f(n) = n",
+        "match def final f(0) = 1\nmatch addpattern def f(n) = n",
         "case def final f:\n    case(0) = 1\naddpattern def f(n) = n",
-        "def final f(x) = x\n@f.register\ndef f(x: int) = x",
-        "class final C: pass\nclass C(C): pass",
-        "type final T = int\ntype T = str",
+        "match def (x) `final f` (0) = x\naddpattern def (x) `f` (y) = y",
+        "def final f(0) = 1\n@addpattern(f)\ndef f(n) = n",
+        "from typing import overload\n@overload\ndef final f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x) = x",
+        "import typing\n@typing.overload\ndef final f(x: int) -> int: ...\ndef f(x) = x",
+        # (the implementation of an overloaded function comes right after its last overload, which can span lines)
+        "from typing import overload\n@overload\ndef final f(\n    x: int,\n) -> int: ...  # comment\n\n# comment\ndef f(x) = x",
+        "from typing import overload\nclass A:\n    @overload\n    def final m(self, x: int) -> int: ...\n    @overload\n    def m(self, x: str) -> str: ...\n    def m(self, x) = x",
+        "class A:\n    @property\n    def final x(self) = 1\n    @x.setter\n    def x(self, v): pass\n    @x.getter\n    def x(self) = 2\n    @x.deleter\n    def x(self): pass",
     ):
         assert parse(final_redef_code, "lenient").replace("final ", "") == parse(final_redef_code.replace("final ", ""), "lenient"), final_redef_code
     assert_raises(-> parse_with_state("match def final f(0) = 1\naddpattern def f(n) = n\nf = 1"), CoconutSyntaxError, err_has="disallowed reassignment of final variable 'f'")
+    #  (but a later definition can't replace a final definition, which, as in --pure mode, would reassign the name)
+    for final_redef_code, final_redef_name in (
+        ("def final f(x) = 1\ndef f(x) = 2", "f"),
+        ("def final f(x) = 1\ny = 2\ndef f(x) = 2", "f"),
+        ("def final f(x) = 1\n@staticmethod\ndef f(x) = 2", "f"),
+        ("def final f(x) = x\n@f.register\ndef f(x: int) = x", "f"),
+        ("def final f(x) = 1\ncase def f:\n    case(0) = 1\n    case(n) = n", "f"),
+        ("def x `final f` y = x\ndef x `f` y = y", "f"),
+        ("class A:\n    def final m(self) = 1\n    def m(self) = 2", "m"),
+        ("def final f(x) = 1\nclass f: pass", "f"),
+        ("def final f(x) = 1\ndata f(x)", "f"),
+        ("def final U(x) = 1\nunion U:\n    data A()", "U"),
+        ("class final C: pass\nclass C(C): pass", "C"),
+        ("class final C: pass\ndef C() = 1", "C"),
+        ("type final T = int\ntype T = str", "T"),
+        # (an implementation only ends the chain of overloads right before it)
+        ("from typing import overload\n@overload\ndef final f(x: int) -> int: ...\ndef f(x) = x\ndef f(x) = 2", "f"),
+        ("from typing import overload\n@overload\ndef final f(x: int) -> int: ...\ny = 1\ndef f(x) = x", "f"),
+        ("class A:\n    y = property()\n    @property\n    def final x(self) = 1\n    @y.setter\n    def x(self, v): pass", "x"),
+        # (as for final variables, whichever of the branches of an if statement run)
+        ("import sys\nif sys:\n    def final f(x) = 1\nelse:\n    def f(x) = 2", "f"),
+    ):
+        assert_raises(
+            -> parse_with_state(final_redef_code),
+            CoconutSyntaxError,
+            err_has=f"disallowed redefinition of final '{final_redef_name}' (a later definition of a final name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter') (use explicit '\\{final_redef_name}' syntax to bypass final checking)",
+        )
+    #  (which explicit syntax bypasses)
+    assert parse("def final f(x) = 1\ndef \\f(x) = 2", "lenient")
+    assert parse("class final C: pass\nclass \\C: pass", "lenient")
     # a loop binds its variables again on every iteration, as does anything in its body that binds a name in its scope, so binding
     #  a final variable in one gets a warning (an error under --strict), and will be an error in v4
     final_loop_msg = "final variable 'i' is rebound on every iteration of the for loop that binds it (which will be an error in Coconut v4; remove 'final', or use a comprehension, recursion, or a built-in like 'map', 'filter', 'reduce', 'scan', 'iterate', or 'unfold' instead of the loop, or 'consume(map(f, xs))' for side effects) (add '# NOQA' to suppress)"
@@ -2428,7 +2464,7 @@ line 6''')
     \x = 2
     """)
     # (the names of functions and classes are assigned in the scope around them, so they can't reassign a name either,
-    #  nor be reassigned, though a def can come after a def of the same name, as for addpattern def or @overload)
+    #  nor be reassigned, though a def can add to a def of the same name, with addpattern def, @overload, or a property's .setter)
     assert_raises(-> parse("f = 1\ndef f(x) = x\nprint(f)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 'f' (all")
     assert_raises(-> parse("def f(x) = x\nf = 1\nprint(f)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 'f' (all")
     assert_raises(-> parse("A = 1\nclass A\nprint(A)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 'A'")
@@ -2439,6 +2475,32 @@ line 6''')
     assert parse("from typing import overload\n@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x) = x\nprint(f)\n")
     assert parse("class A:\n    @property\n    def x(self) = 1\n    @x.setter\n    def x(self, v) = None\nprint(A)\n")
     assert parse("def f(x) = x\ndef g(x):\n    def f(y) = y\n    return f(x)\nprint(f, g)\n")
+    assert parse("operator <+>\nmatch def (x) <+> (0) = x\naddpattern def (x) <+> (y) = y\nprint((<+>))\n")
+    assert parse("def f(0) = 1\n@addpattern(f)\ndef f(n) = n\nprint(f)\n")
+    # (but a later def can't replace one, nor can a class, data type, or type alias come after one)
+    pure_redef_msg = "(all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'"
+    for pure_redef_code, pure_redef_name in (
+        ("def f(x) = 1\ndef f(x) = 2\nprint(f)\n", "f"),
+        ("def f(x) = 1\ny = f(1)\ndef f(x) = 2\nprint(f, y)\n", "f"),
+        ("def f(0) = 1\ndef f(n) = n\nprint(f)\n", "f"),
+        ("class A:\n    def m(self) = 1\n    def m(self) = 2\nprint(A)\n", "m"),
+        ("def f(x) = 1\nclass f\nprint(f)\n", "f"),
+        ("class C\nclass C\nprint(C)\n", "C"),
+        ("data D(x)\ndata D(y)\nprint(D)\n", "D"),
+        ("type T = int\ntype T = str\nprint(T)\n", "T"),
+        ("from typing import overload\n@overload\ndef f(x: int) -> int: ...\ndef f(x) = x\ndef f(x) = 2\nprint(f)\n", "f"),
+        # (as for other assignments in the branches of an if statement)
+        ("import sys\nif sys:\n    def f(x) = 1\nelse:\n    def f(x) = 2\nprint(f)\n", "f"),
+    ):
+        assert_raises(-> parse(pure_redef_code), CoconutStyleError, err_has=f"disallowed redefinition of '{pure_redef_name}' {pure_redef_msg}; or bypass with explicit '\\{pure_redef_name}' syntax if necessary)")
+    assert_raises(-> parse("operator <+>\ndef (x) <+> (y) = x\ndef (x) <+> (y) = y\nprint((<+>))\n"), CoconutStyleError, err_has=f"disallowed redefinition of custom operator '<+>' {pure_redef_msg})")
+    assert parse("def f(x) = 1\ndef \\f(x) = 2\nprint(f)\n")
+    #  (and it's the only error, without also the warning that the def replaces the one right before it)
+    with collect_warnings() as collected:
+        setup(line_numbers=False, strict=False, pure=True, target="sys")
+        parse("def f(x) = 1\ndef f(x) = 2\nprint(f)\n")
+        setup(line_numbers=False, strict=True, pure=True, target="sys")
+    assert [warn.bare_message for warn in collected] == [f"disallowed redefinition of 'f' {pure_redef_msg}; or bypass with explicit '\\f' syntax if necessary)"], collected
     # (but not 'def obj.method(...)', which sets an attribute rather than assigning obj, even in the body of a loop)
     assert parse("class A\nfor cls in (A,):  # NOQA\n    def cls.m(self) = 1\n")
     # (addpattern def of an imported or assigned function defines a new one, which reassigns it, so case def is suggested)

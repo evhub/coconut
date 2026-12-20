@@ -497,6 +497,8 @@ assert dict(user_id=) == {"user_id": 7}      # keyword argument name elision: f(
 assert [1, 2;; 3, 4] == [[1, 2], [3, 4]]     # multidimensional array literals (;; stacks rows, ; joins columns; numpy-aware)
 final MAX_SIZE = 10                          # final: reassigning it is a compile error (--pure makes every name final)
 def final clamp(x) = min(x, MAX_SIZE)        # final works on the names of defs, classes, and data types too
+# a later def of a final name (or of any name, under --pure) can only add to it, with addpattern def, @overload,
+#  or a property's @<name>.setter/.getter/.deleter; defining it again in any other way is an error
 ```
 
 Parentheses can continue any statement across lines (e.g. `with (open(a) as f, open(b) as g):`), which is what to use instead of backslash continuation (an error under `--strict`). A failing `assert a == b` with no message of its own reports the values of both sides.

@@ -226,6 +226,7 @@ from coconut.compiler.parse_errors import (
     top_level_text,
     split_top_level,
     previous_lines,
+    line_bounds,
     enclosing_header,
     indentation_of,
     strip_line,
@@ -821,9 +822,10 @@ class Compiler(Grammar, CompilerSettings):
         return {
             "final_vars": {},
             "pure_vars": {},
-            # (the locations in pure_vars of the names of functions and classes, and of type aliases)
+            # (the locations in pure_vars of the names of functions and classes, and of type aliases, which a later def can
+            #  add to, as with 'addpattern def', but not replace)
             "pure_def_locs": set(),
-            # (and the locations in final_vars of those names, which, as in --pure mode, a def can follow)
+            # (and the locations in final_vars of those names, which, as in --pure mode, a later def can add to)
             "final_def_locs": set(),
             "all_vars": None if inner else set(),
             "parent": parent,
@@ -890,6 +892,9 @@ class Compiler(Grammar, CompilerSettings):
         self.data_type_required_fields = {}
         # locations of addpattern defs by function name, so that the functions they redefine can be marked as such
         self.addpattern_def_locs = defaultdict(set)
+        # locations of the names of definitions reported for redefining a name that --pure mode or 'final' keeps from
+        #  being reassigned, which don't need check_redefined_func's warning too
+        self.redefinition_err_locs = set()
         self.star_import = False
         # whether globals() is used in a way that could define names (as in 'globals().update(...)')
         self.globals_modified = False
@@ -4452,7 +4457,7 @@ else:
         if line_end == -1:
             line_end = len(original)
         indentation = indentation_of(original[line_start:line_end])
-        # (including 'def final f', which a def of the same name can follow, as in --pure mode)
+        # (including 'def final f', which an 'addpattern def' can add to)
         def_re = compile_regex(
             r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:final[ \t]+)?" + re.escape(name) + r"[ \t]*[(\[:]",
         )
@@ -13416,19 +13421,24 @@ else:
             and not expr_setname
             and name in final_vars
             and final_vars[name] != loc  # allow reassign in same loc (speculative parsing duplicate)
-            # (as in --pure mode, which makes every name final, a def of a name that a final def bound first isn't a
-            #  reassignment here, since it usually adds a pattern with 'addpattern def', or adds to an '@overload' or a
-            #  property's '.setter'; see the pure variable checking below)
-            and not (outer_setname and final_vars[name] in final_def_locs)
         ):
-            return local_raise_or_wrap_error(
-                CoconutSyntaxError,
-                "disallowed reassignment of final variable '{name}'".format(name=name),
-                original,
-                loc,
-                extra="use explicit '\\{name}' syntax to bypass final checking".format(name=name),
-                endpoint=loc + len(name) if original.startswith(name, loc) else None,
-            )
+            # (as in --pure mode, which makes every name final, a definition of a name that a final definition bound
+            #  can add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter',
+            #  but can't replace it; see the pure variable checking below)
+            redefines = outer_setname and final_vars[name] in final_def_locs
+            if not (redefines and self.definition_adds_to_previous(original, name_start, name)):
+                if redefines:
+                    self.redefinition_err_locs.add(name_start)
+                return local_raise_or_wrap_error(
+                    CoconutSyntaxError,
+                    "disallowed redefinition of final '{name}' (a later definition of a final name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter')".format(name=name)
+                    if redefines else
+                    "disallowed reassignment of final variable '{name}'".format(name=name),
+                    original,
+                    loc,
+                    extra="use explicit '\\{name}' syntax to bypass final checking".format(name=name),
+                    endpoint=loc + len(name) if original.startswith(name, loc) else None,
+                )
 
         safe_to_show_warnings = (
             # in strict mode, errors are wrapped and we should always do that
@@ -13478,10 +13488,6 @@ else:
                 for prev_loc, prev_alternatives in pure_vars.get(name, {}).items()
                 if prev_loc != loc  # allow reassign in same loc (speculative parsing duplicate)
                 and not are_alternatives(prev_alternatives, name_alternatives)
-                # (a def of a name that another def bound first isn't a reassignment here, since it usually adds a
-                #  pattern with 'addpattern def', or adds to an '@overload' or a property's '.setter', and a def
-                #  that just replaces another is warned about separately)
-                and not (outer_setname and prev_loc in pure_def_locs)
             ] if (
                 assign
                 and not escaped
@@ -13490,10 +13496,24 @@ else:
                 # (a binding that's been reported for rebinding the name on every iteration of a loop gets just that)
                 and not loop_reported
             ) else ()
+            # a definition of a name that another definition bound first can add to it, with 'addpattern def',
+            #  '@overload', or a property's '.setter', '.getter', or '.deleter', but can't replace it
+            if (
+                reassigned_locs
+                and outer_setname
+                and any(prev_loc in pure_def_locs for prev_loc in reassigned_locs)
+                and self.definition_adds_to_previous(original, name_start, name)
+            ):
+                reassigned_locs = [prev_loc for prev_loc in reassigned_locs if prev_loc not in pure_def_locs]
             if reassigned_locs:
+                redefines = outer_setname and all(prev_loc in pure_def_locs for prev_loc in reassigned_locs)
+                if redefines:
+                    self.redefinition_err_locs.add(name_start)
                 is_addpattern_def = outer_setname and self.addpattern_def_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc])
                 err = self.pure_error(
                     # (there's no explicit syntax to bypass the check for a custom operator's function)
+                    "disallowed redefinition of custom operator '{op}' (all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter')".format(op=self.unmangle_custom_ops(name))
+                    if redefines and name in self.operators else
                     "disallowed reassignment of custom operator '{op}' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional)".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else
                     "disallowed reassignment of variable '{name}' by 'addpattern def' (all variable reassignment is prohibited in --pure mode; {hint})".format(
@@ -13501,6 +13521,8 @@ else:
                         hint=self.addpattern_def_case_def_hint(name, imported=bool(self.name_info[name]["imported"])),
                     )
                     if is_addpattern_def else
+                    "disallowed redefinition of '{name}' (all variable reassignment is prohibited in --pure mode, so a later definition of a name can only add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter'; or bypass with explicit '\\{name}' syntax if necessary)".format(name=name)
+                    if redefines else
                     "disallowed reassignment of variable '{name}' by a for loop (a for loop's variable stays bound after the loop, so reusing it in a later loop reassigns it, and all variable reassignment is prohibited in --pure mode; give each loop its own variable, or use a comprehension or a built-in such as 'map' or 'filter' instead; or bypass with explicit '\\{name}' syntax if necessary)".format(name=name)
                     if any(self.for_target_after_loop(original, loc, prev_loc) for prev_loc in reassigned_locs) else
                     "disallowed reassignment of variable '{name}' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional or bypass with explicit '\\{name}' syntax if necessary)".format(name=name),
@@ -14056,6 +14078,56 @@ else:
             suggestion=(name, "addpattern def " + name),
         )
 
+    def definition_adds_to_previous(self, original, name_start, name):
+        """Whether the definition of the given name, which starts at name_start, adds to an earlier definition of the
+        same name rather than replacing it, which only a def can do: an 'addpattern def' (or a def decorated with
+        '@addpattern(<name>)'), which adds a pattern to the function, a def decorated with '@overload' or the def right
+        after one, which add to the overloads of the function, or a def decorated with '@<name>.setter', '.getter', or
+        '.deleter', which adds to a property."""
+        line_start, line_end = line_bounds(original, name_start)
+        def_match = self.def_name_prefix_regex.match(original[line_start:name_start])
+        if not def_match:
+            return False
+        if "addpattern" in def_match.group(1).split():
+            return True
+        indentation = indentation_of(original[line_start:line_end])
+        escaped_name = re.escape(name)
+        adding_decorator_regex = re.compile(
+            r"@[ \t]*(?:" + escaped_name + r"[ \t]*\.[ \t]*(?:setter|getter|deleter)[ \t]*$|(?:_coconut\.)?addpattern[ \t]*\([ \t]*" + escaped_name + r"[ \t]*[,)])",
+            re.U,
+        )
+        # the decorators of the def
+        stmt_start = line_start
+        for prev_start, prev_line in previous_lines(original, line_start):
+            decorator = strip_comment(strip_line(prev_line))
+            if indentation_of(prev_line) != indentation or not decorator.startswith("@"):
+                break
+            if self.overload_decorator_regex.match(decorator) or adding_decorator_regex.match(decorator):
+                return True
+            stmt_start = prev_start
+        # the def that ends a chain of overloads, which is the implementation of the function, comes right after
+        #  the last of them, in the same block
+        for prev_start, prev_line in previous_lines(original, stmt_start):
+            prev_indentation = indentation_of(prev_line)
+            if prev_indentation < indentation:
+                return False
+            if prev_indentation == indentation:
+                prev_header = strip_comment(strip_line(prev_line))
+                if not re.match(
+                    r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*def(?:[ \t]+final)?(?:[ \t]+" + escaped_name + r"|[ \t]*\([ \t]*" + escaped_name + r"[ \t]*\))[ \t]*[(\[:]",
+                    prev_header,
+                    re.U,
+                ):
+                    return False
+                for _, decorator_line in previous_lines(original, prev_start):
+                    decorator = strip_comment(strip_line(decorator_line))
+                    if indentation_of(decorator_line) != indentation or not decorator.startswith("@"):
+                        return False
+                    if self.overload_decorator_regex.match(decorator):
+                        return True
+                return False
+        return False
+
     def check_redefined_func(self, original, loc, funcdef):
         """Warn on an undecorated function definition that replaces the definition of the same name right before it,
         as in 'def fact(n) = n * fact(n - 1)' after 'def fact(0) = 1'."""
@@ -14073,6 +14145,10 @@ else:
             name_regex = r"[ \t]*\([ \t]*" + re.escape(def_match.group(3)) + r"[ \t]*\)"
         else:
             name_regex = r"[ \t]+" + re.escape(name)
+        # (not if the def has already been reported for redefining a name that --pure mode or 'final' keeps from being
+        #  reassigned)
+        if loc + def_match.start(2 if def_match.group(2) is not None else 3) in self.redefinition_err_locs:
+            return
         line_start = original.rfind("\n", 0, loc) + 1
         line_end = original.find("\n", loc)
         if line_end == -1:
@@ -14093,7 +14169,7 @@ else:
         if prev_stmt is None:
             return
         prev_start, prev_line = prev_stmt
-        # (including 'def final f', which a def of the same name can follow, as in --pure mode)
+        # (including 'def final f', though a def that replaces it is an error, which name_handle reports)
         prev_match = re.match(
             r"(?:async[ \t]+)?((?:(?:match|addpattern|copyclosure|recursive)[ \t]+)*)def(?:[ \t]+final)?" + name_regex + r"[ \t]*([(\[].*)",
             strip_comment(strip_line(prev_line)),

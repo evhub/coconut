@@ -4170,6 +4170,14 @@ class Grammar(object):
             r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
             re.U,
         )
+        # (the start of the line of any def up to the name of the function, as in 'def f', 'async match def final f',
+        #  'def x `final f`', or 'def (<op>' for a custom operator's function, with the def's modifiers in group 1)
+        def_name_prefix_regex = compile_regex(
+            r"[ \t" + openindent + closeindent + r"]*((?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*)def(?:[ \t]+final)?(?:[ \t]+(?:[^\n`]*`[ \t]*(?:final[ \t]+)?)?|[ \t]*\([ \t]*)\Z",
+            re.U,
+        )
+        # (a decorator that makes a function one of the overloads of a function, as in '@overload' or '@typing.overload')
+        overload_decorator_regex = compile_regex(r"@[ \t]*(?:[^\W\d]\w*[ \t]*\.[ \t]*)*overload[ \t]*$", re.U)
         # (what comes after the first name of a dotted name, as in 'def obj.method(...)')
         dotted_name_rest_regex = compile_regex(r"[ \t]*\.")
         # (the 'final' before a name declared final, as in 'final x = 1', up to the name)
