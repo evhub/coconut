@@ -1823,6 +1823,40 @@ def suite_test_part_4() -> bool:
     assert None |?> (.players[0].pos.x = 5) is None
     assert team == UTeam("t", [UPlayer("p", UPoint(1, 2), 100), UPlayer("q", UPoint(3, 4), 50)], {"a": ["x", "y"]})
 
+    # matches with several class and data patterns (see pair_kind)
+    assert pair_kind(UDataPair(UPlainPair(1, 2), 3)) == ("data of plain", 1, 3)
+    assert pair_kind(UPlainPair(UDataPair(1, 2), 3)) == ("plain of data", 1, 3)
+    assert pair_kind(UDataPair(4, 4)) == ("same data", 4)
+    assert pair_kind(UPlainPair(5, 5)) == ("same plain", 5)
+    assert pair_kind(UDataDefault(6)) == ("default", 6)
+    assert pair_kind(UDataDefault(6, 1)) == ("other", UDataDefault(6, 1))
+    assert pair_kind(UDataPair(7, 8)) == ("pair", 7)
+    assert pair_kind(UPlainPair(9, 10)) == ("pair", 9)
+    assert pair_kind(11) == ("int", 11)
+    assert pair_kind(True) == ("int", True)
+    assert pair_kind("12") == ("other", "12")
+    def imported_pair_kind(x) -> tuple:
+        match x:
+            case UPlainPair(UDataPair(a, _), b):
+                return ("plain of data", a, b)
+            case UDataPair(a, b) if a > b:
+                return ("desc", a, b)
+            case UDataPair(a, b):
+                return ("data", a, b)
+            case UDataDefault(a):
+                return ("default", a)
+            case UDataDefault(a=a, b=b):
+                return ("defaults", a, b)
+        return ("other", x)
+    assert imported_pair_kind(UPlainPair(UDataPair(1, 2), 3)) == ("plain of data", 1, 3)
+    assert imported_pair_kind(UDataPair(2, 1)) == ("desc", 2, 1)
+    assert imported_pair_kind(UDataPair(1, 2)) == ("data", 1, 2)
+    assert imported_pair_kind(UDataDefault(3)) == ("default", 3)
+    assert imported_pair_kind(UDataDefault(3, 4)) == ("defaults", 3, 4)
+    plain_pair = UPlainPair(1, 2)
+    assert imported_pair_kind(plain_pair) == ("other", plain_pair)
+    assert imported_pair_kind((1, 2)) == ("other", (1, 2))
+
     # must come at end
     assert fibs_calls[0] == 1
     assert lols[0] == 5

@@ -3204,3 +3204,34 @@ class UItemPair(collections.namedtuple("UItemPair", "a b")):
     getters index into it (below Python 3.8 and on PyPy) but not where they index into the tuple of its fields."""
     __slots__ = ()
     def __getitem__(self, i) = ("item",) * len(self) |> .[i]
+
+# matches with several class and data patterns, which check the class of what they match before anything else about it
+#  (or, for a data pattern, whether its class is a data type), in the module that defines the data types (whose
+#  patterns type checkers see as data patterns) and in another (see suite.coco, where they're classes as far as the
+#  compiler knows)
+class UPlainPair:
+    __match_args__ = ("a", "b")
+    def __init__(self, a, b) -> None:
+        self.a = a
+        self.b = b
+
+data UDataPair(a, b)
+data UDataDefault(a, b=0)
+
+def pair_kind(x) -> tuple:
+    match x:
+        case UDataPair(UPlainPair(a, _), b):
+            return ("data of plain", a, b)
+        case UPlainPair(UDataPair(a, _), b):
+            return ("plain of data", a, b)
+        case UDataPair(a, b) if a == b:
+            return ("same data", a)
+        case UPlainPair(a, b) if a == b:
+            return ("same plain", a)
+        case UDataDefault(a):
+            return ("default", a)
+        case UDataPair(a=a, b=_) | UPlainPair(a=a):
+            return ("pair", a)
+        case int(n):
+            return ("int", n)
+    return ("other", x)

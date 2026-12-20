@@ -1512,22 +1512,56 @@ if {assign_to} is _coconut_sentinel:
         with self.item_as_name(item) as item:
             self.match_class_named(tokens, item)
 
-    def match_class_named(self, tokens, item):
-        """Matches a class PEP-622-style, where item is a name."""
+    def add_isinstance_check(self, item, cls_name, isinstance_checked=False):
+        """Check that item is an instance of cls_name. If isinstance_checked, that's already been checked at runtime, and
+        only type checkers, for which it's what narrows item, need to see it, so what they should see is returned instead
+        (or None if they don't see this matcher), for the caller to show them with add_type_checking_def."""
+        check = "_coconut.isinstance(" + item + ", " + cls_name + ")"
+        if not isinstance_checked:
+            self.add_check(check)
+            return None
+        elif self.hidden_from_type_checkers:
+            return None
+        else:
+            return "assert " + check
+
+    def add_type_checking_def(self, type_checking_lines, runtime_lines):
+        """Add a def that type checkers see as type_checking_lines and that runs as runtime_lines
+        (as one block, since each if TYPE_CHECKING block measurably slows down matching)."""
+        # (the lines both start with are a plain def)
+        num_shared = 0
+        while num_shared < min(len(type_checking_lines), len(runtime_lines)) and type_checking_lines[num_shared] == runtime_lines[num_shared]:
+            num_shared += 1
+        code = "".join(line + "\n" for line in runtime_lines[:num_shared])
+        type_checking_lines = type_checking_lines[num_shared:]
+        runtime_lines = runtime_lines[num_shared:]
+        if type_checking_lines:
+            code += "if TYPE_CHECKING:\n" + "".join("    " + line + "\n" for line in type_checking_lines)
+            if runtime_lines:
+                code += "else:\n" + "".join("    " + line + "\n" for line in runtime_lines)
+        elif runtime_lines:
+            code += "if not TYPE_CHECKING:\n" + "".join("    " + line + "\n" for line in runtime_lines)
+        if code:
+            self.add_def(handle_indentation(code))
+
+    def match_class_named(self, tokens, item, isinstance_checked=False):
+        """Matches a class PEP-622-style, where item is a name (and is already known to be
+        an instance of the class at runtime if isinstance_checked; see add_isinstance_check)."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
 
-        self.add_check("_coconut.isinstance(" + item + ", " + cls_name + ")")
+        type_checking_assert = self.add_isinstance_check(item, cls_name, isinstance_checked)
 
         # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
         #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
         self_match_var = self.get_temp_var()
-        self.add_def(
+        self_match_def = (
             self_match_var + " = _coconut_self_match(" + cls_name + ", " + item + ") "
             # (declared, since the branches below use it outside the block that sets it, which type checkers
             #  consider unreachable when the item can't be an instance of cls, as in 'for str(x) in range(10)')
             + self.comp.wrap_comment(" type: _coconut.bool")
         )
+        self.add_type_checking_def(([type_checking_assert] if type_checking_assert else []) + [self_match_def], [self_match_def])
 
         self_match_matcher, other_cls_matcher = self.branches(2)
 
@@ -1669,12 +1703,15 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
 
         is_data_type is whether item is known to be an instance of a Coconut data type, and so a tuple, by the time it
         gets matched, as it is when the pattern is ambiguous between a data type and a class, whereas an explicit data
-        pattern, as in data list(x, y), can match an instance of any class."""
+        pattern, as in data list(x, y), can match an instance of any class. When it is, item is also already known to
+        be an instance of the class at runtime (see add_isinstance_check)."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
-        self.add_check("_coconut.isinstance(" + item + ", " + cls_name + ")")
+        type_checking_assert = self.add_isinstance_check(item, cls_name, isinstance_checked=is_data_type)
+        type_checking_lines = [type_checking_assert] if type_checking_assert else []
+        runtime_lines = []
 
         # refutable sub-patterns get checked outside of the block where item is known to be
         #  an instance of cls_name, so to let type checkers see that, give them a new name for it
@@ -1687,7 +1724,13 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         index_as_any = self.comp.use_mypy_types and cls_name in self.comp.starred_data_type_names and (pos_matches or star_match is not None)
         if index_as_any or any("var" not in match for match in sub_matches):
             narrowed_item = self.get_temp_var()
-            self.add_def(narrowed_item + " = " + item + (" " + self.comp.wrap_comment(" type: _coconut.typing.Any") if index_as_any else ""))
+            narrowed_item_def = narrowed_item + " = " + item + (" " + self.comp.wrap_comment(" type: _coconut.typing.Any") if index_as_any else "")
+            if index_as_any:
+                # (which type checkers see as Any whether or not they see item narrowed, so it can come first, as a plain def)
+                type_checking_lines.insert(0, narrowed_item_def)
+            else:
+                type_checking_lines.append(narrowed_item_def)
+            runtime_lines.append(narrowed_item_def)
             item = narrowed_item
 
         # a data type is the tuple of its fields, but it can define its own __getitem__ and __len__, so its fields get read
@@ -1700,26 +1743,15 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
             fields_expr = "_coconut_tuple_getitem(" + item + ", _coconut_all_fields)"
             if not is_data_type:
                 fields_expr += " if _coconut.isinstance(" + item + ", _coconut.tuple) else " + item
-            self.add_def(
-                handle_indentation(
-                    """
-if TYPE_CHECKING:
-    {fields} = {item}
-else:
-    {fields} = {fields_expr}
-                    """,
-                ).format(
-                    fields=fields,
-                    item=item,
-                    fields_expr=fields_expr,
-                )
-            )
+            type_checking_lines.append(fields + " = " + item)
+            runtime_lines.append(fields + " = " + fields_expr)
             fields_len = "_coconut.len(" + fields + ")"
             field_at = fields + "[{index}]"
         else:
             fields = None
             fields_len = "_coconut_tuple_len(" + item + ")"
             field_at = "_coconut_tuple_getitem(" + item + ", {index})"
+        self.add_type_checking_def(type_checking_lines, runtime_lines)
 
         with self.down_a_level():
             # avoid checking >= 0
@@ -1830,19 +1862,22 @@ else:
         #  type checkers also don't see the check for a tuple of classes, since iterating over
         #  a class narrowed to a tuple fails to type check when the class defines its own __iter__)
         cls_var = self.get_temp_var()
-        self.add_def(
-            handle_indentation(
-                """
-{cls_var} = {cls_name}
-{is_data_result_var} = _coconut.getattr({cls_var}, "{is_data_var}", False) or not TYPE_CHECKING and _coconut.isinstance({cls_var}, _coconut.tuple) and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_var})
-                """,
-            ).format(
-                is_data_result_var=is_data_result_var,
-                is_data_var=is_data_var,
-                cls_name=cls_name,
-                cls_var=cls_var,
-            )
+        is_data_expr = (
+            '_coconut.getattr({cls_var}, "{is_data_var}", False) or not TYPE_CHECKING and _coconut.isinstance({cls_var}, _coconut.tuple)'
+            ' and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_var})'
+        ).format(
+            is_data_var=is_data_var,
+            cls_var=cls_var,
         )
+        # both branches only match instances of the class, so at runtime, that's checked first (and only once, since each
+        #  branch then just shows type checkers its check; see add_isinstance_check), and whether the class is a data type
+        #  is only looked up once item is one, so that matching anything else is quick (for type checkers, which see the
+        #  check as always true, everything is as it was before: is_data_result_var is always defined, and each branch
+        #  narrows item)
+        self.add_def(cls_var + " = " + cls_name)
+        with self.down_a_level():
+            self.add_check("(TYPE_CHECKING or _coconut.isinstance(" + item + ", " + cls_var + "))")
+            self.add_def(is_data_result_var + " = " + is_data_expr)
 
         if_data, if_class = self.branches(2)
 
@@ -1857,7 +1892,7 @@ else:
             if_data.hidden_from_type_checkers = True
 
         if_data.match_data_named(tokens, item, is_data_type=True)
-        if_class.match_class_named(tokens, item)
+        if_class.match_class_named(tokens, item, isinstance_checked=True)
 
     def match_paren(self, tokens, item):
         """Matches a paren."""
