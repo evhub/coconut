@@ -163,6 +163,7 @@ from coconut.util import (
     univ_open,
     staledict,
     ensure_dir,
+    checksum,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -824,7 +825,11 @@ class Compiler(Grammar, CompilerSettings):
         self.indchar = None
         self.comments = defaultdict(dictset)
         self.wrapped_type_ignore = None
+        # every reference added, in order, and each reference by its identifier (see add_ref)
         self.refs = []
+        self.refs_by_index = {}
+        # how many references came before each one identified by what it refers to (see add_ref)
+        self.ref_ordinals = {}
         # the compiled expressions of the f-strings that are compiled to f-strings, by the reference to their string (see unhide_code)
         self.f_str_exprs = {}
         # and the parts of their strings around those expressions (see rename_where_names)
@@ -1471,6 +1476,21 @@ class Compiler(Grammar, CompilerSettings):
                 return self.reformat_post_deferred_code_proc(snip)
         return snip
 
+    # the start of a reference to a string, comment, or passthrough that's cut off right before its end
+    partial_ref_regex = compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|#|\\\\?)([0-9]+)\Z")
+
+    def with_ordinal_ref_index(self, snip):
+        """Give the reference that the end of snip cuts off before its end (where a location can be, e.g. that of an
+        error at the end of a comment) the identifier it would have if references were numbered in order, as they were
+        before they were identified by what they refer to (see add_ref), so that the location in what reformatting
+        snip shows, which includes the identifier, stays the same."""
+        partial_ref = self.partial_ref_regex.search(snip)
+        if partial_ref is not None:
+            ordinal = self.ref_ordinals.get(partial_ref.group(2))
+            if ordinal is not None:
+                return snip[:partial_ref.start(2)] + ordinal
+        return snip
+
     def reformat_locs(self, snip, loc, endpt=None, endpt_after_text=False, **kwargs):
         """Reformats a snippet and adjusts the locations in it.
 
@@ -1487,7 +1507,7 @@ class Compiler(Grammar, CompilerSettings):
                 endpt += 1
 
         new_snip = self.reformat(snip, **kwargs)
-        new_loc = len(self.reformat(snip[:loc], **kwargs))
+        new_loc = len(self.reformat(self.with_ordinal_ref_index(snip[:loc]), **kwargs))
         if loc < len(snip) and snip[loc] not in default_whitespace_chars + "".join(indchars):
             # (reformatting can drop the whitespace at the end of snip[:loc], such as the indentation before loc, so skip it)
             while new_loc < len(new_snip) and new_snip[new_loc].isspace():
@@ -1497,7 +1517,7 @@ class Compiler(Grammar, CompilerSettings):
         if endpt is None:
             return new_snip, new_loc
 
-        new_endpt = len(self.reformat(snip[:endpt], **kwargs))
+        new_endpt = len(self.reformat(self.with_ordinal_ref_index(snip[:endpt]), **kwargs))
         if not endpt_after_text:
             new_endpt = move_endpt_to_non_whitespace(new_snip, new_endpt)
         new_endpt = clip(new_endpt, min=new_loc)
@@ -1646,21 +1666,50 @@ class Compiler(Grammar, CompilerSettings):
         """Get a Matcher object."""
         return Matcher(self, original, loc, check_var, name_list=name_list)
 
+    # the kinds of references that preprocessing replaces code with, whose identifiers depend only on what they refer to
+    content_addressed_reftypes = ("str", "f_str", "comment", "passthrough")
+    # whether pre is running
+    preprocessing = False
+
     def add_ref(self, reftype, data):
-        """Add a reference and return the identifier."""
+        """Add a reference and return the identifier.
+
+        The strings, comments, and passthroughs that preprocessing replaces are identified by a checksum of what they
+        are, rather than by how many references came before them, so that adding or removing one (as most edits to
+        a file eventually do) doesn't change the preprocessed text from there to the end, which is what incremental
+        parsing (as in the language server, or with the parsing cache) can't reuse its cache for (so that, with
+        sequential identifiers, it would reparse the rest of the file)."""
         ref = (reftype, data)
         self.refs.append(ref)
-        return str(len(self.refs) - 1)
+        refs_by_index = self.refs_by_index
+        if self.preprocessing and reftype in self.content_addressed_reftypes:
+            ref_repr = repr(ref)
+            if not isinstance(ref_repr, bytes):
+                ref_repr = ref_repr.encode("utf-8")
+            index_num = checksum(ref_repr)
+            # (a reference that would get the same identifier as one before it, such as an equal one, gets the next
+            #  one that's free)
+            while str(index_num) in refs_by_index:
+                index_num += 1
+            index = str(index_num)
+            self.ref_ordinals[index] = str(len(self.refs) - 1)
+        else:
+            index_num = len(self.refs) - 1
+            while str(index_num) in refs_by_index:
+                index_num += 1
+            index = str(index_num)
+        refs_by_index[index] = ref
+        return index
 
     def get_ref(self, reftype, index):
         """Retrieve a reference."""
         try:
-            got_reftype, data = self.refs[int(index)]
-        except (IndexError, ValueError):
+            got_reftype, data = self.refs_by_index[str(int(index))]
+        except (KeyError, ValueError):
             raise CoconutInternalException(
                 "no reference at invalid index",
                 index,
-                extra="max index: {max_index}; wanted reftype: {reftype}".format(max_index=len(self.refs) - 1, reftype=reftype),
+                extra="number of references: {num_refs}; wanted reftype: {reftype}".format(num_refs=len(self.refs), reftype=reftype),
             )
         if reftype is None:
             return got_reftype, data
@@ -1930,7 +1979,11 @@ class Compiler(Grammar, CompilerSettings):
     def pre(self, inputstring, **kwargs):
         """Perform pre-processing."""
         log = kwargs.get("log", True)
-        out = self.apply_procs(self.preprocs, str(inputstring), **kwargs)
+        was_preprocessing, self.preprocessing = self.preprocessing, True
+        try:
+            out = self.apply_procs(self.preprocs, str(inputstring), **kwargs)
+        finally:
+            self.preprocessing = was_preprocessing
         if log:
             logger.log_tag("skips", self.skips)
         return out
