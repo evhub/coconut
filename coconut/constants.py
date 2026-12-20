@@ -181,6 +181,7 @@ incremental_use_hybrid = True
 # this is what gets used in compiler.util.enable_incremental_parsing()
 incremental_mode_cache_size = None
 incremental_cache_limit = 2097152  # clear cache when it gets this large
+incremental_texts_limit = 8  # how many whole files incremental parsing keeps the cache items of (see forget_old_incremental_texts)
 incremental_mode_cache_successes = False  # if False, also disables hybrid mode
 require_cache_clear_frac = 0.3125  # require that at least this much of the cache must be cleared on each cache clear
 

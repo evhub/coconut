@@ -235,6 +235,10 @@ else:
             + " (run '{python} -m pip install --upgrade cPyparsing' to fix)".format(python=sys.executable)
         )
 
+# (cPyparsing 2.4.7.2.5.1 and later also cache each failure that incremental parsing reuses from another string for
+#  the string being parsed, so the cache items of the other string don't need to be moved to it before forgetting it)
+INCREMENTAL_CACHES_REUSED_FAILURES = SUPPORTS_INCREMENTAL and CPYPARSING and cur_ver >= (2, 4, 7, 2, 5, 1)
+
 
 # -----------------------------------------------------------------------------------------------------------------------
 # SETUP:

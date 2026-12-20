@@ -37,7 +37,8 @@ import itertools
 import weakref
 import warnings
 from functools import reduce
-from collections import defaultdict
+from operator import itemgetter
+from collections import defaultdict, OrderedDict
 from bisect import bisect_left
 from contextlib import contextmanager
 from pprint import pformat, pprint
@@ -50,6 +51,7 @@ from coconut._pyparsing import (
     SUPPORTS_INCREMENTAL,
     SUPPORTS_ADAPTIVE,
     SUPPORTS_PACKRAT_CONTEXT,
+    INCREMENTAL_CACHES_REUSED_FAILURES,
     ZeroOrMore,
     OneOrMore,
     Optional,
@@ -125,6 +127,7 @@ from coconut.constants import (
     lnwrapper,
     strwrapper,
     incremental_cache_limit,
+    incremental_texts_limit,
     incremental_mode_cache_successes,
     use_adaptive_any_of,
     use_fast_pyparsing_reprs,
@@ -1445,6 +1448,12 @@ def same_incremental_text(text):
     return text
 
 
+# the whole texts that incremental parsing knows (not the parts of them that are parsed on their own, which
+#  unshared_incremental_text forgets as soon as they're parsed), from the least to the most recently parsed, each with
+#  whether parsing it succeeded (see forget_old_incremental_texts)
+incremental_texts = OrderedDict()
+
+
 def add_incremental_text(text):
     """In incremental mode, make the texts parsed after this compare themselves to text (as they do to every whole
     file parsed before them), so that they can reuse the cache items from parsing text for what they have in common
@@ -1453,6 +1462,126 @@ def add_incremental_text(text):
         all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
         if text not in all_prefixes_and_suffixes:
             all_prefixes_and_suffixes[text] = [(text, len(text), len(text))]
+            # (as if parsing it had succeeded, since its cache items were saved after it was parsed; see
+            #  forget_old_incremental_texts)
+            incremental_texts[text] = True
+
+
+def forget_old_incremental_texts(text, succeeded):
+    """After parsing text (a whole file) in incremental mode, forget the texts parsed before it that can't be reused
+    any more, or that have been parsed less recently than the incremental_texts_limit texts parsed most recently.
+
+    Incremental parsing compares each new text with every text it knows (every whole file parsed since the cache was
+    last reset), keeping a list of their common prefixes and suffixes for each one and going through it for every parse
+    that it doesn't find cached for the new text itself, and it keeps the cache items for each one, so without this,
+    each compile in a long language server session would take longer than the one before it, and use more memory
+    (until the cache got so large that half of it was thrown away). An earlier version of the same file (one that has
+    at least half of it in common with text, at its start and end) can't be reused once text is parsed and has the
+    useful cache items of the earlier version for what they have in common (see forget_incremental_texts), since later
+    versions will have more in common with text, except that, if parsing text failed, the last version that parsing
+    succeeded for is kept, since parsing text stopped where it failed, so that only the earlier version has cache items
+    for what comes after that."""
+    if not in_incremental_mode():
+        return
+    all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+    # (resetting the cache resets what incremental parsing knows)
+    for known_text in tuple(incremental_texts):
+        if known_text not in all_prefixes_and_suffixes:
+            del incremental_texts[known_text]
+    if text not in all_prefixes_and_suffixes:
+        return
+    incremental_texts.pop(text, None)
+    incremental_texts[text] = succeeded
+
+    forget = {}
+    for other, prefix_len, suffix_len in all_prefixes_and_suffixes[text]:
+        if (
+            other is not text
+            and other in incremental_texts
+            and prefix_len + suffix_len >= max(len(other), len(text)) // 2
+            and (succeeded or not incremental_texts[other])
+        ):
+            forget[other] = None if INCREMENTAL_CACHES_REUSED_FAILURES else (prefix_len, suffix_len)
+    num_to_forget = len(incremental_texts) - len(forget) - incremental_texts_limit
+    if num_to_forget > 0:
+        for other in incremental_texts:
+            if other is not text and other not in forget:
+                forget[other] = None
+                num_to_forget -= 1
+                if not num_to_forget:
+                    break
+    if forget:
+        forget_incremental_texts(forget, text)
+
+
+def forget_incremental_texts(forget, text):
+    """Make incremental parsing forget the texts in forget (a dict from each one to its common prefix and suffix lengths
+    with text, if the cache items for what it has in common with text should be kept for text, or else None), and their
+    cache items.
+
+    Before cPyparsing 2.4.7.2.5.1, which caches each failure that parsing text reuses from another text for text too
+    (see INCREMENTAL_CACHES_REUSED_FAILURES), the cache items for another text that parsing text could reuse are moved
+    to text (where they're useful, as in get_cache_items_reused_from), since parsing a later text would otherwise parse
+    again everything after an edit that has since been parsed without one (e.g. after edits in two places, each one
+    followed by a parse)."""
+    cache = get_pyparsing_cache()
+    text_len = len(text)
+    # for each text to forget, what get_cache_items_reused_from compares the location of each of its items to, and how
+    #  far each of its items in the common suffix moves (the same as there, but inlined here, since this is done for each
+    #  item after each parse)
+    bounds = {}
+    for other, prefix_and_suffix_lens in forget.items():
+        if prefix_and_suffix_lens is None:
+            bounds[other] = None
+        else:
+            prefix_len, suffix_len = prefix_and_suffix_lens
+            bounds[other] = (prefix_len - 1, len(other) - suffix_len, text_len - len(other))
+    # (the items of the texts to forget are found without running any Python code for each item in the cache, and
+    #  moved one at a time, letting go of each one before moving the next, so that there's never a second copy of them;
+    #  the rest is bound locally, since it's done for each of those items)
+    lookup_elem, lookup_orig, lookup_loc = _lookup_elem, _lookup_orig, _lookup_loc
+    value_exc_loc_or_ret, value_furthest_loc, value_useful = _value_exc_loc_or_ret, _value_furthest_loc, _value_useful
+    forget_lookups = list(itertools.compress(cache, map(bounds.__contains__, map(itemgetter(lookup_orig), cache))))
+    pop_lookup, pop_value = forget_lookups.pop, cache.pop
+    while forget_lookups:
+        lookup = pop_lookup()
+        value = pop_value(lookup)
+        other_bounds = bounds[lookup[lookup_orig]]
+        if other_bounds is None:
+            continue
+        usefulness = value[value_useful][0]
+        if not usefulness or usefulness >= 2:
+            continue
+        prefix_bound, suffix_bound, shift = other_bounds
+        loc = lookup[lookup_loc]
+        # (any item that text has where one is moved to is the same, since parsing text would have reused the one moved
+        #  there instead of parsing it again)
+        if loc < prefix_bound and value[value_furthest_loc] < prefix_bound:
+            cache[lookup[:lookup_orig] + (text,) + lookup[lookup_orig + 1:]] = value
+        elif loc > suffix_bound:
+            exc_loc_or_ret = value[value_exc_loc_or_ret]
+            if exc_loc_or_ret is not True:
+                # (a fatal failure's exception loc is cached as ~loc)
+                exc_loc_or_ret = exc_loc_or_ret + shift if exc_loc_or_ret >= 0 else ~(~exc_loc_or_ret + shift)
+            cache[(lookup[lookup_elem], text, loc + shift) + lookup[lookup_loc + 1:]] = (
+                (exc_loc_or_ret, value[value_furthest_loc] + shift) + value[value_furthest_loc + 1:]
+            )
+
+    all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+    furthest_locs = ParserElement._furthest_locs
+    highest_locs = getattr(ParserElement, "_incremental_highest_locs", {})
+    for other in forget:
+        all_prefixes_and_suffixes.pop(other, None)
+        furthest_locs.pop(other, None)
+        highest_locs.pop(other, None)
+        incremental_texts.pop(other, None)
+    for known_text, prefixes_and_suffixes in all_prefixes_and_suffixes.items():
+        if any(other in forget for other, _, _ in prefixes_and_suffixes):
+            all_prefixes_and_suffixes[known_text] = [
+                (other, prefix_len, suffix_len)
+                for other, prefix_len, suffix_len in prefixes_and_suffixes
+                if other not in forget
+            ]
 
 
 def get_cache_items_reused_from(other, original, include_stale=False):
@@ -1460,9 +1589,11 @@ def get_cache_items_reused_from(other, original, include_stale=False):
     stale) that parsing original reused, moved to where they are in original.
 
     Incremental parsing reuses the items for other where it's in a common prefix or suffix of original and other, but
-    only ever caches anything for original when it doesn't, so without these, a cache saved after parsing an edited
-    file would only cover what was parsed again after the edit. Stale items (ones parsing original didn't use) that it
-    could have used are included too if include_stale (see Compiler.pickle_cache)."""
+    only ever caches anything for original when it doesn't (before cPyparsing 2.4.7.2.5.1, which caches the failures it
+    reuses for original too, but not the ones that parsing original didn't reuse, such as the stale ones), so without
+    these, a cache saved after parsing an edited file would only cover what was parsed again after the edit. Stale
+    items (ones parsing original didn't use) that it could have used are included too if include_stale (see
+    Compiler.pickle_cache)."""
     if other == original:  # then get_cache_items_for already gets them
         return
     for got_other, prefix_len, suffix_len in ParserElement._instring_prefixes_and_suffixes.get(original, ()):

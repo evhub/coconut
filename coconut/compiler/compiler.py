@@ -338,6 +338,7 @@ from coconut.compiler.util import (
     unique_cache_items,
     dont_reuse_failures_over,
     remove_failures_not_to_reuse,
+    forget_old_incremental_texts,
     clear_packrat_cache,
     packrat_cache_in_use,
     add_packrat_cache_items,
@@ -3029,6 +3030,7 @@ class Compiler(Grammar, CompilerSettings):
             else:
                 cache_path = None
             pre_procd = parsed = None
+            parsed_whole_text = False
             try:
                 with logger.gather_parsing_stats():
                     try:
@@ -3046,6 +3048,7 @@ class Compiler(Grammar, CompilerSettings):
                                 # (only the cache file needs to leave out what parsing the same text before cached
                                 #  that this parse doesn't reuse)
                                 mark_cache_stale_for(pre_procd, mark_stale=cache_path is not None)
+                                parsed_whole_text = True
                                 parsed = parse(parser, pre_procd, inner=False)
                         out = self.post(parsed, keep_state=keep_state, **postargs)
                     except ParseBaseException as err:
@@ -3064,6 +3067,8 @@ class Compiler(Grammar, CompilerSettings):
                 if cache_path is not None and pre_procd is not None:
                     self.pickle_cache(pre_procd, cache_path, include_incremental=incremental_enabled, include_stale=parsed is None)
                 self.cache_file_original = None
+                if parsed_whole_text:
+                    forget_old_incremental_texts(pre_procd, succeeded=parsed is not None)
             self.run_final_checks(pre_procd, keep_state)
         return out
 
