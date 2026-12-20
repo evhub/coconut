@@ -2960,6 +2960,9 @@ def leafy_count(t: Leafy[int]) -> int = match t:
 # the variants of a union at runtime (which type checkers know the types of)
 def shape_variant_names(shape: Shape) -> typing.List[str] = [variant.__name__ for variant in type(shape).__union_variants__]
 
+# (and the union that a variant is in, its innermost one, which type checkers know the type of too)
+def arith_union_variant_names(e: ArithExpr) -> typing.List[str] = [variant.__name__ for variant in type(e).__union__.__union_variants__]
+
 # (which are what the variants' names are bound to, after any decorators)
 def resubclass[C <: type](cls: C) -> C =
     typing.cast(C, type(cls.__name__, (cls,), {"__slots__": ()}))

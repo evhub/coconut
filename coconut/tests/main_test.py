@@ -872,6 +872,12 @@ def area(shape: Shape) -> float = match shape:
     case Circle(r) = 3 * r * r
     case Square(s) = s * s
 
+union Expr:
+    data Num(n: int)
+    union Op:
+        data Add(l: Expr, r: Expr)
+        data Neg(e: Expr)
+
 # (a '...' default in a case def's type(...) signature is fine for a parameter of any type)
 case def scale_by:
     type(x: float, factor: float = ...) -> float
@@ -957,6 +963,11 @@ cmp: bool = (<)(1, 2) and (==)(1, 2)
 div: float = (/)(1, 2)
 scaled: float = scale_by(1.0) + scale_by(1.0, 3.0)
 repeated: str = repeat_by("a") + repeat_by("b", 3) + str(repeat_by(1, times=2))
+shape_variants: typing.Tuple[typing.Type[Circle] | typing.Type[Square], ...] = type(Circle(1.0)).__union__.__union_variants__
+op_variants: typing.Tuple[typing.Type[Add] | typing.Type[Neg], ...] = Add.__union__.__union_variants__ + type(Neg(Num(1))).__union__.__union_variants__
+expr_variants: typing.Tuple[typing.Type[Num] | typing.Type[Add] | typing.Type[Neg], ...] = Num.__union__.__union_variants__
+wrong_union: typing.Type[Circle] = Circle.__union__  # ERR
+wrong_op_variants: typing.Tuple[typing.Type[Add], ...] = Neg.__union__.__union_variants__  # ERR
 wrong_field: str = MPoint(1, 2).x  # ERR
 wrong_div: int = (/)(1, 2)  # ERR
 wrong: str = Point(1, 2).x  # ERR
@@ -1317,6 +1328,11 @@ bad11: str = odd.count  # ERR
 bad12: typing.Tuple[int, ...] = st.rest  # ERR
 bad13: str = maybe_get(Just("a"))  # ERR
 bad14: Either[int, str] = Left("a")  # ERR
+# (a union's __union__ is the class that its variants inherit from, generic in Any, which has its __union_variants__)
+maybe_variants: typing.Tuple[type, ...] = type(m1).__union__.__union_variants__ + Just.__union__.__union_variants__
+either_union: type = Left(1).__union__
+bad15: typing.Type[Just[int]] = Just.__union__  # ERR
+bad16: int = type(e2).__union__.__union_variants__  # ERR
 data Box[A](x: A):
     def has(self, y: A) -> bool = self.x == y
 data Handler[A](f: A -> None)

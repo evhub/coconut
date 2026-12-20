@@ -1507,6 +1507,17 @@ def suite_test_part_4() -> bool:
     assert Meters.__union_variants__ == (Meters, Items, Kilos, Percent, Interval, Both) and Interval.__union_variants__ == (Interval, Both)
     assert Rebound2.__union_variants__ == (Rebound1, Rebound2) and Rebound1.__bases__[0] is not Rebound1 and Rebound1.__bases__[0].__name__ == "Rebound1"
     assert Rebound1(1).x == 1 and Rebound1(1) `isinstance` Rebound1 and pickle_round_trip(Rebound2()) == Rebound2()
+    # (and its __union__ is the union itself, which its variants also inherit from their innermost union)
+    assert Circle.__union__ is Shape is Rect(1, 2).__union__ and Circle.__union__.__union__ is Shape and Circle.__union__.__name__ == "Shape"
+    assert "__union__" in vars(Circle.__bases__[0]) and "__union__" not in vars(Circle) and Circle.__union__ is Circle.__bases__[0]
+    assert ArithLit.__union__ is ArithExpr is ArithVar.__union__ is ArithHole.__union__ and ArithAdd.__union__ is ArithOp is ArithMul.__union__
+    assert ArithAdd.__union__.__union__ is ArithOp and "__union__" in vars(ArithAdd.__bases__[0]) and issubclass(ArithAdd.__union__, ArithLit.__union__)
+    assert arith_union_variant_names(ArithMul(ArithLit(1), ArithLit(2))) == ["ArithAdd", "ArithMul"] and arith_union_variant_names(ArithHole()) == ["ArithLit", "ArithAdd", "ArithMul", "ArithVar", "ArithHole"]
+    assert BinLeaf.__union__ is BinTree is BinNode.__union__ and Push.__union__ is Stack is Bottom.__union__ and Tag.__union__ is Tagged is Untagged.__union__
+    assert UnionHolder.HeldNothing.__union__ is UnionHolder.Held is UnionHolder.HeldInt.__union__ and GenericUnionHolder.Left.__union__ is GenericUnionHolder.Either
+    assert Meters.__union__ is Measure is Kilos.__union__ is Percent.__union__ and Interval.__union__ is MPair is Both.__union__ and Sprout.__union__ is Leafy
+    assert Empty.__union__ is Token and RegisteredInt.__union__ is Registered and MixedTwo.__union__ is UnionFromMixin and GenOne.__union__ is UnionGenericOps
+    assert Rebound1.__union__ is Rebound is Rebound2.__union__ and Push(1, Bottom()).__union__ is Stack and Interval(1, 2).__union__ is MPair
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6
