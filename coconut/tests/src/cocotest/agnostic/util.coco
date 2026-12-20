@@ -3241,21 +3241,19 @@ def pair_kind(x) -> tuple:
 #  across what could change it in between (a guard, a view pattern's function, or an iterator pattern, which consumes an
 #  iterator), and which cases that won't match check first
 def seq_shape(xs) -> str:
-    # (the sequence cases of a match go from the longest to the shortest, since in the cases after a sequence case,
-    #  Pyright wrongly sees what they match as no longer than what that case matches)
     match xs:
-        case [[x], y, z, w]:
-            return "nested"
-        case [x, y, z]:
-            return "triple"
+        case []:
+            return "empty"
+        case [x]:
+            return "one"
         case [x, y] if x > y:
             return "desc"
         case [x, y]:
             return "pair"
-        case [x]:
-            return "one"
-        case []:
-            return "empty"
+        case [x, y, z]:
+            return "triple"
+        case [[x], y, z, w]:
+            return "nested"
         case {"k": k}:
             return "k"
         case {"j": j}:
@@ -3270,16 +3268,16 @@ def seq_shape(xs) -> str:
 
 def interleaved_shape(x) -> str:
     match x:
-        case [a, b, c]:
-            return "three"
+        case [a]:
+            return "one"
         case {"a": a}:
             return "a"
         case [a, b]:
             return "two"
         case {"b": b}:
             return "b"
-        case [a]:
-            return "one"
+        case [a, b, c]:
+            return "three"
         case {"c": c}:
             return "c"
     return "other"
@@ -3361,3 +3359,43 @@ case def kwarg_cd:
     case(UPlainPair(a, b), key=2) = ("plain", key)
     case(UDataDefault(a), *, flag) = ("default", flag)
     case(x, **kwargs) = ("other", x, kwargs)
+
+# matches and case defs whose shorter sequence cases come before longer ones, on what type checkers know is a tuple (whose
+#  later cases type checkers used to check as if what they match couldn't be any longer than what an earlier case matched)
+data SeqPair(x: int, y: int)
+data SeqTriple(x: int, y: int, z: int)
+
+def tuple_total(xs: typing.Tuple[int, ...]) -> int:
+    match xs:
+        case ():
+            return 0
+        case (a,):
+            return a
+        case (a, b):
+            return a + b
+        case (a, b, c):
+            return a + b + c
+        case other:
+            return sum(other)
+
+def tuple_total_expr(xs: typing.Tuple[int, ...]) -> int = match xs:
+    case (a,) = a
+    case (a, b) = a + b
+    case (a, b, c, *rest) = a + b + c + len(rest)
+    case _ = 0
+
+def scaled_total(pair: (SeqPair | SeqTriple; typing.Tuple[int, ...])) -> int:
+    match pair:
+        case (SeqPair(x, y), (n,)):
+            return (x + y) * n
+        case (SeqTriple(x, y, z), (n, m)):
+            return (x + y + z) * n * m
+        case (SeqPair(x, y), (n, m, k)):
+            return (x + y) * n * m * k
+    return 0
+
+case def seq_or_pair_total:
+    case(SeqPair(x, y)) = x + y
+    case((a, b, c)) = a + b + c
+    case((a, b, c, d)) = a + b + c + d
+    case(_) = 0

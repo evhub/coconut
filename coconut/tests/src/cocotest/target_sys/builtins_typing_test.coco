@@ -104,6 +104,22 @@ class Rows:
     def __iter_getitem__(self, index: int | slice) -> Union[List[int], "Rows"] =
         Rows(self.rows[index]) if isinstance(index, slice) else self.rows[index]
 
+# a final case of a match that just binds a name gets the type of what the match matched, whatever the cases before it matched
+#  (which MyPy also sees; see test_pyright_match_cases in main_test.py for the types of the names that other cases bind, which
+#  MyPy sees as Any)
+def later_case_total(xs: Tuple[int, ...]) -> int:
+    match xs:
+        case (a,):
+            return a
+        case (a, b):
+            return a + b
+        case (a, b, c, *rest):
+            return a + b + c + len(rest)
+        case other:
+            if TYPE_CHECKING:
+                assert_type(other, Tuple[int, ...])
+            return len(other)
+
 
 def enhanced_builtins_typing_test() -> bool:
     """Coconut's enhanced map, zip, zip_longest, filter, enumerate, reversed, and starmap."""
@@ -1028,6 +1044,12 @@ def syntax_typing_test() -> bool:
     assert (,)(1, "a") == (1, "a")
     assert (??)(pos_or_none(-1), 1) == 1
     assert (in)(1, {1}) and (not in)(2, {1})
+
+    # pattern matching (see later_case_total)
+    assert later_case_total((1,)) == 1
+    assert later_case_total((1, 2)) == 3
+    assert later_case_total((1, 2, 3, 4)) == 7
+    assert later_case_total(()) == 0
 
     # operator Protocols
     if TYPE_CHECKING:

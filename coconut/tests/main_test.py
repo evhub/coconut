@@ -985,6 +985,45 @@ def first_x_and_rest(pts: List[Pt]) -> Tuple[str, List[str]]:
     return "", []
 '''
 
+pyright_match_cases_snip = '''
+from typing import Tuple
+data Pair(x: int, y: int)
+data Triple(x: int, y: int, z: int)
+def total(xs: Tuple[int, ...]) -> int:
+    match xs:
+        case (a,):
+            return a
+        case (a, b):
+            return a + b
+        case (a, b, c):
+            s: str = c  # ERR
+            return a + b + c
+        case other:
+            o: Tuple[str, ...] = other  # ERR
+            return len(other)
+def total_str(xs: Tuple[int, ...]) -> str = match xs:
+    case (a,) = str(a)
+    case (a, b) = str(a + b)
+    case (a, b, c) = c  # ERR
+    case _ = ""
+def scaled(pair: (Pair | Triple; Tuple[int, ...])) -> int:
+    match pair:
+        case (Pair(x, y), (n,)):
+            return x * n
+        case (Triple(x, y, z), (n, m)):
+            s: str = z  # ERR
+            return z * m
+        case (Pair(x, y), (n, m, k)):
+            t: str = k  # ERR
+            return y * k
+    return 0
+case def pair_or_seq_total:
+    case(Pair(x, y)) = x + y
+    case((a, b, c)) = a + b + c
+    case((a, b, c, d)) = a + b + c + d
+    case(_) = 0
+'''
+
 # (type checkers' errors about these should be in terms of the Coconut code)
 type_checker_messages_snip = '''
 union Shape:
@@ -2946,6 +2985,26 @@ class TestShell(unittest.TestCase):
                 #  iterate over, and the rest of a sequence that a pattern captures is a list of its items
                 error_lines = set(int(ln) for ln in re.findall(r"match_comps_test\.coco:([0-9]+): error:", output))
                 expected_errors = set(i + 1 for i, line in enumerate(pyright_match_comps_snip.splitlines()) if "# ERR" in line)
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_match_cases(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "match_cases_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_match_cases_snip)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                # the names that each case of a match (or case def) binds get the types of what its pattern matches, and
+                #  each case gets checked as matching what the match does, whatever the cases before it matched (Pyright
+                #  used to check the cases after (a, b) as if what they matched had at most two items)
+                error_lines = set(int(ln) for ln in re.findall(r"match_cases_test\.coco:([0-9]+): error:", output))
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_match_cases_snip.splitlines()) if "# ERR" in line)
                 assert error_lines == expected_errors, (error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(pyright_dir)

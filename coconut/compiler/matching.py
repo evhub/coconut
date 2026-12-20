@@ -401,6 +401,7 @@ class Matcher(object):
         "top_level_matches",
         "match_depth",
         "include_type_checking_shadow",
+        "shares_subject",
         "args_len_used",
         "kwargs_may_change",
         "case_facts",
@@ -470,6 +471,9 @@ class Matcher(object):
         self.is_child = False
         # (False if whoever uses this matcher shows type checkers type_checking_shadow_stmts itself)
         self.include_type_checking_shadow = True
+        # (whether what this matcher matches gets matched again after it, as by the later cases of a match or case def, so
+        #  that its type checking shadow mustn't narrow it; see type_checking_shadow_stmts)
+        self.shares_subject = False
         self.top_level_matches = []
         self.match_depth = 0
         # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
@@ -2499,7 +2503,13 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         Type checkers lose track of the types of the names bound by Coconut's pattern-matching code,
         so this shows them a match statement that binds those names instead (and binds them to
-        Never if it doesn't match, so that it doesn't add anything to their types)."""
+        Never if it doesn't match, so that it doesn't add anything to their types).
+
+        Matching something narrows it, to what the patterns match or what they don't, which type checkers don't always
+        see as the same as what it was (e.g. Pyright sees a tuple[int, ...] that (a, b) may or may not have matched as a
+        tuple[int, int] | tuple[int, ...], which can't be indexed past 1), so if what this matcher matches gets matched
+        again after it (see shares_subject), the match statements match a copy of it instead, which leaves it as it was
+        for the cases after this one (including their own match statements) and any exhaustiveness check after them."""
         match_stmts, _ = self.type_checking_shadow_stmts()
         if not match_stmts:
             return ""
@@ -2532,7 +2542,13 @@ except _coconut.Exception as _coconut_view_func_exc:
                 if names:
                     code += " = ".join(names) + " = _coconut.typing.cast(_coconut.typing.NoReturn, None)\n"
                 return code
-            match_stmt = "match " + item + ":\n" + openindent
+            if self.shares_subject:
+                subject = self.get_temp_var()
+                match_stmt = subject + " = " + item + "\n"
+            else:
+                subject = item
+                match_stmt = ""
+            match_stmt += "match " + subject + ":\n" + openindent
             for pattern, case_names, irrefutable in cases:
                 match_stmt += "case " + pattern + ":\n" + openindent + bind_never([name for name in new_names if name not in case_names]) + closeindent
                 if irrefutable:

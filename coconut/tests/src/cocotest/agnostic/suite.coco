@@ -1934,6 +1934,29 @@ def suite_test_part_4() -> bool:
     assert kwarg_cd(UDataDefault(1)) == ("other", UDataDefault(1), {})
     assert kwarg_cd(UDataDefault(1), other=5) == ("other", UDataDefault(1), {"other": 5})
     assert kwarg_cd(5, key=1) == ("other", 5, {"key": 1})
+    # (see tuple_total)
+    assert tuple_total(()) == 0
+    assert tuple_total((1,)) == 1
+    assert tuple_total((1, 2)) == 3
+    assert tuple_total((1, 2, 3)) == 6
+    assert tuple_total((1, 2, 3, 4)) == 10
+    assert tuple_total_expr((1,)) == 1
+    assert tuple_total_expr((1, 2)) == 3
+    assert tuple_total_expr((1, 2, 3)) == 6
+    assert tuple_total_expr((1, 2, 3, 4, 5)) == 8
+    assert tuple_total_expr(()) == 0
+    assert scaled_total((SeqPair(1, 2), (3,))) == 9
+    assert scaled_total((SeqTriple(1, 2, 3), (2, 3))) == 36
+    assert scaled_total((SeqPair(1, 2), (1, 2, 3))) == 18
+    assert scaled_total((SeqPair(1, 2), (1, 2))) == 0
+    assert scaled_total((SeqTriple(1, 2, 3), (1,))) == 0
+    assert seq_or_pair_total(SeqPair(1, 2)) == 3
+    assert seq_or_pair_total((1, 2, 3)) == 6
+    # (a SeqTriple isn't a SeqPair, but it is a tuple of three things)
+    assert seq_or_pair_total(SeqTriple(1, 2, 3)) == 6
+    assert seq_or_pair_total([1, 2, 3, 4]) == 10
+    assert seq_or_pair_total((1, 2)) == 0
+    assert seq_or_pair_total(None) == 0
 
     # must come at end
     assert fibs_calls[0] == 1

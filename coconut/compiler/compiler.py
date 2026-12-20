@@ -9665,6 +9665,8 @@ raise {raise_from_var}
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
                 matcher = self.get_matcher(original, loc, check_var)
+                # (the later cases match the same arguments)
+                matcher.shares_subject = True
                 matcher.match_function_toks(case_toks[1], include_setup=False)
                 if len(case_toks) == 4:
                     matcher.add_guard(case_toks[2])
@@ -10924,6 +10926,8 @@ __annotations__["{name}"] = {annotation}
         else:
             raise CoconutInternalException("invalid case match tokens", tokens)
         matching = self.get_matcher(original, int(loc), check_var)
+        # (the later cases, and the exhaustiveness check after them, match the same match_var)
+        matching.shares_subject = True
         matching.add_fact_root(match_var)
         matching.match(matches, match_var)
         if cond:
