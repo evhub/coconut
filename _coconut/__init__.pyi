@@ -71,7 +71,7 @@ class _async_generator:
 if sys.version_info >= (3, 14):
     import tstr as _tstr  # type: ignore[import, unused-ignore]
 else:
-    _tstr = ...  # type: ignore
+    _tstr = ...
 
 try:
     import numpy as _numpy  # type: ignore[import, unused-ignore]
