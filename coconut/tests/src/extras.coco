@@ -195,6 +195,14 @@ unclosed open '(' (line 1)
   {}(([])
     ^
     """.strip())
+    # (pointing at the start of the string that's never closed, even when the input ends in blank lines)
+    assert_raises(-> parse_with_state('def f():\n    \"\"\"doc\n    "~""\n    return 1\n\n\n'), CoconutSyntaxError, err_has="""
+unclosed string (nothing closes the \"\"\" here) (line 2)
+  \"\"\"doc
+  ^~~/
+    """.strip())
+    # (and an error at the very end of its source, after its last linebreak, can still be printed)
+    assert str(CoconutSyntaxError("unclosed string", "x\n\n", 3, 1)).startswith("unclosed string (line 1)")
     assert_raises(-> parse_with_state("{[]{}}}()"), CoconutSyntaxError, err_has="""
 unmatched close '}' (line 1)
   {[]{}}}()

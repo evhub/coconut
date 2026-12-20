@@ -3160,6 +3160,8 @@ class Compiler(Grammar, CompilerSettings):
 
                 # start the string hold if we're at the start of a string
                 if hold is not None:
+                    # (where its first quote is, for the error if nothing closes it)
+                    hold["loc"] = i - num_quotes + 1
                     is_f_check_str = inputstring[clip(i - num_quotes + 1 - self.start_f_str_regex_len, min=0): i - num_quotes + 1]
                     is_f = self.start_f_str_regex.search(is_f_check_str)
                     if is_f:
@@ -3192,6 +3194,15 @@ class Compiler(Grammar, CompilerSettings):
                 out.append(c)
             i += 1
 
+        if hold is not None and "loc" in hold:
+            # (pointing at where the string starts, since its end is the end of the input)
+            raise self.make_err(
+                CoconutSyntaxError,
+                "unclosed string (nothing closes the " + hold["start"] + " here)",
+                inputstring,
+                hold["loc"],
+                endpoint=hold["loc"] + len(hold["start"]),
+            )
         if hold is not None or found is not None:
             raise self.make_err(CoconutSyntaxError, "unclosed string", inputstring, i, reformat=False)
 

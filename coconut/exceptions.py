@@ -105,7 +105,9 @@ class BaseCoconutException(BaseException, pickleable_obj):
         try:
             return self.message(*self.args)
         except BaseException:
-            return "error printing " + self.__class__.__name__ + ":\n" + traceback.format_exc()
+            # (without the exceptions being handled when this was called, which, if this is one of them, would show
+            #  this message again inside itself, and so on)
+            return "error printing " + self.__class__.__name__ + ":\n" + (traceback.format_exc() if PY2 else traceback.format_exc(chain=False))
 
     def __reduce__(self):
         """Get pickling information."""
@@ -223,6 +225,15 @@ class CoconutSyntaxError(CoconutException):
                 endpoint_ind = getcol(endpoint, source) - 1
 
                 source_lines = tuple(literal_lines(source, keep_newlines=True))
+
+                # (a point at the very end of source, after a final linebreak, is on a line of its own that
+                #  source_lines doesn't have, so it points at the end of the line before)
+                if source_lines and point_ln > len(source_lines):
+                    point_ln = len(source_lines)
+                    point_ind = len(source_lines[-1])
+                if source_lines and endpoint_ln > len(source_lines):
+                    endpoint_ln = len(source_lines)
+                    endpoint_ind = len(source_lines[-1])
 
                 # walk the endpoint line back until it points to real text
                 while endpoint_ln > point_ln and not "".join(source_lines[endpoint_ln - 1:endpoint_ln]).strip():
