@@ -2301,14 +2301,13 @@ def comp_prelude(args=[], **kwargs):
     # if MYPY and not WINDOWS:
     #     args.extend(["--target", "3.5", "--mypy"])
     #     kwargs["check_errors"] = False
-    call_coconut([os.path.join(prelude, "setup.coco"), "--force"] + args, **kwargs)
+    # (its other options, such as its target, are in its pyproject.toml)
     call_coconut([os.path.join(prelude, "prelude-source"), os.path.join(prelude, "prelude"), "--force"] + args, **kwargs)
 
 
 def run_prelude(**kwargs):
-    """Runs coconut-prelude."""
-    call(["make", "base-install"], cwd=prelude)
-    call(["pytest", "--strict-markers", "-s", os.path.join(prelude, "prelude")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
+    """Runs coconut-prelude's tests."""
+    call(["pytest", "--strict-markers", "-s", os.path.join(prelude, "prelude", "tests")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
 
 
 def comp_bbopt(args=[], **kwargs):
@@ -3434,8 +3433,11 @@ class TestShell(unittest.TestCase):
         def code_block_after(heading):
             return docs[docs.index(heading):].split("```", 2)[1]
 
+        # (the help names the package that's installed, such as coconut-develop, where DOCS.md names coconut)
+        from coconut.constants import package_name
+
         def help_text(action):
-            return " ".join((action.help % {"default": action.default, "prog": arguments.prog}).split())
+            return " ".join((action.help % {"default": action.default, "prog": arguments.prog}).replace(package_name + "[", "coconut[").split())
 
         # (hidden options, like the deprecated names of options, aren't described)
         import argparse

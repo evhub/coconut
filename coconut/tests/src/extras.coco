@@ -2602,6 +2602,8 @@ line 6''')
     assert_raises(-> parse("x = 'a' 'b' + y? +* 2\n"), CoconutSyntaxError, err_has="None-coalescing '?' must have something after it")
     # a default in a case def's type(...) signature is only seen by type checkers, so it never applies (and so it's an
     #  error under --strict, unless it's '...')
+    #  (on a Python 3.7+ target, whatever Python runs this, for keyword-only parameters and annotations that aren't strings)
+    setup(line_numbers=False, strict=True, target="3.7")
     type_default_msg = "defaults in 'type(...)' signatures are only seen by type checkers, so this one never applies (use '= ...' in the signature, and give the actual default in the 'case(...)' patterns, as in 'case(..., typ=int)') (add '# NOQA' to suppress)"
     assert_raises(-> parse("case def g:\n    type(n: int, typ: object = int) -> object\n    case(n, typ=int) = (n, typ)\n"), CoconutStyleError, err_has=type_default_msg)
     assert_raises(-> parse("case def g:\n    type(n: int, *, typ: object = None) -> object\n    case(n, *, typ=None) = (n, typ)\n"), CoconutStyleError, err_has="as in 'case(..., typ=None)'")
@@ -3189,13 +3191,16 @@ line 6''')
     assert "\nclass Square(" in decorated_union and "@ident\nclass Square(" not in decorated_union
     assert decorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    _coconut_union_Shape.__union_variants__ = (Circle, Square)\n    Shape = _coconut_union_Shape"), decorated_union
     assert undecorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    _coconut_union_Shape.__union_variants__ = (Circle, Square)\n    Shape = _coconut_union_Shape"), undecorated_union
-    # (whose type, for type checkers, can't refer to type variables, so the variants of a generic union are generic in Any,
-    #  is qualified by the classes that the union is in, and doesn't use a Union for one variant)
-    assert "        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Some[_coconut.typing.Any]], _coconut.typing.Type[Nada[_coconut.typing.Any]]], ...]]'\n" in union_out, union_out
+    # (whose type, for type checkers, is qualified by the classes that the union is in, and doesn't use a Union for one variant,
+    #  except that in a generic union, it's the union itself (since Pyright, inferring the variance of the union's type
+    #  parameters, would otherwise go around in a circle through fields that refer to the union), generic in Any, since it
+    #  can't refer to type variables)
+    assert "        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Type[_coconut_union_Opt[_coconut.typing.Any]], ...]]'\n" in union_out, union_out
     assert "        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Type[Holder.Held], ...]]'\n" in parse("class Holder:\n    union Opt:\n        data Held(x)\n", "lenient")
-    assert "_coconut.typing.Type[F[..., _coconut.typing.Unpack[_coconut.typing.Tuple[_coconut.typing.Any, ...]], _coconut.typing.Any]]" in parse("union U[**P, *Ts, T]:\n    data F()\n    data G()\n", "lenient")
+    assert "        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Type[Holder._coconut_union_Opt[_coconut.typing.Any]], ...]]'\n" in parse("class Holder:\n    union Opt[T]:\n        data Held(x: T)\n", "lenient")
+    assert "_coconut.typing.Type[_coconut_union_U[..., _coconut.typing.Unpack[_coconut.typing.Tuple[_coconut.typing.Any, ...]], _coconut.typing.Any]]" in parse("union U[**P, *Ts, T]:\n    data F()\n    data G()\n", "lenient")
     setup(line_numbers=False, target="3.12")
-    assert "_coconut.typing.Type[F[..., *_coconut.typing.Tuple[_coconut.typing.Any, ...], _coconut.typing.Any]]" in parse("union U[**P, *Ts, T]:\n    data F()\n    data G()\n", "lenient")
+    assert "_coconut.typing.Type[_coconut_union_U[..., *_coconut.typing.Tuple[_coconut.typing.Any, ...], _coconut.typing.Any]]" in parse("union U[**P, *Ts, T]:\n    data F()\n    data G()\n", "lenient")
     setup(line_numbers=False)
     universal_variants_out = parse("union E:\n    data A()\n    union F:\n        data B()\n        data C()\n", "lenient")
     assert "    if TYPE_CHECKING:\n        __union_variants__ = _coconut.typing.cast(_coconut.typing.Any, _coconut.Ellipsis)  # type: _coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[A], _coconut.typing.Type[B], _coconut.typing.Type[C]], ...]]\n    else:\n" in universal_variants_out, universal_variants_out

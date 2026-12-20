@@ -7450,15 +7450,21 @@ if not TYPE_CHECKING:
         name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
 
         # type checkers see __union_variants__ (which is set below, once the variants exist) as a ClassVar of the variants that
-        #  aren't unions, including those of the unions in it, which can't refer to type variables, so the variants of a generic
-        #  union are generic in Any there (a union in a union overrides the one it inherits with a narrower type, which Pyright
-        #  reports, since it could be reassigned)
-        variant_types = [
-            "_coconut.typing.Type[" + name_prefix + variant_name + params["any_subscript"] + "]"
-            for variant_name in self.union_leaf_variant_names(info)
-        ]
-        # (type checkers reject a Union of one type)
-        variant_type = variant_types[0] if len(variant_types) == 1 else "_coconut.typing.Union[" + ", ".join(variant_types) + "]"
+        #  aren't unions, including those of the unions in it (a union in a union overrides the one it inherits with a narrower
+        #  type, which Pyright reports, since it could be reassigned)
+        if params["any_subscript"]:
+            # (except in a generic union, where naming the variants there makes Pyright lose the types of fields that refer to
+            #  the union, since it infers the variance of the union's type parameters from all of its members, which would go
+            #  around in a circle through the variants' fields, so there, they're seen as subclasses of the union, which, since
+            #  a ClassVar can't refer to type variables, is generic in Any)
+            variant_type = "_coconut.typing.Type[" + name_prefix + base_name + params["any_subscript"] + "]"
+        else:
+            variant_types = [
+                "_coconut.typing.Type[" + name_prefix + variant_name + "]"
+                for variant_name in self.union_leaf_variant_names(info)
+            ]
+            # (type checkers reject a Union of one type)
+            variant_type = variant_types[0] if len(variant_types) == 1 else "_coconut.typing.Union[" + ", ".join(variant_types) + "]"
         variants_typedef = "_coconut.typing.ClassVar[_coconut.typing.Tuple[" + variant_type + ", ...]]"
         variants_ignore = " pyright: ignore[reportIncompatibleVariableOverride]" if outer is not None else ""
         if self.target_info >= (3, 6):
