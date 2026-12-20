@@ -766,6 +766,14 @@ def suite_test_part_3() -> bool:
     assert tail_call_one(-> _ + 1) == 2 and tail_call_one(tail_call_pair) == (1, 1) and tail_call_one(tail_call_data) == tail_called_data(1)
     assert tail_call_methods().tail_call_plain(1) == 2 and tail_call_one(tail_call_methods().tail_call_plain) == 2
     assert tail_call_methods().tail_call_tco(10) == 0
+    assert kwargs_cases(0, y=5) == ("a", 5) == kwargs_cases(0, 5)
+    assert kwargs_cases(x=-1, y=2) == ("b", -1, 2)
+    assert kwargs_cases(x=1, y=2) == ("e", 1, {"y": 2})
+    assert kwargs_cases(1) == "c"
+    assert kwargs_cases(2, z=1) == ("d", 2)
+    assert kwargs_cases(2, z=3) == ("e", 2, {"z": 3})
+    assert kwargs_cases(2, y=3) == ("e", 2, {"y": 3})
+    assert kwargs_cases(y=3, x=-2) == ("b", -2, 3)
     try:
         tail_call_one(5)
     except TypeError as err:

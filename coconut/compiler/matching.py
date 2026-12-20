@@ -49,6 +49,7 @@ from coconut.constants import (
     match_first_arg_var,
     match_cls_arg_var,
     match_to_args_var,
+    match_to_args_len_var,
     match_to_kwargs_var,
     strwrapper,
     unwrapper,
@@ -223,6 +224,13 @@ if TYPE_CHECKING:
     )
 
 
+def match_args_len_code(args=match_to_args_var):
+    """Get the code that gets the length of the arguments of a pattern-matching function once,
+    for the function's patterns to check (after match_funcdef_setup_code, which can change args)."""
+    internal_assert(args == match_to_args_var, "the length of only match_to_args_var is match_to_args_len_var", args)
+    return match_to_args_len_var + " = _coconut.len(" + args + ")"
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # MATCHER:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -280,6 +288,8 @@ class Matcher(object):
         "top_level_matches",
         "match_depth",
         "include_type_checking_shadow",
+        "args_len_used",
+        "kwargs_may_change",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -344,6 +354,11 @@ class Matcher(object):
         self.include_type_checking_shadow = True
         self.top_level_matches = []
         self.match_depth = 0
+        # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
+        #  to define with match_args_len_code, and whether they can change match_to_kwargs_var, which a case def then has to
+        #  copy for them so that its other cases still see all the keyword arguments)
+        self.args_len_used = False
+        self.kwargs_may_change = False
         self.increment()
 
     def make_child(self):
@@ -668,17 +683,19 @@ if {assign_to} is _coconut_sentinel:
         for i, match in enumerate(matches):
             self.match(match, item + "[" + str(i) + "]")
 
-    def check_len_in(self, min_len, max_len, item):
-        """Checks that the length of item is in range(min_len, max_len+1)."""
+    def check_len_in(self, min_len, max_len, item, item_len=None):
+        """Checks that the length of item (which item_len is, if given) is in range(min_len, max_len+1)."""
+        if item_len is None:
+            item_len = "_coconut.len(" + item + ")"
         if max_len is None:
             if min_len:
-                self.add_check("_coconut.len(" + item + ") >= " + str(min_len))
+                self.add_check(item_len + " >= " + str(min_len))
         elif min_len == max_len:
-            self.add_check("_coconut.len(" + item + ") == " + str(min_len))
+            self.add_check(item_len + " == " + str(min_len))
         elif not min_len:
-            self.add_check("_coconut.len(" + item + ") <= " + str(max_len))
+            self.add_check(item_len + " <= " + str(max_len))
         else:
-            self.add_check(str(min_len) + " <= _coconut.len(" + item + ") <= " + str(max_len))
+            self.add_check(str(min_len) + " <= " + item_len + " <= " + str(max_len))
 
     def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var):
         """Match pattern-matching function tokens."""
@@ -723,10 +740,21 @@ if {assign_to} is _coconut_sentinel:
                 if dubstar_arg is None:
                     self.add_check("not " + kwargs)
                 else:
+                    # (what the pattern binds kwargs to can be changed by a guard)
+                    self.kwargs_may_change = True
                     self.match(dubstar_arg, kwargs)
+
+        # (without the setup, whoever does the setup has to get the length too; see Compiler.case_funcdef_handle)
+        if include_setup and self.args_len_used:
+            self.add_def(match_args_len_code(args))
 
     def match_in_args_kwargs(self, pos_only_match_args, match_args, args, kwargs, allow_star_args=False):
         """Matches against args or kwargs."""
+        def args_len():
+            """Get the length of args (which the function gets once; see match_args_len_code)."""
+            self.args_len_used = True
+            return match_to_args_len_var
+
         req_len = 0
         arg_checks = {}
         # go down a level to ensure we're after the length-checking we do later on
@@ -745,16 +773,17 @@ if {assign_to} is _coconut_sentinel:
                         req_len = i + 1
                         self.match(match, args + "[" + str(i) + "]")
                     else:
+                        self.kwargs_may_change = True
                         arg_checks[i] = (
                             # if i < req_len
                             " and ".join('"' + name + '" not in ' + kwargs for name in names),
                             # if i >= req_len
-                            exactly_one_check(["_coconut.len(" + args + ") > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
+                            exactly_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
                         )
                         tempvar = self.get_temp_var()
                         self.add_def(
                             tempvar + " = "
-                            + args + "[" + str(i) + "] if _coconut.len(" + args + ") > " + str(i) + " else "
+                            + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else "
                             + "".join(
                                 kwargs + '.pop("' + name + '") if "' + name + '" in ' + kwargs + " else "
                                 for name in names[:-1]
@@ -766,23 +795,24 @@ if {assign_to} is _coconut_sentinel:
                 else:
                     if not names:
                         tempvar = self.get_temp_var()
-                        self.add_def(tempvar + " = " + args + "[" + str(i) + "] if _coconut.len(" + args + ") > " + str(i) + " else _coconut_sentinel")
+                        self.add_def(tempvar + " = " + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else _coconut_sentinel")
                         # go down to end to ensure we've matched as much as possible before evaluating the default
                         with self.down_to_end():
                             self.add_default_expr(tempvar, default)
                             with self.down_a_level():
                                 self.match(match, tempvar)
                     else:
+                        self.kwargs_may_change = True
                         arg_checks[i] = (
                             # if i < req_len
                             None,
                             # if i >= req_len
-                            at_most_one_check(["_coconut.len(" + args + ") > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
+                            at_most_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names])
                         )
                         tempvar = self.get_temp_var()
                         self.add_def(
                             tempvar + " = "
-                            + args + "[" + str(i) + "] if _coconut.len(" + args + ") > " + str(i) + " else "
+                            + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else "
                             + "".join(
                                 kwargs + '.pop("' + name + '") if "' + name + '" in ' + kwargs + " else "
                                 for name in names
@@ -797,7 +827,8 @@ if {assign_to} is _coconut_sentinel:
 
         # length checking
         max_len = None if allow_star_args else len(pos_only_match_args) + len(match_args)
-        self.check_len_in(req_len, max_len, args)
+        if req_len or max_len is not None:
+            self.check_len_in(req_len, max_len, args, args_len())
         for i, (lt_check, ge_check) in ordered(arg_checks.items()):
             if i < req_len:
                 if lt_check is not None:
@@ -812,6 +843,7 @@ if {assign_to} is _coconut_sentinel:
             names = get_match_names(match)
             if not names:
                 raise CoconutDeferredSyntaxError("keyword-only pattern-matching function arguments must be named", self.loc)
+            self.kwargs_may_change = True
             tempvar = self.get_temp_var()
             self.add_def(
                 tempvar + " = "

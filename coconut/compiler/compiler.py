@@ -182,6 +182,7 @@ from coconut.terminal import (
 from coconut.compiler.matching import (
     Matcher,
     match_funcdef_setup_code,
+    match_args_len_code,
     get_match_names,
     get_match_class,
 )
@@ -9504,7 +9505,10 @@ raise {raise_from_var}
         all_typed_params = []
         # the positional patterns of each case (None for cases that handle nothing), or None if they can't be analyzed
         case_patterns = []
-        for case_toks in cases:
+        # (the last case can have the keyword arguments themselves, since no other case needs them afterwards)
+        last_match_case_ind = max([i for i, case_toks in enumerate(cases) if "match" in case_toks] or [None])
+        args_len_used = False
+        for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
                 if len(case_toks) == 3:
                     case_loc, matches, body = case_toks
@@ -9519,9 +9523,10 @@ raise {raise_from_var}
                 matcher.match_function_toks(matches, include_setup=False)
                 if cond is not None:
                     matcher.add_guard(cond)
+                args_len_used = args_len_used or matcher.args_len_used
                 before_body, after_body = handle_indentation("""
 if not {check_var}:
-    {match_to_kwargs_var} = {match_to_kwargs_var}_store.copy()
+    {match_to_kwargs_var} = {match_to_kwargs_var}_store{copy}
     {match_out}
     if {check_var}:
         {body}
@@ -9531,6 +9536,8 @@ if not {check_var}:
                     before_body.format(
                         check_var=check_var,
                         match_to_kwargs_var=match_to_kwargs_var,
+                        # (a case that can't change the keyword arguments, or the last case, doesn't need a copy of them)
+                        copy=".copy()" if matcher.kwargs_may_change and case_ind != last_match_case_ind else "",
                         match_out=matcher.out(),
                     ),
                     lineno(int(case_loc), original),
@@ -9608,7 +9615,7 @@ def {name}({match_func_paramdef}):
     {docstring}
     {check_var} = False{check_var_type}
     {setup_code}
-    {match_to_kwargs_var}_store = {match_to_kwargs_var}
+    {args_len_code}{match_to_kwargs_var}_store = {match_to_kwargs_var}
     {all_case_code}
     {error}
         """).split("{all_case_code}")
@@ -9621,6 +9628,7 @@ def {name}({match_func_paramdef}):
                 # (so that type checkers can tell the end of the function is unreachable when every case returns)
                 check_var_type=self.wrap_comment(" type: _coconut.bool"),
                 setup_code=match_funcdef_setup_code(first_arg, annotated=self.match_func_params_annotated()),
+                args_len_code=match_args_len_code() + "\n" if args_len_used else "",
                 match_to_kwargs_var=match_to_kwargs_var,
             ),
             case_def_ln,

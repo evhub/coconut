@@ -2805,6 +2805,13 @@ line 6''')
         "def f(x) = ((y -> y)(x))",
     ):
         assert "_coconut_tail_call" not in parse(builtin_tail_call, "block"), builtin_tail_call
+    # pattern-matching functions get the number of their positional arguments once, and case defs copy the keyword arguments
+    #  only for cases that can change them and that aren't the last case
+    assert parse("match def f(x, y=1, *zs) = x", "block").count("_coconut.len(") == 1
+    assert "_coconut.len(" not in parse("match def f(*xs, **kws) = xs", "block")
+    assert parse("case def f:\n    case(0) = 1\n    case(x, y) = x\n    case(x) = x\n", "block").count("_coconut.len(") == 1
+    assert ".copy()" not in parse("case def f:\n    case(0) = 1\n    case(1) = 1\n    case(x) = x\n", "block")
+    assert parse("case def f:\n    case(x if x) = 1\n    case(**kw if kw) = 1\n    case(0) = 1\n    case(x) = x\n", "block").count(".copy()") == 2
     for tail_call in ("def f(x) = getattr(x, 'g')(1)", "def f(x) = type(x)(1)", "def f(x) = str_of(x)", "def f(x) = (list)(x)(1)", "def f(g) = g$(1)(2)", "def f(x) = (lambda: x)()(1)", "def f(x) = (def y => y)(x)", "def f(x) = \"a\".join(x)(1)"):
         assert "_coconut_tail_call" in parse(tail_call, "block"), tail_call
     # tail recursion elimination rebinds a function's arguments directly when a tail call just passes all of them by position,

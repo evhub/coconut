@@ -362,6 +362,8 @@ match_first_arg_var = reserved_prefix + "_match_first_arg"
 #  it by accident; see Compiler.match_func_first_arg)
 match_cls_arg_var = "__cls"
 match_to_args_var = reserved_prefix + "_match_args"
+# (the length of match_to_args_var, which pattern-matching functions that check it get once; see match_args_len_code)
+match_to_args_len_var = match_to_args_var + "_len"
 match_to_kwargs_var = reserved_prefix + "_match_kwargs"
 function_match_error_var = reserved_prefix + "_FunctionMatchError"
 match_set_name_var = reserved_prefix + "_match_set_name"

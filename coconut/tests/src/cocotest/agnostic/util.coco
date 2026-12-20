@@ -488,6 +488,14 @@ def tail_call_lambda(x) = (y -> y + 1)(x)
 def tail_call_partial_call(f, x) = f$(x)()
 def tail_call_lambda_call(f, x) = (-> f)()(x)
 
+# (each case of a case def sees all the keyword arguments, whatever the cases before it did with them)
+case def kwargs_cases:
+    case(0, y) = ("a", y)
+    case(x, y if x < 0) = ("b", x, y)
+    case(1) = "c"
+    case(x, **kw if kw.pop("z", None) == 1) = ("d", x)
+    case(x, **kw) = ("e", x, kw)
+
 # TCO/TRE tests:
 
 def tco_chain(it) =
