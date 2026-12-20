@@ -1407,6 +1407,22 @@ def get_cache_items_for(original, only_useful=False, exclude_stale=True):
             yield lookup, value
 
 
+def same_incremental_text(text):
+    """In incremental mode, get the string object that incremental parsing knows text by, if it's parsed (or been
+    told about) a string equal to text, or else text.
+
+    Incremental parsing looks up the strings it's parsed (and the cache items for them) by equality, which compares
+    every character of two equal strings unless they're the same object, so parsing a new string object equal to one
+    it's parsed before (as the language server does when it compiles the same text again, and as compiling a file
+    that hasn't changed since its cache file was saved does) would compare the whole text for every cache item it
+    reused (several times the time it takes to parse a large file)."""
+    if in_incremental_mode():
+        for other, _, _ in ParserElement._instring_prefixes_and_suffixes.get(text, ()):
+            if other == text:
+                return other
+    return text
+
+
 def add_incremental_text(text):
     """In incremental mode, make the texts parsed after this compare themselves to text (as they do to every whole
     file parsed before them), so that they can reuse the cache items from parsing text for what they have in common
@@ -1500,12 +1516,18 @@ def get_highest_parse_loc(original, include_stale=False):
     return highest_loc
 
 
-def mark_cache_stale_for(original):
+def mark_cache_stale_for(original, mark_stale=True):
     """In incremental mode, before parsing original again, treat the cache items from parsing it before the way a cache
-    file's are treated when they're loaded (see Compiler.pickle_cache and Compiler.unpickle_cache)."""
+    file's are treated when they're loaded (see Compiler.pickle_cache and Compiler.unpickle_cache).
+
+    Marking the items stale takes a while for a large cache, and only matters for saving the cache afterwards (how far
+    parsing got, which it was also for, is recorded for each parse by the versions of cPyparsing that Coconut
+    requires; see get_highest_parse_loc), so without mark_stale, this only removes the items that loading them from a
+    cache file would leave out."""
     if not in_incremental_mode() or original not in ParserElement._furthest_locs:
         return
     cache = get_pyparsing_cache()
+    max_loc = len(original) - 1
     new_items = []
     del_keys = []
     for lookup, value in cache.items():
@@ -1514,8 +1536,9 @@ def mark_cache_stale_for(original):
             if usefulness >= 2:
                 continue
             loc = lookup[_lookup_loc]
-            if usefulness and 0 < loc < len(original) - 1:
-                new_items.append((lookup, value[:-1] + ([usefulness + 1],)))
+            if usefulness and 0 < loc < max_loc:
+                if mark_stale:
+                    new_items.append((lookup, value[:-1] + ([usefulness + 1],)))
             else:
                 del_keys.append(lookup)
     for lookup in del_keys:

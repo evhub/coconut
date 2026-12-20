@@ -333,6 +333,7 @@ from coconut.compiler.util import (
     get_cache_items_for,
     get_cache_items_reused_from,
     add_incremental_text,
+    same_incremental_text,
     unique_cache_items,
     clear_packrat_cache,
     packrat_cache_in_use,
@@ -2698,10 +2699,13 @@ class Compiler(Grammar, CompilerSettings):
             maybe_elem = identifier_to_parse_elem(pickleable_lookup[0], validation_dict)
             if maybe_elem is not None:
                 internal_assert(value[_value_exc_loc_or_ret] is True or isinstance(value[_value_exc_loc_or_ret], int), "attempting to unpickle hybrid cache item", value[_value_exc_loc_or_ret])
-                lookup = (maybe_elem,) + pickleable_lookup[1:]
-                # (every item is for the same text, which pickling only stores once)
+                # (every item is for the same text, which pickling only stores once, though incremental parsing
+                #  might already know it by another string object, e.g. if it's parsed the file before in this process)
                 if self.cache_file_original is None:
-                    self.cache_file_original = lookup[_lookup_orig]
+                    self.cache_file_original = same_incremental_text(pickleable_lookup[_lookup_orig])
+                lookup = (maybe_elem,) + pickleable_lookup[1:]
+                if lookup[_lookup_orig] is not self.cache_file_original:
+                    lookup = lookup[:_lookup_orig] + (self.cache_file_original,) + lookup[_lookup_orig + 1:]
                 usefullness = value[-1][0]
                 internal_assert(usefullness, "loaded useless cache item", (lookup, value))
                 stale_value = value[:-1] + ([usefullness + 1],)
@@ -2951,7 +2955,10 @@ class Compiler(Grammar, CompilerSettings):
                                 init_parser, line_parser = parser
                                 parsed = self.parse_line_by_line(init_parser, line_parser, pre_procd)
                             else:
-                                mark_cache_stale_for(pre_procd)
+                                pre_procd = same_incremental_text(pre_procd)
+                                # (only the cache file needs to leave out what parsing the same text before cached
+                                #  that this parse doesn't reuse)
+                                mark_cache_stale_for(pre_procd, mark_stale=cache_path is not None)
                                 parsed = parse(parser, pre_procd, inner=False)
                         out = self.post(parsed, keep_state=keep_state, **postargs)
                     except ParseBaseException as err:
