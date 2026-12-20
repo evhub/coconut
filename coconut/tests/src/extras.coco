@@ -3542,13 +3542,13 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert parse("y = match x:\n    case _ = 2\n", "lenient")
     # a final case that just binds a name (or names) is compiled as an else that binds them first
     named_stmt = parse("def f(x):\n    match x:\n        case 0:\n            return 'zero'\n        case other:\n            return other\n", "lenient")
-    assert named_stmt.endswith("\n    if _coconut_case_match_check_0 is False:\n        other = _coconut_case_match_to_0\n        return other"), named_stmt
+    assert named_stmt.endswith("\n    if _coconut_case_match_check_0 is False:\n        if TYPE_CHECKING:\n            _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n        other = _coconut_case_match_to_0\n        return other"), named_stmt
     assert "_coconut_match_set_name" not in named_stmt and "match_already_handled" not in named_stmt, named_stmt
     named_assign_expr = parse("y = match x:\n    case 0 = 1\n    case (other) =\n        z = other + 1\n        z * 2\n", "lenient")
-    assert named_assign_expr.endswith("\nif _coconut_case_match_check_0 is False:\n    other = _coconut_case_match_to_0\n    z = other + 1\n    y = z * 2"), named_assign_expr
+    assert named_assign_expr.endswith("\nif _coconut_case_match_check_0 is False:\n    if TYPE_CHECKING:\n        _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n    other = _coconut_case_match_to_0\n    z = other + 1\n    y = z * 2"), named_assign_expr
     assert "_coconut_match_set_name" not in named_assign_expr and "_coconut_MatchError" not in named_assign_expr, named_assign_expr
     named_return_expr = parse("def f(x) = match x:\n    case [a] = a\n    case _ as rest = rest\n", "lenient")
-    assert named_return_expr.endswith("\n    if _coconut_case_match_check_0 is True:\n        return a\n    rest = _coconut_case_match_to_0\n    return rest"), named_return_expr
+    assert named_return_expr.endswith("\n    if _coconut_case_match_check_0 is True:\n        return a\n    if TYPE_CHECKING:\n        _coconut_case_match_to_0 = _coconut_case_match_to_0_orig\n    rest = _coconut_case_match_to_0\n    return rest"), named_return_expr
     assert "c = b = a = _coconut_case_match_to_0\n" in parse("match x:\n    case 0: pass\n    case (a as b) as c: pass\n", "lenient")
     # (and case other: assert_never(other) asks for a total match, as case _: assert_never(x) does)
     never_named = parse("def f(x) = match x:\n    case int(n) = n\n    case unreachable = assert_never(unreachable)\n", "lenient")
@@ -3561,7 +3561,7 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     # (the name gets the case's line number, as the check of any other case's pattern does)
     setup(line_numbers=True, target="3.8")
     named_lines = parse("match x:\n    case 0:\n        y = 1\n    case other:\n        y = other\n", "lenient")
-    assert "if _coconut_case_match_check_0 is False:  #4 (line in Coconut source)\n    other = _coconut_case_match_to_0  #4 (line in Coconut source)\n    y = other  #5 (line in Coconut source)" in named_lines, named_lines
+    assert "if _coconut_case_match_check_0 is False:  #4 (line in Coconut source)\n    if TYPE_CHECKING:  #4 (line in Coconut source)\n        _coconut_case_match_to_0 = _coconut_case_match_to_0_orig  #4 (line in Coconut source)\n    other = _coconut_case_match_to_0  #4 (line in Coconut source)\n    y = other  #5 (line in Coconut source)" in named_lines, named_lines
     setup(line_numbers=False, target="3.8")
     # (case def only has to handle everything its signatures accept under --pure)
     assert "_coconut.match_must_handle_union(" in parse("case def f:\n    type(x: int) -> int\n    case(0) = 1\n", "lenient")
