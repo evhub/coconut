@@ -65,6 +65,7 @@ from coconut.terminal import (
     internal_assert,
 )
 from coconut.constants import (
+    default_whitespace_chars,
     non_syntactic_newline,
     openindent,
     closeindent,
@@ -4025,8 +4026,11 @@ class Grammar(object):
         )
         rest_of_tfpdef = originalTextFor(
             ZeroOrMore(
+                # (a run of characters where none of the alternatives below could match but the last, which would parse
+                #  them one at a time, ending right after a character that isn't whitespace, as that would)
+                regex_item(r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])+(?<![" + default_whitespace_chars + "])")
                 # handle anything that could capture comma, rparen, or equals
-                parens
+                | parens
                 | brackets
                 | braces
                 | lambdas
