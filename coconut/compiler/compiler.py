@@ -12287,11 +12287,28 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                 name += "[" + ", ".join(paramdefs) + "]"
             return "type " + name + " = " + self.wrap_typedef(typedef, for_py_typedef=True)
 
-        # names declared global or nonlocal can't be annotated, so use a type comment for them instead
-        if self.target_info < (3, 6) or re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
-            type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
-        else:
+        type_params = None
+        if paramdefs:
+            typevar_info = self.current_parsing_context("typevars")
+            internal_assert(typevar_info is not None, "missing typevars for type alias with type params", tokens)
+            type_params = "(" + ", ".join(typevar for _, typevar in typevar_info["new_typevars"]) + ",)"
+
+        # variable annotations need 3.6+, and names declared global or nonlocal can't be annotated
+        if self.target_info >= (3, 6) and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original):
             type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
+        # otherwise, with --no-wrap-types, TypeAlias goes in a type comment instead
+        elif self.no_wrap:
+            type_alias_def = name + " = " + self.wrap_typedef(typedef, for_py_typedef=False) + self.wrap_type_comment("_coconut.typing.TypeAlias")
+        # but without it, the value is a string (so that it can refer to what's defined later), which Pyright doesn't take as
+        #  a type alias with TypeAlias in a type comment, so type checkers are shown a TypeAliasType instead, which MyPy and
+        #  Pyright both treat as a type alias (with the given type parameters) whose value can be a string
+        else:
+            type_alias_def = (
+                name + ' = _coconut.TypeAliasType("' + name + '", '
+                + self.wrap_typedef(typedef, for_py_typedef=False)
+                + ("" if type_params is None else ", type_params=" + type_params)
+                + ")"
+            )
 
         # with --no-wrap-types, the value is evaluated right away, as with any other assignment
         if self.no_wrap:
@@ -12315,10 +12332,8 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         else:
             type_alias_args.append("None")
             type_alias_args.append("None")
-        if paramdefs:
-            typevar_info = self.current_parsing_context("typevars")
-            internal_assert(typevar_info is not None, "missing typevars for type alias with type params", tokens)
-            type_alias_args.append("(" + ", ".join(typevar for _, typevar in typevar_info["new_typevars"]) + ",)")
+        if type_params is not None:
+            type_alias_args.append(type_params)
         while type_alias_args[-1] == "None":
             type_alias_args.pop()
         return "".join(paramdefs) + handle_indentation(

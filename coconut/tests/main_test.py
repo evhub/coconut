@@ -1241,6 +1241,59 @@ def bad_box_down(b: Box[int]) -> Box[bool] = b  # ERR
 def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
 '''
 
+# (lines marked "# ERR" should get errors from both type checkers on every target, which they only give if they see
+#  every type alias as one, including those that refer to what's defined after them, to themselves, or to type parameters)
+type_alias_snip = '''
+import typing
+type Num = int | float
+def double(x: Num) -> Num = x * 2
+n: Num = double(1)
+i: int = double(1)  # ERR
+type Tree = Leaf | Node
+data Leaf(value: int)
+data Node(left: Tree, right: Tree)
+def tree_sum(t: Tree) -> int = t.value if t `isinstance` Leaf else tree_sum(t.left) + tree_sum(t.right)
+t: Tree = Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+bad_tree: Tree = Leaf  # ERR
+type Bare = Leaf
+leaf: Bare = Leaf(1)
+bad_leaf: Bare = 1  # ERR
+type Nested = int | Nested[]
+nested: Nested = [1, [2, [3]]]
+bad_nested: Nested = [1, [2.5]]  # ERR
+type Pair[T] = (T; T)
+pair: Pair[int] = (1, 2)
+bad_pair: Pair[int] = (1, "a")  # ERR
+type ListOrSet[T] = list[T] | set[T]
+los: ListOrSet[int] = {1}
+bad_los: ListOrSet[int] = ["a"]  # ERR
+type OrStr[T <: int] = T | str
+os: OrStr[bool] = True
+bad_os: OrStr[str] = "a"  # ERR
+type Fn[**P] = (**P) -> int
+def f(x: int) -> int = x
+fn: Fn[int] = f
+bad_fn: Fn[str] = f  # ERR
+type Ints[*Ts] = typing.Tuple[int, *Ts]
+ints: Ints[str] = (1, "a")
+bad_ints: Ints[str] = (1, 2)  # ERR
+type CanAddAndSub = (+) &: (-)
+cas: CanAddAndSub = 1
+bad_cas: CanAddAndSub = "a"  # ERR
+type MaybeNum = Num?
+maybe: MaybeNum = None
+bad_maybe: MaybeNum = "a"  # ERR
+class Box:
+    type Content = int | str
+    content: Content = 1
+    bad_content: Content = 1.5  # ERR
+type Global = int | str
+def get_global() -> Global:
+    global Global
+    return 1
+bad_global: Global = 1.5  # ERR
+'''
+
 # (as in generic_data_snip, "# ERR" lines should get errors from both type checkers and "# MYPY" lines only from MyPy,
 #  which also sees a data type with a starred field after other fields as a tuple of any number of any of their types,
 #  since it rejects indexing a tuple of the other fields followed by the starred field's elements past the other fields;
@@ -2986,6 +3039,29 @@ class TestShell(unittest.TestCase):
                         assert not re.search(r"generic_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(generic_data_dir)
+
+        def test_type_alias_type_checks(self):
+            type_alias_dir = tempfile.mkdtemp()
+            try:
+                type_alias_coco = os.path.join(type_alias_dir, "type_alias_test.coco")
+                with open(type_alias_coco, "w") as type_alias_file:
+                    type_alias_file.write(type_alias_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(type_alias_snip.splitlines()) if "# ERR" in line)
+                # (type checkers are shown type aliases differently on different targets: they're type statements from 3.12
+                #  and are annotated with TypeAlias from 3.6, but where they can't be annotated, which is below 3.6 (including
+                #  the universal target, which is the default) and for names declared global, they're TypeAliasTypes)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(type_alias_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", type_alias_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"type_alias_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"type_alias_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(type_alias_dir)
 
         def test_starred_data_type_checks(self):
             starred_data_dir = tempfile.mkdtemp()

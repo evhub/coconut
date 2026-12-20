@@ -127,6 +127,9 @@ npt = _npt  # Fake, like typing
 # only used in type comments in compiled code (which are never evaluated), so these don't exist at runtime
 from typing_extensions import TypeGuard as TypeGuard
 from typing_extensions import Self as _Self
+# (likewise only used in code that only type checkers see, namely the type aliases that type statements define
+#  where they can't be annotated with TypeAlias; typeshed only has typing.TypeAliasType on Python 3.12+)
+from typing_extensions import TypeAliasType as TypeAliasType
 class data_fields:
     """What the classes that type checkers see the fields of generic data types as coming from have in addition
     to those fields, namely everything else that a NamedTuple has.
