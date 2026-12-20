@@ -2413,7 +2413,9 @@ class Grammar(object):
         arrow_lambdef = attach(arrow_lambdef_params + lambda_arrow.suppress(), lambdef_handle)
         lambdef_base = any_of(
             arrow_lambdef,
-            keyword_lambdef,
+            # (a keyword lambda starts with lambda, λ, or the colon that can come before λ, which is checked first since
+            #  this is tried wherever a lambda could start)
+            FollowedBy(regex_item(r"[:\u03bb]|lambda\b")) + keyword_lambdef,
         )
 
         match_guard = Optional(keyword("if").suppress() + namedexpr_test)
@@ -2535,7 +2537,9 @@ class Grammar(object):
             unsafe_lambda_arrow,
         )
         typedef_test_ref = _typedef_test
-        lambda_arrow <<= _lambda_arrow
+        # (checked first since a lambda arrow is tried wherever a lambda could start and after the parameters of
+        #  every lambda without a keyword, which are just names, and is almost never there)
+        lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
 
         alt_ternary_expr = attach(keyword("if").suppress() + test_item + keyword("then").suppress() + test_item + keyword("else").suppress() + test, alt_ternary_handle)
         # fast path for the very common case of a bare name followed by a delimiter,
