@@ -469,7 +469,7 @@ def check_tutorial(tutorial):
 
 
 exhaustiveness_snip = """
-from typing import assert_never
+from typing import Any, assert_never
 
 union Shape:
     data Circle(r: float)
@@ -736,6 +736,25 @@ def int_named_total_complete(x: int | str) -> int = match x:
     case int(n) = n
     case str(s) = len(s)
     case _ as unreachable = assert_never(unreachable)
+
+# (what the checks of the earlier cases narrowed something that could be anything to, such as a Circle | Any after one
+#  checked for a Circle, isn't something left over, so only a match whose own type has variants can leave any over)
+def any_guarded(shape: Any) -> None:
+    match shape:
+        case Circle(r) if r > 0:
+            pass
+        case Square(s):
+            pass
+
+def untyped_guarded(shape) -> None:
+    match shape:
+        case Circle(r) if r > 0:
+            pass
+
+def any_or_shape_missing(shape: Shape | Any) -> None:
+    match shape:  # ERR
+        case Circle(r):
+            pass
 """
 
 addpattern_snip = '''

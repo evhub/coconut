@@ -402,6 +402,7 @@ class Matcher(object):
         "match_depth",
         "include_type_checking_shadow",
         "shares_subject",
+        "type_checking_setup",
         "args_len_used",
         "kwargs_may_change",
         "case_facts",
@@ -474,6 +475,9 @@ class Matcher(object):
         # (whether what this matcher matches gets matched again after it, as by the later cases of a match or case def, so
         #  that its type checking shadow mustn't narrow it; see type_checking_shadow_stmts)
         self.shares_subject = False
+        # (code that only type checkers see that has to run before this matcher's checks, as for the later cases of a match
+        #  or case def, which undo what the earlier cases' checks narrowed what they all match to; see Compiler.match_cases_code)
+        self.type_checking_setup = []
         self.top_level_matches = []
         self.match_depth = 0
         # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
@@ -2585,10 +2589,11 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         # type checkers can't tell that the names are always bound when the match succeeds,
         #  so for them, the names start out bound (to _coconut_sentinel, which they see as Any)
+        #  (after type_checking_setup, in the same block, since each if TYPE_CHECKING block slows down matching)
         if not self.is_child:
-            all_names = self.all_names()
-            if all_names:
-                out.append("if TYPE_CHECKING:\n" + openindent + "".join(name + " = _coconut_sentinel\n" for name in all_names) + closeindent)
+            type_checking_lines = self.type_checking_setup + [name + " = _coconut_sentinel" for name in self.all_names()]
+            if type_checking_lines:
+                out.append("if TYPE_CHECKING:\n" + openindent + "".join(line + "\n" for line in type_checking_lines) + closeindent)
 
         # match checkdefs setting check_var
         closes = 0

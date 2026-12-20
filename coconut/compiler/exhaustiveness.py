@@ -337,14 +337,17 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, ge
         return None
 
 
-def exhaustiveness_check(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker="", unmatched_check_var=None):
+def exhaustiveness_check(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker="", unmatched_check_var=None, setup=None):
     """Same as exhaustiveness_tree, but wrapped in "if TYPE_CHECKING:" so that it never runs.
 
     If unmatched_check_var is given, the check goes after the cases, where unmatched_check_var
-    is False when no case matched."""
+    is False when no case matched. If setup is given, it's a line of code that goes before the
+    tree, in the same block."""
     tree = exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker, unmatched=unmatched_check_var is not None)
     if tree is None:
         return None
+    if setup is not None:
+        tree = setup + ln_marker + "\n" + tree
     out = "if TYPE_CHECKING:" + ln_marker + "\n" + openindent + tree + closeindent
     if unmatched_check_var is not None:
         out = "if " + unmatched_check_var + " is False:" + ln_marker + "\n" + openindent + out + closeindent

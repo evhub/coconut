@@ -9675,6 +9675,13 @@ raise {raise_from_var}
             ordered(matchers),
             case_prefilters([matchers[case_ind] for case_ind in ordered(matchers)], lambda: self.get_temp_var("case_fact")),
         ))
+        # (the later cases set the arguments back to a copy of them that only type checkers see before matching them, for the
+        #  same reason as the later cases of a match do; see match_subject_reset)
+        args_orig_var = None
+        if len(matchers) > 1:
+            args_orig_var, reset_args = self.match_subject_reset(match_to_args_var)
+            for case_ind in list(ordered(matchers))[1:]:
+                matchers[case_ind].type_checking_setup.append(reset_args)
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
                 if len(case_toks) == 3:
@@ -9781,7 +9788,7 @@ def {name}({match_func_paramdef}):
     {docstring}
     {check_var} = False{check_var_type}
     {setup_code}
-    {args_len_code}{match_to_kwargs_var}_store = {match_to_kwargs_var}
+    {args_orig_code}{args_len_code}{match_to_kwargs_var}_store = {match_to_kwargs_var}
     {all_case_code}
     {error}
         """).split("{all_case_code}")
@@ -9794,6 +9801,11 @@ def {name}({match_func_paramdef}):
                 # (so that type checkers can tell the end of the function is unreachable when every case returns)
                 check_var_type=self.wrap_comment(" type: _coconut.bool"),
                 setup_code=match_funcdef_setup_code(first_arg, annotated=self.match_func_params_annotated()),
+                # (which goes before the cases, rather than in the first one, which type checkers don't see as always running)
+                args_orig_code="" if args_orig_var is None else handle_indentation("""
+if TYPE_CHECKING:
+    {args_orig_var} = {match_to_args_var}
+                """, add_newline=True).format(args_orig_var=args_orig_var, match_to_args_var=match_to_args_var),
                 args_len_code=match_args_len_code() + "\n" if args_len_used else "",
                 match_to_kwargs_var=match_to_kwargs_var,
             ),
@@ -11069,15 +11081,32 @@ __annotations__["{name}"] = {annotation}
                     return cases[:-1], last_case, names
         return cases, None, []
 
-    def irrefutable_case_binding(self, original, case, names, match_var):
+    def irrefutable_case_binding(self, original, case, names, match_var, type_checking_setup=None):
         """Get the code that binds the names that an irrefutable final case (from split_irrefutable_case) binds, which gets
-        the case's line number, as the code that checks the pattern of any other case does."""
+        the case's line number, as the code that checks the pattern of any other case does. If given, type_checking_setup
+        is a line of code that only type checkers see that goes first."""
         if not names:
             return ""
-        return self.mark_lines_with_ln(" = ".join(names + [match_var]) + "\n", lineno(int(case[0]), original))
+        code = " = ".join(names + [match_var]) + "\n"
+        if type_checking_setup is not None:
+            code = "if TYPE_CHECKING:\n" + openindent + type_checking_setup + "\n" + closeindent + code
+        return self.mark_lines_with_ln(code, lineno(int(case[0]), original))
 
-    def match_exhaustiveness_check(self, original, loc, match_var, check_var, cases, default):
-        """Get type-checker-only code checking the exhaustiveness of the given match cases, which goes after all of them.
+    def match_subject_reset(self, match_var):
+        """Get (the name of a copy of match_var that only type checkers see, the line that sets match_var back to it).
+
+        Each case's checks narrow match_var, to what they match or what they don't, which type checkers don't always see
+        as the same as what it was (e.g. Pyright sees a tuple[int, ...] whose length was checked as a tuple[int, int] |
+        tuple[int, ...] afterwards, which can't be indexed past 1, and an Any whose class was checked as a Circle | Any,
+        which an exhaustiveness check sees as an unhandled Circle), so the later cases, any exhaustiveness check after them,
+        and the binding of any irrefutable final case (the only code after the first case's checks that type checkers see
+        use match_var) set match_var back to that copy first (see match_cases_code), which the first case makes."""
+        orig_var = match_var + "_orig"
+        return orig_var, match_var + " = " + orig_var
+
+    def match_exhaustiveness_check(self, original, loc, match_var, check_var, cases, default, setup=None):
+        """Get type-checker-only code checking the exhaustiveness of the given match cases, which goes after all of them
+        (after setup, if given, a line of code that only type checkers see).
         Returns (code, default), with an assert_never in default marked to not be type checked (the default, which includes the
         body of any final case that always matches, such as case _:, is never run if the match is total, so the check has to
         see what gets to it)."""
@@ -11097,12 +11126,18 @@ __annotations__["{name}"] = {annotation}
         # type: ignore on the match line ignores the type errors there, including exhaustiveness errors
         if self.has_type_ignore_comment(original, loc):
             return "", default
-        code = exhaustiveness_check([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, self.wrap_loc(original, loc), unmatched_check_var=check_var)
+        code = exhaustiveness_check([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, self.wrap_loc(original, loc), unmatched_check_var=check_var, setup=setup)
         return code or "", default
 
-    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code):
-        """Build the code for all the given cases, with the given exhaustiveness check code after them."""
+    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=False):
+        """Build the code for all the given cases, with the given exhaustiveness check code after them (and if needs_orig, or
+        there's more than one case, with the copy of match_var from match_subject_reset, which the later cases reset it to)."""
         matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
+        if needs_orig or len(matchers) > 1:
+            orig_var, reset_match_var = self.match_subject_reset(match_var)
+            matchers[0].type_checking_setup.append(orig_var + " = " + match_var)
+            for matching in matchers[1:]:
+                matching.type_checking_setup.append(reset_match_var)
         # (a single case has nothing to share)
         # (what a case of a match does before its checks is quick, so it's only worth checking what cases share first)
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"), only_shared=True)
@@ -11157,20 +11192,22 @@ __annotations__["{name}"] = {annotation}
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
+        _, reset_match_var = self.match_subject_reset(match_var)
 
         # (the exhaustiveness check gets the body of an irrefutable final case without the name it binds,
         #  so that case other: assert_never(other) works the same way as case _: assert_never(x))
-        exhaustiveness_code, default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, default)
+        exhaustiveness_code, default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, default, setup=reset_match_var)
         if irrefutable_case is not None:
             # (the check of whether no earlier case matched gets the case's line number, as it does for any other case)
             default = (
                 self.mark_lines_with_ln(":\n", lineno(int(irrefutable_case[0]), original))
-                + openindent + self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var)
+                # (where there's an exhaustiveness check, it's already reset match_var, and then narrowed it to what's left)
+                + openindent + self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var, None if exhaustiveness_code else reset_match_var)
                 + default + closeindent
             )
         out = (
             match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code)
+            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=bool(exhaustiveness_code or bound_names))
         )
         if default is not None:
             out += "if " + check_var + " is False" + default
@@ -11256,7 +11293,8 @@ __annotations__["{name}"] = {annotation}
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
-        exhaustiveness_code, raw_default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, raw_default)
+        _, reset_match_var = self.match_subject_reset(match_var)
+        exhaustiveness_code, raw_default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, raw_default, setup=reset_match_var)
 
         def set_result_in(body, raw_body=None):
             """Add set_result to the given body, where raw_body is the body as possibly changed by the exhaustiveness check."""
@@ -11275,7 +11313,7 @@ __annotations__["{name}"] = {annotation}
         ]
         out = (
             match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code)
+            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=bool(exhaustiveness_code or bound_names))
         )
 
         # every case that matches either returns or assigns, so if we
@@ -11283,7 +11321,8 @@ __annotations__["{name}"] = {annotation}
         if default is not None:
             default_code = set_result_in(default_body, raw_default)
             if irrefutable_case is not None:
-                default_code = self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var) + default_code
+                # (where there's an exhaustiveness check, it's already reset match_var, and then narrowed it to what's left)
+                default_code = self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var, None if exhaustiveness_code else reset_match_var) + default_code
             if returns:
                 out += default_code
             else:

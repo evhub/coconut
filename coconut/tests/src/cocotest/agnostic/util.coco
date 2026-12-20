@@ -3400,6 +3400,15 @@ case def seq_or_pair_total:
     case((a, b, c, d)) = a + b + c + d
     case(_) = 0
 
+# matches whose earlier cases check the class of something that could be anything before later cases index into it
+def pair_or_triple_total(x) -> int:
+    match x:
+        case SeqPair(a, b):
+            return a + b
+        case [a, b, c]:
+            return a + b + c
+    return 0
+
 # as in Python, a class pattern only looks at the class's __match_args__ (which then has to be a tuple) if it has positional
 #  sub-patterns
 class StrMatchArgs:
