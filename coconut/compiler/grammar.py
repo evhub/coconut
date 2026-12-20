@@ -3698,7 +3698,15 @@ class Grammar(object):
 
         passthrough_stmt = condense(passthrough_block - (base_suite | newline))
 
-        compound_stmt = any_of(
+        # what a compound statement can start with: a decorator, a passthrough, the colon that can come before a keyword,
+        #  or one of the keywords that start them, so that, wherever this fails, trying every kind of compound statement
+        #  would have failed without getting past where it started (which is checked first since a compound statement
+        #  is tried at the start of every statement, and failing to find one takes dozens of parses and enters the
+        #  function and class parsing contexts several times)
+        compound_stmt_start = regex_item(
+            r"[@\\:]|(?:addpattern|async|case|class|copyclosure|data|def|for|if|match|recursive|try|union|while|with|yield)\b",
+        )
+        compound_stmt = FollowedBy(compound_stmt_start) + any_of(
             # decorators should be integrated into the definitions of any items that need them
             if_stmt,
             decoratable_func_stmt,
