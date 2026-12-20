@@ -484,7 +484,7 @@ The style issues which will cause `--strict` to throw an error are:
 - use of backslash continuation (use [parenthetical continuation](#enhanced-parenthetical-continuation) instead)
 - Python-3.10/PEP-634-style dotted names in pattern-matching (Coconut style is to preface these with `==`)
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
-- use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations, as in `Optional[int]` rather than `int?` (the error says what to write instead)
+- use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations and `type` statements, as in `Optional[int]` rather than `int?` (the error says what to write instead)
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
 - unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield` or `yield None` after a `return`, the standard way to make a function a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
@@ -1552,7 +1552,7 @@ None if (result := could_be_none()) is None else result.attr[index].method()
 
 Coconut uses the `&:` operator to indicate protocol intersection. That is, for two [`typing.Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) `Protocol1` and `Protocol2`, `Protocol1 &: Protocol2` is equivalent to a `Protocol` that combines the requirements of both `Protocol1` and `Protocol2`.
 
-The recommended way to use Coconut's protocol intersection operator is in combination with Coconut's [operator `Protocol`s](#supported-protocols). Note, however, that while `&:` will work anywhere, operator `Protocol`s will only work inside type annotations (which means, for example, you'll need to do `type HasAdd = (+)` instead of just `HasAdd = (+)`).
+The recommended way to use Coconut's protocol intersection operator is in combination with Coconut's [operator `Protocol`s](#supported-protocols). Note, however, that while `&:` will work anywhere, operator `Protocol`s will only work inside type annotations and [`type` statements](#enhanced-type-annotation) (which means, for example, you'll need to do `type HasAdd = (+)` instead of just `HasAdd = (+)`).
 
 See Coconut's [enhanced type annotation](#enhanced-type-annotation) for more information on how Coconut handles type annotations more generally.
 
@@ -3011,7 +3011,7 @@ Furthermore, Coconut backports Python 3.14's [lazy evaluation of annotations](ht
 
 If you'd rather have your annotations stay strings, use `from __future__ import annotations`, which Coconut respects on every target. If you'd rather have them evaluated eagerly when they're defined, as Python 3.13 and earlier do by default, pass `--no-wrap-types`. On `--target 3.14` and above, Python's own lazy annotations are used, so `--no-wrap-types` does nothing.
 
-Additionally, Coconut adds special syntax for making type annotations easier and simpler to write. When inside of a type annotation, Coconut treats certain syntax constructs differently, compiling them to type annotations instead of what they would normally represent. Specifically, Coconut applies the following transformations:
+Additionally, Coconut adds special syntax for making type annotations easier and simpler to write. When inside of a type annotation or a `type` statement (see below), Coconut treats certain syntax constructs differently, compiling them to type annotations instead of what they would normally represent. Specifically, Coconut applies the following transformations:
 ```coconut
 A | B
     => typing.Union[A, B]
@@ -3038,9 +3038,9 @@ async (<args>) -> <ret>
 ```
 where `typing` is the Python 3.5 built-in [`typing` module](https://docs.python.org/3/library/typing.html). For more information on the Callable syntax, see [PEP 677](https://peps.python.org/pep-0677), which Coconut fully supports.
 
-Since Coconut's syntax is the idiomatic way to write these types, [`--strict`](#strict-mode) disallows writing the `typing` forms that these compile to in type annotations (wherever they're imported from, including `typing_extensions` and, for `Callable`, `Sequence`, and `Iterable`, `collections.abc`), and the error says what to write instead, as in `int?` for `Optional[int]` or `(int -> str)?` for `Optional[Callable[[int], str]]`. Variadic tuples like `Tuple[int, ...]`, which have no such syntax, and uses outside of type annotations, as in `cast(Optional[int], x)`, are fine, as is any annotation with a `# NOQA` comment.
+Since Coconut's syntax is the idiomatic way to write these types, [`--strict`](#strict-mode) disallows writing the `typing` forms that these compile to in type annotations and `type` statements (wherever they're imported from, including `typing_extensions` and, for `Callable`, `Sequence`, and `Iterable`, `collections.abc`), and the error says what to write instead, as in `int?` for `Optional[int]` or `(int -> str)?` for `Optional[Callable[[int], str]]`. Variadic tuples like `Tuple[int, ...]`, which have no such syntax, and uses outside of them, as in `cast(Optional[int], x)`, are fine, as is any annotation with a `# NOQA` comment.
 
-Additionally, many of Coconut's [operator functions](#operator-functions) will compile into equivalent [`Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) instead when inside a type annotation. See below for the full list and specification.
+Additionally, many of Coconut's [operator functions](#operator-functions) will compile into equivalent [`Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) instead when inside a type annotation or `type` statement. See below for the full list and specification.
 
 _Note: The transformation to `Union` is not done on Python 3.10 as Python 3.10 has native [PEP 604](https://www.python.org/dev/peps/pep-0604) support._
 
@@ -3061,11 +3061,13 @@ which will allow `<type>` to include Coconut's special type annotation syntax an
 
 Such type alias statements—as well as all `class`, `data`, and function definitions in Coconut—also support Coconut's [type parameter syntax](#type-parameter-syntax), allowing you to do things like `type OrStr[T] = T | str`.
 
-As with Python 3.12's `type` statement, the value of a type alias is only evaluated when it's first accessed, so type aliases can refer to themselves or to things that are defined later (e.g. `type Tree = int | list[Tree]`). On targets below 3.12, type checkers see a plain [`typing.TypeAlias`](https://docs.python.org/3/library/typing.html#typing.TypeAlias), while at runtime the type alias is a [`typing.TypeAliasType`](https://docs.python.org/3/library/typing.html#typing.TypeAliasType) on Python 3.12+ and, before that, an object that works the same way: its value is `.__value__` (evaluated the first time it's accessed), its type parameters are `.__type_params__`, and it can be subscripted (if it has type parameters), combined with `|`, and pickled. With `--no-wrap-types`, the value is instead evaluated right away, as with any other assignment.
+As with Python 3.12's `type` statement, the value of a type alias is only evaluated when it's first accessed, so type aliases can refer to themselves or to things that are defined later (e.g. `type Tree = int | list[Tree]`). On targets below 3.12, type checkers see a plain [`typing.TypeAlias`](https://docs.python.org/3/library/typing.html#typing.TypeAlias), while at runtime the type alias is a [`typing.TypeAliasType`](https://docs.python.org/3/library/typing.html#typing.TypeAliasType) on Python 3.12+ and, before that, an object that works the same way: its value is `.__value__` (evaluated the first time it's accessed), its type parameters are `.__type_params__`, and it can be subscripted (if it has type parameters), combined with `|`, and pickled. With `--no-wrap-types`, the value is instead evaluated right away, as with any other assignment, so on targets below 3.12 the type alias is just its value, with no `.__value__`.
+
+A type alias is thus also how to use Coconut's type syntax outside of type annotations. Wherever a type is expected, pass the type alias itself, as in `cast(P, x)` for `type P = (int; str)`, which type checkers understand (at runtime, `typing.cast` ignores its first argument), rather than `P.__value__`, which type checkers reject there. For the `typing` form itself at runtime (e.g. to inspect it or to check values against it), use `.__value__`: `P.__value__` is `typing.Tuple[int, str]`. Since Coconut can't provide all of `typing` at runtime below Python 3.5, that only works on Python 3.5 and above.
 
 ##### Supported Protocols
 
-Using Coconut's [operator function](#operator-functions) syntax inside of a type annotation will instead produce a [`Protocol`](https://docs.python.org/3/library/typing.html#typing.Protocol) corresponding to that operator (or raise a syntax error if no such `Protocol` is available). All available `Protocol`s are listed below.
+Using Coconut's [operator function](#operator-functions) syntax inside of a type annotation or `type` statement will instead produce a [`Protocol`](https://docs.python.org/3/library/typing.html#typing.Protocol) corresponding to that operator (or raise a syntax error if no such `Protocol` is available). All available `Protocol`s are listed below.
 
 For the operator functions
 ```
