@@ -89,6 +89,21 @@ shadow_subject_regex = compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
 assigned_name_regex = compile_regex(r"[ \t" + openindent + closeindent + r"]*([A-Za-z_]\w*)[ \t]*=(?!=)")
 
 
+def type_checkers_always_pass(check):
+    """Whether check is a check that type checkers always see as passing, i.e. '(TYPE_CHECKING or <condition>)'."""
+    if not check.startswith("(TYPE_CHECKING or "):
+        return False
+    depth = 0
+    for i, c in enumerate(check):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i == len(check) - 1
+    return False
+
+
 def exactly_one_check(conds):
     """Check that exactly one of the given conditions holds."""
     if len(conds) == 2:
@@ -695,10 +710,22 @@ class Matcher(object):
                 for child in children:
                     yield child
 
+    def iter_type_checked_children(self):
+        """Iterate over the child matchers that type checkers see (all of them but those hidden_from_type_checkers in normal
+        child groups, which out() hides from them)."""
+        for children in self.child_groups:
+            if isinstance(children[0], str):
+                _, child = children
+                yield child
+            else:
+                for child in children:
+                    if not child.hidden_from_type_checkers:
+                        yield child
+
     def all_type_checking_decls(self, declared=None):
-        """Get the type_checking_decls and escaping_temp_decls of this matcher and all its children, other than those of names
-        in declared or declared before (which the top-level matcher makes before any of its checks, since a child's checks
-        can be anywhere in them)."""
+        """Get the type_checking_decls and escaping_temp_decls of this matcher and all its children that type checkers see,
+        other than those of names in declared or declared before (which the top-level matcher makes before any of its
+        checks, since a child's checks can be anywhere in them)."""
         if declared is None:
             declared = set()
         decls = []
@@ -707,7 +734,7 @@ class Matcher(object):
             if name not in declared:
                 declared.add(name)
                 decls.append(decl)
-        for child in self.iter_children():
+        for child in self.iter_type_checked_children():
             decls.extend(child.all_type_checking_decls(declared))
         return decls
 
@@ -2624,17 +2651,23 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         # match checkdefs setting check_var
         closes = 0
+        # (whether type checkers might not run the current block of checks, which they always run when all the checks
+        #  around it are ones like '(TYPE_CHECKING or <condition>)')
+        type_checkers_skip = False
         conditional_defs = []
         for checks, defs in self.checkdefs:
             if checks:
                 out.append("if " + paren_join(checks, "and") + ":\n" + openindent)
                 closes += 1
+                if not all(type_checkers_always_pass(check) for check in checks):
+                    type_checkers_skip = True
             if defs:
                 out.append("\n".join(defs) + "\n")
-                if closes:
+                if type_checkers_skip:
                     conditional_defs.extend(defs)
         out.append(self.check_var + " = True\n" + closeindent * closes)
         after_checks_ind = len(out)
+        hidden_child_outs = []
 
         # handle children
         for children in self.child_groups:
@@ -2665,6 +2698,10 @@ if {check_var}:
             # handle normal child groups
             else:
                 child_flags = [self.init_child_old_rules_flag(child, out, old_rule_flags) for child in children]
+                child_outs = [child.out(child_flag) for child, child_flag in zip(children, child_flags)]
+                hidden_child_outs.extend(
+                    child_out for child, child_out in zip(children, child_outs) if child.hidden_from_type_checkers
+                )
                 children_checks = "".join(
                     handle_indentation(
                         """
@@ -2677,8 +2714,8 @@ if not {check_var}{hide_from_type_checkers}:
                         # hide the whole child, including everything checked after its first level
                         #  (which can use names it defines), not just the child's first-level checks
                         hide_from_type_checkers=" and not TYPE_CHECKING" if child.hidden_from_type_checkers else "",
-                        child_out=child.out(child_flag),
-                    ) for child, child_flag in zip(children, child_flags)
+                        child_out=child_out,
+                    ) for child, child_out in zip(children, child_outs)
                 )
                 out.append(
                     handle_indentation(
@@ -2762,9 +2799,13 @@ if {check_var} and ({old_rule_flags}):
 
         # the code after the checks (that of the children, the shadow, and the guards) only runs when they all pass, which
         #  type checkers can't tell, so the temporary variables that the checks define and it reads get declared first
-        #  (unless they're declared with a type comment where they're defined, which only their first definition can have,
+        #  (unless type checkers always see them defined, since the checks around them always pass for type checkers,
+        #  they're declared with a type comment where they're defined, which only their first definition can have,
         #  or they're old rules flags, which always start out defined)
+        #  (and those that only the code of children hidden from type checkers reads don't need to be)
         after_checks = "".join(out[after_checks_ind:])
+        for hidden_child_out in hidden_child_outs:
+            after_checks = after_checks.replace(hidden_child_out, "", 1)
         self.escaping_temp_decls = []
         for def_item in conditional_defs:
             for def_line in def_item.splitlines():
