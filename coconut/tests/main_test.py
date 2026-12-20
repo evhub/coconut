@@ -1856,6 +1856,110 @@ bad12: str = K(Square(1))  # ERR
 bad13 = K(1)  # ERR
 '''
 
+# (case defs can be async, generators, async generators, and recursive methods, with their keywords in any order, and the
+#  return types in their type(...) signatures mean what they would on the same kind of def, so type checkers see what
+#  awaiting, iterating, or asynchronously iterating them gives; "# ERR" lines should get errors from both type checkers,
+#  including the case defs whose signatures' return types aren't what a generator or async generator returns)
+case_def_keywords_snip = '''
+from typing import AsyncIterator, Generator, Iterator, List
+
+async case def af:
+    type(x: int) -> int
+    type(x: str) -> str
+    case(int() as x) = x + 1
+    case(str() as s) = s
+case async def af_:
+    type(x: int, y: int = ...) -> int
+    case(x, y=1) = x + y
+yield case def gf:
+    type(x: int) -> Iterator[int]
+    case(x):
+        yield x
+case yield def gf_:
+    type(x: int) -> Generator[int, None, str]
+    case(x):
+        yield x
+        return "done"
+async yield case def agf:
+    type(x: int) -> AsyncIterator[int]
+    type(x: str, y: str = ...) -> AsyncIterator[str]
+    case(x, y=""):
+        yield x
+yield case def bad_gf:  # ERR
+    type(x: int) -> int
+    case(x):
+        yield x
+case yield async def bad_agf:  # ERR
+    type(x: int) -> Iterator[int]
+    case(x):
+        yield x
+class C:
+    async case def am:
+        type(self, x: int) -> int
+        case(self, x) = x
+    case yield async def agm:
+        type(self, n: int) -> AsyncIterator[int]
+        case(self, n):
+            for i in range(n):
+                yield i
+    @staticmethod
+    yield case def sgm:
+        type(n: int) -> Iterator[int]
+        case(n):
+            yield n
+    @classmethod
+    case async def cam:
+        type(cls, x: int) -> int
+        case(cls, x) = x
+    recursive case def count:
+        case(self, 0, acc=0) = acc
+        case(self, n, acc=0) = self.count(n - 1, acc + 1)
+    case recursive def typed_count:
+        type(self, n: int, acc: int = ...) -> int
+        case(self, 0, acc=0) = acc
+        case(self, n, acc=0) = self.typed_count(n - 1, acc + 1)
+    recursive match def match_count(self, int(n), acc=0) = acc if n == 0 else self.match_count(n - 1, acc + 1)
+    recursive def plain_count(self, n: int, acc: int = 0) -> int = acc if n == 0 else self.plain_count(n - 1, acc + 1)
+union Shape:
+    data Circle(r: int)
+    data Square(side: int)
+    with:
+        async case def area:
+            type(self) -> int
+            case(Circle(r)) = r * r * 3
+            case(Square(side)) = side * side
+        yield case def sides:
+            type(self) -> Iterator[int]
+            case(Circle(_)):
+                return
+            case(Square(side)):
+                yield from (side for _ in range(4))
+async def main() -> None:
+    ok1: int = await af(1)
+    ok2: str = await af("a")
+    ok3: int = await af_(1)
+    ok4: List[int] = list(gf(1))
+    ok5: Generator[int, None, str] = gf_(1)
+    ok6: List[int] = [x async for x in agf(1)]
+    ok7: List[str] = [x async for x in agf("a")]
+    ok8: int = await C().am(1) + await C.cam(1)
+    ok9: List[int] = [x async for x in C().agm(3)] + list(C.sgm(1))
+    ok10: int = C().count(10) + C().typed_count(10) + C().match_count(10) + C().plain_count(10)
+    ok11: int = await Circle(1).area()
+    ok12: List[int] = list(Square(1).sides())
+    bad1: str = await af(1)  # ERR
+    bad2: str = await af_(1)  # ERR
+    bad3: List[str] = list(gf(1))  # ERR
+    bad4: Generator[int, None, int] = gf_(1)  # ERR
+    bad5: List[int] = [x async for x in agf("a")]  # ERR
+    bad6: str = await C().am(1)  # ERR
+    bad7: List[str] = [x async for x in C().agm(3)]  # ERR
+    bad8: str = C().typed_count(10)  # ERR
+    bad9: str = await Circle(1).area()  # ERR
+    bad10 = af(1.5)  # ERR
+    bad11: int = af(1)  # ERR
+'''
+
 data_ops_snip = '''
 data vector(*pts):
     """Immutable n-vector."""
@@ -3564,6 +3668,28 @@ class TestShell(unittest.TestCase):
                             assert expected_errors <= error_lines <= expected_pyright_errors | expected_mypy_errors, (target_args, checker_args, error_lines, expected_pyright_errors, output)
             finally:
                 shutil.rmtree(case_def_methods_dir)
+
+        def test_case_def_keywords_type_check(self):
+            case_def_keywords_dir = tempfile.mkdtemp()
+            try:
+                case_def_keywords_coco = os.path.join(case_def_keywords_dir, "case_def_keywords_test.coco")
+                with open(case_def_keywords_coco, "w") as case_def_keywords_file:
+                    case_def_keywords_file.write(case_def_keywords_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(case_def_keywords_snip.splitlines()) if line.endswith("# ERR"))
+                # (async comprehensions need 3.6)
+                for target_args in (["--target", "3.6"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_keywords_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", case_def_keywords_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert not re.search(r"case_def_keywords_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
+                        assert not re.search(r"case_def_keywords_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
+                        error_lines = set(int(ln) for ln in re.findall(r"case_def_keywords_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(case_def_keywords_dir)
 
         def test_data_ops_type_check(self):
             data_ops_dir = tempfile.mkdtemp()

@@ -687,6 +687,35 @@ class rec_methods_sub(rec_methods):
     def sum_to(self, n, acc=0) = ("sub", n, acc)
 data rec_data(base):
     recursive def add(self, n, acc=0) = self.base + acc if n <= 0 else self.add(n - 1, acc + 1)
+# (pattern-matching methods call themselves on whatever name their patterns give their first argument, the same in every case)
+class rec_case_methods:
+    recursive case def sum_to:
+        """Add up the numbers up to n."""
+        case(self, 0, acc=0) = acc
+        case(self, n, acc=0) = self.sum_to(n - 1, acc + n)
+    case recursive def typed_sum_to:
+        type(self, n: int, acc: int = ...) -> int
+        case(self, 0, acc=0) = acc
+        case(_, n, acc=0 if n < 0) = -acc
+        case(self, n, acc=0) = self.typed_sum_to(n - 1, acc + n)
+    recursive match def count_down(this, int(n)) = this if n <= 0 else n - 1 |> this.count_down
+    recursive case def collatz:
+        case(self, 1, steps=0) = steps
+        case(self, n, steps=0 if n % 2 == 0) = self.collatz(n // 2, steps + 1)
+        case(self, n, steps=0) = self.collatz(3 * n + 1, steps + 1)
+    copyclosure recursive case def evens:
+        case(self, 0, acc=()) = acc
+        case(self, n, acc=()) = self.evens(n - 1, (2 * n,) + acc)
+class rec_case_methods_sub(rec_case_methods):
+    def sum_to(self, n, acc=0) = ("sub", n, acc)
+union rec_steps:
+    data rec_up(n)
+    data rec_done()
+    with:
+        recursive case def steps:
+            case(rec_up(n) as self, k=0 if k >= n) = k
+            case(rec_up(n) as self, k=0) = self.steps(k + 1)
+            case(rec_done() as self, k=0) = k
 def rec_nested(step):
     recursive def loop(n, acc=0):
         """Add up n steps."""
@@ -1822,6 +1851,32 @@ yield case def just_it_of_int3:
 case yield def just_it_of_int4:
     case(int() as x):
         yield x
+
+# (the type signatures of generator case defs mean what they would on yield defs: the whole generator)
+yield case def typed_it_of_ints:
+    type(x: int) -> typing.Iterator[int]
+    type(x: int, y: int) -> typing.Iterator[int]
+    case(x):
+        yield x
+    case(x, y):
+        yield x
+        yield y
+case yield def typed_it_of_int:
+    type(x: int, times: int = ...) -> typing.Iterator[int]
+    case(x, times=1):
+        for _ in range(times):
+            yield x
+class typed_it_methods:
+    yield case def items:
+        type(self, n: int) -> typing.Iterator[int]
+        case(self, n):
+            yield from range(n)
+    @staticmethod
+    case yield def static_items:
+        type(n: int) -> typing.Iterator[str]
+        case(n):
+            for i in range(n):
+                yield str(i)
 
 yield def num_it() -> int$[]:
     yield 5

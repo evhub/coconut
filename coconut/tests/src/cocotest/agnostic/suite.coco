@@ -814,6 +814,15 @@ def suite_test_part_3() -> bool:
     assert rec_methods_sub().sum_to(10) == ("sub", 10, 0)
     assert rec_methods.sum_to(rec_methods_sub(), 10) == ("sub", 9, 10)
     assert rec_data(5).add(20000) == 20005
+    assert rec_case_methods().sum_to(20000) == 200010000 == rec_case_methods().typed_sum_to(20000)
+    assert rec_case_methods().typed_sum_to(-1, 5) == -5
+    assert rec_case_methods.sum_to.__name__ == "sum_to" and rec_case_methods.sum_to.__doc__ == "Add up the numbers up to n."
+    assert rec_case_methods().count_down(20000) `isinstance` rec_case_methods
+    assert rec_case_methods().collatz(27) == 111
+    assert rec_case_methods().evens(3) == (2, 4, 6) and len(rec_case_methods().evens(20000)) == 20000
+    assert rec_case_methods_sub().sum_to(10) == ("sub", 10, 0)
+    assert rec_case_methods.sum_to(rec_case_methods_sub(), 10) == ("sub", 9, 10)
+    assert rec_up(20000).steps() == 20000 and rec_done().steps() == 0
     assert rec_nested(2)(20000) == 40000
     assert rec_nested(2).__name__ == "loop" and rec_nested(2).__doc__ == "Add up n steps."
     assert rec_copyclosure(3)(20000) == 60000
@@ -879,6 +888,12 @@ def suite_test_part_3() -> bool:
     assert just_it(1) |> list == [1]
     assert just_it_of_int1(1) |> list == [1] == just_it_of_int2(1) |> list
     assert just_it_of_int3(1) |> list == [1] == just_it_of_int4(1) |> list
+    typed_it: typing.Iterator[int] = typed_it_of_ints(1, 2)
+    assert typed_it |> list == [1, 2] == list(typed_it_of_int(1)) + list(typed_it_of_int(2, times=1))
+    assert typed_it_of_ints(3) |> list == [3] and typed_it_of_int(3, 0) |> list == []
+    typed_its: typing.List[int] = typed_it_methods().items(3) |> list
+    typed_strs: typing.List[str] = typed_it_methods.static_items(2) |> list
+    assert typed_its == [0, 1, 2] and typed_strs == ["0", "1"]
     assert must_be_int(4) == 4 == must_be_int_(4)
     assert typed_plus(1, 2) == 3
     (class inh_A() `isinstance` clsA) `isinstance` object = inh_A()

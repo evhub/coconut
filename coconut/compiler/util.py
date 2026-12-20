@@ -2890,12 +2890,13 @@ def defined_before_use(code, name, ignore_uses=False, top_level=0):
     (with a def or an assignment) before anything in it refers to that name.
 
     The block can have the unprocessed function definitions that Compiler.with_raw_funcdefs gives, whose
-    keywords and references before the def (as for a match def's signature or a typed case def's types) still
-    make them definitions, except for addpattern, which uses the definition before it.
+    keywords and references before the def (as for a match def's signature, a typed case def's types, or the names
+    of a pattern-matching method's first argument) still make them definitions, except for addpattern, which uses
+    the definition before it.
     If ignore_uses is passed, any definition at the top level counts, even after a use. top_level is the
     indentation level of the block's top level (1 for the indented body of a class that starts with its colon)."""
     def_regex = compile_regex(
-        r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+" + re.escape(name) + r"\s*\("
+        r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|matchself|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+" + re.escape(name) + r"\s*\("
         + r"|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)",
     )
     use_regex = compile_regex(r"\b" + re.escape(name) + r"\b")

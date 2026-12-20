@@ -2944,6 +2944,11 @@ line 6''')
         "def outer(step):\n    recursive copyclosure def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + step)\n    return f\n",
         "def outer(step):\n    copyclosure recursive def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + step)\n    return f\n",
         "class A:\n    recursive def f(self, n, acc=0):\n        if n <= 0:\n            return acc\n        return self.f(n - 1, acc + n)\n",
+        # (a pattern-matching method calls itself on whatever name its patterns give its first argument, in any case of a case def)
+        "class A:\n    recursive case def f:\n        case(self, 0, acc=0) = acc\n        case(self, n, acc=0) = self.f(n - 1, acc + n)\n",
+        "class A:\n    case recursive def f:\n        type(self, n: int, acc: int = ...) -> int\n        case(self, 0, acc=0) = acc\n        case(_, 0, acc=0) = acc\n        case(self, n, acc=0) = self.f(n - 1, acc + n)\n",
+        "class A:\n    recursive match def f(this, n `isinstance` int, acc=0) = acc if n <= 0 else this.f(n - 1, acc + n)\n",
+        "union U:\n    data Up(n)\n    data Done()\n    with:\n        recursive case def steps:\n            case(Up(n) as self, k=0 if k >= n) = k\n            case(Up(n) as self, k=0) = self.steps(k + 1)\n            case(Done() as self, k=0) = k\n",
         "class A:\n    class B:\n        recursive def f(self, n) = n - 1 |> self.f if n else self\n",
         "data A(x):\n    recursive def f(self, n, acc=0) = acc if n <= 0 else self.f(n - 1, acc + self.x)\n",
         "class A:\n    def g(self, step):\n        recursive def f(n, acc=0) = acc if n <= 0 else f(n - 1, acc + step)\n        return f\n",
@@ -3041,6 +3046,14 @@ line 6''')
         ("recursive match def f(0) = 0\naddpattern def f(n) = f(n - 1)\n", no_tre + "doesn't turn the recursion of functions that 'addpattern def' adds patterns to (as on line 2) into a loop, since their calls of themselves go through all of the patterns (put all of the patterns of 'f' in one 'case def f:' instead)", 1, "f"),
         ("def outer():\n    class A:\n        recursive def f(self, n):\n            return self.f(n - 1) if n else 0\n    return A\n", no_tre + "isn't done on methods of classes that are defined inside of a function", 3, "f"),
         ("class A:\n    recursive def f(*args):\n        return args[0].f(*args[1:])\n", no_tre + "isn't done on methods without a first positional argument to call themselves on", 2, "f"),
+        # (which, for a pattern-matching method, is what its patterns call its first argument)
+        ("class A:\n    recursive case def f:\n        case(self, 0) = 0\n        case(this, n) = this.f(n - 1)\n", no_tre + "isn't done on pattern-matching methods whose patterns give their first argument more than one name ('self' and 'this'), since only their calls of themselves on one name could be turned into loop iterations (give it just one name, the same in every case)", 2, "f"),
+        ("class A:\n    recursive match def f(self and other, n) = self.f(n - 1)\n", no_tre + "isn't done on pattern-matching methods whose patterns give their first argument more than one name ('self' and 'other'), since only their calls of themselves on one name could be turned into loop iterations (give it just one name)", 2, "f"),
+        ("class A:\n    case recursive def f:\n        case(_, 0) = 0\n        case(*args) = args[0].f(*args[1:])\n", no_tre + "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call themselves on (give it one, as in 'case(self, ...)')", 2, "f"),
+        ("class A:\n    recursive match def f(_, n) = 0\n", no_tre + "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call themselves on (give it one, as in 'def f(self, ...)')", 2, "f"),
+        ("class A:\n    recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = 1 + self.f(n - 1)\n", all_of_recursion.replace("return f(", "return self.f(") + not_tail_call, 4, "self.f(n - 1)"),
+        ("class A:\n    async recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = self.f(n - 1)\n", no_tre + "isn't done on async functions", 2, "f"),
+        ("class A:\n    @staticmethod\n    case recursive def f:\n        case(0) = 0\n        case(n) = A.f(n - 1)\n", no_tre + "isn't done on static methods and class methods (do the recursion in a function outside of the class, and call that)", 2, "@staticmethod"),
         ("class A: pass\nrecursive def A.f(self, n):\n    return self.f(n - 1) if n else 0\n", no_tre + "can't be relied on for functions defined with a dotted name (define 'f' in the body of its class instead)", 2, "A.f"),
     ):
         # (target, strict, no_tco)
@@ -3797,6 +3810,67 @@ class C(_coconut_data_fields_C, _coconut.object):
     # (where they can't be, type checkers are told that the first one is Any instead)
     assert "if TYPE_CHECKING:\n        _coconut_match_first_arg = _coconut.typing.cast(_coconut.typing.Any, _coconut_match_first_arg)\n" in parse("match def f(x) = x", "lenient")
     setup(line_numbers=False, target="3.8")
+    # the type signatures of a typed case def mean what they would on the same kind of def: those of an async one are async
+    #  defs, so that their return types are what awaiting it gives, and those of a generator are generators, so that their
+    #  return types are the whole generator (as in Iterator[int] or AsyncIterator[int]), which type checkers check it is
+    #  (see test_case_def_keywords_type_check in main_test.py for the type checking itself)
+    iterator_import = "from typing import Iterator\n"
+    async_iterator_import = "from typing import AsyncIterator\n"
+    gen_case = "    case(x):\n        yield x\n"
+    assert "if TYPE_CHECKING:\n    async def f(x: int) -> int:\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n" in parse("async case def f:\n    type(x: int) -> int\n    case(x) = x\n", "lenient")
+    assert "if TYPE_CHECKING:\n    def g(x: int) -> Iterator[int]:\n\n        yield _coconut.typing.cast(_coconut.typing.Any, ...)\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n" in parse(iterator_import + "yield case def g:\n    type(x: int) -> Iterator[int]\n" + gen_case, "lenient")
+    # (an async generator can't return a value, and a signature with a '...' default, which has to do nothing else, isn't a
+    #  generator, so it isn't an async def either, which without a yield would be a coroutine)
+    assert """if TYPE_CHECKING:
+    @_coconut.typing.overload
+    async def h(x: int) -> AsyncIterator[int]:
+
+        yield _coconut.typing.cast(_coconut.typing.Any, ...)
+    @_coconut.typing.overload
+    def h(x: str=...) -> AsyncIterator[str]:
+
+        ...
+    def h(*_coconut_args: _coconut.typing.Any, **_coconut_kwargs: _coconut.typing.Any):
+
+        return _coconut.typing.cast(_coconut.typing.Any, ...)
+else:
+""" in parse(async_iterator_import + "async yield case def h:\n    type(x: int) -> AsyncIterator[int]\n    type(x: str = ...) -> AsyncIterator[str]\n" + gen_case, "lenient")
+    # (on 3.5, where async generators are backported by a decorator, async functions are still async defs, but async
+    #  generators are functions that return them, without the decorator that only the function that runs needs)
+    setup(line_numbers=False, target="3.5")
+    assert "if TYPE_CHECKING:\n    async def f(x: 'int') -> 'int':\n" in parse("case async def f:\n    type(x: int) -> int\n    case(x) = x\n", "lenient")
+    async_gen_case_def_35 = parse(async_iterator_import + "case yield async def h:\n    type(x: int) -> AsyncIterator[int]\n" + gen_case, "lenient")
+    assert "if TYPE_CHECKING:\n    def h(x: 'int') -> 'AsyncIterator[int]':\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n    @_coconut.async_generator.async_generator\n    @_coconut_mark_as_match\n    async def h(" in async_gen_case_def_35, async_gen_case_def_35
+    assert async_gen_case_def_35.count("@_coconut.async_generator.async_generator") == 1, async_gen_case_def_35
+    setup(line_numbers=False, target="3.8")
+    # and the keywords that can go with 'case def' can go in any order, with each other and with 'case', in any function or method
+    from itertools import permutations
+    for case_def_kwds, case_def_kwds_code in (
+        (("async",), "{kwds} def f:\n    type(x: int) -> int\n    case(x) = x\n"),
+        (("yield",), iterator_import + "{kwds} def f:\n    type(x: int) -> Iterator[int]\n" + gen_case),
+        (("async", "yield"), async_iterator_import + "{kwds} def f:\n    type(x: int) -> AsyncIterator[int]\n" + gen_case),
+        (("recursive",), "{kwds} def f:\n    case(0, acc=0) = acc\n    case(n, acc=0) = f(n - 1, acc + n)\n"),
+        (("copyclosure", "recursive"), "def outer(step):\n    {kwds} def f:\n        case(0, acc=0) = acc\n        case(n, acc=0) = f(n - 1, acc + step)\n    return f\n"),
+        (("async", "yield"), async_iterator_import + "class A:\n    {kwds} def f:\n        type(self, x: int) -> AsyncIterator[int]\n        case(self, x):\n            yield x\n"),
+        (("recursive",), "class A:\n    {kwds} def f:\n        type(self, n: int, acc: int = ...) -> int\n        case(self, 0, acc=0) = acc\n        case(self, n, acc=0) = self.f(n - 1, acc + n)\n"),
+        (("yield",), "class A:\n    @staticmethod\n    {kwds} def f:\n        case(x):\n            yield x\n"),
+        (("async",), "class A:\n    @classmethod\n    {kwds} def f:\n        case(cls, x) = x\n"),
+        (("async", "yield"), "union U:\n    data V(a)\n    with:\n        {kwds} def f:\n            case(self, x):\n                yield x\n"),
+    ):
+        case_def_kwds_outs = []
+        for case_def_kwds_order in permutations(case_def_kwds + ("case",)):
+            case_def_kwds_src = " ".join(case_def_kwds_order)
+            # (other than in the source of the function that a MatchError shows)
+            case_def_kwds_outs.append(parse(case_def_kwds_code.format(kwds=case_def_kwds_src), "lenient").replace(case_def_kwds_src + " def", "<keywords> def"))
+        assert all(case_def_kwds_out == case_def_kwds_outs[0] for case_def_kwds_out in case_def_kwds_outs), (case_def_kwds, case_def_kwds_outs)
+        assert ("async def f(" in case_def_kwds_outs[0]) is ("async" in case_def_kwds), case_def_kwds_outs[0]
+        assert ("yield x" in case_def_kwds_outs[0]) is ("yield" in case_def_kwds), case_def_kwds_outs[0]
+        assert ("while True:" in case_def_kwds_outs[0]) is ("recursive" in case_def_kwds), case_def_kwds_outs[0]
+    # (and a whole file declares the globals that tail-recursive methods store themselves in for type checkers, since
+    #  MyPy doesn't see the global statements in class bodies that make them globals)
+    tre_method_file = parse("class A:\n    recursive case def f:\n        case(self, 0) = 0\n        case(self, n) = self.f(n - 1)\n    recursive def g(self, n) = self.g(n - 1) if n else 0\n", "sys")
+    assert "if TYPE_CHECKING:\n    _coconut_recursive_func_0 = None  # type: _coconut.typing.Any\n    _coconut_recursive_func_1 = None  # type: _coconut.typing.Any\nclass A(" in tre_method_file, tre_method_file
+    assert "_coconut_recursive_func_0 = None" not in parse("recursive def f(n) = f(n - 1) if n else 0\n", "sys")
     # generated lines after a statement keep the right line numbers
     setup(line_numbers=True, target="3.8")
     line_numbers_out = parse("def f(x) = match x:\n    case [y] = y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")

@@ -3575,7 +3575,7 @@ The call can also be written as a [pipe](#pipes) or an [infix call](#infix-funct
 
 Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern). Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a lambda, or a function compiled with `--no-tco`, is just called, as it would be without tail call optimization.
 
-Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. Tail recursion elimination isn't done on decorated functions or methods.
+Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. For a [pattern-matching](#pattern-matching-functions) or [`case`](#case-functions) method, the first argument is called whatever its patterns name it (as `self` in `match def method(self, n)` or `case(self, n)`), which has to be the same name in every case of a `case def`. Tail recursion elimination isn't done on decorated functions or methods.
 
 ##### Example
 
@@ -3735,7 +3735,7 @@ case def <name>:
     case(<arg>, <arg>, ... [if <cond>]): return <body>
 ```
 
-`case` function definition can also be combined with `async` functions, [`copyclosure` functions](#copyclosure-functions), [`recursive` functions](#recursive-functions), and [`yield` functions](#explicit-generators). The various keywords in front of the `def` can be put in any order.
+`case` function definition can also be combined with `async` functions, [`copyclosure` functions](#copyclosure-functions), [`recursive` functions](#recursive-functions), and [`yield` functions](#explicit-generators). The various keywords in front of the `def` can be put in any order, as in `async case def`, `case yield def`, or `recursive case def`, in functions and methods alike. A `case def` method gets [tail recursion elimination](#tail-call-optimization) on its calls of itself on its first argument (as in `return self.method(...)`), as other methods do, when its cases give that argument the same name (as in `case(self, ...)` in every case that names it), so it can be a `recursive case def` too.
 
 `case def` also allows for easily providing type annotations for pattern-matching functions. To add type annotations, inside the body of the `case def`, instead of just `case(...)` statements, include some `type(...)` statements as well, which will compile into [`typing.overload`](https://docs.python.org/3/library/typing.html#overload) declarations. The syntax is
 ```
@@ -3753,6 +3753,31 @@ case def greet:
     case(name, greeting="Hello") = f"{greeting}, {name}!"
 ```
 (Coconut shows a warning, or an error with [`--strict`](#strict-mode), for any other default in a `type(...)` signature.)
+
+A `type(...)` signature means what the same annotations would on the `def` that the `case def` is, so for an `async case def`, the return type is what awaiting the coroutine that it returns gives, and for a generator (a `yield case def`, or any `case def` with `yield` in its cases), the return type is the type of the generator itself, as in
+```coconut
+import asyncio
+from typing import Iterator, AsyncIterator
+
+async case def delayed:
+    type(x: int) -> int                       # await delayed(x) is an int
+    case(x):
+        await asyncio.sleep(0)
+        return x
+
+yield case def countdown:
+    type(n: int) -> Iterator[int]             # not -> int
+    case(n):
+        yield from range(n, 0, -1)
+
+async yield case def ticks:
+    type(n: int) -> AsyncIterator[int]
+    case(n):
+        for i in range(n):
+            await asyncio.sleep(0)
+            yield i
+```
+Type checkers then report a generator's signature that doesn't return an iterator (such as `type(n: int) -> int` in a `yield case def`) on the `case def`, just as they would on a generator function's annotation. (A signature with a `...` default, which type checkers only accept in a function that does nothing else, is instead seen as the function that returns the generator, so its return type isn't checked to be one; and below Python 3.5, which has no `async def`, an `async case def`'s signatures are seen as returning `Any`, as other `async` functions are there.)
 
 Coconut also generates [exhaustiveness checks](#exhaustiveness-checking) for type checkers from each `type(...)` signature, checking that some case handles every call that the signature allows. For example, a `case def` with `type(shape: Shape) -> float` for a [`union`](#union) `Shape` must handle every variant of `Shape`, and in [`--pure`](#pure-mode) mode, a `case def` with `type(x: int | str) -> int` but only a `case(int(n))` case will produce a type error saying `str` is unhandled. Since a case only matches a call that passes the arguments it takes (or that it has defaults for), each way of calling the signature is checked separately, against the cases that match such calls: with each number of positional arguments that it allows, with or without each of its optional keyword-only arguments, and, if it has a `**kwargs` parameter, with or without extra keyword arguments. So with `type(shape: Shape, scale: float = ...) -> float`, a `case(Circle(r), scale=1.0)` handles the calls with a `Circle` whether or not they pass `scale`, but a `case(Circle(r), scale)` only handles those that pass it, and a `case(Circle(r))` only those that don't. The checks assume that the arguments for positional parameters are passed positionally, and they skip the calls that some case that could match them can't be analyzed for: a case with a pattern that can't be expressed to a type checker (such as a sequence pattern), with a `*args` or `**kwargs` pattern that doesn't match everything (as `*rest` does), or with a pattern that doesn't match everything (such as a class pattern) for an argument that the call omits (since that pattern is matched against the case's default), and, for calls that pass extra keyword arguments, a case with a pattern that can be passed as a keyword argument whose name isn't that of one of the signature's parameters (since an extra keyword argument could have that name). A signature that allows more than 32 of these ways of calling it isn't checked.
 
@@ -3870,7 +3895,7 @@ recursive def <name>(<args>):
 ```
 to define a function that the compiler checks [tail recursion elimination](#tail-call-optimization) turns _all_ of the recursion of into a loop, so that it can never hit Python's maximum recursion depth. A `recursive def` function only compiles if
 
-1. tail recursion elimination is done on it at all: it isn't a generator or an `async` function, has no decorators (including `@staticmethod` and `@classmethod`), isn't an [`addpattern def`](#addpattern-functions) function or extended by one (put all of its patterns in one [`case def`](#case-functions) instead), and isn't defined with a dotted name or as a method of a class that's defined inside of a function,
+1. tail recursion elimination is done on it at all: it isn't a generator or an `async` function, has no decorators (including `@staticmethod` and `@classmethod`), isn't an [`addpattern def`](#addpattern-functions) function or extended by one (put all of its patterns in one [`case def`](#case-functions) instead), isn't defined with a dotted name or as a method of a class that's defined inside of a function, and, if it's a method, has a first argument to call itself on (for a pattern-matching method, one that its patterns give a name, the same name in every case of a `case def`),
 2. it calls itself at least once, and
 3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda, inner function, or [`where`](#where) statement, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, or inner function in the same function (see [Tail Recursion Elimination and Python lambdas](#tail-recursion-elimination-and-python-lambdas)).
 

@@ -3948,9 +3948,12 @@ class Compiler(Grammar, CompilerSettings):
                 return first_line, rest_of_lines
         return None, block
 
-    def tre_return_handle(self, func_name, func_args, func_store, mock_var, always_mock, self_name, original, loc, tokens):
+    def tre_return_handle(self, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self, original, loc, tokens):
         """Handler for tre_return_grammar."""
         args = ", ".join(tokens)
+        # (the arguments that func_args are rebound to: for a method whose tail call of itself rebinds its first argument too,
+        #  those of calling the function with self_name first, which is what the method bound to self_name does)
+        rebind_args = self_name + (", " + args if args else "") if rebinds_self else args
 
         # for a method, look up self.method once, and check that it's still the method, bound to self
         if self_name is None:
@@ -3961,7 +3964,13 @@ class Compiler(Grammar, CompilerSettings):
         else:
             func_ref = self.get_temp_var("tre_method", loc)
             pre_check = func_ref + " = " + self_name + "." + func_name + "\n"
-            tre_check = func_ref + ".__func__ is " + func_store + " and " + func_ref + ".__self__ is " + self_name
+            # (MyPy sees self.method as a function, without __func__ or __self__, but the rest of the line is generated, and
+            #  the ignore isn't needed where MyPy doesn't check the method, or sees self.method as Any; func_store is declared
+            #  for type checkers by method_tre_stores_code, since MyPy doesn't see a global statement in a class body)
+            tre_check = (
+                func_ref + ".__func__ is " + func_store + " and " + func_ref + ".__self__ is " + self_name
+                + self.wrap_comment(" type: ignore[attr-defined, union-attr, unused-ignore]")
+            )
             check_errs = "(_coconut.NameError, _coconut.AttributeError)"
 
         # we have to use func_ref not func_store here since we use
@@ -3971,15 +3980,15 @@ class Compiler(Grammar, CompilerSettings):
         else:
             tco_recurse = "return _coconut_tail_call_of(" + func_ref + ")(" + args + ")"
 
-        if func_args == args:
+        if func_args == rebind_args:
             tre_recurse = "continue"
         # the arguments can only be rebound directly if they're exactly the function's positional arguments; anything else
         #  (defaults, keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError) goes
         #  through the mock, which binds the arguments the way the function does
-        elif always_mock or not is_plain_positional_args(args, len(func_args.split(",")) if func_args else 0):
-            tre_recurse = (tuple_str_of_str(func_args) + " = " if func_args else "") + mock_var + "(" + args + ")" + "\ncontinue"
+        elif always_mock or not is_plain_positional_args(rebind_args, len(func_args.split(",")) if func_args else 0):
+            tre_recurse = (tuple_str_of_str(func_args) + " = " if func_args else "") + mock_var + "(" + rebind_args + ")" + "\ncontinue"
         else:
-            tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(args) + "\ncontinue"
+            tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(rebind_args) + "\ncontinue"
 
         tre_check_var = self.get_temp_var("tre_check", loc)
         return pre_check + handle_indentation(
@@ -4004,12 +4013,14 @@ else:
 
     tre_return_handle.trim_arity = False  # fixes pypy issue
 
-    def tre_return_grammar(self, func_name, func_args, func_store, mock_var, always_mock=False, self_name=None):
+    def tre_return_grammar(self, func_name, func_args, func_store, mock_var, always_mock=False, self_name=None, rebinds_self=False):
         """Generate grammar element that matches a string which is just a TRE return statement
         (of a call to func_name, or of self_name.func_name if self_name is given, for methods).
 
         The arguments of the call are bound with mock_var if always_mock or they aren't just the function's
-        positional arguments."""
+        positional arguments. If rebinds_self, func_args include the method's first argument, which they're
+        rebound to self_name along with the rest (as for a pattern-matching method, which takes its first argument
+        as one of *args); otherwise, a method's first argument isn't one of func_args."""
         if self_name is None:
             func_ref = base_keyword(func_name)
         else:
@@ -4018,7 +4029,7 @@ else:
         self.tre_func_name <<= (func_ref | self.lparen + func_ref + self.rparen).suppress()
         return StartOfStrGrammar(attach(
             self.tre_return_base,
-            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name),
+            partial(self.tre_return_handle, func_name, func_args, func_store, mock_var, always_mock, self_name, rebinds_self),
         ))
 
     def tre_transform(self, tre_return_grammar, text):
@@ -4678,12 +4689,20 @@ else:
         typed_case_def = False
         is_recursive = False
         match_signature = None
+        # (for a pattern-matching method, the names that its patterns bind its first argument to, and whether it's a case def;
+        #  see match_self_prefix)
+        match_self_names = None
+        is_case_def = False
         done = False
         while not done:
             if def_stmt.startswith("matchsig "):
                 def_stmt = assert_remove_prefix(def_stmt, "matchsig ")
                 match_sig_ref, def_stmt = def_stmt.split(unwrapper, 1)
                 match_signature = self.get_ref("match_sig", match_sig_ref)
+            elif def_stmt.startswith("matchself "):
+                def_stmt = assert_remove_prefix(def_stmt, "matchself ")
+                match_self_ref, def_stmt = def_stmt.split(unwrapper, 1)
+                match_self_names, is_case_def = self.get_ref("match_self", match_self_ref)
             elif def_stmt.startswith("addpattern "):
                 def_stmt = assert_remove_prefix(def_stmt, "addpattern ")
                 addpattern = True
@@ -4906,9 +4925,14 @@ if False:
             # in a method, TRE turns tail calls of the method on its first argument (self.method(...)) into a loop,
             #  as long as self.method is still that method, bound to self; this needs a global to store the method in,
             #  so it's only done in classes that aren't in functions (where the class could be made more than once)
+            #  (a pattern-matching method takes its first argument as one of *args, and calls itself on whatever name its patterns
+            #  bind that to, which a tail call then rebinds along with the rest of its arguments; see match_self_prefix)
             tre_self_name = None
             if attempt_tre and in_class_body:
-                first_arg = pos_only_args[0] if pos_only_args else req_args[0] if req_args else None
+                if match_self_names is not None:
+                    first_arg = match_self_names[0] if len(match_self_names) == 1 else None
+                else:
+                    first_arg = pos_only_args[0] if pos_only_args else req_args[0] if req_args else None
                 if (
                     not in_function
                     and undotted_name is None
@@ -4922,8 +4946,24 @@ if False:
                         pass
                     elif in_function:
                         no_tre_because = "isn't done on methods of classes that are defined inside of a function"
-                    elif undotted_name is None:
+                    elif undotted_name is not None:
+                        pass
+                    elif match_self_names is None:
                         no_tre_because = "isn't done on methods without a first positional argument to call themselves on"
+                    elif not match_self_names:
+                        no_tre_because = (
+                            "isn't done on pattern-matching methods whose patterns don't give their first argument a name to call"
+                            + " themselves on (give it one, as in '{example}')"
+                        ).format(example="case(self, ...)" if is_case_def else "def {name}(self, ...)".format(name=func_name))
+                    else:
+                        no_tre_because = (
+                            "isn't done on pattern-matching methods whose patterns give their first argument more than one name"
+                            + " ({names}), since only their calls of themselves on one name could be turned into loop iterations"
+                            + " (give it just one name{in_every_case})"
+                        ).format(
+                            names=join_words(["'" + name + "'" for name in match_self_names], "and"),
+                            in_every_case=", the same in every case" if is_case_def else "",
+                        )
 
             # check that TRE can be done on 'recursive def' functions
             if is_recursive:
@@ -4973,7 +5013,10 @@ if False:
                 self_ref_regex = None
 
             if attempt_tre:
-                if tre_self_name is None:
+                # (a pattern-matching method's tail call of itself on tre_self_name rebinds all of its arguments, as a call of
+                #  the function with tre_self_name first would)
+                tre_rebinds_self = tre_self_name is not None and match_self_names is not None
+                if tre_self_name is None or tre_rebinds_self:
                     tre_func_args = func_args
                 else:
                     # (the method's first argument doesn't change)
@@ -4986,7 +5029,7 @@ if False:
                 mock_var = self.get_temp_var("mock", loc)
                 always_mock = bool(tre_func_args) and bool(star_arg or kwd_only_args or dubstar_arg)
                 func_store = self.get_temp_var("recursive_func", loc)
-                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name)
+                tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name, tre_rebinds_self)
             else:
                 mock_var = func_store = tre_return_grammar = None
 
@@ -5041,7 +5084,10 @@ if False:
                     mock_default_args = []
                     for name, default in default_args:
                         mock_default_args.append((name, "_coconut_sentinel"))
-                        names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
+                        # (the default of a pattern-matching function's first parameter is _coconut_sentinel, which is the
+                        #  mock's default already)
+                        if not (is_match_func and name in (match_first_arg_var, match_cls_arg_var)):
+                            names_with_defaults.append((name, "__defaults__[" + str(num_pos_defaults) + "]"))
                         num_pos_defaults += 1
                     mock_kwd_only_args = []
                     for name, default in kwd_only_args:
@@ -5162,16 +5208,30 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
                     "def " + def_name + assert_remove_prefix(type_def, "def " + func_name)
                     for type_def in all_type_defs
                 ]
+            # the type signatures are the same kind of function as the case def itself, so that their return types mean what
+            #  they would on it (see case_def_type_def_kind), except below Python 3.5, which has no async def (there, an async
+            #  case def's type signatures get _coconut.asyncio_coroutine, as it does, which type checkers see as returning
+            #  Any), and that, on 3.5, an async generator is declared as the function that returns it that it is, since 3.5
+            #  doesn't allow yield in async def (so its signatures don't get the decorator that makes it one, which turns a
+            #  coroutine into an async generator)
+            decl_async = is_async and self.target_info >= (3, 5) and (not is_gen or self.target_info >= (3, 6))
+            decl_gen = is_gen and (decl_async or not is_async)
+            type_def_decorators = "".join(
+                line for line in decorators.splitlines(True)
+                if line != "@_coconut.async_generator.async_generator\n"
+            )
             type_def_lines = []
             for i, type_def in enumerate(all_type_defs):
                 is_overload = i < len(all_type_defs) - 1
+                is_impl = len(all_type_defs) > 1 and not is_overload
+                type_def = self.case_def_type_def_kind(type_def, is_impl, decl_async, decl_gen)
                 type_def = self.deferred_code_proc(type_def)
                 # (pyright doesn't report redefining overloads)
                 if redefined_by_addpattern and not is_overload:
                     type_def = self.add_comment_to_first_line(type_def, " pyright: ignore[reportRedeclaration]")
                 type_def_lines.append(
                     ("@_coconut.typing.overload\n" if is_overload else "")
-                    + decorators
+                    + type_def_decorators
                     + type_def
                 )
             if undotted_name is not None:
@@ -5531,9 +5591,10 @@ if TYPE_CHECKING:
         main_header = self.getheader(header, polish=False)
         if self.minify:
             main_header = minify_header(main_header)
-        # (the classes type checkers see anonymous namedtuples as are only needed for type checking whole files)
+        # (the classes type checkers see anonymous namedtuples as, and the globals that they see tail-recursive methods store
+        #  themselves in, are only needed for type checking whole files)
         if header != "none":
-            inputstring = self.anon_namedtuple_types_code(inputstring) + inputstring
+            inputstring = self.anon_namedtuple_types_code(inputstring) + self.method_tre_stores_code(inputstring) + inputstring
         out = pre_header + self.docstring + main_header + inputstring
         if self.future_annotations:
             out = out.replace("from __future__ import generator_stop\n", "from __future__ import generator_stop, annotations\n", 1)
@@ -9138,6 +9199,22 @@ __slots__ = ()
                 ))
         return "\n".join(lines) + "\n"
 
+    def method_tre_stores_code(self, code):
+        """Get the declarations, for type checkers, of the globals that the tail-recursive methods in code store themselves
+        in (see proc_funcdef): the global statements that make them globals are in class bodies, where MyPy doesn't see
+        them, so it would otherwise report the methods' references to them as undefined (and then see the first parameter
+        of a pattern-matching method as an instance of its class, rather than as Any, as it's annotated)."""
+        names = []
+        for name in self.method_tre_store_regex.findall(code):
+            if name not in names:
+                names.append(name)
+        if not names:
+            return ""
+        return "if TYPE_CHECKING:\n" + "".join(
+            "    " + name + " = None  # type: _coconut.typing.Any\n"
+            for name in names
+        )
+
     def ensure_module_or_create_fake(self, mod_name, type_ignore=True):
         """Create a fake module if it does not already exist."""
         return handle_indentation("""
@@ -9571,8 +9648,9 @@ raise {raise_from_var}
             matcher.add_guard(cond)
 
         before_colon = "def " + func + "(" + self.get_match_func_paramdef(first_arg) + ")"
-        # (statement lambdas are only called where they're defined, so they don't need a signature)
+        # (statement lambdas are only called where they're defined, so they don't need a signature, and aren't methods)
         if mark_ln:
+            before_colon = self.match_self_prefix(loc, [matches]) + before_colon
             signature = self.match_func_signature(loc, matches)
             if signature is not None:
                 before_colon = "matchsig " + self.add_ref("match_sig", signature) + unwrapper + before_colon
@@ -9922,6 +10000,8 @@ if TYPE_CHECKING:
         func_code, final_dedent = split_trailing_indent(func_code)
         func_code = func_code.rstrip("\n") + "\n" + self.wrap_line_number(self.last_ln_in(func_code, case_def_ln)) + "\n" + final_dedent
 
+        func_code = self.match_self_prefix(loc, [case_toks[1] for case_toks in cases if "match" in case_toks], is_case_def=True) + func_code
+
         if not (type_param_code or all_type_defs):
             return func_code
 
@@ -9934,6 +10014,50 @@ if TYPE_CHECKING:
                     check_defs.append(check_def)
 
         return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs)) + unwrapper + func_code
+
+    def match_self_prefix(self, loc, all_matches, is_case_def=False):
+        """Get the prefix (see proc_funcdef) that gives a pattern-matching method defined directly in a class body (with the
+        patterns of each of its cases in all_matches) the names, in order, that its patterns bind its first argument to when
+        that comes first and has no default, since tail recursion elimination turns its tail calls of itself on that name, as
+        in 'return self.method(...)', into loop iterations, or "" for any other pattern-matching function."""
+        if not self.current_parsing_context("func", {}).get("in_class_body", False):
+            return ""
+        names = []
+        for matches in all_matches:
+            pos_only_args, req_args, _, _, _, _ = split_args_list(matches, loc)
+            pos_args = pos_only_args + req_args
+            if pos_args and not has_default(pos_args[0]):
+                for name in get_match_names(pos_args[0]):
+                    if name not in names:
+                        names.append(name)
+        return "matchself " + self.add_ref("match_self", (tuple(names), is_case_def)) + unwrapper
+
+    def case_def_type_def_kind(self, type_def, is_impl, decl_async, decl_gen):
+        """Make type_def, one of the type signatures of a typed case def that base_case_funcdef_handle made (or, if is_impl,
+        the implementation of its overloads, which takes and returns anything), an async def if decl_async, and a generator
+        if decl_gen, so that its return type means what it would on the corresponding Python function: what awaiting it
+        gives for an async function, and the whole generator for a generator (e.g. Iterator[int] or AsyncIterator[int]),
+        which type checkers then check is one.
+
+        A signature with a '...' default can't be a generator, since it has to do nothing else (see case_def_type_default),
+        so it's left as the function that returns the generator (or async generator) that it is, as is the implementation."""
+        body = "return " + self.any_type_ellipsis()
+        internal_assert(type_def.endswith((body + closeindent, self.ellipsis_handle() + closeindent)), "invalid typed case def type signature", type_def)
+        is_gen = decl_gen and not is_impl and type_def.endswith(body + closeindent)
+        if is_gen:
+            body_start = len(type_def) - len(body + closeindent)
+            body_indent = type_def[type_def.rfind("\n", 0, body_start) + 1:body_start]
+            # (an async generator can't return a value)
+            type_def = (
+                type_def[:body_start]
+                + "yield " + self.any_type_ellipsis()
+                + ("" if decl_async else "\n" + body_indent + body)
+                + closeindent
+            )
+        # (an async def without a yield in it is a coroutine, so an async generator's signature that isn't a generator isn't async)
+        if decl_async and (is_gen or not decl_gen):
+            type_def = "async " + type_def
+        return type_def
 
     def get_case_def_params(self, matches, cond, loc):
         """Get the parameters of a case def case for exhaustiveness checking (see case_def_exhaustiveness_tree),

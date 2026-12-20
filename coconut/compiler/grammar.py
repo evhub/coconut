@@ -3945,8 +3945,9 @@ class Grammar(object):
         left_arrow_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 
         def_regex = compile_regex(r"((async|addpattern|copyclosure|recursive)\s+)*def\b")
-        # (a pattern-matching function's signature comes right before its def; see Compiler.name_match_funcdef_handle)
-        addpattern_def_regex = compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:matchsig\s+\d+" + unwrapper + r")?def\s+([\w.]+)")
+        # (a pattern-matching function's signature, and a pattern-matching method's names for its first argument, come right
+        #  before its def; see Compiler.name_match_funcdef_handle)
+        addpattern_def_regex = compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:(?:matchsig|matchself)\s+\d+" + unwrapper + r")*def\s+([\w.]+)")
 
         yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
         async_generator_yield_from_regex = compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
@@ -3979,6 +3980,8 @@ class Grammar(object):
         # a name with the spaces that add_code_before markers have around them (see Compiler.add_code_before_marker_with_replacement),
         #  after a comma if there is one
         comma_then_marker_regex = compile_regex(r"([^\S\n]*,)?[ ]*(\w+)[ ]*")
+        # the global statements that tail-recursive methods' store of themselves is declared with (see Compiler.proc_funcdef)
+        method_tre_store_regex = compile_regex(r"^[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b", options=re.M)
         # the keywords before a typed case def's function definition (see Compiler.base_case_funcdef_handle), with the
         #  reference to its type signatures and exhaustiveness checks
         case_def_prefix_regex = compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))
