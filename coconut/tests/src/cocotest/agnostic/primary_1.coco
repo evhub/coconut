@@ -224,6 +224,8 @@ def primary_test_1() -> bool:
     assert thread_map(zip, (range(2),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (1,1)),)
     assert (range(0, 5), range(5, 10)) |*> map$(+) |> tuple == (5, 7, 9, 11, 13)
     assert thread_map((*)$(2)..(+)$(1), range(5)) |> tuple == (2, 4, 6, 8, 10)
+    # (an error in a worker is raised, with its traceback, where the results are used, and nothing is printed)
+    assert_raises(-> thread_map(int, ["1", "x"]) |> list, ValueError)
     assert 0 in range(1)
     assert range(1).count(0) == 1
     assert 2 in range(5)
@@ -1177,6 +1179,7 @@ def primary_test_1_part_3() -> bool:
 
 def primary_test_1_part_4() -> bool:
     """Basic no-dependency tests (1/2) (part 4 of 4)."""
+    import sys
     assert [[1,2;;] ;;; [3,4;;]] == [[[1,2]], [[3, 4]]] == [[[1,2;];;] ;;; [[3,4;];;]]
     assert [1, 2 ; 3, 4 ;; 5, 6 ; 7, 8] == [[1, 2, 3, 4], [5, 6, 7, 8]] == [1, 2 ; 3, 4 ;; 5, 6 ; 7, 8 ;]
     assert [1, 2 ;;
@@ -1544,6 +1547,8 @@ def primary_test_1_part_4() -> bool:
         assert process_map((*)$(2)..(+)$(1), range(5)) |> tuple == (2, 4, 6, 8, 10)
         assert process_map((+), range(5), range(5), chunksize=2) |> list == map((*)$(2), range(5)) |> list == thread_map((+), range(5), range(5), chunksize=2) |> list
         assert process_map(pow$(?, 2), range(10)) |> tuple == (0, 1, 4, 9, 16, 25, 36, 49, 64, 81)
+        if sys.version_info >= (3,):  # (below Python 3, process_map prints a worker's error, since its traceback would be lost)
+            assert_raises(-> process_map(int, ["1", "x"]) |> list, ValueError)
         assert process_map((.+(10,)), [
             (a=1, b=2),
             (x=3, y=4),
