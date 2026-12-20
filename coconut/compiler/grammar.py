@@ -2432,6 +2432,12 @@ class Grammar(object):
             fixto(FollowedBy(comma), ",")
             | fixto(always_match, "")
         )
+        # what a statement lambda can start with: one of its keywords, or the colon that can come before a keyword (whether
+        #  or not a keyword follows it), so that, wherever this fails, trying every kind of statement lambda would have
+        #  failed without getting past where it started (which is checked first, before entering func_manage, since a
+        #  statement lambda is tried wherever a test could start, and failing to find any of its keywords takes dozens
+        #  of parses; see Compiler.bind)
+        stmt_lambdef_start = regex_item(r":|(?:async|copyclosure|match|def)\b")
 
         # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
         expr_lambdef_ref = (

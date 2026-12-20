@@ -50,6 +50,7 @@ from coconut._pyparsing import (
     ParseBaseException,
     ParseResults,
     ParserElement,
+    FollowedBy,
     col as getcol,
     lineno,
     nums,
@@ -1061,7 +1062,8 @@ class Compiler(Grammar, CompilerSettings):
         )
 
         # handle parsing_context for function definitions
-        cls.stmt_lambdef <<= handle_and_manage(
+        # (checking first that a statement lambda could start here, since they're tried wherever a test could start)
+        cls.stmt_lambdef <<= FollowedBy(cls.stmt_lambdef_start) + handle_and_manage(
             cls.stmt_lambdef_ref,
             cls.method("stmt_lambdef_handle"),
             cls.method("func_manage", is_stmt_lambda=True),
