@@ -135,7 +135,8 @@ union_check_regexes = (
     # Pyright
     re.compile(r'^Argument of type "UnhandledUnionVariants\[(?P<unhandled>.*?)\]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_union"'),
     # MyPy
-    re.compile(r'^Argument 1 to "match_must_handle_union" has incompatible type\s+"UnhandledUnionVariants\[(?P<unhandled>.*?)\]";\s+expected\s+"ExhaustiveMatch"'),
+    #  (which shows any Any in what's left over, as from a value that could also be anything, outside the brackets)
+    re.compile(r'^Argument 1 to "match_must_handle_union" has incompatible type\s+"(?P<before>(?:Any\s*\|\s*)*)UnhandledUnionVariants\[(?P<unhandled>.*?)\](?P<after>(?:\s*\|\s*Any)*)";\s+expected\s+"ExhaustiveMatch"'),
 )
 union_check_message = "not every union variant is handled (unhandled: {unhandled})"
 # (the same check as generated for case data by versions of Coconut before union replaced it)
@@ -143,7 +144,7 @@ case_data_check_regexes = (
     # Pyright
     re.compile(r'^Argument of type "UnhandledCaseDataVariants\[(?P<unhandled>.*?)\]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"'),
     # MyPy
-    re.compile(r'^Argument 1 to "match_must_handle_case_data" has incompatible type\s+"UnhandledCaseDataVariants\[(?P<unhandled>.*?)\]";\s+expected\s+"ExhaustiveMatch"'),
+    re.compile(r'^Argument 1 to "match_must_handle_case_data" has incompatible type\s+"(?P<before>(?:Any\s*\|\s*)*)UnhandledCaseDataVariants\[(?P<unhandled>.*?)\](?P<after>(?:\s*\|\s*Any)*)";\s+expected\s+"ExhaustiveMatch"'),
 )
 case_data_check_message = "not every case data variant is handled (unhandled: {unhandled})"
 total_check_regexes = (
@@ -329,8 +330,15 @@ def rewrite_check_message(message):
             # (MyPy wraps its messages with --pretty, so this also looks past the first line)
             match = regex.match(first_line) or regex.match(message)
             if match:
+                unhandled = match.group("unhandled")
+                groups = match.groupdict()
+                # (with any Any around it, as Pyright shows it inside the brackets)
+                if groups.get("before"):
+                    unhandled = " ".join(groups["before"].split()) + " " + unhandled
+                if groups.get("after"):
+                    unhandled += " " + " ".join(groups["after"].split())
                 code_match = mypy_error_code_regex.search(message)
-                return new_message.format(unhandled=match.group("unhandled")) + ("  " + code_match.group(0).strip() if code_match else "")
+                return new_message.format(unhandled=unhandled) + ("  " + code_match.group(0).strip() if code_match else "")
     return None
 
 
