@@ -269,15 +269,17 @@ hasattr = _builtins.hasattr
 hash = _builtins.hash
 id = _builtins.id
 int = _builtins.int
-# re-exported (rather than assigned) so that type checkers narrow types after _coconut.isinstance checks,
-#  which pattern-matching relies on (e.g. for indexing into one data type out of a Union of them)
+# re-exported (rather than assigned) so that type checkers narrow types after _coconut.isinstance checks, which
+#  pattern-matching relies on (e.g. for indexing into one data type out of a Union of them), and after _coconut.len
+#  checks, which it relies on for indexing into tuples (e.g. into a tuple[int, ...] after checking that it has two items)
 if sys.version_info >= (3,):
     from builtins import isinstance as isinstance
+    from builtins import len as len
 else:
     from __builtin__ import isinstance as isinstance
+    from __builtin__ import len as len
 issubclass = _builtins.issubclass
 iter = _builtins.iter
-len: _t.Callable[..., int] = ...  # pattern-matching needs an untyped _coconut.len to avoid type errors
 list = _builtins.list
 locals = _builtins.locals
 globals = _builtins.globals

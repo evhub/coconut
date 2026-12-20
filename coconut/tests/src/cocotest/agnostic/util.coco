@@ -3400,7 +3400,17 @@ case def seq_or_pair_total:
     case((a, b, c, d)) = a + b + c + d
     case(_) = 0
 
-# matches whose earlier cases check the class of something that could be anything before later cases index into it
+# matches whose cases tell apart tuples of different lengths by their lengths (which type checkers see, so that they don't
+#  see the cases as indexing past the end of the shorter tuples), and ones whose earlier cases check the class of something
+#  that could be anything before later cases index into it
+def short_or_triple_total(xs: (int;) | (int; int; int)) -> int:
+    match xs:
+        case [a]:
+            return a
+        case [a, b, c]:
+            return a + b + c
+    return 0
+
 def pair_or_triple_total(x) -> int:
     match x:
         case SeqPair(a, b):

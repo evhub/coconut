@@ -1957,6 +1957,8 @@ def suite_test_part_4() -> bool:
     assert seq_or_pair_total([1, 2, 3, 4]) == 10
     assert seq_or_pair_total((1, 2)) == 0
     assert seq_or_pair_total(None) == 0
+    assert short_or_triple_total((1,)) == 1
+    assert short_or_triple_total((1, 2, 3)) == 6
     assert pair_or_triple_total(SeqPair(1, 2)) == 3
     assert pair_or_triple_total([1, 2, 3]) == 6
     # (a SeqTriple isn't a SeqPair, but it is a sequence of three things)
