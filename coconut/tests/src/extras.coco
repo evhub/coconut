@@ -2835,6 +2835,15 @@ line 6''')
         tre_mock_out = parse("def f(a, b):\n    return f(" + tre_args + ")\n", "block")
         assert "(a, b,) = _coconut_mock_0(" + tre_args + ")" in tre_mock_out, tre_mock_out
         assert "def _coconut_mock_0(a, b):" in tre_mock_out, tre_mock_out
+    # (which they do whatever defaults or annotations the arguments have, while tail calls that leave out an argument with a
+    #  default get it from the mock, and so do all tail calls of functions with starred or keyword-only arguments)
+    for tre_def in ("def f(a, b=1):", "def f(a: int, b: int = 1) -> int:", "def f(a, /, b=1):"):
+        tre_default_out = parse(tre_def + "\n    return f(b, a + 1)\n", "block")
+        assert "(a, b,) = (b, a + 1,)" in tre_default_out and "_coconut_mock" not in tre_default_out, tre_default_out
+        tre_short_out = parse(tre_def + "\n    return f(b)\n", "block")
+        assert "(a, b,) = _coconut_mock_0(b)" in tre_short_out, tre_short_out
+    for tre_def in ("def f(a, *, b=1):", "def f(a, b, **kws):", "def f(a, b, *cs):"):
+        assert "_coconut_mock_0(b, a + 1)" in parse(tre_def + "\n    return f(b, a + 1)\n", "block"), tre_def
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")

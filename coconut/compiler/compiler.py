@@ -4808,16 +4808,17 @@ if False:
 
             if attempt_tre:
                 if tre_self_name is None:
-                    tre_func_args, tre_func_paramdef = func_args, func_paramdef
+                    tre_func_args = func_args
                 else:
                     # (the method's first argument doesn't change)
                     tre_func_args = ", ".join(arg.strip() for arg in func_args.split(",")[1:])
-                    tre_func_paramdef = ", ".join("".join(arg) for arg in func_arg_tokens[1:])
                     pos_only_args, req_args = (pos_only_args[1:], req_args) if pos_only_args else (pos_only_args, req_args[1:])
                 # (the mock is only defined if a tail call ends up using it, which they all do if the arguments
-                #  can't just be rebound, i.e. if any of them has a default, is starred, or is keyword-only)
+                #  can't just be rebound, i.e. if any of them is starred or keyword-only; otherwise, it's only tail
+                #  calls that don't pass exactly the function's positional arguments that need it, e.g. to fill
+                #  in defaults, since a tail call that does pass them all binds them just as the rebinding does)
                 mock_var = self.get_temp_var("mock", loc)
-                always_mock = bool(tre_func_args) and tre_func_args != tre_func_paramdef
+                always_mock = bool(tre_func_args) and bool(star_arg or kwd_only_args or dubstar_arg)
                 func_store = self.get_temp_var("recursive_func", loc)
                 tre_return_grammar = self.tre_return_grammar(func_name, tre_func_args, func_store, mock_var, always_mock, tre_self_name)
             else:
