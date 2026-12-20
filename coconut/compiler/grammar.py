@@ -1970,7 +1970,11 @@ class Grammar(object):
             + dot.suppress()
             + regex_item(r"__name__\b").suppress()
         )
-        expr_atom = custom_op_name_str | atom
+        expr_atom = (
+            # (checked first since this is tried at every operand)
+            FollowedBy(regex_item(r"\(")) + custom_op_name_str
+            | atom
+        )
 
         typedef_trailer = Forward()
         typedef_or_expr = Forward()
@@ -2158,7 +2162,11 @@ class Grammar(object):
 
         await_expr = Forward()
         await_expr_ref = keyword("await").suppress() + atom_item
-        await_item = await_expr | atom_item
+        await_item = (
+            # (await, or the colon that can come before it, is checked first since this is tried at every operand)
+            FollowedBy(regex_item(r":|await\b")) + await_expr
+            | atom_item
+        )
 
         factor = Forward()
         unary = neg_minus | plus | tilde
