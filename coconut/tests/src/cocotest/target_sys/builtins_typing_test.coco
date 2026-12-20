@@ -120,6 +120,13 @@ def later_case_total(xs: Tuple[int, ...]) -> int:
                 assert_type(other, Tuple[int, ...])
             return len(other)
 
+# a starred capture in a sequence pattern is a list, which is what Coconut binds it to, even when what's matched is a tuple
+def star_rest(xs: Tuple[int, ...]) -> List[int]:
+    match xs:
+        case (_, *rest):
+            return rest
+    return []
+
 
 def enhanced_builtins_typing_test() -> bool:
     """Coconut's enhanced map, zip, zip_longest, filter, enumerate, reversed, and starmap."""
@@ -1045,11 +1052,12 @@ def syntax_typing_test() -> bool:
     assert (??)(pos_or_none(-1), 1) == 1
     assert (in)(1, {1}) and (not in)(2, {1})
 
-    # pattern matching (see later_case_total)
+    # pattern matching (see later_case_total and star_rest)
     assert later_case_total((1,)) == 1
     assert later_case_total((1, 2)) == 3
     assert later_case_total((1, 2, 3, 4)) == 7
     assert later_case_total(()) == 0
+    assert star_rest((1, 2, 3)) == [2, 3]
 
     # operator Protocols
     if TYPE_CHECKING:
