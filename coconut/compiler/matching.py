@@ -85,6 +85,8 @@ python_dotted_name_regex = compile_regex(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 python_name_regex = compile_regex(r"[A-Za-z_]\w*$")
 # names, and the integer indices and slices of names that pattern-matching functions match their arguments against
 shadow_subject_regex = compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
+# the names that lines of generated code (which can start with indentation markers) assign to
+assigned_name_regex = compile_regex(r"[ \t" + openindent + closeindent + r"]*([A-Za-z_]\w*)[ \t]*=(?!=)")
 
 
 def exactly_one_check(conds):
@@ -403,6 +405,8 @@ class Matcher(object):
         "include_type_checking_shadow",
         "shares_subject",
         "type_checking_setup",
+        "type_checking_decls",
+        "escaping_temp_decls",
         "args_len_used",
         "kwargs_may_change",
         "case_facts",
@@ -478,6 +482,12 @@ class Matcher(object):
         # (code that only type checkers see that has to run before this matcher's checks, as for the later cases of a match
         #  or case def, which undo what the earlier cases' checks narrowed what they all match to; see Compiler.match_cases_code)
         self.type_checking_setup = []
+        # (declarations, which only type checkers see, of names that this matcher's checks define but that code outside the
+        #  block of checks that defines them reads, which type checkers would otherwise see as possibly unbound, since they
+        #  can't tell that that code only runs when the block did; see all_type_checking_decls)
+        self.type_checking_decls = []
+        # (the ones for the temporary variables that out() found that its checks define and the code after them reads)
+        self.escaping_temp_decls = []
         self.top_level_matches = []
         self.match_depth = 0
         # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
@@ -685,6 +695,22 @@ class Matcher(object):
                 for child in children:
                     yield child
 
+    def all_type_checking_decls(self, declared=None):
+        """Get the type_checking_decls and escaping_temp_decls of this matcher and all its children, other than those of names
+        in declared or declared before (which the top-level matcher makes before any of its checks, since a child's checks
+        can be anywhere in them)."""
+        if declared is None:
+            declared = set()
+        decls = []
+        for decl in self.type_checking_decls + self.escaping_temp_decls:
+            name = assigned_name_regex.match(decl).group(1)
+            if name not in declared:
+                declared.add(name)
+                decls.append(decl)
+        for child in self.iter_children():
+            decls.extend(child.all_type_checking_decls(declared))
+        return decls
+
     def uses_old_rules(self):
         """Whether this matcher or any of its children might match using Coconut's old sequence matching rules."""
         return bool(self.old_rule_flags) or any(child.uses_old_rules() for child in self.iter_children())
@@ -851,6 +877,9 @@ if {assign_to} is _coconut_sentinel:
         if varname in self.parent_names:
             # no need to increment if it's from the parent
             self.add_check(set_name_var + " == " + item)
+            # (the matcher that sets set_name_var can be a child of an earlier child group, which type checkers can't tell
+            #  always succeeded before this check runs)
+            self.type_checking_decls.append(set_name_var + " = _coconut_sentinel")
         elif varname in self.names:
             var_pos = self.names[varname]
             with self.down_to(var_pos):
@@ -1788,12 +1817,11 @@ if {assign_to} is _coconut_sentinel:
         # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
         #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
         self_match_var = self.get_temp_var()
-        self_match_def = (
-            self_match_var + " = _coconut_self_match(" + cls_name + ", " + item + ") "
-            # (declared, since the branches below use it outside the block that sets it, which type checkers
-            #  consider unreachable when the item can't be an instance of cls, as in 'for str(x) in range(10)')
-            + self.comp.wrap_comment(" type: _coconut.bool")
-        )
+        self_match_def = self_match_var + " = _coconut_self_match(" + cls_name + ", " + item + ")"
+        # (declared, since the branches below use it outside the block that sets it, which type checkers would otherwise see
+        #  as possibly unbound there, and as unreachable when the item can't be an instance of cls, as in
+        #  'for str(x) in range(10)')
+        self.type_checking_decls.append(self_match_var + " = False" + self.comp.wrap_comment(" type: _coconut.bool"))
         self.add_type_checking_def(([type_checking_assert] if type_checking_assert else []) + [self_match_def], [self_match_def])
 
         self_match_matcher, other_cls_matcher = self.branches(2)
@@ -2589,21 +2617,24 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         # type checkers can't tell that the names are always bound when the match succeeds,
         #  so for them, the names start out bound (to _coconut_sentinel, which they see as Any)
-        #  (after type_checking_setup, in the same block, since each if TYPE_CHECKING block slows down matching)
-        if not self.is_child:
-            type_checking_lines = self.type_checking_setup + [name + " = _coconut_sentinel" for name in self.all_names()]
-            if type_checking_lines:
-                out.append("if TYPE_CHECKING:\n" + openindent + "".join(line + "\n" for line in type_checking_lines) + closeindent)
+        #  (after type_checking_setup and type_checking_decls, in the same block, since each if TYPE_CHECKING block slows
+        #  down matching; it's made at the end, once the children have found their decls)
+        type_checking_ind = len(out)
+        out.append("")
 
         # match checkdefs setting check_var
         closes = 0
+        conditional_defs = []
         for checks, defs in self.checkdefs:
             if checks:
                 out.append("if " + paren_join(checks, "and") + ":\n" + openindent)
                 closes += 1
             if defs:
                 out.append("\n".join(defs) + "\n")
+                if closes:
+                    conditional_defs.extend(defs)
         out.append(self.check_var + " = True\n" + closeindent * closes)
+        after_checks_ind = len(out)
 
         # handle children
         for children in self.child_groups:
@@ -2728,6 +2759,34 @@ if {check_var} and ({old_rule_flags}):
                     ),
                 )
             )
+
+        # the code after the checks (that of the children, the shadow, and the guards) only runs when they all pass, which
+        #  type checkers can't tell, so the temporary variables that the checks define and it reads get declared first
+        #  (unless they're declared with a type comment where they're defined, which only their first definition can have,
+        #  or they're old rules flags, which always start out defined)
+        after_checks = "".join(out[after_checks_ind:])
+        self.escaping_temp_decls = []
+        for def_item in conditional_defs:
+            for def_line in def_item.splitlines():
+                assigned_name_match = assigned_name_regex.match(def_line)
+                if assigned_name_match is None or "#" in def_line:
+                    continue
+                temp_var = assigned_name_match.group(1)
+                if (
+                    temp_var in self.comp.temp_var_bases
+                    and temp_var not in self.old_rule_flags
+                    and re.search(r"\b" + temp_var + r"\b", after_checks)
+                ):
+                    self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel")
+
+        if not self.is_child:
+            type_checking_lines = (
+                self.type_checking_setup
+                + self.all_type_checking_decls()
+                + [name + " = _coconut_sentinel" for name in self.all_names()]
+            )
+            if type_checking_lines:
+                out[type_checking_ind] = "if TYPE_CHECKING:\n" + openindent + "".join(line + "\n" for line in type_checking_lines) + closeindent
 
         return "".join(out)
 

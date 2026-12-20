@@ -962,6 +962,47 @@ wrong_div: int = (/)(1, 2)  # ERR
 wrong: str = Point(1, 2).x  # ERR
 unused: int = 1  # type: ignore  # ERR
 '''
+# (none of the names that compiled pattern-matching code defines for itself should ever be possibly unbound, which Pyright
+#  reports by default, even though Coconut's own Pyright configuration doesn't, since names in a user's code can be)
+generated_names_snip = '''
+from typing import Optional
+
+data Pair(a, b)
+
+class Box:
+    __match_args__ = ("item",)
+    def __init__(self, item) -> None:
+        self.item = item
+
+def neg(x: Optional[int]) -> int:
+    match x:
+        case int(n) if n < 0:
+            return -n
+        case _:
+            return 0
+
+def neg_expr(x: Optional[int]) -> int = match x:
+    case int(n) if n < 0 = -n
+    case _ = 0
+
+def same_boxes(x) -> bool:
+    match x:
+        case [Box(a), Box(a)]:
+            return True
+    return False
+
+def unpair(x) -> int:
+    match x:
+        case Pair(Pair(a, _), b):
+            return a + b
+    return 0
+
+match def make(klass, arg=None) = klass(arg)
+
+case def describe:
+    case(Pair(a, b), key=1) = (a, b, key)
+    case(int() as n, *, flag=False) = (n, flag)
+'''
 # (Pyright should see the types that the patterns in pattern-matching functions match, and so what they return)
 pyright_match_funcs_snip = '''
 def pair((int(i), str(s))) = i + len(s)
@@ -2894,6 +2935,29 @@ class TestShell(unittest.TestCase):
                 assert "Unnecessary \"# pyright: ignore\"" not in pyright_output, pyright_output
             finally:
                 shutil.rmtree(generated_code_dir)
+
+        def test_generated_names_always_bound(self):
+            generated_names_dir = tempfile.mkdtemp()
+            try:
+                generated_names_coco = os.path.join(generated_names_dir, "generated_names_test.coco")
+                with open(generated_names_coco, "w") as generated_names_file:
+                    generated_names_file.write(generated_names_snip)
+                # (with a Coconut home of its own, with a Pyright configuration that reports possibly unbound names)
+                pyright_home = os.path.join(generated_names_dir, "home")
+                os.mkdir(pyright_home)
+                with open(os.path.join(pyright_home, os.path.basename(pyright_config_file)), "w") as pyright_config:
+                    json.dump(dict(extra_pyright_args, reportPossiblyUnboundVariable="error"), pyright_config)
+                pyright_env = dict(os.environ)
+                pyright_env[home_env_var] = pyright_home
+                stdout, stderr, retcode = call_output(
+                    ["coconut", generated_names_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                    env=pyright_env,
+                )
+                output = "".join(stdout + stderr)
+                assert retcode == 0 and "possibly unbound" not in output and "error:" not in output, output
+            finally:
+                shutil.rmtree(generated_names_dir)
 
         def test_builtins_typing_test_type_checks(self):
             # every type: ignore in builtins_typing_test.coco marks an error that the stubs should give, so MyPy should

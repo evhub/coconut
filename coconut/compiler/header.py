@@ -450,7 +450,8 @@ async def _coconut_coroutine_pattern_call(func, i, coro, args, kwargs):
 async def _coconut_async_gen_pattern_call(func, i, agen, args, kwargs, returning):
     """Call an addpattern function whose ith pattern returned the async generator agen without having matched its arguments yet,
     where returning is whether to yield a _coconut_async_gen_return of what the async generator returns (PEP 828)."""
-    delegator = result = None
+    # (and item, which type checkers would otherwise see as possibly unbound below, though done is True when nothing sets it)
+    delegator = result = item = None
     while True:
         try:
             matched, item = await _coconut_pattern_awaitable(func.FunctionMatchError, agen.asend(None))

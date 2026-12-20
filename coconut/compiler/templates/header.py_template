@@ -1967,6 +1967,7 @@ def _coconut_parallel_map_results_in_time(results, pool, map_name, timeout, chun
     deadline = clock() + timeout
     serial = _coconut.isinstance(pool, _coconut_serial_pool)
     def results_in_time():
+        result = None{COMMENT.only_so_that_type_checkers_dont_see_it_as_possibly_unbound_below_which_it_isnt_since_a_late_result_raises}
         while True:
             late = False
             if serial:{COMMENT.a_serial_pool_calls_the_function_in_this_thread_where_a_call_cant_be_interrupted_so_a_result_is_only_late_if_its_asked_for_or_finishes_after_the_deadline}{COMMENT.and_multiprocessing_might_not_even_import_there}
