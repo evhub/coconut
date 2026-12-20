@@ -1357,7 +1357,8 @@ def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
 '''
 
 # (lines marked "# ERR" should get errors from both type checkers on every target, which they only give if they see
-#  every type alias as one, including those that refer to what's defined after them, to themselves, or to type parameters)
+#  every type alias as one, including those that refer to what's defined after them, to themselves, or to type parameters,
+#  and see starred items in Coconut's tuple types as unpacked TypeVarTuples, which are typing.Unpack below 3.11)
 type_alias_snip = '''
 import typing
 type Num = int | float
@@ -1392,6 +1393,13 @@ bad_fn: Fn[str] = f  # ERR
 type Ints[*Ts] = typing.Tuple[int, *Ts]
 ints: Ints[str] = (1, "a")
 bad_ints: Ints[str] = (1, 2)  # ERR
+type IntsTuple[*Ts] = (int; *Ts)
+ints_tuple: IntsTuple[str, str] = (1, "a", "b")
+bad_ints_tuple: IntsTuple[str] = (1, 2)  # ERR
+def prepend[*Ts](x: (*Ts;)) -> (int; *Ts):
+    raise NotImplementedError
+prepended: (int; str; str) = prepend(("a", "b"))
+bad_prepended: (int; str) = prepend((1,))  # ERR
 type CanAddAndSub = (+) &: (-)
 cas: CanAddAndSub = 1
 bad_cas: CanAddAndSub = "a"  # ERR

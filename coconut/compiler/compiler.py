@@ -11925,6 +11925,13 @@ async with {iter_item} as {temp_var}:
 
     def unsafe_typedef_tuple_handle(self, original, loc, tokens):
         """Handle Tuples in typedefs."""
+        # starred items, as in (int; *Ts), go in the subscript of the Tuple, which can only have them from 3.11,
+        #  so below that, they're Unpacked instead (rather than being unpacked as in a tuple display)
+        if self.target_info < (3, 11):
+            tokens = [
+                [self.star_unpack_typedef_handle([tok_grp[1]])] if tok_grp != "," and len(tok_grp) == 2 else tok_grp
+                for tok_grp in tokens
+            ]
         tuple_items = self.testlist_star_expr_handle(original, loc, tokens)
         return "_coconut.typing.Tuple[" + tuple_items + "]"
 
