@@ -4170,6 +4170,13 @@ class Grammar(object):
         type_expr_arg_end_regex = compile_regex(r"(?<![\w.])(?:cast[ \t]*\(|bound[ \t]*=)\Z")
         # (the text before a name being deleted, as in 'del a, (b, c)', up to that name)
         del_target_prefix_regex = compile_regex(r"(?<![\w.\\])del\b[\w \t,()\[\]]*\Z", re.U)
+        # (the text of a line before a name in the target of a for loop, as in 'for i, (k, v) in', up to that name, where
+        #  the for loop starts the line or follows the colon of a one-line compound statement, and lines joined inside
+        #  brackets are separated by form feeds)
+        for_target_prefix_regex = compile_regex(
+            r"(?:^|:)[ \t" + openindent + closeindent + r"]*(?:(?:async|match)[ \t]+)*for\b(?:(?!\bin\b)[\w \t\x0c,()\[\]*])*\Z",
+            re.U,
+        )
         # (matched right after a name to tell whether it's the target of an assignment expression)
         namedexpr_op_regex = compile_regex(r"[ \t]*:=")
         # (the headers of blocks with their own scope)

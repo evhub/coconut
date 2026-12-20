@@ -4382,6 +4382,28 @@ else:
                 return True
         return False
 
+    def for_target_after_loop(self, original, loc, prev_loc):
+        """Whether loc is in the target of a for loop that comes after the for loop whose target prev_loc is in, rather
+        than inside of it (judged from the source)."""
+        line_start = original.rfind("\n", 0, loc) + 1
+        prev_line_start = original.rfind("\n", 0, prev_loc) + 1
+        if (
+            prev_line_start >= line_start
+            or not self.for_target_prefix_regex.search(original[line_start:loc])
+            or not self.for_target_prefix_regex.search(original[prev_line_start:prev_loc])
+        ):
+            return False
+        # (the earlier loop is over once a line is no more indented than the line that it starts on)
+        prev_indentation = indentation_of(original[prev_line_start:prev_loc])
+        if indentation_of(original[line_start:loc]) <= prev_indentation:
+            return True
+        for start, line in previous_lines(original, loc):
+            if start <= prev_line_start:
+                break
+            if indentation_of(line) <= prev_indentation:
+                return True
+        return False
+
     def at_module_level(self, original, loc):
         """Whether loc is outside of every function and class (judged from the source)."""
         header = enclosing_header(original, loc)
@@ -12872,21 +12894,22 @@ else:
             #  (which only goes for the names that the patterns bind, not for the targets of assignment
             #  expressions inside of the patterns, which get assigned even if the pattern doesn't match)
             name_alternatives = () if self.namedexpr_op_regex.match(original, loc + len(name)) else current_alternatives()
-            if (
+            reassigned_locs = [
+                prev_loc
+                for prev_loc, prev_alternatives in pure_vars.get(name, {}).items()
+                if prev_loc != loc  # allow reassign in same loc (speculative parsing duplicate)
+                and not are_alternatives(prev_alternatives, name_alternatives)
+                # (a def of a name that another def bound first isn't a reassignment here, since it usually adds a
+                #  pattern with 'addpattern def', or adds to an '@overload' or a property's '.setter', and a def
+                #  that just replaces another is warned about separately)
+                and not (outer_setname and prev_loc in pure_def_locs)
+            ] if (
                 assign
                 and not escaped
                 and not expr_setname
                 and safe_to_show_warnings
-                and any(
-                    prev_loc != loc  # allow reassign in same loc (speculative parsing duplicate)
-                    and not are_alternatives(prev_alternatives, name_alternatives)
-                    # (a def of a name that another def bound first isn't a reassignment here, since it usually adds a
-                    #  pattern with 'addpattern def', or adds to an '@overload' or a property's '.setter', and a def
-                    #  that just replaces another is warned about separately)
-                    and not (outer_setname and prev_loc in pure_def_locs)
-                    for prev_loc, prev_alternatives in pure_vars.get(name, {}).items()
-                )
-            ):
+            ) else ()
+            if reassigned_locs:
                 is_addpattern_def = outer_setname and self.addpattern_def_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc])
                 err = self.pure_error(
                     # (there's no explicit syntax to bypass the check for a custom operator's function)
@@ -12897,6 +12920,8 @@ else:
                         hint=self.addpattern_def_case_def_hint(name, imported=bool(self.name_info[name]["imported"])),
                     )
                     if is_addpattern_def else
+                    "disallowed reassignment of variable '{name}' by a for loop (a for loop's variable stays bound after the loop, so reusing it in a later loop reassigns it, and all variable reassignment is prohibited in --pure mode; give each loop its own variable, or use a comprehension or a built-in such as 'map' or 'filter' instead; or bypass with explicit '\\{name}' syntax if necessary)".format(name=name)
+                    if any(self.for_target_after_loop(original, loc, prev_loc) for prev_loc in reassigned_locs) else
                     "disallowed reassignment of variable '{name}' (all variable reassignment is prohibited in --pure mode; try reworking to be more functional or bypass with explicit '\\{name}' syntax if necessary)".format(name=name),
                     original,
                     loc,

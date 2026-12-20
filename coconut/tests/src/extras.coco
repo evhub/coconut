@@ -2371,6 +2371,20 @@ line 6''')
     assert_raises(-> parse("from os.path import join\naddpattern def join(int(x)) = x\nprint(join)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'join' by 'addpattern def'", "in one 'case def join:' where it's defined, or, if that isn't your code, in a new function"))
     assert_raises(-> parse("match def g(int(x)) = x\nh = g\naddpattern def h(str(x)) = x\nprint(h)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'h' by 'addpattern def'", "in one 'case def h:' where it's defined, or in a new function with 'case def' whose last case calls 'h'; or use explicit '\\h' syntax"))
     assert parse("from os.path import join\naddpattern def \\join(int(x)) = x\nprint(join)\n")
+    # (a for loop that reuses the variable of an earlier loop, which stays bound after it, gets that explained)
+    assert_raises(
+        -> parse("def f(xs, ys):\n    for t in xs:\n        print(t)\n    for t in ys:\n        print(t)\n"),
+        CoconutStyleError,
+        err_has=(
+            "disallowed reassignment of variable 't' by a for loop (a for loop's variable stays bound after the loop, so reusing it in a later loop reassigns it, and all variable reassignment is prohibited in --pure mode; give each loop its own variable, or use a comprehension or a built-in such as 'map' or 'filter' instead; or bypass with explicit '\\t' syntax if necessary) (remove --pure",
+            "(line 4)",
+        ),
+    )
+    assert_raises(-> parse("def f(xs):\n    for (i, t) in xs: print(i, t)\n    if xs:\n        match for [t] in xs: print(t)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' by a for loop (")
+    assert parse("def f(xs, ys):\n    for t in xs:\n        print(t)\n    for \\t in ys:\n        print(t)\n")
+    #  (but not a loop inside of the loop whose variable it reuses, or anything else that reuses a loop's variable)
+    assert_raises(-> parse("def f(xs, ys):\n    for t in xs:\n        print(t)\n        for t in ys:\n            print(t)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' (all")
+    assert_raises(-> parse("def f(xs):\n    for t in xs:\n        print(t)\n    t = 1\n    return t\n"), CoconutStyleError, err_has="disallowed reassignment of variable 't' (all")
     # the patterns of the cases of one match block are alternatives, as are the patterns
     #  of one or pattern, so they can bind the same names without reassigning them
     assert parse(d"""
