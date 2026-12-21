@@ -87,6 +87,23 @@ class NamedParamBox[T]:
         self.item = item
     def __fmap__[U](self, f: T -> U) -> "NamedParamBox[U]" = NamedParamBox(f(self.item))
 
+# (an __fmap__ that isn't generic only takes functions that return what it wants, or a subtype of it)
+class FloatBox:
+    def __init__(self, item: float) -> None:
+        self.item = item
+    def __fmap__(self, func: float -> float) -> "FloatBox" = FloatBox(func(self.item))
+
+# fmap over an object with a generic __fmap__ inside of a generic function
+def map_box[T, U](func: T -> U, box: Box[T]) -> Box[U] = fmap(func, box)
+def box_to_list[T](box: Box[T]) -> Box[List[T]] = fmap(x -> [x], box)
+def box_to_pair[T, U](box: Box[int], other: U, func: int -> T) -> Box[(T; U)] = fmap(x -> (func(x), other), box)
+def box_to_str[T](box: Box[T]) -> Box[str] = fmap(str, box)
+def box_to_lens[T](box: Box[List[T]]) -> Box[int] = fmap(xs -> len(xs), box)
+class BoxMapper[T]:
+    def __init__(self, box: Box[T]) -> None:
+        self.box = box
+    def to[U](self, func: T -> U) -> Box[U] = fmap(func, self.box)
+
 # the methods in the with: block of a generic union, whose types refer to its type parameters
 union Opt[T]:
     data Som(value: T)
@@ -610,7 +627,18 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(show, int_agen()), AsyncIterator[str])
         fmap(to_upper, [1])  # type: ignore[arg-type]
         fmap(show, "ab")  # type: ignore[arg-type]
-        fmap(show, Box("a"))  # type: ignore[misc]
+        fmap(show, Box("a"))  # type: ignore[arg-type]
+        # (including with type parameters that aren't solved yet, where Pyright only knows that the result is a Box)
+        assert_type(map_box(show, Box(1)), Box[str])
+        assert_type(box_to_list(Box(1)), Box[List[int]])
+        assert_type(box_to_pair(Box(1), "a", show), Box[Tuple[str, str]])
+        assert_type(BoxMapper(Box(1)).to(show), Box[str])
+        def generic_fmaps[T](func: T -> int, box: Box[T], bools: Box[bool]) -> None:
+            assert_type(fmap(func, box), Box[int])
+            assert_type(fmap(x -> str(x), box), Box[str])
+            assert_type(fmap(show, bools), Box[str])
+        assert_type(fmap(x -> int(x), FloatBox(1)), FloatBox)
+        fmap(x -> str(x), FloatBox(1))  # type: ignore[arg-type, return-value]
     assert fmap(inc, [1, 2]) == [2, 3]
     assert fmap(inc, (1, 2)) == (2, 3)
     assert fmap(inc, {1, 2}) == {2, 3}
@@ -627,6 +655,13 @@ def fmap_typing_test() -> bool:
     str_box: Box[str] = fmap(str, Box(1))
     assert str_box.item == "1"
     assert fmap(show, NamedParamBox(1)).item == "1"
+    assert map_box(show, Box(1)).item == "1"
+    assert box_to_list(Box(1)).item == [1]
+    assert box_to_pair(Box(1), "a", show).item == ("1", "a")
+    assert box_to_str(Box(1)).item == "1"
+    assert box_to_lens(Box([1, 2])).item == 2
+    assert BoxMapper(Box(1)).to(show).item == "1"
+    assert fmap(int, FloatBox(1.5)).item == 1
     return True
 
 

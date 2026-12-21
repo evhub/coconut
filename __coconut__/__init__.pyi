@@ -2733,6 +2733,23 @@ class _coconut_SupportsFmap(_t.Protocol[_Tfunc_contra, _Tco]):
     """Anything with an __fmap__ method."""
     def __fmap__(self, func: _Tfunc_contra, /) -> _Tco: ...
 
+class _coconut_SupportsFmapOver(_t.Protocol[_Tco, _Ucontra, _Vco]):
+    """Anything with an __fmap__ method that takes a function from _Tco to _Ucontra."""
+    def __fmap__(self, func: _t.Callable[[_Tco], _Ucontra], /) -> _Vco: ...
+
+# (for the overloads of fmap that only Pyright sees; see below)
+class _coconut_SupportsFmapToExactly(_t.Protocol[_Tco, _U, _Vco]):  # type: ignore[misc]
+    """_coconut_SupportsFmapOver, but __fmap__ has to take a function to exactly _U."""
+    def __fmap__(self, func: _t.Callable[[_Tco], _U], /) -> _Vco: ...
+
+class _coconut_any_result: ...
+class _coconut_SupportsGenericFmap(_t.Protocol[_Tco, _Vco]):
+    """Anything with an __fmap__ method that takes a function from _Tco to anything, even to a type it can't know about."""
+    @_t.overload
+    def __fmap__(self, func: _t.Callable[[_Tco], _t.Any], /) -> _Vco: ...
+    @_t.overload
+    def __fmap__(self, func: _t.Callable[[_Tco], _coconut_any_result], /) -> object: ...
+
 _Tdata = _t.TypeVar("_Tdata", bound=_coconut_SupportsData)
 
 # the overloads for Coconut's own types come first so that lambdas get the right argument types
@@ -2748,8 +2765,20 @@ def fmap(func: _t.Callable[[_T], _U], obj: flatten[_T]) -> _t.Union[flatten[_U],
 def fmap(func: _t.Callable[[_t.Tuple[int, _T]], _U], obj: enumerate[_T]) -> map[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[map[_T], zip[_T], filter[_T], _coconut_has_iter[_T], _count[_T], iterate[_T], unfold[_T], _coconut_lazy_slice[_T], cartesian_product[_T]]) -> map[_U]: ...
+# (when Pyright matches an object with a generic __fmap__, it doesn't solve the type parameters of __fmap__ if the type that
+#  func returns has the type parameters of the function or class that the call is in in it, and gives fmap's result a type
+#  with __fmap__'s own type parameters in it, or no type at all, so in that case, the first of these overloads doesn't match,
+#  and the last of them makes what func returns Any in the type of the result; MyPy, for which MYPY is always true, gets all
+#  of it right, so it doesn't see any of these)
+if not MYPY:
+    @_t.overload
+    def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmapToExactly[_T, _U, _V]) -> _V: ...
+    @_t.overload
+    def fmap(func: _Tclass, obj: _coconut_SupportsFmap[_Tclass, _V]) -> _V: ...
+    @_t.overload
+    def fmap(func: _t.Callable[[_T], _t.Any], obj: _coconut_SupportsGenericFmap[_T, _V]) -> _V: ...
 @_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmap[_t.Callable[[_T], _U], _V]) -> _V: ...
+def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmapOver[_T, _U, _V]) -> _V: ...
 # (Pyright matches an overloaded func, such as a class like str, only after obj, so where the result has to be of a given
 #  type, it hasn't solved the type parameters of a generic __fmap__ yet when it needs them for the overload above, and
 #  uses this one instead, which hands func to __fmap__ as it is; it only takes classes, since MyPy gives a call that more
