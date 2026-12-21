@@ -3597,35 +3597,58 @@ def sub_all(inputstr, regexes, replacements):
 
 comp_clause_regex = lazy_regex(r"\b(async\s+for|for|in|if)\b")
 async_or_await_regex = lazy_regex(r"\b(?:async|await)\b")
+yield_regex = lazy_regex(r"\byield\b")
+
+
+def find_comp_clauses(code):
+    """Find the clauses of the comprehension in the given compiled code, returning (its own clauses, those of any
+    comprehensions inside brackets in it), each as a list of (keyword, whether it's async, index).
+
+    Also finds any other uses of the same keywords (e.g. the 'in' of a comparison)."""
+    depth = 0
+    last = 0
+    own_clauses = []
+    nested_clauses = []
+    for match in comp_clause_regex.finditer(code):
+        for c in code[last:match.start()]:
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+        last = match.start()
+        is_async = match.group(1).startswith("async")
+        clause = ("for" if is_async else match.group(1), is_async, match.start())
+        if depth == 0:
+            own_clauses.append(clause)
+        else:
+            nested_clauses.append(clause)
+    return own_clauses, nested_clauses
+
+
+def find_first_comp_iterable(own_clauses, code):
+    """Find the (start, end) of the first iterable of the comprehension in the given compiled code (which may start with
+    the comprehension's element) from its own clauses, as found by find_comp_clauses."""
+    # (the element could have an 'in' or 'if' of its own, but not a 'for')
+    clauses = iter(own_clauses)
+    for kwd, _, _ in clauses:
+        if kwd == "for":
+            break
+    for kwd, _, loc in clauses:
+        if kwd == "in":
+            # the first iterable goes from the first own 'in' to the next own clause
+            return loc + len(kwd), next((end for kwd, _, end in clauses if kwd != "in"), len(code))
+    return None
 
 
 def has_nested_async_comp(elem, comp):
     """Determine if the comprehension with the given element and clauses (both compiled) isn't
     itself asynchronous but has an asynchronous comprehension nested inside it anywhere other
     than its first iterable (which is evaluated outside of it), which requires Python 3.11."""
-    # find the comprehension's own clauses (those not inside any brackets)
-    depth = 0
-    last = 0
-    own_clauses = []
-    nested_async_locs = []
-    for match in comp_clause_regex.finditer(comp):
-        for c in comp[last:match.start()]:
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                depth -= 1
-        last = match.start()
-        kwd = match.group(1).split()[0]
-        if depth == 0:
-            own_clauses.append((kwd, match.start()))
-        elif kwd == "async":
-            nested_async_locs.append(match.start())
-    if any(kwd == "async" for kwd, _ in own_clauses):
+    own_clauses, nested_clauses = find_comp_clauses(comp)
+    if any(is_async for _, is_async, _ in own_clauses):
         return False
-    # the first iterable goes from the first own "in" to the next own clause
-    first_in = next((loc for kwd, loc in own_clauses if kwd == "in"), None)
-    first_iter_end = next((loc for kwd, loc in own_clauses if kwd != "in" and first_in is not None and loc > first_in), len(comp))
-    if any(not (first_in is not None and first_in < loc < first_iter_end) for loc in nested_async_locs):
+    first_iter_start, first_iter_end = find_first_comp_iterable(own_clauses, comp) or (0, 0)
+    if any(is_async and not first_iter_start <= loc < first_iter_end for _, is_async, loc in nested_clauses):
         return True
     return any(match.group(1).startswith("async") for match in comp_clause_regex.finditer(elem))
 

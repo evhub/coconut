@@ -3263,7 +3263,7 @@ which is equivalent to
 [(def (<pattern>) => <expr>)(item) for item in <iterable>]
 ```
 
-The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, and generator comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
+The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, generator, and [lazy list](#lazy-lists) comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
 
 Pattern-matching `for` clauses can also be freely mixed with normal `for` and `if` clauses in any order, as in `[a + i for Pair(a, b) in pairs if a > 0 for i in range(b)]`, with the variables bound by the pattern available in the result expression and in all subsequent clauses. Note that a `for` clause is only treated as a pattern-matching `for` clause if it uses the `match` keyword (`match for <pattern> in <iterable>`) or its target isn't a valid Python assignment target. Additionally, patterns cannot reference variables bound by earlier clauses in the same comprehension.
 
@@ -3297,6 +3297,10 @@ Coconut supports the creation of lazy lists, where the contents in the list will
 
 Lazy lists use [reiterable](#reiterable) under the hood to enable them to be iterated over multiple times. Lazy lists will even continue to be reiterable when combined with [lazy chaining](#iterator-chaining).
 
+Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |)`, which can use everything that other comprehensions can, including several `for` and `if` clauses, [pattern-matching `for` clauses](#match-comprehensions), and [unpacking](https://peps.python.org/pep-0798/) (`(| *xs for xs in xss |)`). `(| f(x) for x in xs |)` is similar to `reiterable(f(x) for x in xs)`, except that nothing in a lazy list comprehension is evaluated until its first item is needed, including `xs`, which a generator expression would evaluate immediately. Since they're only evaluated once they're needed, lazy lists can't use `await` or `async for`.
+
+As with lambdas, the expressions in a lazy list look up the names in them when they're evaluated, rather than when the lazy list is created, and, in a class body, can't see variables defined in the class body.
+
 ##### Rationale
 
 Lazy lists, where sequences are only evaluated when their contents are requested, are a mainstay of functional programming, allowing for dynamic evaluation of the list's contents.
@@ -3306,6 +3310,10 @@ Lazy lists, where sequences are only evaluated when their contents are requested
 **Coconut:**
 ```coconut
 (| print("hello,"), print("world!") |) |> consume
+
+squares = (| x**2 for x in count() |)
+squares$[:4] |> list |> print
+squares$[:4] |> list |> print  # the same squares, which are only computed once
 ```
 
 **Python:**

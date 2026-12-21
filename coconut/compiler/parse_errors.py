@@ -112,7 +112,7 @@ def_header_re = lazy_regex(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[
 # the header of an assignment function, as in 'def f(n) =' (with its body on the lines after it)
 assign_def_header_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*def[ \t]+([^\W\d]\w*)[^\n]*[^=<>!:]=\Z", re.U)
 
-no_operand_re = lazy_regex(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
+no_operand_re = lazy_regex(r"[ \t\x0c]*(?:\Z|\n|\|?\)|[\]},;]|:(?!=)|#\d+" + unwrapper + r")")
 
 # keywords that start statements, for suggesting fixes to misspelled ones (most common first, to break ties)
 statement_keywords = (
@@ -816,6 +816,20 @@ def missing_pattern_as_message(text, start, end, name_loc=None):
             start + name_match.start(2),
             (")" + name_match.group(2) + name, ") as " + name),
         )
+    return None
+
+
+def comprehension_pattern_message(original, start, end):
+    """Get (message, loc) for a comprehension in the patterns in original[start:end], as in 'case [x for x in xs]:', or None."""
+    for for_match in re.finditer(r"(?<![\w.])for(?![\w.])", original[start:end], re.U):
+        open_index = unclosed_bracket(original, start + for_match.start())
+        if open_index is None or open_index < start:
+            continue
+        # (not in an expression in a pattern, as in 'case f([x for x in xs]) -> y:' or 'case ==[x for x in xs]:')
+        close_index = closing_bracket(original, open_index + 1, end)
+        if close_index is None or "->" in original[close_index:end] or not re.search(r"(?:^|[(\[{,|]|[^\w.](?:and|or|match|case))[ \t\x0c]*\Z", original[start:open_index], re.U):
+            continue
+        return "a comprehension can't be used as a pattern", open_index
     return None
 
 
@@ -3242,7 +3256,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     before_word = before[:len(before) - len(word_before)]
     #  (or, for keywords that come after an expression, a missing expression, as in '[ for x in xs]' or '{k:  for k in ks}')
     if word_after and word in ("for", "if", "else", "in", "is", "and", "or") and (
-        re.search(r"[(\[{,][ \t\x0c]*\Z", before_word)
+        re.search(r"(?:\(\||[(\[{,])[ \t\x0c]*\Z", before_word)
         or re.search(r"(?<!:):[ \t\x0c]*\Z", before_word) and original[unclosed_bracket(original, len(before_word)) or 0] == "{"
     ):
         return ("expected an expression before '" + word + "'", len(before_word))
@@ -3503,6 +3517,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"[ \t]*=(?![=>])", after) and line_text_start is not None and (unclosed_bracket(original, endpoint) or -1) < line_start:
         message_and_loc = (
             bare_split_message(original, line_text_start, endpoint, endpoint)
+            or comprehension_pattern_message(original, line_text_start, endpoint)
             or chained_pattern_assignment_message(original, line_text_start, endpoint)
         )
         if message_and_loc is not None:
@@ -3517,6 +3532,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             message_and_loc = (
                 bare_split_message(original, header_start, header_start + in_match.start(), endpoint)
                 or missing_pattern_as_message(original, header_start, header_start + in_match.start())
+                or comprehension_pattern_message(original, header_start, header_start + in_match.start())
             )
             if message_and_loc is not None:
                 return message_and_loc
@@ -3551,6 +3567,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         message_and_loc = (
             bare_split_message(original, pattern_start, pattern_end, endpoint)
             or missing_pattern_as_message(original, pattern_start, min(pattern_end, endpoint))
+            or comprehension_pattern_message(original, pattern_start, pattern_end)
         )
         if message_and_loc is not None:
             return message_and_loc
@@ -3566,7 +3583,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         def_match = def_header_re.search(original[:params_open]) if original[params_open] == "(" else None
         if def_match and def_match.group(1) == "def":
             # (or a split pattern with a name on both sides, as in 'def f(x :: xs) = x')
-            message_and_loc = bare_split_message(original, params_open + 1, line_end, endpoint)
+            message_and_loc = (
+                bare_split_message(original, params_open + 1, line_end, endpoint)
+                or comprehension_pattern_message(original, params_open + 1, closing_bracket(original, params_open + 1, line_end) or line_end)
+            )
             if message_and_loc is not None:
                 return message_and_loc
             comma_loc = pattern_missing_comma_loc(original, params_open + 1, line_end)
