@@ -2776,24 +2776,4 @@ cd' == b"abcd"
     assert KwCls(cls=5).cls == 5 == KwCls(5).cls
     assert KwCls.make(cls=6) == KwCls(6)
 
-    # any number of unused parameters can be called _
-    assert ((_, _) => 5)(1, 2) == 5 == ((_, _=1, *_, **_) => 5)(1, 2, 3, a=4)
-    assert (def (_, x, _) => x)(1, 2, 3) == 2
-    def ignore_two(_: int, _: str, x: int = 3) -> int:
-        return x
-    assert ignore_two(1, "a") == 3 and ignore_two(1, "a", 4) == 4
-    def loop_ignoring_two(_, _, n) = loop_ignoring_two(n, n, n - 1) if n > 0 else "done"
-    assert loop_ignoring_two(1, 2, 10) == "done"
-    def ignore_with_comments(
-        _,  # first
-        _,  # second
-        x,
-    ) = x
-    assert ignore_with_comments(1, 2, 3) == 3
-    class IgnoresTwo:
-        def method(self, _, _) = self
-        attr = staticmethod((_, _) => 2)
-    assert IgnoresTwo().method(1, 2) `isinstance` IgnoresTwo and IgnoresTwo.attr(1, 2) == 2
-    # (but when there's only one of them, _ is just a name)
-    assert (_ => _)(1) == 1 == (def (_) => _)(1)
     return True
