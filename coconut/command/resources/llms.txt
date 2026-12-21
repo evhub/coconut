@@ -337,7 +337,7 @@ else:
     print("no match")
 
 [first] + rest = [1, 2, 3]                   # destructuring assignment (raises MatchError on failure)
-{"name": name, **_} = {"name": "x", "age": 3}   # or {name=, **_}: {name=} is {"name": name} in dict patterns and dict literals
+{"name": name, **_} = {"name": "x", "age": 3}
 
 pairs = [Point(1, 2), Point(3, 4)]
 xs = [x for Point(x, y) in pairs if y > 2]   # match comprehensions (raise MatchError on non-matches)

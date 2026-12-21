@@ -1577,8 +1577,7 @@ class Grammar(object):
             lbrace.suppress()
             + Optional(tokenlist(
                 Group(test + colon + test)
-                | dubstar_expr
-                | Group(refname + equals.suppress()),  # name elision
+                | dubstar_expr,
                 comma,
             ))
             + rbrace.suppress()
@@ -2839,10 +2838,7 @@ class Grammar(object):
             "()",
         )
 
-        match_pair = Group(
-            match_const + colon.suppress() + match
-            | interior_name_match + equals.suppress()  # name elision
-        )
+        match_pair = Group(match_const + colon.suppress() + match)
         matchlist_dict = Group(Optional(tokenlist(match_pair, comma)))
         set_star = star.suppress() + (keyword(wildcard) | empty_const)
 
