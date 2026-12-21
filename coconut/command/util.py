@@ -55,7 +55,8 @@ from coconut.util import (
     get_clock_time,
     assert_remove_prefix,
     univ_open,
-    ensure_dir,
+    compile_cached,
+    compile_string_cached,
 )
 from coconut.constants import (
     WINDOWS,
@@ -90,6 +91,7 @@ from coconut.constants import (
     interpreter_uses_auto_compilation,
     interpreter_uses_coconut_breakpoint,
     interpreter_compiler_var,
+    interpreter_header_cache_name,
     must_use_specific_target_builtins,
     kilobyte,
     min_stack_size_kbs,
@@ -109,7 +111,6 @@ if PY26:
 else:
     import runpy
 if PY37:
-    import marshal
     import importlib.util
 if PY34:
     from importlib import reload
@@ -352,52 +353,17 @@ def splitname(path):
 
 
 def compile_file_cached(path):
-    """Compile the Python file at path, caching its bytecode as Python does for the modules it imports (but checking
-    the cache against the file's hash rather than its modification time, since Coconut can rewrite a file within the
-    same second), so that files with big headers (as files Coconut compiles on their own have) aren't compiled every time
-    they're run. Requires Python 3.7+ (for hash-based .pyc files)."""
+    """Compile the Python file at path, caching its bytecode next to it as Python does for the modules it imports
+    (see compile_cached), so that files with big headers (as files Coconut compiles on their own have) aren't compiled
+    every time they're run. Requires Python 3.7+ (for hash-based .pyc files)."""
     with open(path, "rb") as opened:
         source = opened.read()
     try:
         cache_path = importlib.util.cache_from_source(path)
-        source_hash = importlib.util.source_hash(source)
     except Exception:
         logger.log_exc()
-        cache_path = source_hash = None
-    if cache_path is not None:
-        try:
-            with open(cache_path, "rb") as opened:
-                cached = opened.read()
-        except OSError:
-            pass
-        else:
-            # hash-based .pyc files (PEP 552) are the magic number, then flags (with bit 0 set),
-            #  then the source hash, then the marshaled code
-            if (
-                cached[:4] == importlib.util.MAGIC_NUMBER
-                and int.from_bytes(cached[4:8], "little") & 0b1
-                and cached[8:16] == source_hash
-            ):
-                try:
-                    return marshal.loads(cached[16:])
-                except Exception:
-                    logger.log_exc()
-    code = compile(source, path, "exec", dont_inherit=True)
-    if cache_path is not None and not sys.dont_write_bytecode:
-        temp_path = cache_path + "." + str(os.getpid()) + ".tmp"
-        try:
-            ensure_dir(os.path.dirname(cache_path))
-            with open(temp_path, "wb") as opened:
-                # flags 0b11 are hash-based (0b1) and checked against the source (0b10)
-                opened.write(importlib.util.MAGIC_NUMBER + (0b11).to_bytes(4, "little") + source_hash + marshal.dumps(code))
-            os.replace(temp_path, cache_path)
-        except Exception:  # (not just OSError, in case the interpreter can't marshal code objects)
-            logger.log_exc()
-            try:
-                os.remove(temp_path)
-            except OSError:
-                pass
-    return code
+        cache_path = None
+    return compile_cached(source, path, cache_path, dont_inherit=True)
 
 
 def run_file(path):
@@ -945,7 +911,8 @@ class Prompt(object):
         elif style == "list":
             logger.print("Coconut Styles: none, " + ", ".join(pygments.styles.get_all_styles()))
             sys.exit(0)
-        elif style in pygments.styles.get_all_styles():
+        # (checking pygments' own styles first, since get_all_styles looks through every installed package for plugins)
+        elif style in getattr(pygments.styles, "STYLE_MAP", ()) or style in pygments.styles.get_all_styles():
             self.style = style
         else:
             raise CoconutException("unrecognized pygments style", style, extra="use '--style list' to show all valid styles")
@@ -1043,7 +1010,7 @@ class Runner(object):
         """Run the header in our vars, if it hasn't been run yet."""
         if self.header_comp is not None:
             comp, self.header_comp = self.header_comp, None
-            self.run(comp.getheader("code"), use_eval=False, store=False)
+            self.run(comp.getheader("code"), use_eval=False, store=False, cache_name=interpreter_header_cache_name)
             self.fix_pickle()
             # (comp may be a stand-in that only creates the compiler once it's needed)
             self.main_module.__dict__[interpreter_compiler_var] = getattr(comp, "compiler", comp)
@@ -1090,8 +1057,9 @@ class Runner(object):
     def fix_pickle(self):
         """Fix pickling of Coconut header objects."""
         __coconut__ = import_coconut_header()
+        header_vars = set(dir(__coconut__))
         for var in self.vars:
-            if not var.startswith("__") and var in dir(__coconut__) and var not in must_use_specific_target_builtins:
+            if not var.startswith("__") and var in header_vars and var not in must_use_specific_target_builtins:
                 cur_val = self.vars[var]
                 static_val = getattr(__coconut__, var)
                 if getattr(cur_val, "__doc__", None) == getattr(static_val, "__doc__", None):
@@ -1126,13 +1094,15 @@ class Runner(object):
             update_vars = self.vars
         global_vars.update(update_vars)
 
-    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None, ignore_compile_warnings=False):
+    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None, ignore_compile_warnings=False, cache_name=None):
         """Execute Python code.
 
         If filename is given, the code is run under that filename (instead of <string>),
         such that tracebacks show its lines. If on_error is given, it's called after
         any error that doesn't exit. If ignore_compile_warnings, the warnings Python's
-        compiler gives for the code are ignored (for code Coconut already gave them for)."""
+        compiler gives for the code are ignored (for code Coconut already gave them for).
+        If cache_name is given (and neither filename nor use_eval is), the code's bytecode
+        is cached under that name (see coconut.util.compile_string_cached)."""
         if use_eval is None:
             run_func = partial(interpret, filename=filename, ignore_warnings=ignore_compile_warnings)
         elif use_eval:
@@ -1147,7 +1117,10 @@ class Runner(object):
                 run_code = code
             elif filename is None:
                 with ignoring_compile_warnings(ignore_compile_warnings):
-                    run_code = compile(code, "<string>", "eval" if use_eval else "exec")
+                    if cache_name is not None and not use_eval:
+                        run_code = compile_string_cached(code, cache_name)
+                    else:
+                        run_code = compile(code, "<string>", "eval" if use_eval else "exec")
             else:
                 run_code = compile_with_filename(code, filename, "eval" if use_eval else "exec", ignore_compile_warnings)
             if path is None:

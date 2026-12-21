@@ -4747,6 +4747,32 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(cache_dir)
 
+        def test_header_bytecode_cache(self):
+            # the interpreter caches the bytecode of the header it runs code under, but never runs stale or broken bytecode
+            from coconut.util import compile_cached
+            from coconut.compiler import Compiler
+            cache_dir = tempfile.mkdtemp()
+            try:
+                cache_path = os.path.join(cache_dir, "__pycache__", "header.pyc")
+                for i in range(3):
+                    # (the same size every time, and both compiled and then loaded from the cache)
+                    for _ in range(2):
+                        code_vars = {}
+                        exec(compile_cached("result = " + str(i) + "\n", "<string>", cache_path), code_vars)
+                        assert code_vars["result"] == i
+                header = Compiler().getheader("code")
+                uncached_code = compile_cached(header, "<string>", None)
+                assert compile_cached(header, "<string>", cache_path) == uncached_code
+                assert compile_cached(header, "<string>", cache_path) == uncached_code
+                if not sys.dont_write_bytecode:
+                    with open(cache_path, "rb") as cache_file:
+                        cached = cache_file.read()
+                    with open(cache_path, "wb") as cache_file:
+                        cache_file.write(cached[:16] + b"\xff")
+                    assert compile_cached(header, "<string>", cache_path) == uncached_code
+            finally:
+                shutil.rmtree(cache_dir)
+
     def test_format(self):
         format_dir = tempfile.mkdtemp()
         dest_dir = tempfile.mkdtemp()

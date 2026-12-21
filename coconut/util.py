@@ -55,6 +55,7 @@ from coconut.constants import (
     python_module_launch_code_template,
     WINDOWS,
     CPYTHON,
+    PY37,
     non_syntactic_newline,
     setuptools_distribution_names,
     ai_docs_file,
@@ -393,6 +394,75 @@ def ensure_dir(dirpath, logger=None):
                 logger.log_exc()
             return False
     return True
+
+
+def compile_cached(source, filename, cache_path, dont_inherit=False):
+    """Compile the given Python source (bytes or text) with the given filename, caching its bytecode at cache_path
+    as Python does for the modules it imports (but checking the cache against the source's hash rather than a file's
+    modification time, since Coconut can rewrite a file within the same second), so that big pieces of code (like
+    Coconut's header) aren't compiled every time they're run. Requires Python 3.7+ (for hash-based .pyc files)."""
+    import marshal
+    import threading
+    import importlib.util
+    from coconut.terminal import logger  # hide to remove circular deps
+    try:
+        source_hash = importlib.util.source_hash(source if isinstance(source, bytes) else source.encode("utf-8"))
+    except Exception:
+        logger.log_exc()
+        cache_path = source_hash = None
+    if cache_path is not None:
+        try:
+            with open(cache_path, "rb") as opened:
+                cached = opened.read()
+        except (IOError, OSError):
+            pass
+        else:
+            # hash-based .pyc files (PEP 552) are the magic number, then flags (with bit 0 set),
+            #  then the source hash, then the marshaled code
+            if (
+                cached[:4] == importlib.util.MAGIC_NUMBER
+                and int.from_bytes(cached[4:8], "little") & 0b1
+                and cached[8:16] == source_hash
+            ):
+                try:
+                    return marshal.loads(cached[16:])
+                except Exception:
+                    logger.log_exc()
+    code = compile(source, filename, "exec", dont_inherit=dont_inherit)
+    if cache_path is not None and not sys.dont_write_bytecode:
+        # (a temporary file unique to this thread, so that concurrent writers can't see each other's partial files)
+        temp_path = cache_path + "." + str(os.getpid()) + "." + str(threading.get_ident()) + ".tmp"
+        try:
+            ensure_dir(os.path.dirname(cache_path))
+            with open(temp_path, "wb") as opened:
+                # flags 0b11 are hash-based (0b1) and checked against the source (0b10)
+                opened.write(importlib.util.MAGIC_NUMBER + (0b11).to_bytes(4, "little") + source_hash + marshal.dumps(code))
+            os.replace(temp_path, cache_path)
+        except Exception:  # (not just OSError, in case the interpreter can't marshal code objects)
+            logger.log_exc()
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+    return code
+
+
+def compile_string_cached(code, cache_name):
+    """Compile the given code as compile(code, "<string>", "exec") (or exec(code)) would in any of Coconut's own modules
+    (which all have the same __future__ imports as this one), but on Python 3.7+ caching its bytecode in Coconut's
+    __pycache__ under cache_name (see compile_cached), for big pieces of code that are run over and over, like the
+    headers the interpreter and coconut.__coconut__ run (which take about as long to compile as everything else that
+    has to happen before the interpreter's first prompt)."""
+    if PY37:
+        import importlib.util
+        try:
+            cache_path = importlib.util.cache_from_source(os.path.join(os.path.dirname(os.path.abspath(__file__)), cache_name))
+        except Exception:
+            from coconut.terminal import logger  # hide to remove circular deps
+            logger.log_exc()
+            cache_path = None
+        return compile_cached(code, "<string>", cache_path)
+    return compile(code, "<string>", "exec")
 
 
 def without_keys(inputdict, rem_keys):

@@ -1222,6 +1222,10 @@ command_resources_dir = os.path.join(base_dir, "command", "resources")
 coconut_pth_file = os.path.join(command_resources_dir, "zcoconut.pth")
 
 interpreter_compiler_var = "__coconut_compiler__"
+# the names the bytecode of the headers that the interpreter runs its code under and that coconut.__coconut__ runs
+#  are cached under (in coconut/__pycache__; see coconut.util.compile_string_cached)
+interpreter_header_cache_name = "_coconut_interpreter_header.py"
+coconut_module_header_cache_name = "_coconut_module_header.py"
 
 jupyter_console_commands = ("console", "qtconsole")
 
