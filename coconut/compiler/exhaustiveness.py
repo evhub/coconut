@@ -109,6 +109,16 @@ def split_class_args(matches):
     return pos_matches, name_matches
 
 
+def tuple_elem_patterns(tokens):
+    """Get the patterns for each element of a sequence pattern that only matches sequences of one length, or None for any
+    other pattern."""
+    if "implicit_tuple" in tokens:
+        return list(tokens)
+    if "sequence" in tokens and all("literal" in group for group in tokens):
+        return [match for group in tokens for _, matches in group for match in matches]
+    return None
+
+
 def pattern_coverage(tokens, data_type_names):
     """Get the coverage of the given pattern tokens: what values the pattern definitely matches."""
     if "var" in tokens:
@@ -165,7 +175,11 @@ def pattern_coverage(tokens, data_type_names):
             [] if all(is_any(cov) for cov in pos_covs) else pos_covs,
             [(name, cov) for name, cov in kwd_covs if not is_any(cov)],
         )
-    # sequence, mapping, string, view, search, etc. patterns can't be expressed to type checkers
+    elem_matches = tuple_elem_patterns(tokens)
+    if elem_matches is not None:
+        # (the pattern also matches other sequences, but tuples are the only ones that type checkers know the length of)
+        return ("tuple", tuple(pattern_coverage(match, data_type_names) for match in elem_matches))
+    # other sequence patterns and mapping, string, view, search, etc. patterns can't be expressed to type checkers
     raise Unanalyzable()
 
 
@@ -208,6 +222,9 @@ def pattern_names(tokens):
         cls_name, matches = tokens
         # (the pattern is the last of the tokens of each argument that split_class_args accepts)
         return combine_names([pattern_names(match_arg[-1]) for match_arg in matches])
+    elem_matches = tuple_elem_patterns(tokens)
+    if elem_matches is not None:
+        return combine_names([pattern_names(match) for match in elem_matches])
     return []
 
 
@@ -222,6 +239,8 @@ def constructor_key(cov):
         return ("class", cov[1])
     if cov[0] == "literal":
         return ("literal", cov[1], cov[2])
+    if cov[0] == "tuple":
+        return ("tuple", len(cov[1]))
     raise Unanalyzable()
 
 
@@ -300,6 +319,10 @@ class TreeBuilder(object):
                     key_covs[key] = []
                 key_covs[key].append(row[col])
 
+        # a tuple can be an instance of a class (data types are tuples), which each branch would then have to consider
+        if len(set(key[0] for key in keys if key[0] != "literal")) > 1:
+            raise Unanalyzable()
+
         # classes we don't know to be disjoint from others (e.g. base classes) are only safe when nothing needs splitting
         needs_splitting = any(cov[0] == "class" and (cov[2] or cov[3]) for covs in key_covs.values() for cov in covs)
         if needs_splitting:
@@ -309,12 +332,16 @@ class TreeBuilder(object):
 
         out = []
         for i, key in enumerate(keys):
-            if key[0] == "class":
-                cls_name = key[1]
-                cond = "_coconut.isinstance(" + expr + ", " + cls_name + ")"
-                # the fields that rows for this class look at
-                num_pos = max(len(cov[2]) for cov in key_covs[key])
-                kwd_names = sorted(set(name for cov in key_covs[key] for name, _ in cov[3]))
+            if key[0] in ("class", "tuple"):
+                if key[0] == "class":
+                    cond = "_coconut.isinstance(" + expr + ", " + key[1] + ")"
+                    # the fields that rows for this class look at
+                    num_pos = max(len(cov[2]) for cov in key_covs[key])
+                    kwd_names = sorted(set(name for cov in key_covs[key] for name, _ in cov[3]))
+                else:
+                    num_pos = key[1]
+                    cond = "_coconut.isinstance(" + expr + ", _coconut.tuple) and _coconut.len(" + expr + ") == " + str(num_pos)
+                    kwd_names = []
                 field_accesses = [expr + "[" + str(j) + "]" for j in range(num_pos)] + [expr + "." + name for name in kwd_names]
                 # give each field a name, since not all type checkers can narrow e.g. x[0] directly
                 field_exprs = [self.get_temp_var("exhaustiveness_field") for _ in field_accesses]
@@ -325,8 +352,9 @@ class TreeBuilder(object):
                     if is_any(cov):
                         field_covs = (ANY,) * len(field_exprs)
                     elif constructor_key(cov) == key:
-                        pos_covs = cov[2] + (ANY,) * (num_pos - len(cov[2]))
-                        kwd_cov_dict = dict(cov[3])
+                        pos_covs, kwd_covs = cov[2:] if key[0] == "class" else (cov[1], ())
+                        pos_covs += (ANY,) * (num_pos - len(pos_covs))
+                        kwd_cov_dict = dict(kwd_covs)
                         field_covs = pos_covs + tuple(kwd_cov_dict.get(name, ANY) for name in kwd_names)
                     else:
                         continue
