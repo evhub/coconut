@@ -4602,6 +4602,9 @@ def f[T](x):
         except CoconutSyntaxError as err:
             return err
         assert False, code
+    def assert_error_location(code, location):
+        err = error_of(code)
+        assert err.location == location, (code, err.location, str(err))
     unclosed_err = error_of("x = 1\nif x:\n    y = (1 +\n")
     assert unclosed_err.location == (2, 8, 2, 8)
     assert (unclosed_err.line, unclosed_err.col, unclosed_err.end_line, unclosed_err.end_col) == (2, 8, 2, 8)
@@ -4949,12 +4952,12 @@ def f[T](x):
             parse(redef_code)
         assert not collected, (redef_code, collected)
     # (missing commas point at where the ',' should go, or the item that should come after it)
-    assert error_of('x = {\n    "a": 1\n    "b": 2,\n}\n').location == (1, 9, 1, 10)
-    assert error_of("f(a=1 b=2)\n").location == (0, 6, 0, 6)
-    assert error_of("def f(x: int y: str) = x\n").location == (0, 13, 0, 13)
-    assert error_of("import os sys\n").location == (0, 10, 0, 10)
+    assert_error_location('x = {\n    "a": 1\n    "b": 2,\n}\n', (1, 9, 1, 10))
+    assert_error_location("f(a=1 b=2)\n", (0, 6, 0, 6))
+    assert_error_location("def f(x: int y: str) = x\n", (0, 13, 0, 13))
+    assert_error_location("import os sys\n", (0, 10, 0, 10))
     # tabs are expanded in error messages, but not in locations
-    assert error_of("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n").location == (2, 6, 2, 6)
+    assert_error_location("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n", (2, 6, 2, 6))
     # the error starts on the first line of the multiline string
     multiline_err = error_of('x = 1\ns = """a\nb""" + $$\n')
     assert multiline_err.location[0] == 1, multiline_err.location  # pyright: ignore[reportOptionalSubscript]
@@ -6021,6 +6024,33 @@ def test_parse_in_threads() -> bool:
     return True
 
 
+def test_first_match_closes() -> bool:
+    """Check that looking for just the first match of something, as Coconut does for the strings in an f-string, puts
+    back the packrat cache right away, rather than whenever the generator of matches is garbage collected (which, on
+    PyPy, can be in the middle of a later parse, whose errors then wouldn't see how far it had gotten)."""
+    from coconut._pyparsing import ParserElement, Word
+    from coconut.compiler import util
+    word = Word("abcd")
+    all_matches = util.all_matches
+    kept_matches: list = []
+    def all_matches_kept_alive(*args, **kwargs):
+        matches = all_matches(*args, **kwargs)
+        kept_matches.append(matches)
+        return matches
+    util.all_matches = all_matches_kept_alive
+    try:
+        for i, find_first in enumerate((util.parse_where$(word), util.cached_parse_where$({}, word))):
+            old_cache = ParserElement.packrat_cache
+            assert find_first("ab cd") == (0, 2)
+            assert len(kept_matches) == i + 1 and kept_matches[-1].gi_frame is None
+            assert ParserElement.packrat_cache is old_cache
+            assert find_first("1") == (None, None)
+            kept_matches.pop()
+    finally:
+        util.all_matches = all_matches
+    return True
+
+
 def test_lazy_regex() -> bool:
     import copy
     import threading
@@ -6613,6 +6643,7 @@ def test_extras() -> bool:
     assert test_doctest() is True
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True
+    assert test_first_match_closes() is True
     assert test_lazy_regex() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
