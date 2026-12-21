@@ -8269,10 +8269,23 @@ if not TYPE_CHECKING:
             outer_shared_code = outer["shared_code"]
         params_subscript = params["subscript"]
 
+        # (inside a class body, the union and its variants, as forward references, have to be qualified by the classes they're in)
+        cls_context = self.current_parsing_context("class")
+        name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
+
         # type checkers see self in a method of the base class as an instance of the base class, which isn't any of the variants,
         #  so it can't be used where the union is expected (as in a method that returns Neg(self)) or matched exhaustively, even
         #  though it's always one of the variants, so we tell them that it's an instance of the union
-        shared_stmts = [self.annotate_union_self(stmt, name + params_subscript) for stmt in info["shared_stmts"]]
+        # (for a generic union, that's as the Union of its variants, since when Pyright infers the variance of its type parameters
+        #  from the first of these methods that it looks at, going through the union's own name takes it around in a circle
+        #  that leaves the type parameters in the type of that method unsolved wherever it's called)
+        self_type = name_prefix + name
+        if params["args"]:
+            self_type = self.union_of_types([
+                name_prefix + variant_name + params_subscript
+                for variant_name in self.union_leaf_variant_names(info)
+            ])
+        shared_stmts = [self.annotate_union_self(stmt, name + params_subscript, self_type) for stmt in info["shared_stmts"]]
 
         # the variants inherit from the base classes given with from again after their own (see below), so any base class that's
         #  a call, which might not give the same class again, is only evaluated once
@@ -8301,10 +8314,6 @@ if not TYPE_CHECKING:
             # (a union in a union is a variant of it, whose own base classes come after it)
             base_bases = [outer["base"]] + own_from_bases + [base for base in outer_from_bases if base not in own_from_bases]
 
-        # (inside a class body, the variants, as forward references, have to be qualified by the classes they're in)
-        cls_context = self.current_parsing_context("class")
-        name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
-
         # type checkers see __union_variants__ (which is set below, once the variants exist) as a ClassVar of the variants that
         #  aren't unions, including those of the unions in it (a union in a union overrides the one it inherits with a narrower
         #  type, which Pyright reports, since it could be reassigned)
@@ -8319,8 +8328,7 @@ if not TYPE_CHECKING:
                 "_coconut.typing.Type[" + name_prefix + variant_name + "]"
                 for variant_name in self.union_leaf_variant_names(info)
             ]
-            # (type checkers reject a Union of one type)
-            variant_type = variant_types[0] if len(variant_types) == 1 else "_coconut.typing.Union[" + ", ".join(variant_types) + "]"
+            variant_type = self.union_of_types(variant_types)
         variants_typedef = "_coconut.typing.ClassVar[_coconut.typing.Tuple[" + variant_type + ", ...]]"
         variants_decl = self.union_class_var_decl("__union_variants__", variants_typedef, outer is not None)
         # (and __union__, which is set below too, as a ClassVar of the base class itself, generic in Any in a generic union,
@@ -8482,6 +8490,11 @@ if not TYPE_CHECKING:
             return "".join(out), variant_names
         return self.back_to_last_line_number("".join(out), original, loc)
 
+    def union_of_types(self, types):
+        """Get the type that type checkers see as the Union of the given types."""
+        # (type checkers reject a Union of one type)
+        return types[0] if len(types) == 1 else "_coconut.typing.Union[" + ", ".join(types) + "]"
+
     def union_class_var_decl(self, attr, typedef, overrides):
         """Declare attr, which Coconut sets at runtime on the base class of a union (see make_union), with the given type, for
         type checkers, in the base class, where, if overrides (in a union in a union), it overrides the one that the base class
@@ -8537,10 +8550,10 @@ if not TYPE_CHECKING:
                 out += self.union_data_variant_decorators(variant)
         return out
 
-    def annotate_union_self(self, code, self_type):
-        """Annotate the self parameter of the methods in the given code from the with: block of a union with self_type,
-        the union (for methods that aren't static or class methods, whose self parameter is just a name or already
-        annotated as the union; see annotate_union_self_param), including in the type signatures of typed case defs."""
+    def annotate_union_self(self, code, union_type, self_type):
+        """Annotate the self parameter of the methods in the given code from the with: block of the union union_type with
+        self_type (for methods that aren't static or class methods, whose self parameter is just a name or already
+        annotated as union_type; see annotate_union_self_param), including in the type signatures of typed case defs."""
         out = []
         for raw_line in literal_lines(code, True):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
@@ -8568,8 +8581,8 @@ if not TYPE_CHECKING:
                                 funcdef[:case_def_match.start(2)]
                                 + self.add_ref("case_def", (
                                     type_param_code,
-                                    [self.annotate_union_self_param(type_def, self_type) for type_def in all_type_defs],
-                                    [self.annotate_union_self_param(check_def, self_type) for check_def in check_defs],
+                                    [self.annotate_union_self_param(type_def, union_type, self_type) for type_def in all_type_defs],
+                                    [self.annotate_union_self_param(check_def, union_type, self_type) for check_def in check_defs],
                                 ))
                                 + funcdef[case_def_match.end(2):]
                             )
@@ -8577,7 +8590,7 @@ if not TYPE_CHECKING:
                         name_match = self.def_name_regex.match(funcdef)
                         # (which are implicitly static or class methods)
                         if name_match and name_match.group(1) not in implicit_cls_methods:
-                            new_funcdef = self.annotate_union_self_param(funcdef, self_type)
+                            new_funcdef = self.annotate_union_self_param(funcdef, union_type, self_type)
                 if new_funcdef != funcdef:
                     line = (
                         funcwrapper
@@ -8587,11 +8600,11 @@ if not TYPE_CHECKING:
             out += [bef_ind, line, aft_ind]
         return "".join(out)
 
-    def annotate_union_self_param(self, funcdef, self_type):
-        """Annotate the first parameter of the function definition funcdef with self_type, the union whose with: block it's
-        in, if it's just a name (see plain_first_param_regex) or already annotated with self_type, ignoring type checkers'
-        error that it isn't a supertype of the class that it's in."""
-        funcdef = self.strip_union_self_annotation(funcdef, self_type)
+    def annotate_union_self_param(self, funcdef, union_type, self_type):
+        """Annotate the first parameter of the function definition funcdef with self_type, which is how type checkers should
+        see union_type, the union whose with: block it's in, if it's just a name (see plain_first_param_regex) or already
+        annotated with union_type, ignoring type checkers' error that it isn't a supertype of the class that it's in."""
+        funcdef = self.strip_union_self_annotation(funcdef, union_type)
         param_match = self.plain_first_param_regex.match(funcdef)
         if not param_match:
             return funcdef
@@ -8619,8 +8632,8 @@ if not TYPE_CHECKING:
             + funcdef[param_end:]
         )
 
-    def strip_union_self_annotation(self, funcdef, self_type):
-        """Remove the annotation of the first parameter of the function definition funcdef if it's exactly self_type, the
+    def strip_union_self_annotation(self, funcdef, union_type):
+        """Remove the annotation of the first parameter of the function definition funcdef if it's exactly union_type, the
         union whose with: block it's in, so that annotate_union_self_param annotates it the same way as when it has none."""
         param_match = self.first_param_regex.match(funcdef)
         if not param_match:
@@ -8679,7 +8692,7 @@ if not TYPE_CHECKING:
                 + (marker_match.group(1) or "")
                 + funcdef[marker_match.end():]
             )
-        if "".join(annotation.split()) != "".join(self_type.split()):
+        if "".join(annotation.split()) != "".join(union_type.split()):
             return funcdef
         return stripped
 
@@ -10508,9 +10521,7 @@ if not {check_var}:
                     before_body.format(
                         check_var=check_var,
                         match_code=self.prefiltered_match_code(
-                            match_to_kwargs_var + " = " + match_to_kwargs_var + "_store"
-                            # (a case that can't change the keyword arguments, or the last case, doesn't need a copy of them)
-                            + (".copy()" if matcher.kwargs_may_change and case_ind != last_match_case_ind else "") + "\n"
+                            match_to_kwargs_var + " = " + matcher.case_kwargs_expr(is_last_case=case_ind == last_match_case_ind) + "\n"
                             + match_outs[case_ind],
                             prefilters[case_ind],
                         ),

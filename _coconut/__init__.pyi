@@ -31,6 +31,7 @@ import time as _time
 import multiprocessing as _multiprocessing
 import pickle as _pickle
 import inspect as _inspect
+import array as _array
 from multiprocessing import dummy as _multiprocessing_dummy
 
 if sys.version_info >= (3,):
@@ -102,6 +103,7 @@ weakref = _weakref
 time = _time
 multiprocessing = _multiprocessing
 inspect = _inspect
+array = _array
 
 multiprocessing_dummy = _multiprocessing_dummy
 
@@ -160,7 +162,10 @@ jax_numpy_modules: _t.Any = ...
 
 tee_type: _t.Any = ...
 reiterables: _t.Any = ...
+UserDict: _t.Any = ...
+UserList: _t.Any = ...
 fmappables: _t.Any = ...
+mappings_from_dicts: _t.Any = ...
 str_like_types: _t.Tuple[_t.Type[_t.Any], ...] = ...
 class union_base:
     """Base class of the base classes of all unions."""

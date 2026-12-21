@@ -3793,6 +3793,14 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "        def _coconut_case_def_exhaustiveness_check_0_0(\n            self,  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n\n            n  # type: int\n" in universal_case_def_method_out, universal_case_def_method_out
     assert "    def g(\n        self  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n        ):\n" in universal_case_def_method_out, universal_case_def_method_out
     setup(line_numbers=False, target="3.12")
+    # (and in a generic union, as the Union of its variants, including those of the unions in it, since going through the
+    #  union's name keeps Pyright from solving the type parameters that a method returns)
+    generic_methods_out = parse("union E[T]:\n    data A(x: T)\n    union B:\n        data C(x)\n        data D(x)\n        with:\n            def f(self) -> T = self.x\n    with:\n        def g(self) -> T = self.x\n        def h(self: E[T]) -> T = self.x\n", "lenient")
+    assert "    def f(self: _coconut.typing.Union[C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
+    assert "    def g(self: _coconut.typing.Union[A[T], C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
+    assert "    def h(self: _coconut.typing.Union[A[T], C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
+    # (as qualified by the class that the union is in, if it's in one)
+    assert "        def f(self: C.E):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("class C:\n    union E:\n        data A()\n        with:\n            def f(self) = 1\n", "lenient")
     assert "    def h[T](self: E, x: T) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A(x)\n    with:\n        def h[T](self, x: T) -> T = x\n", "lenient")
     setup(line_numbers=False, target="3.8")
     assert 'namedtuple("A", ()), _coconut.union_variant):' in parse("union E from object:\n    data A()\n", "lenient")
@@ -4335,10 +4343,10 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     assert "class _coconut_data_fields_G(_coconut.typing.Tuple[_coconut.typing.Union['int', '_coconut_typevar_A_0'], ...], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        __match_args__ = ('a',)\n        def __new__(cls, a: 'int', *rest: '_coconut_typevar_A_0'):" in parse("data G[A](a: int, *rest: A)", "lenient")
     assert "class _coconut_data_fields_S(_coconut.typing.Tuple['_coconut.typing.Any', ...], _coconut.data_fields):" in parse("data S(*xs)", "lenient")
     # (which is too imprecise to index, so for MyPy, patterns index the data types with starred fields that they know of as Any,
-    #  through the copy of their fields, which type checkers see as the data type itself; they also see the matched object
-    #  narrowed to the data type, whose isinstance check ran before the check of whether it's a data type)
+    #  through the tuple of their fields, which type checkers otherwise see as the data type itself (see __coconut__.pyi); they
+    #  also see the matched object narrowed to the data type, whose isinstance check comes first)
     starred_match_src = "data D(a: int, *rest: str)\nmatch D(a, b, *c) in x:\n    pass\n"
-    assert "_coconut_match_temp_2 = _coconut_match_to_0  # type: _coconut.typing.Any\n            if TYPE_CHECKING:\n                assert _coconut.isinstance(_coconut_match_to_0, D)\n                _coconut_match_temp_3 = _coconut_match_temp_2\n            else:\n                _coconut_match_temp_3 = _coconut_tuple_getitem(_coconut_match_temp_2, _coconut_all_fields)\n            if _coconut.len(_coconut_match_temp_3) >= 2:\n                _coconut_match_set_name_a = _coconut_match_temp_3[0]\n" in parse(starred_match_src, "lenient")
+    assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n" in parse(starred_match_src, "lenient")
     # on targets that may be Python 2, the types are in type comments
     setup(line_numbers=False, target="")
     assert """        __match_args__ = ('cls',)
@@ -4358,13 +4366,16 @@ else:
 class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     setup(line_numbers=False, target="3.8")
-    assert "            if TYPE_CHECKING:\n                assert _coconut.isinstance(_coconut_match_to_0, D)\n                _coconut_match_temp_2 = _coconut_match_to_0\n            else:\n                _coconut_match_temp_2 = _coconut_tuple_getitem(_coconut_match_to_0, _coconut_all_fields)\n            if _coconut.len(_coconut_match_temp_2) >= 2:\n                _coconut_match_set_name_a = _coconut_match_temp_2[0]\n                _coconut_match_set_name_b = _coconut_match_temp_2[1]\n                _coconut_match_set_name_c = _coconut_match_temp_2[2:]\n" in parse(starred_match_src, "lenient")
+    assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data
     assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
     assert "if TYPE_CHECKING:\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
+    # type checkers don't see a literal default, since they'd otherwise see its type as one of the types of the argument, and so
+    #  reject code that uses the argument as anything else
+    assert "    if not TYPE_CHECKING and _coconut_match_temp_0 is _coconut_sentinel:\n" in parse("match def f(x=()) = x", "lenient")
     # pattern-matching functions' parameters are annotated as Any where the target allows it (so type checkers don't treat the first one as self)
     setup(line_numbers=False, target="3.5")
     assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse("match def f(x) = x", "lenient")

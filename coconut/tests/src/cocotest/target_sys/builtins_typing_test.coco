@@ -13,7 +13,9 @@ stubs say. Note that the type checks come before the runtime checks, since asser
 things like `x == 1` narrows the type of x.
 """
 
+import array
 import collections
+import types
 
 # (these are used in annotations, which aren't wrapped in strings with --no-wrap, so they have to exist at runtime)
 from typing import (
@@ -28,6 +30,8 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
+    MutableSequence,
     NoReturn,
     Optional,
     Set,
@@ -105,6 +109,61 @@ class NamedParamOps:
     def __matmul__(self, matmul_arg: int) -> str = "@"
     def __neg__(self) -> str = "-"
     def __iter_getitem__(self, at: int) -> str = "$[]"
+
+# (an __fmap__ that isn't generic only takes functions that return what it wants, or a subtype of it)
+class FloatBox:
+    def __init__(self, item: float) -> None:
+        self.item = item
+    def __fmap__(self, func: float -> float) -> "FloatBox" = FloatBox(func(self.item))
+
+# fmap over an object with a generic __fmap__ inside of a generic function
+def map_box[T, U](func: T -> U, box: Box[T]) -> Box[U] = fmap(func, box)
+def box_to_list[T](box: Box[T]) -> Box[List[T]] = fmap(x -> [x], box)
+def box_to_pair[T, U](box: Box[int], other: U, func: int -> T) -> Box[(T; U)] = fmap(x -> (func(x), other), box)
+def box_to_str[T](box: Box[T]) -> Box[str] = fmap(str, box)
+def box_to_lens[T](box: Box[List[T]]) -> Box[int] = fmap(xs -> len(xs), box)
+class BoxMapper[T]:
+    def __init__(self, box: Box[T]) -> None:
+        self.box = box
+    def to[U](self, func: T -> U) -> Box[U] = fmap(func, self.box)
+
+# the methods in the with: block of a generic union, whose types refer to its type parameters
+union Opt[T]:
+    data Som(value: T)
+    data Non()
+    with:
+        # (nothing else in this method's type refers to T, and it comes first, which is what Pyright needs self's type for)
+        def unwrap(self) -> T:
+            match self:
+                case Som(value):
+                    return value
+                case Non():
+                    raise ValueError("Non")
+        def then[U](self, func: T -> Opt[U]) -> Opt[U]:
+            match self:
+                case Som(value):
+                    return func(value)
+                case Non():
+                    return Non()
+        def also_unwrap(self: Opt[T]) -> T = self.unwrap()
+class InClass:
+    union Res[T]:
+        data Good(value: T)
+        union Bad:
+            data Err(msg: str)
+            data NoRes()
+        with:
+            def or_raise(self) -> T:
+                match self:
+                    case InClass.Good(value):
+                        return value
+                    case InClass.Err(msg):
+                        raise ValueError(msg)
+                    case InClass.NoRes():
+                        raise ValueError("NoRes")
+def some_opt(x: int) -> Opt[int] = Som(x)
+def some_res(x: int) -> InClass.Res[int] = InClass.Good(x)
+def unwrap_opt[T](opt: Opt[T]) -> T = opt.unwrap()
 
 class OverrideBase:
     def meth(self) -> int = 1
@@ -612,6 +671,18 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(inc, b"ab"), bytes)
         assert_type(fmap(show, range(2)), map[str])
         assert_type(fmap(show, int_gen(2)), map[str])
+        assert_type(fmap(to_upper, {"a": 1}.keys()), map[str])
+        assert_type(fmap(x -> x + 1, {"a": 1}.values()), map[int])
+        assert_type(fmap(kv_swap, {1: "a"}.items()), map[Tuple[str, int]])
+        assert_type(fmap(kv -> kv[1], {1: "a"}.items()), map[str])
+        # (MyPy checks each call against every overload, so there aren't separate ones for all of these types)
+        assert_type(fmap(kv_swap, collections.UserDict({1: "a"})), Mapping[str, int])
+        assert_type(fmap(kv_swap, collections.ChainMap({1: "a"})), Mapping[str, int])
+        assert_type(fmap(kv_swap, types.MappingProxyType({1: "a"})), Mapping[str, int])
+        assert_type(fmap(show, collections.UserList([1])), MutableSequence[str])
+        assert_type(fmap(x -> x + 1, collections.deque([1])), MutableSequence[int])
+        assert_type(fmap(inc, array.array("i", [1])), MutableSequence[int])
+        assert_type(fmap(x -> x / 2, array.array("d", [1])), MutableSequence[float])
         assert_type(fmap(inc, Vec2(1, 2)), Vec2)
         assert_type(fmap(show, Expected(1)), Expected[str])
         assert_type(fmap(x -> x + 1, Expected(1)), Expected[int])
@@ -632,7 +703,18 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(show, int_agen()), AsyncIterator[str])
         fmap(to_upper, [1])  # type: ignore[arg-type]
         fmap(show, "ab")  # type: ignore[arg-type]
-        fmap(show, Box("a"))  # type: ignore[misc]
+        fmap(show, Box("a"))  # type: ignore[arg-type]
+        # (including with type parameters that aren't solved yet, where Pyright only knows that the result is a Box)
+        assert_type(map_box(show, Box(1)), Box[str])
+        assert_type(box_to_list(Box(1)), Box[List[int]])
+        assert_type(box_to_pair(Box(1), "a", show), Box[Tuple[str, str]])
+        assert_type(BoxMapper(Box(1)).to(show), Box[str])
+        def generic_fmaps[T](func: T -> int, box: Box[T], bools: Box[bool]) -> None:
+            assert_type(fmap(func, box), Box[int])
+            assert_type(fmap(x -> str(x), box), Box[str])
+            assert_type(fmap(show, bools), Box[str])
+        assert_type(fmap(x -> int(x), FloatBox(1)), FloatBox)
+        fmap(x -> str(x), FloatBox(1))  # type: ignore[arg-type, return-value]
     assert fmap(inc, [1, 2]) == [2, 3]
     assert fmap(inc, (1, 2)) == (2, 3)
     assert fmap(inc, {1, 2}) == {2, 3}
@@ -642,6 +724,15 @@ def fmap_typing_test() -> bool:
     assert fmap(inc, b"ab") == b"bc"
     assert fmap(inc, range(2)) `isinstance` map
     assert fmap(inc, int_gen(2)) `isinstance` map
+    assert fmap(to_upper, {"a": 1}.keys()) `isinstance` map
+    assert fmap(inc, {"a": 1}.values()) `isinstance` map
+    assert fmap(kv_swap, {1: "a"}.items()) `isinstance` map
+    assert fmap(kv_swap, collections.UserDict({1: "a"})) `isinstance` collections.UserDict
+    assert fmap(kv_swap, collections.ChainMap({1: "a"})) `isinstance` collections.ChainMap
+    assert fmap(kv_swap, types.MappingProxyType({1: "a"})) `isinstance` types.MappingProxyType
+    assert fmap(show, collections.UserList([1])) `isinstance` collections.UserList
+    assert fmap(inc, collections.deque([1])) `isinstance` collections.deque
+    assert fmap(inc, array.array("i", [1])) `isinstance` array.array
     assert fmap(inc, Vec2(1, 2)) == Vec2(2, 3)
     assert fmap(inc, Expected(1)) == Expected(2)
     assert fmap(show, m{1, 1}) == m{"1", "1"}
@@ -649,6 +740,30 @@ def fmap_typing_test() -> bool:
     str_box: Box[str] = fmap(str, Box(1))
     assert str_box.item == "1"
     assert fmap(show, NamedParamBox(1)).item == "1"
+    assert map_box(show, Box(1)).item == "1"
+    assert box_to_list(Box(1)).item == [1]
+    assert box_to_pair(Box(1), "a", show).item == ("1", "a")
+    assert box_to_str(Box(1)).item == "1"
+    assert box_to_lens(Box([1, 2])).item == 2
+    assert BoxMapper(Box(1)).to(show).item == "1"
+    assert fmap(int, FloatBox(1.5)).item == 1
+    return True
+
+
+def union_typing_test() -> bool:
+    """The methods in the with: blocks of generic unions."""
+    if TYPE_CHECKING:
+        assert_type(some_opt(1).unwrap(), int)
+        assert_type(some_opt(1).also_unwrap(), int)
+        assert_type(some_opt(1).then(x -> some_opt(x)), Opt[int])
+        assert_type(some_opt(1).then(x -> Som(str(x))).unwrap(), str)
+        assert_type(Som("a").unwrap(), str)
+        assert_type(unwrap_opt(some_opt(1)), int)
+        assert_type(some_res(1).or_raise(), int)
+    assert some_opt(1).unwrap() == 1 == some_opt(1).also_unwrap()
+    assert some_opt(1).then(x -> Som(str(x))).unwrap() == "1"
+    assert unwrap_opt(some_opt(1)) == 1
+    assert some_res(1).or_raise() == 1
     return True
 
 
@@ -1190,6 +1305,7 @@ def builtins_typing_test() -> bool:
     assert iterator_builtins_typing_test() is True
     assert parallel_builtins_typing_test() is True
     assert fmap_typing_test() is True
+    assert union_typing_test() is True
     assert expected_typing_test() is True
     assert function_builtins_typing_test() is True
     assert syntax_typing_test() is True

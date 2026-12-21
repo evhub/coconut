@@ -1931,8 +1931,9 @@ Coconut checks for one of two things, depending on the match:
 A case only counts as handling a value when its pattern is guaranteed to match it, so:
 - cases with an `if <cond>` guard don't count as handling anything, since the guard might fail;
 - cases that bind the same name more than once (such as `case Node(x, x):`, which only matches when the two values are equal) don't count as handling anything either, for the same reason;
-- capture patterns (e.g. `x` or `_`), class and data patterns (including through `|` and `as`), `isinstance` checks, and `None`, `True`, `False`, string, number, and dotted-name constants (e.g. enum members) are all understood, including nested inside of class and data patterns (e.g. `Node(Leaf(_), r)`); and
-- if any case uses a pattern that can't be expressed to a type checker (such as sequence, mapping, string, view, or iterator patterns), Coconut skips the check for that match entirely rather than risk a spurious error (for a [`case def`](#case-functions), just for the calls that such a case could match).
+- capture patterns (e.g. `x` or `_`), class and data patterns (including through `|` and `as`), `isinstance` checks, and `None`, `True`, `False`, string, number, and dotted-name constants (e.g. enum members) are all understood, including nested inside of class and data patterns (e.g. `Node(Leaf(_), r)`);
+- sequence patterns that only match one length (e.g. `(a, b)`, `[]`, or `[Circle(_), _]`) are understood too, but only count as handling tuples, since type checkers don't know the length of other sequences; and
+- if any case uses a pattern that can't be expressed to a type checker (such as mapping, string, view, iterator, or other sequence patterns, or both sequence and class or data patterns for the same value, since data types are sequences too), Coconut skips the check for that match entirely rather than risk a spurious error (for a [`case def`](#case-functions), just for the calls that such a case could match).
 
 To skip the check for a particular match, add a catch-all case such as `case _: pass`, or put a `# type: ignore` comment on its `match` (or `case def`) line.
 
@@ -4231,7 +4232,7 @@ An `except` clause can have a guard, which is a condition that has to be true fo
 except <types> [as <name>] if <guard>:
     <body>
 ```
-where `<types>` is whatever could normally follow `except`, and `<guard>` can use `<name>` as well as any variables in scope. If the exception isn't one of `<types>`, or if it is but `<guard>` is false, the next clause is tried. If no clause handles the exception, it propagates as if it had never been caught, with the same traceback and context as if there were no `try` statement, unlike when it's caught and raised again. To check the exception against a [pattern](#match), use [`matches`](#matches) in the guard, as in the example below.
+where `<types>` is whatever could normally follow `except`, and `<guard>` can use `<name>` as well as any variables in scope. If the exception isn't one of `<types>`, or if it is but `<guard>` is false, the next clause is tried. If no clause handles the exception, it propagates as if it had never been caught. By contrast, an `if` statement inside of the clause needs an `else: raise` to not silently ignore the exceptions that don't match, and even then, the clauses after it aren't tried. To check the exception against a [pattern](#match), use [`matches`](#matches) in the guard, as in the example below.
 
 What follows `except` keeps its Python meaning, even if it has an `if` in it: `except A if x else B:` is a clause without a guard whose type is a [conditional expression](https://docs.python.org/3/reference/expressions.html#conditional-expressions), and `except A if x else B if y:` adds a guard to it. As in Python, `<types>` is only evaluated if the clause is reached, `<name>` is only bound if the clause handles the exception, and an error raised by the guard replaces the original exception, which becomes the error's `__context__`.
 
@@ -4266,7 +4267,7 @@ def read_config(path):
         if err.errno == errno.ENOENT:
             return default_config
         else:
-            raise  # changes the traceback, and doesn't try the clauses below
+            raise  # (without trying the clauses below)
     except ParseError as err:
         if (
             len(err.args) == 2
@@ -4971,9 +4972,11 @@ _Can't be done without a series of method definitions for each data type. See th
 
 In Haskell, `fmap(func, obj)` takes a data type `obj` and returns a new data type with `func` mapped over the contents. Coconut's `fmap` function does the exact same thing for Coconut's [data types](#data).
 
-`fmap` can also be used on the built-in objects `str`, `dict`, `list`, `tuple`, `set`, `frozenset`, `bytes`, and `bytearray`, as well as `collections.deque`, as a variant of `map` that returns back an object of the same type. Since the result is put back together into the same type, `fmap` over a `str` requires the function to return `str`s, and `fmap` over a `bytes` or `bytearray` requires it to return `int`s (anything else is a `TypeError`; use `map` instead for other results). That includes subclasses of these types: `fmap` over a subclass of `str`, `bytes`, or `bytearray` puts the results together into a `str`, `bytes`, or `bytearray` and then calls the subclass on that, so it gives back an object of the subclass (and if calling the subclass raises an error, so does `fmap`; to make `fmap` work for a subclass whose constructor takes something else, define `__fmap__`, as below).
+`fmap` can also be used on the built-in objects `str`, `dict`, `list`, `tuple`, `set`, `frozenset`, `bytes`, and `bytearray`, as well as `collections.deque`, `collections.UserList`, and `array.array`, as a variant of `map` that returns back an object of the same type (keeping the `maxlen` of a `deque` and the `typecode` of an `array`, which has to be able to hold what the function returns). Since the result is put back together into the same type, `fmap` over a `str` requires the function to return `str`s, and `fmap` over a `bytes` or `bytearray` requires it to return `int`s (anything else is a `TypeError`; use `map` instead for other results). That includes subclasses of these types: `fmap` over a subclass of `str`, `bytes`, or `bytearray` puts the results together into a `str`, `bytes`, or `bytearray` and then calls the subclass on that, so it gives back an object of the subclass (and if calling the subclass raises an error, so does `fmap`; to make `fmap` work for a subclass whose constructor takes something else, define `__fmap__`, as below).
 
-For `dict`, or any other `collections.abc.Mapping`, `fmap` will map over the mapping's `.items()` instead of the default iteration through its `.keys()`, with the new mapping reconstructed from the mapped over items (keeping the `default_factory` of a `collections.defaultdict`). _Deprecated: `fmap$(starmap_over_mappings=True)` will `starmap` over the `.items()` instead of `map` over them._
+For `dict`, or any other `collections.abc.Mapping`, `fmap` will map over the mapping's `.items()` instead of the default iteration through its `.keys()`, with the new mapping reconstructed from the mapped over items (keeping the `default_factory` of a `collections.defaultdict`). That includes `collections.OrderedDict`, `collections.Counter`, `collections.UserDict`, `types.MappingProxyType`, and `collections.ChainMap`, whose separate maps become one new map with all of the mapped over items in it (since its `.items()` are those of all of its maps together). _Deprecated: `fmap$(starmap_over_mappings=True)` will `starmap` over the `.items()` instead of `map` over them._
+
+For iterators, `range`s, and `collections.abc.MappingView`s (such as what a `dict`'s `.keys()`, `.values()`, and `.items()` return), which can't be put back together from what the function returns, `fmap` returns a lazy [`map`](#enhanced-built-ins).
 
 For asynchronous iterables, `fmap` is equivalent to
 ```coconut_python
