@@ -112,7 +112,7 @@ assert parse_port("x").result_or(0) == 0     # also .unwrap(), .handle(ErrType, 
 ## Lambdas, partials, and operator functions
 
 ```coconut
-add = (x, y) => x + y            # lambda
+add = (x, y) => x + y            # lambda ((_, _, x) => x: any number of unused parameters can be called _, in any function)
 inc = (.+1)                      # implicit partial: same as x => x + 1
 upper_all = map$(.upper())       # partial application with $: f$(a) is functools.partial(f, a)
 pow_of_2 = pow$(2)               # so there's no need for a curry helper (bare pow$ curries: (pow$)(2)(3) == 8)

@@ -92,4 +92,8 @@ def py3_test() -> bool:
         case(Square(s), *, pad=0.0) = s + 2 * pad
         case(Rect(w, _), *, pad=0.0) = w + 2 * pad
     assert shape_width(Circle(1)) == 2 and shape_width(Rect(3, 1), pad=1) == 5
+    # any number of unused parameters can be called _, other than keyword-only ones, which have to be passed by name
+    def ignore_two(_, _, *, _, x) = (_, x)
+    assert ignore_two(1, 2, _=3, x=4) == (3, 4)
+    assert ((_, _, *_, x, **_) => x)(1, 2, 3, x=4, y=5) == 4
     return True

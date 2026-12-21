@@ -974,6 +974,8 @@ Coconut provides the simple, clean `=>` operator as an alternative to Python's `
 
 Additionally, Coconut also supports an implicit usage of the `=>` operator of the form `(=> expression)`, which is equivalent to `((_=None) => expression)`, which allows an implicit lambda to be used both when no arguments are required, and when one argument (assigned to `_`) is required.
 
+Parameters that go unused can all be called `_`, e.g. `(_, _, x) => x`, which also works in any other kind of function, e.g. `def f(_, _): ...`. If more than one parameter is called `_`, then `_` isn't bound, as when it's used in a [pattern](#match). That doesn't include keyword-only parameters, since they have to be passed by name, so only one of those can be called `_`.
+
 _Note: If normal lambda syntax is insufficient, Coconut also supports an extended lambda syntax in the form of [statement lambdas](#statement-lambdas). Statement lambdas support full statements rather than just expressions and allow for the use of [pattern-matching function definition](#pattern-matching-functions)._
 
 _Deprecated: `->` can be used as an alternative to `=>`, though `->`-based lambdas are disabled inside type annotations to avoid conflicting with Coconut's [enhanced type annotation syntax](#enhanced-type-annotation)._
