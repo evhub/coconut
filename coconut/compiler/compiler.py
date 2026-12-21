@@ -75,6 +75,7 @@ from coconut.constants import (
     closeindent,
     strwrapper,
     pipe_into_call_builtin_min_args,
+    type_union_call_arg_indices,
     errwrapper,
     lnwrapper,
     unwrapper,
@@ -408,6 +409,11 @@ name_regex = lazy_regex(r"[^\W\d]\w*", re.U)
 #  to the end of the name it's in, wherever it is, since a temporary variable can also be the start of a longer name (as in
 #  '__coconut_none_coalesce_0__') or come right after an escape in a string of code (as in '\n_coconut_match_temp_0 = 1')
 reserved_name_regex = lazy_regex(reserved_prefix + r"\w*", re.U)
+# whitespace and comments (which are markers in the source being parsed) at the start or end of an argument
+arg_padding_start_regex = lazy_regex(r"(?:\s|#\d+" + unwrapper + r")*")
+arg_padding_end_regex = lazy_regex(r"(?:\s|#\d+" + unwrapper + r")*\Z")
+# a '|' operator (rather than part of a pipe like '|>' or '<|', a composition pipe like '..|>', or '||')
+bitor_op_regex = lazy_regex(r"(?<![<|.])\|(?![|>?*])")
 # a call of a name (for finding calls that are piped into)
 pipe_into_call_start_regex = lazy_regex(r"([^\W\d]\w*)[ \t]*\(", re.U)
 # the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
@@ -591,6 +597,58 @@ def has_top_level_char(code, chars):
         if level == 0 and c in chars:
             return True
     return False
+
+
+def count_bitor_operands(node):
+    """Count the operands of the '|' operators in the given AST, however they're grouped (as in A | (B | C))."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return count_bitor_operands(node.left) + count_bitor_operands(node.right)
+    return 1
+
+
+def split_bitor_operands(snip):
+    """Split the given preprocessed code into the operands of its top-level '|' operators, as in 'A | B | None', including
+    those of parenthesized unions in it, ignoring parentheses around all of it and any whitespace or comments around each
+    operand."""
+    snip = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", snip, count=1))
+    # (remove parentheses around all of it, as in '(A | B)')
+    while snip.startswith("("):
+        depth = 0
+        close = None
+        for i, c in enumerate(snip):
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if depth == 0:
+                    close = i
+                    break
+        if close != len(snip) - 1:
+            break
+        snip = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", snip[1:-1], count=1))
+    # (strings and comments are placeholders, so the brackets can just be counted)
+    operands = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(snip):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and bitor_op_regex.match(snip, i):
+            operands.append(snip[start:i])
+            start = i + 1
+    operands.append(snip[start:])
+    # (including those of parenthesized unions in it, as in 'A | (B | C)')
+    all_operands = []
+    for operand in operands:
+        operand = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", operand, count=1))
+        inner_operands = split_bitor_operands(operand) if operand.startswith("(") else [operand]
+        if len(inner_operands) > 1:
+            all_operands.extend(inner_operands)
+        else:
+            all_operands.append(operand)
+    return all_operands
 
 
 def assignable_namedexpr(item):
@@ -6090,6 +6148,140 @@ if TYPE_CHECKING:
         if len(call.args) < min_args:
             self.pipe_into_calls.append((name, func, loc, composed))
 
+    def check_type_union_call(self, original, loc, func, call_args, prev_trailers):
+        """Warn about a call of cast, isinstance, or issubclass (the compiled func, with its compiled call_args, in the
+        item at loc after prev_trailers) whose type is a top-level 'A | B', when targeting Pythons below 3.10: '|' only
+        works between types on Python 3.10+, and Coconut only compiles it to typing.Union where it knows it's between
+        types (in type annotations, type aliases and type parameters), since elsewhere it could just as well be between,
+        e.g., ints or sets."""
+        name = func.rsplit(".", 1)[-1]
+        # (isinstance and issubclass are only checked as the built-ins, not as methods)
+        if name != func and name != "cast":
+            return
+        arg_index = type_union_call_arg_indices[name]
+        # (strings are placeholders while parsing)
+        try:
+            call = compile(
+                "_coconut_f" + re.sub(strwrapper + r"\d+" + unwrapper, "''", call_args),
+                "<string>",
+                "eval",
+                ast.PyCF_ONLY_AST | __future__.print_function.compiler_flag,
+            ).body
+        except SyntaxError:
+            return
+        if not isinstance(call, ast.Call) or len(call.args) <= arg_index:
+            return
+        # (a star argument before it could be any number of arguments; Python 2 keeps those in starargs)
+        if getattr(call, "starargs", None) is not None or any(
+            isinstance(arg, getattr(ast, "Starred", ())) for arg in call.args[:arg_index + 1]
+        ):
+            return
+        type_arg = call.args[arg_index]
+        if not (isinstance(type_arg, ast.BinOp) and isinstance(type_arg.op, ast.BitOr)):
+            return
+        num_types = count_bitor_operands(type_arg)
+
+        # (this call is the one after the other calls of name in prev_trailers, as in x.cast(1).cast(A | B, y))
+        skip = sum(
+            1 for i, trailer in enumerate(prev_trailers[:-1])
+            if trailer == "." + name and isinstance(prev_trailers[i + 1], str) and prev_trailers[i + 1].startswith("(")
+        )
+        arg_loc, arg_endpoint = self.find_call_arg(original, loc, name, skip, arg_index)
+        types = None
+        if arg_loc is None:
+            arg_loc, arg_endpoint, shown_arg = loc, False, "A | B"
+        else:
+            arg_snip = original[arg_loc:arg_endpoint]
+            shown_arg = self.reformat(arg_snip, ignore_errors=True, for_display=True)
+            # (only if all its operands can be found)
+            operands = split_bitor_operands(arg_snip)
+            if len(operands) == num_types:
+                types = [self.reformat(operand, ignore_errors=True, for_display=True) for operand in operands]
+        # (on one line, for arguments that span several)
+        one_line_arg = re.sub(r"\s*\n\s*", " ", shown_arg)
+        if name == "cast":
+            fix = "use a type alias ('type Alias = {arg}', then 'cast(Alias, ...)') or 'typing.Union[{items}]' instead".format(
+                arg=one_line_arg,
+                items=", ".join(types) if types is not None else "A, B",
+            )
+            suggestion = None
+        else:
+            fix = "use a tuple of the types instead ('{name}(..., ({items}))')".format(
+                name=name,
+                items=", ".join(types) if types is not None else "A, B",
+            )
+            suggestion = None if types is None or "\n" in shown_arg else (shown_arg, "(" + ", ".join(types) + ")")
+        self.strict_err_or_warn(
+            "'{arg}' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of '{name}' raises a TypeError on the older Pythons that the current target supports; {fix}, or compile with '--target 3.10'".format(
+                arg=one_line_arg,
+                name=name,
+                fix=fix,
+            ),
+            original,
+            arg_loc,
+            noqa_able=True,
+            endpoint=arg_endpoint,
+            suggestion=suggestion,
+        )
+
+    def find_call_arg(self, original, loc, name, skip, arg_index):
+        """Find the arg_index-th argument of the call of name in the item at loc (after skip other calls of name in it),
+        returning (where it starts, where it ends), without any whitespace or comments around it, or (None, None) if it
+        can't be found."""
+        # (strings and comments are placeholders, so the brackets can just be counted)
+        depth = 0
+        paren_loc = None
+        i = loc
+        while i < len(original):
+            c = original[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return None, None
+            elif (
+                depth == 0
+                and original.startswith(name, i)
+                and (i == 0 or not (original[i - 1].isalnum() or original[i - 1] == "_"))
+            ):
+                after = i + len(name)
+                while after < len(original) and original[after] in " \t":
+                    after += 1
+                if after < len(original) and original[after] == "(":
+                    if skip == 0:
+                        paren_loc = after
+                        break
+                    skip -= 1
+                    i = after
+                    continue
+            i += 1
+        if paren_loc is None:
+            return None, None
+        # (split the arguments at the commas between them)
+        depth = 0
+        arg_start = paren_loc + 1
+        args_found = 0
+        for i in range(paren_loc + 1, len(original)):
+            c = original[i]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}" and depth > 0:
+                depth -= 1
+            elif depth == 0 and c in ",)":
+                if args_found == arg_index:
+                    arg = original[arg_start:i]
+                    start = arg_start + len(arg_padding_start_regex.match(arg).group(0))
+                    end = arg_start + len(arg_padding_end_regex.sub("", arg))
+                    if start >= end:
+                        return None, None
+                    return start, end
+                if c == ")":
+                    return None, None
+                args_found += 1
+                arg_start = i + 1
+        return None, None
+
     def find_pipe_into_call(self, original, loc, name, skip):
         """Find the call of name that's piped into in the pipeline at loc, or composed in the composition at loc
         (skipping the first skip of them), returning (where it starts, where it ends, its source) or (None, None, None)
@@ -6810,6 +7002,13 @@ if TYPE_CHECKING:
         out = tokens.pop(0)
         for i, trailer in enumerate(tokens):
             if isinstance(trailer, str):
+                # (calls of cast, isinstance and issubclass with 'A | B' as their type, below Python 3.10)
+                if (
+                    trailer.startswith("(")
+                    and (out in type_union_call_arg_indices or out.endswith(".cast"))
+                    and self.target_info < (3, 10)
+                ):
+                    self.check_type_union_call(original, loc, out, trailer, tokens[:i])
                 out += trailer
             elif len(trailer) == 1:
                 if trailer[0] == "$[]":

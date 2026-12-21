@@ -3058,6 +3058,8 @@ Additionally, many of Coconut's [operator functions](#operator-functions) will c
 
 _Note: The transformation to `Union` is not done on Python 3.10 as Python 3.10 has native [PEP 604](https://www.python.org/dev/peps/pep-0604) support._
 
+Outside of type annotations, `type` statements, and type parameters, `|` is always Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. Using `A | B` as a type there, as in `cast(A | B, x)` or `isinstance(x, A | B)`, thus needs Python 3.10+ at runtime. On targets below 3.10, use a `type` alias (see below) or `typing.Union[A, B]` instead, or, for `isinstance` and `issubclass`, a tuple of the types, as in `isinstance(x, (A, B))`. Coconut warns about `A | B` as the type in a call of `cast`, `isinstance`, or `issubclass` when compiling for such targets.
+
 Coconut also supports special syntax for annotating variadic arguments with [`typing.Unpack`](https://docs.python.org/3/library/typing.html#typing.Unpack):
 ```coconut
 def f(*args: *<TypeVarTuple>)

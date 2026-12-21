@@ -416,6 +416,16 @@ reserved_compiler_symbols = delimiter_symbols + (
 
 tabideal = 4  # spaces to indent code for displaying
 
+# calls that take a type as their nth positional argument (as in cast(A | B, x) and isinstance(x, A | B)), where a
+#  top-level 'A | B' is warned about when targeting Pythons below 3.10, which can't use '|' between types (Coconut
+#  only compiles it to typing.Union in type annotations, type aliases and type parameters, since elsewhere '|' could
+#  just as well be between, e.g., ints or sets); cast is checked as a bare name or an attribute (as in typing.cast)
+type_union_call_arg_indices = {
+    "cast": 0,
+    "isinstance": 1,
+    "issubclass": 1,
+}
+
 # built-ins that are often piped into by mistake as calls with all but their last argument (as in xs |> map(f), rather
 #  than xs |> map$(f), which raises a TypeError), with how many positional arguments a call of each one needs; piping
 #  into a call of one with fewer than that is warned about (unless the name is assigned or imported in the file)

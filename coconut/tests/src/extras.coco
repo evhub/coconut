@@ -5468,6 +5468,61 @@ def f[T](x):
     ):
         assert not compose_call_warnings(not_composing), not_composing
 
+    # 'A | B' as the type of a call of cast, isinstance, or issubclass when targeting Pythons below 3.10, where '|'
+    #  between types raises a TypeError (outside of type annotations and type aliases, which compile it to typing.Union)
+    def type_union_call_warnings(code, target=None):
+        setup(line_numbers=False, target=target)
+        with collect_warnings() as collected:
+            parse(code)
+        return [warn for warn in collected if "as a type outside of type annotations" in warn.bare_message]
+    isinstance_warnings = type_union_call_warnings("class A\nclass B\nx = isinstance(1, A | B)")
+    assert [warn.bare_message for warn in isinstance_warnings] == [
+        "'A | B' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of 'isinstance' raises a TypeError on the older Pythons that the current target supports; use a tuple of the types instead ('isinstance(..., (A, B))'), or compile with '--target 3.10' (add '# NOQA' to suppress)",
+    ], isinstance_warnings
+    assert isinstance_warnings[0].suggestion == ("A | B", "(A, B)"), isinstance_warnings[0].suggestion
+    assert "\n  x = isinstance(1, A | B)\n                    ^~~~~/" in str(isinstance_warnings[0]), str(isinstance_warnings[0])
+    cast_warnings = type_union_call_warnings("import typing as T\nclass A\nclass B\nx = T.cast(A | B | None, 1)", target="3.9")
+    assert [warn.bare_message for warn in cast_warnings] == [
+        "'A | B | None' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of 'cast' raises a TypeError on the older Pythons that the current target supports; use a type alias ('type Alias = A | B | None', then 'cast(Alias, ...)') or 'typing.Union[A, B, None]' instead, or compile with '--target 3.10' (add '# NOQA' to suppress)",
+    ], cast_warnings
+    assert "\n  x = T.cast(A | B | None, 1)\n             ^~~~~~~~~~~~/" in str(cast_warnings[0]), str(cast_warnings[0])
+    for warned, fix in (
+        ("from typing import cast\nclass A\nclass B\nx = cast(A | B, 1)", "'typing.Union[A, B]'"),
+        ("class A\nclass B\nx = issubclass(int, A | B)", "'issubclass(..., (A, B))'"),
+        ("class A\nclass B\nx = isinstance(1, (A | B))", "'isinstance(..., (A, B))'"),
+        ("class A\nclass B\nclass C\nx = isinstance(1, A | (B | C))", "'isinstance(..., (A, B, C))'"),
+        ("import typing as T\nclass A\nclass B\nx = T.cast(1, 2).cast(A | B, 1)", "'typing.Union[A, B]'"),
+        ("class A\nclass B\nx = isinstance(\n    1,  # one\n    A  # a\n    | B,\n)", "'isinstance(..., (A, B))'"),
+    ):
+        # (for the universal target and any target below 3.10)
+        for target in (None, "2", "3.9"):
+            warned_warnings = type_union_call_warnings(warned, target)
+            assert len(warned_warnings) == 1, (warned, target, warned_warnings)
+            assert fix in warned_warnings[0].bare_message, (warned, target, warned_warnings)
+    for not_warned, target in (
+        # (Python 3.10+ can use '|' between types anywhere)
+        ("class A\nclass B\nx = isinstance(1, A | B)", "3.10"),
+        ("import typing as T\nclass A\nclass B\nx = T.cast(A | B, 1)", "3.13"),
+        # (ordinary uses of '|')
+        ("x = 1 | 2\ny = len(x | 3)", None),
+        ("class A\nclass B\nx = isinstance(A | B, A)", None),
+        ("import typing as T\nclass A\nclass B\nx = T.cast(A, A | B)", None),
+        ("class A\nclass B\nclass C:\n    def isinstance(self, x, t) = t\nx = C().isinstance(1, A | B)", None),
+        # (type annotations and type aliases, which compile '|' to typing.Union)
+        ("class A\nclass B\ndef f(x: A | B) -> A | B = x", None),
+        ("class A\nclass B\nx: A | B = A()", None),
+        ("class A\nclass B\ntype AB = A | B\nx = isinstance(1, (A, B))", None),
+        ("class A\nclass B\nx = isinstance(1, A | B)  # NOQA", None),
+    ):
+        assert not type_union_call_warnings(not_warned, target), (not_warned, target)
+    # (with --strict, an error)
+    setup(line_numbers=False, strict=True)
+    assert_raises(
+        -> parse("class A\nclass B\nx = isinstance(1, A | B)"),
+        CoconutStyleError,
+        err_has="'A | B' as a type outside of type annotations and type aliases needs Python 3.10+",
+    )
+
     setup()
     return True
 

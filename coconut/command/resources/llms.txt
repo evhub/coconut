@@ -482,6 +482,7 @@ def lens(xs: int$[]) -> int = xs |> map$(.bit_length()) |> sum   # int$[] = Iter
 num: (+) &: (*) = 1                                    # &: intersects protocols; (+) supports +
 type IntPairs = (int; int)[]                           # aliases need `type` to use Coconut's type syntax; use one wherever a type is
                                                        #  expected (cast(IntPairs, x)), and IntPairs.__value__ for its typing form at runtime
+                                                       #  (elsewhere, A | B on types needs Python 3.10+: below that, alias it, or use isinstance(x, (A, B)))
 type Mapper[T, U] = (T -> U, T$[]) -> U$[]             # rather than Callable[[Callable[[T], U], Iterable[T]], Iterable[U]]
 to_strs: Mapper[int, str] = (f, xs) => map(f, xs)
 assert to_strs(str, [1, 2]) |> list == ["1", "2"]
