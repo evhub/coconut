@@ -3291,6 +3291,77 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("case def f:\n    case(x if x) = 1\n    case(**kw if kw) = 1\n    case(0) = 1\n    case(x) = x\n", "block").count(".copy()") == 2
     for tail_call in ("def f(x) = getattr(x, 'g')(1)", "def f(x) = type(x)(1)", "def f(x) = str_of(x)", "def f(x) = (list)(x)(1)", "def f(g) = g$(1)(2)", "def f(x) = (lambda: x)()(1)", "def f(x) = (def y => y)(x)", "def f(x) = \"a\".join(x)(1)"):
         assert "_coconut_tail_call" in parse(tail_call, "block"), tail_call
+    # (unless what looks like the built-in from its name might be something else, since something that the function can see has
+    #  that name, wherever it gets defined)
+    with collect_warnings():
+        for shadowing_code in (
+            "def \\len(xs) = xs",
+            "class \\len",
+            "data \\len(x)",
+            "union U:\n    data \\len(x)\n    data B(x)",
+            "[\\len, y] = g()",
+            "for \\len in g(): pass",
+            "with g() as \\len: pass",
+            "try: g()\nexcept KeyError as \\len: print(len)",
+            "import foo as \\len",
+            "from foo import \\len",
+            "from foo import *  # NOQA",
+            "type \\len = int",
+            "if (\\len := g()): pass",
+            "xs = [\\len := y for y in g()]",
+            "print(f'{(\\len := g())}')",
+            "match g():\n    case [\\len]: pass",
+            "def h():\n    global \\len\n    len = g()",
+            "globals()['len'] = g()",
+            "\\\\len = g()",
+        ):
+            for shadowed_code in ("def f(xs) = len(xs)\n" + shadowing_code + "\n", shadowing_code + "\ndef f(xs) = xs |> len\n"):
+                assert "_coconut_tail_call" in parse(shadowed_code, "block"), shadowed_code
+        for shadowed_code in (
+            "def f(\\len, xs) = len(xs)",
+            "def f(\\len):\n    def g(xs) = len(xs)\n    return [g]",
+            "def f():\n    def g(xs) = len(xs)\n    \\len = g\n    return [g]",
+            "case def f:\n    case([\\len], xs) = len(xs)",
+            "fs = [def xs -> len(xs) for \\len in g]",
+            "f = \\len -> def xs -> len(xs)",
+            "f = (\\len, y=(1, 2)) => def xs -> len(xs)",
+            "f = lambda y, \\len: (def xs -> len(xs))",
+            "y = h where:\n    def h(xs) = len(xs)\ndef \\len(x) = [x]",
+            "y = h where:\n    def h(xs) = len(xs)\n    \\len = g",
+            "y = h where:\n    def h(xs) = len(xs)\nfrom foo import *  # NOQA",
+            "def f(x) = locals(x)\ndef \\locals(x) = [x]",
+            "def f(x) = cast(int, x)\ndef cast(t, x) = [x]",
+            "def f(x) = sys.g(x)\nsys = h()",
+            "from foo import cast\ndef f(x) = cast(int, x)",
+        ):
+            assert "_coconut_tail_call" in parse(shadowed_code, "block"), shadowed_code
+        # (but not if nothing that the function can see does)
+        for unshadowed_code in (
+            "class A:\n    def len(self) = 1\n    def f(self, xs) = len(xs)",
+            "data A(len):\n    def f(self, xs) = len(xs)",
+            "def f(xs) = len(xs)\ndef g(\\len) = [len]",
+            "def f(xs) = len(xs)\ng(len=3)\ng.len = 3\nprint((len, max), [len], g(len, 1), {'len': len})",
+            "f = def xs -> len(xs)\nh = map(len, g)",
+            "y = h where:\n    def h(xs) = len(xs)\nz = len(y)",
+            "from \\builtins import \\len\ndef f(xs) = len(xs)",
+            "from typing import *  # NOQA\ndef f(xs) = len(xs)\ndef g(x) = cast(int, x)",
+            "from typing import cast\ndef f(x) = cast(int, x)",
+            "import sys\nfrom foo import *  # NOQA\ndef f() = sys._getframe(1)\ndef g() = locals()\nclass A(B):\n    def h(self) = super().h()",
+        ):
+            assert "_coconut_tail_call" not in parse(unshadowed_code, "block"), unshadowed_code
+        # (and the interpreter's later input knows what its earlier input defined)
+        parse("def f(xs) = xs", "block")
+        assert "_coconut_tail_call" not in parse_with_state("def f(xs) = len(xs)", "block")
+        parse_with_state("def \\len(xs) = xs\nfrom typing import cast", "block")
+        parse_with_state("x = 1", "block")
+        assert "_coconut_tail_call" in parse_with_state("def f(xs) = len(xs)", "block")
+        assert "_coconut_tail_call" not in parse_with_state("def f(xs) = max(xs)", "block")
+        assert "_coconut_tail_call" not in parse_with_state("def f(xs) = cast(int, xs)", "block")
+        parse_with_state("def h():\n    global \\min\n    min = 1", "block")
+        assert "_coconut_tail_call" in parse_with_state("def f(xs) = min(xs)", "block")
+        parse_with_state("from foo import *  # NOQA", "block")
+        assert "_coconut_tail_call" in parse_with_state("def f(xs) = max(xs)", "block")
+        assert "_coconut_tail_call" not in parse("def f(xs) = len(xs)", "block")
     # tail recursion elimination rebinds a function's arguments directly when a tail call just passes all of them by position,
     #  and otherwise (keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError)
     #  binds them the way the function does
@@ -3340,6 +3411,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "g(sum)(val for val in vals)",
         "lambda: num",
         "[lambda: val for val in vals]",
+        # (only strings are known to use up what they join)
+        "g.join(val for val in vals)",
+        "', '.g.join(val for val in vals)",
+        "[list(num for _ in vals) for \\list in g]",
     ):
         assert "continue" not in parse("def f(num, vals):\n    x = " + stores_scope + "\n    return f(num - 1, x)\n", "block"), stores_scope
     for runs_right_away in (
@@ -3358,6 +3433,14 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     ):
         assert "continue" in parse("def f(num, vals):\n    x = " + runs_right_away + "\n    return f(num - 1, x)\n", "block"), runs_right_away
     assert "continue" in parse("def f(num, vals):\n    for val in vals:\n        pass\n    return f(num - 1, vals)\n", "block")
+    # (but only if it's the built-in that uses them up)
+    with collect_warnings():
+        for shadowed_sum_code in (
+            "def f(num, vals):\n    x = sum(num * val for val in vals)\n    return f(num - 1, x)\ndef \\sum(xs) = xs\n",
+            "def f(num, \\sum):\n    x = (num * val for val in g) |> sum\n    return f(num - 1, x)\n",
+            "from foo import *  # NOQA\ndef f(num, vals):\n    x = max((num * val for val in vals), default=0)\n    return f(num - 1, x)\n",
+        ):
+            assert "continue" not in parse(shadowed_sum_code, "block"), shadowed_sum_code
     # 'recursive def' has the compiler refuse to compile a function unless all of its recursion is turned into a loop
     #  (and nothing of it is left in the compiled code)
     def recursive_func(*body_lines) = "recursive def f(n, xs=()):\n" + "".join("    " + line + "\n" for line in body_lines)
@@ -3464,6 +3547,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("g = -> n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a lambda (on line 2) in the same function, where tail calls aren't turned into loop iterations, since the lambda could go on using the variables that the loop gives new values (move the lambda into another function, or make the tail call before it)", 3, "f(n - 1, xs + (g,))"),
         (recursive_func("return f(n - 1, xs + (-> n,)) if n else xs"), all_of_recursion + "this tail call comes after a lambda (on line 2) in the same function", 2, "f(n - 1, xs + (-> n,))"),
         (recursive_func("g = (n for _ in xs)", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a generator expression (on line 2) in the same function", 3, "f(n - 1, xs + (g,))"),
+        (
+            recursive_func("s = xs.join(n for _ in 'ab')", "return f(n - 1, s) if n else xs"),
+            all_of_recursion + "this tail call comes after a generator expression (on line 2) in the same function, where tail calls aren't turned into loop iterations, since the generator expression could go on using the variables that the loop gives new values (use a list comprehension instead, which is run right away, or make the tail call before it)",
+            3,
+            "f(n - 1, s)",
+        ),
         (recursive_func("def g() = n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a nested function (on line 2) in the same function", 3, "f(n - 1, xs + (g,))"),
         (recursive_func("g = def (x) -> x + n", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a nested function (on line 2) in the same function", 3, "f(n - 1, xs + (g,))"),
         ("recursive def n `f` acc = acc if n <= 0 else 1 + ((n - 1) `f` acc)\n", all_of_recursion + not_tail_call, 1, "f"),
@@ -5269,6 +5358,15 @@ def f[T](x):
     assert not called_exc_warnings("from os import *\ntry: pass\nexcept OSError(1): pass\n")
     assert len(called_exc_warnings("def f(\\OSError):\n    try: pass\n    except OSError(1): pass\ntry: pass\nexcept OSError(1): pass\n")) == 1
     assert not called_exc_warnings("def f():\n    try: pass\n    except OSError(1): pass\ndef \\OSError(x) = KeyError\n")
+    assert not called_exc_warnings("\\\\OSError = lambda x: KeyError\ntry: pass\nexcept OSError(1): pass\n")
+    #  (which has to be where the clause can see it, and to something else)
+    for elsewhere_code in (
+        "class A:\n    \\OSError = KeyError\n    def f(self):\n        try: pass\n        except OSError(1): pass\n",
+        "case def f:\n    case(\\OSError) = OSError\ntry: pass\nexcept OSError(1): pass\n",
+        "from \\builtins import \\OSError\ntry: pass\nexcept OSError(1): pass\n",
+        "from typing import *\ntry: pass\nexcept OSError(1): pass\n",
+    ):
+        assert len(called_exc_warnings(elsewhere_code)) == 1, elsewhere_code
 
     # ambiguous operator partials, whose operand binds less tightly than their operator
     def partial_warnings(code) =

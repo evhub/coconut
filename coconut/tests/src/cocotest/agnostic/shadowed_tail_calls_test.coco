@@ -1,0 +1,116 @@
+"""Tests that functions with the same names as built-ins, which are defined here, get the same tail call optimization and tail
+recursion elimination as functions with any other name, rather than being taken for the built-ins."""
+
+import sys
+
+# (everything here is much deeper than Python's default recursion limit of 1000)
+DEPTH = 10000
+
+
+# mutual recursion through functions with the names of built-ins (which are only defined after they're used), of a function that
+#  is never tail call optimized if it's typing's, and of a module that the functions of never are
+
+def is_even(n) = True if n == 0 else any(n - 1)
+def \any(n) = False if n == 0 else is_even(n - 1)
+
+def cast_down(n) = "done" if n == 0 else cast(cast_down, n)
+def cast(func, n) = func(n - 1)
+
+def piped_down(n) = "done" if n == 0 else n - 1 |> abs
+def \abs(n) = piped_down(n)
+
+def param_down(\max, n) = "done" if n == 0 else max(max, n - 1)
+
+case def case_down:
+    case([\all], 0) = "done"
+    case([\all], n) = all([all], n - 1)
+
+class Traceback:
+    def __init__(self, n):
+        self.n = n
+    def go_down(self, traceback):
+        if self.n == 0:
+            return "done"
+        self.n -= 1
+        return traceback.go_down(traceback)
+
+def local_down(n):
+    def \min(n) = "done" if n == 0 else go(n - 1)
+    go = min
+    return min(n)
+
+def global_down(n) = "done" if n == 0 else len(n - 1)
+def set_global():
+    global \len
+    \len = global_down
+
+def lambda_down(n) = (\sorted => def n -> sorted(n - 1) if n else "done")(lambda_down)(n)
+
+def where_down(n) = result where:
+    def step(m) = "done" if m == 0 else sorted(m - 1)
+    def \sorted(m) = step(m)
+    result = step(n)
+
+
+# functions that keep the generator expressions that they're given, to use them after the function that made them is done with
+#  the variables that they use
+
+def \sum(xs) = xs
+
+def sum_loop(n, acc) =
+    acc if n == 0 else sum_loop(n - 1, acc + [sum(n for _ in [None])])
+
+def piped_sum_loop(n, acc) =
+    acc if n == 0 else piped_sum_loop(n - 1, acc + [(n for _ in [None]) |> sum])
+
+def param_loop(\tuple, n, acc) =
+    acc if n == 0 else param_loop(tuple, n - 1, acc + [tuple(n for _ in [None])])
+
+def comp_loop(n, acc) =
+    acc if n == 0 else comp_loop(n - 1, acc + [list(n for _ in [None]) for \list in [iter]])
+
+class Joiner:
+    def __init__(self):
+        self.joined = []
+    def join(self, xs):
+        self.joined.append(xs)
+        return self
+
+def join_loop(n, joiner) =
+    joiner if n == 0 else join_loop(n - 1, joiner.join(n for _ in [None]))
+
+
+# actual built-ins are left alone
+
+def builtin_len_of(xs) = str(xs)
+def caller_frame() = sys._getframe(1)
+def frozenset_loop(n, acc) =
+    acc if n == 0 else frozenset_loop(n - 1, acc + [frozenset(n for _ in [None])])
+
+
+def shadowed_tail_calls_test(using_tco: bool) -> bool:
+    """Run the tests, where using_tco is whether they were compiled with tail call optimization."""
+    if using_tco:
+        assert is_even(DEPTH) is True
+        assert is_even(DEPTH + 1) is False
+        assert cast_down(DEPTH) == "done"
+        assert piped_down(DEPTH) == "done"
+        assert param_down(param_down, DEPTH) == "done"
+        assert case_down([case_down], DEPTH) == "done"
+        traceback = Traceback(DEPTH)
+        assert traceback.go_down(traceback) == "done"
+        assert local_down(DEPTH) == "done"
+        set_global()
+        assert global_down(DEPTH) == "done"
+        assert lambda_down(DEPTH) == "done"
+        assert where_down(DEPTH) == "done"
+
+    for loop in (sum_loop, piped_sum_loop, param_loop$(iter), comp_loop):
+        assert [[x for x in gen] for gen in loop(3, [])] == [[3], [2], [1]], loop
+    assert [[x for x in gen] for gen in join_loop(3, Joiner()).joined] == [[3], [2], [1]]
+
+    assert not hasattr(builtin_len_of, "_coconut_tco_func") and builtin_len_of(1) == "1"
+    assert caller_frame().f_code.co_name == "shadowed_tail_calls_test"
+    assert frozenset_loop(3, []) == [frozenset([3]), frozenset([2]), frozenset([1])]
+    assert frozenset_loop(DEPTH, [])[-1] == frozenset([1])
+    return True

@@ -729,22 +729,42 @@ super_names = (
     "__class__",
 )
 
-# regexes that commonly refer to functions that can't be TCOd
-untcoable_funcs = (
-    r"locals",
-    r"globals",
-    r"(py_)?super",
-    r"cast",
-    r"exc_info",
-    r"sys\.[a-zA-Z0-9_.]+",
-    r"traceback\.[a-zA-Z0-9_.]+",
-    r"typing\.[a-zA-Z0-9_.]+",
+# functions that shouldn't be TCOd, since they look at the frame that they're called from, or since type checkers give calls
+#  of them special treatment: built-ins, what has to be imported to get a function, and the modules that they're all in (each
+#  of which only applies where the name is known to be that; see Compiler.known_import_targets)
+untcoable_builtins = (
+    "locals",
+    "globals",
+    "super",
+    "py_super",
+)
+untcoable_imports = {
+    "cast": ("typing.cast", "typing_extensions.cast"),
+    "exc_info": ("sys.exc_info",),
+}
+untcoable_modules = (
+    "sys",
+    "traceback",
+    "typing",
+)
+
+# regexes for the header functions that shouldn't be TCOd
+untcoable_header_funcs = (
     # x matches <pattern> just calls a match function, which doesn't need tco
     r"_coconut_matches(_builder)?_[0-9]+",
 )
 
+# regexes for all of the above
+untcoable_funcs = (
+    untcoable_builtins
+    + tuple(sorted(untcoable_imports))
+    + tuple(module + r"\.[a-zA-Z0-9_.]+" for module in untcoable_modules)
+    + untcoable_header_funcs
+)
+
 # calls of these built-ins with a generator expression use it up before they return, so the generator expression
-#  can't go on to use its function's variables after tail recursion elimination has given them new values
+#  can't go on to use its function's variables after tail recursion elimination has given them new values (which is only
+#  relied on where the name is known to be the built-in; see Compiler.known_import_targets)
 gen_expr_consuming_builtins = (
     "all",
     "any",
@@ -762,7 +782,8 @@ gen_expr_consuming_builtins = (
 )
 
 # tail calls to these built-ins aren't tail call optimized, since they never return a tail call themselves, so it would
-#  only slow them down (calls of what they return, as in 'return getattr(self, name)(node)', still are)
+#  only slow them down (calls of what they return, as in 'return getattr(self, name)(node)', still are, and so are calls
+#  of anything that might not be the built-in, such as the user's own 'any'; see Compiler.known_import_targets)
 tco_unneeded_builtins = (
     "abs",
     "all",
@@ -900,6 +921,26 @@ tco_unneeded_header_funcs = (
 )
 
 tco_unneeded_funcs = tco_unneeded_builtins + tco_unneeded_header_funcs
+
+# all the functions that user code could define its own version of that tail calls to aren't tail call optimized
+shadowable_no_tco_funcs = frozenset(tco_unneeded_builtins + untcoable_builtins + tuple(untcoable_imports))
+
+# modules that what's imported from under the name of a built-in is that built-in, or, for the ones in itertools, does the
+#  same thing in the same way
+modules_of_builtins = (
+    "builtins",
+    "__builtin__",
+    "functools",
+    "itertools",
+    "coconut.__coconut__",
+    "__coconut__",
+)
+
+# the modules that a star import is known not to replace any built-ins from, and what it gets of what's in untcoable_imports
+star_importable_modules = {
+    "typing": ("cast",),
+    "typing_extensions": ("cast",),
+}
 
 new_to_old_stdlib = {
     # new_name: (old_name, before_version_info)

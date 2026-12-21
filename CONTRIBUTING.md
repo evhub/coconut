@@ -138,6 +138,7 @@ The suite is also type checked, with Pyright by `make test` and with MyPy by `ma
   - `main.coco`: the entry point. `run_main` decides which sub-suites run on which Python version.
   - Feature-specific files:
     - `shadowed_builtins_test.coco` shadows every builtin and Coconut built-in with an object that fails when used, so it catches compiled code that looks one up by name rather than through `_coconut`.
+    - `shadowed_tail_calls_test.coco` defines its own functions with the names of built-ins, to test that tail call optimization and tail recursion elimination don't take them for the built-ins.
     - `thread_safety_test.coco` has many threads use the same built-in objects at once. It really runs them in parallel on free-threaded Python, and it doesn't run on WebAssembly.
     - `matches_test.coco`, `except_guard_test.coco`, `frozendict_test.coco`, `sentinel_test.coco`, and `lazy_type_alias_test.coco`.
 - `cocotest/target_<N>/` (`target_2`, `target_3`, `target_35`, `target_36`, `target_38`, `target_311`, `target_314`) is compiled with `--target <N>` and only run on Python versions that support it. Use these folders for syntax that needs a specific target.
