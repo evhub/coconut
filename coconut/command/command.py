@@ -181,6 +181,7 @@ class Command(object):
     executor = None  # runs --jobs
     exit_code = 0  # exit status to return
     errmsg = None  # error message to display
+    stop_watching = None  # stops --watch, while it's running
 
     display = False  # corresponds to --display flag
     jobs = 0  # corresponds to --jobs flag
@@ -271,9 +272,17 @@ class Command(object):
     def run_with_stack_size(self, func, *args, **kwargs):
         """Execute func with the correct stack size."""
         if self.stack_size:
-            return run_with_stack_size(self.stack_size, func, *args, **kwargs)
+            return run_with_stack_size(self.stack_size, func, args, kwargs, on_interrupt=self.pass_on_interrupt)
         else:
             return func(*args, **kwargs)
+
+    def pass_on_interrupt(self):
+        """Pass on a KeyboardInterrupt that the main thread got while running with --stack-size, if what's running in
+        the other thread can take it (only --watch can). Returns whether it was passed on."""
+        if self.stop_watching is None:
+            return False
+        self.stop_watching()
+        return True
 
     @property
     def comp(self):
@@ -1788,11 +1797,10 @@ class Command(object):
         """Watch a source and recompile on change."""
         from coconut.command.watch import Observer, RecompilationWatcher
 
-        for kwargs in all_compile_path_kwargs:
-            logger.show()
-            logger.show_tabulated("Watching", showpath(kwargs["source"]), "(press Ctrl-C to end)...")
-
         interrupted = [False]  # in list to allow modification
+
+        def stop_watching():
+            interrupted[0] = True
 
         def recompile(path, callback, **kwargs):
             def error_callback(err):
@@ -1833,17 +1841,28 @@ class Command(object):
             watchers.append(watcher)
 
         with self.running_jobs():
-            observer.start()
+            # (with --stack-size, this runs in a thread that doesn't get KeyboardInterrupts, so the main thread passes them
+            #  on by calling this)
+            self.stop_watching = stop_watching
             try:
-                while not interrupted[0]:
-                    time.sleep(watch_interval)
-            except KeyboardInterrupt:
-                interrupted[0] = True
+                observer.start()
+                try:
+                    # (only say that the sources are being watched once they are, so that changes made after this is
+                    #  shown get seen)
+                    for kwargs in all_compile_path_kwargs:
+                        logger.show()
+                        logger.show_tabulated("Watching", showpath(kwargs["source"]), "(press Ctrl-C to end)...")
+                    while not interrupted[0]:
+                        time.sleep(watch_interval)
+                except KeyboardInterrupt:
+                    interrupted[0] = True
+                finally:
+                    if interrupted[0]:
+                        logger.show_sig("Got KeyboardInterrupt; stopping watcher.")
+                    observer.stop()
+                    observer.join()
             finally:
-                if interrupted[0]:
-                    logger.show_sig("Got KeyboardInterrupt; stopping watcher.")
-                observer.stop()
-                observer.join()
+                self.stop_watching = None
 
     def site_install(self):
         """Add Coconut's pth file to site-packages."""

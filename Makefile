@@ -279,16 +279,14 @@ test-no-wrap: clean
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py
 
-# same as test-univ but watches tests before running them
+# tests --watch by running TestShell.test_watch, which watches a small temporary tree, changes and adds files in it, and
+#  checks that they get recompiled (make test-all runs it too)
 .PHONY: test-watch
-test-watch: export COCONUT_USE_COLOR=TRUE
-test-watch: clean
-	python ./coconut/tests --strict --keep-lines --force
-	make just-watch
-	python ./coconut/tests/dest/runner.py
-	python ./coconut/tests/dest/extras.py
+test-watch:
+	pytest --strict-markers -s ./coconut/tests/main_test.py -k test_watch
 
-# just watches tests
+# just watches tests, until you press Ctrl-C (it compiles with --strict, so it leaves coconut/tests/dest/cocotest with the
+#  --strict header, which non_strict_test fails with until the tests are compiled again)
 .PHONY: just-watch
 just-watch: export COCONUT_USE_COLOR=TRUE
 just-watch:

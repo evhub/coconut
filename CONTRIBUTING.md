@@ -178,7 +178,7 @@ Most targets first run `make clean`, then compile the test sources with `python 
 | `make test-any-of` | `make test-univ` with `COCONUT_ADAPTIVE_ANY_OF=TRUE` and `COCONUT_REVERSE_ANY_OF=TRUE`, which reverses the alternatives in every `any_of` grammar element (their order shouldn't matter). |
 | `make test-univ-debug` | `make test-univ` with `COCONUT_TEST_DEBUG_PYTHON=TRUE`, which compiles under `python -X dev`. |
 | `make test-verbose` | `make test-univ` with `--verbose`. Variants: `-cache` (reuses the incremental cache), `-no-cache`, `-sync` (`--jobs 0`), and `test-mypy-verbose`. |
-| `make test-watch` | Compiles, then runs `make just-watch` (`--watch` on `cocotest/agnostic`, which blocks until you press Ctrl-C), then runs the tests. |
+| `make test-watch` | Runs only `TestShell.test_watch` (which `make test-all` also runs): it starts `coconut --watch` on a small temporary tree, edits a file in place, saves one by renaming a temporary file over it, adds a new one, waits for each to be recompiled, and then stops the watcher with SIGINT, as Ctrl-C would. To try `--watch` by hand, `make just-watch` watches `cocotest/agnostic` until you press Ctrl-C. It compiles with `--strict`, so `non_strict_test` fails until you compile the tests again. |
 | `make test-mini` | Only compiles `cocotest/agnostic` with `coconut` and runs nothing. The fastest check that the compiler can handle the suite. Variants: `-verbose`, `-cache` (doesn't save to the cache), `-sync` (`--jobs 0 --fail-fast`), `-debug` (`python -X dev`, `--jobs 0`), and `-debug-purepy`. |
 | `make debug-test-crash` | Runs the already-compiled `runner.py` under `python -X dev`. |
 
@@ -234,13 +234,13 @@ These are the conditions that decide which tests run, with the flag definitions 
 | `NUMPY`: CPython 2.7 or 3.4+ | The numpy tests in `extras.coco`, plus pandas (3.6+) and xarray (3.10+) | CPython | CPython |
 | `CPYTHON` or `PYPY` | cPyparsing is only installed on CPython, so PyPy uses pure-Python `pyparsing` and never uses incremental parsing or the parse cache. PyPy also compiles with `--jobs 0` and takes different branches in the `.coco` tests. | PyPy 2 and 3 | Yes |
 | Free-threaded Python with the GIL disabled | `thread_safety_test.coco` runs everywhere, but only runs its threads truly in parallel here. CI also checks that importing the compiler (and so cPyparsing) doesn't turn the GIL back on. | A free-threaded build, e.g. `python3.14t` | Yes: the free-threaded job runs `make test-univ` on 3.14t |
-| `WINDOWS` | Turns off `COCONUT_TEST_ALL` (by default), `MYPY`, `test_xontrib`, `test_jupyter_console`, and `test_import_hook_preserves_stdin` | Windows | **No**: `.appveyor.yml` still exists, but AppVeyor hasn't run a build since March 2024 |
+| `WINDOWS` | Turns off `COCONUT_TEST_ALL` (by default), `MYPY`, `test_xontrib`, `test_jupyter_console`, `test_import_hook_preserves_stdin`, and `test_watch` | Windows | **No**: `.appveyor.yml` still exists, but AppVeyor hasn't run a build since March 2024 |
 | `coverage` installed with its C tracer (`coverage.tracer.CTracer` importable, which needs CPython) | `test_coverage_plugin` (`coverage.py` only supports plugins with its C tracer) | `.[tests]` on CPython 3.11+ | CPython 3.11 to 3.15 |
 | `markdown_it` importable | The interactive tutorial part of `test_tutorial` (otherwise silently skipped) | `pip install markdown-it-py` (included in `.[docs]` and `.[dev]`) | **No**: `.[tests]` doesn't include it |
 | Running from a source checkout | `test_tutorial` needs `HELP.md`. `lsp_test.py`'s plugin and docs checks need `.claude-plugin/` and `DOCS.md`. | A git checkout | Yes |
 | `COCONUT_TEST_VERBOSE` or `COCONUT_TEST_TRACE` | `test_verbose` (`--verbose`) or `test_trace` (`--trace`) | Set the variable to `TRUE` | **No** |
 | `--test-easter-eggs` | `easter_egg_test` in `main.coco` | `make test-easter-eggs` | **No** |
-| Makefile-only compiler settings | The full suite with `--check-untyped-defs`, `--minify`, or `--watch`, or with pure-Python pyparsing (`test-mypy-all`'s `--check-untyped-defs` also checks the suite's own untyped test code, which isn't written to pass it, so it's expected to report errors there; it's for catching type errors in Coconut's generated code) | `make test-mypy-all`, `test-minify`, `test-watch`, `test-purepy` | **No**, except that PyPy jobs use pure-Python pyparsing |
+| Makefile-only compiler settings | The full suite with `--check-untyped-defs` or `--minify`, or with pure-Python pyparsing (`test-mypy-all`'s `--check-untyped-defs` also checks the suite's own untyped test code, which isn't written to pass it, so it's expected to report errors there; it's for catching type errors in Coconut's generated code) | `make test-mypy-all`, `test-minify`, `test-purepy` | **No**, except that PyPy jobs use pure-Python pyparsing |
 | `test_computation_graph_pickling` in `constants.py` | Checks that every computation graph action can be pickled, for every handler the suite exercises | Temporarily set it to `True` and run `make test`. `constants_test.py` fails until you set it back. | **No** |
 
 The `.coco` tests also branch on `sys.version_info`, PyPy, and the platform internally, so every extra interpreter tests more code paths. External projects come from GitHub: `test_prelude` and `test_imp_issue` run everywhere `TestExternal` does (except that `test_prelude` doesn't run on PyPy 3), and `test_pyprover` and `test_bbopt` run on the versions in the table above.
@@ -285,8 +285,7 @@ CI covers every Python version on Linux, so passing CI covers everything above e
 2. `make test-mypy`, `make test-easter-eggs`, `make test-purepy`, `make test-minify`, and `make test-no-wrap`.
 3. `pytest --strict-markers -s "coconut/tests/main_test.py::TestShell::test_tutorial"` with `markdown-it-py` installed.
 4. Set `test_computation_graph_pickling = True` in `coconut/constants.py`, run `make test`, and set it back.
-5. Check that `coconut --watch` recompiles files when they change (`make test-watch`).
-6. On Windows, if your change could behave differently there, since CI doesn't cover it.
+5. On Windows, if your change could behave differently there, since CI doesn't cover it.
 
 ### What CI Covers
 

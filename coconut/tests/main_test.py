@@ -4227,6 +4227,96 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(pkg_dir)
 
+    if not WINDOWS:
+        def test_watch(self):
+            import signal
+            import subprocess
+            import time
+            # (generous, since just starting the compiler can take a while on PyPy)
+            timeout = 300  # seconds
+            poll_interval = .1  # seconds
+
+            watch_dir = tempfile.mkdtemp()
+            src_dir = os.path.join(watch_dir, "src")
+            dest_dir = os.path.join(watch_dir, "dest")
+            main_coco = os.path.join(src_dir, "watched.coco")
+            main_py = os.path.join(dest_dir, "watched.py")
+            sub_py = os.path.join(dest_dir, "sub", "watched_sub.py")
+            new_coco = os.path.join(src_dir, "sub", "watched_new.coco")
+            new_py = os.path.join(dest_dir, "sub", "watched_new.py")
+            log_path = os.path.join(watch_dir, "watch.log")
+
+            def write(path, version):
+                with univ_open(path, "w") as opened:
+                    opened.write('print("' + version + '" |> .upper())\n')
+
+            def compiled(path, version):
+                if not os.path.isfile(path):
+                    return False
+                with univ_open(path, "r") as opened:
+                    return version in opened.read()
+
+            def read_log():
+                with univ_open(log_path, "r") as opened:
+                    return opened.read()
+
+            def wait_for(desc, condition):
+                stop_time = time.time() + timeout
+                while not condition():
+                    if proc.poll() is not None:
+                        raise AssertionError("coconut --watch exited with " + str(proc.returncode) + " while waiting for " + desc + ":\n" + read_log())
+                    if time.time() > stop_time:
+                        raise AssertionError("timed out waiting for " + desc + ":\n" + read_log())
+                    time.sleep(poll_interval)
+
+            proc = None
+            log_file = None
+            try:
+                os.makedirs(os.path.join(src_dir, "sub"))
+                write(main_coco, "first")
+                write(os.path.join(src_dir, "sub", "watched_sub.coco"), "sub")
+                cmd = get_coconut_cmd([src_dir, dest_dir, "--watch"])
+                print("\n>", " ".join(cmd))
+                log_file = open(log_path, "w")
+                # (in a session of its own so that it and everything it starts can all be killed if anything goes wrong)
+                new_session_kwargs = dict(preexec_fn=os.setsid) if PY2 else dict(start_new_session=True)
+                with using_env_vars({"COCONUT_USE_COLOR": "FALSE"}):
+                    proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, **new_session_kwargs)
+
+                wait_for("the initial compile", lambda: "Watching" in read_log() and compiled(main_py, "first") and compiled(sub_py, "sub"))
+
+                write(main_coco, "second")
+                wait_for("an edited file to be recompiled", lambda: compiled(main_py, "second"))
+
+                # (as editors that save by writing a temporary file and renaming it to the file's name do)
+                write(main_coco + ".tmp", "third")
+                os.rename(main_coco + ".tmp", main_coco)
+                wait_for("a file saved by renaming to be recompiled", lambda: compiled(main_py, "third"))
+
+                write(new_coco, "new")
+                wait_for("a new file to be compiled", lambda: compiled(new_py, "new"))
+
+                # (as Ctrl-C does)
+                proc.send_signal(signal.SIGINT)
+                stop_time = time.time() + timeout
+                while proc.poll() is None:
+                    assert time.time() < stop_time, "coconut --watch didn't stop on SIGINT:\n" + read_log()
+                    time.sleep(poll_interval)
+                watch_log = read_log()
+                assert proc.returncode == 0, "coconut --watch exited with " + str(proc.returncode) + ":\n" + watch_log
+                assert "stopping watcher" in watch_log, watch_log
+                assert "Traceback" not in watch_log, watch_log
+
+                call_python([main_py], assert_output="THIRD", convert_to_import=False)
+                call_python([new_py], assert_output="NEW", convert_to_import=False)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                if log_file is not None:
+                    log_file.close()
+                shutil.rmtree(watch_dir)
+
     def test_type_checker_arg_conflicts(self):
         src_dir = tempfile.mkdtemp()
         try:

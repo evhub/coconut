@@ -57,6 +57,15 @@ class RecompilationWatcher(FileSystemEventHandler):
         """Handle a file modified event."""
         self.handle(event.src_path)
 
+    def on_created(self, event):
+        """Handle a file created event."""
+        self.handle(event.src_path)
+
+    def on_moved(self, event):
+        """Handle a file moved event (as when an editor saves a file by writing a temporary file and then renaming it
+        to the file's name, or when a file is renamed to have a source file extension)."""
+        self.handle(event.dest_path)
+
     def handle(self, path):
         """Handle a potential recompilation event for the given path."""
         if path in self.saw:

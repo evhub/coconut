@@ -1135,6 +1135,7 @@ installed_stub_dir = os.path.join(coconut_home, ".coconut_stubs")
 pyright_config_file = os.path.join(coconut_home, ".coconut_pyrightconfig.json")
 
 watch_interval = .1  # seconds
+thread_join_interval = .1  # seconds
 
 info_tabulation = 18  # offset for tabulated info messages
 

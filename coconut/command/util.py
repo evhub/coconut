@@ -95,6 +95,7 @@ from coconut.constants import (
     must_use_specific_target_builtins,
     kilobyte,
     min_stack_size_kbs,
+    thread_join_interval,
     coconut_base_run_args,
     high_proc_prio,
     call_timeout,
@@ -724,18 +725,45 @@ def invert_mypy_arg(arg):
         return None
 
 
-def run_with_stack_size(stack_kbs, func, *args, **kwargs):
-    """Run the given function with a stack of the given size in KBs."""
+def join_thread(thread):
+    """Wait for the given thread to finish while still letting KeyboardInterrupts through (which a join with no timeout
+    blocks on Python 2)."""
+    while thread.is_alive():
+        thread.join(thread_join_interval)
+
+
+def run_with_stack_size(stack_kbs, func, args=(), kwargs=None, on_interrupt=None):
+    """Run func(*args, **kwargs) with a stack of the given size in KBs. Since func then runs in a thread other than the
+    main thread, which is the only one that gets KeyboardInterrupts, on a KeyboardInterrupt this calls on_interrupt(),
+    which should return whether it passed it on to func (if it didn't, this stops waiting for func and raises it)."""
     if stack_kbs < min_stack_size_kbs:
         raise CoconutException("--stack-size must be at least " + str(min_stack_size_kbs) + " KB")
+    if kwargs is None:
+        kwargs = {}
     old_stack_size = threading.stack_size(stack_kbs * kilobyte)
     out = []
-    thread = threading.Thread(target=lambda *args, **kwargs: out.append(func(*args, **kwargs)), args=args, kwargs=kwargs)
+
+    def run_func():
+        try:
+            out.append((True, func(*args, **kwargs)))
+        except BaseException as err:
+            out.append((False, err))
+    thread = threading.Thread(target=run_func)
+    # (so that the thread doesn't keep the process running if we stop waiting for it below)
+    thread.daemon = True
     thread.start()
-    thread.join()
+    try:
+        join_thread(thread)
+    except KeyboardInterrupt:
+        if on_interrupt is None or not on_interrupt():
+            raise
+        join_thread(thread)
     logger.log("Stack size used:", old_stack_size, "->", stack_kbs * kilobyte)
     internal_assert(len(out) == 1, "invalid threading results", out)
-    return out[0]
+    returned, result = out[0]
+    if not returned:
+        raise result
+    return result
 
 
 def stdin_is_tty():
