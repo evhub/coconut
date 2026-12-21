@@ -1039,6 +1039,20 @@ def all_matches(grammar, text, inner=None, eval_parse_tree=True):
             yield tokens, start, stop
 
 
+def first_match(grammar, text, inner=None, eval_parse_tree=True):
+    """Get the (tokens, start, stop) of the first match for grammar in text, or (None, None, None) if there isn't one."""
+    matches = all_matches(grammar, text, inner, eval_parse_tree)
+    # (without being closed, all_matches would stay in its parsing_context until it's garbage collected, which on PyPy
+    #  can be in the middle of some later parse, whose packrat cache would then be replaced with the one from before this,
+    #  so that its errors wouldn't see how far it had gotten)
+    try:
+        for tokens, start, stop in matches:
+            return tokens, start, stop
+        return None, None, None
+    finally:
+        matches.close()
+
+
 def cached_parse(
     computation_graph_cache,
     grammar,
@@ -1054,9 +1068,7 @@ def cached_parse(
         eval_parse_tree = False
     if not CPYPARSING:  # caching is only supported on cPyparsing
         if scan_string:
-            for tokens, start, stop in all_matches(grammar, text, inner, eval_parse_tree):
-                return tokens, start, stop
-            return None, None, None
+            return first_match(grammar, text, inner, eval_parse_tree)
         else:
             return parse(grammar, text, inner)
 
@@ -1103,10 +1115,7 @@ def cached_parse(
             parse_inner = False if eval_in_parse_context else inner
             try:
                 if scan_string:
-                    for tokens, start, stop in all_matches(grammar, text, parse_inner, eval_parse_tree=False):
-                        break
-                    else:  # no break
-                        tokens = start = stop = None
+                    tokens, start, stop = first_match(grammar, text, parse_inner, eval_parse_tree=False)
                 else:
                     stop, tokens = parse(grammar, text, parse_inner, eval_parse_tree=False, returnLoc=True)
                 if not include_tokens:
@@ -1175,9 +1184,8 @@ def cached_does_parse(cache, grammar, text, inner=None, **kwargs):
 
 def parse_where(grammar, text, inner=None):
     """Determine where the first parse is."""
-    for tokens, start, stop in all_matches(grammar, text, inner, eval_parse_tree=False):
-        return start, stop
-    return None, None
+    tokens, start, stop = first_match(grammar, text, inner, eval_parse_tree=False)
+    return start, stop
 
 
 def cached_parse_where(cache, grammar, text, inner=None, **kwargs):

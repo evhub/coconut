@@ -270,6 +270,8 @@ dest                destination directory for compiled files (defaults to
 --profile             collect and print timing info (only available in coconut-develop)
 ```
 
+In the interpreter, Tab completes the name before the cursor: a variable you've defined, a built-in, a keyword, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
+
 #### Coconut Scripts
 
 To run a Coconut file as a script, Coconut provides the command
@@ -2237,6 +2239,18 @@ Since a `data` type is a tuple of its fields, the methods it gets from `tuple` a
 - **Hashing.** A `data` type that defines `__eq__` but not `__hash__` still hashes its fields, which breaks sets and dicts whenever instances that are equal have different fields, so it warns; define a `__hash__` that goes with `__eq__` (or set `__hash__ = None` to make it unhashable).
 
 For a [`union`](#union), the same goes for the methods that its `with:` block defines.
+
+To keep them small and immutable, `data` types don't have a `__dict__`, so [`functools.cached_property`](https://docs.python.org/3/library/functools.html#functools.cached_property), which stores its result there, raises a `TypeError` when it's used on one. Coconut warns (or, with `--strict`, raises an error) about methods decorated with `cached_property` in the body of a `data` type or the `with:` block of a `union`, unless it inherits from something that might have a `__dict__`. To use `cached_property`, inherit from an ordinary class:
+```coconut
+import functools
+
+class Cached
+
+data Report(rows) from Cached:
+    @functools.cached_property
+    def total(self) = sum(self.rows)
+```
+The catch is that new attributes can then be assigned on a `Report` (such as `report.note = "draft"`), though its fields still can't be.
 
 ##### Rationale
 

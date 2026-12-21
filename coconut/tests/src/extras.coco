@@ -783,6 +783,24 @@ duplicate data field 'x' (line 1)
         ("case def f:\n    case(0) => 1", "use '=' instead of '=>' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(0) -> 1\n    case(n) = n", "use '=' instead of '->' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
         ("case def f:\n    case(0) -> int = 1", "a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def') (line 2)"),
+        # (a guard goes inside the parentheses of the patterns, rather than after them)
+        ("case def f:\n    case(a,\n        b) if a > b = 1", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 3)"),
+        ("case def f:\n    case(n if n > 0) if n < 5 = n", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 2)"),
+        ("def f(n) if", "a guard ('if <cond>') goes inside the parentheses, after the last argument (line 1)"),
+        # (the cases of a 'case def' that aren't written as cases, and what else can't be in its block or its header)
+        ("case def f:\n    case(0) == 1", "use '=' instead of '==' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)"),
+        ("case def f:\n    case(n) -> int:\n        return n", "a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def') (line 2)"),
+        ("case def f:\n    case 'a' = 1", "the patterns of a 'case def' case go in parentheses (as in 'case(...) = ...') (line 2)"),
+        ("case def f:\n    case(0) = 1\n    else = 2", "use 'case(*_) =' instead of 'else =' (a 'case def' can only contain cases, and '*_' matches any arguments) (line 3)"),
+        ("case def f:\n    case(0): return 1\n    default: return 2", "use 'case(*_):' instead of 'default:' (a 'case def' can only contain cases, and '*_' matches any arguments) (line 3)"),
+        ("y = match x:\n    case 0 = 1\n    else = 2", "use 'case _ =' instead of 'else =' (a match expression can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
+        ("case def f:\n    x = 1\n    case(0) = x", "a 'case def' can only contain cases ('case(...) = ...') and type signatures ('type(...) -> <type>'), after its docstring (line 2)"),
+        ("case def f:\n    case(0) = 1\n    return 2", "a 'case def' can only contain cases ('case(...) = ...') and type signatures ('type(...) -> <type>'), after its docstring (line 3)"),
+        ("case def f:\n    type(x: int):\n    case(0) = 1", "expected '->' and a return type after the parameters (a type signature in a 'case def' is written as 'type(...) -> <type>' on its own line) (line 2)"),
+        ("case def f:\n    type(x: int) -> int = x", "a type signature in a 'case def' is written as 'type(...) -> <type>' on its own line, with the function's cases after it (line 2)"),
+        ("case def f(x: int) -> int:\n    case(0) = 1", "a 'case def' has no parameters after its name, since each of its cases has its own (use 'case def f:' followed by 'case(...) = ...' lines) (line 1)"),
+        ("case def f(0) = 1", "a 'case def' is written as 'case def f:' followed by a block of 'case(...) = ...' lines (or use 'match def f(...)' for a function with only one case)"),
+        ("case def f: case(0) = 1", "the cases of a 'case def' go in an indented block after 'case def f:'"),
         # (a guard goes after the last argument, since it applies to the whole case, rather than next to the argument it's about)
         ("case def f:\n    case(n if n < 0, io) = n\n    case(n, io) = io", "a guard ('if <cond>') applies to the whole case, so it goes after the last argument (as in 'case(n, io if n < 0)') (line 2)"),
         ("case def f:\n    case(n if n < 0, io if io) = n", "a guard ('if <cond>') applies to the whole case, so it goes after the last argument (line 2)"),
@@ -1212,6 +1230,24 @@ duplicate data field 'x' (line 1)
         ("addpattern def f(n if n < 0, io, ) = n", "(as in 'addpattern def f(n, io if n < 0)')", ("(n if n < 0, io, )", "(n, io if n < 0)")),
         ("f = def (n if n < 0, io) => n", "(as in 'def (n, io if n < 0)')", ("(n if n < 0, io)", "(n, io if n < 0)")),
         ("case def f:\n    case(n if n < 0, ) = n", "(as in 'case(n if n < 0)')", ("(n if n < 0, )", "(n if n < 0)")),
+        #  (and guards after the parentheses)
+        ("case def f:\n    case(n) if n == 3 = 1\n    case(n) = n", "goes inside the parentheses, after the last argument (as in 'case(n if n == 3)')", ("(n) if n == 3", "(n if n == 3)")),
+        ("case def f:\n    case(n, ) when n in (1, 2):\n        return 1", "(as in 'case(n if n in (1, 2))')", ("(n, ) when n in (1, 2)", "(n if n in (1, 2))")),
+        ("addpattern def f(n) if n < 0: return n", "(as in 'addpattern def f(n if n < 0)')", ("(n) if n < 0", "(n if n < 0)")),
+        ("f = def (n) if n < 0 => n", "(as in 'def (n if n < 0)')", ("(n) if n < 0", "(n if n < 0)")),
+        ("match data Pos(x) if x > 0", "goes inside the parentheses, after the last field (as in 'match data Pos(x if x > 0)')", ("(x) if x > 0", "(x if x > 0)")),
+        ("match def f(n when n > 0) = n", "use 'if' instead of 'when' for a guard (as in 'match def f(n if n > 0)')", ("when", "if")),
+        #  (and the cases of a 'case def' that aren't written as cases)
+        ("case def f:\n    match(0) = 1", "expected 'case' rather than 'match' (the cases of a 'case def' look like 'case(...) = ...')", ("match", "case")),
+        ("case def f:\n    case x, [y] + ys = y", "the patterns of a 'case def' case go in parentheses (as in 'case(x, [y] + ys)')", ("case x, [y] + ys", "case(x, [y] + ys)")),
+        ("case def f:\n    case n when n > 0:\n        return n", "(as in 'case(n if n > 0)')", ("case n when n > 0", "case(n if n > 0)")),
+        ("case def f:\n    case int n = n", "(as in 'case(int(n))')", ("case int n", "case(int(n))")),
+        ("case def f:\n    addpattern def f(0) = 1", "the cases of a 'case def' are written without the function's name (as in 'case(0)')", ("addpattern def f(0)", "case(0)")),
+        ("case def f:\n    case f(0) = 1", "the cases of a 'case def' are written without the function's name (as in 'case(0)')", ("case f(0)", "case(0)")),
+        ("case def f(n):\n    case(0) = 1", "a 'case def' has no parameters after its name", ("case def f(n):", "case def f:")),
+        ("case def f:\n    case(0) = 1\n    else = 2", "use 'case(*_) =' instead of 'else ='", ("else =", "case(*_) =")),
+        ("y = match x:\n    case 0 = 1\n    else = 2", "use 'case _ =' instead of 'else ='", ("else =", "case _ =")),
+        ("case def f =\n    case(0) = 1", "expected ':' rather than '=' after 'case def f'", ("case def f =", "case def f:")),
         ("f = (g <*?..)", "expected an expression after '<*?..' (for an operator section, use '(g <*?.. .)')", ("(g <*?..)", "(g <*?.. .)")),
         ("f = (xs ::)", "expected an expression after '::' (for an operator section, use '(xs :: .)')", ("(xs ::)", "(xs :: .)")),
         ("f = (x and)", "expected an expression after 'and' (for an operator section, use '(x and .)')", ("(x and)", "(x and .)")),
@@ -1859,6 +1895,46 @@ line 6''')
     assert_raises(-> parse_with_state("union T:\n    @derive_data_methods\n    data A(x)\n    data B(x)\n    with:\n        def __gt__(self, other) = True"), CoconutStyleError, err_has="union 'T' defines __gt__ but not __lt__, __le__, or __ge__")
     assert parse_with_state("union T:\n    @derive_data_methods\n    data A(x):\n        def __ge__(self, other) = True\n    data B(x)")
     assert parse_with_state("union T:\n    @derive_data_methods\n    data A(x)\n    @derive_data_methods\n    data B(x)\n    with:\n        def __getitem__(self, i) = i\n        def __len__(self) = 0")
+    # (functools.cached_property needs a __dict__, which data types don't have unless they inherit from a class that has one)
+    cached_total = "    @functools.cached_property\n    def total(self) = 1\n"
+    assert_raises(
+        -> parse_with_state("import functools\ndata R(xs):\n" + cached_total),
+        CoconutStyleError,
+        err_has=[
+            "cached_property doesn't work on data type 'R', since data types have no __dict__ to store the result in; to use it, inherit from a class (as in 'data R(...) from Base', with 'class Base' defined normally)",
+            "(line 3)",
+            "\n  @functools.cached_property",
+        ],
+    )
+    for uncacheable in (
+        "data R(*xs: int):\n",
+        "data R[T](x: T):\n",
+        "match data R([x, y]):\n",
+        "@final\ndata R(xs):\n",
+        "data R(xs):\n    @ident\n",
+        "data R(xs):\n    \"\"\"Docstring.\"\"\"\n",
+        "data A(xs)\ndata R(xs) from A:\n",
+        "class A:\n    __slots__ = ()\nclass B(A): __slots__ = ()\ndata R(xs) from B:\n",
+    ):
+        assert_raises(-> parse_with_state("import functools\nfrom typing import final  # NOQA\n" + uncacheable + cached_total), CoconutStyleError, err_has="cached_property doesn't work on data type 'R'")
+    for cacheable in (
+        "from module import A\ndata R(xs) from A:\n",
+        "class A\ndata R(xs) from A:\n",
+        "class A\nclass B(A):\n    __slots__ = ()\ndata R(xs) from B:\n",
+        "class A:\n    __slots__ = ('__dict__',)\ndata R(xs) from A:\n",
+        "class R:\n",
+    ):
+        assert parse_with_state("import functools\n" + cacheable + cached_total)
+    assert_raises(-> parse_with_state("from functools import cached_property\ndata R(xs):\n    @cached_property  # comment\n    def total(self) = 1"), CoconutStyleError, err_has="cached_property doesn't work on data type 'R'")
+    assert parse_with_state("from functools import cached_property\ndata R(xs):\n    @cached_property  # NOQA\n    def total(self) = 1")
+    assert parse_with_state("data R(xs):\n    @property\n    def cached_property(self) = 1")
+    # (a union's variants warn about their own methods, and a union about its with: block's, if any of its variants has no __dict__)
+    variant_total = "        @functools.cached_property\n        def total(self) = 1\n"
+    assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs):\n    " + cached_total.replace("\n    ", "\n        ") + "    data S()"), CoconutStyleError, err_has="cached_property doesn't work on union variant 'R', since data types have no __dict__")
+    assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs)\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has=["cached_property doesn't work on union 'U', since its variants have no __dict__", "(as in 'union U from Base'", "(line 6)"])
+    assert_raises(-> parse_with_state("import functools\nunion U:\n    class R:\n        x = 1\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has="cached_property doesn't work on union 'U', since its variant 'S' has no __dict__")
+    assert parse_with_state("import functools\nclass A\nunion U from A:\n    data R(xs):\n" + variant_total + "    data S()\n    with:\n" + variant_total)
+    assert parse_with_state("import functools\nunion U:\n    class R:\n" + variant_total + "    data S()")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("for x in y:\n    if x:\n        continue\n        print(x)\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("def f():\n    return x where:\n        x = 1\n    y = 2\n"), CoconutStyleError, err_has="unreachable")
@@ -4582,6 +4658,9 @@ def f[T](x):
         except CoconutSyntaxError as err:
             return err
         assert False, code
+    def assert_error_location(code, location):
+        err = error_of(code)
+        assert err.location == location, (code, err.location, str(err))
     unclosed_err = error_of("x = 1\nif x:\n    y = (1 +\n")
     assert unclosed_err.location == (2, 8, 2, 8)
     assert (unclosed_err.line, unclosed_err.col, unclosed_err.end_line, unclosed_err.end_col) == (2, 8, 2, 8)
@@ -4929,12 +5008,12 @@ def f[T](x):
             parse(redef_code)
         assert not collected, (redef_code, collected)
     # (missing commas point at where the ',' should go, or the item that should come after it)
-    assert error_of('x = {\n    "a": 1\n    "b": 2,\n}\n').location == (1, 9, 1, 10)
-    assert error_of("f(a=1 b=2)\n").location == (0, 6, 0, 6)
-    assert error_of("def f(x: int y: str) = x\n").location == (0, 13, 0, 13)
-    assert error_of("import os sys\n").location == (0, 10, 0, 10)
+    assert_error_location('x = {\n    "a": 1\n    "b": 2,\n}\n', (1, 9, 1, 10))
+    assert_error_location("f(a=1 b=2)\n", (0, 6, 0, 6))
+    assert_error_location("def f(x: int y: str) = x\n", (0, 13, 0, 13))
+    assert_error_location("import os sys\n", (0, 10, 0, 10))
     # tabs are expanded in error messages, but not in locations
-    assert error_of("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n").location == (2, 6, 2, 6)
+    assert_error_location("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n", (2, 6, 2, 6))
     # the error starts on the first line of the multiline string
     multiline_err = error_of('x = 1\ns = """a\nb""" + $$\n')
     assert multiline_err.location[0] == 1, multiline_err.location  # pyright: ignore[reportOptionalSubscript]
@@ -6001,6 +6080,32 @@ def test_parse_in_threads() -> bool:
     return True
 
 
+def test_first_match_closes() -> bool:
+    """Check that looking for just the first match of something, as Coconut does for the strings in an f-string, puts
+    back the packrat cache right away, rather than whenever the generator of matches is garbage collected (which, on
+    PyPy, can be in the middle of a later parse, whose errors then wouldn't see how far it had gotten)."""
+    from coconut.compiler import util
+    word = util.regex_item(r"[a-d]+")
+    all_matches = util.all_matches
+    kept_matches: list = []
+    def all_matches_kept_alive(*args, **kwargs):
+        matches = all_matches(*args, **kwargs)
+        kept_matches.append(matches)
+        return matches
+    util.all_matches = all_matches_kept_alive
+    try:
+        for i, find_first in enumerate((util.parse_where$(word), util.cached_parse_where$({}, word))):
+            old_cache = util.ParserElement.packrat_cache
+            assert find_first("ab cd") == (0, 2)
+            assert len(kept_matches) == i + 1 and kept_matches[-1].gi_frame is None
+            assert util.ParserElement.packrat_cache is old_cache
+            assert find_first("1") == (None, None)
+            kept_matches.pop()
+    finally:
+        util.all_matches = all_matches
+    return True
+
+
 def test_lazy_regex() -> bool:
     import copy
     import threading
@@ -6594,6 +6699,7 @@ def test_extras() -> bool:
     assert test_doctest() is True
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True
+    assert test_first_match_closes() is True
     assert test_lazy_regex() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
