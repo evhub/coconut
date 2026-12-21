@@ -34,6 +34,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import os
+import io
 import re
 import sys
 import linecache
@@ -55,6 +56,9 @@ compiled_from_source_regex = re.compile(r"^# This file was compiled from (.+?) b
 #  which comes after any other comments on the line, and with --keep-lines also gives that line itself
 line_number_comment_regex = re.compile(r"#(\d+) \(line in Coconut source\)\s*$")
 keep_lines_comment_regex = re.compile(r"\s#(\d+): (.*?)\s*$")
+
+# the comment that starts the compiled code (after the header) in compiled Coconut files
+compiled_code_section_regex = re.compile(r"^# Compiled Coconut: -+[ \t]*$", re.MULTILINE)
 
 frame_line_regex = re.compile(r'^  File "(.*)", line (\d+)')
 
@@ -180,6 +184,84 @@ def coconut_source_lines_for(filename, lineno):
     except Exception:
         # (showing a traceback should never fail because of this)
         return ""
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# COMPILED FILES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def read_text(path):
+    """Read the given file as text."""
+    with io.open(path, "r", encoding="utf-8", errors="replace") as opened:
+        return opened.read()
+
+
+def read_header_lines(path):
+    """Read the lines at the start of the given file that might give where it was compiled from (or [] if it can't be read)."""
+    lines = []
+    try:
+        with io.open(path, "r", encoding="utf-8", errors="replace") as opened:
+            for line in opened:
+                lines.append(line)
+                if len(lines) >= header_comment_lines:
+                    break
+    except (IOError, OSError):
+        pass
+    return lines
+
+
+def same_path(path1, path2):
+    """Whether the two given paths are to the same file."""
+    return os.path.normcase(os.path.realpath(path1)) == os.path.normcase(os.path.realpath(path2))
+
+
+def get_coconut_source_path(compiled_path):
+    """Get the path to the Coconut source file that the given file was compiled from, or None if it isn't a compiled
+    Coconut file whose Coconut source can be found."""
+    if not compiled_path.endswith(".py"):
+        return None
+    source_path = get_compiled_file_source(compiled_path, read_header_lines(compiled_path))
+    if source_path and os.path.isfile(source_path):
+        return source_path
+    return None
+
+
+def get_compiled_line_map(compiled_code):
+    """Map each line number of the given compiled Coconut code that ends in a comment giving the line of the Coconut
+    source it came from to that line of the Coconut source."""
+    line_map = {}
+    # (not splitlines, which also splits lines on characters that Python doesn't, such as form feeds)
+    for i, line in enumerate(compiled_code.split("\n")):
+        match = line_number_comment_regex.search(line)
+        if match is None:
+            match = keep_lines_comment_regex.search(line)
+        if match is not None:
+            line_map[i + 1] = int(match.group(1))
+    return line_map
+
+
+def has_code_without_line_numbers(compiled_code, line_map):
+    """Whether the given compiled Coconut code (with the given line map) has code that doesn't say what line of the Coconut
+    source it came from, i.e. whether it was compiled with --no-line-numbers (and without --keep-lines)."""
+    if line_map:
+        return False
+    section_match = compiled_code_section_regex.search(compiled_code)
+    if section_match is not None:
+        compiled_code = compiled_code[section_match.end():]
+    for line in compiled_code.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return True
+    return False
+
+
+def compile_coconut_source(source_code):
+    """Compile the given Coconut source code (with the comments giving the line each line came from)."""
+    from coconut.compiler import Compiler
+    from coconut.terminal import logger
+    with logger.collect_warnings():
+        return Compiler(target="sys").parse_sys(source_code)
 
 
 # -----------------------------------------------------------------------------------------------------------------------
