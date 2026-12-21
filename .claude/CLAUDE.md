@@ -36,6 +36,8 @@ Don't propose these again:
 - Making `->` lambdas or top-level `case` blocks `--strict` errors.
 - Repeated `_` parameters in ordinary functions and lambdas, as in `(_, x, _) => x` (it conflicts with Python's lambdas, and `_` can be a real parameter; pattern-matching functions already allow it).
 - Name elision in dictionary displays and patterns, as in `{name=}` (use `dict(name=)`).
+- A way to register `fmap` implementations for types you don't own ("too magical"; add support for standard types that lack it instead).
+- `match except` (use a guard on an ordinary `except` clause) and `data` types that inherit from `Exception` (`data` types are tuples; a separate kind of statement for exceptions is undecided).
 - New syntax for updating every item in an update section (use `(.items |>= fmap$(.price *= 2))`).
 - Making `inspect.signature` or `__name__` work on what `flip`, `const`, and `lift` return.
 - Other designs for sum types than `union` (which replaced `case data`, now deprecated until v4): a `sealed class` with its variants defined at the top level (`data Circle(r) from Shape`), a `case class` with `case` variants inside it, `data class` or `union class` rather than `union`, `union Shape(Base):` rather than `from`, shared statements anywhere in the body rather than in a trailing `with:` block, and variants namespaced under their union (`Shape.Circle`).
