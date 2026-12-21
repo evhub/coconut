@@ -58,6 +58,7 @@ from coconut.constants import (
 from coconut.util import (
     noop_ctx,
     clean,
+    lazy_regex,
 )
 from coconut.compiler.grammar import split_args_list
 from coconut.compiler.util import (
@@ -67,7 +68,7 @@ from coconut.compiler.util import (
     ordered,
     tuple_str_of,
     getline,
-    compile_regex,
+    lazy_compile_regex,
     names_in_code,
     dont_reuse_failures_over,
 )
@@ -78,18 +79,18 @@ from coconut.compiler.util import (
 
 _real_number_regex_str = r"(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)"
 _imag_number_regex_str = r"(?:(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ])"
-python_number_pattern_regex = compile_regex(
+python_number_pattern_regex = lazy_compile_regex(
     r"-?(?:{real}[+-]{imag}|{imag}|{real})$".format(real=_real_number_regex_str, imag=_imag_number_regex_str),
 )
-python_str_pattern_regex = compile_regex(r"([rRbBuU]{0,2})" + strwrapper + r"(\d+)" + unwrapper + "$")
-python_dotted_name_regex = compile_regex(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
-python_name_regex = compile_regex(r"[A-Za-z_]\w*$")
+python_str_pattern_regex = lazy_compile_regex(r"([rRbBuU]{0,2})" + strwrapper + r"(\d+)" + unwrapper + "$")
+python_dotted_name_regex = lazy_compile_regex(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+python_name_regex = lazy_compile_regex(r"[A-Za-z_]\w*$")
 # names, and the integer indices and slices of names that pattern-matching functions match their arguments against
-shadow_subject_regex = compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
+shadow_subject_regex = lazy_compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
 # the names that lines of generated code (which can start with indentation markers) assign to
-assigned_name_regex = compile_regex(r"[ \t" + openindent + closeindent + r"]*([A-Za-z_]\w*)[ \t]*=(?!=)")
+assigned_name_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*([A-Za-z_]\w*)[ \t]*=(?!=)")
 # (the names that a Python pattern's mapping patterns bind with **rest; strings in it have been replaced by markers)
-mapping_rest_regex = compile_regex(r"\*\*([A-Za-z_]\w*)")
+mapping_rest_regex = lazy_compile_regex(r"\*\*([A-Za-z_]\w*)")
 
 
 def type_checkers_always_pass(check):
@@ -122,7 +123,7 @@ def at_most_one_check(conds):
     return "_coconut.sum((" + ", ".join(conds) + ")) <= 1"
 
 
-simple_name_regex = re.compile(r"[^\W\d]\w*\Z", re.U)
+simple_name_regex = lazy_regex(r"[^\W\d]\w*\Z", re.U)
 
 
 def is_simple_name(item):
@@ -280,7 +281,7 @@ def group_definite_names(child_group):
     return set.intersection(*child_names)
 
 
-dotted_name_regex = re.compile(r"[^\W\d]\w*(\.[^\W\d]\w*)*\Z", re.U)
+dotted_name_regex = lazy_regex(r"[^\W\d]\w*(\.[^\W\d]\w*)*\Z", re.U)
 
 
 class CaseFact(object):

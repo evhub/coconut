@@ -93,6 +93,7 @@ from coconut.util import (
     literal_lines,
     const,
     pickleable_obj,
+    lazy_regex,
 )
 from coconut.terminal import (
     logger,
@@ -1897,7 +1898,7 @@ def parse_elem_to_identifier(elem, validation_dict=None):
     return identifier
 
 
-identifier_regex = re.compile(r"^[A-Za-z_]\w*$")
+identifier_regex = lazy_regex(r"^[A-Za-z_]\w*$")
 
 
 def iter_identifiers(tokens):
@@ -2364,6 +2365,11 @@ def compile_regex(regex, options=None):
     return re.compile(regex, options)
 
 
+def lazy_compile_regex(regex, options=None):
+    """compile_regex, but compiled the first time it's used (see lazy_regex), for regexes defined at import time."""
+    return lazy_regex(regex, re.U if options is None else options | re.U)
+
+
 class LastIndentedBlock(Empty):
     """PyParsing token that matches, without consuming anything, where everything from here up to the end of the
     indented block that this is in is a single header (which may go over several lines inside of brackets) followed
@@ -2372,7 +2378,7 @@ class LastIndentedBlock(Empty):
     This scans the text itself, rather than being built out of other parse elements, since those would leave cache
     entries all the way down the block, and how far the cache's entries reach is how errors tell how far parsing
     got (see get_highest_parse_loc), which a lookahead that just skips over a block says nothing about."""
-    indent_marker_regex = re.compile("[" + openindent + closeindent + "]", re.U)
+    indent_marker_regex = lazy_regex("[" + openindent + closeindent + "]", re.U)
 
     def __init__(self):
         super(LastIndentedBlock, self).__init__()
@@ -2819,7 +2825,7 @@ def strip_enclosing_parens(inputstr):
 
 
 # (anything at the top level of an expression that means it isn't just a conditional expression to split)
-tail_ternary_token_regex = compile_regex(r"[()\[\]{}]|,|:=|\b(?:if|else|lambda|for|yield)\b", options=re.U)
+tail_ternary_token_regex = lazy_compile_regex(r"[()\[\]{}]|,|:=|\b(?:if|else|lambda|for|yield)\b", options=re.U)
 
 
 def split_ternary_once(inputstr):
@@ -2873,11 +2879,11 @@ def split_tail_ternary(inputstr):
 
 
 # (the brackets and keywords that decide whether a line of compiled code stores its scope)
-stores_scope_token_regex = compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
+stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
 # what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
 #  (including a built-in in parentheses, which is what piping into it compiles to, and the calls that set and dict
 #  comprehensions compile to on targets that need them)
-gen_expr_consumer_regex = compile_regex(
+gen_expr_consumer_regex = lazy_compile_regex(
     r"(?:(?<![\w.])(?:_coconut\.)?(?:" + "|".join(gen_expr_consuming_builtins) + r")"
     + r"|(?<![\w.)\]}])\((?:" + "|".join(gen_expr_consuming_builtins) + r")\)"
     + r"|(?<![\w.])_coconut_multiset"
@@ -2933,7 +2939,7 @@ def stores_scope(line):
     return False
 
 
-lambda_regex = compile_regex(r"\blambda\b")
+lambda_regex = lazy_compile_regex(r"\blambda\b")
 
 
 def in_lambda(line, index):
@@ -3058,7 +3064,7 @@ def anon_namedtuple_type_name(fields):
     return anon_namedtuple_type_prefix + "".join("_" + str(len(field)) + field for field in fields)
 
 
-anon_namedtuple_type_regex = re.compile(r"\b" + anon_namedtuple_type_prefix + r"(_\w+)", re.U)
+anon_namedtuple_type_regex = lazy_regex(r"\b" + anon_namedtuple_type_prefix + r"(_\w+)", re.U)
 
 
 def anon_namedtuple_fields_of(encoded_fields):
@@ -3335,7 +3341,7 @@ def none_aware_temp_var(base_var):
     return "_" + base_var + "__"
 
 
-none_aware_temp_assign_regex = re.compile(r"\(_" + re.escape(reserved_prefix) + r"_\w+__ := ")
+none_aware_temp_assign_regex = lazy_regex(r"\(_" + re.escape(reserved_prefix) + r"_\w+__ := ")
 
 
 def has_assignment_expr(code):
@@ -3525,8 +3531,8 @@ def move_endpt_before_comments(original, endpoint):
     return endpoint
 
 
-keyword_arg_after_regex = re.compile(r"\s*=(?!=)")
-def_params_before_regex = re.compile(r"\bdef\s+\w+\s*(?:\[[^\n]*\])?\s*$", re.U)
+keyword_arg_after_regex = lazy_regex(r"\s*=(?!=)")
+def_params_before_regex = lazy_regex(r"\bdef\s+\w+\s*(?:\[[^\n]*\])?\s*$", re.U)
 
 
 def is_keyword_arg_name(code, start, end):
@@ -3589,8 +3595,8 @@ def sub_all(inputstr, regexes, replacements):
     return inputstr
 
 
-comp_clause_regex = re.compile(r"\b(async\s+for|for|in|if)\b")
-async_or_await_regex = re.compile(r"\b(?:async|await)\b")
+comp_clause_regex = lazy_regex(r"\b(async\s+for|for|in|if)\b")
+async_or_await_regex = lazy_regex(r"\b(?:async|await)\b")
 
 
 def has_nested_async_comp(elem, comp):
@@ -3849,7 +3855,7 @@ def is_atomic_source(code):
 
 # the tokens of (preprocessed) Coconut type annotations, for TypeSyntaxConverter (with any run of operator
 #  characters, as in '->' or '==', as one token, and whitespace and comments skipped)
-type_token_regex = re.compile(
+type_token_regex = lazy_regex(
     r"(?P<skip>[ \t\f\r\n" + openindent + closeindent + r"]+|#\d+" + unwrapper + r")"
     + r"|(?P<str>" + strwrapper + r"\d+" + unwrapper + r")"
     + r"|(?P<name>[^\W\d]\w*)"

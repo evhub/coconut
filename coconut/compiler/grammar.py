@@ -56,6 +56,7 @@ from coconut.util import (
     get_clock_time,
     keydefaultdict,
     assert_remove_prefix,
+    lazy_regex,
 )
 from coconut.exceptions import (
     CoconutInternalException,
@@ -122,7 +123,7 @@ from coconut.compiler.util import (
     any_char,
     any_len_perm,
     any_len_perm_at_least_one,
-    compile_regex,
+    lazy_compile_regex,
     always_match,
     caseless_literal,
     using_fast_grammar_methods,
@@ -401,7 +402,7 @@ def add_bracks_handle(tokens):
     return "[" + item + "]"
 
 
-collapse_non_syntactic_newlines_regex = re.compile(re.escape(non_syntactic_newline) + r"[ \t]*")
+collapse_non_syntactic_newlines_regex = lazy_regex(re.escape(non_syntactic_newline) + r"[ \t]*")
 
 
 def collapse_non_syntactic_newlines_handle(tokens):
@@ -469,7 +470,7 @@ class ImplicitPartialResult(str):
         return self
 
 
-lambda_keyword_regex = re.compile(r"\blambda\b")
+lambda_keyword_regex = lazy_regex(r"\blambda\b")
 
 
 # the built-ins whose partials (e.g. map$(.+1)) compile to _coconut_builtin_partial, which is _coconut_partial at
@@ -577,7 +578,7 @@ def attrgetter_runtime_funcs(name, args):
         return ['_coconut.operator.methodcaller("' + name + '", ' + args + ")"]
 
 
-plain_name_regex = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+plain_name_regex = lazy_regex(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def lazy_list_handle(loc, tokens):
@@ -671,7 +672,7 @@ def lambdef_handle(tokens):
 
 # whether the body of an implicit lambda (=> <body>) uses its parameter, _
 #  (naive string analysis is safe here since strings have been replaced with markers)
-implicit_lambda_param_regex = compile_regex(r"(?<![\w.])_(?!\w)")
+implicit_lambda_param_regex = lazy_compile_regex(r"(?<![\w.])_(?!\w)")
 
 
 def implicit_lambdef_handle(tokens):
@@ -863,7 +864,7 @@ def tco_return_handle(tokens):
     return "return _coconut_tail_call_of(" + tokens[0] + ")(" + ", ".join(tokens[1:]) + ")"
 
 
-ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
+ln_number_regex = lazy_compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
 
 
 def join_match_funcdef(tokens):
@@ -1067,7 +1068,7 @@ def typedef_op_item_handle(loc, tokens):
     return proto
 
 
-case_def_case_regex = re.compile(r"case[ \t]*\(")
+case_def_case_regex = lazy_regex(r"case[ \t]*\(")
 
 
 def match_stmt_equals_case_handle(original, loc, tokens):
@@ -3935,93 +3936,93 @@ class Grammar(object):
 # -----------------------------------------------------------------------------------------------------------------------
 
         # we don't need to include opens/closes here because those are explicitly disallowed
-        existing_operator_regex = compile_regex(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$")
+        existing_operator_regex = lazy_compile_regex(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$")
 
-        whitespace_regex = compile_regex(r"\s")
+        whitespace_regex = lazy_compile_regex(r"\s")
         # (only comments made entirely of --flags are directives, so that e.g. "# coconut: a language" isn't one;
         #  flags must be separated by whitespace, since otherwise a long run of dashes backtracks exponentially)
-        file_directive_regex = compile_regex(r"#\s*coconut:\s*(--[\w-]+(?:\s+--[\w-]+)*)\s*$")
+        file_directive_regex = lazy_compile_regex(r"#\s*coconut:\s*(--[\w-]+(?:\s+--[\w-]+)*)\s*$")
 
         # a '.' with spaces around it between two names (or a closing bracket and a name), as in 'f . g'
-        spaced_dot_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\.[ \t]+)([^\W\d]\w*)", re.U)
+        spaced_dot_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\.[ \t]+)([^\W\d]\w*)", re.U)
         # '++' between two expressions, as in 'xs ++ ys'
-        double_plus_regex = compile_regex(
+        double_plus_regex = lazy_compile_regex(
             r"((?<![\w.])[^\W\d]\w*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t]*\+\+[ \t]*)(?=[\w(\[{" + strwrapper + r"])",
             re.U,
         )
         # Haskell's operator sections '(+ 1)' and '(* 2)', which are unary '+' and unpacking into a tuple here (in
         #  parentheses that aren't a call's, and, for '*', only of a number, since '(*xs)' unpacks xs)
-        unary_section_regex = compile_regex(r"(?<![\w)\]}$])\([ \t]*(\+[ \t]*(?:\d[\w.]*|[^\W\d]\w*)|\*[ \t]*\d[\w.]*)[ \t]*\)", re.U)
+        unary_section_regex = lazy_compile_regex(r"(?<![\w)\]}$])\([ \t]*(\+[ \t]*(?:\d[\w.]*|[^\W\d]\w*)|\*[ \t]*\d[\w.]*)[ \t]*\)", re.U)
         # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]'
-        left_arrow_regex = compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
+        left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 
-        def_regex = compile_regex(r"((async|addpattern|copyclosure|recursive)\s+)*def\b")
+        def_regex = lazy_compile_regex(r"((async|addpattern|copyclosure|recursive)\s+)*def\b")
         # (a pattern-matching function's signature, and a pattern-matching method's names for its first argument, come right
         #  before its def; see Compiler.name_match_funcdef_handle)
-        addpattern_def_regex = compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:(?:matchsig|matchself)\s+\d+" + unwrapper + r")*def\s+([\w.]+)")
+        addpattern_def_regex = lazy_compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:(?:matchsig|matchself)\s+\d+" + unwrapper + r")*def\s+([\w.]+)")
 
-        yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
-        async_generator_yield_from_regex = compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
-        stmt_lambdef_async_regex = compile_regex(r"\s*(?:(?:match|copyclosure)\s+)*async\b")
+        yield_regex = lazy_compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
+        async_generator_yield_from_regex = lazy_compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
+        stmt_lambdef_async_regex = lazy_compile_regex(r"\s*(?:(?:match|copyclosure)\s+)*async\b")
 
-        tco_disable_regex = compile_regex(r"\b(try\b|(async\s+)?(with\b|for\b)|while\b)")
-        return_regex = compile_regex(r"\breturn\b")
+        tco_disable_regex = lazy_compile_regex(r"\b(try\b|(async\s+)?(with\b|for\b)|while\b)")
+        return_regex = lazy_compile_regex(r"\breturn\b")
 
-        noqa_regex = compile_regex(r"\b[Nn][Oo][Qq][Aa]\b")
+        noqa_regex = lazy_compile_regex(r"\b[Nn][Oo][Qq][Aa]\b")
         # (statements that end the block they're in, so that anything after them in that block never runs)
-        terminal_stmt_regex = compile_regex(r"(?:return|raise|break|continue)\b")
+        terminal_stmt_regex = lazy_compile_regex(r"(?:return|raise|break|continue)\b")
         # a bare yield after a return is the standard way to make a function a generator
-        generator_idiom_regex = compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
-        type_ignore_regex = compile_regex(r"\btype:\s*ignore\b")
-        word_regex = compile_regex(r"\w+")
-        temp_var_num_regex = compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
-        method_kind_decorator_regex = compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
+        generator_idiom_regex = lazy_compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
+        type_ignore_regex = lazy_compile_regex(r"\btype:\s*ignore\b")
+        word_regex = lazy_compile_regex(r"\w+")
+        temp_var_num_regex = lazy_compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
+        method_kind_decorator_regex = lazy_compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
         # (in the source of a function definition's decorators, where the decorators after the first are indented)
-        classmethod_decorator_regex = compile_regex(r"^[^\S\n]*@[^\S\n]*classmethod\b(?![.(])", options=re.M)
-        func_ref_regex = compile_regex(re.escape(funcwrapper) + r"([0-9]+)")
-        leading_comma_regex = compile_regex(r"[^\S\n]*,")
+        classmethod_decorator_regex = lazy_compile_regex(r"^[^\S\n]*@[^\S\n]*classmethod\b(?![.(])", options=re.M)
+        func_ref_regex = lazy_compile_regex(re.escape(funcwrapper) + r"([0-9]+)")
+        leading_comma_regex = lazy_compile_regex(r"[^\S\n]*,")
         # a function definition's first line up to its name (or the first name in a dotted name)
-        def_name_regex = compile_regex(r"[^\S\n]*(?:async[^\S\n]+)?def[^\S\n]+(\w+)")
+        def_name_regex = lazy_compile_regex(r"[^\S\n]*(?:async[^\S\n]+)?def[^\S\n]+(\w+)")
         # a function definition's first line up to the name of its first parameter, if that comes on the same line,
         #  after any type parameters (see Compiler.annotate_union_self)
-        first_param_regex = compile_regex(def_name_regex.pattern + r"[^\S\n]*(?:\[[^\n]*?\][^\S\n]*)?\([^\S\n]*(\w+)")
+        first_param_regex = lazy_compile_regex(def_name_regex.pattern + r"[^\S\n]*(?:\[[^\n]*?\][^\S\n]*)?\([^\S\n]*(\w+)")
         # (if that parameter is just a name, without an annotation or a default)
-        plain_first_param_regex = compile_regex(first_param_regex.pattern + r"(?=[^\S\n]*[,)])")
-        annotation_colon_regex = compile_regex(r"[^\S\n]*:[^\S\n]*")
+        plain_first_param_regex = lazy_compile_regex(first_param_regex.pattern + r"(?=[^\S\n]*[,)])")
+        annotation_colon_regex = lazy_compile_regex(r"[^\S\n]*:[^\S\n]*")
         # a name with the spaces that add_code_before markers have around them (see Compiler.add_code_before_marker_with_replacement),
         #  after a comma if there is one
-        comma_then_marker_regex = compile_regex(r"([^\S\n]*,)?[ ]*(\w+)[ ]*")
+        comma_then_marker_regex = lazy_compile_regex(r"([^\S\n]*,)?[ ]*(\w+)[ ]*")
         # the global statements that tail-recursive methods' store of themselves is declared with (see Compiler.proc_funcdef)
-        method_tre_store_regex = compile_regex(r"^[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b", options=re.M)
+        method_tre_store_regex = lazy_compile_regex(r"^[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b", options=re.M)
         # the keywords before a typed case def's function definition (see Compiler.base_case_funcdef_handle), with the
         #  reference to its type signatures and exhaustiveness checks
-        case_def_prefix_regex = compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))
-        assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
-        ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
+        case_def_prefix_regex = lazy_compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))
+        assert_never_call_regex = lazy_compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
+        ln_marker_regex = lazy_compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
         ln_number_regex = ln_number_regex
 
         # --pure mode checks
         # (matched at the start of a function definition, so that statement lambdas get no name)
         # the decorators of a function definition (and any blank or comment lines between them)
-        funcdef_decorators_regex = compile_regex(r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*")
-        funcdef_start_regex = compile_regex(
+        funcdef_decorators_regex = lazy_compile_regex(r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*")
+        funcdef_start_regex = lazy_compile_regex(
             funcdef_decorators_regex.pattern
             + r"(?:(?:match|async|copyclosure|recursive|addpattern|yield|case)[^\S\n]+)*"
             + r"def\b",
         )
-        funcdef_name_regex = compile_regex(
+        funcdef_name_regex = lazy_compile_regex(
             funcdef_start_regex.pattern
             + r"(?:[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
             # (or, as in 'def (<op>)(a, b):' and 'case def (<op>):', the function of a custom operator, which is a name
             #  in the processed code)
             + r"|[^\S\n]*\([^\S\n]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[^\S\n]*\)[^\S\n]*[(\[:])",
         )
-        mutable_default_regex = compile_regex(
+        mutable_default_regex = lazy_compile_regex(
             r"=\s*(?:\[.*\]|\{.*\}|(?:_coconut\.)?(?:collections\.)?(?:list|dict|set|bytearray|deque|defaultdict|OrderedDict|Counter)\(.*\))\s*$",
         )
         # (the name of a parameter of a function definition, from just after the '(' or ',' before it)
-        param_name_regex = compile_regex(r"\s*([^\W\d]\w*)")
-        mutating_method_call_regex = compile_regex(
+        param_name_regex = lazy_compile_regex(r"\s*([^\W\d]\w*)")
+        mutating_method_call_regex = lazy_compile_regex(
             r"^\(?[\w.\[\]'\"]+\.(?P<method>"
             + "|".join(pure_mutating_methods)
             + r")\)?\(.*\)\s*$",
@@ -4030,9 +4031,9 @@ class Grammar(object):
         just_non_none_atom = StartOfStrGrammar(~keyword("None") + known_atom + end_marker)
 
         # None-aware operator compilation
-        trailing_attr_regex = compile_regex(r"^(.+)\.\s*([A-Za-z_]\w*)$", options=re.S)
-        simple_index_regex = compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
-        await_yield_regex = compile_regex(r"(?<![\w.])(?:await|yield)\b")
+        trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([A-Za-z_]\w*)$", options=re.S)
+        simple_index_regex = lazy_compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
+        await_yield_regex = lazy_compile_regex(r"(?<![\w.])(?:await|yield)\b")
 
         original_function_call_tokens = (
             lparen.suppress() + rparen.suppress()
@@ -4160,61 +4161,61 @@ class Grammar(object):
             | fixto(keyword("def"), "invalid function definition")
         )
 
-        start_f_str_regex = compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
+        start_f_str_regex = lazy_compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
         start_f_str_regex_len = 5
-        yield_start_regex = compile_regex(r"\s*yield\b")
-        simple_name_regex = compile_regex(r"[^\W\d]\w*$", re.U)
+        yield_start_regex = lazy_compile_regex(r"\s*yield\b")
+        simple_name_regex = lazy_compile_regex(r"[^\W\d]\w*$", re.U)
         # (e.g. import a.b after import a just binds a to the same module again)
-        reimport_line_regex = compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
+        reimport_line_regex = lazy_compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
         # (and from a import b after from a import b just binds b to the same thing again)
-        from_import_line_regex = compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
+        from_import_line_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
         # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
-        addpattern_def_name_prefix_regex = compile_regex(
+        addpattern_def_name_prefix_regex = lazy_compile_regex(
             r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
             re.U,
         )
         # (the start of the line of any def up to the name of the function, as in 'def f', 'async match def final f',
         #  'def x `final f`', or 'def (<op>' for a custom operator's function, with the def's modifiers in group 1)
-        def_name_prefix_regex = compile_regex(
+        def_name_prefix_regex = lazy_compile_regex(
             r"[ \t" + openindent + closeindent + r"]*((?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*)def(?:[ \t]+final)?(?:[ \t]+(?:[^\n`]*`[ \t]*(?:final[ \t]+)?)?|[ \t]*\([ \t]*)\Z",
             re.U,
         )
         # (a decorator that makes a function one of the overloads of a function, as in '@overload' or '@typing.overload')
-        overload_decorator_regex = compile_regex(r"@[ \t]*(?:[^\W\d]\w*[ \t]*\.[ \t]*)*overload[ \t]*$", re.U)
+        overload_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:[^\W\d]\w*[ \t]*\.[ \t]*)*overload[ \t]*$", re.U)
         # (what comes after the first name of a dotted name, as in 'def obj.method(...)')
-        dotted_name_rest_regex = compile_regex(r"[ \t]*\.")
+        dotted_name_rest_regex = lazy_compile_regex(r"[ \t]*\.")
         # (the 'final' before a name declared final, as in 'final x = 1', up to the name)
-        final_kwd_regex = compile_regex(r"final[ \t]+")
+        final_kwd_regex = lazy_compile_regex(r"final[ \t]+")
         # (the start of an implicit lambda, as in '=> _ + 1')
-        implicit_lambda_start_regex = compile_regex(r"[ \t]*(?:[=-]>|[\u21d2\u2192])")
+        implicit_lambda_start_regex = lazy_compile_regex(r"[ \t]*(?:[=-]>|[\u21d2\u2192])")
         # (the clauses of a statement that can make other clauses of it not run)
-        branch_clause_regex = compile_regex(r"(if|elif|else|try|except|case)\b")
+        branch_clause_regex = lazy_compile_regex(r"(if|elif|else|try|except|case)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')
-        globals_call_modifying_regex = compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
+        globals_call_modifying_regex = lazy_compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
         # (the names declared by a compiled global statement, which might be followed by an assignment to them)
-        global_names_regex = compile_regex(r"global[ \t]*\(?([\w \t,]*)", re.U)
+        global_names_regex = lazy_compile_regex(r"global[ \t]*\(?([\w \t,]*)", re.U)
         # (the strings in the source, and those of them that look like type expressions, as in 'Optional[Node]',
         #  and the names at the start of the dotted names in those)
-        string_annotation_regex = compile_regex(re.escape(strwrapper) + r"(\d+)" + re.escape(unwrapper))
-        type_expr_regex = compile_regex(r"\s*[^\W\d][\w.]*\s*(?:(?:[\[\],|]|\.\.\.|\"[^\"]*\"|'[^']*')\s*(?:[^\W\d][\w.]*\s*)?)*\Z", re.U)
-        type_expr_name_regex = compile_regex(r"(?<![\w.])[^\W\d]\w*", re.U)
-        type_expr_arg_end_regex = compile_regex(r"(?<![\w.])(?:cast[ \t]*\(|bound[ \t]*=)\Z")
+        string_annotation_regex = lazy_compile_regex(re.escape(strwrapper) + r"(\d+)" + re.escape(unwrapper))
+        type_expr_regex = lazy_compile_regex(r"\s*[^\W\d][\w.]*\s*(?:(?:[\[\],|]|\.\.\.|\"[^\"]*\"|'[^']*')\s*(?:[^\W\d][\w.]*\s*)?)*\Z", re.U)
+        type_expr_name_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*", re.U)
+        type_expr_arg_end_regex = lazy_compile_regex(r"(?<![\w.])(?:cast[ \t]*\(|bound[ \t]*=)\Z")
         # (the text before a name being deleted, as in 'del a, (b, c)', up to that name)
-        del_target_prefix_regex = compile_regex(r"(?<![\w.\\])del\b[\w \t,()\[\]]*\Z", re.U)
+        del_target_prefix_regex = lazy_compile_regex(r"(?<![\w.\\])del\b[\w \t,()\[\]]*\Z", re.U)
         # (the text of a line before a name in the target of a for loop, as in 'for i, (k, v) in', up to that name, where
         #  the for loop starts the line or follows the colon of a one-line compound statement, and lines joined inside
         #  brackets are separated by form feeds)
-        for_target_prefix_regex = compile_regex(
+        for_target_prefix_regex = lazy_compile_regex(
             r"(?:^|:)[ \t" + openindent + closeindent + r"]*(?:(?:async|match)[ \t]+)*for\b(?:(?!\bin\b)[\w \t\x0c,()\[\]*])*\Z",
             re.U,
         )
         # (matched right after a name to tell whether it's the target of an assignment expression)
-        namedexpr_op_regex = compile_regex(r"[ \t]*:=")
+        namedexpr_op_regex = lazy_compile_regex(r"[ \t]*:=")
         # (the headers of blocks with their own scope)
-        scope_header_regex = compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
-        type_checking_false_regex = compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;])", re.M)
+        scope_header_regex = lazy_compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
+        type_checking_false_regex = lazy_compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;])", re.M)
         # (matches up to the name being imported, from the start of a from typing import statement)
-        typing_import_regex = compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
+        typing_import_regex = lazy_compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized; :: is still Coconut's iterator chain operator though)

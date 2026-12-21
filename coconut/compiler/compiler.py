@@ -164,6 +164,7 @@ from coconut.util import (
     staledict,
     ensure_dir,
     checksum,
+    lazy_regex,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -288,6 +289,7 @@ from coconut.compiler.util import (
     split_leading_comments,
     split_at_top_level,
     compile_regex,
+    lazy_compile_regex,
     append_it,
     interleaved_join,
     add_list_spacing,
@@ -377,7 +379,7 @@ from coconut.compiler.header import (
 
 # the name a custom operator is replaced with before parsing (with the backticks around it, if any), as in
 #  '`_coconut_op_U2295`' for '\u2295', with the hex code points of its characters as group 2
-custom_op_name_re = re.compile(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
+custom_op_name_re = lazy_regex(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
 
 
 match_func_paramdef = "{match_first_arg_var}=_coconut_sentinel, *{match_to_args_var}, **{match_to_kwargs_var}".format(
@@ -396,24 +398,24 @@ cls_match_func_paramdef = match_func_paramdef.replace(match_first_arg_var, match
 typed_cls_match_func_paramdef = typed_match_func_paramdef.replace(match_first_arg_var + ": _coconut.typing.Any = ", match_cls_arg_var + "=", 1)
 
 
-comment_marker_regex = re.compile(r"#(\d+)" + re.escape(unwrapper))
-type_ignore_comment_regex = re.compile(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
+comment_marker_regex = lazy_regex(r"#(\d+)" + re.escape(unwrapper))
+type_ignore_comment_regex = lazy_regex(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
-ellipsis_default_regex = re.compile(r"=\.\.\.(?=\s*[,)])")
+ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
-name_regex = re.compile(r"[^\W\d]\w*", re.U)
+name_regex = lazy_regex(r"[^\W\d]\w*", re.U)
 # where names starting with reserved_prefix, like the temporary variables (see get_temp_var), might be: from reserved_prefix
 #  to the end of the name it's in, wherever it is, since a temporary variable can also be the start of a longer name (as in
 #  '__coconut_none_coalesce_0__') or come right after an escape in a string of code (as in '\n_coconut_match_temp_0 = 1')
-reserved_name_regex = re.compile(reserved_prefix + r"\w*", re.U)
+reserved_name_regex = lazy_regex(reserved_prefix + r"\w*", re.U)
 # a call of a name (for finding calls that are piped into)
-pipe_into_call_start_regex = re.compile(r"([^\W\d]\w*)[ \t]*\(", re.U)
+pipe_into_call_start_regex = lazy_regex(r"([^\W\d]\w*)[ \t]*\(", re.U)
 # the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
-forward_pipe_end_regex = re.compile("(?:\\|\\??\\*{0,2}>|\u21a6)\\Z")
-backward_pipe_start_regex = re.compile("<\\*{0,2}\\??\\||\u21a4")
+forward_pipe_end_regex = lazy_regex("(?:\\|\\??\\*{0,2}>|\u21a6)\\Z")
+backward_pipe_start_regex = lazy_regex("<\\*{0,2}\\??\\||\u21a4")
 # the end or start of a function composition operator (.., ..>, <.., ..*>, <*?.., ..., or a unicode one like ∘ or ∘>)
-compose_op_end_regex = re.compile("(?:(?<!\\.)\\.\\.(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\\.\\.|\u2218(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\u2218)\\Z")
-compose_op_start_regex = re.compile("\\.\\.(?!\\.)|<\\*{0,2}\\??(?:\\.\\.|\u2218)|\u2218")
+compose_op_end_regex = lazy_regex("(?:(?<!\\.)\\.\\.(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\\.\\.|\u2218(?:\\??\\*{0,2}>)?|<\\*{0,2}\\??\u2218)\\Z")
+compose_op_start_regex = lazy_regex("\\.\\.(?!\\.)|<\\*{0,2}\\??(?:\\.\\.|\u2218)|\u2218")
 
 
 def loop_part(item, manager):
@@ -1526,7 +1528,7 @@ class Compiler(Grammar, CompilerSettings):
         return snip
 
     # the start of a reference to a string, comment, or passthrough that's cut off right before its end
-    partial_ref_regex = compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|#|\\\\?)([0-9]+)\Z")
+    partial_ref_regex = lazy_compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|#|\\\\?)([0-9]+)\Z")
 
     def with_ordinal_ref_index(self, snip):
         """Give the reference that the end of snip cuts off before its end (where a location can be, e.g. that of an
@@ -1821,8 +1823,8 @@ class Compiler(Grammar, CompilerSettings):
         self.f_str_parts[index] = string_parts
         return wrapped
 
-    hidden_code_regex = compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|\\\\?)([0-9]+)" + re.escape(unwrapper))
-    format_arg_regex = compile_regex(r"\b" + format_var + r"_[0-9]+=\($")
+    hidden_code_regex = lazy_compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|\\\\?)([0-9]+)" + re.escape(unwrapper))
+    format_arg_regex = lazy_compile_regex(r"\b" + format_var + r"_[0-9]+=\($")
 
     def unhide_code(self, code):
         """Put back the code that the given compiled code only refers to, which the compiler doesn't look into: where
@@ -2417,9 +2419,9 @@ class Compiler(Grammar, CompilerSettings):
             elif inputstring is not None and not inner:
                 logger.log("No streamlining done for input of length {length}.".format(length=input_len))
 
-    import_kwd_regex = compile_regex(r"\bimport\b")
+    import_kwd_regex = lazy_compile_regex(r"\bimport\b")
     # the 'operator' before the name of a custom operator in 'from module import operator <op>'
-    imp_operator_kwd_regex = compile_regex(r":?\boperator[ \t]+\Z")
+    imp_operator_kwd_regex = lazy_compile_regex(r":?\boperator[ \t]+\Z")
 
     def find_imported_name(self, original, loc, name):
         """Find where the import statement at loc imports name, returning (where it starts, where it ends),
@@ -3425,10 +3427,10 @@ class Compiler(Grammar, CompilerSettings):
         return "".join(out)
 
     # the start of a from import statement, up to the names it imports (with the module as group 1)
-    from_import_start_regex = compile_regex(r"(?<![\w.\\])from[ \t]+([\w.\\]+)[ \t]+import\b(?=[ \t(])")
+    from_import_start_regex = lazy_compile_regex(r"(?<![\w.\\])from[ \t]+([\w.\\]+)[ \t]+import\b(?=[ \t(])")
     # 'operator <op>' (with <op> as group 1) where it can't be the name 'operator' in a list of names to import,
     #  which can only be followed by 'as', a delimiter, a comment, or a line continuation
-    imported_operator_regex = compile_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)")
+    imported_operator_regex = lazy_compile_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)")
 
     def operator_proc(self, inputstring, keep_state=False, **kwargs):
         """Process custom operator definitions."""
@@ -3913,7 +3915,7 @@ class Compiler(Grammar, CompilerSettings):
 
         return "".join(out)
 
-    comment_marker_regex = compile_regex(r"#[0-9]+" + unwrapper)
+    comment_marker_regex = lazy_compile_regex(r"#[0-9]+" + unwrapper)
 
     def str_repl(self, inputstring, reformatting=False, ignore_errors=False, **kwargs):
         """Add back strings and comments."""
@@ -5824,8 +5826,8 @@ if TYPE_CHECKING:
     # (Python 3.12+ quotes the escape sequence, while older versions don't, 3.14+ puts it first,
     #  and PyPy 3.10 and older leave out its backslash)
     invalid_escape_warning_regexes = (
-        compile_regex(r"invalid (?P<octal>octal )?escape sequence '?\\?(?P<escape>.+?)'?$"),
-        compile_regex(r'"\\?(?P<escape>.+?)" is an invalid (?P<octal>octal )?escape sequence\.'),
+        lazy_compile_regex(r"invalid (?P<octal>octal )?escape sequence '?\\?(?P<escape>.+?)'?$"),
+        lazy_compile_regex(r'"\\?(?P<escape>.+?)" is an invalid (?P<octal>octal )?escape sequence\.'),
     )
 
     def warn_python_warning(self, warning, code):
@@ -6646,11 +6648,11 @@ if TYPE_CHECKING:
                 )
         return stmt
 
-    methodcaller_literal_arg_regex = compile_regex(
+    methodcaller_literal_arg_regex = lazy_compile_regex(
         r"\s*(?:[A-Za-z_]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
     )
-    str_ref_regex = compile_regex(strwrapper + r"(\d+)" + unwrapper)
-    literal_slice_regex = compile_regex(r"_coconut\.slice\(([^()]*)\)")
+    str_ref_regex = lazy_compile_regex(strwrapper + r"(\d+)" + unwrapper)
+    literal_slice_regex = lazy_compile_regex(r"_coconut\.slice\(([^()]*)\)")
     # names that can't be attributes in some Python version's syntax (exec and print are keywords on Python 2)
     unsafe_attr_names = frozenset(keyword_vars + const_vars + ("exec", "print"))
 
@@ -7170,8 +7172,8 @@ if TYPE_CHECKING:
                 none_result=else_expr,
             )
 
-    class_kwd_regex = compile_regex(r"\bclass\b")
-    inherit_object_regex = compile_regex(r"\(\s*object\s*,?\s*\)")
+    class_kwd_regex = lazy_compile_regex(r"\bclass\b")
+    inherit_object_regex = lazy_compile_regex(r"\(\s*object\s*,?\s*\)")
 
     def classdef_handle(self, original, loc, tokens):
         """Process class definitions."""
@@ -7504,15 +7506,15 @@ if not TYPE_CHECKING:
             fields_tuple=tuple_str_of(fields, add_quotes=True),
         )
 
-    data_stmt_start_regex = compile_regex(r"\s*(data)\s+\w+\s*[(\[]")
-    case_data_kwds_regex = compile_regex(r"\b(case)[^\S\n]+data\b")
+    data_stmt_start_regex = lazy_compile_regex(r"\s*(data)\s+\w+\s*[(\[]")
+    case_data_kwds_regex = lazy_compile_regex(r"\b(case)[^\S\n]+data\b")
     # (the decorators at the start of a statement, and any blank lines between them)
-    decorators_before_regex = compile_regex(r"(?:[^\S\n]*(?:@[^\n]*)?\n)*[^\S\n]*")
+    decorators_before_regex = lazy_compile_regex(r"(?:[^\S\n]*(?:@[^\n]*)?\n)*[^\S\n]*")
     # (a statement in a union that looks like a data variant without its 'data', as in 'Circle(r)')
-    union_missing_data_regex = compile_regex(r"([A-Z]\w*)[^\S\n]*(?:\[[^\]\n]*\][^\S\n]*)?\(")
+    union_missing_data_regex = lazy_compile_regex(r"([A-Z]\w*)[^\S\n]*(?:\[[^\]\n]*\][^\S\n]*)?\(")
     # (what looks like a definition of __union_variants__ or __union__, for the errors that they can't be defined in a union)
-    union_variants_attr_regex = compile_regex(r"(?<![\w.])__union_variants__(?=[^\S\n]*(?:\(|:|=(?!=)))")
-    union_attr_regex = compile_regex(r"(?<![\w.])__union__(?=[^\S\n]*(?:\(|:|=(?!=)))")
+    union_variants_attr_regex = lazy_compile_regex(r"(?<![\w.])__union_variants__(?=[^\S\n]*(?:\(|:|=(?!=)))")
+    union_attr_regex = lazy_compile_regex(r"(?<![\w.])__union__(?=[^\S\n]*(?:\(|:|=(?!=)))")
 
     def case_datadef_handle(self, original, loc, tokens):
         """Process case data blocks, the deprecated spelling of unions, which they compile the same as (see
@@ -8849,7 +8851,7 @@ if not TYPE_CHECKING:
         return fallback_loc, None
 
     # (the decorators end with the markers for their line numbers, rather than with a newline)
-    derive_data_methods_decorator_regex = compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
+    derive_data_methods_decorator_regex = lazy_compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
 
     def derives_data_methods(self, decorators):
         """Whether the given decorators of a data type include derive_data_methods."""
@@ -10326,14 +10328,14 @@ if TYPE_CHECKING:
         return runtime
 
     # a name before an = that could make what comes after it a keyword argument
-    kwarg_before_regex = compile_regex(r"(?:^|[^\w.])([^\W\d]\w*)[ \t\x0c]*=\Z")
+    kwarg_before_regex = lazy_compile_regex(r"(?:^|[^\w.])([^\W\d]\w*)[ \t\x0c]*=\Z")
     # the end of what a call's ( could come right after
-    callee_end_regex = compile_regex(r"([^\W\d]\w*|[)\]$])[ \t\x0c]*\Z")
-    yield_or_await_regex = compile_regex(r"\b(?:yield|await)\b")
-    super_or_class_cell_regex = compile_regex(r"\b(?:super|__class__)\b")
+    callee_end_regex = lazy_compile_regex(r"([^\W\d]\w*|[)\]$])[ \t\x0c]*\Z")
+    yield_or_await_regex = lazy_compile_regex(r"\b(?:yield|await)\b")
+    super_or_class_cell_regex = lazy_compile_regex(r"\b(?:super|__class__)\b")
     # a parameter that a lambda can have (a name with an optional default, *args, **kwargs, *, or /)
-    plain_lambda_param_regex = compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
-    python_name_regex = compile_regex(r"[A-Za-z_]\w*\Z")
+    plain_lambda_param_regex = lazy_compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
+    python_name_regex = lazy_compile_regex(r"[A-Za-z_]\w*\Z")
 
     def is_call_arg_position(self, original, loc, allow_parens=True, allow_newlines=False):
         """Determine whether the expression at loc in original is an argument to a call (possibly in parentheses
@@ -10384,9 +10386,9 @@ if TYPE_CHECKING:
         return i
 
     # the brackets, and what can come between or after the commas, in a statement lambda that is an argument to a call
-    stmt_lambdef_arg_tokens_regex = compile_regex(r"[()\[\]{},:;" + openindent + closeindent + r"]|\b(?:lambda|for)\b")
+    stmt_lambdef_arg_tokens_regex = lazy_compile_regex(r"[()\[\]{},:;" + openindent + closeindent + r"]|\b(?:lambda|for)\b")
     # a name and an = after a comma, as in a keyword argument, or a **
-    kwarg_after_regex = compile_regex(r"\s*(?:([^\W\d]\w*)\s*=(?![=>])|(\*\*))")
+    kwarg_after_regex = lazy_compile_regex(r"\s*(?:([^\W\d]\w*)\s*=(?![=>])|(\*\*))")
 
     def stmt_lambdef_arg_commas(self, original, loc):
         """For the statement lambda at loc in original, which is an argument to a call and isn't followed by a comma,
@@ -11615,7 +11617,7 @@ __annotations__["{name}"] = {annotation}
             raise CoconutInternalException("invalid match expression body tokens", body)
 
     # (the ':' of a deprecated 'else:' in a match expression, after the 'else')
-    match_expr_else_colon_regex = compile_regex(r"else[ \t]*:")
+    match_expr_else_colon_regex = lazy_compile_regex(r"else[ \t]*:")
 
     def match_expr_case_bodies(self, original, cases, default):
         """Get (the cases, with the body of each in place of its '=' or ':' and body, the location of each one's '=' or ':',
@@ -12266,7 +12268,7 @@ async with {iter_item} as {temp_var}:
         )
 
     # (strings are replaced with strwrapper, N, unwrapper, after any prefix, and comments with #N, unwrapper)
-    implicit_concat_regex = compile_regex(
+    implicit_concat_regex = lazy_compile_regex(
         r"(?:[A-Za-z]*" + strwrapper + r"\d+" + unwrapper + r"(?:[ \t\f]|#\d+" + unwrapper + r")*)*[A-Za-z]*" + strwrapper + r"\d+" + unwrapper,
     )
 

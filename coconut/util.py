@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import sys
 import os
+import re
 import shutil
 import json
 import traceback
@@ -163,6 +164,37 @@ class override(pickleable_obj):
 
     def __reduce__(self):
         return (self.__class__, (self.func,))
+
+
+compiled_regex_type = type(re.compile(""))
+
+
+class lazy_regex(pickleable_obj):
+    """A regex that's compiled (as by re.compile(pattern, flags)) the first time it's used, for the regexes that are
+    defined when Coconut's compiler is imported, since compiling all of them then would take a good part of the import
+    time, and most of them are only needed for some code (or only for errors). It has the methods and attributes of
+    the compiled regex, but isn't one, so it can't be passed to re's functions."""
+
+    def __init__(self, pattern, flags=0):
+        # (the compiled regex's pattern is the one it was given, so getting it doesn't need to compile anything)
+        self.pattern = pattern
+        self.lazy_regex_flags = flags
+
+    def __reduce__(self):
+        return (self.__class__, (self.pattern, self.lazy_regex_flags))
+
+    def __repr__(self):
+        return "lazy_regex(" + repr(self.pattern) + ", " + repr(self.lazy_regex_flags) + ")"
+
+    def __getattr__(self, attr):
+        # (only called for what isn't set on this yet: each attribute of the compiled regex is set on this the first
+        #  time it's used, with setdefault, so that threads that compile it at the same time all use the same one)
+        if attr.startswith("__") or not hasattr(compiled_regex_type, attr):
+            raise AttributeError("'lazy_regex' object has no attribute '" + attr + "'")
+        compiled = self.__dict__.get("lazy_regex_compiled")
+        if compiled is None:
+            compiled = self.__dict__.setdefault("lazy_regex_compiled", re.compile(self.pattern, self.lazy_regex_flags))
+        return self.__dict__.setdefault(attr, getattr(compiled, attr))
 
 
 def clip(num, min=None, max=None):

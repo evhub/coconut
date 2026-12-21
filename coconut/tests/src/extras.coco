@@ -5905,6 +5905,48 @@ def test_parse_in_threads() -> bool:
     return True
 
 
+def test_lazy_regex() -> bool:
+    import copy
+    import threading
+    from coconut.util import lazy_regex
+    from coconut.compiler.util import lazy_compile_regex
+    # the regexes that Coconut's compiler defines when it's imported are compiled the first time they're used
+    regex = lazy_regex(r"a(b+)", re.I)
+    assert regex.pattern == r"a(b+)"
+    assert not hasattr(regex, "setName")
+    copies = [copy.copy(regex), copy.deepcopy(regex)] + [pickle.loads(pickle.dumps(regex, protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1)]
+    assert "lazy_regex_compiled" not in vars(regex)
+    assert regex.match("ABBc").group(1) == "BB"
+    assert regex.flags == re.compile(r"a(b+)", re.I).flags
+    assert regex.groups == 1
+    assert regex.sub("x", "zabz") == "zxz"
+    assert regex.match.__self__ is regex.lazy_regex_compiled
+    for regex_copy in copies + [pickle.loads(pickle.dumps(regex))]:
+        assert type(regex_copy) is lazy_regex
+        assert regex_copy.findall("ab ABB") == ["b", "BB"]
+    assert lazy_compile_regex(r"\w+").match("\u03bbx ").group() == "\u03bbx"
+    # threads that compile the same regexes at the same time all use the same compiled regexes
+    regexes = [lazy_regex("x%d+" % i) for i in range(100)]
+    start = threading.Event()
+    errors: list = []
+    def use_regexes():
+        start.wait()
+        try:
+            for i, each_regex in enumerate(regexes):
+                assert each_regex.match("x%d" % i)
+                assert each_regex.match.__self__ is each_regex.lazy_regex_compiled
+        except BaseException as err:
+            errors.append(err)
+    threads = [threading.Thread(target=use_regexes) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    start.set()
+    for thread in threads:
+        thread.join()
+    assert not errors, errors
+    return True
+
+
 def test_typecheck_messages() -> bool:
     from coconut.typecheck_messages import clean_message, mentions_internals
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
@@ -6445,6 +6487,7 @@ def test_extras() -> bool:
     assert test_doctest() is True
     assert test_interpreter_input() is True
     assert test_parse_in_threads() is True
+    assert test_lazy_regex() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
     # everything after here uses incremental parsing, so it must come last

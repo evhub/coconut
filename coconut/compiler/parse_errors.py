@@ -38,6 +38,7 @@ from coconut.constants import (
     reserved_compiler_symbols,
     custom_op_var,
 )
+from coconut.util import lazy_regex
 from coconut.compiler.util import lineno
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -47,7 +48,7 @@ from coconut.compiler.util import lineno
 indent_chars = openindent + closeindent
 
 # a comment hold at the end of a line
-comment_hold_re = re.compile(r"[ \t]*#\d+" + unwrapper + r"[ \t]*\Z")
+comment_hold_re = lazy_regex(r"[ \t]*#\d+" + unwrapper + r"[ \t]*\Z")
 
 # the non-ASCII characters that Coconut's grammar parses (as alternatives to operators, like '\u2192' for '->', or to explain
 #  them, like curly quotes), and the compiler's own markers, which aren't invalid characters in its processed source
@@ -99,19 +100,19 @@ operand_keywords = (
     "and", "or", "not", "in", "is", "if", "else", "lambda", "await", "assert", "del", "matches",
     "elif", "while", "for", "with", "from", "import", "as",
 )
-operand_keyword_at_end_re = re.compile(r"(?:^|[^\w.])(" + "|".join(operand_keywords) + r")\Z", re.U)
-operand_keyword_before_colon_re = re.compile(
+operand_keyword_at_end_re = lazy_regex(r"(?:^|[^\w.])(" + "|".join(operand_keywords) + r")\Z", re.U)
+operand_keyword_before_colon_re = lazy_regex(
     r"(?:^|[^\w.])(" + "|".join(k for k in operand_keywords if k not in ("else", "lambda")) + r")\Z",
     re.U,
 )
 
 # what can't start an expression (so an operator right before it is missing its operand)
 # the start of a function or data definition's parameters, up to its '('
-def_header_re = re.compile(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", re.U)
+def_header_re = lazy_regex(r"(?:^|[^\w.])(def|data)(?:[ \t]+[^\W\d][\w.]*)?(?:\[[^\]]*\])?[ \t]*\Z", re.U)
 # the header of an assignment function, as in 'def f(n) =' (with its body on the lines after it)
-assign_def_header_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*def[ \t]+([^\W\d]\w*)[^\n]*[^=<>!:]=\Z", re.U)
+assign_def_header_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*def[ \t]+([^\W\d]\w*)[^\n]*[^=<>!:]=\Z", re.U)
 
-no_operand_re = re.compile(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
+no_operand_re = lazy_regex(r"[ \t\x0c]*(?:\Z|\n|[)\]},;]|:(?!=)|#\d+" + unwrapper + r")")
 
 # keywords that start statements, for suggesting fixes to misspelled ones (most common first, to break ties)
 statement_keywords = (
@@ -124,13 +125,13 @@ min_keyword_similarity = 0.75
 other_statement_words = ("final", "lazy", "type", "addpattern", "copyclosure", "recursive", "cases")
 
 # the 'for ... in ...' of a comprehension
-comprehension_for_re = re.compile(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b", re.U)
+comprehension_for_re = lazy_regex(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b", re.U)
 
 # block keywords that always need a ':' on the same line
 colon_block_keywords = ("if", "elif", "else", "for", "while", "with", "class", "try", "except", "finally")
 
 # the 'for ... in ... if' of a comprehension, up to the end of its 'if' clause
-comprehension_if_re = re.compile(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b[\s\S]*[^\w.]if\b(?![\s\S]*[^\w.](?:else|for)\b)", re.U)
+comprehension_if_re = lazy_regex(r"(?:^|[^\w.])for\b[\s\S]*[^\w.]in\b[\s\S]*[^\w.]if\b(?![\s\S]*[^\w.](?:else|for)\b)", re.U)
 
 # keywords that can never be names
 hard_keywords = (
@@ -138,18 +139,18 @@ hard_keywords = (
     "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass",
     "raise", "return", "try", "while", "with", "yield",
 )
-hard_keyword_at_end_re = re.compile(r"(?:^|[(,]|[^\w.])(" + "|".join(hard_keywords) + r")[ \t]*\Z", re.U)
-hard_keyword_assign_re = re.compile(r"(" + "|".join(hard_keywords) + r")[ \t]*=(?!=)")
-doubled_keyword_re = re.compile(r"(?<![\w.])(" + "|".join(k for k in hard_keywords if k != "not") + r")[ \t]+(\1)\b", re.U)
+hard_keyword_at_end_re = lazy_regex(r"(?:^|[(,]|[^\w.])(" + "|".join(hard_keywords) + r")[ \t]*\Z", re.U)
+hard_keyword_assign_re = lazy_regex(r"(" + "|".join(hard_keywords) + r")[ \t]*=(?!=)")
+doubled_keyword_re = lazy_regex(r"(?<![\w.])(" + "|".join(k for k in hard_keywords if k != "not") + r")[ \t]+(\1)\b", re.U)
 # a ':' typed twice, as in 'else: :' (which, in a slice, as in 'xs[: :2]', is fine)
-doubled_colon_re = re.compile(r"(?<![:=<>!])(:)[ \t]+(:)(?![:=])")
+doubled_colon_re = lazy_regex(r"(?<![:=<>!])(:)[ \t]+(:)(?![:=])")
 # a name typed twice in a definition, as in 'class A A:' or 'def MyClass MyClass.method(self):'
-doubled_def_name_re = re.compile(r"(?<![\w.])(?:def|class|data)[ \t]+([^\W\d]\w*)[ \t]+(\1)\b", re.U)
+doubled_def_name_re = lazy_regex(r"(?<![\w.])(?:def|class|data)[ \t]+([^\W\d]\w*)[ \t]+(\1)\b", re.U)
 # any name typed twice (which is only an error where the parser stopped, since 'print print' is implicit application)
-doubled_name_re = re.compile(r"(?<![\w.])([^\W\d]\w*)[ \t]+(\1)\b", re.U)
+doubled_name_re = lazy_regex(r"(?<![\w.])([^\W\d]\w*)[ \t]+(\1)\b", re.U)
 # operators that can't appear twice in a row (unlike '-' in '- -x', ':' in 'xs[: :2]', '->' in 'a -> -> b', or '.' in
 #  the section '(obj . .)'), other than binary operators like '==', which get 'expected an expression between ...'
-doubled_op_re = re.compile(r"(?<![-+*/%@&|^~<>=!.:$?\d])(\.\.\.|\*\*|\*|@|:=|\.)[ \t]+(\1)(?![-+*/%@&|^~<>=!.:$?\d)\]},])")
+doubled_op_re = lazy_regex(r"(?<![-+*/%@&|^~<>=!.:$?\d])(\.\.\.|\*\*|\*|@|:=|\.)[ \t]+(\1)(?![-+*/%@&|^~<>=!.:$?\d)\]},])")
 
 # keywords that can't start an expression (unlike not, lambda, await, and yield)
 non_expr_keywords = tuple(k for k in hard_keywords if k not in ("not", "lambda", "await", "yield", "async"))
@@ -157,13 +158,13 @@ non_expr_keywords = tuple(k for k in hard_keywords if k not in ("not", "lambda",
 simple_statement_keywords = ("return", "raise", "assert", "pass", "break", "continue", "del", "import", "global", "nonlocal")
 # where an expression has to go, so that a statement there is inside an expression, as in 'f(x, return)' (but not after
 #  '.', 'def', 'as', or 'import', where a keyword would be a name, as in 'x.return')
-in_expression_re = re.compile(
+in_expression_re = lazy_regex(
     r"(?:[=(\[{,:<>+\-*/%@&|^~!$?]|(?<![\w.])(?:or|and|not|if|else|in|is|await))[ \t\x0c]*\Z",
     re.U,
 )
 
 # where a name (or an expression) has to go
-name_position_re = re.compile(
+name_position_re = lazy_regex(
     r"(?:[=(\[{,.:]|(?:^|[^\w])(?:import|def|class|as|global|nonlocal|del|return)|"
     + "|".join(re.escape(op) for op in operand_ops)
     + r")[ \t\x0c]*\Z",
@@ -171,14 +172,14 @@ name_position_re = re.compile(
 )
 
 # where a prefix operator (like not) can go
-prefix_position_re = re.compile(r"(?:[=(\[{,:]|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert))[ \t\x0c]*\Z", re.U)
+prefix_position_re = lazy_regex(r"(?:[=(\[{,:]|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert))[ \t\x0c]*\Z", re.U)
 
 # the keywords that start blocks
 block_keywords = (
     "if", "elif", "else", "while", "for", "def", "class", "with", "try", "except", "finally",
     "match", "case", "cases", "data", "where", "addpattern", "copyclosure", "recursive", "yield",
 )
-block_keyword_re = re.compile(r"(?:async[ \t]+)?(" + "|".join(block_keywords) + r")\b")
+block_keyword_re = lazy_regex(r"(?:async[ \t]+)?(" + "|".join(block_keywords) + r")\b")
 
 # block keywords that can start a line that doesn't end in ':' (e.g. data Point(x, y), case def f(0) = 1)
 colonless_block_keywords = ("data", "match", "case", "yield", "addpattern", "copyclosure", "recursive")
@@ -190,14 +191,14 @@ follow_block_needs = {
     "except": "a 'try' block",
     "finally": "a 'try' block",
 }
-follow_block_re = re.compile(r"(" + "|".join(follow_block_needs) + r")\b")
+follow_block_re = lazy_regex(r"(" + "|".join(follow_block_needs) + r")\b")
 
 # the first line of a definition that is a block, as in 'def g(y):', 'match def g(y):', 'async def g(y):', or 'class A:'
-final_definition_re = re.compile(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*(def|data|class)[ \t]+([^\W\d]\w*)", re.U)
+final_definition_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*(def|data|class)[ \t]+([^\W\d]\w*)", re.U)
 
 # the first line of a match expression (the processed '<lhs> = match <value>:', 'return match <value>:',
 #  or 'def f(...) = match <value>:'), and where what it gives when no other case matches goes
-match_expr_header_re = re.compile(r"(?:[^=!<>:]=|(?<![\w.])return)[ \t]*match\b.*:\Z", re.U)
+match_expr_header_re = lazy_regex(r"(?:[^=!<>:]=|(?<![\w.])return)[ \t]*match\b.*:\Z", re.U)
 match_expr_else_message = (
     "what a match expression gives when no other case matches goes inside its 'match' block, as a final"
     + " 'case _ = <result>' at the same indentation as its other 'case's"
@@ -205,22 +206,22 @@ match_expr_else_message = (
 # the '=' between the pattern (and guard) of a match expression's case and its result, as in 'case <pattern> = <result>',
 #  in the top-level text after its 'case' (as group 1; not part of an operator like '==', nor the deprecated '=x'
 #  equality pattern, which comes at the start of the pattern or after an operator)
-case_equals_re = re.compile(r"(?<=[\w)\]}" + unwrapper + r"])[ \t]*(=)(?![=>])", re.U)
+case_equals_re = lazy_regex(r"(?<=[\w)\]}" + unwrapper + r"])[ \t]*(=)(?![=>])", re.U)
 
 # the end of a line followed by a more indented line, as when an expression is meant to continue on the next line
-continued_on_next_line_re = re.compile(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n(?:[ \t]*\n)*" + openindent)
+continued_on_next_line_re = lazy_regex(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n(?:[ \t]*\n)*" + openindent)
 
 # operators that can't start an expression, so a line that starts with one is continuing the expression before it
 continuation_ops = tuple(
     op for op in operand_ops
     if not op.endswith("=") and (("|" in op and op != "|") or ".." in op or op in ("??", "::"))
 )
-continuation_start_re = re.compile(
+continuation_start_re = lazy_regex(
     r"(" + "|".join(re.escape(op) for op in continuation_ops) + r"|\.(?=[ \t]*[^\W\d])|(?:and|or)\b)",
     re.U,
 )
 
-continuation_end_re = re.compile(
+continuation_end_re = lazy_regex(
     r"(?:^|[^\w.])(" + "|".join(re.escape(op) for op in continuation_ops) + r"|(?:and|or)\b)\Z",
     re.U,
 )
@@ -229,7 +230,7 @@ continuation_end_re = re.compile(
 binary_only_ops = tuple(sorted((
     "<", ">", "<=", ">=", "==", "!=", "/", "//", "%", "<<", ">>", "&", "|", "^",
 ) + continuation_ops, key=len, reverse=True))
-binary_only_op_re = re.compile(r"(" + "|".join(re.escape(op) for op in binary_only_ops) + r")(?![=<>|*?.&^/%])|(\*\*?)(?=[ \t]*\d)")
+binary_only_op_re = lazy_regex(r"(" + "|".join(re.escape(op) for op in binary_only_ops) + r")(?![=<>|*?.&^/%])|(\*\*?)(?=[ \t]*\d)")
 # operators that have operator sections, as in '(x |> .)' and '(. |> f)' (longest first): all but lambdas, assignments,
 #  '&:' and the unary '~'
 section_ops = tuple(
@@ -237,31 +238,31 @@ section_ops = tuple(
     if op not in ("->", "=>", ":=", "&:", "~", "=") and (not op.endswith("=") or op in ("<=", ">=", "==", "!="))
 )
 # something meant to be an operator section, up to an operator with nothing after it, as in '(x +' or '(x not in'
-left_section_re = re.compile(
+left_section_re = lazy_regex(
     r"\(([^()\n]*?[^\s(" + re.escape(op_chars) + r"])[ \t]*"
     + r"(" + "|".join(re.escape(op) for op in section_ops) + r"|(?<![\w.])(?:not[ \t]+in|is[ \t]+not|and|or|in|is))\Z",
     re.U,
 )
 # an operator that's a keyword or '@' right after a '(', as in '(in xs)', where the parser gets past the operator, since
 #  '(in)' is an operator function
-keyword_right_section_re = re.compile(r"\([ \t]*(not[ \t]+in|is[ \t]+not|in|is|@)[ \t]*\Z")
+keyword_right_section_re = lazy_regex(r"\([ \t]*(not[ \t]+in|is[ \t]+not|in|is|@)[ \t]*\Z")
 # a unary operator applied to an operator section's '.', as in '(not .' or '(- .'
-unary_section_re = re.compile(r"\([ \t]*(not|[-~])[ \t]*\.\Z")
+unary_section_re = lazy_regex(r"\([ \t]*(not|[-~])[ \t]*\.\Z")
 # what an operator section's '.' can be next to (other than the section's parentheses): an operator
-section_dot_before_re = re.compile(r"(?:[-+*/%@&|^<>=!?:~]|(?:^|[^\w.])(?:and|or|in|is|not))\Z", re.U)
-section_dot_after_re = re.compile(r"(?:[-+*/%@&|^<>=!?:~]|(?:and|or|in|is|not)\b)", re.U)
+section_dot_before_re = lazy_regex(r"(?:[-+*/%@&|^<>=!?:~]|(?:^|[^\w.])(?:and|or|in|is|not))\Z", re.U)
+section_dot_after_re = lazy_regex(r"(?:[-+*/%@&|^<>=!?:~]|(?:and|or|in|is|not)\b)", re.U)
 # what makes the contents of some parentheses more than operators and their operands: a ':' (other than in '::'), a
 #  lambda's arrow, an unpacking, or a keyword (other than the operators that are keywords)
-not_just_operators_re = re.compile(
+not_just_operators_re = lazy_regex(
     r"(?<!:):(?!:)|=>|->|^[ \t\x0c]*\*"
     + r"|(?:^|[^\w.])(?:lambda|for|if|else|await|yield|async|def|match|case|where|then|matches|while|with|del|assert"
     + r"|return|raise|import|from|as)(?!\w)",
     re.U,
 )
 # pipes and function composition, whose operands are whole functions (longest first)
-pipe_or_compose_re = re.compile("|".join(re.escape(op) for op in continuation_ops if op not in ("??", "::")))
+pipe_or_compose_re = lazy_regex("|".join(re.escape(op) for op in continuation_ops if op not in ("??", "::")))
 
-expression_start_re = re.compile(
+expression_start_re = lazy_regex(
     r"(?:[=(\[{,:]|=>|(?:^|[^\w])(?:if|elif|while|and|or|not|return|assert|in|else|yield|await|lambda[^:]*:))[ \t\x0c]*\Z"
     + "|(?:" + "|".join(re.escape(op) for op in operand_ops if op not in ("=", "~")) + r")[ \t\x0c]+\Z",
     re.U,
@@ -276,63 +277,63 @@ def_signature = (
 )
 
 # a function definition's header without its 'def', as in 'f(x):'
-missing_def_re = re.compile(r"([^\W\d][\w.]*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", re.U)
+missing_def_re = lazy_regex(r"([^\W\d][\w.]*)(\[[^\]]*\])?\([^()]*\)[ \t]*(->[^:]*)?:\Z", re.U)
 
 # an assignment function definition without 'def', as in 'f(x, /) = x' (see missing_assign_def_message)
-missing_assign_def_re = re.compile(r"([^\W\d][\w.]*)(\[[^\]]*\])?\(((?:[^()]|\([^()]*\))*)\)[ \t]*(->[^=:]*)?(?:=(?![=>])|(:)(?!=))", re.U)
+missing_assign_def_re = lazy_regex(r"([^\W\d][\w.]*)(\[[^\]]*\])?\(((?:[^()]|\([^()]*\))*)\)[ \t]*(->[^=:]*)?(?:=(?![=>])|(:)(?!=))", re.U)
 
 # a data type definition without 'data', as in 'Point(x: int, y: int)' or 'Point3(z: int) from Point'
-missing_data_re = re.compile(
+missing_data_re = lazy_regex(
     r"([A-Z]\w*)(\[[^\]]*\])?\(((?:[^()]|\([^()]*\))*)\)[ \t]*(?:from[ \t]+[^\W\d][\w.]*[ \t]*)?\Z",
     re.U,
 )
 
 # the start of a named function definition (for 'def f(x) => ...')
-named_funcdef_start_re = re.compile(
+named_funcdef_start_re = lazy_regex(
     r"(?:async[ \t]+)?(?:(?:match|addpattern|case|copyclosure|recursive)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*\(",
     re.U,
 )
 
 # what comes after a function definition's parameters when it uses '=>' instead of '=' (with an optional return type)
-arrow_after_params_re = re.compile(r"[ \t\x0c]*(?:->[^=]*)?=>")
+arrow_after_params_re = lazy_regex(r"[ \t\x0c]*(?:->[^=]*)?=>")
 
 # binary operators that can come after the '.' of an operator implicit partial (as in .+1)
 section_op_re = r"(?:\*\*|//|<<|>>|<=|>=|==|!=|[-+*/%@&|^<>]|`|(?:and|or|in|is|not)\b)"
 # an operator implicit partial, where an expression can start
-section_start_re = re.compile(
+section_start_re = lazy_regex(
     r"(?:^|[=(\[{,:]|(?:^|[^\w])(?:return|yield|in|else|if))[ \t\x0c]*(\.)[ \t\x0c]*" + section_op_re,
     re.U,
 )
 max_quoted_section_len = 20
 # an operator section with both of its operands left out, as in '(.+.)' or '(. * .)', meant as an operator function
-both_operands_section_re = re.compile(
+both_operands_section_re = lazy_regex(
     r"(\([ \t]*\.[ \t]*(\*\*|//|<<|>>|<=|>=|==|!=|[-+*/%@&|^<>]|(?:and|or|in|is[ \t]+not|is|not[ \t]+in)\b)[ \t]*\.[ \t]*\))"
 )
 
 name_or_close_re = r"([^\W\d]\w*|[)\]])"
-implicit_string_arg_re = re.compile(name_or_close_re + r"[ \t]+\Z", re.U)
+implicit_string_arg_re = lazy_regex(name_or_close_re + r"[ \t]+\Z", re.U)
 
 # two strings next to each other, with their prefixes (like the 'b' of a bytes literal)
-adjacent_strs_re = re.compile(
+adjacent_strs_re = lazy_regex(
     r"(?<!\w)([A-Za-z]{0,3})" + strwrapper + r"\d+" + unwrapper
     + r"(?=(?:[ \t\x0c]|#\d+" + unwrapper + r")*([A-Za-z]{0,3})" + strwrapper + ")",
     re.U,
 )
-incdec_re = re.compile(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
+incdec_re = lazy_regex(name_or_close_re + r"[ \t]*(\+\+|--)\Z", re.U)
 # a C-style conditional expression, like 'cond ? a : b': something that can end an expression, then a '?' that isn't
 #  part of a None-aware operator ('?.', '?[', '?(', '??') or the end of an optional type ('int?)', 'int? =', 'int?:'),
 #  then something other than a comment, then a ':' on the same line (lines joined inside brackets are separated by
 #  form feeds), where the '?' isn't part of a None-aware pipe or composition operator either ('|?>', '..?>', '<*?|')
-c_conditional_re = re.compile(r"[^\s(\[{,=?:.|<*][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#>|*][^\n\x0c]*:(?!=)")
+c_conditional_re = lazy_regex(r"[^\s(\[{,=?:.|<*][ \t]*\?[ \t]*[^\s?.\[(=)\]},:#>|*][^\n\x0c]*:(?!=)")
 c_conditional_message = "use 'a if cond else b' instead of 'cond ? a : b'"
 # the Elvis operator, as in 'x ?: default', from languages like Kotlin and Groovy
 elvis_message = "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"
-first_word_re = re.compile(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
+first_word_re = lazy_regex(r"([^\W\d]\w*)[ \t]+[^\s=]", re.U)
 
 # statement keywords from other languages, what to use instead, and what the rest of the line has to look like
 #  for it to be that statement (rather than, say, a call of a function with that name)
-other_language_func_def_re = re.compile(r"[ \t]+[^\W\d]\w*[ \t]*[(<]", re.U)
-other_language_block_re = re.compile(r"[^\n\x0c]*[:{][ \t]*(?:\x0c|\Z)")
+other_language_func_def_re = lazy_regex(r"[ \t]+[^\W\d]\w*[ \t]*[(<]", re.U)
+other_language_block_re = lazy_regex(r"[^\n\x0c]*[:{][ \t]*(?:\x0c|\Z)")
 other_language_statement_keywords = {
     "function": ("def", other_language_func_def_re),
     "func": ("def", other_language_func_def_re),
@@ -343,20 +344,20 @@ other_language_statement_keywords = {
     "elsif": ("elif", other_language_block_re),
     "elseif": ("elif", other_language_block_re),
     "foreach": ("for", other_language_block_re),
-    "throw": ("raise", re.compile(r"[ \t]+[^\W\d]", re.U)),
+    "throw": ("raise", lazy_regex(r"[ \t]+[^\W\d]", re.U)),
 }
 # variable declarations from other languages, like 'let x = 1'
-declaration_re = re.compile(r"(let|var|val|const)[ \t]+(?:mut[ \t]+)?([^\W\d]\w*)[ \t]*(?::[^=\n]*)?=(?!=)", re.U)
+declaration_re = lazy_regex(r"(let|var|val|const)[ \t]+(?:mut[ \t]+)?([^\W\d]\w*)[ \t]*(?::[^=\n]*)?=(?!=)", re.U)
 # typed variable declarations from other languages, like 'int x = 1', with the Python type to annotate with instead
 #  (or None if there isn't one, as for C++'s 'auto')
 c_declaration_types = {
     "int": "int", "long": "int", "short": "int", "float": "float", "double": "float", "char": "str", "string": "str",
     "String": "str", "str": "str", "bool": "bool", "boolean": "bool", "auto": None,
 }
-c_declaration_re = re.compile(r"(" + "|".join(c_declaration_types) + r")[ \t]+([^\W\d]\w*)[ \t]*=(?!=)", re.U)
+c_declaration_re = lazy_regex(r"(" + "|".join(c_declaration_types) + r")[ \t]+([^\W\d]\w*)[ \t]*=(?!=)", re.U)
 # negated conditions from other languages, like Ruby's 'unless x:', with what to use instead
 negated_block_keywords = {"unless": "if", "until": "while"}
-negated_block_re = re.compile(r"(" + "|".join(negated_block_keywords) + r")[ \t]+([^\n]*?)[ \t]*:\Z", re.U)
+negated_block_re = lazy_regex(r"(" + "|".join(negated_block_keywords) + r")[ \t]+([^\n]*?)[ \t]*:\Z", re.U)
 # printing functions from other languages (or the names that start them, as in 'console.log')
 other_language_prints = {
     "console": r"console\.(?:log|error|warn|info)",
@@ -366,29 +367,29 @@ other_language_prints = {
     "echo": "echo",
 }
 # JavaScript's 'import x from y'
-import_from_re = re.compile(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]*\Z", re.U)
+import_from_re = lazy_regex(r"import[ \t]+([^\n]+?)[ \t]+from[ \t]+([\w.]+)[ \t]*\Z", re.U)
 # the names an 'import' or 'from ... import' imports
-import_names_re = re.compile(r"(?:lazy[ \t]+)?(?:from[ \t]+\.*[\w.]*[ \t]+)?import[ \t]+", re.U)
+import_names_re = lazy_regex(r"(?:lazy[ \t]+)?(?:from[ \t]+\.*[\w.]*[ \t]+)?import[ \t]+", re.U)
 # C's 'for (init; cond; step)' (or without the parentheses, as in Go)
-c_for_re = re.compile(r"for[ \t]*(?:\([^;\n]*|[^;:\n]*);[^;\n]*;")
+c_for_re = lazy_regex(r"for[ \t]*(?:\([^;\n]*|[^;:\n]*);[^;\n]*;")
 # a block keyword's line that ends with '{' rather than ':' (where the newlines in brackets are form feeds)
-brace_block_re = re.compile(r"(?:if|elif|else|for|while|with|try|except|finally|def|class|match|case)\b[^\n\x0c]*\{[ \t]*(?:\x0c|\Z)")
+brace_block_re = lazy_regex(r"(?:if|elif|else|for|while|with|try|except|finally|def|class|match|case)\b[^\n\x0c]*\{[ \t]*(?:\x0c|\Z)")
 # a block in '{...}' on one line, as in 'def f(x) { return x }' or 'else { y }' (but not a set or dict, as in
 #  'for x in {1, 2}')
-one_line_brace_block_re = re.compile(
+one_line_brace_block_re = lazy_regex(
     r"(?:(?:if|elif|for|while|with|except|def|class|match|case)\b[^\n\x0c{:]*?(?:[)\]" + unwrapper + r"]|(?<![\w.])(?!(?:in|is|if|else|and|or|not)\b)\w+)|(?:else|try|finally)\b)"
     + r"([ \t]*\{[ \t]*)([^\n\x0c]*?)[ \t;]*\}\Z",
     re.U,
 )
 # a one-line block followed by its 'elif', 'else', 'except', or 'finally' on the same line, as in 'if x: a else: b'
-same_line_continuation_re = re.compile(
+same_line_continuation_re = lazy_regex(
     r"(?:if|elif|else|for|while|try|except|finally)\b[^\n]*:[ \t]*[^\s#][^\n]*?[^\w.](elif\b|else(?=[ \t]*:)|except\b|finally(?=[ \t]*:))",
     re.U,
 )
 
 # a lambda parameter that a normal lambda can have (a name with an optional default, *args, **kwargs, *, or /)
-lambda_param_re = re.compile(r"[ \t\x0c]*(?:(?:\*\*?)?[^\W\d]\w*(?:[ \t\x0c]*=(?!=).*)?|\*|/)?[ \t\x0c]*\Z", re.U | re.S)
-annotated_param_re = re.compile(r"[ \t\x0c]*(?:\*\*?)?[^\W\d]\w*[ \t\x0c]*:(?!=)", re.U)
+lambda_param_re = lazy_regex(r"[ \t\x0c]*(?:(?:\*\*?)?[^\W\d]\w*(?:[ \t\x0c]*=(?!=).*)?|\*|/)?[ \t\x0c]*\Z", re.U | re.S)
+annotated_param_re = lazy_regex(r"[ \t\x0c]*(?:\*\*?)?[^\W\d]\w*[ \t\x0c]*:(?!=)", re.U)
 max_quoted_params_len = 40
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -447,9 +448,9 @@ def enclosing_header(original, loc):
 
 
 # the header of a data type, as in 'data Point(x: int, y: int):', with the data type's name
-data_header_re = re.compile(r"(?:match[ \t]+)?data[ \t]+([^\W\d]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(", re.U)
+data_header_re = lazy_regex(r"(?:match[ \t]+)?data[ \t]+([^\W\d]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(", re.U)
 # the header of a method, as in 'def norm(self) =', with its first parameter
-method_header_re = re.compile(
+method_header_re = lazy_regex(
     r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*def[ \t]+[^\W\d]\w*[ \t]*(?:\[[^\]]*\][ \t]*)?\([ \t\x0c]*([^\W\d]\w*)",
     re.U,
 )
@@ -717,7 +718,7 @@ def missing_end_colon_message(code, code_end, sep=":"):
 
 # a split pattern with a name on both sides, as in 'x :: rest' or 'h + t' (where one side has to be a sequence pattern in
 #  brackets), after the start of a pattern, a '(' or '[', or a ','
-bare_split_re = re.compile(
+bare_split_re = lazy_regex(
     r"(?:^|(?<=[(\[,])|(?<=[(\[,][ \t]))[ \t]*([^\W\d]\w*)([ \t]*(::|\+)[ \t]*)([^\W\d]\w*)(?![\w.(\[{])",
     re.U,
 )
@@ -740,10 +741,10 @@ def bare_split_message(text, start, end, loc):
 
 
 # the '=' of an assignment (not '==', '!=', '<=', '>=', ':=', '=>', or an augmented assignment like '+=' or '|>=')
-assign_eq_re = re.compile(r"(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])")
+assign_eq_re = lazy_regex(r"(?<![=!<>:+\-*/%@&|^~.?])=(?![=>])")
 
 # the start of a statement that a chained assignment can't be (a pattern can start with 'match')
-non_assign_stmt_re = re.compile(
+non_assign_stmt_re = lazy_regex(
     r"(?:def|lambda|if|elif|else|while|for|with|return|yield|assert|async|class|data|del|global|nonlocal|import|from"
     + r"|raise|print|case|where|then|operator|type)\b",
 )
@@ -751,7 +752,7 @@ non_assign_stmt_re = re.compile(
 # something only a pattern can be, as opposed to an expression that was meant to be compared, as in 'x = y + 1 = 2':
 # a sequence or string pattern joined with '+' or '::', a dict pattern, a class or data pattern, a literal in a sequence
 # pattern, or an 'as'/'is'/'of' pattern
-looks_like_pattern_re = re.compile(
+looks_like_pattern_re = lazy_regex(
     r"[\])" + unwrapper + r"][ \t]*\+|\+[ \t]*[\[(" + strwrapper + r"]|::|\{|\w\(|[\[(,][ \t]*(?:-?\d|[A-Za-z]{0,3}" + strwrapper + r")"
     + r"|\b(?:as|is|of)\b",
 )
@@ -794,7 +795,7 @@ def chained_pattern_assignment_message(original, line_text_start, endpoint):
 
 # a class pattern followed by a name, as in 'int() n' (which is missing its 'as'), at the start of a pattern, after a '('
 #  or '[', or after a ','
-class_pattern_name_re = re.compile(
+class_pattern_name_re = lazy_regex(
     r"(?:(?:^|[^\w.])(?:case|match)[ \t]|[(\[,]|^)[ \t]*([^\W\d][\w.]*\((?:[^()]|\([^()]*\))*\))([ \t]+)([^\W\d]\w*)(?![\w.(\[{])",
     re.U,
 )
@@ -832,9 +833,9 @@ def in_pattern_or_params(original, loc):
 
 
 # Haskell's 'case x of' and OCaml's 'match x with'
-other_language_match_re = re.compile(r"(case[ \t]+(.+?)[ \t]+of|match[ \t]+(.+?)[ \t]+with)[ \t]*:?\Z", re.U)
+other_language_match_re = lazy_regex(r"(case[ \t]+(.+?)[ \t]+of|match[ \t]+(.+?)[ \t]+with)[ \t]*:?\Z", re.U)
 # OCaml's 'fun x -> x' and SML's 'fn x => x'
-other_language_lambda_re = re.compile(r"(?:^|[^\w.])((?:fun|fn)[ \t]+((?:[^\W\d]\w*[ \t]+)*[^\W\d]\w*)[ \t]*(?:->|=>))", re.U)
+other_language_lambda_re = lazy_regex(r"(?:^|[^\w.])((?:fun|fn)[ \t]+((?:[^\W\d]\w*[ \t]+)*[^\W\d]\w*)[ \t]*(?:->|=>))", re.U)
 
 
 def python2_message(original, endpoint):
@@ -980,7 +981,7 @@ def other_language_message(original, endpoint):
 
 
 # the header of a union up to its ':', as in 'union Shape', 'union Tree[T]', or 'union Shape from Base'
-union_header_re = re.compile(r"union[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?(?:[ \t]+from[ \t]+[^:\n]*[^:\s])?", re.U)
+union_header_re = lazy_regex(r"union[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?(?:[ \t]+from[ \t]+[^:\n]*[^:\s])?", re.U)
 
 
 def union_header_message(original, endpoint):
@@ -1399,7 +1400,7 @@ def juxtaposed_expressions_message(original, endpoint):
 # words that can go between two patterns
 pattern_keywords = ("as", "is", "and", "or", "not", "in", "if", "matches", "where")
 
-pattern_pair_re = re.compile(
+pattern_pair_re = lazy_regex(
     r"((?<![\w.])[^\W\d][\w.]*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t\x0c]+)([^\W\d][\w.]*|\d|[\[{]|[A-Za-z]{0,3}" + strwrapper + ")",
     re.U,
 )
@@ -1553,7 +1554,7 @@ def split_top_level(text, sep):
     return parts
 
 
-stmt_lambda_arg_re = re.compile(r"\s*(?:[^\W\d]\w*\s*=\s*)?((?:(?:async|copyclosure|match)\s+)*def\b(?:\s*\((?:[^()]|\([^()]*\))*\)|[^;()]*?)\s*(?:(?:->[^;=]*?)?=>|->))", re.U)
+stmt_lambda_arg_re = lazy_regex(r"\s*(?:[^\W\d]\w*\s*=\s*)?((?:(?:async|copyclosure|match)\s+)*def\b(?:\s*\((?:[^()]|\([^()]*\))*\)|[^;()]*?)\s*(?:(?:->[^;=]*?)?=>|->))", re.U)
 
 
 def stmt_lambda_arg_message(original, endpoint):
@@ -1785,7 +1786,7 @@ def annotated_pattern_param_message(original, endpoint):
 
 # what comes before the '(' of the parameters of a function definition that can be a pattern-matching function (including
 #  a statement lambda), as in 'addpattern def f', or of the fields of a data type, which can be patterns too
-pattern_params_header_re = re.compile(
+pattern_params_header_re = lazy_regex(
     r"(?:^|[^\w.])((?:(?:async|match|addpattern|copyclosure|recursive|yield)[ \t]+)*def(?:[ \t]+[^\W\d][\w.]*)?(?:[ \t]*\[[^\[\]]*\])?"
     + r"|(?:match[ \t]+)?data[ \t]+[^\W\d]\w*)[ \t]*\Z",
     re.U,
@@ -2020,19 +2021,19 @@ def assert_commas_message(original, endpoint):
 #  the end of the line before, as in a chain of method calls with one call per line, and where anything after a comment
 #  counts as that), where a composition operator that ends in '..', as in 'f <.. .attr', isn't such a thing
 #  (but '...' is, since it's Ellipsis)
-implicit_partial_dot_re = re.compile(
+implicit_partial_dot_re = lazy_regex(
     r"(?:(?<![\w.)\]}" + unwrapper + r"])(?<![\w.)\]}" + unwrapper + r"][ \t\x0c])|(?<=[^.]\.\.[ \t\x0c]))\.(?=\\?[^\W\d]|\$?\[|\()",
     re.U,
 )
-expr_end_re = re.compile(r"(?:[\w)\]}" + unwrapper + r"]|(?<![^.]\.)\.)[ \t\x0c]*\Z", re.U)
-implicit_partial_name_re = re.compile(r"\.\\?[^\W\d]\w*", re.U)
+expr_end_re = lazy_regex(r"(?:[\w)\]}" + unwrapper + r"]|(?<![^.]\.)\.)[ \t\x0c]*\Z", re.U)
+implicit_partial_name_re = lazy_regex(r"\.\\?[^\W\d]\w*", re.U)
 # what can come next in the chain of things that an implicit partial applies: an attribute, as in '.attr' (or with a '?'
 #  before it, as in '?.attr'), or the start of a call, an index, an iterator index or a partial application, as in '(',
 #  '[', '$[' or '$(' (or with a '?' before it, as in '?[')
-implicit_partial_attr_re = re.compile(r"[ \t]*(\??)\.[ \t]*\\?[^\W\d]\w*", re.U)
-implicit_partial_group_re = re.compile(r"[ \t]*(\??\$?)(?=[(\[])")
+implicit_partial_attr_re = lazy_regex(r"[ \t]*(\??)\.[ \t]*\\?[^\W\d]\w*", re.U)
+implicit_partial_group_re = lazy_regex(r"[ \t]*(\??\$?)(?=[(\[])")
 # a '.' with no attribute after it, right before one of those starts, as in the second '.' of '.attr.[index]'
-implicit_partial_extra_dot_re = re.compile(r"[ \t]*\.(?=[ \t]*\??\$?[(\[])")
+implicit_partial_extra_dot_re = lazy_regex(r"[ \t]*\.(?=[ \t]*\??\$?[(\[])")
 
 
 def implicit_partial_steps(text, dot):
@@ -2168,12 +2169,12 @@ def unsupported_implicit_partial_message(original, endpoint):
 
 
 # the start of an update section's contents, as in '.attr = value' or '.[index] += value'
-update_path_start_re = re.compile(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)", re.U)
+update_path_start_re = lazy_regex(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)", re.U)
 # an '=' that assigns, as in '=', '+=', '<<=' or '|>=' (so not one in '==', '!=', '<=', '>=', ':=' or '=>')
 assign_eq = r"(?<![=!])(?<!(?<!<)<)(?<!(?<![>|*?.])>)(?<!(?<!:):)=(?![=>])"
-assign_eq_re = re.compile(assign_eq)
+assign_eq_re = lazy_regex(assign_eq)
 # the contents of an update section up to its operator, with no value after it, as in '.attr =' or '.[index] +='
-update_missing_value_re = re.compile(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)[^=]*" + assign_eq + r"[ \t\x0c]*\Z", re.U)
+update_missing_value_re = lazy_regex(r"[ \t\x0c]*\.(?:[^\W\d]|\$?\[)[^=]*" + assign_eq + r"[ \t\x0c]*\Z", re.U)
 
 
 def looks_like_update(text):
@@ -2183,9 +2184,9 @@ def looks_like_update(text):
 
 
 # the rest of an assignment operator from somewhere in it, as in '=', '+=' or '|>=' (or the '=' of '+=' or '>=' of '|>=')
-rest_of_assign_op_re = re.compile(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*" + assign_eq)
+rest_of_assign_op_re = lazy_regex(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*" + assign_eq)
 # the start of an assignment operator at the end of some text, as in the '+' of '+=' or '..>' of '..>='
-start_of_assign_op_re = re.compile(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*[ \t\x0c]*\Z")
+start_of_assign_op_re = lazy_regex(r"[ \t\x0c]*[-+|&*/%<>@^?.:]*[ \t\x0c]*\Z")
 
 
 def update_path_message(original, endpoint):
