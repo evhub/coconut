@@ -23,6 +23,33 @@
   var select = document.getElementById("example-select");
   var examples = JSON.parse(document.getElementById("examples-data").textContent) || {};
 
+  // ---------------------------------------------------------------- highlighting
+
+  var editorHighlight = document.getElementById("editor-highlight");
+  var highlighter = null;
+  try {
+    highlighter = window.makeCoconutHighlighter(JSON.parse(document.getElementById("highlight-data").textContent));
+  } catch (err) {
+    // (without highlighting, the editor still works, showing the textarea's own text)
+    console.error("couldn't set up highlighting:", err);
+  }
+
+  function updateHighlight() {
+    if (!highlighter) {
+      return;
+    }
+    // (the newline gives a final empty line something to take up a line with, as in the textarea)
+    editorHighlight.innerHTML = highlighter.highlight(editor.value) + "\n";
+    syncScroll();
+  }
+
+  function syncScroll() {
+    editorHighlight.style.transform = "translate(" + -editor.scrollLeft + "px, " + -editor.scrollTop + "px)";
+  }
+
+  editor.addEventListener("input", updateHighlight);
+  editor.addEventListener("scroll", syncScroll);
+
   // ---------------------------------------------------------------- examples
 
   var defaultOption = document.createElement("option");
@@ -31,6 +58,10 @@
   select.appendChild(defaultOption);
   var defaultCode = editor.value.replace(/^\n/, "");
   editor.value = defaultCode;
+  updateHighlight();
+  if (highlighter) {
+    editor.parentNode.classList.add("highlighted");
+  }
   Object.keys(examples).forEach(function (name) {
     var option = document.createElement("option");
     option.value = name;
@@ -40,6 +71,7 @@
 
   function loadExample(name) {
     editor.value = name ? examples[name].code : defaultCode;
+    updateHighlight();
     select.value = name;
     output.textContent = "";
   }
@@ -81,6 +113,7 @@
     var start = editor.selectionStart;
     var end = editor.selectionEnd;
     editor.setRangeText(text, start, end, "end");
+    updateHighlight();
   }
 
   // ---------------------------------------------------------------- running

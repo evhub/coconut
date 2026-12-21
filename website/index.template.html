@@ -40,9 +40,10 @@
       <h1>Coconut</h1>
       <p class="tagline">Simple, elegant, Pythonic functional programming.</p>
       <div class="hero-buttons">
-        <a class="btn primary" href="#playground">Try it in your browser</a>
+        <a class="btn" href="#playground">Try It</a>
         <a class="btn" href="https://coconut.readthedocs.io/en/master/HELP.html">Tutorial</a>
         <a class="btn" href="https://coconut.readthedocs.io/en/master/DOCS.html">Documentation</a>
+        <a class="btn" href="https://github.com/evhub/coconut">GitHub</a>
       </div>
     </div>
   </div>
@@ -93,7 +94,9 @@
       <button id="run" class="btn primary" type="button" disabled>Run</button>
     </div>
     <div class="playground-panes">
-      <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
+      <div class="editor">
+        <pre class="highlight editor-highlight" aria-hidden="true"><code id="editor-highlight"></code></pre>
+        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
 # Edit me, then press Run (or Ctrl+Enter)!
 union Shape:
     data Circle(radius: float)
@@ -109,6 +112,7 @@ shapes |> map$(area) |> sorted |> print
 
 "hello, world!" |> .title() |> print
 </textarea>
+      </div>
       <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
     </div>
   </div>
@@ -161,6 +165,8 @@ variant is handled (unhandled: Rect)</pre>
 </footer>
 
 <script id="examples-data" type="application/json">/* EXAMPLES */null</script>
+<script id="highlight-data" type="application/json">/* HIGHLIGHT */null</script>
+<script src="scripts/highlight.js"></script>
 <script src="scripts/site.js"></script>
 </body>
 </html>
