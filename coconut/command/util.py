@@ -671,6 +671,10 @@ def stdin_readable():
     #  and reading stdin either asks the user for input or blocks forever
     if sys.platform == "emscripten":
         return False
+    # nothing is piped into a terminal (as Windows, where select doesn't work on stdin, already assumes below), even
+    #  when something has already been typed into it, which select says is there to read
+    if isatty(sys.stdin, default=False):
+        return False
     stdin_is_empty = is_empty_pipe(sys.stdin)
     if stdin_is_empty is not None:
         return not stdin_is_empty

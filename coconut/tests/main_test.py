@@ -4079,6 +4079,20 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(temp_dir)
 
+        def test_interpreter_input_before_start(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # what's typed into the terminal before the interpreter starts is input at its prompt, not piped input
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.command.command")
+                p.sendline("print(42 * 101)")
+                go()
+                pexpect(p, ">>>")
+                pexpect(p, "4242")
+                p.sendline("exit()")
+                assert interpreter_exit_status(p) == 0
+            finally:
+                shutil.rmtree(temp_dir)
+
         def test_interpreter_setup_errors(self):
             from coconut.command.util import Prompt
             prompt = Prompt()
