@@ -1,0 +1,701 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Claude
+License: Apache 2.0
+Description: Tests for the Coconut debugger (coconut.debugger), in pdb and in debugpy.
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import pytest
+
+from coconut.constants import CPYTHON
+from coconut.util import univ_open
+
+try:
+    import debugpy  # noqa: F401
+except Exception:  # (older versions of debugpy can fail to be imported on newer versions of Python)
+    HAS_DEBUGPY = False
+else:
+    HAS_DEBUGPY = CPYTHON
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CODE:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# (the tests below refer to the line numbers in all of these)
+
+helper_code = '''"""Imported by main.coco."""
+
+def shout(text) = text.upper() + "!"
+
+class Greeter:
+    def greet(self, name):
+        greeting = "hello " + name
+        return greeting |> shout
+'''
+
+main_code = '''import sys
+from helper import Greeter
+
+data Shape
+data Circle(r) from Shape
+data Rect(w, h) from Shape
+
+case def area:
+    case(Circle(r)) =
+        3 * r ** 2
+    case(Rect(w, h)):
+        size = w * h
+        return size
+
+shapes = [Circle(1), Rect(2, 3), Rect(3, 4)]
+total = (
+    shapes
+    |> map$(area)
+    |> map$(.*2)
+    |> sum
+)
+[first] + rest = shapes
+case total:
+    case 0:
+        print("zero")
+    case 42:
+        print("forty-two")
+    case _ if total > 0:
+        print("other")
+print("after the cases")
+
+text = """multi
+line"""; num_lines = len(text.splitlines())
+print(Greeter().greet("world"), num_lines)
+
+def countdown(n):
+    if n == 0:
+        return "liftoff"
+    return other(n - 1)
+
+def other(n):
+    return countdown(n)
+
+result = countdown(3)
+print(result, sys.argv[1:])
+'''
+
+failing_code = '''from helper import shout
+
+def inverses(xs) = (
+    xs
+    |> map$(1 / .)
+    |> list
+)
+
+def main(xs):
+    """Fails if there's a 0 in xs."""
+    num_xs = len(xs)
+    return inverses(xs)
+
+print(shout("ok"))
+main([1, 0])
+'''
+
+# (with --no-tco)
+failing_traceback = [
+    ("failing.coco", "15", "<module>", "main([1, 0])"),
+    ("failing.coco", "12", "main", "return inverses(xs)"),
+    ("failing.coco", "3", "inverses", "def inverses(xs) = ("),
+]
+
+breakpoint_code = '''from coconut.debugger import set_trace, post_mortem
+
+def f(x):
+    breakpoint()
+    y = (x
+        |> (.+1)
+        |> (.*2))
+    set_trace("the header")
+    return y
+
+print(f(1))
+try:
+    f("a")
+except TypeError:
+    post_mortem()
+print("done")
+'''
+
+package_main_code = '''from .helper import shout
+
+print(
+    "a"
+    |> shout
+)
+'''
+
+set_trace_code = '''from coconut.debugger import set_trace
+
+def f(x):
+    set_trace()
+    y = (x
+        |> (.+1)
+        |> (.*2))
+    return y
+
+print("f:", f(1))
+'''
+
+# (whether set_trace and breakpoint stop at the call itself rather than on the line after it)
+stops_at_set_trace = sys.version_info >= (3, 13)
+
+all_code = {
+    "helper.coco": helper_code,
+    "main.coco": main_code,
+    "failing.coco": failing_code,
+    "breakpoints.coco": breakpoint_code,
+    "set_trace.coco": set_trace_code,
+}
+
+# -----------------------------------------------------------------------------------------------------------------------
+# UTILITIES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+debugger_cmd = [sys.executable, "-m", "coconut.debugger"]
+timeout = 300
+
+
+@pytest.fixture
+def code_dir():
+    """A temporary directory with the files in all_code in it."""
+    temp_dir = os.path.realpath(tempfile.mkdtemp())
+    try:
+        for name, code in all_code.items():
+            with univ_open(os.path.join(temp_dir, name), "w") as opened:
+                opened.write(code)
+        yield temp_dir
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+@contextlib.contextmanager
+def killing_after_timeout(proc):
+    """Kill the given process if it's still running after the timeout, or after a with block on this."""
+    timer = threading.Timer(timeout, proc.kill)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def run_cmd(cmd, cwd, stdin="", expected_retcode=0):
+    """Run the given command and get its output (stdout and stderr together)."""
+    env = os.environ.copy()
+    env[py_str("PYTHONIOENCODING")] = py_str("utf-8")
+    proc = subprocess.Popen(
+        [py_str(arg) for arg in cmd],
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    with killing_after_timeout(proc):
+        output = proc.communicate(stdin.encode("utf-8"))[0].decode("utf-8").replace("\r\n", "\n")
+    assert proc.returncode == expected_retcode, output
+    return output
+
+
+def get_traceback(output):
+    """Get (filename, line number, function, source line) for each entry of the traceback in the given output."""
+    return re.findall(r'File ".*?([^/\\"]+)", line (\d+), in (\S+)\n +(.*)', output)
+
+
+def debug(args, cwd, steps, cmd=debugger_cmd, expected_retcode=0):
+    """Run the given debugger command with the given args, with steps being a list of (pdb command, what its output should contain)
+    with None as the first command for what's shown on starting. Returns all of the output."""
+    commands = [command for command, _ in steps if command is not None]
+    output = run_cmd(cmd + args, cwd, "".join(command + "\n" for command in commands), expected_retcode)
+    outputs = output.split("(Pdb) ")
+    if steps[0][0] is not None:
+        outputs = outputs[1:]
+    for i, (command, expected) in enumerate(steps):
+        assert i < len(outputs), output
+        assert expected in outputs[i], "expected " + repr(expected) + " from " + repr(command) + " in:\n" + output
+    # nothing that Coconut generates should ever be shown
+    assert "_coconut" not in output.replace("__coconut_cache__", ""), output
+    return output
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# PDB TESTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def test_breakpoints(code_dir):
+    debug(["main.coco"], code_dir, [
+        (None, "main.coco(1)<module>()\n-> import sys"),
+        # (inside of the pipeline)
+        ("break 19", "main.coco:16"),
+        ("break 12", "main.coco:12"),
+        ("break 9999", "End of file"),
+        ("continue", "main.coco(16)<module>()\n-> total = ("),
+        ("continue", "main.coco(12)area()\n-> size = w * h"),
+        ("p h", "3"),
+        ("where", "main.coco(16)<module>()\n-> total = (\n> "),
+        ("continue", "main.coco(12)area()\n-> size = w * h"),
+        ("p h", "4"),
+        ("up", "main.coco(16)<module>()\n-> total = ("),
+        ("p len(shapes)", "3"),
+        ("list", " 16 B->\ttotal = ("),
+        ("clear 1 2", ""),
+        # (after a multi-line string)
+        ("tbreak 34", "main.coco:34"),
+        ("continue", "main.coco(34)<module>()\n-> print(Greeter()"),
+        ("quit", ""),
+    ])
+
+
+def test_breakpoints_on_functions(code_dir):
+    debug(["main.coco"], code_dir, [
+        ("break area", "main.coco:8"),
+        ("tbreak helper:Greeter.greet", "helper.coco:6"),
+        ("continue", "main.coco(8)area()\n-> case def area:"),
+        ("args", "(Circle(r=1),)"),
+        ("clear 1", ""),
+        ("continue", "helper.coco(7)greet()\n-> greeting = "),
+        ("args", "name = 'world'" if not PY2 else "name = "),
+        ("up", "main.coco(34)<module>()\n-> print(Greeter()"),
+        ("tbreak shapes", "***"),
+        ("quit", ""),
+    ])
+
+
+def test_stepping(code_dir):
+    debug(["main.coco"], code_dir, [
+        (None, "main.coco(1)<module>()\n-> import sys"),
+        ("next", "main.coco(2)<module>()\n-> from helper import Greeter"),
+        ("next", "main.coco(4)<module>()\n-> data Shape"),
+        ("next", "main.coco(5)<module>()\n-> data Circle(r) from Shape"),
+        ("next", "main.coco(6)<module>()\n-> data Rect(w, h) from Shape"),
+        ("next", "main.coco(8)<module>()\n-> case def area:"),
+        ("next", "main.coco(15)<module>()\n-> shapes = "),
+        # (each of these is a single step, however many lines of Python it's compiled to)
+        ("next", "main.coco(16)<module>()\n-> total = ("),
+        ("next", "main.coco(22)<module>()\n-> [first] + rest = shapes"),
+        ("next", "main.coco(23)<module>()\n-> case total:"),
+        ("p rest", "[Rect(w=2, h=3), Rect(w=3, h=4)]"),
+        ("next", "main.coco(24)<module>()\n-> case 0:"),
+        ("next", "main.coco(26)<module>()\n-> case 42:"),
+        ("next", "main.coco(27)<module>()\n-> print(\"forty-two\")"),
+        # (this doesn't go to the case after the one that matched)
+        ("next", "main.coco(30)<module>()\n-> print(\"after the cases\")"),
+        ("next", "main.coco(32)<module>()\n-> text = \"\"\"multi"),
+        ("next", "main.coco(33)<module>()\n-> line\"\"\"; num_lines = "),
+        ("next", "main.coco(34)<module>()\n-> print(Greeter()"),
+        ("p num_lines", "2"),
+        ("next", "HELLO WORLD! 2\n> "),
+        ("next", "main.coco(41)<module>()\n-> def other(n):"),
+        ("step", "main.coco(44)<module>()\n-> result = countdown(3)"),
+        ("quit", ""),
+    ])
+
+
+def test_stepping_into_functions(code_dir):
+    debug(["main.coco"], code_dir, [
+        ("break 16", "main.coco:16"),
+        ("continue", "main.coco(16)<module>()"),
+        # (this skips the code of map and |>)
+        ("step", "--Call--\n> " + os.path.join(code_dir, "main.coco") + "(8)area()\n-> case def area:"),
+        ("tbreak 10", "main.coco:10"),
+        ("continue", "main.coco(10)area()\n-> 3 * r ** 2"),
+        ("next", "--Return--\n> " + os.path.join(code_dir, "main.coco") + "(10)area()->3\n"),
+        ("tbreak 13", "main.coco:13"),
+        ("continue", "main.coco(13)area()\n-> return size"),
+        ("quit", ""),
+    ])
+
+
+def test_tail_calls(code_dir):
+    debug(["main.coco"], code_dir, [
+        ("break 37", "main.coco:37"),
+        ("continue", "main.coco(37)countdown()\n-> if n == 0:"),
+        ("clear 1", ""),
+        ("next", "main.coco(39)countdown()\n-> return other(n - 1)"),
+        ("step", "main.coco(41)other()\n-> def other(n):"),
+        ("args", "n = 2"),
+        # (this runs everything that other calls, since other has already returned by the time that it's called)
+        ("tbreak 42", "main.coco:42"),
+        ("continue", "main.coco(42)other()\n-> return countdown(n)"),
+        ("next", "main.coco(45)<module>()\n-> print(result, sys.argv[1:])"),
+        ("p result", "liftoff"),
+        ("tbreak 41", "main.coco:41"),
+        ("quit", ""),
+    ])
+
+
+def test_running_coconut(code_dir):
+    debug(["main.coco"], code_dir, [
+        ("break 13, size |> (.== 12)", "main.coco:13"),
+        ("continue", "main.coco(13)area()\n-> return size"),
+        ("p size |> (.+1)", "13"),
+        ("p [1, 2] |> map$((x) -> x + size) |> list", "[13, 14]"),
+        ("doubled = [w, h] |> map$(.*2) |> list", ""),
+        ("p doubled", "[6, 8]"),
+        ("[a, b] = doubled", ""),
+        ("p a - b", "-2"),
+        ("a |> print", "6"),
+        ("p doubled |> undefined_name", "NameError"),
+        ("p size |>", "*** Coconut"),
+        ("p w = 5", "***"),
+        ("p w", "3"),
+        ("break 9, size |>", "*** Invalid condition size |>"),
+        ("condition 1 size |> (.== 6)", "New condition set for breakpoint 1." if not PY2 else ""),
+        ("break", "stop only if size |> (.== 6)"),
+        ("quit", ""),
+    ])
+
+
+@pytest.mark.skipif(PY2, reason="pdb only has these commands on Python 3")
+def test_showing_source(code_dir):
+    output = debug(["main.coco"], code_dir, [
+        ("break 12", "main.coco:12"),
+        ("continue", "main.coco(12)area()\n-> size = w * h"),
+        ("longlist", "  8  \tcase def area:"),
+        ("source area", " 10  \t        3 * r ** 2"),
+        ("display h |> (.+1)", "4"),
+        ("quit", ""),
+    ])
+    assert " 13  \t        return size" in output and "shapes =" not in output, output
+
+
+def test_post_mortem(code_dir):
+    output = debug(["failing.coco"], code_dir, [
+        ("continue", "Uncaught exception. Entering post mortem debugging"),
+        ("p xs", "[1, 0]"),
+        ("up", "failing.coco(12)main()\n-> return inverses(xs)"),
+        ("p num_xs |> (.*2)", "4"),
+        ("quit", ""),
+    ], cmd=debugger_cmd + ["--no-tco"])
+    # (this only has Coconut code in it)
+    assert "OK!\nTraceback (most recent call last):\n" in output, output
+    assert get_traceback(output) == failing_traceback, output
+    assert "ZeroDivisionError" in output, output
+
+
+def test_calling_the_debugger(code_dir):
+    first_stop = "breakpoints.coco(4)f()\n-> breakpoint()" if stops_at_set_trace else "breakpoints.coco(5)f()\n-> y = (x"
+    debug(["breakpoints.coco"], code_dir, [
+        ("continue", first_stop),
+        ("p x", "1"),
+        ("continue", "the header\n> "),
+        ("p y", "4"),
+        ("continue", "4\n> "),
+        ("p x", "a"),
+        ("continue", "breakpoints.coco(5)f()\n-> y = (x"),
+        ("p x + '|>'", "a|>"),
+        ("up", "breakpoints.coco(13)<module>()\n-> f("),
+        ("quit", ""),
+    ])
+
+
+def test_set_trace_without_debugging(code_dir):
+    # (without the debugger, the compiled file is what's run, so it's shown along with the Coconut source that it came from)
+    output = debug(["set_trace.coco"], code_dir, [
+        (None, 'set_trace.coco", line ' + ("4:\n      set_trace()" if stops_at_set_trace else "5")),
+        ("p x |> (.+1)", "2"),
+        ("return", "--Return--"),
+        ("continue", "f: 4"),
+    ], cmd=[sys.executable, "-m", "coconut", "--quiet", "--run"])
+    assert "set_trace.py(" in output, output
+
+
+def test_pm(code_dir):
+    # (this is how the interpreter runs what's typed into it)
+    code = """
+from coconut.command.util import Runner
+runner = Runner()
+runner.run("def inverse(x): return 1 / x")
+runner.run("inverse(0)")
+runner.run("from coconut.debugger import pm")
+runner.run("pm()")
+"""
+    debug([code], code_dir, [
+        (None, "ZeroDivisionError"),
+        ("p x |> (.+1)", "1"),
+        ("up", ""),
+        ("p x", "NameError"),
+        ("quit", ""),
+    ], cmd=[sys.executable, "-c"])
+
+
+def test_modules_and_compiled_files(code_dir):
+    src_dir = os.path.join(code_dir, "src")
+    package_dir = os.path.join(src_dir, "pkg")
+    os.makedirs(package_dir)
+    for name, code in (
+        ("__init__.coco", ""),
+        ("__main__.coco", package_main_code),
+        ("helper.coco", helper_code),
+    ):
+        with univ_open(os.path.join(package_dir, name), "w") as opened:
+            opened.write(code)
+
+    steps = [
+        ("tbreak helper.coco:3", "helper.coco:3"),
+        ("tbreak 5", "__main__.coco:3"),
+        ("continue", "helper.coco(3)<module>()\n-> def shout(text) = "),
+        ("continue", "__main__.coco(3)<module>()\n-> print("),
+        ("step", "helper.coco(3)shout()\n-> def shout(text) = "),
+        ("quit", ""),
+    ]
+    # (this compiles the package, since it hasn't been compiled yet)
+    debug(["-m", "pkg"], src_dir, steps)
+
+    # compiled files are also debugged by the lines of their Coconut source
+    run_cmd([sys.executable, "-m", "coconut", "--quiet", "src", "dest"], code_dir)
+    debug(["-m", "pkg"], os.path.join(code_dir, "dest"), steps)
+
+
+def test_running(code_dir):
+    output = run_cmd(debugger_cmd + ["--run", "main.coco", "a", "--flag"], code_dir)
+    assert output == "forty-two\nafter the cases\nHELLO WORLD! 2\nliftoff " + str([py_str("a"), py_str("--flag")]) + "\n"
+    output = run_cmd(debugger_cmd + ["--run", "--no-tco", "failing.coco"], code_dir, expected_retcode=1)
+    assert "OK!\nTraceback (most recent call last):\n" in output, output
+    assert get_traceback(output) == failing_traceback, output
+
+
+def test_errors(code_dir):
+    assert "usage: " in run_cmd(debugger_cmd, code_dir, expected_retcode=2)
+    assert "usage: " in run_cmd(debugger_cmd + ["--help"], code_dir)
+    assert "missing.coco does not exist" in run_cmd(debugger_cmd + ["missing.coco"], code_dir, expected_retcode=1)
+    assert "CoconutException: could not find module" in run_cmd(debugger_cmd + ["-m", "missing"], code_dir, expected_retcode=1)
+    with univ_open(os.path.join(code_dir, "invalid.coco"), "w") as opened:
+        opened.write("x = 1\ny = (\n")
+    output = run_cmd(debugger_cmd + ["invalid.coco"], code_dir, expected_retcode=1)
+    assert "Error: " in output and "(line 2 in " in output and "Traceback" not in output, output
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# DEBUGPY TESTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class DapClient(object):
+    """Debugs a command that debugpy runs the way that an editor does, using the Debug Adapter Protocol."""
+
+    def __init__(self, args, cwd):
+        with contextlib.closing(socket.socket()) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "debugpy", "--listen", "127.0.0.1:" + str(port), "--wait-for-client"] + args,
+            cwd=cwd,
+        )
+        self.timer = threading.Timer(timeout, self.proc.kill)
+        self.timer.start()
+        while True:
+            try:
+                self.sock = socket.create_connection(("127.0.0.1", port))
+            except (IOError, OSError):
+                assert self.proc.poll() is None, "debugpy didn't start"
+                time.sleep(0.1)
+            else:
+                break
+        self.sock.settimeout(timeout)
+        self.reader = self.sock.makefile("rb")
+        self.num_requests = 0
+        self.responses = {}
+        self.events = []
+
+    def close(self):
+        """Stop debugging."""
+        self.timer.cancel()
+        self.reader.close()
+        self.sock.close()
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+
+    def send(self, command, **arguments):
+        """Send a request, and return its number."""
+        self.num_requests += 1
+        message = json.dumps({"seq": self.num_requests, "type": "request", "command": command, "arguments": arguments}).encode("utf-8")
+        self.sock.sendall("Content-Length: {n}\r\n\r\n".format(n=len(message)).encode("utf-8") + message)
+        return self.num_requests
+
+    def receive(self):
+        """Receive one message."""
+        length = None
+        while True:
+            line = self.reader.readline().decode("utf-8")
+            assert line, "debugpy closed the connection"
+            if not line.strip():
+                break
+            name, _, value = line.partition(":")
+            if name.lower() == "content-length":
+                length = int(value)
+        message = json.loads(self.reader.read(length).decode("utf-8"))
+        if message["type"] == "response":
+            self.responses[message["request_seq"]] = message
+        elif message["type"] == "event":
+            self.events.append(message)
+
+    def get_response(self, num):
+        """Wait for the response to the request with the given number."""
+        while num not in self.responses:
+            self.receive()
+        response = self.responses.pop(num)
+        assert response["success"], response
+        return response.get("body")
+
+    def request(self, command, **arguments):
+        """Send a request and wait for the response to it."""
+        return self.get_response(self.send(command, **arguments))
+
+    def wait_for_event(self, *names):
+        """Wait for the next event with one of the given names."""
+        while True:
+            while self.events:
+                event = self.events.pop(0)
+                if event["event"] in names:
+                    return event
+            self.receive()
+
+    def start(self, breakpoints):
+        """Start running the program, with the given {path: breakpoints} (as {"line": ..., ...}). Returns the lines they were put on."""
+        self.request("initialize", adapterID="debugpy", pathFormat="path", linesStartAt1=True, columnsStartAt1=True)
+        attach_num = self.send("attach", name="test", type="debugpy", request="attach")
+        self.wait_for_event("initialized")
+        lines = [
+            [breakpoint_["line"] for breakpoint_ in self.set_breakpoints(path, path_breakpoints) if breakpoint_["verified"]]
+            for path, path_breakpoints in breakpoints
+        ]
+        self.request("setExceptionBreakpoints", filters=["uncaught"])
+        self.request("configurationDone")
+        self.get_response(attach_num)
+        return lines
+
+    def set_breakpoints(self, path, breakpoints):
+        """Set all of the breakpoints in the given file."""
+        return self.request("setBreakpoints", source={"path": path}, breakpoints=breakpoints)["breakpoints"]
+
+    def run(self, command=None):
+        """Run the given command (e.g. "next"), if any, wait for the program to stop, and return its stack as
+        [(function, filename, line), ...], or None if it finished instead."""
+        if command is not None:
+            self.request(command, threadId=self.thread)
+        event = self.wait_for_event("stopped", "terminated")
+        if event["event"] == "terminated":
+            return None
+        self.stop_reason = event["body"]["reason"]
+        self.thread = event["body"]["threadId"]
+        frames = self.request("stackTrace", threadId=self.thread)["stackFrames"]
+        self.frame = frames[0]["id"]
+        return [(frame["name"], os.path.basename(frame["source"]["path"]), frame["line"]) for frame in frames]
+
+    def evaluate(self, expression, context="watch"):
+        """Evaluate the given expression where the program is stopped."""
+        return self.request("evaluate", expression=expression, frameId=self.frame, context=context)["result"]
+
+    def get_variables(self):
+        """Get the local variables where the program is stopped."""
+        scope = self.request("scopes", frameId=self.frame)["scopes"][0]
+        return dict(
+            (var["name"], var["value"])
+            for var in self.request("variables", variablesReference=scope["variablesReference"])["variables"]
+        )
+
+
+@contextlib.contextmanager
+def debugpy_client(args, cwd):
+    """Get a DapClient for debugging the given args for coconut.debugger, in the given directory."""
+    client = DapClient(["-m", "coconut.debugger"] + args, cwd)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+needs_debugpy = pytest.mark.skipif(not HAS_DEBUGPY, reason="needs debugpy")
+
+
+@needs_debugpy
+def test_debugpy(code_dir):
+    main_path = os.path.join(code_dir, "main.coco")
+    helper_path = os.path.join(code_dir, "helper.coco")
+    with debugpy_client(["--run", main_path], code_dir) as client:
+        client.start([
+            (main_path, [
+                {"line": 19},
+                {"line": 10, "condition": "r > 100"},
+                {"line": 13, "condition": "size |> (.== 12)"},
+            ]),
+            (helper_path, [{"line": 8}]),
+        ])
+        # (the breakpoint inside of the pipeline is put on the line that the pipeline starts on)
+        assert client.run() == [("<module>", "main.coco", 16)]
+        # (this skips Circle(1) and Rect(2, 3) because of the conditions)
+        assert client.run("continue") == [("area", "main.coco", 13), ("<module>", "main.coco", 16)]
+        variables = client.get_variables()
+        assert (variables["w"], variables["h"], variables["size"]) == ("3", "4", "12")
+        assert client.evaluate("[w, h] |> map$(.+size) |> list") == "[15, 16]"
+        client.evaluate("doubled = size |> (.*2)", "repl")
+        assert client.evaluate("doubled", "repl") == "24"
+
+        breakpoints = client.set_breakpoints(main_path, [{"line": 25}, {"line": 26}, {"line": 45}])
+        assert [breakpoint_["line"] for breakpoint_ in breakpoints] == [25, 26, 45]
+        assert client.run("continue") == [("<module>", "main.coco", 26)]
+        assert client.run("next") == [("<module>", "main.coco", 27)]
+        # (this doesn't go to the case after the one that matched)
+        assert client.run("next") == [("<module>", "main.coco", 30)]
+
+        # in a module that was imported
+        assert client.run("continue") == [("greet", "helper.coco", 8), ("<module>", "main.coco", 34)]
+        assert client.evaluate("greeting") == "'hello world'"
+        assert client.run("stepOut") == [("<module>", "main.coco", 34)]
+        assert client.run("continue") == [("<module>", "main.coco", 45)]
+        assert client.run("continue") is None
+
+
+@needs_debugpy
+def test_debugpy_exceptions_and_breakpoint(code_dir):
+    with debugpy_client(["--run", "--no-tco", "failing.coco"], code_dir) as client:
+        client.start([])
+        assert client.run() == [("inverses", "failing.coco", 3), ("main", "failing.coco", 12), ("<module>", "failing.coco", 15)]
+        assert client.stop_reason == "exception"
+        assert client.evaluate("xs") == "[1, 0]"
+        assert client.run("continue") is None
+
+    # (without --run, the program is still only run, since debugpy is already debugging it)
+    with debugpy_client(["breakpoints.coco"], code_dir) as client:
+        client.start([])
+        stack = client.run()
+        assert stack in ([("f", "breakpoints.coco", ln), ("<module>", "breakpoints.coco", 11)] for ln in (4, 5)), stack
+        assert client.evaluate("x |> (.+1)") == "2"

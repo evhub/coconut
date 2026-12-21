@@ -213,7 +213,13 @@ def use_coconut_breakpoint(on=True):
         sys.breakpointhook = sys.__breakpointhook__
 
 
-use_coconut_breakpoint()
+def _use_coconut_breakpoint_by_default(on=True):
+    """Same as use_coconut_breakpoint, but does nothing if something else (e.g. a debugger) has replaced breakpoint()."""
+    if getattr(sys, "breakpointhook", sys.__breakpointhook__) in (sys.__breakpointhook__, _coconut_breakpoint):
+        use_coconut_breakpoint(on)
+
+
+_use_coconut_breakpoint_by_default()
 
 
 # -----------------------------------------------------------------------------------------------------------------------
