@@ -87,6 +87,24 @@ class NamedParamBox[T]:
         self.item = item
     def __fmap__[U](self, f: T -> U) -> "NamedParamBox[U]" = NamedParamBox(f(self.item))
 
+# (nor do the parameters of operator methods or __iter_getitem__ need any particular names)
+class NamedParamOps:
+    def __add__(self, add_arg: int) -> str = "+"
+    def __sub__(self, sub_arg: int) -> str = "-"
+    def __mul__(self, mul_arg: int) -> str = "*"
+    def __pow__(self, pow_arg: int) -> str = "**"
+    def __truediv__(self, truediv_arg: int) -> str = "/"
+    def __floordiv__(self, floordiv_arg: int) -> str = "//"
+    def __mod__(self, mod_arg: int) -> str = "%"
+    def __and__(self, and_arg: int) -> str = "&"
+    def __xor__(self, xor_arg: int) -> str = "^"
+    def __or__(self, or_arg: int) -> str = "|"
+    def __lshift__(self, lshift_arg: int) -> str = "<<"
+    def __rshift__(self, rshift_arg: int) -> str = ">>"
+    def __matmul__(self, matmul_arg: int) -> str = "@"
+    def __neg__(self) -> str = "-"
+    def __iter_getitem__(self, at: int) -> str = "$[]"
+
 class OverrideBase:
     def meth(self) -> int = 1
 
@@ -1075,6 +1093,21 @@ def syntax_typing_test() -> bool:
         addable: (+) = 1
         invertible: (~) = 1
         not_addable: (+) = object()  # type: ignore[assignment]
+        named_param_add: (+)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_sub: (-)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_mul: (*)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_pow: (**)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_truediv: (/)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_floordiv: (//)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_mod: (%)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_and: (&)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_xor: (^)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_or: (|)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_lshift: (<<)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_rshift: (>>)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_matmul: (@)[NamedParamOps, int, str] = NamedParamOps()
+        assert_type(NamedParamOps()$[0], str)
+    assert NamedParamOps()$[0] == "$[]"
 
     # partials of map, filter, starmap, and scan are still functools.partials at runtime (without --use-mypy-types, i.e.
     #  when not compiling for MyPy, type checkers give them types that check their function against the iterables each
