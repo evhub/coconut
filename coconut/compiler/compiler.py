@@ -8414,7 +8414,10 @@ if not TYPE_CHECKING:
         #  parameter is, but still use the annotation)
         param_start, param_end = param_match.span(2)
         if self.target.startswith("3"):
-            funcdef = funcdef[:param_start] + self.typedef_handle([param_match.group(2), self_type, ""]) + funcdef[param_end:]
+            # (with --no-wrap-types, the annotation still can't be evaluated eagerly, since self_type isn't defined until after
+            #  the methods are, and unlike the annotations in the code being compiled, nobody asked for this one)
+            self_typedef = self.wrap_typedef(self_type, for_py_typedef=True, always_wrap=self.no_wrap and self.target_info < (3, 14))
+            funcdef = funcdef[:param_start] + param_match.group(2) + ": " + self_typedef + funcdef[param_end:]
             return self.add_comment_to_first_line(
                 funcdef,
                 " type: ignore[misc]" if self.use_mypy_types else " pyright: ignore[reportGeneralTypeIssues]",

@@ -3713,6 +3713,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (as qualified by the class that the union is in, if it's in one)
     assert "        def f(self: C.E):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("class C:\n    union E:\n        data A()\n        with:\n            def f(self) = 1\n", "lenient")
     assert "    def h[T](self: E, x: T) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A(x)\n    with:\n        def h[T](self, x: T) -> T = x\n", "lenient")
+    # (and as a string with --no-wrap-types, since it isn't defined yet, unless annotations are lazy)
+    for no_wrap_target, no_wrap_self in (("3.5", "'E'"), ("3.13", "'E'"), ("3.14", "E")):
+        setup(line_numbers=False, target=no_wrap_target, no_wrap=True)
+        for no_wrap_params in ("(self, x: int)", "(self: E, x: int)"):
+            assert "    def f(self: " + no_wrap_self + ", x: int):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A()\n    with:\n        def f" + no_wrap_params + " = x\n", "lenient"), (no_wrap_target, no_wrap_params)
     setup(line_numbers=False, target="3.8")
     assert 'namedtuple("A", ()), _coconut.union_variant):' in parse("union E from object:\n    data A()\n", "lenient")
     shared_new_out = parse("union E:\n    data A(x=1)\n    data B(*xs)\n    with:\n        def __new__(cls, *args) = makedata(cls, *args)\n        def __repr__(self) = 'E'\n        def _replace(self, **kwds) = self\n", "lenient")
@@ -4563,6 +4568,14 @@ else:
         assert_raises(-> union_new_vars["Blob"](1), TypeError, err_has="Blob() takes no arguments")
         assert union_new_vars["Outside"]() `isinstance` union_new_vars["Shape"] and union_new_vars["Circle"](1).r == 1 and union_new_vars["Square"](s=2).s == 2
         assert ("__new__" in vars(union_new_vars["Circle"])) == (sys.version_info >= (3, 6)) and "__new__" not in vars(union_new_vars["Blob"])
+        # with --no-wrap-types, annotations are evaluated eagerly, but the ones that Coconut itself adds to the methods in a
+        #  union's with: block, which are before what they refer to is defined, still can't be
+        for no_wrap_target in ("", "3.5", "sys"):
+            setup(line_numbers=False, target=no_wrap_target, no_wrap=True)
+            no_wrap_union_vars: dict = {}
+            exec(parse("union Shape:\n    data Circle(r: int)\n    data Group(shapes: list)\n    with:\n        def area(self) = 3 * self.r if self `isinstance` Circle else sum(shape.area() for shape in self.shapes)\n        def same(self: Shape) = self\nunion Opt[T]:\n    data Some(x: T)\n    data Nada()\n    with:\n        def get(self) = self.x\nclass C:\n    union E:\n        data A()\n        with:\n            def f(self) = 1\n", "exec"), no_wrap_union_vars)
+            assert no_wrap_union_vars["Group"]([no_wrap_union_vars["Circle"](2)]).same().area() == 6, no_wrap_target
+            assert no_wrap_union_vars["Some"](1).get() == 1 == no_wrap_union_vars["C"].A().f(), no_wrap_target
         # generic data types with typed fields work the same on every target (below 3.6, their fields come from an extra class at runtime too)
         for generic_data_target in ("", "3.5", "sys"):
             setup(line_numbers=False, target=generic_data_target)

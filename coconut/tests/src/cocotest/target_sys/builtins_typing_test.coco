@@ -139,7 +139,7 @@ union Opt[T]:
                     return value
                 case Non():
                     raise ValueError("Non")
-        def then[U](self, func: T -> Opt[U]) -> Opt[U]:
+        def then[U](self, func: "Callable[[T], Opt[U]]") -> "Opt[U]":
             match self:
                 case Som(value):
                     return func(value)
