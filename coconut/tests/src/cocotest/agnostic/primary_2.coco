@@ -2792,4 +2792,22 @@ cd' == b"abcd"
     assert IgnoresTwo().method(1, 2) `isinstance` IgnoresTwo and IgnoresTwo.attr(1, 2) == 2
     # (but when there's only one of them, _ is just a name)
     assert (_ => _)(1) == 1 == (def (_) => _)(1)
+
+    # {name=} is {"name": name}, in dict literals and dict patterns
+    title, year = "Dune", 1965
+    book = {title=, year=, "pages": 412}
+    assert book == {"title": "Dune", "year": 1965, "pages": 412} and {year=} == d{year=} == {"year": 1965}
+    assert {**{"year": 1}, year=} == {"year": 1965} == fd{year=} and type(fd{year=}) is frozendict
+    assert {year==1965} == s{True}
+    {title=, **others} = {"title": "Emma", "a": 1}
+    assert title == "Emma" and others == {"a": 1}
+    case def describe_book:
+        case({title=, year=, "pages": int(n), **{}}) = f"{title} ({year}, {n} pages)"
+        case({title=, **_}) = title
+        case(_) = None
+    assert [book, {"title": "Emma"}, {}] |> map$(describe_book) |> list == ["Dune (1965, 412 pages)", "Emma", None]
+    [{x=}, {x=}] = [{"x": 1}, {"x": 1}]
+    assert x == 1
+    assert not [{"x": 1}, {"x": 2}] matches [{x=}, {x=}]
+
     return True

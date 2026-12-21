@@ -6463,6 +6463,7 @@ def test_formatter() -> bool:
         #  (operators that are names, and Unicode operators)
         ("operator log10\nx=100 log10\ny=log10 100\nz=1 log10 2\n\\log10=1\n", "operator log10\nx = 100 log10\ny = log10 100\nz = 1 log10 2\n\\log10 = 1\n"),
         ("operator \u2295\nx = a\u2295b\n", "operator \u2295\nx = a \u2295 b\n"),
+        ("x = {name = , 'b':2,age =}\n{name = , **rest} = x\nd{a=,  b=}\n", "x = {name=, 'b': 2, age=}\n{name=, **rest} = x\nd{a=, b=}\n"),
         #  (only after they're declared, including by importing them, and not by strings or comments)
         ("x = a+++b\noperator +++\ny = a+++b\n", "x = a + ++b\noperator +++\ny = a +++ b\n"),
         ("from  .m  import  operator  <$>\nfrom .. import operator -->\nx = a<$>b-->c\n", "from .m import operator <$>\nfrom .. import operator -->\nx = a <$> b --> c\n"),

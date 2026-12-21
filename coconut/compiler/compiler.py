@@ -12342,10 +12342,12 @@ __annotations__["{name}"] = {annotation}
             return "_coconut_mk_dict((" + join_dict_group(tok_grp, as_tuples=True) + "))"
 
     def dict_literal_handle(self, tokens):
-        """Handle {**d1, **d2}."""
+        """Handle {**d1, **d2} and {name=}."""
         if not tokens:
             # on < 3.9 have to use _coconut.dict since it's different than py_dict
             return "{}" if self.target_info >= (3, 9) else "_coconut.dict()"
+        # (a name on its own is name elision)
+        tokens = [['"' + item[0] + '"', ":", item[0]] if len(item) == 1 else item for item in tokens]
 
         groups, has_star, _ = split_star_expr_tokens(tokens, is_dict=True)
 
