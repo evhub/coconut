@@ -1619,7 +1619,7 @@ all_reqs = {
 
 # min versions are inclusive
 unpinned_min_versions = {
-    "cPyparsing": (2, 4, 7, 2, 5, 0),
+    "cPyparsing": (2, 4, 7, 2, 5, 1),
     ("pre-commit", "py3"): (4,),
     ("psutil", "py3;notwasm"): (7,),
     "jupyter": (1, 1),
@@ -1634,12 +1634,12 @@ unpinned_min_versions = {
     ("array-api-strict", "py310"): (2, 6),
     ("dataclasses", "py==36"): (0, 8),
     ("aenum", "py<34"): (3, 1, 18),
-    "pydata-sphinx-theme": (0, 24),
+    "pydata-sphinx-theme": (0, 25),
     "myst-parser": (5,),
     "sphinxcontrib_applehelp": (2,),
     "sphinxcontrib_htmlhelp": (2,),
     ("pyright", "py37"): (1, 1),
-    ("pyflakes", "py>=39"): (3, 2),
+    ("pyflakes", "py>=39"): (3, 4),
     ("jupyter-console", "py>=37"): (6, 6),
     ("typing", "py<35"): (3, 10),
     ("ipykernel", "py>=310"): (7,),
@@ -1654,7 +1654,7 @@ unpinned_min_versions = {
     # whenever this is upgraded, it means we also need to add the new stuff to new_to_old_stdlib
     ("typing_extensions", "py>=39"): (4, 16),
     # (Coconut's own MyPy tests only run where the MYPY flag above is set, which is only on Python 3.10+)
-    ("mypy[python2]", "py>=310"): (2, 4),
+    ("mypy[python2]", "py>=310"): (2, 5),
 }
 
 pinned_min_versions = {
