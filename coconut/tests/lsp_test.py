@@ -1572,6 +1572,11 @@ def test_docs():
     assert docs.keyword_entry("    case [a] if a == 1:", 4, 8) == "case"
     assert docs.keyword_entry('    case Point(x=1, s="a=b"):  # =', 4, 8) == "case"
     assert docs.keyword_entry("    case(0) = 1", 4, 8) == "case"
+    # (strings on the line are skipped in linear time, even ones full of backslashes, and an escaped quote doesn't
+    #  end a string)
+    assert docs.keyword_entry('    case "' + "\\a" * 200 + ' = 1', 4, 8) == "match expression"
+    assert docs.keyword_entry('    case "' + "\\a" * 200 + '" = 1', 4, 8) == "match expression"
+    assert docs.keyword_entry('    case "a\\" = 1":', 4, 8) == "case"
     assert docs.keyword_entry("y == match(x)", 5, 10) is None
     assert docs.keyword_entry("data = 5", 0, 4) is None
     assert docs.keyword_entry("data Point(x, y)", 0, 4) == "data"
