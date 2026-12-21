@@ -1243,6 +1243,10 @@ def primary_test_2_part_4() -> bool:
     assert f"{fs_s=!s}" == "fs_s=hi"
     assert f"{fs_x=:.2f}" == "fs_x=3.14"
     assert f"{1+1=}" == "1+1=2"
+    # (line continuations after the = are part of what it shows)
+    assert f"{1+1 = \
+}, {1+1=\
+!r:>3}" == "1+1 = \\\n2, 1+1=\\\n  2"
 
     # PEP 798 unpacking in comprehensions
     unpack_xss = [[1, 2], [3], []]

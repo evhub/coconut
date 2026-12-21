@@ -1,0 +1,83 @@
+"""Tests for sentinel."""
+
+import sys
+import copy
+import pickle
+from typing import Any
+
+from .util import assert_raises
+
+
+untyped_sentinel: Any = sentinel  # (Pyright rejects repr= for now, as well as the uses that raise errors below)
+
+MISSING = sentinel("MISSING")
+NOT_GIVEN = untyped_sentinel("NOT_GIVEN", repr="<not given>")
+untyped_missing: Any = MISSING
+
+
+def lookup(table: dict[str, int], key: str, default: Any = MISSING) -> int:
+    if key in table:
+        return table[key]
+    if default is MISSING:
+        raise KeyError(key)
+    return default
+
+
+case def describe:
+    case (is MISSING) = "missing"
+    case (is NOT_GIVEN) = "not given"
+    case (None) = "none"
+    case (_) = "something else"
+
+
+def make_local():
+    return sentinel("LOCAL")
+
+
+def sentinel_test() -> bool:
+    # the built-in on Python 3.15+
+    if sys.version_info >= (3, 15):
+        import builtins
+        assert sentinel is getattr(builtins, "sentinel")
+
+    # each sentinel is only equal to itself
+    assert MISSING is MISSING and MISSING == MISSING and MISSING != NOT_GIVEN and MISSING != "MISSING"
+    assert sentinel("MISSING") != MISSING and make_local() is not make_local()
+    assert isinstance(MISSING, sentinel) and type(MISSING) is sentinel and not isinstance(None, sentinel)
+    assert MISSING and {MISSING: 1, NOT_GIVEN: 2}[MISSING] == 1 and len({MISSING, MISSING, NOT_GIVEN}) == 2
+
+    # what it shows up as
+    assert repr(MISSING) == str(MISSING) == f"{MISSING}" == "MISSING"
+    assert repr(NOT_GIVEN) == str(NOT_GIVEN) == "<not given>"
+    assert getattr(MISSING, "__name__") == "MISSING" and getattr(NOT_GIVEN, "__name__") == "NOT_GIVEN"
+    assert MISSING.__module__ == __name__ == make_local().__module__
+
+    # copying and pickling
+    for obj in (MISSING, NOT_GIVEN):
+        assert copy.copy(obj) is obj is copy.deepcopy(obj) and copy.deepcopy([obj])[0] is obj
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            assert pickle.loads(pickle.dumps(obj, protocol=protocol)) is obj
+    assert_raises(-> pickle.dumps(make_local()), pickle.PicklingError)
+
+    # as a default, in patterns, and in types (see also sentinel_snip in main_test.py)
+    assert lookup({"a": 1}, "a") == 1 and lookup({}, "a", 2) == 2
+    assert_raises(-> lookup({}, "a"), KeyError)
+    assert [MISSING, NOT_GIVEN, None, "MISSING"] |> map$(describe) |> list == ["missing", "not given", "none", "something else"]
+    for union_type in (untyped_missing | None, None | untyped_missing, int | untyped_missing):
+        assert MISSING in getattr(union_type, "__args__") and NOT_GIVEN not in getattr(union_type, "__args__")
+
+    # it can't be used wrong, called, subclassed, or changed
+    for bad_use in (
+        => untyped_sentinel(),
+        => untyped_sentinel(1),
+        => untyped_sentinel("a", "b"),
+        => untyped_sentinel("a", repr=1),
+        => untyped_sentinel("a", other=1),
+        => untyped_missing(),
+        => type("SubSentinel", (untyped_sentinel,), {}),
+    ):
+        assert_raises(bad_use, TypeError)
+    assert_raises(=> setattr(MISSING, "attr", 1), AttributeError)
+    assert_raises(=> setattr(MISSING, "__name__", "OTHER"), AttributeError)
+
+    return True

@@ -3613,7 +3613,7 @@ class multiset(_coconut.collections.Counter, _coconut_shared_builtin{comma_objec
 {def_multiset_ops}
 {def_total_and_comparisons}{def_py2_multiset_methods}_coconut.abc.MutableSet.register(multiset)
 {def_frozendict}_coconut.fmappables = _coconut.fmappables + (frozendict,)
-def _coconut_base_makedata(data_type, args, from_fmap=False, fallback_to_init=False):
+{def_sentinel}def _coconut_base_makedata(data_type, args, from_fmap=False, fallback_to_init=False):
     if _coconut.hasattr(data_type, "_make") and _coconut.issubclass(data_type, _coconut.tuple):
         return data_type._make(args)
     if _coconut.issubclass(data_type, (_coconut.range, _coconut.abc.Iterator)):

@@ -166,6 +166,9 @@ from coconut.util import (
     ensure_dir,
     checksum,
     lazy_regex,
+    OperatorImportFinder,
+    is_nonword_name_char,
+    nonword_name_start_chars,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -400,7 +403,9 @@ typed_cls_match_func_paramdef = typed_match_func_paramdef.replace(match_first_ar
 
 
 comment_marker_regex = lazy_regex(r"#(\d+)" + re.escape(unwrapper))
-type_ignore_comment_regex = lazy_regex(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
+type_ignore_comment_regex = lazy_regex(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*(#.*)?$")
+# (matches at the start of a comment that type checkers would read as a type comment)
+type_comment_start_regex = lazy_regex(r"#(\s*)type:")
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
 ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
@@ -837,6 +842,7 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.str_proc,
         lambda self: self.passthrough_proc,
         lambda self: self.operator_proc,
+        lambda self: self.name_chars_proc,
         lambda self: self.ind_proc,
     ]
 
@@ -848,6 +854,8 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.endline_repl,
         lambda self: partial(self.base_passthrough_repl, wrap_char="\\"),
         lambda self: self.str_repl,
+        # name_chars_repl must come after str_repl, since names can also be in the strings that the compiler makes
+        lambda self: self.name_chars_repl,
     ]
     postprocs = reformatprocs + [
         lambda self: self.renumber_temp_vars_proc,
@@ -918,6 +926,9 @@ class Compiler(Grammar, CompilerSettings):
         self.f_str_parts = {}
         self.skips = []
         self.docstring = ""
+        # what name_chars_proc replaced characters with, and what each of those replaced
+        self.name_char_subs = {}
+        self.replaced_name_chars = {}
         # need to keep temp_var_counts in interpreter to avoid overwriting typevars
         if self.temp_var_counts is None or not keep_state:
             self.temp_var_counts = defaultdict(int)
@@ -1561,6 +1572,10 @@ class Compiler(Grammar, CompilerSettings):
             return "".join(chr(int(code_point, 16)) for code_point in match.group(2).split("_U")[1:])
         return custom_op_name_re.sub(unmangle, code)
 
+    def as_written(self, text):
+        """Turn names from the preprocessed source in text (to show it) back into how they were written."""
+        return self.restore_name_chars(self.unmangle_custom_ops(text))
+
     def reformat(self, snip, ignore_errors, for_display=False, **kwargs):
         """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
         than compiled."""
@@ -1935,7 +1950,8 @@ class Compiler(Grammar, CompilerSettings):
 
     def wrap_str_of(self, text, expect_bytes=False):
         """Wrap a string of a string."""
-        text_repr = ascii(text)
+        # (which might be a name, whose characters name_chars_repl couldn't find once they're escaped)
+        text_repr = ascii(text if expect_bytes else self.restore_name_chars(text))
         if expect_bytes:
             internal_assert(text_repr[0] == "b", "expected bytes but got str", text)
             text_repr = text_repr[1:]
@@ -2295,13 +2311,14 @@ class Compiler(Grammar, CompilerSettings):
             logger.log_loc("reformatted_endpt", snippet, endpt_in_snip)
 
         # build the error, with its message, like the snippet, in terms of the code as it was written
-        #  (whatever the message quotes from the processed source has the names of custom operators in it)
+        #  (whatever the message quotes from the processed source has the names of custom operators, and what
+        #  name_chars_proc replaced characters with, in it)
         if message is not None:
-            message = self.unmangle_custom_ops(message)
+            message = self.as_written(message)
         if extra is not None:
-            kwargs["extra"] = self.unmangle_custom_ops(extra)
+            kwargs["extra"] = self.as_written(extra)
         if suggestion is not None:
-            suggestion = tuple(self.unmangle_custom_ops(text) for text in suggestion)
+            suggestion = tuple(self.as_written(text) for text in suggestion)
         location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
         # (ln is the line that loc's logical line starts on, but the error can be on a later line of it, if it's in
         #  brackets that span lines, and the error message shows the line the error starts on)
@@ -3484,148 +3501,172 @@ class Compiler(Grammar, CompilerSettings):
         self.set_skips(skips)
         return "".join(out)
 
-    # the start of a from import statement, up to the names it imports (with the module as group 1)
-    from_import_start_regex = lazy_compile_regex(r"(?<![\w.\\])from[ \t]+([\w.\\]+)[ \t]+import\b(?=[ \t(])")
-    # 'operator <op>' (with <op> as group 1) where it can't be the name 'operator' in a list of names to import,
-    #  which can only be followed by 'as', a delimiter, a comment, or a line continuation
-    imported_operator_regex = lazy_compile_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)")
+    def declare_operator(self, op, raw_line, ln, keep_state=False):
+        """Declare op, from the given line, as a custom operator, returning its name."""
+        def operator_err(message, **kwargs):
+            return self.make_err(CoconutSyntaxError, message, raw_line, ln=self.adjust(ln), endpoint=False, **kwargs)
+        if op in all_keywords:
+            raise operator_err("cannot redefine keyword " + repr(op))
+        if op.isdigit():
+            raise operator_err("cannot redefine number " + repr(op))
+        if self.existing_operator_regex.match(op):
+            raise operator_err("cannot redefine existing operator " + repr(op))
+        for sym in reserved_compiler_symbols + reserved_command_symbols:
+            if sym in op:
+                sym_repr = ascii(sym.replace(strwrapper, '"'))
+                raise operator_err("invalid custom operator", extra="cannot contain " + sym_repr)
+        op_name = custom_op_var
+        for c in op:
+            op_name += "_U" + hex(ord(c))[2:]
+        # if we're keeping state, then we're at the interpreter, so to support reevaluation
+        #  (which the interpreter often does), we need to allow repeated operator declarations
+        if not keep_state and op_name in self.operators:
+            raise operator_err("custom operator already declared")
+        self.operators.append(op_name)
+        # (every replacement keeps all the whitespace around the operator, so that the code, when it's shown with the
+        #  operators' names turned back into the operators, as in an error message, is the code as it was written)
+        self.operator_repl_table.append((
+            compile_regex(r"\((\s*)" + re.escape(op) + r"(\s*)\)"),
+            "in parens",
+            op_name,
+        ))
+        any_delimiter = r"|".join(re.escape(sym) for sym in delimiter_symbols)
+        # in-place version (x <op>= y), unless <op>= is already an operator (e.g. for !, since != is)
+        if not self.existing_operator_regex.match(op + "="):
+            self.operator_repl_table.append((
+                compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"=(?!=)"),
+                ("in-place", op_name + "_U" + hex(ord("="))[2:]),
+                "`" + op_name + "`=",
+            ))
+        self.operator_repl_table.append((
+            compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"(?=\s|\b|$|" + any_delimiter + r")"),
+            "prepend group 1",
+            "`" + op_name + "`",
+        ))
+        return op_name
+
+    def replace_operators(self, code):
+        """Replace the uses of declared custom operators in the given code with their names."""
+        for repl, repl_type, repl_to in self.operator_repl_table:
+            if repl_type == "in parens":
+                def sub_func(match):
+                    return "(" + match.group(1) + repl_to + match.group(2) + ")"
+            elif repl_type == "prepend group 1":
+                def sub_func(match):
+                    return match.group(1) + repl_to
+            elif isinstance(repl_type, tuple) and repl_type[0] == "in-place":
+                # if <op>= was itself declared as an operator, that takes precedence
+                if repl_type[1] in self.operators:
+                    continue
+
+                def sub_func(match):
+                    return match.group(1) + repl_to
+            else:
+                raise CoconutInternalException("invalid operator_repl_table repl_type", repl_type)
+            code = repl.sub(sub_func, code)
+        return code
+
+    imported_as_regex = lazy_compile_regex(r"[ \t]+as\b")
 
     def operator_proc(self, inputstring, keep_state=False, **kwargs):
         """Process custom operator definitions."""
         out = []
         skips = self.copy_skips()
-        # the module of the from import statement whose parentheses the current line is in, if any
-        in_parens_of_import_from = None
+        import_finder = OperatorImportFinder()
         for i, raw_line in enumerate(literal_lines(inputstring, keep_newlines=True)):
             ln = i + 1
             base_line = rem_comment(raw_line)
             stripped_line = base_line.lstrip()
 
-            # 'from <module> import operator <op>' on its own line is the only way to import a custom operator,
-            #  so find any other from import of 'operator <op>' (which is never valid Python) to say so below
-            #  (an unindented line means the parentheses of the last line's import weren't closed, which is its own error)
-            if stripped_line.strip() and stripped_line == base_line and not stripped_line.startswith(")"):
-                in_parens_of_import_from = None
-            in_import_parens = in_parens_of_import_from is not None
-            # [(module imported from, where its names start in base_line)]
-            imports_from = [(in_parens_of_import_from, 0)] if in_import_parens else []
-            imports_from += [(from_import_match.group(1), from_import_match.end()) for from_import_match in self.from_import_start_regex.finditer(base_line)]
-            in_parens_of_import_from = None
-            bad_op_imp_from = bad_op_imp_match = None
-            for module, names_start in imports_from:
-                names_end = len(base_line)
-                for end_char in (";", ")"):
-                    if end_char in base_line[names_start:names_end]:
-                        names_end = base_line.index(end_char, names_start)
-                if bad_op_imp_match is None:
-                    bad_op_imp_from, bad_op_imp_match = module, self.imported_operator_regex.search(base_line, names_start, names_end)
-                # (the names continue on the next line if they're in parentheses that aren't closed on this one)
-                if names_end == len(base_line) and (in_import_parens and not names_start or base_line[names_start:].lstrip().startswith("(")):
-                    in_parens_of_import_from = module
+            in_import_parens = import_finder.in_parens_of is not None and stripped_line != base_line
+            # (each 'operator <op>' that a from import imports, which is never valid Python)
+            imported_ops = import_finder.find(base_line)
 
-            imp_from = None
+            # 'operator <op>' on a line of its own
             op = None
             if not in_import_parens:
                 op = self.cached_try_parse("operator_proc", self.operator_stmt, stripped_line)
-            if op is None:
-                op_imp_toks = self.cached_try_parse("operator_proc", self.from_import_operator, base_line)
-                if op_imp_toks is not None:
-                    imp_from, op = op_imp_toks
-                    # (a comma or semicolon right after 'operator' means it's the name 'operator' that's imported)
-                    if op.lstrip().startswith((",", ";")):
-                        imp_from = op = None
+            #  (whitespace, just the word operator, or a backslash continuation means it's not
+            #  an operator declaration (e.g. it's something like "operator = 1" instead)
             if op is not None:
                 op = op.strip()
+                if not op or op.endswith("\\") or self.whitespace_regex.search(op):
+                    op = None
 
-            op_name = None
-            # whitespace, just the word operator, or a backslash continuation means it's not
-            #  an operator declaration (e.g. it's something like "operator = 1" instead)
-            # (the errors for the line don't show how far parsing it got, which only incremental parsing, whose cache is
-            #  kept after the parses above, would know)
-            if op is not None and op and not op.endswith("\\") and not self.whitespace_regex.search(op):
+            if op is not None:
                 if stripped_line != base_line:
-                    raise self.make_err(CoconutSyntaxError, ("custom operator import" if imp_from is not None else "operator declaration statement") + " only allowed at top level", raw_line, ln=self.adjust(ln), endpoint=False)
-                if op in all_keywords:
-                    raise self.make_err(CoconutSyntaxError, "cannot redefine keyword " + repr(op), raw_line, ln=self.adjust(ln), endpoint=False)
-                if op.isdigit():
-                    raise self.make_err(CoconutSyntaxError, "cannot redefine number " + repr(op), raw_line, ln=self.adjust(ln), endpoint=False)
-                if self.existing_operator_regex.match(op):
-                    raise self.make_err(CoconutSyntaxError, "cannot redefine existing operator " + repr(op), raw_line, ln=self.adjust(ln), endpoint=False)
-                for sym in reserved_compiler_symbols + reserved_command_symbols:
-                    if sym in op:
-                        sym_repr = ascii(sym.replace(strwrapper, '"'))
-                        raise self.make_err(CoconutSyntaxError, "invalid custom operator", raw_line, ln=self.adjust(ln), endpoint=False, extra="cannot contain " + sym_repr)
-                op_name = custom_op_var
-                for c in op:
-                    op_name += "_U" + hex(ord(c))[2:]
-                # if we're keeping state, then we're at the interpreter, so to support reevaluation
-                #  (which the interpreter often does), we need to allow repeated operator declarations
-                if not keep_state and op_name in self.operators:
-                    raise self.make_err(CoconutSyntaxError, "custom operator already declared", raw_line, ln=self.adjust(ln), endpoint=False)
-                self.operators.append(op_name)
-                # (every replacement keeps all the whitespace around the operator, so that the code, when it's shown with the
-                #  operators' names turned back into the operators, as in an error message, is the code as it was written)
-                self.operator_repl_table.append((
-                    compile_regex(r"\((\s*)" + re.escape(op) + r"(\s*)\)"),
-                    "in parens",
-                    op_name,
-                ))
-                any_delimiter = r"|".join(re.escape(sym) for sym in delimiter_symbols)
-                # in-place version (x <op>= y), unless <op>= is already an operator (e.g. for !, since != is)
-                if not self.existing_operator_regex.match(op + "="):
-                    self.operator_repl_table.append((
-                        compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"=(?!=)"),
-                        ("in-place", op_name + "_U" + hex(ord("="))[2:]),
-                        "`" + op_name + "`=",
-                    ))
-                self.operator_repl_table.append((
-                    compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"(?=\s|\b|$|" + any_delimiter + r")"),
-                    "prepend group 1",
-                    "`" + op_name + "`",
-                ))
-
-            if op_name is None and bad_op_imp_match is not None:
-                raise self.make_err(
-                    CoconutSyntaxError,
-                    "custom operators must be imported one per line, as in 'from {module} import operator {op}' (with nothing else on the line: no 'lazy', 'as', parentheses, or other names)".format(
-                        module=bad_op_imp_from,
-                        op=self.reformat(bad_op_imp_match.group(1), ignore_errors=True),
-                    ),
-                    raw_line,
-                    bad_op_imp_match.start(),
-                    ln=self.adjust(ln),
-                    endpoint=bad_op_imp_match.end(),
-                )
-            elif op_name is None:
-                new_line = raw_line
-                for repl, repl_type, repl_to in self.operator_repl_table:
-                    if repl_type == "in parens":
-                        def sub_func(match):
-                            return "(" + match.group(1) + repl_to + match.group(2) + ")"
-                    elif repl_type == "prepend group 1":
-                        def sub_func(match):
-                            return match.group(1) + repl_to
-                    elif isinstance(repl_type, tuple) and repl_type[0] == "in-place":
-                        # if <op>= was itself declared as an operator, that takes precedence
-                        if repl_type[1] in self.operators:
-                            continue
-
-                        def sub_func(match):
-                            return match.group(1) + repl_to
-                    else:
-                        raise CoconutInternalException("invalid operator_repl_table repl_type", repl_type)
-                    new_line = repl.sub(sub_func, new_line)
-                out.append(new_line)
-            elif imp_from is not None:
-                # (the line is kept as written, with just the operator replaced by its name, so that comments on it
-                #  like NOQA still apply and so that error messages, which show names as their operators, show it)
-                code_end = len(base_line.rstrip())
-                out += [raw_line[:code_end - len(op)], op_name, raw_line[code_end:]]
-            else:
+                    raise self.make_err(CoconutSyntaxError, "operator declaration statement only allowed at top level", raw_line, ln=self.adjust(ln), endpoint=False)
+                self.declare_operator(op, raw_line, ln, keep_state)
                 skips = addskip(skips, self.adjust(ln))
+            else:
+                # (the line is kept as written, with just the imported operators replaced by their names, so that comments on
+                #  it like NOQA still apply and so that error messages, which show names as their operators, show it)
+                replaced_to = 0
+                for module, at_top_level, op_match in imported_ops:
+                    def import_err(message):
+                        return self.make_err(
+                            CoconutSyntaxError,
+                            message.format(import_stmt="from {module} import operator {op}".format(
+                                module=module,
+                                op=self.reformat(op_match.group(1), ignore_errors=True),
+                            )),
+                            raw_line,
+                            op_match.start(),
+                            ln=self.adjust(ln),
+                            endpoint=op_match.end(),
+                        )
+                    if not at_top_level:
+                        raise import_err("custom operators can only be imported at the start of a top-level line, as in '{import_stmt}'")
+                    if self.imported_as_regex.match(base_line, op_match.end()):
+                        raise import_err("custom operators can't be imported with 'as' (use '{import_stmt}')")
+                    out += [raw_line[replaced_to:op_match.start(1)], self.declare_operator(op_match.group(1), raw_line, ln, keep_state)]
+                    replaced_to = op_match.end(1)
+                # (what's before the operators can only be the rest of the import)
+                out.append(self.replace_operators(raw_line[replaced_to:]))
 
         self.set_skips(skips)
         return "".join(out)
+
+    def get_name_char_sub(self, c):
+        """Get the letter that name_chars_proc replaces the given character with, which is one that isn't in the source."""
+        name_char_sub = self.name_char_subs.get(c)
+        if name_char_sub is None:
+            # (these are the syllables of the Yi script, starting from one that depends on only the character, so that the
+            #  same one is usually used for it everywhere)
+            first_sub, num_subs = 0xa000, 1165
+            for i in range(num_subs):
+                name_char_sub = chr(first_sub + (ord(c) + i) % num_subs)
+                if name_char_sub not in self.replaced_name_chars and not any(name_char_sub in line for line in self.original_lines):
+                    break
+            else:
+                raise CoconutInternalException("ran out of letters to replace characters in names with")
+            self.name_char_subs[c] = name_char_sub
+            self.replaced_name_chars[name_char_sub] = c
+        return name_char_sub
+
+    def name_chars_proc(self, inputstring, **kwargs):
+        """Replace the characters in names that \\w doesn't match (such as the vowel signs of Hindi and Thai, or a combining
+        accent) with letters that aren't used in the source until name_chars_repl, so that \\w matches every character of a
+        name. Each is replaced with a single letter, so locations stay the same."""
+        name_chars = "".join(sorted(c for c in set(inputstring) if is_nonword_name_char(c)))
+        if not name_chars:
+            return inputstring
+        name_chars_regex = compile_regex(r"(?:(?<=\w)|(?=[" + nonword_name_start_chars + r"]))[" + name_chars + r"]+")
+        return name_chars_regex.sub(lambda match: "".join(self.get_name_char_sub(c) for c in match.group()), inputstring)
+
+    def restore_name_chars(self, code):
+        """Turn what name_chars_proc replaced characters in names with back into those characters."""
+        for name_char_sub, c in self.replaced_name_chars.items():
+            code = code.replace(name_char_sub, c)
+        return code
+
+    def name_chars_repl(self, inputstring, reformatting=False, **kwargs):
+        """Undo name_chars_proc."""
+        # (the code of an inner expression, as in an f-string, is only part of the code being compiled, which still needs
+        #  its names to be the same as in the rest of it)
+        if self.outer_ln is not None and not reformatting:
+            return inputstring
+        return self.restore_name_chars(inputstring)
 
     def leading_whitespace(self, inputstring, ln=None):
         """Get leading whitespace (of line ln)."""
@@ -3859,6 +3900,12 @@ class Compiler(Grammar, CompilerSettings):
                 comment = str(ln) + " (line in Coconut source)"
         else:
             return ""
+
+        if self.keep_lines:
+            # the kept line's own type comment (e.g. a type: ignore) is added to the compiled line separately, and MyPy 2.5+
+            #  reads type comments anywhere in a comment and doesn't allow more than one on a line, so make sure that type
+            #  checkers don't see the copy (the # is only there because it could also be the kept line that starts with type:)
+            comment = type_comment_start_regex.sub(r"#\1type :", "#" + comment)[1:]
 
         return self.wrap_comment(comment)
 
@@ -6841,7 +6888,7 @@ if TYPE_CHECKING:
         return stmt
 
     methodcaller_literal_arg_regex = lazy_compile_regex(
-        r"\s*(?:[A-Za-z_]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
+        r"\s*(?:[^\W\d]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
     )
     str_ref_regex = lazy_compile_regex(strwrapper + r"(\d+)" + unwrapper)
     literal_slice_regex = lazy_compile_regex(r"_coconut\.slice\(([^()]*)\)")
@@ -8885,7 +8932,7 @@ if not TYPE_CHECKING:
         for arg in generic_args:
             if (
                 arg.startswith("*")
-                or not re.match(r"[A-Za-z_]\w*$", arg)
+                or not re.match(r"[^\W\d]\w*$", arg, re.U)
                 or arg in not_typevars
                 or re.search(r"(?<![\w.])" + re.escape(arg) + r"(?!\w)", field_types)
             ):
@@ -10534,7 +10581,7 @@ if TYPE_CHECKING:
     super_or_class_cell_regex = lazy_compile_regex(r"\b(?:super|__class__)\b")
     # a parameter that a lambda can have (a name with an optional default, *args, **kwargs, *, or /)
     plain_lambda_param_regex = lazy_compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
-    python_name_regex = lazy_compile_regex(r"[A-Za-z_]\w*\Z")
+    python_name_regex = lazy_compile_regex(r"[^\W\d]\w*\Z")
 
     def is_call_arg_position(self, original, loc, allow_parens=True, allow_newlines=False):
         """Determine whether the expression at loc in original is an argument to a call (possibly in parentheses
@@ -12004,6 +12051,9 @@ __annotations__["{name}"] = {annotation}
         self.name_info[op_name]["referenced"].add(loc)
         return self.wrap_str(op_name, '"')
 
+    # the = specifier at the end of the expression in a replacement field, with any whitespace and line continuations after it
+    f_str_eq_specifier_regex = lazy_compile_regex(r"=(?:\s|\\\n)*\Z")
+
     def f_string_handle(self, original, loc, tokens, is_t=False):
         """Process Python 3.6 format strings and Python 3.14 template strings."""
         string, = tokens
@@ -12035,11 +12085,11 @@ __annotations__["{name}"] = {annotation}
         for i, expr in enumerate(exprs):
             # the = specifier shows the expression without comments (but with line breaks)
             shown_expr = strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr
-            expr_rstrip = shown_expr.rstrip()
-            if expr_rstrip.endswith("="):
+            eq_specifier = self.f_str_eq_specifier_regex.search(shown_expr)
+            if eq_specifier is not None:
                 before = string_parts[i]
                 string_parts[i] = assert_remove_suffix(before, "{") + self.f_str_literal_text(shown_expr, strchar, raw) + "{"
-                exprs[i] = assert_remove_suffix(expr_rstrip, "=")
+                exprs[i] = shown_expr[:eq_specifier.start()]
                 # with no conversion or format spec, the = specifier uses repr
                 if string_parts[i + 1].startswith("}"):
                     string_parts[i + 1] = "!r" + string_parts[i + 1]
@@ -14129,7 +14179,7 @@ else:
         if self.globals_modified:
             return
         # (or by the interpreter's earlier input)
-        if self.interpreter_names is not None and name in self.interpreter_names:
+        if self.interpreter_names is not None and self.restore_name_chars(name) in self.interpreter_names:
             return
         # expr setnames (e.g. comprehension variables) can be added after the name is referenced
         current_context = expr_setnames_context

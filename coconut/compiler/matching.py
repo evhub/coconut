@@ -83,14 +83,14 @@ python_number_pattern_regex = lazy_compile_regex(
     r"-?(?:{real}[+-]{imag}|{imag}|{real})$".format(real=_real_number_regex_str, imag=_imag_number_regex_str),
 )
 python_str_pattern_regex = lazy_compile_regex(r"([rRbBuU]{0,2})" + strwrapper + r"(\d+)" + unwrapper + "$")
-python_dotted_name_regex = lazy_compile_regex(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
-python_name_regex = lazy_compile_regex(r"[A-Za-z_]\w*$")
+python_dotted_name_regex = lazy_compile_regex(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*$")
+python_name_regex = lazy_compile_regex(r"[^\W\d]\w*$")
 # names, and the integer indices and slices of names that pattern-matching functions match their arguments against
-shadow_subject_regex = lazy_compile_regex(r"[A-Za-z_]\w*(?:\[\d+:?\])?$")
+shadow_subject_regex = lazy_compile_regex(r"[^\W\d]\w*(?:\[\d+:?\])?$")
 # the names that lines of generated code (which can start with indentation markers) assign to
-assigned_name_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*([A-Za-z_]\w*)[ \t]*=(?!=)")
+assigned_name_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*([^\W\d]\w*)[ \t]*=(?!=)")
 # (the names that a Python pattern's mapping patterns bind with **rest; strings in it have been replaced by markers)
-mapping_rest_regex = lazy_compile_regex(r"\*\*([A-Za-z_]\w*)")
+mapping_rest_regex = lazy_compile_regex(r"\*\*([^\W\d]\w*)")
 
 
 def type_checkers_always_pass(check):
@@ -1945,7 +1945,7 @@ if {assign_to} is _coconut_sentinel:
             if strict:
                 self.match(match, item + "." + name)
             else:
-                self.match_class_attr(match, ascii(name), item)
+                self.match_class_attr(match, ascii(self.comp.restore_name_chars(name)), item)
 
     @contextmanager
     def item_as_name(self, item):

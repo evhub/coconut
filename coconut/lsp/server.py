@@ -828,14 +828,10 @@ class CoconutLanguageServer(object):
                 if action is not None:
                     actions.append(action)
             unused_operator = re.search(r"unused import of custom operator '(\S+)'", message)
-            if unused_operator and operator_import_line_regex.match(text):
-                actions.append({
-                    "title": "Remove unused import of operator '{op}'".format(op=unused_operator.group(1)),
-                    "kind": "quickfix",
-                    "diagnostics": [diag],
-                    "isPreferred": True,
-                    "edit": {"changes": {doc.uri: [{"range": make_range(line, 0, line + 1, 0), "newText": ""}]}},
-                })
+            if unused_operator:
+                action = remove_import_action(doc.uri, lines, line, unused_operator.group(1), diag, is_operator=True)
+                if action is not None:
+                    actions.append(action)
             if message.startswith("unnecessary from __future__ import") and future_import_line_regex.match(text):
                 actions.append({
                     "title": "Remove unnecessary from __future__ import",
@@ -1032,10 +1028,14 @@ future_import_line_regex = re.compile(r"\s*from\s+__future__\s+import\s+(?:\w+(?
 operator_import_line_regex = re.compile(r"from\s+[\w.]+\s+import\s+:?operator\s+\S+\s*(?:#.*)?$")
 
 
-def remove_import_action(uri, lines, line, name, diag):
+def remove_import_action(uri, lines, line, name, diag, is_operator=False):
     text = lines[line] if 0 <= line < len(lines) else ""
-    short = name.split(".")[-1]
-    single = re.match(r"^\s*(?:import\s+[\w.]+(?:\s+as\s+\w+)?|from\s+[\w.]+\s+import\s+\w+(?:\s+as\s+\w+)?)\s*(?:#.*)?$", text)
+    if is_operator:
+        imported = "operator " + name
+        single = operator_import_line_regex.match(text)
+    else:
+        imported = name.split(".")[-1]
+        single = re.match(r"^\s*(?:import\s+[\w.]+(?:\s+as\s+\w+)?|from\s+[\w.]+\s+import\s+\w+(?:\s+as\s+\w+)?)\s*(?:#.*)?$", text)
     if single:
         edit = {"range": make_range(line, 0, line + 1, 0), "newText": ""}
     else:
@@ -1043,12 +1043,12 @@ def remove_import_action(uri, lines, line, name, diag):
         if not m or "(" in m.group(2):
             return None
         parts = [p.strip() for p in m.group(2).split(",")]
-        kept = [p for p in parts if p.split(" as ")[-1].strip() != short]
+        kept = [p for p in parts if re.sub(r"^:?operator\s+(?!as\b)", "operator ", p).split(" as ")[-1].strip() != imported]
         if len(kept) == len(parts) or not kept:
             return None
         edit = {"range": make_range(line, 0, line, len(text)), "newText": m.group(1) + ", ".join(kept) + m.group(3)}
     return {
-        "title": "Remove unused import '{n}'".format(n=short),
+        "title": "Remove unused import of operator '{n}'".format(n=name) if is_operator else "Remove unused import '{n}'".format(n=imported),
         "kind": "quickfix",
         "diagnostics": [diag],
         "isPreferred": True,

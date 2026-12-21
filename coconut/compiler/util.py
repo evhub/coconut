@@ -1898,7 +1898,7 @@ def parse_elem_to_identifier(elem, validation_dict=None):
     return identifier
 
 
-identifier_regex = lazy_regex(r"^[A-Za-z_]\w*$")
+identifier_regex = lazy_regex(r"^[^\W\d]\w*$", re.U)
 
 
 def iter_identifiers(tokens):

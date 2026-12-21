@@ -2718,6 +2718,17 @@ class frozendict(_t.Mapping[_K, _V]):
 _coconut_frozendict = frozendict
 
 
+# (type checkers only see what they recognize as a sentinel as one: MyPy, for which MYPY is always true, doesn't see through
+#  an alias of typing_extensions.sentinel, and Pyright only knows typing_extensions.Sentinel, its old name; MyPy below 2.5
+#  doesn't know about sentinels, and so sees them as Any)
+MYPY = False
+if MYPY:
+    from typing_extensions import sentinel as sentinel  # type: ignore[attr-defined, unused-ignore]
+else:
+    from typing_extensions import Sentinel as _Sentinel
+    sentinel = _Sentinel
+
+
 class _coconut_SupportsFmap(_t.Protocol[_Tfunc_contra, _Tco]):
     """Anything with an __fmap__ method."""
     def __fmap__(self, func: _Tfunc_contra, /) -> _Tco: ...
