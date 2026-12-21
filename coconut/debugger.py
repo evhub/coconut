@@ -51,7 +51,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from importlib import import_module
 
-from coconut.exceptions import CoconutException
+from coconut.exceptions import CoconutException, CoconutWarning
 from coconut.tracebacks import (
     compiled_code_section_regex,
     read_text,
@@ -454,6 +454,12 @@ class HeaderCode(object):
         eval(self.code, namespace)
 
 
+def show_warning(message, **kwargs):
+    """Show a warning, even though compiling the program (which is done with --quiet, as in coconut-run) turns warnings off."""
+    from coconut.terminal import logger
+    logger.warn_err(CoconutWarning(message, **kwargs), force=True)
+
+
 def load_mapped_code(path):
     """Get the code to run to debug the given Python file by the lines of its Coconut source, or None if it isn't a file compiled
     from Coconut, or its Coconut source can't be found."""
@@ -464,8 +470,7 @@ def load_mapped_code(path):
         return None
     mapped = MappedCode(read_text(path), path, source_path)
     if not mapped.has_line_numbers:
-        from coconut.terminal import logger
-        logger.warn(
+        show_warning(
             "cannot debug " + repr(path) + " by the lines of its Coconut source, since it was compiled without line numbers",
             extra="remove --no-line-numbers or --minify to debug it",
         )
@@ -1082,7 +1087,7 @@ class CoconutPdb(pdb.Pdb, object):
         if match_args is not None:
             first_arg = frame_locals.get("_coconut_match_first_arg")
             # (_coconut_match_first_arg is added to _coconut_match_args by the function itself)
-            if "_coconut_FunctionMatchError" not in frame_locals and type(first_arg).__name__ != "_coconut_sentinel":
+            if "_coconut_FunctionMatchError" not in frame_locals and type(first_arg).__name__ != "_coconut_Sentinel":
                 match_args = (first_arg,) + tuple(match_args)
             self.message("*args = " + self.get_repr(match_args))
             self.message("**kwargs = " + self.get_repr(frame_locals.get("_coconut_match_kwargs")))
@@ -1375,8 +1380,11 @@ def set_up_debugpy():
 
         def add_breakpoint(self, py_db, path, *params, **kwargs):
             """Add a breakpoint."""
-            if is_coconut_path(path):
-                params = adjust_debugpy_breakpoint(path, params)
+            try:
+                if is_coconut_path(path):
+                    params = adjust_debugpy_breakpoint(path, params)
+            except Exception:
+                warn_about_debugpy()
             return pydevd_add_breakpoint(self, py_db, path, *params, **kwargs)
 
         PyDevdAPI.add_breakpoint = add_breakpoint
@@ -1401,10 +1409,16 @@ def update_debugpy_breakpoints(source_path):
         warn_about_debugpy()
 
 
+has_warned_about_debugpy = False
+
+
 def warn_about_debugpy():
-    """Warn about an exception from using debugpy's internals, which could be different in the version that's installed."""
+    """Warn (once) about an exception from using debugpy's internals, which could be different in the version that's installed."""
+    global has_warned_about_debugpy
     from coconut.terminal import logger
-    logger.warn("this version of debugpy isn't fully supported (breakpoints on some lines of Coconut files might not work)")
+    if not has_warned_about_debugpy:
+        has_warned_about_debugpy = True
+        show_warning("this version of debugpy isn't fully supported (breakpoints on some lines of Coconut files might not work)")
     logger.log_exc()
 
 

@@ -168,6 +168,57 @@ def f(x):
 print("f:", f(1))
 '''
 
+patterns_code = '''match def scale(x, by=2) =
+    result = x * by
+    result
+
+print(scale(x=3))
+print(scale(3, by=4))
+'''
+
+# (fakes a version of debugpy whose internals aren't what we expect them to be)
+unsupported_debugpy_code = '''
+import sys
+import types
+
+class FilesFiltering(object):
+    def _get_library_roots(self):
+        return []
+    def set_library_roots(self, roots):
+        pass
+
+class Debugger(object):
+    if sys.argv.pop() == "changed-params":
+        _files_filtering = FilesFiltering()
+        def get_use_libraries_filter(self):
+            return True
+        def set_use_libraries_filter(self, use_libraries_filter):
+            pass
+
+class PyDevdAPI(object):
+    def add_breakpoint(self, py_db, path, line):
+        print("added breakpoint", line)
+
+def fake_module(name, **attrs):
+    module = sys.modules[name] = types.ModuleType(name)
+    module.__dict__.update(attrs)
+    parent = name.rpartition(".")[0]
+    if parent:
+        setattr(sys.modules[parent], name.rpartition(".")[-1], module)
+
+fake_debugger = Debugger()
+fake_module("pydevd")
+fake_module("_pydevd_bundle")
+fake_module("_pydevd_bundle.pydevd_constants", get_global_debugger=lambda: fake_debugger)
+fake_module("_pydevd_bundle.pydevd_vars", compile_as_eval=None, _compile_as_exec=None)
+fake_module("_pydevd_bundle.pydevd_api", PyDevdAPI=PyDevdAPI)
+
+from coconut import debugger
+retcode = debugger.main(sys.argv[1:])
+PyDevdAPI().add_breakpoint(fake_debugger, "helper.coco", 3)
+sys.exit(retcode)
+'''
+
 # (whether set_trace and breakpoint stop at the call itself rather than on the line after it)
 stops_at_set_trace = sys.version_info >= (3, 13)
 
@@ -177,6 +228,7 @@ all_code = {
     "failing.coco": failing_code,
     "breakpoints.coco": breakpoint_code,
     "set_trace.coco": set_trace_code,
+    "patterns.coco": patterns_code,
 }
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -293,6 +345,20 @@ def test_breakpoints_on_functions(code_dir):
         ("args", "name = 'world'" if not PY2 else "name = "),
         ("up", "main.coco(34)<module>()\n-> print(Greeter()"),
         ("tbreak shapes", "***"),
+        ("quit", ""),
+    ])
+
+
+def test_arguments_of_pattern_matching_functions(code_dir):
+    debug(["patterns.coco"], code_dir, [
+        ("break scale", "patterns.coco:1"),
+        ("continue", "patterns.coco(1)scale()\n-> match def scale(x, by=2) ="),
+        ("args", "*args = ()\n**kwargs = {'x': 3}" if not PY2 else "*args = ()\n**kwargs = {"),
+        ("continue", "patterns.coco(1)scale()\n-> match def scale(x, by=2) ="),
+        ("args", "*args = (3,)\n**kwargs = {'by': 4}" if not PY2 else "*args = (3,)\n**kwargs = {"),
+        ("tbreak 3", "patterns.coco:3"),
+        ("continue", "patterns.coco(3)scale()\n-> result"),
+        ("p result", "12"),
         ("quit", ""),
     ])
 
@@ -491,6 +557,11 @@ def test_running(code_dir):
     assert get_traceback(output) == failing_traceback, output
 
 
+def test_without_line_numbers(code_dir):
+    output = run_cmd(debugger_cmd + ["--no-line-numbers", "patterns.coco"], code_dir, "break 5\nquit\n")
+    assert "since it was compiled without line numbers" in output and "patterns.py(" in output, output
+
+
 def test_errors(code_dir):
     assert "usage: " in run_cmd(debugger_cmd, code_dir, expected_retcode=2)
     assert "usage: " in run_cmd(debugger_cmd + ["--help"], code_dir)
@@ -505,6 +576,15 @@ def test_errors(code_dir):
 # -----------------------------------------------------------------------------------------------------------------------
 # DEBUGPY TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("what_changed", ["everything", "changed-params"])
+def test_unsupported_debugpy(code_dir, what_changed):
+    # (the program still runs and breakpoints still get to debugpy, with a single warning)
+    output = run_cmd([sys.executable, "-c", unsupported_debugpy_code, "--run", "main.coco", "a", what_changed], code_dir)
+    assert "HELLO WORLD! 2\nliftoff " + str([py_str("a")]) + "\n" in output, output
+    assert "added breakpoint 3\n" in output.replace("('added breakpoint', 3)", "added breakpoint 3"), output
+    assert output.count("this version of debugpy isn't fully supported") == 1, output
 
 
 class DapClient(object):
