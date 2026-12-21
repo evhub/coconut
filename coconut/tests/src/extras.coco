@@ -6028,9 +6028,8 @@ def test_first_match_closes() -> bool:
     """Check that looking for just the first match of something, as Coconut does for the strings in an f-string, puts
     back the packrat cache right away, rather than whenever the generator of matches is garbage collected (which, on
     PyPy, can be in the middle of a later parse, whose errors then wouldn't see how far it had gotten)."""
-    from coconut._pyparsing import ParserElement, Word
     from coconut.compiler import util
-    word = Word("abcd")
+    word = util.regex_item(r"[a-d]+")
     all_matches = util.all_matches
     kept_matches: list = []
     def all_matches_kept_alive(*args, **kwargs):
@@ -6040,10 +6039,10 @@ def test_first_match_closes() -> bool:
     util.all_matches = all_matches_kept_alive
     try:
         for i, find_first in enumerate((util.parse_where$(word), util.cached_parse_where$({}, word))):
-            old_cache = ParserElement.packrat_cache
+            old_cache = util.ParserElement.packrat_cache
             assert find_first("ab cd") == (0, 2)
             assert len(kept_matches) == i + 1 and kept_matches[-1].gi_frame is None
-            assert ParserElement.packrat_cache is old_cache
+            assert util.ParserElement.packrat_cache is old_cache
             assert find_first("1") == (None, None)
             kept_matches.pop()
     finally:
