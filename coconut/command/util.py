@@ -973,30 +973,53 @@ class Prompt(object):
             msg = more_prompt
         else:
             msg = main_prompt
-        # only use prompt_toolkit if we're actually reading from a terminal
-        if stdin_is_tty() and self.load() and self.style is not None:
+        if self.uses_prompt_toolkit():
             internal_assert(prompt_toolkit is not None, "without prompt_toolkit cannot highlight style", self.style)
             try:
                 return self.prompt(msg)
             except EOFError:
                 raise  # issubclass(EOFError, Exception), so we have to do this
             except (Exception, AssertionError):
-                logger.print_exc()
-                logger.show_sig("Syntax highlighting failed; switching to --style none.")
-                self.style = None
+                self.stop_using_prompt_toolkit()
         return input(msg)
 
-    def prompt(self, msg):
-        """Get input using prompt_toolkit."""
-        self.setup()
+    def uses_prompt_toolkit(self):
+        """Whether input uses prompt_toolkit (which it only does when actually reading from a terminal)."""
+        return stdin_is_tty() and self.load() and self.style is not None
+
+    def stop_using_prompt_toolkit(self, err=None):
+        """Report the error (the current one, or err) that prompting for input with prompt_toolkit ran into, and
+        switch to --style none."""
+        logger.print_exc(err)
+        logger.show_sig("Syntax highlighting failed; switching to --style none.")
+        self.style = None
+
+    def prepare(self):
+        """Do everything input will do before it prompts for input (load prompt_toolkit, set up the prompt, and create its
+        session), so that the first prompt can come up right away once other things have been started (see
+        Command.start_running). Any error is left for input to report (when it runs into it again)."""
+        try:
+            if self.uses_prompt_toolkit():
+                self.setup()
+                self.get_prompt_func()
+        except (Exception, AssertionError):
+            logger.log_exc()
+
+    def get_prompt_func(self):
+        """Get prompt_toolkit's function for prompting for input (creating its session, if it hasn't been yet)."""
         try:
             # prompt_toolkit v2
             if self.session is None:
                 self.session = prompt_toolkit.PromptSession(history=self.history)
-            prompt = self.session.prompt
+            return self.session.prompt
         except AttributeError:
             # prompt_toolkit v1
-            prompt = partial(prompt_toolkit.prompt, history=self.history)
+            return partial(prompt_toolkit.prompt, history=self.history)
+
+    def prompt(self, msg):
+        """Get input using prompt_toolkit."""
+        self.setup()
+        prompt = self.get_prompt_func()
         return prompt(
             msg,
             multiline=self.multiline,
@@ -1195,6 +1218,140 @@ class Runner(object):
             if get_all:
                 self.stored = ["\n".join(self.stored)]
             return self.stored[-1]
+
+
+class HeldOutput(object):
+    """Stands in for sys.stdout or sys.stderr (stream) while thread runs, holding on to what thread writes to it (in
+    written, which the stand-ins for both streams share, to keep their order) instead of writing it (see
+    BackgroundCall), and passing everything else on to stream."""
+    __slots__ = ("stream", "thread", "written")
+
+    def __init__(self, stream, thread, written):
+        self.stream = stream
+        self.thread = thread
+        self.written = written
+
+    def write(self, text):
+        if threading.current_thread() is self.thread:
+            self.written.append((self.stream, text))
+            return len(text)
+        return self.stream.write(text)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        if threading.current_thread() is not self.thread:
+            self.stream.flush()
+
+    def __getattr__(self, attr):
+        # (not self.stream, which would call this again if stream weren't set)
+        return getattr(object.__getattribute__(self, "stream"), attr)
+
+
+class BackgroundCall(object):
+    """Calls func() in a thread of its own (see start) while the thread that started it goes on with other things (e.g.
+    bringing up the interpreter's prompt; see Command.start_running), and then (see join and get_result) gives what it
+    returned or raises what it raised, as if that thread had called it itself. What it writes to sys.stdout or sys.stderr
+    is held back until join, so that it doesn't show up in the middle of what that thread shows. The thread is a daemon
+    thread, so that exiting doesn't wait for it."""
+    __slots__ = ("thread", "finished", "result", "exc_info", "held_output", "stand_ins")
+
+    def __init__(self, func):
+        self.finished = threading.Event()
+        self.result = self.exc_info = None
+        self.thread = threading.Thread(target=self.call, args=(func,))
+        self.thread.daemon = True
+        self.held_output = []
+        self.stand_ins = []
+
+    def start(self):
+        """Start calling func() in the background (raising RuntimeError if a thread can't be started)."""
+        for name in ("stdout", "stderr"):
+            stream = getattr(sys, name)
+            if stream is not None:
+                stand_in = HeldOutput(stream, self.thread, self.held_output)
+                self.stand_ins.append((name, stand_in))
+                setattr(sys, name, stand_in)
+        try:
+            self.thread.start()
+        except BaseException:
+            self.release_output()
+            raise
+
+    def call(self, func):
+        """Call func(), keeping what it returns or raises."""
+        try:
+            self.result = func()
+        except BaseException:
+            self.exc_info = sys.exc_info()
+        finally:
+            self.finished.set()
+
+    def in_thread(self):
+        """Whether this is being called from func (in the thread that calls it)."""
+        return threading.current_thread() is self.thread
+
+    def is_finished(self):
+        """Whether func has returned or raised (without waiting for it)."""
+        return self.finished.is_set()
+
+    def result_if_finished(self):
+        """What func returned, if it has returned, or else None (without waiting for it)."""
+        if self.finished.is_set() and self.exc_info is None:
+            return self.result
+        return None
+
+    def join(self):
+        """Wait for func to return or raise (letting KeyboardInterrupts through, after which it keeps going in the
+        background), then write out what it wrote."""
+        # (waiting for it to say it's done rather than joining the thread; see run_with_stack_size)
+        wait_for_event(self.finished)
+        self.release_output()
+
+    def get_result(self):
+        """After join, return what func returned or raise what it raised."""
+        if self.exc_info is not None:
+            # (raising it from here adds this frame to the traceback it was raised with in the thread)
+            raise self.exc_info[1]
+        return self.result
+
+    def release_output(self):
+        """Put back sys.stdout and sys.stderr (unless something else has replaced them since) and write out what func
+        wrote to them."""
+        for name, stand_in in self.stand_ins:
+            if getattr(sys, name) is stand_in:
+                setattr(sys, name, stand_in.stream)
+        self.stand_ins = []
+        # (taking each piece out as it's written, so that none is written twice if this is interrupted and called again)
+        while self.held_output:
+            stream, text = self.held_output.pop(0)
+            stream.write(text)
+            stream.flush()
+
+
+class RunnerVarNames(object):
+    """The names of the variables of the Runner that get_runner() returns, looked up each time they're iterated over
+    (or none, while it returns None)."""
+    __slots__ = ("get_runner",)
+
+    def __init__(self, get_runner):
+        self.get_runner = get_runner
+
+    def __iter__(self):
+        runner = self.get_runner()
+        return iter(() if runner is None else runner.vars)
+
+
+class PendingRunner(object):
+    """Stands in for a Runner that's being set up in the background (see Command.start_running) for the prompt, which
+    only needs the names of its variables, to complete input (see Prompt.get_completer). They're looked up each time
+    they're needed, so that they're completed as soon as the Runner is ready, even in the middle of the first input."""
+    __slots__ = ("vars",)
+
+    def __init__(self, get_runner):
+        self.vars = RunnerVarNames(get_runner)
 
 
 def highten_process():

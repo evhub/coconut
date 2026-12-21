@@ -30,7 +30,9 @@ import re
 import json
 import subprocess
 import tempfile
+import threading
 from contextlib import contextmanager
+from functools import partial
 from subprocess import CalledProcessError
 
 from coconut._pyparsing import (
@@ -52,6 +54,7 @@ from coconut.terminal import (
     internal_assert,
 )
 from coconut.constants import (
+    PY34,
     PY35,
     package_name,
     default_encoding,
@@ -121,6 +124,9 @@ from coconut.command.util import (
     find_module_source,
     get_python_lib,
     update_pyright_config,
+    stdin_is_tty,
+    BackgroundCall,
+    PendingRunner,
 )
 # (the compiler is only imported once it's needed; see Command.comp)
 from coconut.compiler_settings import (
@@ -178,6 +184,7 @@ class Command(object):
     comp_settings = None  # the CompilerSettings to create the compiler with once it's needed (see comp)
     comp_warm_up_kwargs = None  # how to warm up the compiler once it's created (see warm_up)
     runner = None  # the current Runner
+    background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
     exit_code = 0  # exit status to return
     errmsg = None  # error message to display
@@ -191,6 +198,7 @@ class Command(object):
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
     fail_fast = False  # corresponds to --fail-fast flag
+    profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
 
     prompt = Prompt()
@@ -288,6 +296,7 @@ class Command(object):
     def comp(self):
         """The current coconut.compiler.Compiler (or None before setup), which is only created (and the compiler only
         imported) once it's needed, since running files that are already compiled (as coconut-run usually does) doesn't need it."""
+        self.finish_background_setup()
         if self._comp is None and self.comp_settings is not None:
             from coconut.compiler import Compiler
             self._comp = Compiler(*self.comp_settings.__reduce__()[1])
@@ -300,10 +309,12 @@ class Command(object):
     @property
     def settings(self):
         """The CompilerSettings of the current compiler (or None before setup), without creating it (see comp)."""
+        self.finish_background_setup()
         return self.comp_settings if self._comp is None else self._comp
 
     def setup(self, *args, **kwargs):
         """Set parameters for the compiler."""
+        self.finish_background_setup()
         if self._comp is None:
             self.comp_settings = CompilerSettings(*args, **kwargs)
         else:
@@ -311,6 +322,7 @@ class Command(object):
 
     def warm_up(self, **kwargs):
         """Warm up the compiler (see Compiler.warm_up) once it's created (see comp)."""
+        self.finish_background_setup()
         if self._comp is None:
             self.comp_warm_up_kwargs = kwargs
         else:
@@ -318,6 +330,7 @@ class Command(object):
 
     def parse_block(self, code):
         """Compile a block of code for the interpreter."""
+        self.finish_background_setup()
         # (so that it can warn about undefined names, other than those that earlier input defined)
         self.comp.interpreter_names = self.runner.vars if self.runner is not None else {}
         try:
@@ -462,6 +475,7 @@ class Command(object):
             if args.recursion_limit is not None:
                 set_recursion_limit(args.recursion_limit)
             self.fail_fast = args.fail_fast
+            self.profile = args.profile
             self.display = args.display
             self.prompt.vi_mode = args.vi_mode
             if args.style is not None:
@@ -1124,11 +1138,78 @@ class Command(object):
         return received
 
     def start_running(self):
-        """Start running the Runner."""
-        self.comp.warm_up(enable_incremental_mode=interpreter_uses_incremental)
-        self.check_runner()
+        """Start running the Runner. When the interpreter's prompt can come up while the compiler and the Runner are
+        still being set up (see can_set_up_in_background), they're set up in the background, and whatever needs them
+        waits for them (see finish_background_setup)."""
+        if self.background_setup is None and self.can_set_up_in_background():
+            self.set_sys_vars()
+            # (prompt_toolkit is loaded first, so that bringing up the prompt doesn't have to share the CPU with setting up)
+            self.prompt.prepare()
+            # the header is only run in the Runner's variables in the background if the prompt would run it
+            #  (to complete input) before the first input, since otherwise the first input runs it (see finish_background_setup)
+            background_setup = BackgroundCall(partial(self.set_up_runner, run_header=self.prompt.uses_prompt_toolkit()))
+            try:
+                background_setup.start()
+            except RuntimeError:  # (if threads can't be started)
+                logger.log_exc()
+            else:
+                self.background_setup = background_setup
+                self.prompt.set_runner(PendingRunner(self.get_background_runner))
+        if self.background_setup is None:
+            self.comp.warm_up(enable_incremental_mode=interpreter_uses_incremental)
+            self.check_runner()
         self.running = True
         logger.log("Time till prompt: " + str(get_clock_time() - first_import_time) + " secs")
+
+    def can_set_up_in_background(self):
+        """Whether the compiler and the Runner can be set up in the background while the interpreter's prompt comes up:
+        only when the prompt reads from a terminal, there's something slow left to set up, and setting it up can't print
+        over the prompt (as with --verbose, --trace, or --profile), make the prompt wait anyway (as Python 2's global
+        import lock would), or have to be done in the main thread (which, e.g., --stack-size runs everything outside of)."""
+        return (
+            PY34  # (for threading.main_thread)
+            and threading.current_thread() is threading.main_thread()
+            and stdin_is_tty()
+            and not (logger.verbose or logger.tracing or self.profile)
+            and (self._comp is None or self.runner is None)
+        )
+
+    def set_up_runner(self, run_header):
+        """Set up the compiler and the Runner for the interpreter (in the background; see start_running), and, if
+        run_header, run the header in the Runner's variables (which the prompt completes). Return the Runner, and the
+        exc_info of the error running the header raised, if it raised one (see finish_background_setup)."""
+        self.comp.warm_up(enable_incremental_mode=interpreter_uses_incremental)
+        runner = self.ensure_runner()
+        header_exc_info = None
+        if run_header:
+            try:
+                runner.run_header()
+            except (Exception, AssertionError):
+                header_exc_info = sys.exc_info()
+        return runner, header_exc_info
+
+    def get_background_runner(self):
+        """The Runner being set up in the background (see start_running), if it's ready, or else None (without waiting for it)."""
+        background_setup = self.background_setup
+        result = None if background_setup is None else background_setup.result_if_finished()
+        return None if result is None else result[0]
+
+    def finish_background_setup(self):
+        """If the compiler and the Runner are being set up in the background (see start_running), wait for them (unless
+        this is being called from setting them up), and report any error as it would have been reported if they had
+        been set up here: an error setting up the compiler or the Runner is raised, and an error running the header is
+        reported as the prompt reports it when it runs into it while completing the first input (switching to --style
+        none). Everything that uses the compiler or the Runner calls this first."""
+        background_setup = self.background_setup
+        if background_setup is None or background_setup.in_thread():
+            return
+        # (a KeyboardInterrupt while waiting leaves them being set up in the background)
+        background_setup.join()
+        self.background_setup = None
+        runner, header_exc_info = background_setup.get_result()
+        self.prompt.set_runner(runner)
+        if header_exc_info is not None:
+            self.prompt.stop_using_prompt_toolkit(header_exc_info[1])
 
     def start_prompt(self):
         """Start the interpreter."""
@@ -1145,12 +1226,17 @@ class Command(object):
             try:
                 code = self.get_input()
                 if code:
+                    # (the compiler and the Runner may still be being set up in the background)
+                    self.finish_background_setup()
                     compiled = self.handle_input(code)
                     if compiled:
                         num_inputs += 1
                         self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs), source=code)
             except KeyboardInterrupt:
                 logger.printerr("\nKeyboardInterrupt")
+        # (an error setting up the compiler and the Runner in the background is still reported, but exiting doesn't wait for them)
+        if self.background_setup is not None and self.background_setup.is_finished():
+            self.finish_background_setup()
 
     def exit_runner(self, exit_code=0):
         """Exit the interpreter."""
@@ -1259,25 +1345,32 @@ class Command(object):
 
     def check_runner(self, set_sys_vars=True, argv_source_path=""):
         """Make sure there is a runner."""
+        self.finish_background_setup()
         if set_sys_vars:
-            # set sys.path
-            if os.getcwd() not in sys.path:
-                sys.path.append(os.getcwd())
+            self.set_sys_vars(argv_source_path)
+        self.ensure_runner()
+        # pass runner to prompt
+        self.prompt.set_runner(self.runner)
 
-            # set sys.argv
-            if self.argv_args is not None:
-                sys.argv = [argv_source_path] + self.argv_args
+    def set_sys_vars(self, argv_source_path=""):
+        """Set sys.path and sys.argv for running code."""
+        # set sys.path
+        if os.getcwd() not in sys.path:
+            sys.path.append(os.getcwd())
 
-        # set up runner
+        # set sys.argv
+        if self.argv_args is not None:
+            sys.argv = [argv_source_path] + self.argv_args
+
+    def ensure_runner(self):
+        """Create the runner, if there isn't one yet, and return it."""
         if self.runner is None:
             self.runner = Runner(
                 None if self.settings is None else LazyCompiler(self),
                 exit=self.exit_runner,
                 store=self.type_checking,
             )
-
-        # pass runner to prompt
-        self.prompt.set_runner(self.runner)
+        return self.runner
 
     @property
     def type_checking(self):

@@ -2518,11 +2518,83 @@ def add_test_func_names(cls):
     return cls
 
 
-def spawn_cmd(cmd):
+def spawn_cmd(cmd, args=(), **kwargs):
     """Version of pexpect.spawn that prints the command being run."""
     import pexpect  # hide import since not always available
-    print("\n>", cmd)
-    return pexpect.spawn(cmd)
+    print("\n>", " ".join([cmd] + list(args)))
+    return pexpect.spawn(cmd, list(args), **kwargs)
+
+
+# starts the interpreter, but first makes importing hold_module (which the interpreter does while setting up) wait
+#  until go_file exists, and importing fail_module fail (in the module's loader, since finders are called with
+#  the global import lock held, which would hold up every other import)
+spawn_interpreter_script = '''
+import os
+import sys
+import time
+from importlib.machinery import PathFinder
+
+
+class SetupLoader(object):
+    def __init__(self, loader):
+        self.loader = loader
+
+    def create_module(self, spec):
+        return self.loader.create_module(spec)
+
+    def exec_module(self, module):
+        if module.__name__ == {hold_module!r}:
+            while not os.path.exists({go_file!r}):
+                time.sleep(0.01)
+        if module.__name__ == {fail_module!r}:
+            raise RuntimeError("importing " + module.__name__ + " failed for this test")
+        self.loader.exec_module(module)
+
+
+class SetupFinder(object):
+    def find_spec(self, name, path=None, target=None):
+        if name not in ({hold_module!r}, {fail_module!r}):
+            return None
+        spec = PathFinder.find_spec(name, path, target)
+        if spec is not None:
+            spec.loader = SetupLoader(spec.loader)
+        return spec
+
+
+sys.meta_path.insert(0, SetupFinder())
+
+from coconut.main import main
+main()
+'''
+
+
+def spawn_interpreter(temp_dir, hold_module=None, fail_module=None):
+    """Start the interpreter in a terminal (with its history in temp_dir), with importing hold_module waiting until
+    the returned go function is called and importing fail_module failing (see spawn_interpreter_script)."""
+    go_file = os.path.join(temp_dir, "go")
+    script_file = os.path.join(temp_dir, "spawn_interpreter.py")
+    with univ_open(script_file, "w") as opened:
+        opened.write(spawn_interpreter_script.format(hold_module=hold_module, fail_module=fail_module, go_file=go_file))
+    env = os.environ.copy()
+    env[home_env_var] = temp_dir
+    # (so that prompt_toolkit only shows the prompt once it's reading input from the terminal, which it doesn't
+    #  for a dumb terminal, and doesn't ask for the cursor's position, which pexpect wouldn't answer)
+    env["TERM"] = "xterm"
+    env["PROMPT_TOOLKIT_NO_CPR"] = "1"
+    p = spawn_cmd(sys.executable, [script_file], env=env, encoding="utf-8")
+
+    def go():
+        with univ_open(go_file, "w"):
+            pass
+    return p, go
+
+
+def interpreter_exit_status(p):
+    """Wait for the interpreter started by spawn_interpreter to exit, and return its exit status."""
+    import pexpect as pexpect_module  # hide import since not always available
+    pexpect(p, pexpect_module.EOF)
+    p.close()
+    return p.exitstatus
 
 
 @contextmanager
@@ -3948,6 +4020,94 @@ class TestShell(unittest.TestCase):
 
     def test_code_interact(self):
         call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
+
+    # (on Python 2, the interpreter is set up before its prompt comes up)
+    if not WINDOWS and not PY2:
+        def test_interpreter_input_before_setup(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # the prompt comes up while the compiler is still being imported (in the background),
+                #  and what's typed before it has been runs once it has been
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendline("def sq(x) = x**2")
+                p.sendline("process_map(sq, range(4)) |> list |> print")
+                p.sendline("data Point(x, y)")
+                p.sendline('import pickle; print("pickled:", pickle.loads(pickle.dumps((Point(1, 2), sq, fmap))) == (Point(1, 2), sq, fmap))')
+                go()
+                pexpect(p, r"\[0, 1, 4, 9\]")
+                pexpect(p, "pickled: True")
+                p.sendline("exit()")
+                assert interpreter_exit_status(p) == 0
+            finally:
+                shutil.rmtree(temp_dir)
+
+        def test_interpreter_eof_before_setup(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # exiting doesn't wait for the interpreter to finish setting up (which here it never would)
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendeof()
+                assert interpreter_exit_status(p) == 0
+                assert "Traceback" not in p.before, p.before
+            finally:
+                shutil.rmtree(temp_dir)
+
+        def test_interpreter_interrupt_before_setup(self):
+            import signal
+            import time
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # a KeyboardInterrupt while input waits for the interpreter to finish setting up drops that input and
+                #  leaves it setting up, and the next input waits for it again (which on Python 3.9 to 3.12 it didn't
+                #  when it joined the thread setting it up, which those mark as finished when a join is interrupted)
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendline("print(6 * 7)")
+                time.sleep(1)
+                p.kill(signal.SIGINT)
+                pexpect(p, "KeyboardInterrupt")
+                pexpect(p, ">>>")
+                p.sendline("print(42 * 101)")
+                time.sleep(1)
+                go()
+                pexpect(p, "4242")
+                p.sendline("exit()")
+                assert interpreter_exit_status(p) == 0
+                assert "Traceback" not in p.before, p.before
+            finally:
+                shutil.rmtree(temp_dir)
+
+        def test_interpreter_setup_errors(self):
+            from coconut.command.util import Prompt
+            prompt = Prompt()
+            uses_prompt_toolkit = prompt.load() and prompt.style is not None
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # an error setting up the compiler is reported, and exits, once there's input
+                p, go = spawn_interpreter(temp_dir, fail_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendline("print(42 * 101)")
+                pexpect(p, "RuntimeError: importing coconut.compiler.compiler failed for this test")
+                pexpect(p, "Coconut exiting with error: RuntimeError")
+                assert interpreter_exit_status(p) == 1
+                # an error running the header is reported as when the prompt runs into it, completing the first input
+                #  (going on without prompt_toolkit), or else as when the first input runs into it
+                p, go = spawn_interpreter(temp_dir, fail_module="coconut.__coconut__")
+                pexpect(p, ">>>")
+                p.sendline("print(42 * 101)")
+                pexpect(p, "RuntimeError: importing coconut.__coconut__ failed for this test")
+                if uses_prompt_toolkit:
+                    pexpect(p, "switching to --style none")
+                    pexpect(p, "4242")
+                    p.sendline("exit()")
+                    assert interpreter_exit_status(p) == 0
+                else:
+                    pexpect(p, "Coconut exiting with error: RuntimeError")
+                    assert interpreter_exit_status(p) == 1
+            finally:
+                shutil.rmtree(temp_dir)
 
     if not PY2 and int(pytest.__version__.split(".")[0]) >= 7:
         def test_pytest_plugin(self):
