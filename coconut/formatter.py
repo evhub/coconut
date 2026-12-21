@@ -56,6 +56,7 @@ from coconut.constants import (
     comment_chars,
     new_operators,
 )
+from coconut.util import OperatorImportFinder
 from coconut.exceptions import (
     CoconutException,
     CoconutSyntaxError,
@@ -162,16 +163,8 @@ literal_start_regex = re.compile(r"[\"'#`\\]")
 literal_mask = '"'
 
 # custom operators are found the same way the compiler finds them (in Compiler.operator_proc), line by line:
-#  'operator <op>' and 'from <module> import operator <op>' lines declare <op> for the lines after them
+#  'operator <op>' lines and 'operator <op>' in the names of a from import declare <op> for what's after them
 operator_stmt_regex = re.compile(r":?operator\b(?=\s)(.*)", re.U)
-_spaces = r"[ \t\x0c]*"
-_import_name = r"\\?(?![0-9])\w+\b"
-from_import_operator_regex = re.compile(
-    _spaces + r"from\b" + _spaces
-    + r"(?:(?:\." + _spaces + r")*" + _import_name + r"(?:" + _spaces + r"\.(?!\.)" + _spaces + _import_name + r")*|(?:\." + _spaces + r")+)"
-    + _spaces + r"import\b" + _spaces + operator_stmt_regex.pattern,
-    re.U,
-)
 #  and a declared operator is one wherever it comes after the start of the line, whitespace, a word boundary, or a
 #  delimiter and before whitespace, a word boundary, the end of the line, or a delimiter
 custom_op_delimiters = frozenset(delimiter_symbols)
@@ -411,29 +404,27 @@ class CustomOperators(object):
         #  in the order they were declared
         self.declared = []
         self.names = set()
+        self.import_finder = OperatorImportFinder()
 
-    @staticmethod
-    def declaration(line):
-        """Get the (start, end) of the operator that line declares, with operator <op> or
-        from <module> import operator <op>, or None if it doesn't declare one."""
+    def declarations(self, line):
+        """Get the (start, end) of each operator that line declares, with operator <op> or by importing it. Must be called
+        on every line in order."""
         base = line
         for comment_char in comment_chars:
             base = base.split(comment_char, 1)[0]
+        in_import_parens = self.import_finder.in_parens_of is not None and base[:1].isspace()
+        imported = [op_match.span(1) for _, _, op_match in self.import_finder.find(base)]
         stripped = base.lstrip()
-        match = operator_stmt_regex.match(stripped)
-        offset = len(base) - len(stripped)
+        match = None if in_import_parens else operator_stmt_regex.match(stripped)
         if match is None:
-            match = from_import_operator_regex.match(base)
-            offset = 0
-            if match is None:
-                return None
+            return imported
         rest = match.group(1)
         op = rest.strip()
         # (as in the compiler, 'operator = 1', 'operator' on its own, and 'operator x \\' aren't declarations)
         if not op or op.endswith("\\") or any_whitespace_regex.search(op):
-            return None
-        start = offset + match.start(1) + len(rest) - len(rest.lstrip())
-        return start, start + len(op)
+            return []
+        start = len(base) - len(stripped) + match.start(1) + len(rest) - len(rest.lstrip())
+        return [(start, start + len(op))]
 
     def declare(self, op):
         """Declare op as a custom operator for the lines after this."""
@@ -491,18 +482,19 @@ def find_custom_operators(code):
     operators = CustomOperators()
     pos = 0
     for line in mask_literals(code).split("\n"):
-        declaration = operators.declaration(line)
-        if declaration is not None:
-            start, end = declaration
+        declared_to = 0
+        for start, end in operators.declarations(line):
             found[pos + start] = (pos + end, CUSTOM_OP)
+            declared_to = end
             op = line[start:end]
             # (the compiler doesn't allow delimiters in operators, so there's nothing to find on the lines after a
             #  declaration of one that has any, and strings and comments, which are masked with one, are never operators)
             if not any(sym in op for sym in delimiter_symbols):
                 operators.declare(op)
-        elif operators.declared:
-            for start, end, in_place in operators.uses(line):
-                found[pos + start] = (pos + end, CUSTOM_AUGASSIGN if in_place else CUSTOM_OP)
+        if operators.declared:
+            # (what's before a declaration on the same line isn't a use)
+            for start, end, in_place in operators.uses(line[declared_to:]):
+                found[pos + declared_to + start] = (pos + declared_to + end, CUSTOM_AUGASSIGN if in_place else CUSTOM_OP)
         pos += len(line) + 1
     return found
 

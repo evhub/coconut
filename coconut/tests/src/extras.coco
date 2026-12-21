@@ -1980,18 +1980,33 @@ line 6''')
     #  (and a 'def (<op>)(...)' that replaces the one right before it is reported like one of any other function)
     assert_raises(-> parse("operator $$\ndef ($$)(0, y) = y\ndef ($$)(x, y) = x\n", "block"), CoconutStyleError, err_has="this 'def' replaces the '($$)' defined right before it on line 2")
     parse("operator $$\ndef ($$)(0, y) = y\naddpattern def ($$)(x, y) = x\n", "block")
-    # (any other way of importing a custom operator says what the one way is)
-    for bad_op_import in (
+    # (custom operators can be imported along with other operators and names, including in parentheses and lazily)
+    for op_import in (
         "from ops import operator $$, operator %%",
-        "from ops import operator $$, foo",
-        "from ops import foo, operator $$",
-        "from ops import operator $$ as dollars",
-        "from ops import (operator $$)",
-        "from ops import (\n    foo,\n    operator $$,\n)",
-        "lazy from ops import operator $$",
+        "from ops import foo as bar, operator $$, foo, operator %%, foo as baz",
+        "from ops import (operator $$, operator %%)",
+        "from ops import (\n    foo,\n    operator $$,  # dollars\n    :operator %%,\n)",
+        "lazy from .ops import operator $$, operator %%",
+        "from .. ops import (operator $$,\n\n  operator %%); x = 1 $$ 2",
+    ):
+        parse(op_import + "\n__all__ = ['foo', 'bar', 'baz', ($$).__name__, (%%).__name__]\n", "block")
+    assert_raises(-> parse("from ops import operator $$, operator %%\nx = 1 %% 2\n", "block"), CoconutStyleError, err_has="""found unused import of custom operator '$$' (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 1)
+  from ops import operator $$, operator %%
+                  ^~~~~~~~~~~/""")
+    assert_raises(-> parse("from ops import operator $$, operator $$\n", "block"), CoconutSyntaxError, err_has="custom operator already declared")
+    assert_raises(-> parse("from ops import foo, operator $:$\n", "block"), CoconutSyntaxError, err_has="cannot contain ':'")
+    # (but only at the start of a top-level line, and as themselves)
+    for bad_op_import in (
+        "if x:\n    from ops import operator $$",
+        "if x:\n    from ops import (\n        foo,\n        operator $$,\n    )",
         "from ops import foo; from ops import operator $$",
     ):
-        assert_raises(-> parse(bad_op_import + "\n", "block"), CoconutSyntaxError, err_has="custom operators must be imported one per line, as in 'from ops import operator $$'")
+        assert_raises(-> parse(bad_op_import + "\n", "block"), CoconutSyntaxError, err_has="custom operators can only be imported at the start of a top-level line, as in 'from ops import operator $$'")
+    for bad_op_import in (
+        "from ops import operator $$ as dollars",
+        "from ops import (\n    foo,\n    operator $$ as dollars,\n)",
+    ):
+        assert_raises(-> parse(bad_op_import + "\n", "block"), CoconutSyntaxError, err_has="custom operators can't be imported with 'as' (use 'from ops import operator $$')")
     # (while importing the name 'operator' is always just Python)
     assert parse("from os import operator ,path\n__all__ = ['operator', 'path']\n", "block").startswith("from os import operator\nfrom os import path\n")
     assert parse("from os import (\n    operator ,\n    path,\n)\n__all__ = ['operator', 'path']\n", "block").startswith("from os import operator\nfrom os import path\n")
@@ -6451,6 +6466,10 @@ def test_formatter() -> bool:
         #  (only after they're declared, including by importing them, and not by strings or comments)
         ("x = a+++b\noperator +++\ny = a+++b\n", "x = a + ++b\noperator +++\ny = a +++ b\n"),
         ("from  .m  import  operator  <$>\nfrom .. import operator -->\nx = a<$>b-->c\n", "from .m import operator <$>\nfrom .. import operator -->\nx = a <$> b --> c\n"),
+        (
+            "from m import   operator <$>,f as  g, :operator   -->   # ops\nlazy from . import (operator +++,\n  h,operator   !)\nx = a<$>b-->c+++d!\n",
+            "from m import operator <$>, f as g, :operator -->  # ops\nlazy from . import (operator +++,\n  h, operator !)\nx = a <$> b --> c +++ d!\n",
+        ),
         ("s = '''\noperator .&.\n'''\n# operator .&.\nx = a.b&c.d\n", "s = '''\noperator .&.\n'''\n# operator .&.\nx = a.b & c.d\n"),
         #  (and a variable named operator doesn't declare anything)
         ("import operator\noperator = [operator.add(1,2)]\nx=operator [ 0 ]\ny = f(a = 1)\n", "import operator\noperator = [operator.add(1, 2)]\nx = operator [0]\ny = f(a=1)\n"),
@@ -6510,6 +6529,8 @@ def test_formatter() -> bool:
         "operator \u2295\nx = a\u2295b\u2295=c\n",
         "x = (\noperator !?\n)\ny = a !? b\n:operator <?>\nz = a <?> b\n",
         "operator   <+>   # declares <+>\nx = a<+>b  # a<+>b\nfrom a . b import  operator  <->  # too\ny = a<->b\n",
+        "from .m import f as g , operator <+>,h, operator  !!  # both\ny = a<+>b!!\nlazy from m import (\n    operator %%,  # %%\n    operator,\n  operator +++); z = a+++b%%c\n+++ d\n",
+        "from m import (operator --,\nx = a--b\n",
         "operator <+>\nx = a<+>'<+>'<+>f'{a<+>b}'<+>\\(a<+>b)\n\\\\ a<+>b\ny = a <+> \\\n  <+>b\n",
     ):
         op_comp.reset()
@@ -6522,9 +6543,11 @@ def test_formatter() -> bool:
         line_start = ""
         for tok in tokenize(code):
             if tok.kind == "newline":
-                line_start = ""
+                # (from <module> import (operator <op>, ...) can span lines)
+                if "import (" not in line_start or ")" in line_start:
+                    line_start = ""
                 continue
-            # (the compiler takes out operator <op> lines, but not from <module> import operator <op> lines)
+            # (the compiler takes out operator <op> lines, but not the operators in from <module> import operator <op>)
             if tok.kind in custom_op_kinds and line_start not in ("operator ", ": operator "):
                 in_place = tok.kind != custom_op_kinds[0]
                 formatter_ops.append((tok.text[:-1] if in_place else tok.text, in_place))

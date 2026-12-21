@@ -1362,7 +1362,7 @@ Additionally, to import custom operators from other modules, Coconut supports th
 ```
 from <module> import operator <op>
 ```
-which both declares `<op>` in the importing module and imports its definition. Like an `operator` statement, it must be a top-level line of its own, so each operator needs its own import (without `as`, parentheses, or other names). As with any other import, Coconut warns if the imported operator is never used (unless the line has a `# NOQA` comment).
+which both declares `<op>` in the importing module and imports its definition. Any number of operators can be imported along with any other names, including in parentheses (e.g. `from <module> import name, operator <op>, operator <other op>`). Like an `operator` statement, the import must be at the start of a top-level line, and operators can't be imported with `as`. As with any other import, Coconut warns if the imported operator is never used (unless the line has a `# NOQA` comment).
 
 A custom operator's function is stored in its module under a name that Coconut generates from the operator, which is what `from <module> import *` has to find in `__all__` to import the operator's definition. To get that name, use `(<op>).__name__`, which Coconut compiles to the name as a string literal (so type checkers can read an `__all__` written with it):
 ```coconut

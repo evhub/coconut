@@ -2736,7 +2736,7 @@ class Grammar(object):
             unsafe_dotted_imp_name + imp_as
             | dotted_imp_name
         )
-        # from <module> import operator <op>, which operator_proc leaves in place with <op> replaced by its name
+        # operator <op> in the names of a from import, which operator_proc leaves in place with <op> replaced by its name
         imp_operator_name = keyword("operator").suppress() + FollowedBy(custom_op_name) + setname
         from_import_item = Group(
             imp_operator_name
@@ -4268,15 +4268,6 @@ class Grammar(object):
 
         operator_stmt = StartOfStrGrammar(
             keyword("operator").suppress()
-            + restOfLine
-        )
-
-        unsafe_import_from_name = condense(ZeroOrMore(unsafe_dot) + unsafe_dotted_name | OneOrMore(unsafe_dot))
-        from_import_operator = StartOfStrGrammar(
-            keyword("from").suppress()
-            + unsafe_import_from_name
-            + keyword("import").suppress()
-            + keyword("operator").suppress()
             + restOfLine
         )
 

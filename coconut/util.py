@@ -197,6 +197,45 @@ class lazy_regex(pickleable_obj):
         return self.__dict__.setdefault(attr, getattr(compiled, attr))
 
 
+class OperatorImportFinder(object):
+    """Finds each 'operator <op>' in the names of the from imports in lines of code that are given to it in order,
+    without their comments (and with any strings in them replaced), including in parentheses that go over multiple lines."""
+    # the start of a from import statement, up to the names it imports (with the module as group 1)
+    from_import_start_regex = lazy_regex(r"(?<![\w.\\])(?:lazy[ \t]+)?from[ \t]+([\w.\\][\w.\\ \t]*?)(?:(?<=\.)|[ \t])[ \t]*import\b(?=[ \t(])", re.U)
+    # 'operator <op>' (with <op> as group 1) where it can't be the name 'operator' in a list of names to import,
+    #  which can only be followed by 'as', a delimiter, a comment, or a line continuation
+    imported_operator_regex = lazy_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)", re.U)
+
+    def __init__(self):
+        # the from import statement whose parentheses the next line is in, if any, as
+        #  (the module it imports from, whether it starts a top-level line)
+        self.in_parens_of = None
+
+    def find(self, line):
+        """Get [(module imported from, whether the import starts a top-level line, match of imported_operator_regex)]
+        for each custom operator imported on the given line."""
+        # (an unindented line means the parentheses of the last line's import weren't closed, which is its own error)
+        if line.strip() and not line[0].isspace() and not line.startswith(")"):
+            self.in_parens_of = None
+        # [(from import statement, where its names start in line, whether they're in parentheses)]
+        imports = [(self.in_parens_of, 0, True)] if self.in_parens_of is not None else []
+        for start_match in self.from_import_start_regex.finditer(line):
+            names_start = start_match.end()
+            imports.append(((start_match.group(1), start_match.start() == 0), names_start, line[names_start:].lstrip().startswith("(")))
+        self.in_parens_of = None
+        found = []
+        for from_import, names_start, in_parens in imports:
+            names_end = len(line)
+            for end_char in (";", ")"):
+                if end_char in line[names_start:names_end]:
+                    names_end = line.index(end_char, names_start)
+            found += [from_import + (op_match,) for op_match in self.imported_operator_regex.finditer(line, names_start, names_end)]
+            # (the names continue on the next line if their parentheses aren't closed on this one)
+            if in_parens and names_end == len(line):
+                self.in_parens_of = from_import
+        return found
+
+
 def clip(num, min=None, max=None):
     """Clip num to live in [min, max]."""
     return (

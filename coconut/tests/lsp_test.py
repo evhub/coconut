@@ -304,16 +304,19 @@ def test_lint_diagnostics(client, project):
     remove_future, = [a for a in actions if a["title"] == "Remove unnecessary from __future__ import"]
     assert apply_edits(future_text, remove_future["edit"]["changes"][future_uri]) == "x = 1\n"
     # (and an unused import of a custom operator, which is the whole 'operator <op>')
-    op_text = "from ops import operator $$  # dollars\nx = 1\n"
-    op_uri = client.open(os.path.join(project, "operator_import.coco"), op_text)
-    op_diag, = [d for d in client.diagnostics(op_uri) if d.get("source") == "coconut" and "unused import" in d["message"]]
-    assert "custom operator '$$'" in op_diag["message"] and op_diag.get("tags") == [1], op_diag
-    assert op_diag["range"] == {"start": {"line": 0, "character": 16}, "end": {"line": 0, "character": 27}}, op_diag
-    actions = client.request("textDocument/codeAction", {
-        "textDocument": td(op_uri), "range": op_diag["range"], "context": {"diagnostics": [op_diag]},
-    })
-    remove_op, = [a for a in actions if a["title"] == "Remove unused import of operator '$$'"]
-    assert apply_edits(op_text, remove_op["edit"]["changes"][op_uri]) == "x = 1\n"
+    for op_name, op_text, op_start, op_end, op_removed in (
+        ("operator_import.coco", "from ops import operator $$  # dollars\nx = 1\n", 16, 27, "x = 1\n"),
+        ("operator_list_import.coco", "from ops import operator %%, operator $$, y  # dollars\nx = y %% 1\n", 29, 40, "from ops import operator %%, y  # dollars\nx = y %% 1\n"),
+    ):
+        op_uri = client.open(os.path.join(project, op_name), op_text)
+        op_diag, = [d for d in client.diagnostics(op_uri) if d.get("source") == "coconut" and "unused import" in d["message"]]
+        assert "custom operator '$$'" in op_diag["message"] and op_diag.get("tags") == [1], op_diag
+        assert op_diag["range"] == {"start": {"line": 0, "character": op_start}, "end": {"line": 0, "character": op_end}}, op_diag
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": td(op_uri), "range": op_diag["range"], "context": {"diagnostics": [op_diag]},
+        })
+        remove_op, = [a for a in actions if a["title"] == "Remove unused import of operator '$$'"]
+        assert apply_edits(op_text, remove_op["edit"]["changes"][op_uri]) == op_removed
     noqa = [d for d in diags if d.get("source") == "coconut" and "NOQA" in d["message"]]
     if noqa:
         actions = client.request("textDocument/codeAction", {
