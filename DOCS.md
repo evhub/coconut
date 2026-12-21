@@ -16,7 +16,11 @@ depth: 2
 
 This documentation covers all the features of the [Coconut Programming Language](http://evhub.github.io/coconut/), and is intended as a reference/specification, not a tutorialized introduction. For an introduction to and tutorial of Coconut, see [the tutorial](./HELP.md).
 
-Coconut is a variant of [Python](https://www.python.org/) built for **simple, elegant, Pythonic functional programming**. Coconut syntax is a strict superset of the latest Python 3 syntax. Thus, users familiar with Python will already be familiar with most of Coconut.
+Coconut is a **functional programming language** that **compiles to [Python](https://www.python.org/)**. Since **all valid Python is valid Coconut**, Coconut is a strict extension of Python meant to bring modern functional programming features to Python.
+
+**Coconut code runs the same on any Python version**, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.
+
+Coconut was first released in 2015 and continues to be maintained over 10 years later. In the age of [Claude Code](https://claude.ai/code), Coconut's design philosophy is to ensure that, when Claude writes Coconut, it is beautiful and elegant, with features such as [`--pure` mode](#pure-mode) to enforce strong functional programming norms on AI-written Coconut.
 
 The Coconut compiler turns Coconut code into Python code. The primary method of accessing the Coconut compiler is through the Coconut command-line utility, which also features an interpreter for real-time compilation. In addition to the command-line utility, Coconut also supports the use of IPython/Jupyter notebooks.
 

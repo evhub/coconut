@@ -16,10 +16,16 @@
     :alt: Join the chat at https://gitter.im/evhub/coconut
     :target: https://gitter.im/evhub/coconut?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge
 
-Coconut (`coconut-lang.org`__) is a variant of Python_ that **adds on top of Python syntax** new features for simple, elegant, Pythonic **functional programming**.
+Coconut (`coconut-lang.org`__) is a **functional programming language** that **compiles to Python**. Since **all valid Python is valid Coconut**, Coconut is a strict extension of Python_ meant to bring modern functional programming features to Python.
 
 __ Coconut_
 .. _Coconut: http://coconut-lang.org/
+
+**Coconut code runs the same on any Python version**, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.
+
+Coconut was first released in 2015 and continues to be maintained over 10 years later. In the age of `Claude Code`_, Coconut's design philosophy is to ensure that, when Claude writes Coconut, it is beautiful and elegant, with features such as ``--pure`` mode to enforce strong functional programming norms on AI-written Coconut.
+
+.. _Claude Code: https://claude.ai/code
 
 Coconut is developed on GitHub_ and hosted on PyPI_. Installing Coconut is as easy as opening a command prompt and entering::
 

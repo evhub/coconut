@@ -8,9 +8,13 @@ local:
 
 ## Introduction
 
-Welcome to the tutorial for the [Coconut Programming Language](http://coconut-lang.org/)! Coconut is a variant of [Python](https://www.python.org/) built for **simple, elegant, Pythonic functional programming**. But those are just words; what they mean in practice is that _all valid Python 3 is valid Coconut_ but Coconut builds on top of Python a suite of _simple, elegant utilities for functional programming_.
+Welcome to the tutorial for the [Coconut Programming Language](http://coconut-lang.org/)! Coconut is a **functional programming language** that **compiles to [Python](https://www.python.org/)**. Since **all valid Python is valid Coconut**, Coconut is a strict extension of Python meant to bring modern functional programming features to Python.
 
-Why use Coconut? Coconut is built to be useful. Coconut enhances the repertoire of Python programmers to include the tools of modern functional programming, in such a way that those tools are _easy_ to use and immensely _powerful;_ that is, Coconut does to functional programming what Python did to imperative programming. And compiled Coconut code runs the same on _any Python version_, so you can use the latest Python syntax while still supporting older Pythons.
+**Coconut code runs the same on any Python version**, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.
+
+Coconut was first released in 2015 and continues to be maintained over 10 years later. In the age of [Claude Code](https://claude.ai/code), Coconut's design philosophy is to ensure that, when Claude writes Coconut, it is beautiful and elegant, with features such as [`--pure` mode](./DOCS.md#pure-mode) to enforce strong functional programming norms on AI-written Coconut.
+
+Why use Coconut? Coconut is built to be useful. Coconut enhances the repertoire of Python programmers to include the tools of modern functional programming, in such a way that those tools are _easy_ to use and immensely _powerful;_ that is, Coconut does to functional programming what Python did to imperative programming.
 
 Specifically, Coconut adds to Python _built-in, syntactical support_ for:
 - pipeline-style programming
