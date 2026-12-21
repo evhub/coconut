@@ -72,6 +72,10 @@ _Tclass = _t.TypeVar("_Tclass", bound=type)
 _Titer = _t.TypeVar("_Titer", bound=_Iterable)
 _T_iter_func = _t.TypeVar("_T_iter_func", bound=_t.Callable[..., _Iterable])
 _Texc = _t.TypeVar("_Texc", bound=BaseException)
+_Texc2 = _t.TypeVar("_Texc2", bound=BaseException)
+_Texc3 = _t.TypeVar("_Texc3", bound=BaseException)
+_Texc4 = _t.TypeVar("_Texc4", bound=BaseException)
+_Texc5 = _t.TypeVar("_Texc5", bound=BaseException)
 
 # things that reiterable/tee always consider reiterable and so return unchanged
 _Treiterable = _t.TypeVar(
@@ -2829,6 +2833,27 @@ _coconut_all_fields: slice
 
 
 def _coconut_self_match(cls: _t.Any, item: _t.Any) -> bool: ...
+
+
+# (what except clauses with guards compile to: the exception being handled if it's one of the given types)
+@_t.overload
+def _coconut_caught(types: _t.Type[_Texc]) -> _t.Tuple[_Texc, ...]: ...
+@_t.overload
+def _coconut_caught(types: _t.Tuple[_t.Type[_Texc], _t.Type[_Texc2]]) -> _t.Tuple[_t.Union[_Texc, _Texc2], ...]: ...
+@_t.overload
+def _coconut_caught(types: _t.Tuple[_t.Type[_Texc], _t.Type[_Texc2], _t.Type[_Texc3]]) -> _t.Tuple[_t.Union[_Texc, _Texc2, _Texc3], ...]: ...
+@_t.overload
+def _coconut_caught(types: _t.Tuple[_t.Type[_Texc], _t.Type[_Texc2], _t.Type[_Texc3], _t.Type[_Texc4]]) -> _t.Tuple[_t.Union[_Texc, _Texc2, _Texc3, _Texc4], ...]: ...
+@_t.overload
+def _coconut_caught(types: _t.Tuple[_t.Type[_Texc], _t.Type[_Texc2], _t.Type[_Texc3], _t.Type[_Texc4], _t.Type[_Texc5]]) -> _t.Tuple[_t.Union[_Texc, _Texc2, _Texc3, _Texc4, _Texc5], ...]: ...
+@_t.overload
+def _coconut_caught(types: _t.Tuple[_t.Type[_Texc], ...]) -> _t.Tuple[_Texc, ...]: ...
+
+
+@_t.overload
+def _coconut_except_if(caught: _t.Iterable[_t.Tuple[_Texc, _t.Any]]) -> _t.Type[_Texc]: ...
+@_t.overload
+def _coconut_except_if(caught: _t.Iterable[_Texc], guard: _t.Callable[[_Texc], _t.Any]) -> _t.Type[_Texc]: ...
 
 
 @_t.overload

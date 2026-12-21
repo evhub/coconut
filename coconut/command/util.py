@@ -130,7 +130,7 @@ prompt_toolkit_loaded = False
 
 def load_prompt_toolkit():
     """Import prompt_toolkit and pygments, if not already imported, and return whether they're available."""
-    global prompt_toolkit, prompt_toolkit_loaded, PygmentsLexer, style_from_pygments_cls, FuzzyWordCompleter, AutoSuggestFromHistory, pygments, CoconutLexer
+    global prompt_toolkit, prompt_toolkit_loaded, PygmentsLexer, style_from_pygments_cls, CoconutCompleter, AutoSuggestFromHistory, pygments, CoconutLexer
     if prompt_toolkit_loaded:
         return prompt_toolkit is not None
     prompt_toolkit_loaded = True
@@ -140,19 +140,18 @@ def load_prompt_toolkit():
             # prompt_toolkit v2
             from prompt_toolkit.lexers.pygments import PygmentsLexer
             from prompt_toolkit.styles.pygments import style_from_pygments_cls
-            from prompt_toolkit.completion import FuzzyWordCompleter
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
         except ImportError:
             # prompt_toolkit v1
             from prompt_toolkit.layout.lexers import PygmentsLexer
             from prompt_toolkit.styles import style_from_pygments as style_from_pygments_cls
-            from prompt_toolkit.contrib.completers import WordCompleter as FuzzyWordCompleter
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 
         import pygments
         import pygments.styles
 
         from coconut.highlighter import CoconutLexer
+        from coconut.command.completion import CoconutCompleter
     except ImportError:
         complain(
             ImportError(
@@ -965,10 +964,10 @@ class Prompt(object):
         """Specify the runner from which to extract completions."""
         self.runner = runner
 
-    def get_completer(self):
+    def get_completer(self, more=False):
         """Get the autocompleter to use."""
         internal_assert(self.runner is not None, "Prompt.set_runner must be called before Prompt.prompt")
-        return FuzzyWordCompleter(self.runner.vars)
+        return CoconutCompleter(self.runner.vars, in_block=more)
 
     def input(self, more=False):
         """Prompt for code input."""
@@ -980,7 +979,7 @@ class Prompt(object):
         if self.uses_prompt_toolkit():
             internal_assert(prompt_toolkit is not None, "without prompt_toolkit cannot highlight style", self.style)
             try:
-                return self.prompt(msg)
+                return self.prompt(msg, more)
             except EOFError:
                 raise  # issubclass(EOFError, Exception), so we have to do this
             except (Exception, AssertionError):
@@ -1020,7 +1019,7 @@ class Prompt(object):
             # prompt_toolkit v1
             return partial(prompt_toolkit.prompt, history=self.history)
 
-    def prompt(self, msg):
+    def prompt(self, msg, more=False):
         """Get input using prompt_toolkit."""
         self.setup()
         prompt = self.get_prompt_func()
@@ -1034,7 +1033,7 @@ class Prompt(object):
             style=style_from_pygments_cls(
                 pygments.styles.get_style_by_name(self.style),
             ),
-            completer=self.get_completer(),
+            completer=self.get_completer(more),
             auto_suggest=self.suggester,
         )
 
@@ -1339,9 +1338,9 @@ class BackgroundCall(object):
             stream.flush()
 
 
-class RunnerVarNames(object):
-    """The names of the variables of the Runner that get_runner() returns, looked up each time they're iterated over
-    (or none, while it returns None)."""
+class PendingRunnerVars(object):
+    """The variables of the Runner that get_runner() returns, looked up each time they're used (or none, while it
+    returns None)."""
     __slots__ = ("get_runner",)
 
     def __init__(self, get_runner):
@@ -1351,15 +1350,21 @@ class RunnerVarNames(object):
         runner = self.get_runner()
         return iter(() if runner is None else runner.vars)
 
+    def __getitem__(self, name):
+        runner = self.get_runner()
+        if runner is None:
+            raise KeyError(name)
+        return runner.vars[name]
+
 
 class PendingRunner(object):
     """Stands in for a Runner that's being set up in the background (see Command.start_running) for the prompt, which
-    only needs the names of its variables, to complete input (see Prompt.get_completer). They're looked up each time
+    only needs its variables, to complete input (see Prompt.get_completer). They're looked up each time
     they're needed, so that they're completed as soon as the Runner is ready, even in the middle of the first input."""
     __slots__ = ("vars",)
 
     def __init__(self, get_runner):
-        self.vars = RunnerVarNames(get_runner)
+        self.vars = PendingRunnerVars(get_runner)
 
 
 def highten_process():

@@ -96,6 +96,10 @@ from coconut.compiler.util import (
     combine,
     has_assignment_expr,
     has_none_aware_temp_var,
+    async_or_await_regex,
+    yield_regex,
+    find_comp_clauses,
+    find_first_comp_iterable,
     attach,
     add_list_spacing,
     fixto,
@@ -622,6 +626,28 @@ def make_lazy_list(loc, tokens, eager_names=False):
         )
 
 
+def lazy_comp_handle(loc, tokens):
+    """Process lazy list comprehensions."""
+    comp, = tokens
+    if async_or_await_regex.search(comp):
+        raise CoconutDeferredSyntaxError("lazy lists can't be asynchronous, since they're only evaluated once they're needed (use a list comprehension or an asynchronous generator instead)", loc)
+    own_clauses, _ = find_comp_clauses(comp)
+    start, end = find_first_comp_iterable(own_clauses, comp)
+    # (anywhere else, it's already an error in Python)
+    if yield_regex.search(comp, start, end):
+        raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
+    # generator expressions evaluate their first iterable immediately, outside of the comprehension, so that has to be delayed
+    #  with a lambda (which is also created outside of the comprehension, so that it can't see the comprehension's variables)
+    first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")
+    return "_coconut_reiterable({elem}for {func_var} in (lambda: {iterable},) {target} {func_var}(){rest})".format(
+        func_var=func_var,
+        elem=comp[:first_for],
+        target=comp[first_for:start],
+        iterable=comp[start:end].strip(),
+        rest=" " + comp[end:] if comp[end:] else "",
+    )
+
+
 def chain_handle(loc, tokens):
     """Process chain calls."""
     if len(tokens) == 1:
@@ -760,11 +786,7 @@ def except_handle(tokens):
     else:
         raise CoconutInternalException("invalid except tokens", tokens)
 
-    out = except_kwd + " "
-    if "list" in tokens:
-        out += "(" + errs + ")"
-    else:
-        out += errs
+    out = except_kwd + " " + errs
     if asname is not None:
         out += " as " + asname
     return out
@@ -1925,7 +1947,10 @@ class Grammar(object):
         dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
         lazy_items = Optional(tokenlist(test, comma))
-        lazy_list = attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
+        lazy_list = (
+            attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
+            | attach(lbanana.suppress() + comprehension_expr + rbanana.suppress(), lazy_comp_handle)
+        )
 
         # for const_atom, value should be known at compile time
         const_atom <<= (
@@ -3082,24 +3107,56 @@ class Grammar(object):
             | match_for_stmt
         )
 
-        except_item = (
-            testlist_has_comma("list")
-            | test("test")
-        ) - Optional(
+        except_types = Forward()
+        except_types_ref = testlist_has_comma("list") | test("test")
+        except_item = except_types + Optional(
             keyword("as").suppress() - setname
         )
-        except_clause = attach(keyword("except") + except_item, except_handle)
+        # (the guard is compiled to a comprehension or lambda with the exception as its variable, so the whole header is
+        #  parsed as one, except that the exception's types are evaluated outside of it, and its name is also bound outside)
+        except_guard_types = Forward()
+        except_guard_types_ref = except_types
+        except_guard_setname = Forward()
+        except_guard_setname_ref = setname
+        except_guard_header = Forward()
+        except_guard_header_ref = (
+            except_guard_types
+            + Optional(keyword("as").suppress() + except_guard_setname, default="")
+            + keyword("if").suppress()
+            + namedexpr_test
+        )
+        except_clause = (
+            attach(keyword("except") + except_item + ~keyword("if"), except_handle) - suite
+        )
+        except_guard_clause = Forward()
+        except_guard_clause_ref = keyword("except").suppress() + except_guard_header + ~keyword("as") - (colon.suppress() + nocolon_suite)
+        any_except_clause = (
+            except_clause
+            | except_guard_clause
+            | invalid_syntax(
+                keyword("except") + keyword("if") + namedexpr_test + FollowedBy(colon),
+                "an 'except' clause with a guard needs the type of exception to catch before the guard, as in 'except Exception as e if <guard>:'",
+            )
+            | invalid_syntax(
+                keyword("except") + except_types + keyword("if") + namedexpr_test + keyword("as"),
+                "the name of the exception goes before the guard in an 'except' clause, as in 'except Exception as e if <guard>:'",
+            )
+        )
         except_star_clause = Forward()
         except_star_clause_ref = attach(except_star_kwd + except_item, except_handle)
+        except_star_guard_clause = invalid_syntax(
+            except_star_kwd + except_item + keyword("if"),
+            "'except*' clauses can't have guards, since they handle groups of exceptions (put the check inside of the clause instead)",
+        )
         finally_clause = Forward()
         finally_clause_ref = keyword("finally") - suite
         try_stmt = condense(
             keyword("try") - suite + (
                 finally_clause
                 | (
-                    OneOrMore(except_clause - suite) - Optional(keyword("except") - suite)
+                    OneOrMore(any_except_clause) - Optional(keyword("except") - suite)
                     | keyword("except") - suite
-                    | OneOrMore(except_star_clause - suite)
+                    | OneOrMore(except_star_guard_clause | except_star_clause - suite)
                 ) - Optional(else_stmt) - Optional(finally_clause)
             )
         )
@@ -4182,6 +4239,10 @@ class Grammar(object):
         )
         # (a decorator that makes a function one of the overloads of a function, as in '@overload' or '@typing.overload')
         overload_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:[^\W\d]\w*[ \t]*\.[ \t]*)*overload[ \t]*$", re.U)
+        # (a decorator that's named cached_property, as in '@cached_property' or '@functools.cached_property')
+        cached_property_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:[^\W\d]\w*[ \t]*\.[ \t]*)*cached_property(?=[ \t]*(?:#|$))", re.U)
+        # (the parts of a class body that mean its instances might have a __dict__ even if it also has an empty __slots__)
+        other_slots_regex = lazy_compile_regex(r"(?<![\w.])(?:__slots__(?![ \t]*=[ \t]*(?:\([ \t]*\)|\[[ \t]*\]))|__dict__)(?!\w)")
         # (what comes after the first name of a dotted name, as in 'def obj.method(...)')
         dotted_name_rest_regex = lazy_compile_regex(r"[ \t]*\.")
         # (the 'final' before a name declared final, as in 'final x = 1', up to the name)
@@ -4190,6 +4251,12 @@ class Grammar(object):
         implicit_lambda_start_regex = lazy_compile_regex(r"[ \t]*(?:[=-]>|[\u21d2\u2192])")
         # (the clauses of a statement that can make other clauses of it not run)
         branch_clause_regex = lazy_compile_regex(r"(if|elif|else|try|except|case)\b")
+        # (what might be just a call of a name, if the brackets around its arguments match)
+        simple_call_regex = lazy_compile_regex(r"([^\W\d]\w*)[ \t]*(\(.*\))\Z", options=re.S)
+        # (what comes before the name of the exception on the line of an except clause)
+        except_name_prefix_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*except\b.*[^\w.]as[ \t]+\Z", options=re.S)
+        # (what starts a clause that has an expression in it and that has to come right after another clause)
+        continuing_clause_regex = lazy_compile_regex(r"(?:elif|except)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')
         globals_call_modifying_regex = lazy_compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
         # (the names declared by a compiled global statement, which might be followed by an assignment to them)

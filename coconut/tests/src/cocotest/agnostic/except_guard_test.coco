@@ -1,0 +1,317 @@
+"""Tests for guards on except clauses."""
+
+import sys
+import traceback
+from typing import Any
+
+from .util import assert_raises
+
+
+class HttpError(Exception):
+    def __init__(self, code: int, msg: str = "") -> None:
+        super().__init__(code, msg)
+        self.code = code
+        self.msg = msg
+
+
+class ServerError(HttpError):
+    pass
+
+
+def classify(err: BaseException) -> object:
+    try:
+        raise err
+    except KeyError:
+        return "key"
+    except HttpError as e if e.code == 404:
+        return "missing", e.code
+    except HttpError as e if e.code >= 500:
+        return "server", e.msg
+    except (IndexError, ValueError) as e if len(e.args) == 1:
+        return "one arg", e.args[0]
+    except IndexError, ValueError if not err.args:
+        return "no args"
+    except HttpError as e:
+        return "http", e.code
+    else:
+        return "none"
+
+
+def status(err: Exception) -> str:
+    """Guards that use matches, statement lambdas, comprehensions, and names from around them."""
+    limits = [400, 500]
+    try:
+        raise err
+    except HttpError as e if e matches HttpError(code=404):
+        return "missing"
+    except HttpError as e if e.args matches (==limits[1], _) or e.args matches (501, ==e.msg):
+        return "server"
+    except HttpError as e if (def (low, high) -> low < e.code < high)(*limits):
+        return "client"
+    except HttpError as e if any(e.code + n == 600 for n in range(3)) and [n for n in limits if n < e.code]:
+        return "almost 600"
+    except ValueError if [err.args matches (==n,) for n in limits] |> any:
+        return "limit"
+    except Exception as e if ((e.args[0] if e.args else None) ?? "no") == "yes":
+        return "yes"
+    return "unreachable"
+
+
+def raise_from_depth(err: Exception, depth: int) -> None:
+    if depth == 0:
+        raise err
+    raise_from_depth(err, depth - 1)
+
+
+def not_caught(err: Exception) -> None:
+    try:
+        raise_from_depth(err, 2)
+    except KeyError as e if False:
+        assert False, e
+    except Exception as e if not e:
+        assert False, e
+    except ValueError, TypeError if err is None:
+        assert False
+
+
+def not_caught_unguarded(err: Exception) -> None:
+    try:
+        raise_from_depth(err, 2)
+    except KeyError:
+        assert False
+
+
+def frames(func) -> list[str]:
+    """The names of the functions in the traceback of the exception that func raises."""
+    try:
+        func()
+    except Exception:
+        return traceback.extract_tb(sys.exc_info()[2]) |> map$(.[2]) |> list
+    assert False
+
+
+def exc_types(log: list[str], name: str, types: Any) -> Any:
+    log.append(name)
+    return types
+
+
+def evaluated(err: BaseException, *guards: Any) -> list[str]:
+    """What gets evaluated, and in what order, when looking for the clause that catches err."""
+    log: list[str] = []
+    def check(name: str, result: Any) -> Any:
+        log.append(name)
+        return result
+    try:
+        try:
+            log.append("body")
+            raise err
+        except exc_types(log, "types 1", KeyError) as e if check("guard 1", guards[0]):
+            log.append("caught 1")
+        except exc_types(log, "types 2", (KeyError, OSError)) if check("guard 2", guards[1]):
+            log.append("caught 2")
+        except exc_types(log, "types 3", Exception):
+            log.append("caught 3")
+        finally:
+            log.append("finally")
+    except BaseException:
+        log.append("propagated")
+    return log
+
+
+class BadBool:
+    def __bool__(self) -> bool:
+        raise ZeroDivisionError("bool")
+
+
+class FakeMeta(type):
+    """Claims that everything is an instance and a subclass, which Python 3 ignores in except clauses."""
+    def __instancecheck__(cls, inst) = True
+    def __subclasscheck__(cls, sub) = True
+
+class FakeError(Exception, metaclass=FakeMeta): pass
+
+
+class ClassBody:
+    """Guards directly in a class body, which can use the exception and global names, but not the class's own names."""
+    try:
+        raise HttpError(404)
+    except HttpError as e if e.code == 500:
+        found = "500"
+    except HttpError as e if e matches HttpError(code=404) and (def (x) -> x)(e.code) == 404:
+        found = "404"
+
+    def method(self) -> str:
+        try:
+            raise ServerError(502, "bad gateway")
+        except HttpError as e if self.is_server(e):
+            return e.msg
+        return "none"
+
+    def is_server(self, e: HttpError) -> bool = isinstance(e, ServerError)
+
+
+def gen():
+    """A generator suspended in a clause with a guard."""
+    for x in range(3):
+        try:
+            if x != 1:
+                raise ValueError(x)
+            yield "ok"
+        except ValueError as e if e.args[0] == x:
+            yield sys.exc_info()[1] is e
+            yield e.args
+
+
+def except_guard_test() -> bool:
+    # which clause handles the exception
+    assert classify(KeyError()) == "key"
+    assert classify(HttpError(404)) == ("missing", 404)
+    assert classify(ServerError(503, "busy")) == ("server", "busy")
+    assert classify(HttpError(403)) == ("http", 403)
+    assert classify(ValueError("a")) == ("one arg", "a")
+    assert classify(IndexError()) == "no args"
+    assert_raises(-> classify(ValueError(1, 2)), ValueError)
+    assert_raises(-> classify(KeyboardInterrupt()), KeyboardInterrupt)
+
+    assert status(HttpError(404)) == "missing"
+    assert status(HttpError(500)) == "server"
+    assert status(HttpError(501, "x")) == "server"
+    assert status(HttpError(403)) == "client"
+    assert status(HttpError(599)) == "almost 600"
+    assert status(ValueError(400)) == "limit"
+    assert status(ValueError("yes")) == "yes"
+    assert_raises(-> status(ValueError(401)), ValueError)
+    assert_raises(-> status(HttpError(300)), HttpError)
+
+    # an exception that no clause handles isn't changed at all
+    err = ValueError("untouched")
+    try:
+        not_caught(err)
+    except ValueError as e:
+        assert e is err
+        assert getattr(e, "__context__", None) is None
+        assert getattr(e, "__cause__", None) is None
+    else:
+        assert False
+    guarded_frames, unguarded_frames = frames(-> not_caught(ValueError())), frames(-> not_caught_unguarded(ValueError()))
+    assert guarded_frames[-4:] == ["not_caught", "raise_from_depth", "raise_from_depth", "raise_from_depth"], guarded_frames
+    assert guarded_frames[-3:] == unguarded_frames[-3:] and len(guarded_frames) == len(unguarded_frames), unguarded_frames
+
+    # each clause's types and guard are evaluated at most once, and only when it's reached
+    assert evaluated(KeyError(), True, True) == ["body", "types 1", "guard 1", "caught 1", "finally"]
+    assert evaluated(KeyError(), [], 1) == ["body", "types 1", "guard 1", "types 2", "guard 2", "caught 2", "finally"]
+    assert evaluated(KeyError(), 0, None) == ["body", "types 1", "guard 1", "types 2", "guard 2", "types 3", "caught 3", "finally"]
+    assert evaluated(OSError(), True, True) == ["body", "types 1", "types 2", "guard 2", "caught 2", "finally"]
+    assert evaluated(ValueError(), True, True) == ["body", "types 1", "types 2", "types 3", "caught 3", "finally"]
+    assert evaluated(SystemExit(), True, True) == ["body", "types 1", "types 2", "types 3", "finally", "propagated"]
+
+    # errors in a guard propagate from it, with the original exception as their context, whatever they are
+    def raise_err(err: Exception) -> bool:
+        raise err
+    def guard_raises(err: Exception) -> str:
+        try:
+            raise KeyError("original")
+        except KeyError as e if raise_err(err):
+            return "caught"
+        except Exception:
+            return "fell through"
+    for new_err in (ZeroDivisionError("new"), StopIteration("new"), KeyError("new")):
+        try:
+            guard_raises(new_err)
+        except Exception as e:
+            assert e is new_err
+            if sys.version_info >= (3,):
+                assert repr(e.__context__) == repr(KeyError("original"))
+        else:
+            assert False
+    def bad_bool() -> None:
+        try:
+            raise KeyError()
+        except KeyError if BadBool():
+            pass
+    assert_raises(bad_bool, ZeroDivisionError)
+
+    # handling other exceptions in a guard leaves the original one alone
+    def handles_another(result: bool) -> bool:
+        try:
+            raise KeyError("another")
+        except KeyError as e if e.args == ("another",):
+            return result
+    try:
+        try:
+            raise IndexError("original")
+        except IndexError as e if handles_another(False):
+            assert False
+        except IndexError as e if handles_another(True):
+            assert e.args == ("original",)
+            raise
+    except LookupError as e if isinstance(e, KeyError):
+        assert False
+    except LookupError as e if e.args == ("original",):
+        reraised = True
+    assert reraised
+
+    # the name is only bound if the clause handles the exception
+    def binds_name() -> bool:
+        try:
+            raise KeyError()
+        except KeyError as unbound if not unbound:
+            return True
+        except KeyError:
+            return "unbound" in locals()
+    assert not binds_name()
+
+    # Python 3 goes by the real classes, and requires exception classes
+    def catches(err: Exception, types: Any) -> bool:
+        try:
+            raise err
+        except types if True:
+            return True
+        except Exception:
+            return False
+    assert catches(FakeError(), FakeError)
+    assert catches(FakeError(), (KeyError, (FakeError)))
+    assert not catches(KeyError(), ())
+    assert catches(KeyError(), FakeError) is (sys.version_info < (3,))
+    if sys.version_info >= (3,):
+        for bad_types in (5, int, None, [KeyError], (KeyError, 5), (KeyError, (IndexError,))):
+            assert_raises(-> catches(KeyError(), bad_types), TypeError)
+
+    assert ClassBody.found == "404"
+    assert ClassBody().method() == "bad gateway"
+
+    assert list(gen()) == [True, (0,), "ok", True, (2,)]
+
+    # closures over the exception, and nested clauses
+    def nested() -> list[object]:
+        got: list[object] = []
+        for i in range(3):
+            try:
+                raise HttpError(i)
+            except HttpError as outer if outer.code > 0:
+                try:
+                    raise ValueError(outer.code)
+                except ValueError as inner if inner.args[0] == outer.code == 1:
+                    got.append((outer.code, inner.args))
+                except ValueError as inner if (-> outer.code + inner.args[0])() == 4:
+                    got.append("four")
+            except HttpError:
+                got.append(None)
+        return got
+    assert nested() == [None, (1, (1,)), "four"]
+
+    # conditional expressions still work as types
+    use_key = False
+    try:
+        raise IndexError()
+    except KeyError if use_key else IndexError:
+        conditional = 1
+    assert conditional == 1
+    try:
+        raise IndexError()
+    except KeyError if use_key else IndexError as e if e.args:
+        assert False
+    except (KeyError if use_key else IndexError) as e if not e.args:
+        conditional = 2
+    assert conditional == 2
+    return True

@@ -1266,6 +1266,60 @@ def primary_test_2_part_4() -> bool:
     assert {**ud for RepEq(_, ud) in [RepEq(1, {"a": 1}), RepEq(2, {"b": 2, "a": 3})]} == {"a": 3, "b": 2}
     assert_raises(-> [*xs for RepEq(1, xs) in unpack_pairs], MatchError)
 
+    # lazy list comprehensions
+    lazy_log = []
+    def lazy_source(xs):
+        lazy_log.append(xs)
+        return xs
+    def lazy_double(x):
+        lazy_log.append(x)
+        return x * 2
+    lazy_comp = (| lazy_double(x) for x in lazy_source([1, 2, 3]) |)
+    assert lazy_log == []  # (not even the first iterable is evaluated yet, unlike in a generator expression)
+    assert lazy_comp$[0] == 2 and lazy_log == [[1, 2, 3], 1]
+    assert list(lazy_comp) == [2, 4, 6] == list(lazy_comp)
+    assert lazy_log == [[1, 2, 3], 1, 2, 3]
+    assert lazy_comp `isinstance` reiterable and reiterable(lazy_comp) is lazy_comp
+    #  (names are looked up once they're needed, as in other lazy lists)
+    lazy_offset, lazy_items = 0, [0]
+    lazy_later = (|x + lazy_offset for x in lazy_items|)
+    lazy_offset, lazy_items = 10, [1, 2]
+    assert list(lazy_later) == [11, 12]
+    #  (the first iterable can't see the comprehension's variables, as in Python, but the others can)
+    def lazy_shadow(x) = (| x for x in x |)
+    assert list(lazy_shadow([1, 2])) == [1, 2]
+    assert (| (x, y) for x in range(4) if x % 2 for y in range(x) if y in (0, 2) |) |> list == [(1, 0), (3, 0), (3, 2)]
+    assert (| x in [1] for x in ([0, 1] if lazy_items else []) |) |> list == [False, True]
+    assert (| x if x else None for x in (0, 1) |) |> list == [None, 1]
+    assert (| x for x in None ?? [3] |) |> list == [3]
+    assert (| (| x * y for y in range(3) |) |> list for x in range(3) |) |> list == [[0, 0, 0], [0, 1, 2], [0, 2, 4]]
+    assert (|
+        x  # comment
+        for x in range(3)  # comment
+        # comment
+        if x
+    |) |> list == [1, 2]
+    assert (| *xs for xs in unpack_xss |) |> list == [1, 2, 3]
+    assert (| a * 2 for RepEq(a, _) in unpack_pairs |) |> list == [2, 8] == (| a * 2 match for RepEq(a, _) in unpack_pairs |) |> list
+    assert (| *xs for RepEq(a, xs) in unpack_pairs if a > 1 |) |> list == [5]
+    lazy_no_match = (| a for RepEq(1, a) in unpack_pairs |)
+    assert lazy_no_match$[0] == [2, 3]
+    assert_raises(-> list(lazy_no_match), MatchError)
+    assert (| x for x in (0, 1) |) :: (| 2 |) :: (| x + 3 for x in (0, 1) |) |> list == [0, 1, 2, 3, 4]
+    def lazy_nats(n) = (| n |) :: (| x + 1 for x in lazy_nats(n) |)
+    assert lazy_nats(0)$[:5] |> list == [0, 1, 2, 3, 4]
+    match (| x, y |) in (| x + 1 for x in (0, 1) |):
+        assert (x, y) == (1, 2)
+    else:
+        assert False
+    #  (as in other lazy lists, names in a class body aren't visible inside)
+    lazy_cls_xs = [1]
+    class LazyCompInClass:
+        lazy_cls_xs = [2]
+        comp = (| x for x in lazy_cls_xs |)
+        items = (| lazy_cls_xs |)
+    assert list(LazyCompInClass.comp) == [1] and list(LazyCompInClass.items) == [[1]]
+
     # unary + in literal patterns (Python 3.15)
     match +1 in 1:
         pass
@@ -2775,5 +2829,52 @@ cd' == b"abcd"
         match def make(klass, cls) = klass(cls)
     assert KwCls(cls=5).cls == 5 == KwCls(5).cls
     assert KwCls.make(cls=6) == KwCls(6)
+
+    # elif and except clauses whose lines need functions to be defined before them, which has to be done before the
+    #  whole statement
+    def which_clause(x, limit=10):
+        if x is None:
+            return "none"
+        # (comments between the clauses)
+        elif x matches str():
+            return "str"
+        elif x matches int():
+
+            if x < 0:
+                return "negative"
+            elif x matches ==limit:
+                return "limit"
+            elif (def (y) -> y > limit)(x): return "big"
+            else:
+                return "small"
+
+        elif any([y matches [_, *_] for y in x]): return "nested"
+        else:
+            return "other"
+    assert which_clause(None) == "none"
+    assert which_clause("a") == "str"
+    assert [which_clause(x) for x in (-1, 10, 11, 3)] == ["negative", "limit", "big", "small"]
+    assert which_clause([1, [2]]) == "nested" and which_clause([]) == "other"
+    def caught_by(err, get_type=(x) -> x):
+        try:
+            raise err
+        except KeyError:
+            return "key"
+        except (def (x) -> get_type(x))(ValueError):
+            return "value"
+        except (IndexError if err matches IndexError() else TypeError) as e:
+            return e
+    assert caught_by(KeyError()) == "key"
+    assert caught_by(ValueError()) == "value"
+    index_err, type_err = IndexError(), TypeError()
+    assert caught_by(index_err) is index_err and caught_by(type_err) is type_err
+    class ClauseInClass:
+        if len(pow.__name__) == 5:
+            found = 1
+        elif pow.__name__ matches "pow":
+            found = 2
+        else:
+            found = 3
+    assert ClauseInClass.found == 2
 
     return True

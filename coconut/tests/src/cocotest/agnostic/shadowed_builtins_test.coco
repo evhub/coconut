@@ -195,6 +195,7 @@ def shadowed_builtins_test() -> bool:
     assert [*chained] == [1, 2, 3, 4]
     assert [*((|1, 2, 3, 4|)$[1:3])] == [2, 3]
     assert (|1, 2, 3|)$[0] == 1
+    assert [*(|x * 2 for x in [1, 2]|)] == [2, 4]
     assert [*gen()] == [1, 2, 3]
     assert [*(x * 2 for x in (|1, 2|))] == [2, 4]
 

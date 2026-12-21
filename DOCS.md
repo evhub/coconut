@@ -270,6 +270,8 @@ dest                destination directory for compiled files (defaults to
 --profile             collect and print timing info (only available in coconut-develop)
 ```
 
+In the interpreter, Tab completes the name before the cursor: a variable you've defined, a built-in, a keyword, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
+
 #### Coconut Scripts
 
 To run a Coconut file as a script, Coconut provides the command
@@ -546,6 +548,7 @@ The style issues which will cause `--strict` to throw an error are:
 - ambiguous [operator implicit partials](#implicit-partial-application) whose operand binds less tightly than their operator, as in `(.%2==0)` (which means `x => x % (2==0)`; these will be a syntax error in Coconut v4)
 - unreachable code after a `return`, `raise`, `break`, or `continue` statement in the same block (other than a bare `yield` or `yield None` after a `return`, the standard way to make a function a generator)
 - `return`, `break`, or `continue` statements that exit a `finally` block, which silently swallow any exception being raised (Python 3.14 warns about these, per [PEP 765](https://peps.python.org/pep-0765/); Coconut warns about them on every target)
+- calls of built-in exception classes after `except`, as in `except OSError(errno=2):`, which [can't catch anything](#except-statements) (use a [guard](#except-guards) instead)
 - `case`s that can never match because an earlier unguarded `case` has an irrefutable pattern such as `_` or a bare variable (Python makes these a syntax error in its `match` statement)
 - unparenthesized [`??`](#none-coalescing) expressions next to an operator that binds less tightly than `??` does now but more tightly than it will in Coconut v4 (comparisons, pipes, `not`, `and`, and `or`; see [PEP 824](https://peps.python.org/pep-0824/))
 - [`case data`](#case-data-deprecated), which will be removed in Coconut v4 (use [`union`](#union) instead, which `coconut --format` rewrites it to)
@@ -561,7 +564,7 @@ To hide particular warnings without adding `# NOQA` comments, pass `--silence-wa
 If the `--pure` flag is enabled, Coconut will enforce functional programming norms on the code being compiled. These checks are compatible with `--strict` mode—when both are enabled, violations become errors instead of warnings (except for the guesses about mutating methods described below). Like `--strict`, these checks can usually be disabled on a line-by-line basis by adding `# NOQA` or `# noqa` comments.
 
 The following are disallowed in `--pure` mode:
-- variable reassignment (all variables are implicitly [`final`](#final)), including defining a function or class with the name of a variable or import, or assigning to the name of a function or class, or defining it again (though a later `def` can add to a `def` of the same name: an [`addpattern def`](#addpattern-functions) or a `def` decorated with `@addpattern(<name>)`, which add a pattern to the function, a `def` decorated with `@overload` (or `@typing.overload`) or the `def` that implements the overloads right after the last of them, or a `def` decorated with a property's `@<name>.setter`, `.getter`, or `.deleter`; any other `def`, `class`, `data`, `union`, or `type` of the same name is a reassignment), where the patterns of the different `case`s of one [`match`](#match) block (or of one [`match` expression](#match-expressions)), and the different patterns of one `|`/`or` pattern, can bind the same names, since only one of them ends up binding them (assigning to such a name anywhere else, including in the body of a `case`, is still a reassignment)
+- variable reassignment (all variables are implicitly [`final`](#final)), including defining a function or class with the name of a variable or import, or assigning to the name of a function or class, or defining it again (though a later `def` can add to a `def` of the same name: an [`addpattern def`](#addpattern-functions) or a `def` decorated with `@addpattern(<name>)`, which add a pattern to the function, a `def` decorated with `@overload` (or `@typing.overload`) or the `def` that implements the overloads right after the last of them, or a `def` decorated with a property's `@<name>.setter`, `.getter`, or `.deleter`; any other `def`, `class`, `data`, `union`, or `type` of the same name is a reassignment), where the patterns of the different `case`s of one [`match`](#match) block (or of one [`match` expression](#match-expressions)), and the different patterns of one `|`/`or` pattern, can bind the same names, as can the different `except` clauses of one `try` statement in their `as <name>`, since only one of them ends up binding them (assigning to such a name anywhere else, including in the body of a `case`, is still a reassignment)
 - binding a name in a loop, which rebinds it on every iteration: the variables of a `for` loop (including `async for` and [`match for`](#match-for)), and any name bound in the body of a `for` or `while` loop or in a `while` loop's condition (by an assignment, augmented assignment, or assignment expression, a `def`, `class`, or `data` statement, an import, `with ... as`, `except ... as`, pattern-matching, etc.), in the loop's own scope, rather than in a function, class, or lambda defined in the loop (though the name of a function or class defined in the loop is bound in the loop's scope) or as a comprehension's variable (use a comprehension, recursion, or a built-in like `map`, `filter`, [`reduce`](#reduce), [`scan`](#scan), [`iterate`](#iterate), or [`unfold`](#unfold) instead, or [`consume(map(f, xs))`](#consume) for side effects)
 - reading `_`, which, as the name for what goes unused, can be bound any number of times (`_` is exempt from the checks above), other than as the parameter of an [implicit lambda](#implicit-lambdas) (as in `=> _ + 1`), which is bound anew every time the lambda is called (patterns like `case _:` or `[_, x]` don't read `_`, so they're fine; to use a value, give it a name of its own)
 - `global` and `nonlocal` statements
@@ -2290,6 +2293,18 @@ Since a `data` type is a tuple of its fields, the methods it gets from `tuple` a
 
 For a [`union`](#union), the same goes for the methods that its `with:` block defines.
 
+To keep them small and immutable, `data` types don't have a `__dict__`, so [`functools.cached_property`](https://docs.python.org/3/library/functools.html#functools.cached_property), which stores its result there, raises a `TypeError` when it's used on one. Coconut warns (or, with `--strict`, raises an error) about methods decorated with `cached_property` in the body of a `data` type or the `with:` block of a `union`, unless it inherits from something that might have a `__dict__`. To use `cached_property`, inherit from an ordinary class:
+```coconut
+import functools
+
+class Cached
+
+data Report(rows) from Cached:
+    @functools.cached_property
+    def total(self) = sum(self.rows)
+```
+The catch is that new attributes can then be assigned on a `Report` (such as `report.note = "draft"`), though its fields still can't be.
+
 ##### Rationale
 
 A mainstay of functional programming that Coconut improves in Python is the use of values, or immutable data types. Immutable data can be very useful because it guarantees that once you have some data it won't change, but in Python creating custom immutable data types is difficult. Coconut makes it very easy by providing `data` blocks.
@@ -3315,7 +3330,7 @@ which is equivalent to
 [(def (<pattern>) => <expr>)(item) for item in <iterable>]
 ```
 
-The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, and generator comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
+The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, generator, and [lazy list](#lazy-lists) comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
 
 Pattern-matching `for` clauses can also be freely mixed with normal `for` and `if` clauses in any order, as in `[a + i for Pair(a, b) in pairs if a > 0 for i in range(b)]`, with the variables bound by the pattern available in the result expression and in all subsequent clauses. Note that a `for` clause is only treated as a pattern-matching `for` clause if it uses the `match` keyword (`match for <pattern> in <iterable>`) or its target isn't a valid Python assignment target. Additionally, patterns cannot reference variables bound by earlier clauses in the same comprehension.
 
@@ -3349,6 +3364,10 @@ Coconut supports the creation of lazy lists, where the contents in the list will
 
 Lazy lists use [reiterable](#reiterable) under the hood to enable them to be iterated over multiple times. Lazy lists will even continue to be reiterable when combined with [lazy chaining](#iterator-chaining).
 
+Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |)`, which can use everything that other comprehensions can, including several `for` and `if` clauses, [pattern-matching `for` clauses](#match-comprehensions), and [unpacking](https://peps.python.org/pep-0798/) (`(| *xs for xs in xss |)`). `(| f(x) for x in xs |)` is similar to `reiterable(f(x) for x in xs)`, except that nothing in a lazy list comprehension is evaluated until its first item is needed, including `xs`, which a generator expression would evaluate immediately. Since they're only evaluated once they're needed, lazy lists can't use `await` or `async for`.
+
+As with lambdas, the expressions in a lazy list look up the names in them when they're evaluated, rather than when the lazy list is created, and, in a class body, can't see variables defined in the class body.
+
 ##### Rationale
 
 Lazy lists, where sequences are only evaluated when their contents are requested, are a mainstay of functional programming, allowing for dynamic evaluation of the list's contents.
@@ -3358,6 +3377,10 @@ Lazy lists, where sequences are only evaluated when their contents are requested
 **Coconut:**
 ```coconut
 (| print("hello,"), print("world!") |) |> consume
+
+squares = (| x**2 for x in count() |)
+squares$[:4] |> list |> print
+squares$[:4] |> list |> print  # the same squares, which are only computed once
 ```
 
 **Python:**
@@ -4233,6 +4256,8 @@ else:
 
 Python 3 requires that if multiple exceptions are to be caught, they must be placed inside of parentheses, so as to disallow Python 2's use of a comma instead of `as`. Coconut allows commas in except statements to translate to catching multiple exceptions without the need for parentheses, since, as in Python 3, `as` is always required to bind the exception to a name. (So Python 2's `except ValueError, err:` catches either `ValueError` or `err`, and if `err` isn't defined, Coconut warns about it and suggests `except ValueError as err:` instead.)
 
+What follows `except` is a type of exception (or several), rather than an exception, a [pattern](#match), or anything else to compare the exception to. In particular, `except OSError(errno=2):` can't catch anything, but raises a `TypeError` once there's an exception to catch, so Coconut warns about calls of built-in exception classes there (unless the name has been redefined, or the line has a `# NOQA` comment). To only catch some of the exceptions of a type, use a [guard](#except-guards), as in `except OSError as err if err.errno == 2:`.
+
 ##### Example
 
 **Coconut:**
@@ -4249,6 +4274,60 @@ try:
     unsafe_func(arg)
 except (SyntaxError, ValueError) as err:
     handle(err)
+```
+
+#### `except` Guards
+
+An `except` clause can have a guard, which is a condition that has to be true for the clause to handle the exception, just like the guard of a [`case`](#case). The syntax is
+```coconut
+except <types> [as <name>] if <guard>:
+    <body>
+```
+where `<types>` is whatever could normally follow `except`, and `<guard>` can use `<name>` as well as any variables in scope. If the exception isn't one of `<types>`, or if it is but `<guard>` is false, the next clause is tried. If no clause handles the exception, it propagates as if it had never been caught. By contrast, an `if` statement inside of the clause needs an `else: raise` to not silently ignore the exceptions that don't match, and even then, the clauses after it aren't tried. To check the exception against a [pattern](#match), use [`matches`](#matches) in the guard, as in the example below.
+
+What follows `except` keeps its Python meaning, even if it has an `if` in it: `except A if x else B:` is a clause without a guard whose type is a [conditional expression](https://docs.python.org/3/reference/expressions.html#conditional-expressions), and `except A if x else B if y:` adds a guard to it. As in Python, `<types>` is only evaluated if the clause is reached, `<name>` is only bound if the clause handles the exception, and an error raised by the guard replaces the original exception, which becomes the error's `__context__`.
+
+Type checkers know the type of `<name>` in both the guard and the body, use the guard to narrow types in the body (e.g. for `if e.errno is not None`), and know that the exceptions the guard rejects still get to the clauses after it.
+
+The guard is checked before Python enters the clause, which is what lets the exception go on unchanged, but also means that:
+- `except*` clauses can't have guards, since they handle groups of exceptions (and since a guard doesn't say what should happen to the rest of the group).
+- A guard can't contain `yield`, and can't assign to `<name>` with `:=`. It can assign to other names, which can then be used in the body (with `--target 3.8` or higher), and can use `await` (with `--target 3.6` or higher).
+- As with lambdas, comprehensions, and `matches`, the guard of an `except` clause that's directly in a class body can't see variables defined in the class body (or use `:=`).
+
+##### Example
+
+**Coconut:**
+```coconut
+def read_config(path):
+    try:
+        with open(path) as f:
+            return parse(f.read())
+    except OSError as err if err.errno == errno.ENOENT:
+        return default_config
+    except ParseError as err if err.args matches (_, {"recoverable": True, **_}):
+        return err.args[1]["partial"]
+```
+
+**Python:**
+```coconut_python
+def read_config(path):
+    try:
+        with open(path) as f:
+            return parse(f.read())
+    except OSError as err:
+        if err.errno == errno.ENOENT:
+            return default_config
+        else:
+            raise  # (without trying the clauses below)
+    except ParseError as err:
+        if (
+            len(err.args) == 2
+            and isinstance(err.args[1], Mapping)
+            and err.args[1].get("recoverable") == True
+        ):
+            return err.args[1]["partial"]
+        else:
+            raise
 ```
 
 
