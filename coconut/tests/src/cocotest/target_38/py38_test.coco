@@ -67,4 +67,19 @@ def py38_test() -> bool:
         assert ((await async_ident(None)) ?? await async_ident(3)) == 3
         return True
     assert asyncio.run(none_aware_await())
+
+    # names assigned in the guard of an except clause can be used in its body
+    def guard_assigns(err):
+        try:
+            raise err
+        except KeyError as e if (key := e.args[0]) == "a":
+            return key
+        except KeyError, IndexError if num := err.args[0]:
+            return num
+        except LookupError:
+            return "no num"
+    assert guard_assigns(KeyError("a")) == "a"
+    assert guard_assigns(KeyError("b")) == "b"
+    assert guard_assigns(IndexError(5)) == 5
+    assert guard_assigns(IndexError(0)) == "no num"
     return True

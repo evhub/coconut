@@ -107,6 +107,8 @@ from __coconut__ import (
     _coconut_gen_return as _coconut_gen_return,
     _coconut_returning_gen as _coconut_returning_gen,
     _coconut_self_match as _coconut_self_match,
+    _coconut_caught as _coconut_caught,
+    _coconut_except_if as _coconut_except_if,
     _coconut_chain_op as _coconut_chain_op,
     _coconut_data_reduce as _coconut_data_reduce,
     _coconut_update_target as _coconut_update_target,

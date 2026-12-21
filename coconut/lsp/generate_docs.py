@@ -83,6 +83,7 @@ EXTRA_KEYS = {
     "Anonymous Namedtuples": ["_namedtuple_of"],
     "`data`": ["data"],
     "`where`": ["where"],
+    "`except` Guards": ["except if"],
     "`match`": ["match"],
     "`case`": ["case"],
 }

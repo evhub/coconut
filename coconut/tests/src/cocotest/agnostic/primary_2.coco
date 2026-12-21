@@ -2830,4 +2830,51 @@ cd' == b"abcd"
     assert KwCls(cls=5).cls == 5 == KwCls(5).cls
     assert KwCls.make(cls=6) == KwCls(6)
 
+    # elif and except clauses whose lines need functions to be defined before them, which has to be done before the
+    #  whole statement
+    def which_clause(x, limit=10):
+        if x is None:
+            return "none"
+        # (comments between the clauses)
+        elif x matches str():
+            return "str"
+        elif x matches int():
+
+            if x < 0:
+                return "negative"
+            elif x matches ==limit:
+                return "limit"
+            elif (def (y) -> y > limit)(x): return "big"
+            else:
+                return "small"
+
+        elif any([y matches [_, *_] for y in x]): return "nested"
+        else:
+            return "other"
+    assert which_clause(None) == "none"
+    assert which_clause("a") == "str"
+    assert [which_clause(x) for x in (-1, 10, 11, 3)] == ["negative", "limit", "big", "small"]
+    assert which_clause([1, [2]]) == "nested" and which_clause([]) == "other"
+    def caught_by(err, get_type=(x) -> x):
+        try:
+            raise err
+        except KeyError:
+            return "key"
+        except (def (x) -> get_type(x))(ValueError):
+            return "value"
+        except (IndexError if err matches IndexError() else TypeError) as e:
+            return e
+    assert caught_by(KeyError()) == "key"
+    assert caught_by(ValueError()) == "value"
+    index_err, type_err = IndexError(), TypeError()
+    assert caught_by(index_err) is index_err and caught_by(type_err) is type_err
+    class ClauseInClass:
+        if len(pow.__name__) == 5:
+            found = 1
+        elif pow.__name__ matches "pow":
+            found = 2
+        else:
+            found = 3
+    assert ClauseInClass.found == 2
+
     return True

@@ -163,6 +163,8 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
 
     from .sentinel_test import sentinel_test
     assert sentinel_test() is True
+    from .except_guard_test import except_guard_test
+    assert except_guard_test() is True
 
     print_dot()  # .........
     from .non_strict_test import non_strict_test

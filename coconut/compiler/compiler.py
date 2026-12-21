@@ -123,6 +123,7 @@ from coconut.constants import (
     reserved_command_symbols,
     streamline_grammar_for_len,
     all_builtins,
+    highlight_exceptions,
     pure_mutation_ok_methods,
     unshadow_checked_builtins,
     in_place_op_funcs,
@@ -329,6 +330,7 @@ from coconut.compiler.util import (
     final,
     current_alternatives,
     are_alternatives,
+    strip_enclosing_parens,
     whole_pattern,
     current_pattern_start,
     rename_names,
@@ -992,6 +994,8 @@ class Compiler(Grammar, CompilerSettings):
         self.add_code_before_regexes = {}
         self.add_code_before_replacements = {}
         self.add_code_before_ignore_names = {}
+        # (names whose replacements refer to other names in add_code_before whose code has already been added)
+        self.add_code_before_already_added = set()
         # (whether each name in add_code_before is made only of word characters; see could_add_code_before_in)
         self.add_code_before_is_word = {}
         self.add_code_before_nonword_names = []
@@ -1319,6 +1323,24 @@ class Compiler(Grammar, CompilerSettings):
             packrat_nesting_group="expr_setnames",
         )
 
+        cls.except_guard_header <<= handle_and_manage(
+            cls.except_guard_header_ref,
+            cls.method("except_guard_header_handle"),
+            cls.method("except_guard_manage"),
+            include_in_packrat_context=True,
+            packrat_nesting_group="expr_setnames",
+        )
+        cls.except_guard_types <<= manage(
+            cls.except_guard_types_ref,
+            cls.method("comp_it_item_manage"),
+            include_in_packrat_context=True,
+        )
+        cls.except_guard_setname <<= manage(
+            cls.except_guard_setname_ref,
+            cls.method("except_guard_setname_manage"),
+            include_in_packrat_context=True,
+        )
+
         # handle parsing_context for where assignment expressions can't go
         #  (so that None-aware operators know when they can't use them)
         cls.comp_it_item <<= manage(
@@ -1526,6 +1548,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.namedexpr <<= attach(cls.namedexpr_ref, cls.method("namedexpr_check"))
         cls.new_namedexpr <<= attach(cls.new_namedexpr_ref, cls.method("new_namedexpr_check"))
         cls.match_dotted_name_const <<= attach(cls.match_dotted_name_const_ref, cls.method("match_dotted_name_const_check"))
+        cls.except_types <<= attach(cls.except_types_ref, cls.method("except_types_handle"))
+        cls.except_guard_clause <<= attach(cls.except_guard_clause_ref, cls.method("except_guard_clause_handle"))
         cls.except_star_clause <<= attach(cls.except_star_clause_ref, cls.method("except_star_clause_check"))
         cls.finally_clause <<= attach(cls.finally_clause_ref, cls.method("finally_clause_check"))
         cls.subscript_star <<= cls.subscript_star_ref
@@ -2098,6 +2122,14 @@ class Compiler(Grammar, CompilerSettings):
             if lns and self.ln_number_regex.sub("", line).strip(" \t" + openindent + closeindent):
                 last_ln = max([last_ln] + [int(ln) for ln in lns])
         return last_ln
+
+    def first_ln_in(self, lines):
+        """Get the first line number marked in the given lines of compiled code, if there is one."""
+        for line in lines:
+            ln_match = self.ln_number_regex.search(line)
+            if ln_match is not None:
+                return int(ln_match.group(1))
+        return None
 
     def mark_first_line_with_ln(self, code, ln):
         """Give the first line of the given generated code the given line number.
@@ -5645,8 +5677,15 @@ if TYPE_CHECKING:
         self.compile_add_code_before_regexes()
 
         out = []
-        for raw_line in literal_lines(inputstring, True):
+        # the depth of the current line, and, for each depth, where the last statement at that depth starts in raw_lines and
+        #  out (for adding code before an 'elif' or 'except' clause, which has to go before the whole statement it's in)
+        depth = 0
+        stmt_starts = {}
+        raw_lines = tuple(literal_lines(inputstring, True))
+        for i, raw_line in enumerate(raw_lines):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+            depth += ind_change(bef_ind)
+            is_clause = self.continuing_clause_regex.match(line) is not None
 
             # look for deferred errors
             while errwrapper in raw_line and unwrapper in raw_line.split(errwrapper, 1)[1]:
@@ -5701,7 +5740,10 @@ if TYPE_CHECKING:
 
                     # handle replacement
                     if replacement is not None:
-                        replacement = self.deferred_code_proc(replacement, ignore_names=inner_ignore_names, no_replace_names=inner_no_replace_names, **kwargs)
+                        replacement_ignore_names = inner_ignore_names
+                        if name in self.add_code_before_already_added:
+                            replacement_ignore_names += tuple(self.add_code_before)
+                        replacement = self.deferred_code_proc(replacement, ignore_names=replacement_ignore_names, no_replace_names=inner_no_replace_names, **kwargs)
                         line, _ = regex.subn(lambda match: replacement, line)
 
                     if raw_code:
@@ -5713,6 +5755,17 @@ if TYPE_CHECKING:
                             put_code_to_add_before_in[name] = code_to_add
                         elif add_code_at_start:
                             out.insert(0, code_to_add + "\n")
+                            stmt_starts = {stmt_depth: (stmt_i, stmt_start + 1) for stmt_depth, (stmt_i, stmt_start) in stmt_starts.items()}
+                        elif is_clause and depth in stmt_starts:
+                            stmt_i, stmt_start = stmt_starts[depth]
+                            clause_ln = self.first_ln_in(raw_lines[i:])
+                            if clause_ln is not None:
+                                code_to_add = self.mark_lines_with_ln(code_to_add, clause_ln)
+                                # (so that the start of the statement doesn't get the line number after the clause's)
+                                if self.ln_number_regex.search(out[stmt_start]) is None:
+                                    out[stmt_start] = self.mark_first_line_with_ln(out[stmt_start], self.first_ln_in(raw_lines[stmt_i:]))
+                            out.insert(stmt_start, code_to_add + "\n")
+                            stmt_starts[depth] = (stmt_i, stmt_start + 1)
                         else:
                             out += [bef_ind, code_to_add, "\n"]
                             bef_ind = ""
@@ -5721,6 +5774,11 @@ if TYPE_CHECKING:
 
             else:
                 out += [bef_ind, line, aft_ind]
+
+            # (blank lines, which can still have line numbers, and comments don't start a new statement)
+            if not is_clause and line and not line.isspace() and not line.startswith(("#", lnwrapper)):
+                stmt_starts[depth] = (i, len(out) - 2)
+            depth += ind_change(aft_ind)
 
         return "".join(out)
 
@@ -11371,6 +11429,15 @@ def {builder_name}({builder_params}):
     def await_expr_handle(self, original, loc, tokens):
         """Check for Python 3.5 await expression."""
         await_expr, = tokens
+        # (what the guard compiles to is a comprehension, which couldn't have an await in it before Python 3.6)
+        if self.target and self.target_info < (3, 6) and self.current_parsing_context("except_guard") is not None:
+            raise self.make_err(
+                CoconutTargetError,
+                "await in the guard of an 'except' clause requires Python 3.6",
+                original,
+                loc,
+                target="36",
+            )
         if not self.target:
             raise self.make_err(
                 CoconutTargetError,
@@ -12548,6 +12615,149 @@ for {match_to_var} in {item}:
             body=body,
         )
 
+    def except_types_handle(self, original, loc, tokens):
+        """Handle the types of an except clause."""
+        types, = tokens
+        if USE_COMPUTATION_GRAPH:
+            # find each type that's a call of a built-in exception class, which might turn out to have been redefined
+            for exc_type in split_at_top_level(strip_enclosing_parens(types), ",")[0]:
+                call_match = self.simple_call_regex.match(strip_enclosing_parens(exc_type))
+                if call_match is None:
+                    continue
+                name, call_args = call_match.groups()
+                # (naive string analysis is safe here since strings have been replaced with markers)
+                if (
+                    name in highlight_exceptions
+                    and name != "NotImplemented"
+                    and strip_enclosing_parens(call_args) != call_args.strip()
+                    and self.exception_call_regex(name).search(original, loc) is not None
+                ):
+                    scope = self.current_parsing_context("scope")
+                    self.root_scope(scope)["callbacks"].append(partial(
+                        self.check_called_exception_type,
+                        original,
+                        loc,
+                        name,
+                        call_args,
+                        scope,
+                        self.outer_ln,
+                    ))
+        return "(" + types + ")" if "list" in tokens else types
+
+    def exception_call_regex(self, name):
+        """Get a regex for the start of a call of the exception class of the given name."""
+        return re.compile(r"(?<![\w.])" + name + r"[ \t]*\(")
+
+    def check_called_exception_type(self, original, loc, name, call_args, scope, outer_ln):
+        """Run a deferred check for a call of the given built-in exception class being used as one of the types of the except
+        clause whose types start at loc, as in 'except OSError(errno=2):'."""
+        if self.star_import or self.globals_modified or not self.name_is_builtin(name, scope):
+            return
+        call_match = self.exception_call_regex(name).search(original, loc)
+        call_loc = call_match.start()
+        close_loc = closing_bracket(original, call_match.end(), len(original))
+        if original[original.rfind("\n", 0, loc) + 1:loc].rstrip(" \t(").endswith("*"):
+            suggestion = ""
+        else:
+            # (a guard for the arguments, as in 'e.errno == 2' for 'errno=2', where that's simple)
+            attr_match = re.match(r"\([ \t]*([^\W\d]\w*)[ \t]*=[ \t]*(\w+)[ \t]*\)\Z", call_args, re.U)
+            suggestion = ", or a guard to catch only some of them, as in 'except {name} as e if {guard}:'".format(
+                name=name,
+                guard="e.{0} == {1}".format(*attr_match.groups()) if attr_match else "<guard>",
+            )
+        self.strict_err_or_warn(
+            (
+                "'{name}(...)' in an 'except' clause can't catch anything, but raises a TypeError once there's an exception to catch,"
+                + " since it's an exception rather than a type of exception (use '{name}' to catch any {name}{suggestion})"
+            ).format(name=name, suggestion=suggestion),
+            original,
+            call_loc,
+            ln=outer_ln,
+            noqa_able=True,
+            endpoint=close_loc + 1 if close_loc is not None else False,
+        )
+
+    def except_guard_header_handle(self, original, loc, tokens):
+        """Handle the types, name, and guard of an except clause with a guard.
+
+        Compiles except <types> as <name> if <guard> into
+            except _coconut_except_if([(<name>, <guard>) for <name> in _coconut_caught(<types>)]) as <name>
+        or, on targets that support Python 2, where list comprehensions leak their variables, into
+            except _coconut_except_if(_coconut_caught(<types>), lambda <name>: <guard>) as <name>
+        such that Python itself evaluates the guard while looking for a clause that handles the exception, which means that,
+        when it's false, the exception goes on to the next clause as if this one weren't there. (The guard isn't put in a
+        generator expression, since those turn any StopIteration raised in them into something else.)"""
+        types, name, guard = tokens
+
+        # naive string analysis is safe here since strings have been replaced with markers
+        if has_assignment_expr(types):
+            raise self.make_err(
+                CoconutSyntaxError,
+                "assignment expressions can't be used in the exception types of an 'except' clause with a guard",
+                original,
+                loc,
+            )
+        if self.yield_regex.search(guard):
+            raise self.make_err(
+                CoconutSyntaxError,
+                "'yield' can't be used in the guard of an 'except' clause (put the check inside of the clause instead)",
+                original,
+                loc,
+            )
+        if has_assignment_expr(guard):
+            if name and re.search(r"(?<![\w.])" + re.escape(name) + r"\s*:=", guard):
+                raise self.make_err(
+                    CoconutSyntaxError,
+                    "the guard of an 'except' clause can't assign to '{name}', since that's the exception being caught".format(name=name),
+                    original,
+                    loc,
+                )
+            if not self.can_use_assignment_expr():
+                raise self.make_err(
+                    CoconutSyntaxError,
+                    "assignment expressions can't be used in the guard of an 'except' clause in a class body",
+                    original,
+                    loc,
+                )
+            if strip_enclosing_parens(guard) == guard:
+                guard = "(" + guard + ")"
+
+        guard_var = name
+        if guard_var:
+            self.current_parsing_context("expr_setnames")["new_names"].add(guard_var)
+        else:
+            guard_var = self.get_temp_var("caught_exc", self.loc_in_context(loc))
+        caught = "_coconut_caught(" + types + ")"
+        if self.target.startswith("3"):
+            caught_if = "[(" + guard_var + ", " + guard + ") for " + guard_var + " in " + caught + "]"
+        else:
+            caught_if = caught + ", lambda " + guard_var + ": " + guard
+        # (functions in the guard couldn't see the exception if it were in the scope of a class body)
+        in_class_body = self.parsing_context["expr_scope"][-2:-1] == ["class"]
+        return "except _coconut_except_if(" + caught_if + ")" + (" as " + name if name else ""), None if in_class_body else guard
+
+    def except_guard_clause_handle(self, original, loc, tokens):
+        """Handle except clauses with guards (see except_guard_header_handle)."""
+        (header, guard), body = tokens
+        if guard is None:
+            return header + ":" + body
+        # (type checkers only narrow types based on the guard if it's checked in the clause itself, where the code to add
+        #  before it, which has already been added before the statement, mustn't be added again)
+        checked_guard = self.add_code_before_marker_with_replacement(guard, "", add_spaces=False)
+        self.add_code_before_already_added.add(checked_guard)
+        return handle_indentation(
+            """
+{header}:
+    if TYPE_CHECKING:
+        assert {guard}
+{body}
+            """,
+        ).format(
+            header=header,
+            guard=checked_guard,
+            body=body,
+        )
+
     def async_with_for_stmt_handle(self, original, loc, tokens):
         """Handle async with for loops."""
         if self.target_info < (3, 5):
@@ -13507,6 +13717,22 @@ else:
             yield
 
     @contextmanager
+    def except_guard_manage(self, original, loc, item):
+        """Manage the header of an except clause with a guard (see except_guard_header_handle)."""
+        with self.add_to_parsing_context({"except_guard": {}}):
+            with self.has_expr_setname_manage(original, loc, item):
+                yield
+
+    @contextmanager
+    def except_guard_setname_manage(self, original, loc, item):
+        """Manage the name of an except clause with a guard, which is bound outside of the guard as well as in it."""
+        guard_scope = self.parsing_context["expr_scope"].pop()
+        try:
+            yield
+        finally:
+            self.parsing_context["expr_scope"].append(guard_scope)
+
+    @contextmanager
     def outside_expr_scope_manage(self, expr_setnames_context):
         """Mark what's parsed inside as evaluated outside of the given lambda or comprehension, such
         that it can't see that lambda or comprehension's variables (if expr_setnames_context is not None)."""
@@ -13904,6 +14130,12 @@ else:
                 for prev_loc, prev_alternatives in pure_vars.get(name, {}).items()
                 if prev_loc != loc  # allow reassign in same loc (speculative parsing duplicate)
                 and not are_alternatives(prev_alternatives, name_alternatives)
+                # (nor do the names of the exceptions in different except clauses of one try statement)
+                and not (
+                    self.is_except_name(original, loc)
+                    and self.is_except_name(original, prev_loc)
+                    and self.in_separate_blocks(original, min(prev_loc, loc), max(prev_loc, loc))
+                )
             ] if (
                 assign
                 and not escaped
@@ -14162,6 +14394,21 @@ else:
         "except": ("except", "else"),
         "case": ("case", "else"),
     }
+
+    def name_is_builtin(self, name, scope):
+        """Determine whether the given name of a built-in refers to it in the given scope, rather than to something that the
+        code defines (which can only be determined once all of the code has been handled)."""
+        if self.interpreter_names is not None and self.restore_name_chars(name) in self.interpreter_names:
+            return False
+        while scope is not None:
+            if scope["all_vars"] is None or name in scope["all_vars"]:
+                return False
+            scope = scope["parent"]
+        return True
+
+    def is_except_name(self, original, loc):
+        """Determine whether the name at loc is what an except clause calls the exception."""
+        return self.except_name_prefix_regex.match(original[original.rfind("\n", 0, loc) + 1:loc]) is not None
 
     def in_separate_blocks(self, original, first_loc, second_loc):
         """Determine whether first_loc and the later second_loc can't both run in the same scope:
@@ -14430,7 +14677,7 @@ else:
             r"(?:^|\n)[ \t" + openindent + closeindent + r"]*except\*?[ \t]+[^\n]*?[^\s,(]([ \t]*,[ \t]*)\Z",
             original[:loc],
         )
-        if except_match and not name[:1].isupper() and re.match(r"[ \t]*:", original[loc + len(name):]) and original.startswith(name, loc):
+        if except_match and not name[:1].isupper() and re.match(r"[ \t]*(?::|if\b)", original[loc + len(name):]) and original.startswith(name, loc):
             message = (
                 "found undefined name '{name}' ('except E, {name}:' catches either 'E' or '{name}'; to give the exception"
                 + " the name '{name}', use 'except E as {name}:')"
