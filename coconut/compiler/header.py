@@ -1431,9 +1431,9 @@ class sentinel(_coconut_shared_builtin):
     def __deepcopy__(self, memo):
         return self
     def __or__(self, other):
-        return _coconut.typing.Union[self, other]
+        return _coconut.typing.Union[self, other] if _coconut.hasattr(_coconut.typing, "Union") else _coconut.NotImplemented{COMMENT.typing_is_only_mocked_on_old_pythons}
     def __ror__(self, other):
-        return _coconut.typing.Union[other, self]
+        return _coconut.typing.Union[other, self] if _coconut.hasattr(_coconut.typing, "Union") else _coconut.NotImplemented
     if _coconut_sys.version_info < (3, 11):{COMMENT.typing_only_accepts_what_can_be_called_as_a_type_here}
         def __call__(self, *args, **kwargs):
             raise _coconut.TypeError("'sentinel' object is not callable")
