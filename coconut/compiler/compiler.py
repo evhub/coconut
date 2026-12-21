@@ -400,7 +400,9 @@ typed_cls_match_func_paramdef = typed_match_func_paramdef.replace(match_first_ar
 
 
 comment_marker_regex = lazy_regex(r"#(\d+)" + re.escape(unwrapper))
-type_ignore_comment_regex = lazy_regex(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*$")
+type_ignore_comment_regex = lazy_regex(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*(#.*)?$")
+# (matches at the start of a comment that type checkers would read as a type comment)
+type_comment_start_regex = lazy_regex(r"#(\s*)type:")
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
 ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
@@ -3859,6 +3861,12 @@ class Compiler(Grammar, CompilerSettings):
                 comment = str(ln) + " (line in Coconut source)"
         else:
             return ""
+
+        if self.keep_lines:
+            # the kept line's own type comment (e.g. a type: ignore) is added to the compiled line separately, and MyPy 2.5+
+            #  reads type comments anywhere in a comment and doesn't allow more than one on a line, so make sure that type
+            #  checkers don't see the copy (the # is only there because it could also be the kept line that starts with type:)
+            comment = type_comment_start_regex.sub(r"#\1type :", "#" + comment)[1:]
 
         return self.wrap_comment(comment)
 

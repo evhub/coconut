@@ -1648,8 +1648,11 @@ def test_api() -> bool:
     assert parse_with_state("abc", "lenient") == "abc  #1 (line in Coconut source)"
     setup(line_numbers=False, keep_lines=True)
     assert parse_with_state("abc", "lenient") == "abc  # abc"
+    # kept lines can't add another type comment to the line (which MyPy 2.5+ doesn't allow)
+    assert parse_with_state("type: str = abc  # NOQA", "file").rstrip().endswith("# type : str = abc  # NOQA")
     setup(keep_lines=True)
     assert parse_with_state("abc", "lenient") == "abc  #1: abc"
+    assert parse_with_state("abc  # type: ignore[x]", "file").rstrip().endswith("\nabc  # type: ignore[x]  #1: abc  # type : ignore[x]")
     assert "#6:" in parse_with_state('''line 1
 f"""{"""
 """}""" + """
