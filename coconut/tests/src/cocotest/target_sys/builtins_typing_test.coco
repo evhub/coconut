@@ -32,6 +32,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Type,
     Union,
     overload,
 )
@@ -87,6 +88,24 @@ class NamedParamBox[T]:
         self.item = item
     def __fmap__[U](self, f: T -> U) -> "NamedParamBox[U]" = NamedParamBox(f(self.item))
 
+# (nor do the parameters of operator methods or __iter_getitem__ need any particular names)
+class NamedParamOps:
+    def __add__(self, add_arg: int) -> str = "+"
+    def __sub__(self, sub_arg: int) -> str = "-"
+    def __mul__(self, mul_arg: int) -> str = "*"
+    def __pow__(self, pow_arg: int) -> str = "**"
+    def __truediv__(self, truediv_arg: int) -> str = "/"
+    def __floordiv__(self, floordiv_arg: int) -> str = "//"
+    def __mod__(self, mod_arg: int) -> str = "%"
+    def __and__(self, and_arg: int) -> str = "&"
+    def __xor__(self, xor_arg: int) -> str = "^"
+    def __or__(self, or_arg: int) -> str = "|"
+    def __lshift__(self, lshift_arg: int) -> str = "<<"
+    def __rshift__(self, rshift_arg: int) -> str = ">>"
+    def __matmul__(self, matmul_arg: int) -> str = "@"
+    def __neg__(self) -> str = "-"
+    def __iter_getitem__(self, at: int) -> str = "$[]"
+
 class OverrideBase:
     def meth(self) -> int = 1
 
@@ -133,6 +152,47 @@ def star_rest(xs: Tuple[int, ...]) -> List[int]:
             return rest
     return []
 
+
+class CodeError(Exception):
+    code: int?
+    def __init__(self, code: int? = None) -> None:
+        super().__init__(code)
+        self.code = code
+
+def guarded_except(err: BaseException, some_type: Type[BaseException], some_types: Tuple[Type[OSError], ...]) -> (int; str):
+    """Except clauses with guards, which give the exception its type, both in the guard and in the body, where the guard also
+    narrows types, without keeping the clauses after them from being reached."""
+    try:
+        raise err
+    except CodeError as e if e.code is not None and e.code > 400:
+        if TYPE_CHECKING:
+            assert_type(e, CodeError)
+            assert_type(e.code, int)
+        return e.code + 1, "code"
+    except CodeError as e:
+        if TYPE_CHECKING:
+            assert_type(e, CodeError)
+        return e.code ?? 0, "other code"
+    except (KeyError, IndexError) as e if isinstance(e, IndexError):
+        if TYPE_CHECKING:
+            assert_type(e, IndexError)
+        return 1, "index"
+    except KeyError, IndexError, TypeError as e if e.args:
+        if TYPE_CHECKING:
+            assert_type(e, KeyError | IndexError | TypeError)
+        return 2, "args"
+    except ValueError if err.args == (3,):
+        return 3, "value"
+    except ValueError:
+        return 4, "value"
+    except some_types as e if e.errno:
+        if TYPE_CHECKING:
+            assert_type(e, OSError)
+        return e.errno, "errno"
+    except some_type as e if e.args:
+        if TYPE_CHECKING:
+            assert_type(e, BaseException)
+        return 5, "some type"
 
 def enhanced_builtins_typing_test() -> bool:
     """Coconut's enhanced map, zip, zip_longest, filter, enumerate, reversed, and starmap."""
@@ -1026,6 +1086,8 @@ def syntax_typing_test() -> bool:
 
     # iterator slicing, lazy lists, iterator chaining, and multiset literals
     xs = (| 1, 2, 3 |)
+    comp = (| str(x) for x in xs if x |)
+    pair_comp = (| (n, s) for n, s in enumerate("ab") |)
     chained = (1, 2) :: int_gen(2)
     ms = m{1, 1, 2}
     rows = Rows([[1, 2], [3]])
@@ -1037,6 +1099,10 @@ def syntax_typing_test() -> bool:
         assert_type(xs, reiterable[int])
         assert_type(xs$[1], int)
         assert_type(xs$[1:], Iterable[int])
+        assert_type(comp, reiterable[str])
+        assert_type(pair_comp, reiterable[Tuple[int, str]])
+        assert_type((| *xs for _ in range(2) |), reiterable[int])
+        assert_type((| x.missing for x in xs |), reiterable[Any])  # type: ignore[attr-defined]
         assert_type(chained, flatten[int])
         assert_type(ms, multiset[int])
         assert_type(ms ^ m{"a"}, multiset[Union[int, str]])
@@ -1046,6 +1112,8 @@ def syntax_typing_test() -> bool:
     assert rows$[0] == [1, 2] and rows$[1:]$[0]$[0] == 3
     assert xs$[1] == 2
     assert xs$[1:] |> list == [2, 3]
+    assert comp |> list == ["1", "2", "3"]
+    assert pair_comp |> list == [(0, "a"), (1, "b")]
     assert chained |> list == [1, 2, 0, 1]
     assert ms.count(1) == 2 and ms.total() == 3
     ms.add(3)
@@ -1070,11 +1138,40 @@ def syntax_typing_test() -> bool:
     assert later_case_total(()) == 0
     assert star_rest((1, 2, 3)) == [2, 3]
 
+    # except clauses with guards
+    for guarded_err, guarded_result in (
+        (CodeError(500), (501, "code")),
+        (CodeError(3), (3, "other code")),
+        (CodeError(), (0, "other code")),
+        (IndexError(), (1, "index")),
+        (KeyError("a"), (2, "args")),
+        (ValueError(3), (3, "value")),
+        (ValueError(5), (4, "value")),
+        (OSError(2, "a"), (2, "errno")),
+        (AttributeError("a"), (5, "some type")),
+    ):
+        assert guarded_except(guarded_err, AttributeError, (OSError,)) == guarded_result
+
     # operator Protocols
     if TYPE_CHECKING:
         addable: (+) = 1
         invertible: (~) = 1
         not_addable: (+) = object()  # type: ignore[assignment]
+        named_param_add: (+)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_sub: (-)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_mul: (*)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_pow: (**)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_truediv: (/)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_floordiv: (//)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_mod: (%)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_and: (&)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_xor: (^)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_or: (|)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_lshift: (<<)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_rshift: (>>)[NamedParamOps, int, str] = NamedParamOps()
+        named_param_matmul: (@)[NamedParamOps, int, str] = NamedParamOps()
+        assert_type(NamedParamOps()$[0], str)
+    assert NamedParamOps()$[0] == "$[]"
 
     # partials of map, filter, starmap, and scan are still functools.partials at runtime (without --use-mypy-types, i.e.
     #  when not compiling for MyPy, type checkers give them types that check their function against the iterables each

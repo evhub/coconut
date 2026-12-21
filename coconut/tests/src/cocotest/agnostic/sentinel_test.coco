@@ -63,8 +63,12 @@ def sentinel_test() -> bool:
     assert lookup({"a": 1}, "a") == 1 and lookup({}, "a", 2) == 2
     assert_raises(-> lookup({}, "a"), KeyError)
     assert [MISSING, NOT_GIVEN, None, "MISSING"] |> map$(describe) |> list == ["missing", "not given", "none", "something else"]
-    for union_type in (untyped_missing | None, None | untyped_missing, int | untyped_missing):
-        assert MISSING in getattr(union_type, "__args__") and NOT_GIVEN not in getattr(union_type, "__args__")
+    for get_union in (=> untyped_missing | None, => None | untyped_missing, => int | untyped_missing):
+        if sys.version_info >= (3, 5):
+            assert MISSING in getattr(get_union(), "__args__") and NOT_GIVEN not in getattr(get_union(), "__args__")
+        else:
+            # there's no typing.Union there, so this is an error at runtime, just like int | None is
+            assert_raises(get_union, TypeError)
 
     # it can't be used wrong, called, subclassed, or changed
     for bad_use in (
