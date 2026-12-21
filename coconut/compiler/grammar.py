@@ -660,36 +660,6 @@ def op_funcdef_handle(tokens):
     return func + "(" + "".join(args) + ")"
 
 
-# (a parameter with a type comment starts on a new line)
-param_start_regex = lazy_compile_regex(r"(" + non_syntactic_newline + r"?)(\*{0,2})(_(?!\w))?")
-
-
-def params_handle(tokens):
-    """Join the compiled parameters of a function, any number of which can be called _ if they go unused.
-
-    Python doesn't allow multiple parameters with the same name, so if more than one of them is _, they're all given names
-    of their own (so _ isn't bound, as when it's a pattern). That doesn't include keyword-only parameters, since those have
-    to be passed by name."""
-    unused = []
-    keyword_only = False
-    for i, param in enumerate(tokens):
-        _, stars, is_unused = param_start_regex.match(param).groups()
-        if is_unused and (not keyword_only or stars):
-            unused.append(i)
-        if stars == "*":
-            keyword_only = True
-    if len(unused) > 1:
-        tokens = list(tokens)
-        for n, i in enumerate(unused):
-            tokens[i] = param_start_regex.sub(r"\1\2" + reserved_prefix + "_unused_" + str(n), tokens[i], count=1)
-    return " ".join(tokens)
-
-
-def params(item):
-    """Join the parameters of a function (see params_handle)."""
-    return attach(item, params_handle, ignore_no_tokens=True, ignore_one_token=True)
-
-
 def lambdef_handle(tokens):
     """Process lambda calls."""
     if len(tokens) == 0:
@@ -1577,8 +1547,7 @@ class Grammar(object):
             lbrace.suppress()
             + Optional(tokenlist(
                 Group(test + colon + test)
-                | dubstar_expr
-                | Group(refname + equals.suppress()),  # name elision
+                | dubstar_expr,
                 comma,
             ))
             + rbrace.suppress()
@@ -1744,7 +1713,7 @@ class Grammar(object):
 
         args_list = (
             ~just_op
-            + params(
+            + addspace(
                 ZeroOrMore(
                     condense(
                         # everything here must end with arg_comma
@@ -1762,7 +1731,7 @@ class Grammar(object):
         parameters = condense(lparen + args_list + rparen)
         set_args_list = (
             ~just_op
-            + params(
+            + addspace(
                 ZeroOrMore(
                     condense(
                         # everything here must end with setarg_comma
@@ -2839,10 +2808,7 @@ class Grammar(object):
             "()",
         )
 
-        match_pair = Group(
-            match_const + colon.suppress() + match
-            | interior_name_match + equals.suppress()  # name elision
-        )
+        match_pair = Group(match_const + colon.suppress() + match)
         matchlist_dict = Group(Optional(tokenlist(match_pair, comma)))
         set_star = star.suppress() + (keyword(wildcard) | empty_const)
 
