@@ -961,6 +961,9 @@ class Compiler(Grammar, CompilerSettings):
         self.data_type_names = set()
         # names of the data types defined so far with a starred field, whose data patterns type checkers can't follow
         self.starred_data_type_names = set()
+        # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
+        #  not to have a __dict__, to warn about data types that use functools.cached_property, which needs one
+        self.no_dict_class_names = {"object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"}
         # names of the required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
         self.data_type_required_fields = {}
@@ -7468,6 +7471,7 @@ if TYPE_CHECKING:
         variant_bases are, for a union's class variant, (the base classes that go before its own,
         the base classes that go after its own)."""
         out = ""
+        class_name = name
 
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
         if self.target_info >= (3, 12):
@@ -7478,6 +7482,7 @@ if TYPE_CHECKING:
 
         # handle classlist
         base_classes = []
+        known_bases = []  # None if there are any that we can't know
         universal_cls_kwargs = None
         if classlist_toks or variant_bases is not None:
             pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, classlist_toks, keep_order=True)
@@ -7520,6 +7525,8 @@ if TYPE_CHECKING:
                     star_args = star_args + [base if self.target_info >= (3, 5) else "*(" + base + ",)" for base in last_bases]
                 else:
                     pos_args = pos_args + last_bases
+
+            known_bases = None if star_args or kwd_args or dubstar_args else pos_args
 
             # universalize if not Python 3
             if not self.target.startswith("3"):
@@ -7566,6 +7573,12 @@ if TYPE_CHECKING:
                 if not self.use_mypy_types:
                     first_base_with_kwargs = "(" + first_base + " if TYPE_CHECKING else " + first_base_with_kwargs + ")"
                 base_classes.insert(0, first_base_with_kwargs)
+
+        # (a class body starts with its colon, after which a simple body is at the top level, while a block body is indented)
+        has_slots = known_bases is not None and any(
+            defined_before_use(body[1:], "__slots__", ignore_uses=True, top_level=top_level) for top_level in (0, 1)
+        )
+        self.note_if_no_dict(class_name, known_bases, self.with_raw_funcdefs(body) if has_slots else "", has_slots)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -8116,6 +8129,7 @@ if not TYPE_CHECKING:
                 # (the methods that the with: block defines get derived for each variant that's decorated with derive_data_methods)
                 all(self.derives_data_methods(variant_decorators) for variant_decorators in data_variant_decorators),
             )
+        self.note_if_no_dict(base_name, base_bases, own_shared_code)
         variant_names = []
         for variant_kind, variant_loc, variant in info["variants"]:
             if variant_kind in ("data", "match data"):
@@ -8167,6 +8181,20 @@ if not TYPE_CHECKING:
                 variant_names += nested_variant_names
             # (with decorators, every line before the variant's body already has its line number)
             out.append(variant_def if variant_decorators else with_ln(variant_def, variant_loc))
+        # (each variant warns about its own methods, while the methods that the with: block defines are warned about here, once)
+        no_dict_variants = [variant_name for variant_name in variant_names if variant_name in self.no_dict_class_names]
+        if no_dict_variants:
+            self.warn_no_dict_cached_property(
+                original,
+                info["body_loc"],
+                info["kind"] + " '" + name + "'",
+                (
+                    "its variants have" if len(no_dict_variants) == len(variant_names)
+                    else "its variant '" + no_dict_variants[0] + "' has" if len(no_dict_variants) == 1
+                    else "its variants " + join_words(["'" + variant_name + "'" for variant_name in no_dict_variants], "and") + " have"
+                ),
+                info["kind"] + " " + name + " from Base",
+            )
 
         # while the type checker sees the Union of the variants
         union_members = [variant_name + params_subscript for variant_name in variant_names]
@@ -9072,6 +9100,16 @@ if not TYPE_CHECKING:
             r"\bdef\s+(" + re.escape(name) + r")\b|^(" + re.escape(name) + r")\s*(?::[^=\n]*)?=(?!=)"
             + (r"|\bdef\s*(\(\s*" + re.escape(op) + r"\s*\))" if op is not None else "")
         )
+        for content_loc, content in self.block_lines(original, body_loc):
+            def_match = def_regex.search(content)
+            if def_match:
+                group = next(i for i in range(1, def_regex.groups + 1) if def_match.group(i) is not None)
+                return content_loc + def_match.start(group), content_loc + def_match.end(group)
+        return fallback_loc, None
+
+    def block_lines(self, original, body_loc):
+        """Get the (loc, text) of each line of code (without its indentation) at the top level of the block whose first
+        statement is at body_loc."""
         line_start = original.rfind("\n", 0, body_loc) + 1
         body_indent = None
         while line_start < len(original):
@@ -9089,12 +9127,39 @@ if not TYPE_CHECKING:
                 elif indent < body_indent:
                     break
                 if indent == body_indent:
-                    def_match = def_regex.search(content)
-                    if def_match:
-                        group = next(i for i in range(1, def_regex.groups + 1) if def_match.group(i) is not None)
-                        return line_start + content_start + def_match.start(group), line_start + content_start + def_match.end(group)
+                    yield line_start + content_start, content
             line_start = line_end + 1
-        return fallback_loc, None
+
+    def note_if_no_dict(self, name, bases, body_code, has_slots=True):
+        """Keep track of whether the instances of the class with the given name, base classes, and body are known not to have
+        a __dict__, which is only if its __slots__ is empty (has_slots is whether it has any) and all of its base classes
+        are known not to have one."""
+        if has_slots and all(base.split("[")[0].strip() in self.no_dict_class_names for base in bases) and not self.other_slots_regex.search(body_code):
+            self.no_dict_class_names.add(name)
+        else:
+            self.no_dict_class_names.discard(name)
+
+    def warn_no_dict_cached_property(self, original, body_loc, what, who, header):
+        """Warn about the methods decorated with cached_property in the block whose first statement is at body_loc (or None),
+        which defines what (e.g. "data type 'Report'"), since who (e.g. 'data types have') no __dict__. header is how to write
+        a definition of it that inherits from a class."""
+        if body_loc is None:
+            return
+        for line_loc, line in self.block_lines(original, body_loc):
+            decorator_match = self.cached_property_decorator_regex.match(line)
+            if decorator_match:
+                self.strict_err_or_warn(
+                    "cached_property doesn't work on {what}, since {who} no __dict__ to store the result in;"
+                    " to use it, inherit from a class (as in '{header}', with 'class Base' defined normally)".format(
+                        what=what,
+                        who=who,
+                        header=header,
+                    ),
+                    original,
+                    line_loc,
+                    noqa_able=True,
+                    endpoint=line_loc + decorator_match.end(),
+                )
 
     # (the decorators end with the markers for their line numbers, rather than with a newline)
     derive_data_methods_decorator_regex = lazy_compile_regex(r"^[ \t]*@[ \t]*derive_data_methods(?![\w.(\[ \t])", re.MULTILINE)
@@ -9260,6 +9325,18 @@ if not TYPE_CHECKING:
             self.derives_data_methods(decorators),
             field_names,
         )
+        bases = split_at_top_level(inherit, ",")[0] if inherit else []
+        if variant_of is not None:
+            bases.append(variant_of[0])
+        self.note_if_no_dict(data_name, [base for base in bases if base.strip()], body_code)
+        if data_name in self.no_dict_class_names:
+            self.warn_no_dict_cached_property(
+                original,
+                body_loc,
+                ("data type" if variant_of is None else variant_of[2]) + " '" + data_name + "'",
+                "data types have",
+                "data " + data_name + "(...) from Base",
+            )
         own_methods = []
         # (namedtuple's _make, _replace, and _asdict go through its __len__ and __iter__, which it can define, as does its
         #  __repr__ on PyPy 2, so it gets ones that use the tuple of its fields, as everything else that's about its fields

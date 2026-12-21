@@ -1886,6 +1886,46 @@ line 6''')
     assert_raises(-> parse_with_state("union T:\n    @derive_data_methods\n    data A(x)\n    data B(x)\n    with:\n        def __gt__(self, other) = True"), CoconutStyleError, err_has="union 'T' defines __gt__ but not __lt__, __le__, or __ge__")
     assert parse_with_state("union T:\n    @derive_data_methods\n    data A(x):\n        def __ge__(self, other) = True\n    data B(x)")
     assert parse_with_state("union T:\n    @derive_data_methods\n    data A(x)\n    @derive_data_methods\n    data B(x)\n    with:\n        def __getitem__(self, i) = i\n        def __len__(self) = 0")
+    # (functools.cached_property needs a __dict__, which data types don't have unless they inherit from a class that has one)
+    cached_total = "    @functools.cached_property\n    def total(self) = 1\n"
+    assert_raises(
+        -> parse_with_state("import functools\ndata R(xs):\n" + cached_total),
+        CoconutStyleError,
+        err_has=[
+            "cached_property doesn't work on data type 'R', since data types have no __dict__ to store the result in; to use it, inherit from a class (as in 'data R(...) from Base', with 'class Base' defined normally)",
+            "(line 3)",
+            "\n  @functools.cached_property",
+        ],
+    )
+    for uncacheable in (
+        "data R(*xs: int):\n",
+        "data R[T](x: T):\n",
+        "match data R([x, y]):\n",
+        "@final\ndata R(xs):\n",
+        "data R(xs):\n    @ident\n",
+        "data R(xs):\n    \"\"\"Docstring.\"\"\"\n",
+        "data A(xs)\ndata R(xs) from A:\n",
+        "class A:\n    __slots__ = ()\nclass B(A): __slots__ = ()\ndata R(xs) from B:\n",
+    ):
+        assert_raises(-> parse_with_state("import functools\nfrom typing import final  # NOQA\n" + uncacheable + cached_total), CoconutStyleError, err_has="cached_property doesn't work on data type 'R'")
+    for cacheable in (
+        "from module import A\ndata R(xs) from A:\n",
+        "class A\ndata R(xs) from A:\n",
+        "class A\nclass B(A):\n    __slots__ = ()\ndata R(xs) from B:\n",
+        "class A:\n    __slots__ = ('__dict__',)\ndata R(xs) from A:\n",
+        "class R:\n",
+    ):
+        assert parse_with_state("import functools\n" + cacheable + cached_total)
+    assert_raises(-> parse_with_state("from functools import cached_property\ndata R(xs):\n    @cached_property  # comment\n    def total(self) = 1"), CoconutStyleError, err_has="cached_property doesn't work on data type 'R'")
+    assert parse_with_state("from functools import cached_property\ndata R(xs):\n    @cached_property  # NOQA\n    def total(self) = 1")
+    assert parse_with_state("data R(xs):\n    @property\n    def cached_property(self) = 1")
+    # (a union's variants warn about their own methods, and a union about its with: block's, if any of its variants has no __dict__)
+    variant_total = "        @functools.cached_property\n        def total(self) = 1\n"
+    assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs):\n    " + cached_total.replace("\n    ", "\n        ") + "    data S()"), CoconutStyleError, err_has="cached_property doesn't work on union variant 'R', since data types have no __dict__")
+    assert_raises(-> parse_with_state("import functools\nunion U:\n    data R(xs)\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has=["cached_property doesn't work on union 'U', since its variants have no __dict__", "(as in 'union U from Base'", "(line 6)"])
+    assert_raises(-> parse_with_state("import functools\nunion U:\n    class R:\n        x = 1\n    data S()\n    with:\n" + variant_total), CoconutStyleError, err_has="cached_property doesn't work on union 'U', since its variant 'S' has no __dict__")
+    assert parse_with_state("import functools\nclass A\nunion U from A:\n    data R(xs):\n" + variant_total + "    data S()\n    with:\n" + variant_total)
+    assert parse_with_state("import functools\nunion U:\n    class R:\n" + variant_total + "    data S()")
     assert_raises(-> parse_with_state("def f():\n    return 1\n    x = 2\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("for x in y:\n    if x:\n        continue\n        print(x)\n"), CoconutStyleError, err_has="unreachable")
     assert_raises(-> parse_with_state("def f():\n    return x where:\n        x = 1\n    y = 2\n"), CoconutStyleError, err_has="unreachable")

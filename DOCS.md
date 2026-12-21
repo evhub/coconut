@@ -2240,6 +2240,18 @@ Since a `data` type is a tuple of its fields, the methods it gets from `tuple` a
 
 For a [`union`](#union), the same goes for the methods that its `with:` block defines.
 
+To keep them small and immutable, `data` types don't have a `__dict__`, so [`functools.cached_property`](https://docs.python.org/3/library/functools.html#functools.cached_property), which stores its result there, raises a `TypeError` when it's used on one. Coconut warns (or, with `--strict`, raises an error) about methods decorated with `cached_property` in the body of a `data` type or the `with:` block of a `union`, unless it inherits from something that might have a `__dict__`. To use `cached_property`, inherit from an ordinary class:
+```coconut
+import functools
+
+class Cached
+
+data Report(rows) from Cached:
+    @functools.cached_property
+    def total(self) = sum(self.rows)
+```
+The catch is that new attributes can then be assigned on a `Report` (such as `report.note = "draft"`), though its fields still can't be.
+
 ##### Rationale
 
 A mainstay of functional programming that Coconut improves in Python is the use of values, or immutable data types. Immutable data can be very useful because it guarantees that once you have some data it won't change, but in Python creating custom immutable data types is difficult. Coconut makes it very easy by providing `data` blocks.
