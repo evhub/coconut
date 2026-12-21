@@ -41,7 +41,7 @@ def py3_test() -> bool:
     assert café(4) == "024" == café(4, é=1)
     match {"कि": ℘x, **स्} = {"कि": "ꀀ", "ख": 2}
     assert (℘x, स्) == ("ꀀ", {"ख": 2})
-    assert {स्=} == {"स्": {"ख": 2}}
+    assert dict(स्=) == {"स्": {"ख": 2}}
     class HasExecMethod:
         def \exec(self, x) = x()
     has_exec = HasExecMethod()
