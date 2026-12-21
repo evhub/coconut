@@ -2096,6 +2096,14 @@ class Compiler(Grammar, CompilerSettings):
                 last_ln = max([last_ln] + [int(ln) for ln in lns])
         return last_ln
 
+    def first_ln_in(self, lines):
+        """Get the first line number marked in the given lines of compiled code, if there is one."""
+        for line in lines:
+            ln_match = self.ln_number_regex.search(line)
+            if ln_match is not None:
+                return int(ln_match.group(1))
+        return None
+
     def mark_first_line_with_ln(self, code, ln):
         """Give the first line of the given generated code the given line number.
 
@@ -5642,8 +5650,15 @@ if TYPE_CHECKING:
         self.compile_add_code_before_regexes()
 
         out = []
-        for raw_line in literal_lines(inputstring, True):
+        # the depth of the current line, and, for each depth, where the last statement at that depth starts in raw_lines and
+        #  out (for adding code before an 'elif' or 'except' clause, which has to go before the whole statement it's in)
+        depth = 0
+        stmt_starts = {}
+        raw_lines = tuple(literal_lines(inputstring, True))
+        for i, raw_line in enumerate(raw_lines):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+            depth += ind_change(bef_ind)
+            is_clause = self.continuing_clause_regex.match(line) is not None
 
             # look for deferred errors
             while errwrapper in raw_line and unwrapper in raw_line.split(errwrapper, 1)[1]:
@@ -5710,6 +5725,17 @@ if TYPE_CHECKING:
                             put_code_to_add_before_in[name] = code_to_add
                         elif add_code_at_start:
                             out.insert(0, code_to_add + "\n")
+                            stmt_starts = {stmt_depth: (stmt_i, stmt_start + 1) for stmt_depth, (stmt_i, stmt_start) in stmt_starts.items()}
+                        elif is_clause and depth in stmt_starts:
+                            stmt_i, stmt_start = stmt_starts[depth]
+                            clause_ln = self.first_ln_in(raw_lines[i:])
+                            if clause_ln is not None:
+                                code_to_add = self.mark_lines_with_ln(code_to_add, clause_ln)
+                                # (so that the start of the statement doesn't get the line number after the clause's)
+                                if self.ln_number_regex.search(out[stmt_start]) is None:
+                                    out[stmt_start] = self.mark_first_line_with_ln(out[stmt_start], self.first_ln_in(raw_lines[stmt_i:]))
+                            out.insert(stmt_start, code_to_add + "\n")
+                            stmt_starts[depth] = (stmt_i, stmt_start + 1)
                         else:
                             out += [bef_ind, code_to_add, "\n"]
                             bef_ind = ""
@@ -5718,6 +5744,11 @@ if TYPE_CHECKING:
 
             else:
                 out += [bef_ind, line, aft_ind]
+
+            # (blank lines, which can still have line numbers, and comments don't start a new statement)
+            if not is_clause and line and not line.isspace() and not line.startswith(("#", lnwrapper)):
+                stmt_starts[depth] = (i, len(out) - 2)
+            depth += ind_change(aft_ind)
 
         return "".join(out)
 

@@ -4190,6 +4190,8 @@ class Grammar(object):
         implicit_lambda_start_regex = lazy_compile_regex(r"[ \t]*(?:[=-]>|[\u21d2\u2192])")
         # (the clauses of a statement that can make other clauses of it not run)
         branch_clause_regex = lazy_compile_regex(r"(if|elif|else|try|except|case)\b")
+        # (what starts a clause that has an expression in it and that has to come right after another clause)
+        continuing_clause_regex = lazy_compile_regex(r"(?:elif|except)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')
         globals_call_modifying_regex = lazy_compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
         # (the names declared by a compiled global statement, which might be followed by an assignment to them)
