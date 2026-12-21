@@ -645,6 +645,7 @@ recursive def rec_sum_to(n, acc=0):
         return acc
     return rec_sum_to(n - 1, acc + n)
 recursive def rec_count_down(n) = "done" if n <= 0 else rec_count_down(n - 1)  # (a comment on the def's line)
+recursive def rec_join(sep, n, acc="") = acc if n <= 0 else rec_join(sep, n - 1, acc + sep.join(str(n) for _ in range(3)))
 recursive def rec_collatz(n, steps=0) =
     if n == 1:
         return steps

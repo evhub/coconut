@@ -2890,15 +2890,15 @@ def split_tail_ternary(inputstr):
 stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
 # what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
 #  (including a built-in in parentheses, which is what piping into it compiles to, the calls that set and dict comprehensions
-#  compile to on targets that need them, and the join method of a string literal, but not that of anything else, which might
-#  not be a string), where a name in a group only does if it's the built-in
+#  compile to on targets that need them, and any join method, since that could only be wrong for an object that isn't a string
+#  and whose join method is lazy), where a name in a group only does if it's the built-in
 gen_expr_consumer_regex = lazy_compile_regex(
     r"(?:(?<![\w.])_coconut\.(?:" + "|".join(gen_expr_consuming_builtins) + r")"
     + r"|(?<![\w.])(" + "|".join(gen_expr_consuming_builtins) + r")"
     + r"|(?<![\w.)\]}])\((" + "|".join(gen_expr_consuming_builtins) + r")\)"
     + r"|(?<![\w.])_coconut_multiset"
     + r"|(?<![\w.])_coconut_mk_dict\(_coconut\.iter"
-    + r"|" + strwrapper + r"[0-9]+" + unwrapper + r"\.join)[ \t]*$",
+    + r"|\.join)[ \t]*$",
     options=re.U,
 )
 # what a comprehension assigns to

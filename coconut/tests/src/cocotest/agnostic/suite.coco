@@ -800,6 +800,7 @@ def suite_test_part_3() -> bool:
     assert rec_sum_to.__name__ == "rec_sum_to" and rec_sum_to.__doc__ == "Add up the numbers up to n." == rec_case.__doc__
     assert pickle_round_trip(rec_sum_to) is rec_sum_to
     assert rec_count_down(20000) == "done"
+    assert rec_join("-", 3) == "3-3-32-2-21-1-1" and rec_join(",", 5000).startswith("5000,5000,50004999,")
     assert rec_count_down.__name__ == "rec_count_down"
     assert rec_collatz(27) == 111
     assert rec_match(20000) == 20000 == rec_pipe(20000) == 20000 `rec_infix` 0

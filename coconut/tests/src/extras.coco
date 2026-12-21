@@ -3411,9 +3411,6 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "g(sum)(val for val in vals)",
         "lambda: num",
         "[lambda: val for val in vals]",
-        # (only strings are known to use up what they join)
-        "g.join(val for val in vals)",
-        "', '.g.join(val for val in vals)",
         "[list(num for _ in vals) for \\list in g]",
     ):
         assert "continue" not in parse("def f(num, vals):\n    x = " + stores_scope + "\n    return f(num - 1, x)\n", "block"), stores_scope
@@ -3427,6 +3424,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "sum(num * val for val, _ in vals)",
         "max((num * val for val in vals), default=0)",
         "', '.join(str(val) for val in vals)",
+        "sep.join(str(val * num) for val in vals)",
         "next(val for val in vals if val > num)",
         "(val for val in vals) |> tuple",
         "tuple(tuple(num for _ in val) for val in vals)",
@@ -3548,7 +3546,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("return f(n - 1, xs + (-> n,)) if n else xs"), all_of_recursion + "this tail call comes after a lambda (on line 2) in the same function", 2, "f(n - 1, xs + (-> n,))"),
         (recursive_func("g = (n for _ in xs)", "return f(n - 1, xs + (g,)) if n else xs"), all_of_recursion + "this tail call comes after a generator expression (on line 2) in the same function", 3, "f(n - 1, xs + (g,))"),
         (
-            recursive_func("s = xs.join(n for _ in 'ab')", "return f(n - 1, s) if n else xs"),
+            recursive_func("s = xs.count(n for _ in 'ab')", "return f(n - 1, s) if n else xs"),
             all_of_recursion + "this tail call comes after a generator expression (on line 2) in the same function, where tail calls aren't turned into loop iterations, since the generator expression could go on using the variables that the loop gives new values (use a list comprehension instead, which is run right away, or make the tail call before it)",
             3,
             "f(n - 1, s)",

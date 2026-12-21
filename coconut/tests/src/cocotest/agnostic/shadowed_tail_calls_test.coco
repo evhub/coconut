@@ -69,16 +69,6 @@ def param_loop(\tuple, n, acc) =
 def comp_loop(n, acc) =
     acc if n == 0 else comp_loop(n - 1, acc + [list(n for _ in [None]) for \list in [iter]])
 
-class Joiner:
-    def __init__(self):
-        self.joined = []
-    def join(self, xs):
-        self.joined.append(xs)
-        return self
-
-def join_loop(n, joiner) =
-    joiner if n == 0 else join_loop(n - 1, joiner.join(n for _ in [None]))
-
 
 # actual built-ins are left alone
 
@@ -107,7 +97,6 @@ def shadowed_tail_calls_test(using_tco: bool) -> bool:
 
     for loop in (sum_loop, piped_sum_loop, param_loop$(iter), comp_loop):
         assert [[x for x in gen] for gen in loop(3, [])] == [[3], [2], [1]], loop
-    assert [[x for x in gen] for gen in join_loop(3, Joiner()).joined] == [[3], [2], [1]]
 
     assert not hasattr(builtin_len_of, "_coconut_tco_func") and builtin_len_of(1) == "1"
     assert caller_frame().f_code.co_name == "shadowed_tail_calls_test"
