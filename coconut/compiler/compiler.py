@@ -10305,9 +10305,7 @@ if not {check_var}:
                     before_body.format(
                         check_var=check_var,
                         match_code=self.prefiltered_match_code(
-                            match_to_kwargs_var + " = " + match_to_kwargs_var + "_store"
-                            # (a case that can't change the keyword arguments, or the last case, doesn't need a copy of them)
-                            + (".copy()" if matcher.kwargs_may_change and case_ind != last_match_case_ind else "") + "\n"
+                            match_to_kwargs_var + " = " + matcher.case_kwargs_expr(is_last_case=case_ind == last_match_case_ind) + "\n"
                             + match_outs[case_ind],
                             prefilters[case_ind],
                         ),

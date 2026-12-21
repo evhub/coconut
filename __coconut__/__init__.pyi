@@ -2833,6 +2833,30 @@ _coconut_all_fields: slice
 
 
 def _coconut_self_match(cls: _t.Any, item: _t.Any) -> bool: ...
+def _coconut_is_data_type(cls: _t.Any) -> bool: ...
+# (these can also return None, but the code that uses them checks for that before it does anything else with what they
+#  return, which type checkers don't see where it's used in another block, as by the alternatives of an or pattern)
+def _coconut_match_fields(
+    item: _t.Any,
+    cls: _t.Any,
+    cls_name: _t.Text,
+    num_pos: int,
+    names: _t.Tuple[_t.Text, ...] = ...,
+    star: bool = ...,
+    dubstar: bool = ...,
+    data: bool = ...,
+) -> _t.Any: ...
+# (a data type is the tuple of its fields)
+def _coconut_match_data_fields(
+    item: _T,
+    cls: _t.Any,
+    cls_name: _t.Text,
+    num_pos: int,
+    names: _t.Tuple[_t.Text, ...] = ...,
+    star: bool = ...,
+    dubstar: bool = ...,
+    data: bool = ...,
+) -> _T: ...
 
 
 # (what except clauses with guards compile to: the exception being handled if it's one of the given types)
