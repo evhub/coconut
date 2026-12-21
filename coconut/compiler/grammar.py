@@ -132,6 +132,7 @@ from coconut.compiler.util import (
     tuple_str_of,
     alternatives,
     alternative,
+    whole_pattern,
     strip_enclosing_parens,
     split_at_top_level,
 )
@@ -1747,7 +1748,8 @@ class Grammar(object):
             const_atom("const") + FollowedBy(comma | rparen)
             | test("expr")
         )
-        match_args_list = Group(Optional(
+        # (all of the parameters of a pattern-matching function are matched together, as one whole pattern)
+        match_args_list = whole_pattern(Group(Optional(
             tokenlist(
                 Group(
                     (star | dubstar) + match
@@ -1757,7 +1759,7 @@ class Grammar(object):
                 ),
                 comma,
             )
-        ))
+        )))
 
         call_item = (
             unsafe_name + default
@@ -2410,7 +2412,7 @@ class Grammar(object):
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
             + FollowedBy(regex_item(r":|(?:not|matches)\b"))
             + addspace(Optional(keyword("not")) + keyword("matches"))
-            - matches_pattern
+            - whole_pattern(matches_pattern)
         )
         not_test = Forward()
         not_test_ref = ZeroOrMore(keyword("not")) + (matches_test | comparison)
@@ -2938,7 +2940,8 @@ class Grammar(object):
         )
 
         match <<= kwd_or_match
-        many_match <<= (
+        # (a pattern that isn't part of another pattern, which is matched as one whole pattern)
+        many_match <<= whole_pattern(
             labeled_group(matchlist_star, "star")
             | labeled_group(matchlist_tuple_items, "implicit_tuple")
             | match

@@ -1577,6 +1577,12 @@ duplicate data field 'x' (line 1)
         )
     #  (which explicit syntax bypasses)
     assert parse("def final f(x) = 1\ndef \\f(x) = 2", "lenient")
+    # a name repeated in one pattern checks that each of its occurrences matches the same value, rather than binding the name
+    #  again, so repeating a final name in the pattern that binds it doesn't reassign it
+    assert parse("match [final w, (w, [w])] in [1, (1, [1])]:\n    print(w)", "lenient")
+    assert parse("data Rect(w, h)\ndef f(s) = s matches Rect(Rect(final w, _), Rect(w, _))", "lenient")
+    #  (but a pattern can't bind a final name bound before it)
+    assert_raises(-> parse_with_state("final w = 1\nmatch [w, w] in [1, 1]:\n    print(w)"), CoconutSyntaxError, err_has="disallowed reassignment of final variable 'w'")
     assert parse("class final C: pass\nclass \\C: pass", "lenient")
     # a loop binds its variables again on every iteration, as does anything in its body that binds a name in its scope, so binding
     #  a final variable in one gets a warning (an error under --strict), and will be an error in v4
@@ -2571,6 +2577,40 @@ line 6''')
             return None
         """)
     assert len(collected) == 1 and "deprecated cases keyword" in collected[0].bare_message, collected
+    # a name repeated in one pattern checks that each of its occurrences matches the same value, rather than binding the
+    #  name again, so it isn't a reassignment either, in any kind of pattern
+    for repeated_name_code in (
+        "def f(x):\n    match x:\n        case (a, a):\n            return a\n",
+        "def f(x):\n    match x:\n        case ((a, 1) | (1, a), a):\n            return a\n",
+        "def f(x):\n    match x:\n        case (a, _) and (_, a):\n            return a\n",
+        "match [x, (x, [x])] in [1, (1, [1])]:\n    print(x)\n",
+        "data Rect(w, h)\nb = Rect(Rect(1, 2), Rect(1, 3)) matches Rect(Rect(w, _), Rect(w, _))\nprint(b)\n",
+        "data Rect(w, h)\ndef f(s) = s matches Rect(w, w)\nprint(f)\n",
+        "b = [1, 1] matches ([x, x] or (x, _))\nprint(b)\n",
+        "def f(s) = match s:\n    case [x, x] = x\n    case _ = 0\nprint(f)\n",
+        ":match [x, x] = [1, 1]\nprint(x)\n",
+        "xs = [x for [x, x] in [[1, 1]]]\nprint(xs)\n",
+        "f = def ([x, x]) => x\nprint(f)\n",
+        "match def f(x, x) = x\nprint(f)\n",
+        "case def f:\n    case(x, x) = x\n    case(_, _) = 0\nprint(f)\n",
+        "match def (x) `f` (x) = x\nprint(f)\n",
+        "class A:\n    match def (+)(self, [x, x]) = x\n    match def (self) - ([x, x]) = x\nprint(A)\n",
+        "match data D(x, x)\nprint(D)\n",
+    ):
+        assert parse(repeated_name_code), repeated_name_code
+    #  (nor, in the body of a loop, a rebinding on every iteration besides the first occurrence's)
+    with collect_warnings() as collected:
+        setup(line_numbers=False, strict=False, pure=True, target="sys")
+        parse("def f(xs):\n    for x in xs:  # NOQA\n        match [y, (y, y)] in x:\n            print(y)\n")
+        setup(line_numbers=False, strict=True, pure=True, target="sys")
+    assert [warn.bare_message.split(" (")[0] for warn in collected] == ["disallowed rebinding of variable 'y' on every iteration of the for loop it's bound in"], collected
+    #  (but a pattern that binds a name bound before it still reassigns it, which is reported once, for its first occurrence)
+    with collect_warnings() as collected:
+        setup(line_numbers=False, strict=False, pure=True, target="sys")
+        parse("def f(s):\n    w = 1\n    match [w, (w, w)] in s:\n        return w\n    return w\n")
+        setup(line_numbers=False, strict=True, pure=True, target="sys")
+    assert [warn.bare_message.split(" (")[0] for warn in collected] == ["disallowed reassignment of variable 'w'"], collected
+    assert collected[0].args[1][:collected[0].args[2]].endswith("match ["), collected[0].args
     # but everything else that binds a name again is still a reassignment
     for reassigning_code, reassigned in (
         # (in the body of the case that bound it)
@@ -2586,10 +2626,11 @@ line 6''')
         ("def f(x):\n    match x:\n        case [a]:\n            pass\n    match x:\n        case [a]:\n            pass\n", "a"),
         ("def f(x):\n    match x:\n        case [a]:\n            match a:\n                case [a]:\n                    return a\n", "a"),
         ("def f(x):\n    match x:\n        case 1:\n            match x:\n                case [a]:\n                    return a\n        case (a, _):\n            return a\n", "a"),
-        # (twice in the same pattern)
-        ("def f(x):\n    match x:\n        case (a, a):\n            return a\n", "a"),
-        ("def f(x):\n    match x:\n        case ((a, 1) | (1, a), a):\n            return a\n", "a"),
-        ("def f(x):\n    match x:\n        case (a, _) and (_, a):\n            return a\n", "a"),
+        # (by a pattern that repeats it)
+        ("def f(x):\n    a = 1\n    match x:\n        case (a, a):\n            return a\n", "a"),
+        ("c = 1\n:match [c, c] = [1, 1]\nprint(c)\n", "c"),
+        # (twice in a destructuring assignment that's valid Python, which isn't a pattern, so it binds the name twice)
+        ("x, x = 1, 2\nprint(x)\n", "x"),
         # (in different branches of an if)
         ("def f(c):\n    if c:\n        a = 1\n    else:\n        a = 2\n    return a\n", "a"),
         ("def f(c, x):\n    if c:\n        match x:\n            case [a]:\n                return a\n    else:\n        match x:\n            case [a]:\n                return a\n", "a"),
@@ -2601,6 +2642,8 @@ line 6''')
     for reassigning_code in (
         "def f(x):\n    match x:\n        case [a] if (n := a):\n            return n\n        case (a, _) if (n := a):\n            return n\n",
         "def f(x):\n    match x:\n        case (n := len) -> 1:\n            return n\n        case (n := str) -> '':\n            return n\n",
+        # (including where the pattern binds the name the assignment expression in it assigns)
+        "def f(x):\n    match x:\n        case (n := len) -> n:\n            return n\n",
     ):
         assert_raises(-> parse(reassigning_code), CoconutStyleError, err_has="disallowed reassignment of variable 'n'")
     setup(line_numbers=False, strict=True, pure=True, target="sys")

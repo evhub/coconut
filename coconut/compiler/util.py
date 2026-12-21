@@ -2190,6 +2190,32 @@ def are_alternatives(first_alternatives, second_alternatives):
     return False
 
 
+# the whole patterns that are currently being evaluated, innermost last, each as the loc where it starts
+patterns_stack = []
+
+
+@contextmanager
+def whole_pattern_manage(original, loc, item):
+    """Manage a whole pattern (see whole_pattern)."""
+    patterns_stack.append(loc)
+    try:
+        yield
+    finally:
+        patterns_stack.pop()
+
+
+def whole_pattern(item):
+    """Mark the given item as a whole pattern, all of whose names get matched together (e.g. the pattern of a case,
+    or the parameters of a pattern-matching function), such that a name repeated in it, as in 'Rect(w, w)', checks
+    that each occurrence matches the same value rather than binding the name again (see current_pattern_start)."""
+    return manage_evaluation(item, whole_pattern_manage)
+
+
+def current_pattern_start():
+    """Get the loc where the innermost whole pattern that is currently being evaluated starts (or None)."""
+    return patterns_stack[-1] if patterns_stack else None
+
+
 class NoopContext(object):
     """A context manager that does nothing (and, unlike noop_ctx(), can be reused)."""
     __slots__ = ()

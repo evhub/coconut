@@ -323,6 +323,8 @@ from coconut.compiler.util import (
     final,
     current_alternatives,
     are_alternatives,
+    whole_pattern,
+    current_pattern_start,
     rename_names,
     same_line,
     is_same_bracket_level,
@@ -1376,9 +1378,10 @@ class Compiler(Grammar, CompilerSettings):
         cls.destructuring_stmt <<= attach(cls.destructuring_stmt_ref, cls.method("destructuring_stmt_handle"))
         cls.full_match <<= attach(cls.full_match_ref, cls.method("full_match_handle"))
         cls.name_match_funcdef <<= attach(cls.name_match_funcdef_ref, cls.method("name_match_funcdef_handle"))
-        cls.op_match_funcdef <<= attach(cls.op_match_funcdef_ref, cls.method("op_match_funcdef_handle"))
+        # (both parameters of an infix pattern-matching function are matched together, as one whole pattern)
+        cls.op_match_funcdef <<= whole_pattern(attach(cls.op_match_funcdef_ref, cls.method("op_match_funcdef_handle")))
         cls.python_op_funcdef <<= attach(cls.python_op_funcdef_ref, cls.method("python_op_funcdef_handle"))
-        cls.python_op_match_funcdef <<= attach(cls.python_op_match_funcdef_ref, cls.method("python_op_match_funcdef_handle"))
+        cls.python_op_match_funcdef <<= whole_pattern(attach(cls.python_op_match_funcdef_ref, cls.method("python_op_match_funcdef_handle")))
         cls.python_op_name_funcdef <<= attach(cls.python_op_name_funcdef_ref, cls.method("python_op_name_funcdef_handle"))
         cls.python_op_name_match_funcdef <<= attach(cls.python_op_name_match_funcdef_ref, cls.method("python_op_name_match_funcdef_handle"))
         # (greedy, since nothing that goes on from there is a function definition)
@@ -13286,6 +13289,20 @@ else:
         scopes = self.parsing_context["expr_scope"]
         return bool(scopes) and scopes[-1] == "class"
 
+    def repeats_pattern_name(self, original, loc, name, pattern_start, prev_locs):
+        """Determine whether the name bound at loc repeats a name that the same whole pattern, which starts at
+        pattern_start, bound before it, given the locs where the name was bound before, as in 'Rect(w, w)', where
+        the second w checks that it matches the same value as the first rather than binding w again."""
+        if pattern_start is None or self.namedexpr_op_regex.match(original, loc + len(name)):
+            return False
+        return any(
+            pattern_start <= prev_loc < loc
+            # (the target of an assignment expression in the pattern, as in a view pattern's function, isn't one of
+            #  the pattern's names)
+            and not self.namedexpr_op_regex.match(original, prev_loc + len(name))
+            for prev_loc in prev_locs
+        )
+
     def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
         """Handle the given base name (see base_name_handle).
 
@@ -13471,6 +13488,10 @@ else:
             ) else scope
         )
 
+        # where the innermost whole pattern that the name is bound in starts, if any (a name repeated in one pattern, as in
+        #  'Rect(w, w)', checks that each occurrence matches the same value, rather than binding the name again)
+        pattern_start = current_pattern_start() if assign and not expr_setname and not outer_setname else None
+
         # final variable checking (setting final_vars happens at the end)
         final_vars = var_scope["final_vars"]
         final_def_locs = var_scope["final_def_locs"]
@@ -13481,6 +13502,7 @@ else:
             and not expr_setname
             and name in final_vars
             and final_vars[name] != loc  # allow reassign in same loc (speculative parsing duplicate)
+            and not self.repeats_pattern_name(original, loc, name, pattern_start, (final_vars[name],))
         ):
             # (as in --pure mode, which makes every name final, a definition of a name that a final definition bound
             #  can add to it, with 'addpattern def', '@overload', or a property's '.setter', '.getter', or '.deleter',
@@ -13523,6 +13545,8 @@ else:
             and (is_final or self.pure and name != wildcard)
             # (deleting a name, as in 'del x', doesn't bind it)
             and not self.del_target_prefix_regex.search(original, original.rfind("\n", 0, loc) + 1, loc)
+            # (nor does repeating a name in a pattern, as in 'Rect(w, w)', besides the first time)
+            and (is_final or not self.repeats_pattern_name(original, loc, name, pattern_start, var_scope["pure_vars"].get(name, ())))
         ) else None
         if loop_context is not None:
             loop_reported, err = self.loop_binding_warning(
@@ -13559,6 +13583,8 @@ else:
                 and safe_to_show_warnings
                 # (a binding that's been reported for rebinding the name on every iteration of a loop gets just that)
                 and not loop_reported
+                # (only the first occurrence of a name repeated in one pattern binds it, so only it can rebind it)
+                and not self.repeats_pattern_name(original, loc, name, pattern_start, pure_vars.get(name, ()))
             ) else ()
             # a definition of a name that another definition bound first can add to it, with 'addpattern def',
             #  '@overload', or a property's '.setter', '.getter', or '.deleter', but can't replace it
