@@ -40,9 +40,10 @@
       <h1>Coconut</h1>
       <p class="tagline">Simple, elegant, Pythonic functional programming.</p>
       <div class="hero-buttons">
-        <a class="btn primary" href="#playground">Try it in your browser</a>
+        <a class="btn" href="#playground">Try It</a>
         <a class="btn" href="https://coconut.readthedocs.io/en/master/HELP.html">Tutorial</a>
         <a class="btn" href="https://coconut.readthedocs.io/en/master/DOCS.html">Documentation</a>
+        <a class="btn" href="https://github.com/evhub/coconut">GitHub</a>
       </div>
     </div>
   </div>
@@ -53,8 +54,9 @@
 <section id="about" class="section">
   <div class="two-col">
     <div>
-      <p class="lead">Coconut is a <strong>functional programming language</strong> that <strong>compiles to <a href="https://www.python.org/">Python</a></strong>. Since <strong>all valid Python is valid Coconut</strong>, using Coconut will only extend and enhance what you're already capable of in Python.</p>
-      <p>Coconut aims to enhance the repertoire of Python programmers to include the tools of modern functional programming in as Pythonic a way as possible. Additionally, <strong>Coconut code runs the same on any Python version</strong>, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.</p>
+      <p class="lead">Coconut is a <strong>functional programming language</strong> that <strong>compiles to <a href="https://www.python.org/">Python</a></strong>. Since <strong>all valid Python is valid Coconut</strong>, Coconut is a strict extension of Python meant to bring modern functional programming features to Python.</p>
+      <p><strong>Coconut code runs the same on any Python version</strong>, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.</p>
+      <p>Coconut was first released in 2015 and continues to be maintained over 10 years later. In the age of <a href="https://claude.ai/code">Claude Code</a>, Coconut's design philosophy is to ensure that, when Claude writes Coconut, it is beautiful and elegant, with features such as <a href="https://coconut.readthedocs.io/en/master/DOCS.html#pure-mode"><code>--pure</code> mode</a> to enforce strong functional programming norms on AI-written Coconut.</p>
     </div>
     <div id="install" class="install-steps">
       <p>Installing Coconut is as easy as</p>
@@ -77,7 +79,7 @@
   <div class="features">
 <article class="feature" id="01-pipelines">
 <h3>Pipelines</h3>
-<p>Write data transformations in the order they happen.</p>
+<p>Write data transformations in the order they happen, with short lambdas (<code>=></code>) and operator sections like <code>(.**2)</code>.</p>
 <pre class="highlight code"><span class="s2">"hello, world!"</span> <span class="o">|&gt;</span> <span class="nb">print</span>
 
 <span class="p">(</span>
@@ -94,56 +96,38 @@
 </div>
 </article>
 <article class="feature" id="02-partial">
-<h3>Partial application and lambdas</h3>
-<p>Fill in some arguments now with <code>$</code> (and <code>?</code> for the gaps), and write short functions with <code>=></code>.</p>
+<h3>Partial application</h3>
+<p>Fill in some of a function's arguments now with <code>$</code>, using <code>?</code> for the ones to fill in later.</p>
 <pre class="highlight code"><span class="n">powers_of_two</span> <span class="o">=</span> <span class="nb">map</span><span class="o">$</span><span class="p">(</span><span class="nb">pow</span><span class="o">$</span><span class="p">(</span><span class="mi">2</span><span class="p">))</span>
 <span class="nb">range</span><span class="p">(</span><span class="mi">8</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="n">powers_of_two</span> <span class="o">|&gt;</span> <span class="nb">list</span> <span class="o">|&gt;</span> <span class="nb">print</span>
 
-<span class="n">squares</span> <span class="o">=</span> <span class="nb">map</span><span class="o">$</span><span class="p">(</span><span class="nb">pow</span><span class="o">$</span><span class="p">(</span><span class="o">?</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
-<span class="nb">range</span><span class="p">(</span><span class="mi">8</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="n">squares</span> <span class="o">|&gt;</span> <span class="nb">list</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
+<span class="k">def</span><span class="w"> </span><span class="nf">clamp</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span><span class="p">)</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">lo</span><span class="p">,</span> <span class="nb">min</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">hi</span><span class="p">))</span>
+<span class="p">[</span><span class="o">-</span><span class="mi">5</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">12</span><span class="p">]</span> <span class="o">|&gt;</span> <span class="nb">map</span><span class="o">$</span><span class="p">(</span><span class="n">clamp</span><span class="o">$</span><span class="p">(</span><span class="o">?</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">10</span><span class="p">))</span> <span class="o">|&gt;</span> <span class="nb">list</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
 <div class="feature-footer">
 <pre class="output" aria-label="output">[1, 2, 4, 8, 16, 32, 64, 128]
-[0, 1, 4, 9, 16, 25, 36, 49]</pre>
+[0, 3, 10]</pre>
 <button class="try-it" data-example="02-partial" type="button">Try it &#9656;</button>
 </div>
 </article>
 <article class="feature" id="03-matching">
-<h3>Pattern matching</h3>
-<p>Python's <code>match</code> on every Python version, plus match expressions, destructuring assignment, and pattern-matching functions.</p>
-<pre class="highlight code"><span class="k">def</span><span class="w"> </span><span class="nf">describe</span><span class="p">(</span><span class="n">point</span><span class="p">)</span> <span class="o">=</span> <span class="k">match</span> <span class="n">point</span><span class="p">:</span>
-    <span class="k">case</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">):</span> <span class="s2">"the origin"</span>
-    <span class="k">case</span> <span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mi">0</span><span class="p">):</span> <span class="sa">f</span><span class="s2">"on the x-axis at </span><span class="si">{</span><span class="n">x</span><span class="si">}</span><span class="s2">"</span>
-    <span class="k">case</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">y</span><span class="p">):</span> <span class="sa">f</span><span class="s2">"on the y-axis at </span><span class="si">{</span><span class="n">y</span><span class="si">}</span><span class="s2">"</span>
-    <span class="k">case</span> <span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">):</span> <span class="sa">f</span><span class="s2">"at (</span><span class="si">{</span><span class="n">x</span><span class="si">}</span><span class="s2">, </span><span class="si">{</span><span class="n">y</span><span class="si">}</span><span class="s2">)"</span>
+<h3>Pattern-matching functions</h3>
+<p>Define a function case by case with <code>case def</code>, with patterns and guards right in its arguments.</p>
+<pre class="highlight code"><span class="k">case</span> <span class="k">def</span><span class="w"> </span><span class="nf">describe</span><span class="p">:</span>
+    <span class="k">case</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">=</span> <span class="s2">"the origin"</span>
+    <span class="k">case</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"on the x-axis at </span><span class="si">{</span><span class="n">x</span><span class="si">}</span><span class="s2">"</span>
+    <span class="k">case</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">y</span><span class="p">)</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"on the y-axis at </span><span class="si">{</span><span class="n">y</span><span class="si">}</span><span class="s2">"</span>
+    <span class="k">case</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="k">if</span> <span class="n">x</span> <span class="o">==</span> <span class="n">y</span><span class="p">)</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"on the diagonal at </span><span class="si">{</span><span class="n">x</span><span class="si">}</span><span class="s2">"</span>
+    <span class="k">case</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">)</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"at (</span><span class="si">{</span><span class="n">x</span><span class="si">}</span><span class="s2">, </span><span class="si">{</span><span class="n">y</span><span class="si">}</span><span class="s2">)"</span>
 
-<span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="n">describe</span> <span class="o">|&gt;</span> <span class="nb">print</span>
-
-<span class="p">[</span><span class="n">first</span><span class="p">]</span> <span class="o">+</span> <span class="n">rest</span> <span class="o">=</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">]</span>
-<span class="nb">print</span><span class="p">(</span><span class="n">first</span><span class="p">,</span> <span class="n">rest</span><span class="p">)</span></pre>
+<span class="n">describe</span><span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+<span class="n">describe</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
 <div class="feature-footer">
 <pre class="output" aria-label="output">on the x-axis at 3
-1 [2, 3]</pre>
+on the diagonal at 2</pre>
 <button class="try-it" data-example="03-matching" type="button">Try it &#9656;</button>
 </div>
 </article>
-<article class="feature" id="04-case-data">
-<h3>Sum types with exhaustiveness checking</h3>
-<p><code>case data</code> defines a type that's exactly one of its variants. Forget to handle one, and type checking (<code>coconut --pyright</code>) tells you which.</p>
-<pre class="highlight code"><span class="k">case</span> <span class="k">data</span> <span class="nc">Shape</span><span class="p">:</span>
-    <span class="k">case</span> <span class="n">Circle</span><span class="p">(</span><span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span>
-    <span class="k">case</span> <span class="n">Rect</span><span class="p">(</span><span class="n">width</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">height</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span>
-
-<span class="k">def</span><span class="w"> </span><span class="nf">area</span><span class="p">(</span><span class="n">shape</span><span class="p">:</span> <span class="n">Shape</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span> <span class="o">=</span> <span class="k">match</span> <span class="n">shape</span><span class="p">:</span>
-    <span class="k">case</span> <span class="n">Circle</span><span class="p">(</span><span class="n">r</span><span class="p">):</span> <span class="mi">3.14159</span> <span class="o">*</span> <span class="n">r</span> <span class="o">**</span> <span class="mi">2</span>
-    <span class="k">case</span> <span class="n">Rect</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">h</span><span class="p">):</span> <span class="n">w</span> <span class="o">*</span> <span class="n">h</span>
-
-<span class="p">[</span><span class="n">Circle</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="n">Rect</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">)]</span> <span class="o">|&gt;</span> <span class="nb">map</span><span class="o">$</span><span class="p">(</span><span class="n">area</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">list</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
-<div class="feature-footer">
-<pre class="output" aria-label="output">[3.14159, 6]</pre>
-<button class="try-it" data-example="04-case-data" type="button">Try it &#9656;</button>
-</div>
-</article>
-<article class="feature" id="05-data">
+<article class="feature" id="04-data">
 <h3>Immutable data types</h3>
 <p><code>data</code> types are immutable, hashable, and pattern-matchable, and update sections make updated copies.</p>
 <pre class="highlight code"><span class="k">data</span> <span class="n">Account</span><span class="p">(</span><span class="n">owner</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">balance</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span>
@@ -154,24 +138,41 @@
 <span class="n">Account</span><span class="p">(</span><span class="s2">"ada"</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="n">deposit</span><span class="o">$</span><span class="p">(</span><span class="n">amount</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
 <div class="feature-footer">
 <pre class="output" aria-label="output">Account(owner=&#x27;ada&#x27;, balance=15)</pre>
-<button class="try-it" data-example="05-data" type="button">Try it &#9656;</button>
+<button class="try-it" data-example="04-data" type="button">Try it &#9656;</button>
 </div>
 </article>
-<article class="feature" id="06-functions">
-<h3>Pattern-matching functions</h3>
-<p>Define a function case by case with <code>case def</code>, with patterns and guards right in the arguments.</p>
-<pre class="highlight code"><span class="k">case</span> <span class="k">def</span><span class="w"> </span><span class="nf">factorial</span><span class="p">:</span>
-    <span class="k">case</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span> <span class="o">=</span> <span class="mi">1</span>
-    <span class="k">case</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">n</span><span class="p">)</span> <span class="k">if</span> <span class="n">n</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="o">=</span> <span class="n">n</span> <span class="o">*</span> <span class="n">factorial</span><span class="p">(</span><span class="n">n</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+<article class="feature" id="05-union">
+<h3>Sum types with exhaustiveness checking</h3>
+<p><code>union</code> defines a type that's exactly one of its variants. Forget to handle one, and type checking (<code>coconut --pyright</code>) tells you which.</p>
+<pre class="highlight code"><span class="k">union</span> <span class="n">Shape</span><span class="p">:</span>
+    <span class="k">data</span> <span class="nc">Circle</span><span class="p">(</span><span class="n">radius</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span>
+    <span class="k">data</span> <span class="nc">Rect</span><span class="p">(</span><span class="n">width</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">height</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span>
 
-<span class="k">def</span><span class="w"> </span><span class="nf">head_tail</span><span class="p">([</span><span class="n">head</span><span class="p">]</span> <span class="o">+</span> <span class="n">tail</span><span class="p">)</span> <span class="o">=</span> <span class="p">(</span><span class="n">head</span><span class="p">,</span> <span class="n">tail</span><span class="p">)</span>
+<span class="k">case</span> <span class="k">def</span><span class="w"> </span><span class="nf">area</span><span class="p">:</span>
+    <span class="k">type</span><span class="p">(</span><span class="n">shape</span><span class="p">:</span> <span class="n">Shape</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span>
+    <span class="k">case</span><span class="p">(</span><span class="n">Circle</span><span class="p">(</span><span class="n">r</span><span class="p">))</span> <span class="o">=</span> <span class="mi">3.14159</span> <span class="o">*</span> <span class="n">r</span> <span class="o">**</span> <span class="mi">2</span>
+    <span class="k">case</span><span class="p">(</span><span class="n">Rect</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">h</span><span class="p">))</span> <span class="o">=</span> <span class="n">w</span> <span class="o">*</span> <span class="n">h</span>
 
-<span class="n">factorial</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span>
-<span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">]</span> <span class="o">|&gt;</span> <span class="n">head_tail</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
+<span class="p">[</span><span class="n">Circle</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span> <span class="n">Rect</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">)]</span> <span class="o">|&gt;</span> <span class="nb">map</span><span class="o">$</span><span class="p">(</span><span class="n">area</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">list</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
 <div class="feature-footer">
-<pre class="output" aria-label="output">3628800
-(1, [2, 3])</pre>
-<button class="try-it" data-example="06-functions" type="button">Try it &#9656;</button>
+<pre class="output" aria-label="output">[3.14159, 6]</pre>
+<button class="try-it" data-example="05-union" type="button">Try it &#9656;</button>
+</div>
+</article>
+<article class="feature" id="06-fmap">
+<h3>Mapping over any container</h3>
+<p><code>fmap</code> maps a function over a container and gives back the same type, so strings stay strings, tuples stay tuples, and dicts (mapped over their items) stay dicts.</p>
+<pre class="highlight code"><span class="s2">"HAL"</span> <span class="o">|&gt;</span> <span class="nb">fmap</span><span class="o">$</span><span class="p">(</span><span class="nb">ord</span> <span class="o">..&gt;</span> <span class="p">(</span><span class="o">.+</span><span class="mi">1</span><span class="p">)</span> <span class="o">..&gt;</span> <span class="nb">chr</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+
+<span class="n">grid</span> <span class="o">=</span> <span class="p">((</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">))</span>
+<span class="n">grid</span> <span class="o">|&gt;</span> <span class="nb">fmap</span><span class="o">$</span><span class="p">(</span><span class="nb">fmap</span><span class="o">$</span><span class="p">(</span><span class="o">.*</span><span class="mi">10</span><span class="p">))</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+
+<span class="p">{</span><span class="s2">"a"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span> <span class="s2">"b"</span><span class="p">:</span> <span class="mi">2</span><span class="p">}</span> <span class="o">|&gt;</span> <span class="nb">fmap</span><span class="o">$</span><span class="p">(</span><span class="nb">reversed</span> <span class="o">..&gt;</span> <span class="nb">tuple</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
+<div class="feature-footer">
+<pre class="output" aria-label="output">IBM
+((10, 20), (30, 40))
+{1: &#x27;a&#x27;, 2: &#x27;b&#x27;}</pre>
+<button class="try-it" data-example="06-fmap" type="button">Try it &#9656;</button>
 </div>
 </article>
 <article class="feature" id="07-lazy">
@@ -190,36 +191,24 @@
 <button class="try-it" data-example="07-lazy" type="button">Try it &#9656;</button>
 </div>
 </article>
-<article class="feature" id="08-composition">
-<h3>Function composition</h3>
-<p>Build functions out of other functions with <code>..></code>, operator functions like <code>(*)</code>, and implicit partials like <code>.split()</code>.</p>
-<pre class="highlight code"><span class="n">first_three_words</span> <span class="o">=</span> <span class="o">.</span><span class="n">split</span><span class="p">()</span> <span class="o">..&gt;</span> <span class="o">.$</span><span class="p">[:</span><span class="mi">3</span><span class="p">]</span> <span class="o">..&gt;</span> <span class="s2">" "</span><span class="o">.</span><span class="n">join</span>
-<span class="n">sentence</span> <span class="o">=</span> <span class="s2">"Coconut is a functional language"</span>
-<span class="n">sentence</span> <span class="o">|&gt;</span> <span class="n">first_three_words</span> <span class="o">|&gt;</span> <span class="nb">print</span>
-
-<span class="n">product</span> <span class="o">=</span> <span class="nb">reduce</span><span class="o">$</span><span class="p">((</span><span class="o">*</span><span class="p">))</span>
-<span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">6</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="n">product</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
-<div class="feature-footer">
-<pre class="output" aria-label="output">Coconut is a
-120</pre>
-<button class="try-it" data-example="08-composition" type="button">Try it &#9656;</button>
-</div>
-</article>
-<article class="feature" id="09-tco">
+<article class="feature" id="08-tco">
 <h3>Tail call optimization</h3>
-<p>Recursive functions don't run out of stack.</p>
-<pre class="highlight code"><span class="k">def</span><span class="w"> </span><span class="nf">sum_to</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">total</span><span class="o">=</span><span class="mi">0</span><span class="p">):</span>
-    <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">return</span> <span class="n">total</span>
-    <span class="k">return</span> <span class="n">sum_to</span><span class="p">(</span><span class="n">n</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">total</span> <span class="o">+</span> <span class="n">n</span><span class="p">)</span>
+<p>Tail calls are optimized automatically, so recursive functions, even ones that call each other, can go 100,000 calls deep where Python would raise a <code>RecursionError</code>.</p>
+<pre class="highlight code"><span class="k">def</span><span class="w"> </span><span class="nf">sum_to</span><span class="p">(</span><span class="n">n</span><span class="p">,</span> <span class="n">total</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="o">=</span>
+    <span class="n">total</span> <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">else</span> <span class="n">sum_to</span><span class="p">(</span><span class="n">n</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">total</span> <span class="o">+</span> <span class="n">n</span><span class="p">)</span>
 
-<span class="n">sum_to</span><span class="p">(</span><span class="mi">100_000</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
+<span class="k">def</span><span class="w"> </span><span class="nf">is_even</span><span class="p">(</span><span class="n">n</span><span class="p">)</span> <span class="o">=</span> <span class="kc">True</span> <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">else</span> <span class="n">is_odd</span><span class="p">(</span><span class="n">n</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">is_odd</span><span class="p">(</span><span class="n">n</span><span class="p">)</span> <span class="o">=</span> <span class="kc">False</span> <span class="k">if</span> <span class="n">n</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">else</span> <span class="n">is_even</span><span class="p">(</span><span class="n">n</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+
+<span class="n">sum_to</span><span class="p">(</span><span class="mi">100_000</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+<span class="n">is_even</span><span class="p">(</span><span class="mi">100_000</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
 <div class="feature-footer">
-<pre class="output" aria-label="output">5000050000</pre>
-<button class="try-it" data-example="09-tco" type="button">Try it &#9656;</button>
+<pre class="output" aria-label="output">5000050000
+True</pre>
+<button class="try-it" data-example="08-tco" type="button">Try it &#9656;</button>
 </div>
 </article>
-<article class="feature" id="10-types">
+<article class="feature" id="09-types">
 <h3>Concise type annotations</h3>
 <p>Coconut's type syntax (<code>int -> str</code>, <code>int[]</code>, <code>int?</code>, and more) compiles to standard Python types that type checkers understand.</p>
 <pre class="highlight code"><span class="k">def</span><span class="w"> </span><span class="nf">twice</span><span class="p">(</span><span class="n">f</span><span class="p">:</span> <span class="nb">int</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">f</span> <span class="o">..&gt;</span> <span class="n">f</span>
@@ -231,10 +220,10 @@
 <div class="feature-footer">
 <pre class="output" aria-label="output">18
 None</pre>
-<button class="try-it" data-example="10-types" type="button">Try it &#9656;</button>
+<button class="try-it" data-example="09-types" type="button">Try it &#9656;</button>
 </div>
 </article>
-<article class="feature" id="11-parallel">
+<article class="feature" id="10-parallel">
 <h3>Easy parallelism</h3>
 <p>Swap <code>map</code> for <code>process_map</code> or <code>thread_map</code> to run it in parallel.</p>
 <pre class="highlight code"><span class="k">def</span><span class="w"> </span><span class="nf">square</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="o">=</span> <span class="n">x</span> <span class="o">**</span> <span class="mi">2</span>
@@ -243,6 +232,43 @@ None</pre>
     <span class="nb">range</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">process_map</span><span class="o">$</span><span class="p">(</span><span class="n">square</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">list</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
 <div class="feature-footer">
 <pre class="output" aria-label="output">[0, 1, 4, 9, 16, 25, 36, 49, 64, 81]</pre>
+</div>
+</article>
+<article class="feature" id="11-point-free">
+<h3>Point-free programming</h3>
+<p>Build functions out of other functions without naming their arguments, with composition (<code>..></code>), implicit partials like <code>.split()</code>, and <code>lift</code>, which implements the <code>S'</code> combinator (<code>liftA2</code> or <code>liftM2</code> in Haskell).</p>
+<pre class="highlight code"><span class="n">acronym</span> <span class="o">=</span> <span class="o">.</span><span class="n">split</span><span class="p">()</span> <span class="o">..&gt;</span> <span class="nb">map</span><span class="o">$</span><span class="p">(</span><span class="o">.</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">upper</span><span class="p">())</span> <span class="o">..&gt;</span> <span class="s2">""</span><span class="o">.</span><span class="n">join</span>
+<span class="s2">"portable network graphics"</span> <span class="o">|&gt;</span> <span class="n">acronym</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+
+<span class="c1"># lift(f)(g, h)(x) == f(g(x), h(x))</span>
+<span class="n">mean</span> <span class="o">=</span> <span class="nb">lift</span><span class="p">((</span><span class="o">/</span><span class="p">))(</span><span class="nb">sum</span><span class="p">,</span> <span class="nb">len</span><span class="p">)</span>
+<span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">]</span> <span class="o">|&gt;</span> <span class="n">mean</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+
+<span class="n">is_palindrome</span> <span class="o">=</span> <span class="nb">lift</span><span class="p">((</span><span class="o">==</span><span class="p">))(</span><span class="nb">ident</span><span class="p">,</span> <span class="o">.</span><span class="p">[</span><span class="o">::-</span><span class="mi">1</span><span class="p">])</span>
+<span class="s2">"racecar"</span> <span class="o">|&gt;</span> <span class="n">is_palindrome</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
+<div class="feature-footer">
+<pre class="output" aria-label="output">PNG
+2.5
+True</pre>
+<button class="try-it" data-example="11-point-free" type="button">Try it &#9656;</button>
+</div>
+</article>
+<article class="feature" id="12-operators">
+<h3>Custom operators</h3>
+<p>Declare your own operators with <code>operator</code>, then define and use them like any other function. Backticks make any function infix, too.</p>
+<pre class="highlight code"><span class="k">operator</span> <span class="o">&lt;+&gt;</span>
+<span class="k">def</span> <span class="p">(</span><span class="o">&lt;+&gt;</span><span class="p">)(</span><span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span> <span class="o">=</span> <span class="nb">map</span><span class="p">((</span><span class="o">+</span><span class="p">),</span> <span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">tuple</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">dot</span><span class="p">(</span><span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span> <span class="o">=</span> <span class="nb">map</span><span class="p">((</span><span class="o">*</span><span class="p">),</span> <span class="n">u</span><span class="p">,</span> <span class="n">v</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">sum</span>
+
+<span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="o">&lt;+&gt;</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+<span class="p">[(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">),</span> <span class="p">(</span><span class="mi">5</span><span class="p">,</span> <span class="mi">6</span><span class="p">)]</span> <span class="o">|&gt;</span> <span class="nb">reduce</span><span class="o">$</span><span class="p">((</span><span class="o">&lt;+&gt;</span><span class="p">))</span> <span class="o">|&gt;</span> <span class="nb">print</span>
+<span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span> <span class="o">`</span><span class="n">dot</span><span class="o">`</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">)</span> <span class="o">|&gt;</span> <span class="nb">print</span></pre>
+<div class="feature-footer">
+<pre class="output" aria-label="output">(4, 6)
+(9, 12)
+11</pre>
+<button class="try-it" data-example="12-operators" type="button">Try it &#9656;</button>
 </div>
 </article>
   </div>
@@ -262,21 +288,25 @@ None</pre>
       <button id="run" class="btn primary" type="button" disabled>Run</button>
     </div>
     <div class="playground-panes">
-      <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
+      <div class="editor">
+        <pre class="highlight editor-highlight" aria-hidden="true"><code id="editor-highlight"></code></pre>
+        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
 # Edit me, then press Run (or Ctrl+Enter)!
-case data Shape:
-    case Circle(radius: float)
-    case Rect(width: float, height: float)
+union Shape:
+    data Circle(radius: float)
+    data Rect(width: float, height: float)
 
-def area(shape: Shape) -> float = match shape:
-    case Circle(r): 3.14159 * r ** 2
-    case Rect(w, h): w * h
+case def area:
+    type(shape: Shape) -> float
+    case(Circle(r)) = 3.14159 * r ** 2
+    case(Rect(w, h)) = w * h
 
 shapes = [Circle(1), Rect(2, 3), Circle(0.5)]
 shapes |> map$(area) |> sorted |> print
 
 "hello, world!" |> .title() |> print
 </textarea>
+      </div>
       <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
     </div>
   </div>
@@ -287,11 +317,9 @@ shapes |> map$(area) |> sorted |> print
   <div class="cards">
     <div class="card">
       <h3>Type checking</h3>
-      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>match</code>:</p>
-      <pre class="output">shapes.coco:5: error: Argument of type
-"UnhandledCaseDataVariants[Rect]" cannot be
-assigned to parameter "leftover" of type
-"ExhaustiveMatch"</pre>
+      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>case def</code> and <code>match</code>:</p>
+      <pre class="output">shapes.coco:5: error: not every union
+variant is handled (unhandled: Rect)</pre>
     </div>
     <div class="card">
       <h3>Editors</h3>
@@ -336,42 +364,48 @@ assigned to parameter "leftover" of type
   "code": "\"hello, world!\" |> print\n\n(\n    range(10)\n    |> filter$(x => x % 2 == 0)\n    |> map$(.**2)\n    |> list\n    |> print\n)\n"
  },
  "02-partial": {
-  "title": "Partial application and lambdas",
-  "code": "powers_of_two = map$(pow$(2))\nrange(8) |> powers_of_two |> list |> print\n\nsquares = map$(pow$(?, 2))\nrange(8) |> squares |> list |> print\n"
+  "title": "Partial application",
+  "code": "powers_of_two = map$(pow$(2))\nrange(8) |> powers_of_two |> list |> print\n\ndef clamp(x, lo, hi) = max(lo, min(x, hi))\n[-5, 3, 12] |> map$(clamp$(?, 0, 10)) |> list |> print\n"
  },
  "03-matching": {
-  "title": "Pattern matching",
-  "code": "def describe(point) = match point:\n    case (0, 0): \"the origin\"\n    case (x, 0): f\"on the x-axis at {x}\"\n    case (0, y): f\"on the y-axis at {y}\"\n    case (x, y): f\"at ({x}, {y})\"\n\n(3, 0) |> describe |> print\n\n[first] + rest = [1, 2, 3]\nprint(first, rest)\n"
+  "title": "Pattern-matching functions",
+  "code": "case def describe:\n    case(0, 0) = \"the origin\"\n    case(x, 0) = f\"on the x-axis at {x}\"\n    case(0, y) = f\"on the y-axis at {y}\"\n    case(x, y if x == y) = f\"on the diagonal at {x}\"\n    case(x, y) = f\"at ({x}, {y})\"\n\ndescribe(3, 0) |> print\ndescribe(2, 2) |> print\n"
  },
- "04-case-data": {
-  "title": "Sum types with exhaustiveness checking",
-  "code": "case data Shape:\n    case Circle(radius: float)\n    case Rect(width: float, height: float)\n\ndef area(shape: Shape) -> float = match shape:\n    case Circle(r): 3.14159 * r ** 2\n    case Rect(w, h): w * h\n\n[Circle(1), Rect(2, 3)] |> map$(area) |> list |> print\n"
- },
- "05-data": {
+ "04-data": {
   "title": "Immutable data types",
   "code": "data Account(owner: str, balance: int)\n\ndef deposit(acct: Account, amount: int) -> Account =\n    acct |> (.balance += amount)\n\nAccount(\"ada\", 10) |> deposit$(amount=5) |> print\n"
  },
- "06-functions": {
-  "title": "Pattern-matching functions",
-  "code": "case def factorial:\n    case(0) = 1\n    case(int(n) if n > 0) = n * factorial(n - 1)\n\ndef head_tail([head] + tail) = (head, tail)\n\nfactorial(10) |> print\n[1, 2, 3] |> head_tail |> print\n"
+ "05-union": {
+  "title": "Sum types with exhaustiveness checking",
+  "code": "union Shape:\n    data Circle(radius: float)\n    data Rect(width: float, height: float)\n\ncase def area:\n    type(shape: Shape) -> float\n    case(Circle(r)) = 3.14159 * r ** 2\n    case(Rect(w, h)) = w * h\n\n[Circle(1), Rect(2, 3)] |> map$(area) |> list |> print\n"
+ },
+ "06-fmap": {
+  "title": "Mapping over any container",
+  "code": "\"HAL\" |> fmap$(ord ..> (.+1) ..> chr) |> print\n\ngrid = ((1, 2), (3, 4))\ngrid |> fmap$(fmap$(.*10)) |> print\n\n{\"a\": 1, \"b\": 2} |> fmap$(reversed ..> tuple) |> print\n"
  },
  "07-lazy": {
   "title": "Lazy, infinite iterators",
   "code": "@recursive_generator\ndef fibs() = (0, 1) :: map((+), fibs(), fibs()$[1:])\n\nfibs()$[:10] |> list |> print\n\npowers_of_two = iterate((.*2), 1)\npowers_of_two$[:10] |> list |> print\n"
  },
- "08-composition": {
-  "title": "Function composition",
-  "code": "first_three_words = .split() ..> .$[:3] ..> \" \".join\nsentence = \"Coconut is a functional language\"\nsentence |> first_three_words |> print\n\nproduct = reduce$((*))\nrange(1, 6) |> product |> print\n"
- },
- "09-tco": {
+ "08-tco": {
   "title": "Tail call optimization",
-  "code": "def sum_to(n, total=0):\n    if n == 0:\n        return total\n    return sum_to(n - 1, total + n)\n\nsum_to(100_000) |> print\n"
+  "code": "def sum_to(n, total=0) =\n    total if n == 0 else sum_to(n - 1, total + n)\n\ndef is_even(n) = True if n == 0 else is_odd(n - 1)\ndef is_odd(n) = False if n == 0 else is_even(n - 1)\n\nsum_to(100_000) |> print\nis_even(100_000) |> print\n"
  },
- "10-types": {
+ "09-types": {
   "title": "Concise type annotations",
   "code": "def twice(f: int -> int) -> int -> int = f ..> f\n\ndef first(xs: int[]) -> int? = xs[0] if xs else None\n\ntwice(x => x * 3)(2) |> print\n[] |> first |> print\n"
+ },
+ "11-point-free": {
+  "title": "Point-free programming",
+  "code": "acronym = .split() ..> map$(.[0].upper()) ..> \"\".join\n\"portable network graphics\" |> acronym |> print\n\n# lift(f)(g, h)(x) == f(g(x), h(x))\nmean = lift((/))(sum, len)\n[1, 2, 3, 4] |> mean |> print\n\nis_palindrome = lift((==))(ident, .[::-1])\n\"racecar\" |> is_palindrome |> print\n"
+ },
+ "12-operators": {
+  "title": "Custom operators",
+  "code": "operator <+>\ndef (<+>)(u, v) = map((+), u, v) |> tuple\n\ndef dot(u, v) = map((*), u, v) |> sum\n\n(1, 2) <+> (3, 4) |> print\n[(1, 2), (3, 4), (5, 6)] |> reduce$((<+>)) |> print\n(1, 2) `dot` (3, 4) |> print\n"
  }
 }</script>
+<script id="highlight-data" type="application/json">{"patterns":[[">>>",""],["@|\\$|`|::|;+|(?:<\\*?\\*?\\??)?(?!\\.\\.\\.)\\.\\.(?:\\??\\*?\\*?>)?|\\|\\??\\*?\\*?>|<\\*?\\*?\\??\\||->|=>|\\?\\??|<:|&:|\u2192|\u21d2|\\??\\*?\\*?\u21a6|\u21a4\\*?\\*?\\??|<?\\*?\\*?\\??\u2218\\??\\*?\\*?>?|\u00d7|\u2191|\u00f7|\u207b|\u00ac=|\u2260|\u2264|\u2265|\u2229|\u222a|\u00ab|\u00bb|\u2026|\u2286|\u2287|\u228a|\u228b|\u23e8",""],["(?<!\\\\)(:?match)?((?:\\s|\\\\\\s)+)(:?data)((?:\\s|\\\\\\s)+)","d"],["def(?=\\s*\\()",""],["\\n",""],["^(\\s*)([rRuUbB]{0,2})(\"\"\"[\\s\\S]*?\"\"\")","d"],["^(\\s*)([rRuUbB]{0,2})('''[\\s\\S]*?''')","d"],["(?<![\\s\\S])#!.+$",""],["#.*$",""],["\\\\\\n",""],["\\\\",""],["(a(?:s(?:(?:sert|ync)?)|wait)|break|continue|del|e(?:l(?:if|se)|xcept)|f(?:inally|or)|global|if|lambda|nonlocal|pass|r(?:aise|eturn)|try|w(?:hile|ith)|yield(?:(?: from)?))\\b",""],["((?:Fals|Non|Tru)e)\\b",""],["(?<!\\\\):?(addpattern|c(?:ase(?:(?:s)?)|opyclosure)|data|final|lazy|match(?:(?:es)?)|operator|recursive|t(?:hen|ype)|union|where|\u03bb)\\b",""],["(^[ \\t]*)(match|case)\\b(?![ \\t]*(?:[:,;=^&|@~)\\]}]|(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield)\\b))","d"],["(def)((?:\\s|\\\\\\s)+)","d"],["(class)((?:\\s|\\\\\\s)+)","d"],["^(lazy)((?:\\s|\\\\\\s)+)(from)((?:\\s|\\\\\\s)+)","d"],["^(lazy)((?:\\s|\\\\\\s)+)(import)((?:\\s|\\\\\\s)+)","d"],["(from)((?:\\s|\\\\\\s)+)","d"],["(import)((?:\\s|\\\\\\s)+)","d"],["(r[ft]|[ft]r)(\"\"\")","id"],["(r[ft]|[ft]r)(''')","id"],["(r[ft]|[ft]r)(\")","id"],["(r[ft]|[ft]r)(')","id"],["([fFtT])(\"\"\")","d"],["([fFtT])(''')","d"],["([fFtT])(\")","d"],["([fFtT])(')","d"],["(rb|br|r)(\"\"\")","id"],["(rb|br|r)(''')","id"],["(rb|br|r)(\")","id"],["(rb|br|r)(')","id"],["([uU]?)(\"\"\")","d"],["([uU]?)(''')","d"],["([uU]?)(\")","d"],["([uU]?)(')","d"],["([bB])(\"\"\")","d"],["([bB])(''')","d"],["([bB])(\")","d"],["([bB])(')","d"],["[^\\S\\n]+",""],["0b[01_]+",""],["0o[0-7_]+",""],["0x[\\da-fA-F_]+",""],["\\d[\\d_]*(\\.\\d[\\d_]*)?((e|E)[\\d_]+)?(j|J|i|I)?",""],["(\\d(?:_?\\d)*\\.(?:\\d(?:_?\\d)*)?|(?:\\d(?:_?\\d)*)?\\.\\d(?:_?\\d)*)([eE][+-]?\\d(?:_?\\d)*)?",""],["\\d(?:_?\\d)*[eE][+-]?\\d(?:_?\\d)*j?",""],["0[oO](?:_?[0-7])+",""],["0[bB](?:_?[01])+",""],["0[xX](?:_?[a-fA-F0-9])+",""],["\\d(?:_?\\d)*",""],["!=|==|<<|>>|:=|[-~+/*%=<>&^|.]",""],["[\\]{}:(),;\\[]",""],["(in|is|and|or|not)\\b",""],["(a(?:sync for|wait)|else|for|if|lambda|yield(?:(?: from)?))\\b",""],["(?<!\\.)(__import__|a(?:bs|iter|ll|ny)|b(?:in|ool|reakpoint|yte(?:array|s))|c(?:allable|hr|lassmethod|omp(?:ile|lex))|d(?:elattr|i(?:ct|r|vmod))|e(?:numerate|val)|f(?:ilter|(?:loa|orma|rozen(?:dic|se))t)|g(?:etattr|lobals)|h(?:as(?:attr|h)|ex)|i(?:d|n(?:(?:(?:pu)?)t)|s(?:instance|subclass)|ter)|l(?:en|ist|ocals)|m(?:a(?:[px])|emoryview|in)|next|o(?:bject|ct|pen|rd)|p(?:ow|r(?:int|operty))|r(?:ange|e(?:pr|versed)|ound)|s(?:e(?:ntinel|t(?:(?:attr)?))|lice|orted|t(?:aticmethod|r)|u(?:m|per))|t(?:(?:upl|yp)e)|vars|zip)\\b",""],["(?<!\\.)(self|Ellipsis|NotImplemented|cls)\\b",""],["(?<!\\.)(A(?:(?:rithmetic|ssertion|ttribute)Error)|B(?:aseException|lockingIOError|rokenPipeError|ufferError|ytesWarning)|C(?:(?:hildProcess|onnection(?:(?:Aborted|Re(?:fused|set))?))Error)|DeprecationWarning|E(?:OFError|n(?:codingWarning|vironmentError)|xception)|F(?:ile(?:(?:Exists|NotFound)Error)|loatingPointError|utureWarning)|GeneratorExit|I(?:OError|mport(?:Error|Warning)|(?:n(?:de(?:ntation|x)|terrupted)|sADirectory)Error)|Key(?:Error|boardInterrupt)|LookupError|M(?:(?:emory|oduleNotFound)Error)|N(?:(?:ame|ot(?:ADirectory|Implemented))Error)|O(?:(?:S|verflow)Error)|P(?:e(?:ndingDeprecationWarning|rmissionError)|rocessLookupError)|R(?:e(?:cursionError|ferenceError|sourceWarning)|untime(?:Error|Warning))|S(?:top(?:(?:(?:Async)?)Iteration)|y(?:ntax(?:Error|Warning)|stemE(?:rror|xit)))|T(?:(?:ab|imeout|ype)Error)|U(?:n(?:boundLocalError|icode(?:DecodeError|E(?:(?:(?:ncodeE)?)rror)|TranslateError|Warning))|serWarning)|V(?:(?:MS|alue)Error)|W(?:arning|indowsError)|ZeroDivisionError)\\b",""],["(E(?:llipsis|xpected)|TYPE_CHECKING|_(?:_(?:(?:annotations|build_class|debug|file|import|loader|name|package|spec)__)|namedtuple_of)|a(?:bs|ddpattern|iter|ll(?:(?:_equal)?)|n(?:d_then(?:(?:_await)?)|ext|y)|s(?:cii|ync_map))|b(?:in|ool|reakpoint|yte(?:array|s))|c(?:a(?:ll(?:(?:able)?)|rtesian_product)|hr|lassmethod|o(?:llectby|mp(?:ile|lex)|ns(?:t|ume)|unt)|ycle)|d(?:e(?:lattr|rive_data_methods)|i(?:ct|r|vmod)|ropwhile)|e(?:numerate|val|x(?:ec|it))|f(?:ilter|l(?:atten|ip|oat)|map|(?:orma|rozen(?:dic|se))t)|g(?:etattr|lobals|roupsof)|h(?:as(?:attr|h)|e(?:lp|x))|i(?:d(?:(?:ent)?)|n(?:(?:(?:pu)?)t)|s(?:instance|subclass)|ter(?:(?:ate)?))|l(?:en|i(?:(?:ft_apar|[fs])t)|ocals)|m(?:a(?:kedata|preduce|[px])|emo(?:ize|ryview)|in|ulti(?:_enumerate|set))|next|o(?:bject|ct|pen|rd|verride)|p(?:ow|r(?:int|o(?:cess_map|perty))|y_(?:b(?:reakpoint|ytes)|chr|dict|enumerate|filter|hex|in(?:(?:(?:pu)?)t)|m(?:a(?:[px])|in)|o(?:bject|ct|pen)|print|r(?:a(?:nge|w_input)|e(?:pr|versed))|s(?:(?:t|upe)r)|xrange|zip))|quit|r(?:ange|e(?:cursive_generator|duce|iterable|load|pr|ve(?:al_(?:locals|type)|rsed))|ound)|s(?:afe_call|can|et(?:(?:attr)?)|lice|orted|t(?:a(?:rmap|ticmethod)|r)|u(?:m|per))|t(?:akewhile|ee|hread_map|(?:upl|yp)e)|unfold|vars|windowsof|zip(?:(?:_longest)?))\\b",""],["(A(?:(?:rithmetic|ssertion|ttribute)Error)|B(?:aseException(?:(?:Group)?)|lockingIOError|rokenPipeError|ufferError|ytesWarning)|C(?:hildProcessError|o(?:conutWarning|nnection(?:(?:(?:Aborted|Re(?:fused|set))?)Error)))|DeprecationWarning|E(?:OFError|n(?:codingWarning|vironmentError)|xception(?:(?:Group)?))|F(?:ile(?:(?:Exists|NotFound)Error)|loatingPointError|utureWarning)|GeneratorExit|I(?:OError|mport(?:Error|Warning)|(?:n(?:de(?:ntation|x)|terrupted)|sADirectory)Error)|Key(?:Error|boardInterrupt)|LookupError|M(?:(?:atch|emory|oduleNotFound)Error)|N(?:ameError|ot(?:ADirectoryError|Implemented(?:(?:Error)?)))|O(?:(?:S|verflow)Error)|P(?:e(?:ndingDeprecationWarning|rmissionError)|(?:rocessLookup|ythonFinalization)Error)|R(?:e(?:cursionError|ferenceError|sourceWarning)|untime(?:Error|Warning))|S(?:top(?:(?:(?:Async)?)Iteration)|y(?:ntax(?:Error|Warning)|stemE(?:rror|xit)))|T(?:(?:ab|imeout|ype)Error)|U(?:n(?:boundLocalError|icode(?:DecodeError|E(?:(?:(?:ncodeE)?)rror)|TranslateError|Warning))|serWarning)|ValueError|W(?:arning|indowsError)|ZeroDivisionError)\\b",""],["(__(?:(?:a(?:bs|dd|e(?:nter|xit)|iter|n(?:d|ext)|wait)|b(?:ool|ytes)|c(?:all|o(?:mplex|ntains))|d(?:el(?:(?:attr|ete|item)?)|i(?:r|vmod))|e(?:nter|q|xit)|f(?:lo(?:at|ordiv)|ormat)|g(?:et(?:(?:attr(?:(?:ibute)?)|item)?)|[et])|hash|i(?:a(?:(?:[dn])d)|floordiv|lshift|m(?:atmul|od|ul)|n(?:dex|it|stancecheck|(?:(?:ver)?)t)|or|pow|rshift|sub|t(?:er|ruediv)|xor)|l(?:en(?:(?:gth_hint)?)|shift|[et])|m(?:atmul|issing|od|ul)|ne(?:(?:xt|[gw])?)|or|p(?:o(?:[sw])|repare)|r(?:a(?:(?:[dn])d)|divmod|e(?:pr|versed)|floordiv|lshift|m(?:atmul|od|ul)|o(?:r|und)|pow|rshift|s(?:hift|ub)|truediv|xor)|s(?:et(?:(?:attr|item)?)|tr|ub(?:(?:classcheck)?))|truediv|xor)__))\\b",""],["(__(?:(?:fmap|iter_getitem)__))\\b",""],["(__(?:(?:annotations|bases|c(?:l(?:ass|osure)|ode)|d(?:efaults|ict|oc)|f(?:ile|unc)|globals|kwdefaults|m(?:odule|ro)|name|objclass|qualname|s(?:elf|lots)|weakref)__))\\b",""],["@[\\p{ID_Start}_][\\p{ID_Continue}]*",""],["@",""],["[\\p{ID_Start}_][\\p{ID_Continue}]*",""],["\\{\\{",""],["\\}\\}",""],["\"\"\"",""],["\\}",""],["\\{",""],["[^\\\\'\"{}\\n]+",""],["['\"\\\\]",""],["'''",""],["\"",""],["\\\\\\\\|\\\\\"|\\\\\\n",""],["'",""],["\\\\\\\\|\\\\'|\\\\\\n",""],["\\\\(N\\{.*?\\}|u[a-fA-F0-9]{4}|U[a-fA-F0-9]{8})",""],["\\\\([\\\\abfnrtv\"']|\\n|x[a-fA-F0-9]{2}|[0-7]{1,3})",""],["%(\\(\\w+\\))?[-#0 +]*([0-9]+|[*])?(\\.([0-9]+|[*]))?[hlL]?[E-GXc-giorsaux%]",""],["\\{((\\w+)((\\.\\w+)|(\\[[^\\]]+\\]))*)?(![sra])?(:(.?[<>=\\^])?[-+ ]?#?0?(\\d+)?,?(\\.\\d+)?[E-GXb-gnosx%]?)?\\}",""],["[^\\\\'\"%{\\n]+",""],["%|(\\{{1,2})",""],["[{(\\[]",""],["(=\\s*)?(![sraf])?\\}",""],["(=\\s*)?(![sraf])?:",""],["\\s+",""],["[\\])}]",""],["(\\s+)([^\\n_]*)(_\\b)","d"],["",""],["(\\s+)(as)(\\s+)","d"],["\\.",""],["(\\s*)(,)(\\s*)","d"],["(\\s+)(import)\\b","d"],["None\\b",""]],"states":{"root":[[0,"o",null],[1,"o",null],[2,["k","","k",""],["classname"]],[3,"k",null],[4,"w",null],[5,["w","sa","sd"],null],[6,["w","sa","sd"],null],[7,"ch",null],[8,"c1",null],[9,"",null],[10,"",null],[11,"k",null],[12,"kc",null],[13,"k",null],[14,["","k"],["soft-keywords-inner"]],[15,["k","w"],["funcname"]],[16,["k","w"],["classname"]],[17,["kn","w","kn","w"],["fromimport"]],[18,["kn","w","kn","w"],["import"]],[19,["kn","w"],["fromimport"]],[20,["kn","w"],["import"]],[21,["sa","s2"],["_tmp_0"]],[22,["sa","s1"],["_tmp_1"]],[23,["sa","s2"],["_tmp_2"]],[24,["sa","s1"],["_tmp_3"]],[25,["sa","s2"],["_tmp_4"]],[26,["sa","s1"],["_tmp_5"]],[27,["sa","s2"],["_tmp_6"]],[28,["sa","s1"],["_tmp_7"]],[29,["sa","s2"],["tdqs"]],[30,["sa","s1"],["tsqs"]],[31,["sa","s2"],["dqs"]],[32,["sa","s1"],["sqs"]],[33,["sa","s2"],["_tmp_8"]],[34,["sa","s1"],["_tmp_9"]],[35,["sa","s2"],["_tmp_10"]],[36,["sa","s1"],["_tmp_11"]],[37,["sa","s2"],["_tmp_12"]],[38,["sa","s1"],["_tmp_13"]],[39,["sa","s2"],["_tmp_14"]],[40,["sa","s1"],["_tmp_15"]],[41,"",null],[42,"mi",null],[43,"mi",null],[44,"mi",null],[45,"mi",null],[46,"mf",null],[47,"mf",null],[48,"mo",null],[49,"mb",null],[50,"mh",null],[51,"mi",null],[52,"o",null],[53,"p",null],[54,"ow",null],[55,"k",null],[12,"kc",null],[56,"nb",null],[57,"bp",null],[58,"ne",null],[59,"nb",null],[60,"ne",null],[61,"fm",null],[62,"fm",null],[63,"vm",null],[64,"nd",null],[65,"o",null],[66,"n",null]],"keywords":[[11,"k",null],[12,"kc",null],[13,"k",null]],"soft-keywords":[[14,["","k"],["soft-keywords-inner"]]],"expr":[[21,["sa","s2"],["_tmp_0"]],[22,["sa","s1"],["_tmp_1"]],[23,["sa","s2"],["_tmp_2"]],[24,["sa","s1"],["_tmp_3"]],[25,["sa","s2"],["_tmp_4"]],[26,["sa","s1"],["_tmp_5"]],[27,["sa","s2"],["_tmp_6"]],[28,["sa","s1"],["_tmp_7"]],[29,["sa","s2"],["tdqs"]],[30,["sa","s1"],["tsqs"]],[31,["sa","s2"],["dqs"]],[32,["sa","s1"],["sqs"]],[33,["sa","s2"],["_tmp_8"]],[34,["sa","s1"],["_tmp_9"]],[35,["sa","s2"],["_tmp_10"]],[36,["sa","s1"],["_tmp_11"]],[37,["sa","s2"],["_tmp_12"]],[38,["sa","s1"],["_tmp_13"]],[39,["sa","s2"],["_tmp_14"]],[40,["sa","s1"],["_tmp_15"]],[41,"",null],[42,"mi",null],[43,"mi",null],[44,"mi",null],[45,"mi",null],[46,"mf",null],[47,"mf",null],[48,"mo",null],[49,"mb",null],[50,"mh",null],[51,"mi",null],[52,"o",null],[53,"p",null],[54,"ow",null],[55,"k",null],[12,"kc",null],[56,"nb",null],[57,"bp",null],[58,"ne",null],[59,"nb",null],[60,"ne",null],[61,"fm",null],[62,"fm",null],[63,"vm",null],[64,"nd",null],[65,"o",null],[66,"n",null]],"rfstringescape":[[67,"se",null],[68,"se",null]],"tdqf":[[69,"s2",-1],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s2",null],[73,"s2",null],[4,"s2",null]],"fstrings-double":[[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s2",null],[73,"s2",null]],"_tmp_0":[[67,"se",null],[68,"se",null],[69,"s2",-1],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s2",null],[73,"s2",null],[4,"s2",null]],"tsqf":[[74,"s1",-1],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s1",null],[73,"s1",null],[4,"s1",null]],"fstrings-single":[[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s1",null],[73,"s1",null]],"_tmp_1":[[67,"se",null],[68,"se",null],[74,"s1",-1],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s1",null],[73,"s1",null],[4,"s1",null]],"dqf":[[75,"s2",-1],[76,"se",null],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s2",null],[73,"s2",null]],"_tmp_2":[[67,"se",null],[68,"se",null],[75,"s2",-1],[76,"se",null],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s2",null],[73,"s2",null]],"sqf":[[77,"s1",-1],[78,"se",null],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s1",null],[73,"s1",null]],"_tmp_3":[[67,"se",null],[68,"se",null],[77,"s1",-1],[78,"se",null],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s1",null],[73,"s1",null]],"fstringescape":[[67,"se",null],[68,"se",null],[79,"se",null],[80,"se",null]],"stringescape":[[79,"se",null],[80,"se",null]],"bytesescape":[[80,"se",null]],"_tmp_4":[[67,"se",null],[68,"se",null],[79,"se",null],[80,"se",null],[69,"s2",-1],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s2",null],[73,"s2",null],[4,"s2",null]],"_tmp_5":[[67,"se",null],[68,"se",null],[79,"se",null],[80,"se",null],[74,"s1",-1],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s1",null],[73,"s1",null],[4,"s1",null]],"_tmp_6":[[67,"se",null],[68,"se",null],[79,"se",null],[80,"se",null],[75,"s2",-1],[76,"se",null],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s2",null],[73,"s2",null]],"_tmp_7":[[67,"se",null],[68,"se",null],[79,"se",null],[80,"se",null],[77,"s1",-1],[78,"se",null],[70,"si",null],[71,"si",["expr-inside-fstring"]],[72,"s1",null],[73,"s1",null]],"tdqs":[[69,"s2",-1],[81,"si",null],[82,"si",null],[83,"s2",null],[73,"s2",null],[84,"s2",null],[4,"s2",null]],"strings-double":[[81,"si",null],[82,"si",null],[83,"s2",null],[73,"s2",null],[84,"s2",null]],"_tmp_8":[[79,"se",null],[80,"se",null],[69,"s2",-1],[81,"si",null],[82,"si",null],[83,"s2",null],[73,"s2",null],[84,"s2",null],[4,"s2",null]],"tsqs":[[74,"s1",-1],[81,"si",null],[82,"si",null],[83,"s1",null],[73,"s1",null],[84,"s1",null],[4,"s1",null]],"strings-single":[[81,"si",null],[82,"si",null],[83,"s1",null],[73,"s1",null],[84,"s1",null]],"_tmp_9":[[79,"se",null],[80,"se",null],[74,"s1",-1],[81,"si",null],[82,"si",null],[83,"s1",null],[73,"s1",null],[84,"s1",null],[4,"s1",null]],"dqs":[[75,"s2",-1],[76,"se",null],[81,"si",null],[82,"si",null],[83,"s2",null],[73,"s2",null],[84,"s2",null]],"_tmp_10":[[79,"se",null],[80,"se",null],[75,"s2",-1],[76,"se",null],[81,"si",null],[82,"si",null],[83,"s2",null],[73,"s2",null],[84,"s2",null]],"sqs":[[77,"s1",-1],[78,"se",null],[81,"si",null],[82,"si",null],[83,"s1",null],[73,"s1",null],[84,"s1",null]],"_tmp_11":[[79,"se",null],[80,"se",null],[77,"s1",-1],[78,"se",null],[81,"si",null],[82,"si",null],[83,"s1",null],[73,"s1",null],[84,"s1",null]],"_tmp_12":[[80,"se",null],[69,"s2",-1],[81,"si",null],[82,"si",null],[83,"s2",null],[73,"s2",null],[84,"s2",null],[4,"s2",null]],"_tmp_13":[[80,"se",null],[74,"s1",-1],[81,"si",null],[82,"si",null],[83,"s1",null],[73,"s1",null],[84,"s1",null],[4,"s1",null]],"_tmp_14":[[80,"se",null],[75,"s2",-1],[76,"se",null],[81,"si",null],[82,"si",null],[83,"s2",null],[73,"s2",null],[84,"s2",null]],"_tmp_15":[[80,"se",null],[77,"s1",-1],[78,"se",null],[81,"si",null],[82,"si",null],[83,"s1",null],[73,"s1",null],[84,"s1",null]],"numbers":[[42,"mi",null],[43,"mi",null],[44,"mi",null],[45,"mi",null],[46,"mf",null],[47,"mf",null],[48,"mo",null],[49,"mb",null],[50,"mh",null],[51,"mi",null]],"expr-keywords":[[55,"k",null],[12,"kc",null]],"builtins":[[56,"nb",null],[57,"bp",null],[58,"ne",null],[59,"nb",null],[60,"ne",null]],"magicfuncs":[[61,"fm",null],[62,"fm",null]],"magicvars":[[63,"vm",null]],"name":[[64,"nd",null],[65,"o",null],[66,"n",null]],"expr-inside-fstring":[[85,"p",["expr-inside-fstring-inner"]],[86,"si",-1],[87,"si",-1],[88,"w",null],[21,["sa","s2"],["_tmp_0"]],[22,["sa","s1"],["_tmp_1"]],[23,["sa","s2"],["_tmp_2"]],[24,["sa","s1"],["_tmp_3"]],[25,["sa","s2"],["_tmp_4"]],[26,["sa","s1"],["_tmp_5"]],[27,["sa","s2"],["_tmp_6"]],[28,["sa","s1"],["_tmp_7"]],[29,["sa","s2"],["tdqs"]],[30,["sa","s1"],["tsqs"]],[31,["sa","s2"],["dqs"]],[32,["sa","s1"],["sqs"]],[33,["sa","s2"],["_tmp_8"]],[34,["sa","s1"],["_tmp_9"]],[35,["sa","s2"],["_tmp_10"]],[36,["sa","s1"],["_tmp_11"]],[37,["sa","s2"],["_tmp_12"]],[38,["sa","s1"],["_tmp_13"]],[39,["sa","s2"],["_tmp_14"]],[40,["sa","s1"],["_tmp_15"]],[41,"",null],[42,"mi",null],[43,"mi",null],[44,"mi",null],[45,"mi",null],[46,"mf",null],[47,"mf",null],[48,"mo",null],[49,"mb",null],[50,"mh",null],[51,"mi",null],[52,"o",null],[53,"p",null],[54,"ow",null],[55,"k",null],[12,"kc",null],[56,"nb",null],[57,"bp",null],[58,"ne",null],[59,"nb",null],[60,"ne",null],[61,"fm",null],[62,"fm",null],[63,"vm",null],[64,"nd",null],[65,"o",null],[66,"n",null]],"expr-inside-fstring-inner":[[85,"p",["expr-inside-fstring-inner"]],[89,"p",-1],[88,"w",null],[21,["sa","s2"],["_tmp_0"]],[22,["sa","s1"],["_tmp_1"]],[23,["sa","s2"],["_tmp_2"]],[24,["sa","s1"],["_tmp_3"]],[25,["sa","s2"],["_tmp_4"]],[26,["sa","s1"],["_tmp_5"]],[27,["sa","s2"],["_tmp_6"]],[28,["sa","s1"],["_tmp_7"]],[29,["sa","s2"],["tdqs"]],[30,["sa","s1"],["tsqs"]],[31,["sa","s2"],["dqs"]],[32,["sa","s1"],["sqs"]],[33,["sa","s2"],["_tmp_8"]],[34,["sa","s1"],["_tmp_9"]],[35,["sa","s2"],["_tmp_10"]],[36,["sa","s1"],["_tmp_11"]],[37,["sa","s2"],["_tmp_12"]],[38,["sa","s1"],["_tmp_13"]],[39,["sa","s2"],["_tmp_14"]],[40,["sa","s1"],["_tmp_15"]],[41,"",null],[42,"mi",null],[43,"mi",null],[44,"mi",null],[45,"mi",null],[46,"mf",null],[47,"mf",null],[48,"mo",null],[49,"mb",null],[50,"mh",null],[51,"mi",null],[52,"o",null],[53,"p",null],[54,"ow",null],[55,"k",null],[12,"kc",null],[56,"nb",null],[57,"bp",null],[58,"ne",null],[59,"nb",null],[60,"ne",null],[61,"fm",null],[62,"fm",null],[63,"vm",null],[64,"nd",null],[65,"o",null],[66,"n",null]],"soft-keywords-inner":[[90,["w",{"using":"root"},"k"],null],[91,null,-1]],"funcname":[[61,"fm",null],[62,"fm",null],[66,"nf",-1],[91,null,-1]],"classname":[[66,"nc",-1]],"import":[[92,["w","k","w"],null],[93,"nn",null],[66,"nn",null],[94,["w","o","w"],null],[91,null,-1]],"fromimport":[[95,["w","kn"],-1],[93,"nn",null],[96,"kc",-1],[66,"nn",null],[91,null,-1]]}}</script>
+<script src="scripts/highlight.js"></script>
 <script src="scripts/site.js"></script>
 </body>
 </html>
