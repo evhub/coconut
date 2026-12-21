@@ -81,6 +81,12 @@ class Box[T]:
     #  which also tests that type parameters in string annotations are renamed on targets below 3.12)
     def __fmap__[U](self, func: T -> U) -> "Box[U]" = Box(func(self.item))
 
+# (__fmap__'s parameter can have any name, since fmap passes the function positionally)
+class NamedParamBox[T]:
+    def __init__(self, item: T) -> None:
+        self.item = item
+    def __fmap__[U](self, f: T -> U) -> "NamedParamBox[U]" = NamedParamBox(f(self.item))
+
 class OverrideBase:
     def meth(self) -> int = 1
 
@@ -557,6 +563,10 @@ def fmap_typing_test() -> bool:
         box_of_float: Box[float] = fmap(float, Box(1))
         assert_type(box_of_str, Box[str])
         assert_type(box_of_float, Box[float])
+        assert_type(fmap(show, NamedParamBox(1)), NamedParamBox[str])
+        assert_type(fmap(x -> str(x), NamedParamBox(1)), NamedParamBox[str])
+        named_param_box_of_str: NamedParamBox[str] = fmap(str, NamedParamBox(1))
+        assert_type(named_param_box_of_str, NamedParamBox[str])
         def int_agen() -> AsyncIterator[int]:
             raise NotImplementedError
         assert_type(fmap(show, int_agen()), AsyncIterator[str])
@@ -578,6 +588,7 @@ def fmap_typing_test() -> bool:
     assert fmap(show, Box(1)).item == "1"
     str_box: Box[str] = fmap(str, Box(1))
     assert str_box.item == "1"
+    assert fmap(show, NamedParamBox(1)).item == "1"
     return True
 
 

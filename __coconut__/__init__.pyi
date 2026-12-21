@@ -2720,7 +2720,7 @@ _coconut_frozendict = frozendict
 
 class _coconut_SupportsFmap(_t.Protocol[_Tfunc_contra, _Tco]):
     """Anything with an __fmap__ method."""
-    def __fmap__(self, func: _Tfunc_contra) -> _Tco: ...
+    def __fmap__(self, func: _Tfunc_contra, /) -> _Tco: ...
 
 _Tdata = _t.TypeVar("_Tdata", bound=_coconut_SupportsData)
 
