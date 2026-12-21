@@ -87,6 +87,44 @@ class NamedParamBox[T]:
         self.item = item
     def __fmap__[U](self, f: T -> U) -> "NamedParamBox[U]" = NamedParamBox(f(self.item))
 
+# the methods in the with: block of a generic union, whose types refer to its type parameters
+union Opt[T]:
+    data Som(value: T)
+    data Non()
+    with:
+        # (nothing else in this method's type refers to T, and it comes first, which is what Pyright needs self's type for)
+        def unwrap(self) -> T:
+            match self:
+                case Som(value):
+                    return value
+                case Non():
+                    raise ValueError("Non")
+        def then[U](self, func: T -> Opt[U]) -> Opt[U]:
+            match self:
+                case Som(value):
+                    return func(value)
+                case Non():
+                    return Non()
+        def also_unwrap(self: Opt[T]) -> T = self.unwrap()
+class InClass:
+    union Res[T]:
+        data Good(value: T)
+        union Bad:
+            data Err(msg: str)
+            data NoRes()
+        with:
+            def or_raise(self) -> T:
+                match self:
+                    case InClass.Good(value):
+                        return value
+                    case InClass.Err(msg):
+                        raise ValueError(msg)
+                    case InClass.NoRes():
+                        raise ValueError("NoRes")
+def some_opt(x: int) -> Opt[int] = Som(x)
+def some_res(x: int) -> InClass.Res[int] = InClass.Good(x)
+def unwrap_opt[T](opt: Opt[T]) -> T = opt.unwrap()
+
 class OverrideBase:
     def meth(self) -> int = 1
 
@@ -592,6 +630,23 @@ def fmap_typing_test() -> bool:
     return True
 
 
+def union_typing_test() -> bool:
+    """The methods in the with: blocks of generic unions."""
+    if TYPE_CHECKING:
+        assert_type(some_opt(1).unwrap(), int)
+        assert_type(some_opt(1).also_unwrap(), int)
+        assert_type(some_opt(1).then(x -> some_opt(x)), Opt[int])
+        assert_type(some_opt(1).then(x -> Som(str(x))).unwrap(), str)
+        assert_type(Som("a").unwrap(), str)
+        assert_type(unwrap_opt(some_opt(1)), int)
+        assert_type(some_res(1).or_raise(), int)
+    assert some_opt(1).unwrap() == 1 == some_opt(1).also_unwrap()
+    assert some_opt(1).then(x -> Som(str(x))).unwrap() == "1"
+    assert unwrap_opt(some_opt(1)) == 1
+    assert some_res(1).or_raise() == 1
+    return True
+
+
 def expected_typing_test() -> bool:
     """Expected and safe_call."""
     good = Expected(1)
@@ -1093,6 +1148,7 @@ def builtins_typing_test() -> bool:
     assert iterator_builtins_typing_test() is True
     assert parallel_builtins_typing_test() is True
     assert fmap_typing_test() is True
+    assert union_typing_test() is True
     assert expected_typing_test() is True
     assert function_builtins_typing_test() is True
     assert syntax_typing_test() is True

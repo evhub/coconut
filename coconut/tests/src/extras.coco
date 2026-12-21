@@ -3574,6 +3574,14 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "        def _coconut_case_def_exhaustiveness_check_0_0(\n            self,  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n\n            n  # type: int\n" in universal_case_def_method_out, universal_case_def_method_out
     assert "    def g(\n        self  # type: E  # pyright: ignore[reportGeneralTypeIssues]\n        ):\n" in universal_case_def_method_out, universal_case_def_method_out
     setup(line_numbers=False, target="3.12")
+    # (and in a generic union, as the Union of its variants, including those of the unions in it, since going through the
+    #  union's name keeps Pyright from solving the type parameters that a method returns)
+    generic_methods_out = parse("union E[T]:\n    data A(x: T)\n    union B:\n        data C(x)\n        data D(x)\n        with:\n            def f(self) -> T = self.x\n    with:\n        def g(self) -> T = self.x\n        def h(self: E[T]) -> T = self.x\n", "lenient")
+    assert "    def f(self: _coconut.typing.Union[C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
+    assert "    def g(self: _coconut.typing.Union[A[T], C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
+    assert "    def h(self: _coconut.typing.Union[A[T], C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
+    # (as qualified by the class that the union is in, if it's in one)
+    assert "        def f(self: C.E):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("class C:\n    union E:\n        data A()\n        with:\n            def f(self) = 1\n", "lenient")
     assert "    def h[T](self: E, x: T) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A(x)\n    with:\n        def h[T](self, x: T) -> T = x\n", "lenient")
     setup(line_numbers=False, target="3.8")
     assert 'namedtuple("A", ()), _coconut.union_variant):' in parse("union E from object:\n    data A()\n", "lenient")
