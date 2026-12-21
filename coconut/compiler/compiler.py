@@ -2651,27 +2651,32 @@ class Compiler(Grammar, CompilerSettings):
                 names.update(self.type_expr_name_regex.findall(text))
         return names
 
-    def get_import_name_locs(self, original, name):
-        """Get the locations of name in the import statements that import something as it."""
+    def get_import_name_locs(self, original, name, include_escaped=True):
+        """Get the locations of name in the import statements that import something as it, including, if include_escaped,
+        where it's escaped, as in 'import \\len' (whose location is that of the backslash)."""
         info = self.name_info.get(name)
         import_locs = set()
         if info is None:
             return import_locs
         for imp_loc in info["imported"]:
             stmt_end = import_stmt_end(original, imp_loc)
-            # (the location of an escaped name, as in 'import \len', is that of its backslash)
-            for name_match in re.finditer(r"(?<![\w.\\])\\?" + re.escape(name) + r"(?!\w)", original[imp_loc:stmt_end], re.U):
-                import_locs.add(imp_loc + name_match.start())
+            for name_match in re.finditer(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", original[imp_loc:stmt_end], re.U):
+                name_loc = imp_loc + name_match.start()
+                if original[name_loc - 1] != "\\":
+                    import_locs.add(name_loc)
+                elif include_escaped:
+                    import_locs.add(name_loc - 1)
         return import_locs
 
     def is_reassigned_import(self, original, name):
-        """Whether name, which is imported, is also assigned to by something other than an import."""
+        """Whether name, which is imported, is also assigned to by something other than an import (or by one that escapes it,
+        since whether --strict should also suggest type syntax for the forms of typing imported that way is undecided)."""
         info = self.name_info.get(name)
         if info is None:
             return False
         # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, but those are
         #  places they're referenced, unlike real assignments)
-        return bool(info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name))
+        return bool(info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name, include_escaped=False))
 
     def remember_module_names(self, original):
         """Remember the module-level names that the input that was just compiled defines, for when the interpreter's later
