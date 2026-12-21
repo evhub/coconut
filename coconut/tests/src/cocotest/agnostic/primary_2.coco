@@ -39,6 +39,53 @@ class SubclassWithNewargs(StarFields):
 data CustomReduce(x):
     def __reduce__(self) = (CustomReduce, (self.x * 10,))
 
+# what each kind of class pattern does with each kind of class (the classes get passed in, since type checkers rightly reject
+#  too many positional sub-patterns)
+class TwoMatchArgs:
+    __match_args__ = ("x", "y")
+    def __init__(self, x, y) -> None:
+        self.x, self.y = x, y
+class NoMatchArgs:
+    x = 1
+class IntSubclass(int):
+    pass
+data TwoDefaults(a, b=2, c=3)
+data OneThenStar(a, *rest)
+case def by_class_pattern:
+    case("one", x, cls) = a where:
+        match cls(a) in x:
+            pass
+        else:
+            a = "no match"
+    case("two", x, cls) = (a, b) where:
+        match cls(a, b) in x:
+            pass
+        else:
+            a = b = "no match"
+    case("star", x, cls) = (a, rest) where:
+        match cls(a, *rest) in x:
+            pass
+        else:
+            a = rest = "no match"
+    case("rest", x, cls) = (a, rest) where:
+        match cls(a, **rest) in x:
+            pass
+        else:
+            a = rest = "no match"
+    case("none", x, cls):
+        match cls() in x:
+            return True
+        return False
+
+# each case of a case def sees all the arguments, whatever the cases before it do with them
+case def args_and_kwargs:
+    case(0, n) = ("0", n)
+    case(m, 0, k=1) = ("m0", m, k)
+    case(m, n, **kw if kw.setdefault("z", 1) and m == 3) = ("kw", m, n, kw)
+    case(n, m if n == 4) = ("swapped", n, m)
+    case(a, b, *rest) = ("rest", a, b, rest)
+    case(a, **kw) = ("last", a, kw)
+
 # a name used more than once in a pattern has to be equal each time, including inside class and data patterns
 class RepFoo:
     __match_args__ = ("x",)
@@ -1071,6 +1118,48 @@ def primary_test_2_part_4() -> bool:
             assert uac_x == 2
         case _:
             assert False
+
+    # class patterns for classes, data types, and tuples of them
+    two_match_args = TwoMatchArgs(1, 2)
+    assert by_class_pattern("one", two_match_args, TwoMatchArgs) == 1
+    assert by_class_pattern("two", two_match_args, TwoMatchArgs) == (1, 2)
+    assert by_class_pattern("star", two_match_args, TwoMatchArgs) == (1, (2,))
+    assert by_class_pattern("rest", two_match_args, TwoMatchArgs) == (1, {"y": 2})
+    assert by_class_pattern("none", two_match_args, TwoMatchArgs) is True
+    assert by_class_pattern("two", 1, TwoMatchArgs) == ("no match", "no match")
+    del two_match_args.y
+    assert by_class_pattern("two", two_match_args, TwoMatchArgs) == ("no match", "no match")
+    assert_raises(-> by_class_pattern("one", NoMatchArgs(), NoMatchArgs), TypeError, err_has="too many positional args in class match (pattern requires 1; 'cls' only supports 0)")
+    assert by_class_pattern("none", NoMatchArgs(), NoMatchArgs) is True
+    assert by_class_pattern("one", IntSubclass(5), IntSubclass) == 5
+    assert by_class_pattern("star", IntSubclass(5), IntSubclass) == (5, ())
+    assert_raises(-> by_class_pattern("two", IntSubclass(5), IntSubclass), TypeError, err_has="too many positional args in class match (pattern requires 2; 'cls' only supports 1)")
+    assert by_class_pattern("one", TwoDefaults(1), TwoDefaults) == 1
+    assert by_class_pattern("one", TwoDefaults(1, 5), TwoDefaults) == "no match"
+    assert by_class_pattern("two", TwoDefaults(1, 5), TwoDefaults) == (1, 5)
+    assert by_class_pattern("two", TwoDefaults(1, 5, 6), TwoDefaults) == ("no match", "no match")
+    assert by_class_pattern("star", TwoDefaults(1, 5, 6), TwoDefaults) == (1, (5, 6))
+    assert by_class_pattern("rest", TwoDefaults(1, 5, 6), TwoDefaults) == (1, {"b": 5, "c": 6})
+    assert by_class_pattern("none", TwoDefaults(1), TwoDefaults) is False
+    assert by_class_pattern("one", OneThenStar(1), OneThenStar) == 1
+    assert by_class_pattern("one", OneThenStar(1, 2), OneThenStar) == "no match"
+    assert by_class_pattern("star", OneThenStar(1, 2), OneThenStar) == (1, (2,))
+    data_types = (TwoDefaults, OneThenStar)
+    assert by_class_pattern("star", TwoDefaults(1), data_types) == (1, (2, 3))
+    assert by_class_pattern("star", OneThenStar(1), data_types) == (1, ())
+    assert by_class_pattern("star", (1, 2), data_types) == ("no match", "no match")
+
+    # positional and keyword arguments in the cases of a case def
+    assert args_and_kwargs(0, 1) == ("0", 1) == args_and_kwargs(0, n=1)
+    assert args_and_kwargs(1, 0) == ("m0", 1, 1) == args_and_kwargs(1, 0, k=1)
+    assert args_and_kwargs(1, 0, 7) == ("m0", 1, 7) == args_and_kwargs(1, 0, k=7)
+    assert args_and_kwargs(3, 4) == ("kw", 3, 4, {"z": 1}) == args_and_kwargs(n=4, m=3)
+    assert args_and_kwargs(4, 5) == ("swapped", 4, 5) == args_and_kwargs(m=5, n=4)
+    assert args_and_kwargs(5, 6) == ("rest", 5, 6, ()) == args_and_kwargs(5, b=6)
+    assert args_and_kwargs(5, 6, 7, 8) == ("rest", 5, 6, (7, 8))
+    assert args_and_kwargs(5, c=1, d=2) == ("last", 5, {"c": 1, "d": 2})
+    assert_raises(-> args_and_kwargs(5, a=1), MatchError)
+    assert_raises(-> args_and_kwargs(), MatchError)
 
     # informative assert messages
     def assert_msg_of(f):

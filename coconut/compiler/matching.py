@@ -42,7 +42,6 @@ from coconut.constants import (
     closeindent,
     function_match_error_var,
     match_set_name_var,
-    is_data_var,
     data_defaults_var,
     default_matcher_style,
     self_match_types,
@@ -65,7 +64,6 @@ from coconut.compiler.util import (
     paren_join,
     handle_indentation,
     add_int_and_strs,
-    ordered,
     tuple_str_of,
     getline,
     lazy_compile_regex,
@@ -287,11 +285,12 @@ dotted_name_regex = lazy_regex(r"[^\W\d]\w*(\.[^\W\d]\w*)*\Z", re.U)
 class CaseFact(object):
     """Something about what a case of a match (or of a case def) is matched against that the case checks before anything
     else (and so before any of its own code that could change it): key identifies it across cases, def_expr computes it
-    (before the case, which it can then be shared with later cases through), use_fmt is the check of the case in terms of
-    it (as {fact}), inline_expr is that check without it (or None if checking it before the case isn't worth it when no
-    other case shares it, since checking it again in the case is slow), implies is the key of a fact that this one
-    implies, if the case checks that just before, stable is whether it can't change between cases (see
-    Matcher.may_change_facts), and unknown is what it's shared as if it can't be computed, which use_fmt never accepts."""
+    (before the case, which it can then be shared with later cases through), use_fmt is the check of the case (or
+    something that it implies) in terms of it (as {fact}), inline_expr is that check without it (or None if checking it
+    before the case isn't worth it when no other case shares it, since checking it again in the case is slow), implies
+    is the key of a fact that this one implies, if the case checks that just before, stable is whether it can't change
+    between cases (see Matcher.may_change_facts), and unknown is what it's shared as if it can't be computed, which
+    use_fmt never accepts."""
     __slots__ = ("key", "def_expr", "use_fmt", "inline_expr", "implies", "stable", "unknown")
 
     def __init__(self, key, def_expr, use_fmt="{fact}", inline_expr=True, implies=None, stable=False, unknown="False"):
@@ -312,11 +311,11 @@ def case_prefilters(matchers, get_fact_var, only_shared=False):
     facts are only defined if not TYPE_CHECKING, and the condition is only checked if not TYPE_CHECKING, as in
     'if TYPE_CHECKING or <condition>:'), so moving checks into them doesn't stop type checkers from narrowing anything.
 
-    Since a case that matches still checks everything itself, only what's worth checking first is: the first case, and
-    the first case that checks a fact, check it themselves, which only makes it worth sharing with any other cases if
-    there are at least two of them, and only checks of what's being matched (rather than of how many arguments a
-    function got, which are only there to make it safe to check its arguments) are worth checking first, if they're
-    shared, or if only_shared is false, which it should be when what a case does before its checks is slow."""
+    Since a case that matches still checks everything itself, only what's worth checking first is used: a fact is only
+    shared if at least three cases check it (and, if only_shared, the first of them just checks it itself), and only
+    checks of what's being matched (rather than of how many arguments a function got, which are only there to make it
+    safe to check its arguments) are worth checking first, if they're shared, or if only_shared is false, which it
+    should be when what a case does before its checks is slow."""
     # facts that aren't stable can only be shared between cases from one case that may change them to the next, and
     #  a fact can only be computed once what a case checks before it holds (as the argument of a function that it's
     #  about only exists once the function's arguments have been checked), so it's shared as unknown otherwise, and only
@@ -339,17 +338,17 @@ def case_prefilters(matchers, get_fact_var, only_shared=False):
         if matcher.may_change_facts():
             run += 1
 
-    prefilters = [(None, None)]
+    prefilters = []
     fact_vars = {}
-    for i in range(1, len(matchers)):
+    for i in range(len(matchers)):
         # (conds is of (fact, use key or None to check it inline) pairs)
         conds = []
         for j, fact in enumerate(all_leading_facts[i]):
             fact_key = use_key(fact, i, j)
             fact_users = users[fact_key]
-            if len(fact_users) >= 3 and i != fact_users[0]:
+            if len(fact_users) >= 3 and not (only_shared and i == fact_users[0]):
                 conds.append((fact, fact_key))
-            elif not only_shared and fact.inline_expr is not None:
+            elif not only_shared and fact.inline_expr is not None and len(matchers) > 1:
                 conds.append((fact, None))
             else:
                 # (what comes after it might not be safe to check without it)
@@ -586,6 +585,7 @@ class Matcher(object):
         "escaping_temp_decls",
         "args_len_used",
         "kwargs_may_change",
+        "kwargs_bound",
         "case_facts",
         "pure_defs",
         "fact_aliases",
@@ -680,10 +680,12 @@ class Matcher(object):
         self.names_declaration = None
         self.match_depth = 0
         # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
-        #  to define with match_args_len_code, and whether they can change match_to_kwargs_var, which a case def then has to
-        #  copy for them so that its other cases still see all the keyword arguments)
+        #  to define with match_args_len_code, and whether they can change match_to_kwargs_var, by taking keyword arguments out
+        #  of it or by binding a pattern to it, which a case def then has to copy for them so that its other cases still see
+        #  all the keyword arguments; see case_kwargs_expr)
         self.args_len_used = False
         self.kwargs_may_change = False
+        self.kwargs_bound = False
         # (what the checks that are case facts are, and which defs are just of names, for leading_facts, and what the
         #  names that are just other names for what's being matched, whose facts are case facts, are other names for)
         self.case_facts = {}
@@ -728,14 +730,6 @@ class Matcher(object):
                     return facts
                 if facts and fact.implies == facts[-1].key:
                     facts.pop()
-                if fact.key[0] == "arity" and facts and facts[-1].key[0] == "arity":
-                    # (all the checks of the arguments of a function go in one fact)
-                    last_fact = facts.pop()
-                    fact = CaseFact(
-                        key=last_fact.key + fact.key[1:],
-                        def_expr=last_fact.def_expr + " and " + fact.def_expr,
-                        stable=True,
-                    )
                 facts.append(fact)
             for def_item in defs:
                 if def_item not in self.pure_defs:
@@ -1118,14 +1112,27 @@ if {assign_to} is _coconut_sentinel:
         for i, match in enumerate(matches):
             self.match(match, item + "[" + str(i) + "]")
 
-    def check_len_in(self, min_len, max_len, item, item_len=None):
-        """Checks that the length of item (which item_len is, if given) is in range(min_len, max_len+1)."""
-        if item_len is None:
-            item_len = "_coconut.len(" + item + ")"
-        check = len_check(min_len, max_len, item_len)
+    def check_len_in(self, min_len, max_len, item):
+        """Checks that the length of item is in range(min_len, max_len+1)."""
+        check = len_check(min_len, max_len, "_coconut.len(" + item + ")")
         if check is not None:
             self.add_check(check)
         return check
+
+    def case_kwargs_expr(self, is_last_case):
+        """Get what a case def should set match_to_kwargs_var to for this matcher from the keyword arguments that it was
+        called with, which it keeps in match_to_kwargs_var + "_store"."""
+        kwargs_store = match_to_kwargs_var + "_store"
+        # (no case after the last one needs them)
+        if is_last_case:
+            return kwargs_store
+        elif self.kwargs_bound:
+            return kwargs_store + ".copy()"
+        elif self.kwargs_may_change:
+            # (there's nothing to take out of them if there aren't any, as there usually aren't)
+            return kwargs_store + ".copy() if " + kwargs_store + " else " + kwargs_store
+        else:
+            return kwargs_store
 
     def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var):
         """Match pattern-matching function tokens."""
@@ -1171,7 +1178,7 @@ if {assign_to} is _coconut_sentinel:
                     self.add_check("not " + kwargs)
                 else:
                     # (what the pattern binds kwargs to can be changed by a guard)
-                    self.kwargs_may_change = True
+                    self.kwargs_bound = True
                     self.match(dubstar_arg, kwargs)
 
         # (without the setup, whoever does the setup has to get the length too; see Compiler.case_funcdef_handle)
@@ -1185,8 +1192,12 @@ if {assign_to} is _coconut_sentinel:
             self.args_len_used = True
             return match_to_args_len_var
 
+        # how many arguments have to be passed positionally
         req_len = 0
-        arg_checks = {}
+        for i, arg in enumerate(pos_only_match_args + match_args):
+            if not isinstance(arg, tuple) and (i < len(pos_only_match_args) or not get_match_names(arg)):
+                req_len = i + 1
+        arg_checks = []
         # go down a level to ensure we're after the length-checking we do later on
         with self.down_a_level():
             for i, arg in enumerate(pos_only_match_args + match_args):
@@ -1199,19 +1210,15 @@ if {assign_to} is _coconut_sentinel:
                 else:
                     names = get_match_names(match)
                 if default is None:
-                    if not names:
-                        req_len = i + 1
+                    if i < req_len:
+                        if names:
+                            arg_checks.append(" and ".join('"' + name + '" not in ' + kwargs for name in names))
                         # (which is always there once the length of args has been checked)
                         self.add_fact_root(args + "[" + str(i) + "]")
                         self.match(match, args + "[" + str(i) + "]")
                     else:
                         self.kwargs_may_change = True
-                        arg_checks[i] = (
-                            # if i < req_len
-                            lambda kwargs, names=names: " and ".join('"' + name + '" not in ' + kwargs for name in names),
-                            # if i >= req_len
-                            lambda kwargs, i=i, names=names: exactly_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]),
-                        )
+                        arg_checks.append(exactly_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]))
                         tempvar = self.get_temp_var()
                         self.add_pure_def(
                             tempvar + " = "
@@ -1235,12 +1242,7 @@ if {assign_to} is _coconut_sentinel:
                                 self.match(match, tempvar)
                     else:
                         self.kwargs_may_change = True
-                        arg_checks[i] = (
-                            # if i < req_len
-                            None,
-                            # if i >= req_len
-                            lambda kwargs, i=i, names=names: at_most_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]),
-                        )
+                        arg_checks.append(at_most_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]))
                         tempvar = self.get_temp_var()
                         self.add_pure_def(
                             tempvar + " = "
@@ -1257,19 +1259,17 @@ if {assign_to} is _coconut_sentinel:
                             with self.down_a_level():
                                 self.match(match, tempvar)
 
-        # length checking (which is a case fact, as what the keyword arguments are before any case
-        #  takes any out of its copy of them, which the function keeps in kwargs + "_store")
-        max_len = None if allow_star_args else len(pos_only_match_args) + len(match_args)
-        if req_len or max_len is not None:
-            check = self.check_len_in(req_len, max_len, args, args_len())
-            if check is not None:
-                self.case_facts[check] = CaseFact(key=("arity", check), def_expr="(" + check + ")", stable=True)
-        for i, (lt_check, ge_check) in ordered(arg_checks.items()):
-            make_check = lt_check if i < req_len else ge_check
-            if make_check is not None:
-                check = make_check(kwargs)
-                store_check = "(" + make_check(kwargs + "_store") + ")"
-                self.add_fact_check(check, CaseFact(key=("arity", store_check), def_expr=store_check, stable=True))
+        # checking which arguments were passed and how
+        num_args = len(pos_only_match_args) + len(match_args)
+        max_len = None if allow_star_args else num_args
+        check = check_len = len_check(req_len, max_len, args_len()) if req_len or max_len is not None else None
+        if arg_checks:
+            check = " and ".join("(" + arg_check + ")" for arg_check in ([check_len] if check_len is not None else []) + arg_checks)
+            # (all of that holds, and so doesn't need to be checked, in the usual case, when all the arguments are positional)
+            check = args_len() + (" >= " if allow_star_args else " == ") + str(num_args) + " and not " + kwargs + " or " + check
+        if check is not None:
+            # (the case fact is only the length, since that's all that makes it safe to check the arguments in args)
+            self.add_fact_check(check, CaseFact(key=("arity", check_len), def_expr="(" + check_len + ")", stable=True) if check_len is not None else None)
 
     def match_in_kwargs(self, match_args, kwargs):
         """Matches against kwargs."""
@@ -1976,18 +1976,9 @@ if {assign_to} is _coconut_sentinel:
         with self.item_as_name(item) as item:
             self.match_class_named(tokens, item)
 
-    def add_isinstance_check(self, item, cls_name, isinstance_checked=False):
-        """Check that item is an instance of cls_name. If isinstance_checked, that's already been checked at runtime, and
-        only type checkers, for which it's what narrows item, need to see it, so what they should see is returned instead
-        (or None if they don't see this matcher), for the caller to show them with add_type_checking_def."""
-        check = "_coconut.isinstance(" + item + ", " + cls_name + ")"
-        if not isinstance_checked:
-            self.add_fact_check(check, self.isinstance_fact(item, cls_name))
-            return None
-        elif self.hidden_from_type_checkers:
-            return None
-        else:
-            return "assert " + check
+    def add_isinstance_check(self, item, cls_name):
+        """Check that item is an instance of cls_name."""
+        self.add_fact_check("_coconut.isinstance(" + item + ", " + cls_name + ")", self.isinstance_fact(item, cls_name))
 
     def isinstance_fact(self, item, cls_name):
         """Get the case fact that item is an instance of cls_name, or None if it isn't one."""
@@ -2015,107 +2006,65 @@ if {assign_to} is _coconut_sentinel:
         if code:
             self.add_def(handle_indentation(code))
 
-    def match_class_named(self, tokens, item, isinstance_checked=False):
-        """Matches a class PEP-622-style, where item is a name (and is already known to be
-        an instance of the class at runtime if isinstance_checked; see add_isinstance_check)."""
+    def match_class_named(self, tokens, item, may_be_data=False):
+        """Matches a class PEP-622-style, where item is a name, or, if may_be_data, as a data type if the class is one."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
+        num_pos = len(pos_matches)
+        known_data = may_be_data and cls_name in self.comp.data_type_names
+        if may_be_data:
+            self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
-        type_checking_assert = self.add_isinstance_check(item, cls_name, isinstance_checked)
+        self.add_isinstance_check(item, cls_name)
 
-        # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
-        #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
-        self_match_var = self.get_temp_var()
-        self_match_def = self_match_var + " = _coconut_self_match(" + cls_name + ", " + item + ")"
-        # (declared, since the branches below use it outside the block that sets it, which type checkers would otherwise see
-        #  as possibly unbound there, and as unreachable when the item can't be an instance of cls, as in
-        #  'for str(x) in range(10)')
-        self.type_checking_decls.append(self_match_var + " = False" + self.comp.wrap_comment(" type: _coconut.bool"))
-        self.add_type_checking_def(([type_checking_assert] if type_checking_assert else []) + [self_match_def], [self_match_def])
+        # _coconut_match_fields gets what the positional patterns match, and checks what only depends on the class (such as,
+        #  for a data type, that the pattern doesn't leave out any fields without their defaults), which, for a pattern that
+        #  can only be for a class, is nothing if there's nothing that uses the class's __match_args__
+        if may_be_data or num_pos or star_match is not None or dubstar_match is not None:
+            match_fields_args = [item, cls_name, self.comp.wrap_str_of(self.comp.reformat(cls_name, ignore_errors=True)), str(num_pos)]
+            if star_match is not None:
+                match_fields_args.append("star=True")
+            elif dubstar_match is not None:
+                match_fields_args.append("dubstar=True")
+            elif name_matches and may_be_data:
+                match_fields_args.append(tuple_str_of(name_matches, add_quotes=True))
+            if not may_be_data:
+                match_fields_args.append("data=False")
+            # (type checkers see _coconut_match_data_fields as returning the item, since they see data types as the tuples of
+            #  their fields, except that they see ones with a starred field as the tuple of their other fields followed by the
+            #  starred field's elements, which MyPy rejects indexing past the other fields, and so sees as a tuple of any number
+            #  of any of them, which is too imprecise to index, and _coconut_match_fields as returning Any)
+            see_fields = known_data and not (self.comp.use_mypy_types and cls_name in self.comp.starred_data_type_names)
+            fields_expr = ("_coconut_match_data_fields" if see_fields else "_coconut_match_fields") + "(" + ", ".join(match_fields_args) + ")"
+            # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
+            #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
+            if cls_name in self_match_types and not cls_name.startswith("py_") and num_pos == 1:
+                fields_expr = "(" + item + ",) if " + cls_name + " is _coconut." + cls_name + " else " + fields_expr
+            fields = self.get_temp_var()
+            self.add_def(fields + " = " + fields_expr)
 
-        self_match_matcher, other_cls_matcher = self.branches(2)
-
-        # handle self-matching classes
-        self_match_matcher.add_check(self_match_var)
-        if cls_name not in self_match_types:
-            # only built-in types can be self-match types, so type checkers shouldn't consider this
-            #  (it would e.g. bind the whole object to the first positional pattern of a data type)
-            self_match_matcher.hidden_from_type_checkers = True
-        if pos_matches:
-            if len(pos_matches) > 1:
-                self_match_matcher.never_succeeds = True
-                self_match_matcher.add_def(
-                    handle_indentation(
-                        """
-raise _coconut.TypeError("too many positional args in class match (pattern requires {num_pos_matches}; '{cls_name}' only supports 1)")
-                        """,
-                    ).format(
-                        num_pos_matches=len(pos_matches),
-                        cls_name=cls_name,
-                    )
-                )
-            else:
-                self_match_matcher.match(pos_matches[0], item)
-
-        # handle all other classes
-        other_cls_matcher.add_check("not " + self_match_var)
-        # (as in Python, __match_args__ only gets looked at, and so only has to be a tuple, if the pattern has positional
-        #  sub-patterns, or the starred or double-starred ones that Coconut also allows, which use it too; Python also
-        #  requires it to be exactly a tuple, rather than an instance of a subclass of tuple)
-        if pos_matches or star_match is not None or dubstar_match is not None:
-            match_args_var = other_cls_matcher.get_temp_var()
-            other_cls_matcher.add_def(
-                handle_indentation(
-                    """
-{match_args_var} = _coconut.getattr({cls_name}, '__match_args__', ()) {type_any}
-if _coconut_type({match_args_var}) is not _coconut.tuple:
-    raise _coconut.TypeError("{cls_name}.__match_args__ must be a tuple")
-if _coconut.len({match_args_var}) < {num_pos_matches}:
-    raise _coconut.TypeError("too many positional args in class match (pattern requires {num_pos_matches}; '{cls_name}' only supports %s)" % (_coconut.len({match_args_var}),))
-                    """,
-                ).format(
-                    cls_name=cls_name,
-                    match_args_var=match_args_var,
-                    num_pos_matches=len(pos_matches),
-                    type_any=self.comp.wrap_comment(" type: _coconut.typing.Any"),
-                )
-            )
-            with other_cls_matcher.down_a_level():
-                for i, match in enumerate(pos_matches):
-                    other_cls_matcher.match_class_attr(match, match_args_var + "[" + str(i) + "]", item)
-
-        # handle starred arg
-        if star_match is not None:
-            star_match_var = self.get_temp_var()
-            self.add_def(
-                handle_indentation(
-                    """
-{match_args_var} = _coconut.getattr({cls_name}, '__match_args__', ())
-{star_match_var} = _coconut.tuple(_coconut.getattr({item}, {match_args_var}[i]) for i in _coconut.range({num_pos_matches}, _coconut.len({match_args_var})))
-                    """,
-                ).format(
-                    match_args_var=self.get_temp_var(),
-                    cls_name=cls_name,
-                    star_match_var=star_match_var,
-                    item=item,
-                    num_pos_matches=len(pos_matches),
-                )
-            )
             with self.down_a_level():
-                self.match(star_match, star_match_var)
+                self.add_check(fields + " is not None")
+                self.match_all_in(pos_matches, fields)
+                if star_match is not None:
+                    self.match(star_match, fields + "[" + str(num_pos) + ":]")
 
-        # handle keyword args
-        self.match_class_names(name_matches, item)
+        with self.down_a_level():
+            # handle keyword args
+            self.match_class_names(name_matches, item)
 
-        # handle double-starred arg
-        if dubstar_match is not None:
-            self.match_rest_names(
-                dubstar_match,
-                item,
-                "_coconut.getattr(" + cls_name + ", '__match_args__', ())",
-                len(pos_matches),
-                name_matches,
-            )
+            # handle double-starred arg
+            if dubstar_match is not None:
+                match_args_of = cls_name
+                if may_be_data:
+                    match_args_of = item + " if _coconut_is_data_type(" + cls_name + ") else " + cls_name
+                self.match_rest_names(
+                    dubstar_match,
+                    item,
+                    "_coconut.getattr(" + match_args_of + ", '__match_args__', ())",
+                    num_pos,
+                    name_matches,
+                )
 
     def warn_never_matching_data(self, cls_name, pos_matches, name_matches, star_match, dubstar_match):
         """Warn about a data pattern that leaves out required fields of its data type, which never matches,
@@ -2172,19 +2121,15 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         with self.item_as_name(item) as item:
             self.match_data_named(tokens, item)
 
-    def match_data_named(self, tokens, item, is_data_type=False):
-        """Matches a data type, where item is a name.
-
-        is_data_type is whether item is known to be an instance of a Coconut data type, and so a tuple, by the time it
-        gets matched, as it is when the pattern is ambiguous between a data type and a class, whereas an explicit data
-        pattern, as in data list(x, y), can match an instance of any class. When it is, item is also already known to
-        be an instance of the class at runtime (see add_isinstance_check)."""
+    def match_data_named(self, tokens, item):
+        """Matches an explicit data pattern, as in data list(x, y), which can match an instance of any class (unlike a pattern
+        that's ambiguous between a data type and a class; see match_class_named), where item is a name."""
         cls_name, matches = tokens
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
-        type_checking_assert = self.add_isinstance_check(item, cls_name, isinstance_checked=is_data_type)
-        type_checking_lines = [type_checking_assert] if type_checking_assert else []
+        self.add_isinstance_check(item, cls_name)
+        type_checking_lines = []
         runtime_lines = []
 
         # refutable sub-patterns get checked outside of the block where item is known to be
@@ -2210,21 +2155,11 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
         # a data type is the tuple of its fields, but it can define its own __getitem__ and __len__, so its fields get read
         #  from a plain tuple of them, which tuple's own __getitem__ gives, rather than from it (type checkers, which see
         #  data types as the tuples of their fields anyway, see it as indexed directly, so that they see each field's type),
-        #  or, when no positional patterns need them, through tuple's own __len__ and __getitem__; an explicit data pattern
-        #  can match an object that isn't a tuple, whose fields are what it is as a sequence
-        if not is_data_type or pos_matches or star_match is not None:
-            fields = self.get_temp_var()
-            fields_expr = "_coconut_tuple_getitem(" + item + ", _coconut_all_fields)"
-            if not is_data_type:
-                fields_expr += " if _coconut.isinstance(" + item + ", _coconut.tuple) else " + item
-            type_checking_lines.append(fields + " = " + item)
-            runtime_lines.append(fields + " = " + fields_expr)
-            fields_len = "_coconut.len(" + fields + ")"
-            field_at = fields + "[{index}]"
-        else:
-            fields = None
-            fields_len = "_coconut_tuple_len(" + item + ")"
-            field_at = "_coconut_tuple_getitem(" + item + ", {index})"
+        #  but this can match an object that isn't a tuple, whose fields are what it is as a sequence
+        fields = self.get_temp_var()
+        type_checking_lines.append(fields + " = " + item)
+        runtime_lines.append(fields + " = _coconut_tuple_getitem(" + item + ", _coconut_all_fields) if _coconut.isinstance(" + item + ", _coconut.tuple) else " + item)
+        fields_len = "_coconut.len(" + fields + ")"
         self.add_type_checking_def(type_checking_lines, runtime_lines)
 
         with self.down_a_level():
@@ -2277,7 +2212,7 @@ if _coconut.len({match_args_var}) < {num_pos_matches}:
                     ).format(
                         item=item,
                         fields_len=fields_len,
-                        field_at_i=field_at.format(index="i"),
+                        field_at_i=fields + "[i]",
                         temp_var=temp_var,
                         data_defaults_var=data_defaults_var,
                         min_len=len(pos_matches),
@@ -2324,53 +2259,7 @@ else:
             return self.match_class(tokens, item)
 
         with self.item_as_name(item) as item:
-            self.match_data_or_class_named(tokens, item)
-
-    def match_data_or_class_named(self, tokens, item):
-        """Matches an ambiguous data or class match, where item is a name."""
-        cls_name, matches = tokens
-
-        is_data_result_var = self.get_temp_var()
-        # (the class goes through a temp var since otherwise pyright would narrow the
-        #  class itself to a tuple wherever is_data_result_var was true, even after the match;
-        #  type checkers also don't see the check for a tuple of classes, since iterating over
-        #  a class narrowed to a tuple fails to type check when the class defines its own __iter__)
-        cls_var = self.get_temp_var()
-        is_data_expr = (
-            '_coconut.getattr({cls_var}, "{is_data_var}", False) or not TYPE_CHECKING and _coconut.isinstance({cls_var}, _coconut.tuple)'
-            ' and _coconut.all(_coconut.getattr(_coconut_x, "{is_data_var}", False) for _coconut_x in {cls_var})'
-        ).format(
-            is_data_var=is_data_var,
-            cls_var=cls_var,
-        )
-        # both branches only match instances of the class, so at runtime, that's checked first (and only once, since each
-        #  branch then just shows type checkers its check; see add_isinstance_check), and whether the class is a data type
-        #  is only looked up once item is one, so that matching anything else is quick (for type checkers, which see the
-        #  check as always true, everything is as it was before: is_data_result_var is always defined, and each branch
-        #  narrows item)
-        isinstance_fact = self.isinstance_fact(item, cls_name)
-        if isinstance_fact is None:
-            self.add_def(cls_var + " = " + cls_name)
-        else:
-            self.add_pure_def(cls_var + " = " + cls_name)
-        with self.down_a_level():
-            self.add_fact_check("(TYPE_CHECKING or _coconut.isinstance(" + item + ", " + cls_var + "))", isinstance_fact)
-            self.add_def(is_data_result_var + " = " + is_data_expr)
-
-        if_data, if_class = self.branches(2)
-
-        if_data.add_check(is_data_result_var)
-        if_class.add_check("not " + is_data_result_var)
-
-        # type checkers can't tell which of these will be taken, and each is wrong (e.g. indexing
-        #  into a non-data class) for the other case, so only show them the one that should apply
-        if cls_name in self.comp.data_type_names:
-            if_class.hidden_from_type_checkers = True
-        else:
-            if_data.hidden_from_type_checkers = True
-
-        if_data.match_data_named(tokens, item, is_data_type=True)
-        if_class.match_class_named(tokens, item, isinstance_checked=True)
+            self.match_class_named(tokens, item, may_be_data=True)
 
     def match_paren(self, tokens, item):
         """Matches a paren."""
