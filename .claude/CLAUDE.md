@@ -57,13 +57,13 @@ Tests take a long time: give them a long timeout, or run them in the background.
 
 These have broken CI repeatedly after `make test` passed:
 - **A stale `coconut/lsp/data/docs.json`.** After any change to DOCS.md, run `python -m coconut.lsp.generate_docs` (`lsp_test.py` checks it).
-- **A new built-in that `coconut/llms.txt` doesn't mention.** `test_ai_docs` checks that every built-in is mentioned and runs every example in the guide on every Python version.
+- **A new built-in that `coconut/command/resources/llms.txt` doesn't mention.** `test_ai_docs` checks that every built-in is mentioned and runs every example in the guide on every Python version.
 - **Python 2.7, PyPy, and old Python 3 versions.** The compiler, the header, and the agnostic tests all run on them in CI. Don't use Python-3-only stdlib (e.g. `ast.Starred`, `str.isidentifier`, `os.makedirs(exist_ok=...)`), and don't let tests depend on Python 3 reprs (`u''`), dict order, pickling details, or comparing unrelated types raising a `TypeError` (Python 2 orders them instead) without a guard. In messages, quote a name yourself (`"'" + cls.__name__ + "'"`) rather than with `_coconut.repr`, which shows Python 2's byte strings as `b'...'`.
 - **Errors only MyPy reports.**
 
 Keep these in sync with every feature change:
 - `DOCS.md`, and then `docs.json` as above.
-- `coconut/llms.txt`, the AI guide that `coconut --ai-docs` prints, which must always describe Coconut as it is on `develop`: update it in the same change as anything that changes syntax, built-ins, warnings, or the recommended way to do something. For the most important features only, also `HELP.md`, the tutorial. Use current idioms in both (e.g. `case def` rather than `addpattern def`).
+- `coconut/command/resources/llms.txt`, the AI guide that `coconut --ai-docs` prints, which must always describe Coconut as it is on `develop`: update it in the same change as anything that changes syntax, built-ins, warnings, or the recommended way to do something. For the most important features only, also `HELP.md`, the tutorial. Use current idioms in both (e.g. `case def` rather than `addpattern def`).
 - **Deprecated features and behaviors (such as `case data`) appear only as deprecation notices in DOCS.md.** The tutorial and the AI guide teach only current Coconut: they never mention deprecated syntax or behavior, not even to warn against it.
 - **Type stubs.** `__coconut__/__init__.pyi` declares every built-in (`target_sys/builtins_typing_test.coco` checks that the types are precise). `coconut/__coconut__.pyi` re-exports what the header imports. `_coconut/__init__.pyi` declares the `_coconut` namespace that compiled code uses. Fix the stubs rather than adding `# type: ignore`s.
 - **New built-ins and keywords** go in `constants.py` and in sublime-coconut's syntax highlighting. Changes to `coconut/lsp/` and `coconut/typecheck_messages.py` get ported to sublime-coconut's bundled server.

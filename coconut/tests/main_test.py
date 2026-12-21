@@ -4141,7 +4141,7 @@ class TestShell(unittest.TestCase):
             and (name.startswith("__") or not name.startswith("_"))
             and not re.search(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", guide)
         ]
-        assert not unmentioned, "the AI guide (coconut/llms.txt) doesn't mention these built-ins: " + repr(unmentioned)
+        assert not unmentioned, "the AI guide (coconut/command/resources/llms.txt) doesn't mention these built-ins: " + repr(unmentioned)
         assert "`py_map`" in guide, guide[:1000]
         # (the guide mentions exception names, so don't check for errors in its text)
         for expected in (newest_python_claim, "Common pitfalls"):

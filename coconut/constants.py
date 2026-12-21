@@ -1890,7 +1890,7 @@ coconut_kernel_kwargs = dict(target="sys", line_numbers=True, keep_lines=True)  
 
 icoconut_dir = os.path.join(base_dir, "icoconut")
 
-ai_docs_file = os.path.join(base_dir, "llms.txt")
+ai_docs_file = os.path.join(command_resources_dir, "llms.txt")
 # what the AI guide has in place of newest_py3_ver_str, which coconut.util.get_ai_docs fills in
 ai_docs_newest_python_marker = "{newest_python}"
 
