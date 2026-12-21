@@ -4231,7 +4231,7 @@ An `except` clause can have a guard, which is a condition that has to be true fo
 except <types> [as <name>] if <guard>:
     <body>
 ```
-where `<types>` is whatever could normally follow `except`, and `<guard>` can use `<name>` as well as any variables in scope. If the exception isn't one of `<types>`, or if it is but `<guard>` is false, the next clause is tried. If no clause handles the exception, it propagates as if it had never been caught, with the same traceback and context as if there were no `try` statement, unlike when it's caught and raised again. To check the exception against a [pattern](#match), use [`matches`](#matches) in the guard, as in the example below.
+where `<types>` is whatever could normally follow `except`, and `<guard>` can use `<name>` as well as any variables in scope. If the exception isn't one of `<types>`, or if it is but `<guard>` is false, the next clause is tried. If no clause handles the exception, it propagates as if it had never been caught. By contrast, an `if` statement inside of the clause needs an `else: raise` to not silently ignore the exceptions that don't match, and even then, the clauses after it aren't tried. To check the exception against a [pattern](#match), use [`matches`](#matches) in the guard, as in the example below.
 
 What follows `except` keeps its Python meaning, even if it has an `if` in it: `except A if x else B:` is a clause without a guard whose type is a [conditional expression](https://docs.python.org/3/reference/expressions.html#conditional-expressions), and `except A if x else B if y:` adds a guard to it. As in Python, `<types>` is only evaluated if the clause is reached, `<name>` is only bound if the clause handles the exception, and an error raised by the guard replaces the original exception, which becomes the error's `__context__`.
 
@@ -4266,7 +4266,7 @@ def read_config(path):
         if err.errno == errno.ENOENT:
             return default_config
         else:
-            raise  # changes the traceback, and doesn't try the clauses below
+            raise  # (without trying the clauses below)
     except ParseError as err:
         if (
             len(err.args) == 2
