@@ -2672,6 +2672,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     ):
         assert_raises(-> parse(reassigning_code), CoconutStyleError, err_has="disallowed reassignment of variable 'n'")
     setup(line_numbers=False, strict=True, pure=True, target="sys")
+    # only one of the except clauses of a try statement can end up naming the exception, but the same name can't be bound elsewhere
+    assert parse("try:\n    print(1)\nexcept OSError as e if e.errno == 1:\n    print(e)\nexcept OSError as e:\n    print(e)\nexcept KeyError as e if e.args: pass\n")
+    for rebinding_except_code, rebinding_line in (
+        ("try: pass\nexcept OSError as e: pass\ntry: pass\nexcept OSError as e if e: pass\n", 4),
+        ("try: pass\nexcept OSError as e if e:\n    try: pass\n    except KeyError as e: pass\n", 4),
+        ("try: pass\nexcept OSError as e if e: e = 1\n", 2),
+        ("try: pass\nexcept OSError as e if e: pass\nexcept KeyError:\n    e = 1\n", 4),
+    ):
+        assert_raises(-> parse(rebinding_except_code), CoconutStyleError, err_has=["disallowed reassignment of variable 'e'", f"(line {rebinding_line})"])
     # a loop binds what its body and its target (and a while loop's condition) bind in its scope again on every iteration, which
     #  is a reassignment in --pure mode
     pure_loop_hint = "use a comprehension, recursion, or a built-in like 'map', 'filter', 'reduce', 'scan', 'iterate', or 'unfold' instead of the loop, or 'consume(map(f, xs))' for side effects"
@@ -3520,6 +3529,35 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # async comprehensions nested in non-async comprehensions need Python 3.11 (except in the first iterable)
     assert_raises(-> parse("async def f(a, b):\n    return [[i async for i in a] for j in b]"), CoconutTargetError, err_has="--target 3.11")
     assert parse("async def f(z):\n    return [x for x in [y async for y in z]]")
+    # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
+    #  comprehension, which awaits and assigns names in the scope that it's in, except where Python 2 has to be supported)
+    guarded = parse("try: pass\nexcept A, B as e if e.x:\n    pass", "block")
+    assert guarded == "try:\n    pass\nexcept _coconut_except_if([(e, e.x) for e in _coconut_caught((A, B))]) as e:\n    if TYPE_CHECKING:\n        assert e.x\n\n    pass\n", guarded
+    assert "except _coconut_except_if([(_coconut_caught_exc_0, x) for _coconut_caught_exc_0 in _coconut_caught(A)]):\n" in parse("try: pass\nexcept A if x: pass", "block")
+    assert "except _coconut_except_if([(e, (y := e.x)) for e in _coconut_caught(A)]) as e:\n" in parse("try: pass\nexcept A as e if y := e.x: pass", "block")
+    assert "except _coconut_except_if([(e, await y) for e in _coconut_caught(A)]) as e:\n" in parse("async def f(y):\n    try: pass\n    except A as e if await y: pass", "block")
+    # (what follows except keeps its Python meaning)
+    assert parse("try: pass\nexcept A if x else B: pass", "block") == "try:\n    pass\nexcept A if x else B:\n    pass\n"
+    assert "in _coconut_caught(A if x else B)]) as e:\n" in parse("try: pass\nexcept A if x else B as e if y: pass", "block")
+    # (type checkers can't see the exception in functions in a class body)
+    assert "TYPE_CHECKING" not in parse("class A:\n    try: pass\n    except B as e if (x => x)(e): pass", "block")
+    for guard_target, guard_code, guard_exc, guard_err in (
+        ("3.11", "except* A as e if e.x:", CoconutSyntaxError, "'except*' clauses can't have guards, since they handle groups of exceptions (put the check inside of the clause instead)"),
+        ("3.11", "except* A, B if x:", CoconutSyntaxError, "'except*' clauses can't have guards"),
+        ("3.8", "except if x:", CoconutSyntaxError, "an 'except' clause with a guard needs the type of exception to catch before the guard, as in 'except Exception as e if <guard>:'"),
+        ("3.8", "except A if x as e:", CoconutSyntaxError, "the name of the exception goes before the guard in an 'except' clause, as in 'except Exception as e if <guard>:'"),
+        ("3.8", "except A as e if (yield e):", CoconutSyntaxError, "'yield' can't be used in the guard of an 'except' clause (put the check inside of the clause instead)"),
+        ("3.8", "except A as e if (e := 1):", CoconutSyntaxError, "the guard of an 'except' clause can't assign to 'e', since that's the exception being caught"),
+        ("3.8", "except (B := A) as e if e:", CoconutSyntaxError, "assignment expressions can't be used in the exception types of an 'except' clause with a guard"),
+        ("3.8", "except A as e if:", CoconutParseError, "expected an expression after 'if'"),
+        ("3.8", "except A as e if e", CoconutParseError, "expected ':'"),
+        ("3.5", "except A as e if await e:", CoconutTargetError, "await in the guard of an 'except' clause requires Python 3.6 (pass --target 3.6 to fix)"),
+        ("", "except A as e if (y := e):", CoconutTargetError, "--target 3.8"),
+    ):
+        setup(line_numbers=False, target=guard_target)
+        assert_raises(-> parse("async def f():\n    try: pass\n    " + guard_code + "\n        pass"), guard_exc, err_has=guard_err)
+    setup(line_numbers=False, target="3.8")
+    assert_raises(-> parse("class A:\n    try: pass\n    except B as e if (y := e): pass"), CoconutSyntaxError, err_has="assignment expressions can't be used in the guard of an 'except' clause in a class body")
     # type aliases that can't be annotated, which are those of names declared global and every one below 3.6, are
     #  TypeAliasTypes to type checkers (see test_type_alias_type_checks in main_test.py for the type checking itself)
     assert "X = _coconut.TypeAliasType(\"X\", 'int')" in parse("def f():\n    global X\n    type X = int")
@@ -4257,6 +4295,12 @@ else:
     assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())  #2 (line in Coconut source)" in class_end_line_numbers_out, class_end_line_numbers_out
     assert "class D():  #5 (line in Coconut source)" in class_end_line_numbers_out, class_end_line_numbers_out
     setup(line_numbers=True, target="")
+    # code that has to come before an elif or except clause, which goes before the whole statement, gets the clause's line number
+    clause_line_numbers_out = parse("x = 1\ntry:\n    if x: pass\n    # c\n    elif x matches 1: y = 2\nexcept (x matches 2) as e: pass\nexcept A as e if e matches B(): pass\nz = 3\n", "lenient")
+    assert re.findall(r"^( *)def _coconut_matches_\d+\(.*#(\d+) \(line", clause_line_numbers_out, re.M) == [("", "6"), ("", "7"), ("    ", "5")], clause_line_numbers_out
+    assert re.findall(r"^ *(try|if x|elif|except|z)\b.*#(\d+) \(line", clause_line_numbers_out, re.M) == [
+        ("try", "2"), ("if x", "3"), ("elif", "5"), ("except", "6"), ("except", "7"), ("z", "8"),
+    ], clause_line_numbers_out
     # (as does the code that calls __set_name__ on targets below 3.6)
     set_names_line_numbers_out = parse("data P(x):\n    def f(self) = 1\n\n# c\nclass C:\n    y = 1\n\nz = 1\n", "lenient")
     assert "_coconut_call_set_names(P)  #2 (line in Coconut source)" in set_names_line_numbers_out, set_names_line_numbers_out
@@ -4887,6 +4931,9 @@ def f[T](x):
     assert "found undefined name 'err' ('except E, err:' catches either 'E' or 'err'; to give the exception the name 'err', use 'except E as err:')" in collected[0].bare_message, collected
     assert collected[0].suggestion == (", err", " as err"), collected
     assert "found undefined name 'MyError' (use explicit" in collected[1].bare_message, collected
+    with collect_warnings() as collected:
+        parse("try:\n    pass\nexcept ValueError, err if err.args:\n    pass\n")
+    assert "use 'except E as err:'" in collected[0].bare_message, collected
     with collect_warnings() as collected:
         parse("xs = [1]\nys = map((+ 1), xs)\nzs = xs |> map$((* 2))\n")
     assert len(collected) == 2, collected

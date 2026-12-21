@@ -326,4 +326,24 @@ def py36_test() -> bool:
     class KwdNamesSub(KwdNamesBase, **{"a": 1}, b=2):
         pass
     assert KwdNamesSub.subclass_kwd_names == ["a", "b"]  # type: ignore
+
+    # await in the guard of an except clause
+    async def is_code(e: Exception, code: int) -> bool:
+        await asyncio.sleep(0)
+        return e.args == (code,)
+    async def guard_awaits(err: Exception) -> str:
+        try:
+            raise err
+        except ValueError as e if await is_code(e, 1):
+            return "one"
+        except ValueError as e if not await is_code(e, 2) and e.args:
+            return "not two"
+        except KeyError, ValueError if await is_code(err, 2):
+            return "two"
+        return "none"
+    async def test_guard_awaits() -> typing.List[str]:
+        return [await guard_awaits(err) for err in (ValueError(1), ValueError(2), ValueError(3), KeyError(2))]
+    guard_loop = asyncio.new_event_loop()
+    assert guard_loop.run_until_complete(test_guard_awaits()) == ["one", "two", "not two", "two"]
+    guard_loop.close()
     return True

@@ -32,6 +32,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Type,
     Union,
     overload,
 )
@@ -133,6 +134,47 @@ def star_rest(xs: Tuple[int, ...]) -> List[int]:
             return rest
     return []
 
+
+class CodeError(Exception):
+    code: int?
+    def __init__(self, code: int? = None) -> None:
+        super().__init__(code)
+        self.code = code
+
+def guarded_except(err: BaseException, some_type: Type[BaseException], some_types: Tuple[Type[OSError], ...]) -> (int; str):
+    """Except clauses with guards, which give the exception its type, both in the guard and in the body, where the guard also
+    narrows types, without keeping the clauses after them from being reached."""
+    try:
+        raise err
+    except CodeError as e if e.code is not None and e.code > 400:
+        if TYPE_CHECKING:
+            assert_type(e, CodeError)
+            assert_type(e.code, int)
+        return e.code + 1, "code"
+    except CodeError as e:
+        if TYPE_CHECKING:
+            assert_type(e, CodeError)
+        return e.code ?? 0, "other code"
+    except (KeyError, IndexError) as e if isinstance(e, IndexError):
+        if TYPE_CHECKING:
+            assert_type(e, IndexError)
+        return 1, "index"
+    except KeyError, IndexError, TypeError as e if e.args:
+        if TYPE_CHECKING:
+            assert_type(e, KeyError | IndexError | TypeError)
+        return 2, "args"
+    except ValueError if err.args == (3,):
+        return 3, "value"
+    except ValueError:
+        return 4, "value"
+    except some_types as e if e.errno:
+        if TYPE_CHECKING:
+            assert_type(e, OSError)
+        return e.errno, "errno"
+    except some_type as e if e.args:
+        if TYPE_CHECKING:
+            assert_type(e, BaseException)
+        return 5, "some type"
 
 def enhanced_builtins_typing_test() -> bool:
     """Coconut's enhanced map, zip, zip_longest, filter, enumerate, reversed, and starmap."""
@@ -1069,6 +1111,20 @@ def syntax_typing_test() -> bool:
     assert later_case_total((1, 2, 3, 4)) == 7
     assert later_case_total(()) == 0
     assert star_rest((1, 2, 3)) == [2, 3]
+
+    # except clauses with guards
+    for guarded_err, guarded_result in (
+        (CodeError(500), (501, "code")),
+        (CodeError(3), (3, "other code")),
+        (CodeError(), (0, "other code")),
+        (IndexError(), (1, "index")),
+        (KeyError("a"), (2, "args")),
+        (ValueError(3), (3, "value")),
+        (ValueError(5), (4, "value")),
+        (OSError(2, "a"), (2, "errno")),
+        (AttributeError("a"), (5, "some type")),
+    ):
+        assert guarded_except(guarded_err, AttributeError, (OSError,)) == guarded_result
 
     # operator Protocols
     if TYPE_CHECKING:
