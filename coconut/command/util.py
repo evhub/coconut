@@ -725,11 +725,11 @@ def invert_mypy_arg(arg):
         return None
 
 
-def join_thread(thread):
-    """Wait for the given thread to finish while still letting KeyboardInterrupts through (which a join with no timeout
-    blocks on Python 2)."""
-    while thread.is_alive():
-        thread.join(thread_join_interval)
+def wait_for_event(event):
+    """Wait for the given threading.Event to be set while still letting KeyboardInterrupts through (which a wait with no
+    timeout blocks on Python 2)."""
+    while not event.is_set():
+        event.wait(thread_join_interval)
 
 
 def run_with_stack_size(stack_kbs, func, args=(), kwargs=None, on_interrupt=None):
@@ -742,22 +742,27 @@ def run_with_stack_size(stack_kbs, func, args=(), kwargs=None, on_interrupt=None
         kwargs = {}
     old_stack_size = threading.stack_size(stack_kbs * kilobyte)
     out = []
+    # (rather than joining the thread, this waits for it to say it's done, since on Python 3.9 to 3.12 a
+    #  KeyboardInterrupt that interrupts joining a thread marks it as finished even though it's still running)
+    done = threading.Event()
 
     def run_func():
         try:
             out.append((True, func(*args, **kwargs)))
         except BaseException as err:
             out.append((False, err))
+        finally:
+            done.set()
     thread = threading.Thread(target=run_func)
     # (so that the thread doesn't keep the process running if we stop waiting for it below)
     thread.daemon = True
     thread.start()
     try:
-        join_thread(thread)
+        wait_for_event(done)
     except KeyboardInterrupt:
         if on_interrupt is None or not on_interrupt():
             raise
-        join_thread(thread)
+        wait_for_event(done)
     logger.log("Stack size used:", old_stack_size, "->", stack_kbs * kilobyte)
     internal_assert(len(out) == 1, "invalid threading results", out)
     returned, result = out[0]
