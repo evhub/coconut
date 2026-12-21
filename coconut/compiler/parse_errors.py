@@ -1077,10 +1077,22 @@ def case_block_missing_def(original, loc):
     return ("expected 'def' after 'case' (as in 'case def " + header_match.group(2) + ":')", case_start + header_match.end(1), ("case", "case def"))
 
 
+# the header of a 'case def', as in 'case def f:' (with its name and then what's after it)
+case_def_header_re = lazy_regex(
+    r"(?:(?:async|addpattern|copyclosure|recursive|match|yield)[ \t]+)*case[ \t]+def\b(?:[ \t]+([^\W\d]\w*)[ \t]*(?:\[[^\[\]]*\])?)?[ \t]*(.*)\Z",
+    re.U,
+)
+
+
+def case_def_header(original, loc):
+    """Get the match of case_def_header_re for the 'case def' whose block of cases loc is in, or None."""
+    header = enclosing_header(original, loc)
+    return None if header is None else case_def_header_re.match(strip_comment(strip_line(header[1])))
+
+
 def in_case_def(original, loc):
     """Whether loc is in the block of cases of a 'case def'."""
-    header = enclosing_header(original, loc)
-    return header is not None and bool(re.match(r"(?:(?:async|addpattern|copyclosure|recursive|match)[ \t]+)*case[ \t]+def\b", strip_line(header[1])))
+    return case_def_header(original, loc) is not None
 
 
 def block_keyword_of(line):
@@ -1793,6 +1805,231 @@ pattern_params_header_re = lazy_regex(
 )
 
 
+def pattern_params_header(original, open_index):
+    """Get (what comes before the '(' at open_index, what it defines, what its items are called) if it starts the
+    patterns of a 'case def' case or the parameters of a function (or the fields of a data type) that can be patterns,
+    which can have a guard, or None."""
+    line_start, _ = line_bounds(original, open_index)
+    before_params = strip_line(original[line_start:open_index])
+    if re.match(r"case[ \t]*\Z", before_params) and in_case_def(original, open_index):
+        return "case", "case", "argument"
+    header_match = pattern_params_header_re.search(before_params)
+    if header_match is None:
+        return None
+    header = header_match.group(1)
+    if re.match(r"(?:match[ \t]+)?data\b", header):
+        return header, "data type", "field"
+    return header, "function", "argument"
+
+
+# characters that can't be in what messages quote or suggest replacing: the compiler's markers and line breaks
+unquotable_chars = indent_chars + strwrapper + unwrapper + "\x0c\n"
+
+# a guard, as in 'if n > 0', with the words that other languages use for them
+guard_start_re = lazy_regex(r"(?:if|when|where)\b[ \t]*")
+# what ends patterns or a guard: the '=', ':', or '=>' before the body
+guard_end_re = lazy_regex(r"(?<![=!<>:])(?:=(?!=)|:(?![:=]))")
+
+
+def guard_after_params_message(original, endpoint):
+    """Get the message (with where it should point and its suggestion) for a guard after the parentheses of the patterns
+    of a 'case def' case or of the parameters of a function (or the fields of a data type), as in 'case(n) if n < 0 = n',
+    or None. A guard goes inside them, as in 'case(n if n < 0) = n'."""
+    after = original[endpoint:]
+    loc = endpoint + len(after) - len(after.lstrip(" \t\x0c"))
+    before = original[:endpoint].rstrip(" \t\x0c")
+    _, line_end = line_bounds(original, loc)
+    code = strip_comment(original[loc:line_end])
+    guard_match = guard_start_re.match(code)
+    if not guard_match or not before.endswith(")"):
+        return None
+    close_index = len(before) - 1
+    open_index = opening_bracket(original, close_index)
+    header = None if open_index is None else pattern_params_header(original, open_index)
+    if header is None:
+        return None
+    header, _, item_kind = header
+    # (a statement lambda's parameters come after a space, as in 'def (x) => x')
+    if header.endswith("def"):
+        header += " "
+    message = "a guard ('if <cond>') goes inside the parentheses, after the last " + item_kind
+    # (showing where the guard goes, when that's all on one line and there's no guard there already)
+    end_match = guard_end_re.search(top_level_text(code), guard_match.end())
+    guard_end = end_match.start() if end_match else len(code)
+    guard = code[guard_match.end():guard_end].strip(" \t\x0c")
+    params = original[open_index + 1:close_index].strip(" \t\x0c")
+    old = original[open_index:loc] + code[:guard_end].rstrip(" \t\x0c")
+    if not guard or re.search(r"(?:^|[^\w.])if\b", top_level_text(params), re.U) or any(c in header + old for c in unquotable_chars):
+        return (message, loc)
+    params = params.rstrip(",").rstrip(" \t\x0c")
+    new = "(" + (params + " " if params else "") + "if " + guard + ")"
+    return (message + " (as in '" + header + new + "')", loc, (old, new))
+
+
+def foreign_guard_message(original, endpoint):
+    """Get the message (with where it should point and its suggestion) for a guard that starts with 'when' or 'where'
+    rather than 'if' in the patterns of a 'case def' case or the parameters of a function, as in 'case(n when n < 0) = n',
+    or None."""
+    after = original[endpoint:]
+    loc = endpoint + len(after) - len(after.lstrip(" \t\x0c"))
+    guard_match = re.match(r"(when|where)[ \t]+(?=[\w(\[{" + strwrapper + r"])", original[loc:], re.U)
+    if not guard_match or not re.search(r"[\w)\]}" + unwrapper + r"][ \t\x0c]*\Z", original[:loc], re.U):
+        return None
+    open_index = unclosed_bracket(original, loc)
+    if open_index is None or original[open_index] != "(":
+        return None
+    header = pattern_params_header(original, open_index)
+    if header is None:
+        return None
+    word = guard_match.group(1)
+    example = header[0] + (" " if header[0].endswith("def") else "") + "(n if n > 0)"
+    return ("use 'if' instead of '" + word + "' for a guard (as in '" + example + "')", loc, (word, "if"))
+
+
+def case_def_block_message(original, endpoint):
+    """Get the message (with where it should point and its suggestion) for a line in the block of a 'case def' that
+    isn't one of its cases as they're supposed to be written, i.e. 'case(<patterns>) = <result>', or None."""
+    header_match = case_def_header(original, endpoint)
+    if header_match is None:
+        return None
+    name = header_match.group(1)
+    line_start, line_end = line_bounds(original, endpoint)
+    line = original[line_start:line_end]
+    code = strip_comment(strip_line(line))
+    code_start = line_start + len(line) - len(strip_line(line))
+    code_before = original[code_start:endpoint].rstrip(" \t\x0c")
+
+    # (where the patterns in code end if they're from start on: at its '=', or at the ':' at its end)
+    def patterns_from(start):
+        end_match = guard_end_re.search(top_level_text(code), start)
+        return code[start:end_match.start()].strip(" \t\x0c") if end_match else ""
+
+    # the function's name on a case, as in 'def f(0) = 1' or 'case f(0) = 1', which only the 'case def' has
+    if name is not None:
+        named_match = re.match(
+            r"((?:(?:async|match|addpattern|copyclosure|recursive|case)[ \t]+)*(?:def[ \t]+)?)" + re.escape(name) + r"[ \t]*(\((?:[^()]|\([^()]*\))*\))[ \t]*(?:=(?![=>])|:|->|\Z)",
+            code,
+            re.U,
+        )
+        if named_match and len(code_before) <= len(named_match.group(1)):
+            old = code[:named_match.end(2)]
+            new = "case" + named_match.group(2)
+            message = "the cases of a 'case def' are written without the function's name"
+            if any(c in old for c in unquotable_chars):
+                return (message + " (as in 'case(...) = ...')", code_start)
+            return (message + " (as in '" + new + "')", code_start, (old, new))
+
+    # 'match' instead of 'case', as in 'match(0) = 1'
+    if re.match(r"match[ \t]*\(", code) and len(code_before) <= len("match"):
+        return ("expected 'case' rather than 'match' (the cases of a 'case def' look like 'case(...) = ...')", code_start, ("match", "case"))
+
+    # patterns that aren't in parentheses, as in 'case 0 = 1' or 'case x, y:'
+    bare_match = re.match(r"case[ \t]+(?![(=:]|(?:def|data)\b)", code)
+    if bare_match and code_before == "case":
+        message = "the patterns of a 'case def' case go in parentheses"
+        patterns = patterns_from(bare_match.end())
+        old = code[:bare_match.end()] + patterns
+        #  (with a type and a name, as in 'case int n = 1', or a 'when' guard, as in other languages)
+        typed_match = re.match(r"([^\W\d][\w.]*)[ \t]+([^\W\d]\w*)\Z", patterns, re.U)
+        if typed_match and not any(word in hard_keywords for word in typed_match.groups()):
+            patterns = class_instance_pattern(*typed_match.groups())
+        patterns = re.sub(r"[ \t]when[ \t]+", " if ", patterns)
+        if (
+            not patterns
+            or any(c in patterns for c in unquotable_chars)
+            # (not suggesting patterns that need another fix)
+            or pattern_missing_comma_loc(patterns, 0, len(patterns)) is not None
+        ):
+            return (message + " (as in 'case(...) = ...')", code_start)
+        new = "case(" + patterns + ")"
+        return (message + " (as in '" + new + "')", code_start, (old, new))
+
+    # something other than an '=' or ':' after a case's patterns
+    if re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)\Z", code_before):
+        after = original[endpoint:line_end]
+        stripped_after = after.lstrip(" \t\x0c")
+        after_loc = endpoint + len(after) - len(stripped_after)
+        if stripped_after.startswith("->"):
+            #  (a return type annotation, as in 'case(0) -> int = 1', which goes in a 'type(...) -> ...' signature)
+            if guard_end_re.search(top_level_text(stripped_after), len("->")):
+                return ("a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def')", after_loc)
+        for arrow in ("->", "=="):
+            if stripped_after.startswith(arrow):
+                return ("use '=' instead of '" + arrow + "' after a 'case def' case's patterns ('case(<patterns>) = <result>')", after_loc, (arrow, "="))
+
+    # a type signature with a body, as in 'type(x: int) -> int = x', or without a return type, as in 'type(x: int):'
+    type_match = re.match(r"type[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:(->)[^=:]*)?(=(?![=>])|:|\Z)", code)
+    if type_match and len(code_before) >= len("type("):
+        message = "a type signature in a 'case def' is written as 'type(...) -> <type>' on its own line"
+        if not type_match.group(1):
+            return ("expected '->' and a return type after the parameters (" + message + ")", code_start + code.index(")", type_match.start()))
+        if type_match.group(2):
+            return (message + ", with the function's cases after it", code_start + type_match.start(2))
+
+    return None
+
+
+def else_case_message(original, endpoint):
+    """Get the message (with where it should point and its suggestion) for an 'else' as the last case of a 'case def' or
+    match expression, as in 'else = 1' (or, in a 'case def', what other languages call it, as in 'default: ...'), or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    line = original[line_start:line_end]
+    code_start = line_start + len(line) - len(strip_line(line))
+    else_match = re.match(r"(else|default|otherwise)[ \t]*(=(?![=>])|:(?![:=]))", strip_comment(strip_line(line)))
+    if not else_match or len(original[code_start:endpoint].rstrip(" \t\x0c")) > len(else_match.group(1)):
+        return None
+    old = else_match.group(0)
+    if in_case_def(original, endpoint):
+        new = "case(*_)" + old[len(else_match.group(1)):]
+        return ("use '" + new + "' instead of '" + old + "' (a 'case def' can only contain cases, and '*_' matches any arguments)", code_start, (old, new))
+    if old.startswith("else") and old.endswith("=") and in_match_expr(original, endpoint):
+        return ("use 'case _ =' instead of '" + old + "' (a match expression can only contain cases, as in 'case <pattern> = <result>')", code_start, (old, "case _ ="))
+    return None
+
+
+def case_def_header_message(original, endpoint):
+    """Get the message (with where it should point and its suggestion) for a 'case def' whose header has something other
+    than a ':' after its name, as in 'case def f(n):', or has something after that, as in 'case def f: case(0) = 1',
+    or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    line = original[line_start:line_end]
+    code = strip_comment(strip_line(line))
+    code_start = line_start + len(line) - len(strip_line(line))
+    header_match = case_def_header_re.match(code)
+    if not header_match or header_match.group(1) is None or header_match.group(1) in hard_keywords:
+        return None
+    name, rest = header_match.groups()
+    if any(c in rest for c in strwrapper + unwrapper):
+        return None
+    rest_loc = code_start + header_match.start(2)
+    header = code[:header_match.start(2)].rstrip(" \t\x0c")
+    # (whether there's a block of cases after it)
+    has_cases = re.match(r"[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n(?:[ \t]*\n)*" + openindent + r"[ \t]*(?:case|type)[ \t]*\(", original[code_start + len(code):]) is not None
+    if rest.startswith("("):
+        close_index = closing_bracket(rest, 1, len(rest))
+        if close_index is None:
+            return None
+        after_params = rest[close_index + 1:].strip(" \t\x0c")
+        if has_cases:
+            return (
+                "a 'case def' has no parameters after its name, since each of its cases has its own (use '" + header + ":' followed by 'case(...) = ...' lines)",
+                rest_loc,
+                (code, header + ":") if after_params in ("", ":") else None,
+            )
+        if re.match(r"=(?![=>])|:|->", after_params):
+            return (
+                "a 'case def' is written as '" + header + ":' followed by a block of 'case(...) = ...' lines (or use '"
+                + header.replace("case ", "match ", 1) + "(...)' for a function with only one case)",
+                rest_loc,
+            )
+        return None
+    if has_cases and re.match(r"=\Z", rest):
+        return ("expected ':' rather than '=' after '" + header + "'", rest_loc, (code, header + ":"))
+    if re.match(r":[ \t]*(?:case|type)[ \t]*\(", rest):
+        return ("the cases of a 'case def' go in an indented block after '" + header + ":'", rest_loc + rest.index(":") + 1)
+    return None
+
+
 def misplaced_guard_message(original, endpoint):
     """Get the message (with where it should point and its suggestion) for a guard in the middle of the patterns of a
     'case def' case or of the parameters of a pattern-matching function (or the fields of a 'match data'), as in
@@ -1808,16 +2045,10 @@ def misplaced_guard_message(original, endpoint):
     open_index = unclosed_bracket(original, loc)
     if open_index is None or original[open_index] != "(":
         return None
-    line_start, _ = line_bounds(original, open_index)
-    before_params = strip_line(original[line_start:open_index])
-    if re.match(r"case[ \t]*\Z", before_params) and in_case_def(original, open_index):
-        header, what, item_kind = "case", "case", "argument"
-    else:
-        header_match = pattern_params_header_re.search(before_params)
-        if header_match is None:
-            return None
-        header = header_match.group(1)
-        what, item_kind = ("data type", "field") if re.match(r"(?:match[ \t]+)?data\b", header) else ("function", "argument")
+    header = pattern_params_header(original, open_index)
+    if header is None:
+        return None
+    header, what, item_kind = header
     # (the argument with the guard, which is the last one before the ',')
     item_start = open_index + 1 + top_level_text(original[open_index + 1:loc]).rfind(",") + 1
     top_item = top_level_text(original[item_start:loc])
@@ -1839,7 +2070,7 @@ def misplaced_guard_message(original, endpoint):
     rest = original[loc + 1:close_index].strip(" \t\x0c").rstrip(",").rstrip(" \t\x0c")
     if (
         re.search(r"(?:^|[^\w.])if\b", top_level_text(rest), re.U)
-        or any(c in params + header for c in indent_chars + strwrapper + unwrapper + "\x0c\n")
+        or any(c in params + header for c in unquotable_chars)
     ):
         return (message, guard_loc)
     item = original[item_start:loc]
@@ -2438,6 +2669,23 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if message is not None:
         return message
 
+    # a guard after the parentheses that it goes in, as in 'case(n) if n < 0 = n' in a 'case def' or 'match def f(n) if
+    #  n < 0 = n', or one that starts with 'when', as in 'case(n when n < 0) = n'
+    message = guard_after_params_message(original, endpoint) or foreign_guard_message(original, endpoint)
+    if message is not None:
+        return message
+
+    # a case of a 'case def' that isn't written as one, as in 'match(0) = 1' or 'case 0 = 1', and a 'case def' that has
+    #  its parameters after its name, as in 'case def f(n):'
+    message = (
+        case_def_block_message(original, endpoint)
+        or case_def_header_message(original, endpoint)
+        #  (or that has an 'else', which a match expression can't have either)
+        or else_case_message(original, endpoint)
+    )
+    if message is not None:
+        return message
+
     # case patterns from other languages: a type and a name, as in 'case int n:', a type annotation, as in
     #  'case n: int:', and a 'when' guard, as in 'case n when n > 0:' (or in a match expression's case, as in
     #  'case int n = <result>')
@@ -2959,17 +3207,6 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     return ("expected '=' or ':' after the case's patterns", len(stripped_before))
                 break
 
-    # a 'case def' case with '->' rather than '=', as in 'case(0) -> 1'
-    if (
-        re.match(r"case[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*\Z", line_before)
-        and stripped_after.startswith("->")
-        and in_case_def(original, endpoint)
-    ):
-        #  (or a return type annotation, as in 'case(0) -> int = 1', which goes in a 'type(...) -> ...' signature)
-        if re.match(r"->[^=\n]*=(?![=>])", stripped_after):
-            return ("a 'case def' case can't have a return type annotation (put it in a 'type(...) -> <type>' line in the 'case def')", len(original) - len(stripped_after))
-        return ("use '=' instead of '->' after a 'case def' case's patterns ('case(<patterns>) = <result>')", len(original) - len(stripped_after), ("->", "="))
-
     # a 'case def' case without 'case', as in '(n) = n' under 'case def f:'
     case_patterns_match = re.match(r"\((?:[^()]|\([^()]*\))*\)(?=[ \t]*(?:=(?![=>])|:))", stripped_after)
     if not line_before.strip() and case_patterns_match:
@@ -2993,6 +3230,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         ):
             prev_start, prev_line = prev
             return ("expected an expression after '='", prev_start + len(prev_line) - len(strip_line(prev_line)) + len(prev_code) - 1)
+
+    # anything else in the block of a 'case def', as in 'x = 1' under 'case def f:'
+    if not line_before.strip() and strip_comment(strip_line(full_line)) and in_case_def(original, endpoint):
+        return ("a 'case def' can only contain cases ('case(...) = ...') and type signatures ('type(...) -> <type>'), after its docstring", True)
 
     # a 'case data' without its name followed by anything else, as in 'case data:' followed by a docstring (as long as
     #  it isn't a 'case' of a 'match', whose pattern can be the name 'data')
