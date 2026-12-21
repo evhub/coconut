@@ -2,6 +2,7 @@ lazy import collections
 # use \collections to avoid shadowing warning since collections is imported above
 lazy import \collections.abc
 lazy from collections import OrderedDict
+import array
 import weakref
 import sys
 import time
@@ -2491,6 +2492,41 @@ cd' == b"abcd"
     # (fmap keeps deques' maxlen)
     mapped_deque = collections.deque([1, 2, 3], maxlen=5) |> fmap$(.+1)
     assert type(mapped_deque) is collections.deque and mapped_deque == collections.deque([2, 3, 4]) and mapped_deque.maxlen == 5
+    # (fmap over the other containers in the standard library)
+    mapped_array = array.array(py_str("d"), [1, 2]) |> fmap$(.+1)
+    assert type(mapped_array) is array.array and mapped_array.typecode == "d" and list(mapped_array) == [2, 3]
+    assert_raises(-> fmap((x => "a"), array.array(py_str("i"), [1])), TypeError)
+    class MyArray(array.array)
+    assert type(MyArray(py_str("i"), [1]) |> fmap$(.+1)) is MyArray
+    fmap_d = {"a": 1}
+    assert fmap_d.keys() |> fmap$(.upper()) |> list == ["A"]
+    assert fmap_d.values() |> fmap$(.+1) |> list == [2]
+    assert fmap_d.items() |> fmap$(def ((k, v)) => (v, k)) |> list == [(1, "a")]
+    fmap_view = collections.abc.ValuesView(fmap_d) |> fmap$(.+1)
+    assert type(fmap_view) is map and list(fmap_view) == [2] == list(fmap_view) and len(fmap_view) == 1
+    if sys.version_info >= (3,):
+        from collections import UserDict, UserList
+    else:
+        from UserDict import IterableUserDict as UserDict
+        from UserList import UserList
+    mapped_user_list = UserList([1, 2]) |> fmap$(.+1)
+    assert type(mapped_user_list) is UserList and mapped_user_list == [2, 3]
+    mapped_user_dict = UserDict(fmap_d) |> fmap$(def ((k, v)) => (k, v + 1))
+    assert mapped_user_dict.__class__ is UserDict and dict(mapped_user_dict) == {"a": 2} and fmap_d == {"a": 1}
+    class MyUserList(UserList)
+    class MyUserListWithFmap(UserList):
+        def __fmap__(self, func) = "fmapped"
+    assert type(MyUserList([1]) |> fmap$(.+1)) is MyUserList
+    assert MyUserListWithFmap([1]) |> fmap$(.+1) == "fmapped"
+    if sys.version_info >= (3, 3):
+        from types import MappingProxyType
+        mapped_proxy = MappingProxyType(fmap_d) |> fmap$(def ((k, v)) => (k, v + 1))
+        assert type(mapped_proxy) is MappingProxyType and mapped_proxy == {"a": 2} and fmap_d == {"a": 1}
+        # (all of a ChainMap's maps become one)
+        mapped_chain = collections.ChainMap({"a": 1}, {"a": 2, "b": 3}) |> fmap$(def ((k, v)) => (k, v * 2))
+        assert type(mapped_chain) is collections.ChainMap and mapped_chain.maps == [{"a": 2, "b": 6}]
+        assert collections.ChainMap({"a": 1}) |> fmap$((k, v) => (v, k), starmap_over_mappings=True) == collections.ChainMap({1: "a"})
+    assert_raises(-> fmap(ident, memoryview(b"a")), TypeError)
     # (zip, zip_longest, and map indexing, slicing, and reversing agree with doing the same to a list, including for unsized iterables of different lengths)
     zl_slices = [slice(x, y, z) for x in (None, -5, -1, 1) for y in (None, -5, -1, 2) for z in (None, 2, -1, -2)]
     # (slicing a range agrees with slicing a list, including on Python 2, where range is Coconut's own)
