@@ -140,6 +140,10 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def inspect():
         import inspect
         return inspect
+    @_coconut_lazy_import
+    def array():
+        import array
+        return array
 {maybe_bind_lru_cache}{import_copyreg}
 {import_asyncio}
     async_generator = _coconut_lazy_module("async_generator", on_import=lambda async_generator: _coconut_register_async_generator(async_generator))
@@ -171,7 +175,9 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     jax_numpy_modules = {jax_numpy_modules}
     tee_type = type(itertools.tee((), 1)[0])
     reiterables = abc.Sequence, abc.Mapping, abc.Set
-    fmappables = list, tuple, dict, set, frozenset, bytes, bytearray
+{import_user_types}
+    fmappables = list, tuple, dict, set, frozenset, bytes, bytearray, UserDict, UserList
+{set_mappings_from_dicts}
     abc.Sequence.register(collections.deque)
     Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, print, bytearray, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration
     str_like_types = str, bytes, bytearray
@@ -3756,6 +3762,8 @@ def fmap(func, obj, **kwargs):
     * Coconut data types
     * `str`, `dict`, `list`, `tuple`, `set`, `frozenset`, `bytes`, `bytearray`
     * `dict` (maps over .items())
+    * `range`, iterators, and what a `dict`'s .keys(), .values(), and .items() return (gives a lazy `map`)
+    * `array.array`, `types.MappingProxyType`, and the containers in `collections`
     * asynchronous iterables
     * numpy arrays (uses np.vectorize)
     * pandas objects (uses .apply)
@@ -3805,12 +3813,17 @@ def fmap(func, obj, **kwargs):
         mapped_obj = ({_coconut_}starmap if starmap_over_mappings else {_coconut_}map)(func, obj.items())
         if _coconut.isinstance(obj, _coconut.collections.defaultdict):{COMMENT.defaultdicts_take_their_default_factory_first}
             return obj.__class__(obj.default_factory, mapped_obj)
-        if _coconut.isinstance(obj, _coconut.collections.Counter):{COMMENT.counters_would_count_the_items_rather_than_take_them_as_key_value_pairs}
+        if _coconut.isinstance(obj, _coconut.mappings_from_dicts):{COMMENT.counters_would_count_the_items_rather_than_take_them_as_key_value_pairs_and_the_others_only_take_mappings}
             return obj.__class__(_coconut_py_dict(mapped_obj))
     else:
         mapped_obj = _coconut_map(func, _coconut.tuple.__iter__(obj) if _coconut.isinstance(obj, _coconut.tuple) and _coconut_type(obj) is not _coconut.tuple else obj){COMMENT.the_fields_of_data_types_and_namedtuples_since_they_get_put_back_together_from_them_even_if_they_iterate_over_something_else}
         if _coconut.isinstance(obj, _coconut.collections.deque):{COMMENT.deques_keep_their_maxlen}
             return obj.__class__(mapped_obj, obj.maxlen)
+        if not _coconut.isinstance(obj, _coconut.fmappables):
+            if _coconut.isinstance(obj, _coconut.abc.MappingView):
+                return mapped_obj
+            if _coconut.hasattr(obj, "typecode") and _coconut.isinstance(obj, _coconut.array.array):{COMMENT.checking_for_a_typecode_first_avoids_importing_array_for_everything_else}
+                return obj.__class__(obj.typecode, mapped_obj)
     return _coconut_base_makedata(obj.__class__, mapped_obj, from_fmap=True, fallback_to_init=fallback_to_init)
 def memoize(*args, **kwargs):
     """Decorator that memoizes a function, preventing it from being recomputed

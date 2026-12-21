@@ -364,6 +364,7 @@ assert list(it) == list(it) == [0, 2, 4]
 assert [1, 2, 3] |> fmap$(.*10) == [10, 20, 30]       # fmap preserves the container type
 assert "ab" |> fmap$(.upper()) == "AB"                # (so over a str, the function has to return strs; use map for other results)
 assert {"a": 1} |> fmap$(def ((k, v)) => (k, v + 1)) == {"a": 2}   # (on mappings, fmap maps over items)
+assert {"a": 1}.values() |> fmap$(.+1) |> list == [2] # (over a dict's keys, values, or items, a range, or an iterator, it gives a lazy map)
 
 # loops without reassignment: iterate(f, seed) is seed, f(seed), f(f(seed)), ... (lazy, and $[n] just applies f n times)
 assert iterate((.*2), 1)$[10] == 1024

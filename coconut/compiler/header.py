@@ -681,6 +681,27 @@ import collections.abc as abc
             ''',
             indent=1,
         ),
+        import_user_types=pycondition(
+            (3,),
+            if_lt=r'''
+from UserDict import IterableUserDict as UserDict
+from UserList import UserList
+            ''',
+            if_ge=r'''
+UserDict, UserList = collections.UserDict, collections.UserList
+            ''',
+            indent=1,
+        ),
+        set_mappings_from_dicts=pycondition(
+            (3, 3),
+            if_lt=r'''
+mappings_from_dicts = collections.Counter,
+            ''',
+            if_ge=r'''
+mappings_from_dicts = collections.Counter, collections.ChainMap, types.MappingProxyType
+            ''',
+            indent=1,
+        ),
         set_zip_longest=prepare(
             r'''
 zip_longest = itertools.zip_longest if _coconut_sys.version_info >= (3,) else itertools.izip_longest

@@ -2811,7 +2811,7 @@ def fmap(func: _t.Callable[[_K, _V], _t.Tuple[_K2, _V2]], obj: _t.Mapping[_K, _V
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.AsyncIterable[_T]) -> _t.AsyncIterator[_U]: ...
 @_t.overload
-def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterator[_T]) -> map[_U]: ...
+def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[_t.Iterator[_T], _t.KeysView[_T], _t.ValuesView[_T]]) -> map[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.List[_T]) -> _t.List[_U]: ...
 @_t.overload
@@ -2821,6 +2821,10 @@ def fmap(func: _t.Callable[[_T], _U], obj: _t.Set[_T]) -> _t.Set[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.FrozenSet[_T]) -> _t.FrozenSet[_U]: ...
 @_t.overload
+def fmap(func: _t.Callable[[_T], _U], obj: _t.MutableSequence[_T]) -> _t.MutableSequence[_U]: ...
+@_t.overload
+def fmap(func: _t.Callable[[_t.Tuple[_K, _V]], _U], obj: _t.ItemsView[_K, _V]) -> map[_U]: ...
+@_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterable[_T], *, fallback_to_init: bool = False) -> _t.Iterable[_U]:
     """fmap(func, obj) creates a copy of obj with func applied to its contents.
 
@@ -2828,6 +2832,8 @@ def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterable[_T], *, fallback_to_init:
     * Coconut data types
     * `str`, `dict`, `list`, `tuple`, `set`, `frozenset`, `bytes`, `bytearray`
     * `dict` (maps over .items())
+    * `range`, iterators, and what a `dict`'s .keys(), .values(), and .items() return (gives a lazy `map`)
+    * `array.array`, `types.MappingProxyType`, and the containers in `collections`
     * asynchronous iterables
     * numpy arrays (uses np.vectorize)
     * pandas objects (uses .apply)

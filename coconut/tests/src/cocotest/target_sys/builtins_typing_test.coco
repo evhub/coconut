@@ -13,7 +13,9 @@ stubs say. Note that the type checks come before the runtime checks, since asser
 things like `x == 1` narrows the type of x.
 """
 
+import array
 import collections
+import types
 
 # (these are used in annotations, which aren't wrapped in strings with --no-wrap, so they have to exist at runtime)
 from typing import (
@@ -28,6 +30,8 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
+    MutableSequence,
     NoReturn,
     Optional,
     Set,
@@ -607,6 +611,18 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(inc, b"ab"), bytes)
         assert_type(fmap(show, range(2)), map[str])
         assert_type(fmap(show, int_gen(2)), map[str])
+        assert_type(fmap(to_upper, {"a": 1}.keys()), map[str])
+        assert_type(fmap(x -> x + 1, {"a": 1}.values()), map[int])
+        assert_type(fmap(kv_swap, {1: "a"}.items()), map[Tuple[str, int]])
+        assert_type(fmap(kv -> kv[1], {1: "a"}.items()), map[str])
+        # (MyPy checks each call against every overload, so there aren't separate ones for all of these types)
+        assert_type(fmap(kv_swap, collections.UserDict({1: "a"})), Mapping[str, int])
+        assert_type(fmap(kv_swap, collections.ChainMap({1: "a"})), Mapping[str, int])
+        assert_type(fmap(kv_swap, types.MappingProxyType({1: "a"})), Mapping[str, int])
+        assert_type(fmap(show, collections.UserList([1])), MutableSequence[str])
+        assert_type(fmap(x -> x + 1, collections.deque([1])), MutableSequence[int])
+        assert_type(fmap(inc, array.array("i", [1])), MutableSequence[int])
+        assert_type(fmap(x -> x / 2, array.array("d", [1])), MutableSequence[float])
         assert_type(fmap(inc, Vec2(1, 2)), Vec2)
         assert_type(fmap(show, Expected(1)), Expected[str])
         assert_type(fmap(x -> x + 1, Expected(1)), Expected[int])
@@ -648,6 +664,15 @@ def fmap_typing_test() -> bool:
     assert fmap(inc, b"ab") == b"bc"
     assert fmap(inc, range(2)) `isinstance` map
     assert fmap(inc, int_gen(2)) `isinstance` map
+    assert fmap(to_upper, {"a": 1}.keys()) `isinstance` map
+    assert fmap(inc, {"a": 1}.values()) `isinstance` map
+    assert fmap(kv_swap, {1: "a"}.items()) `isinstance` map
+    assert fmap(kv_swap, collections.UserDict({1: "a"})) `isinstance` collections.UserDict
+    assert fmap(kv_swap, collections.ChainMap({1: "a"})) `isinstance` collections.ChainMap
+    assert fmap(kv_swap, types.MappingProxyType({1: "a"})) `isinstance` types.MappingProxyType
+    assert fmap(show, collections.UserList([1])) `isinstance` collections.UserList
+    assert fmap(inc, collections.deque([1])) `isinstance` collections.deque
+    assert fmap(inc, array.array("i", [1])) `isinstance` array.array
     assert fmap(inc, Vec2(1, 2)) == Vec2(2, 3)
     assert fmap(inc, Expected(1)) == Expected(2)
     assert fmap(show, m{1, 1}) == m{"1", "1"}
