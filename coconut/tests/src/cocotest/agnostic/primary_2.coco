@@ -2556,6 +2556,15 @@ cd' == b"abcd"
     case def const_start_case_default:
         case(x=1 + 2) = x
     assert const_start_case_default() == 3
+    # (literals, which are evaluated each time, are evaluated directly, rather than with the names matched so far)
+    match def literal_defaults(x, a="a\"\\", b=(), c=[], d={"k": [1, -2.5]}, e=(None, True, b"b"), f="""
+line""", g=-1 if x) = (a, b, c, d, e, f, g)
+    literals = literal_defaults(1)
+    assert literals == ("a\"\\", (), [], {"k": [1, -2.5]}, (None, True, b"b"), "\nline", -1)
+    literals[2].append(1)
+    assert literal_defaults(1)[2] == []
+    match def not_literal_defaults(x, y=(x,), z=f"{x}", w=set()) = (y, z, w)
+    assert not_literal_defaults(1) == ((1,), "1", set())
     match def stmt_lambda_default(f=(def (x) => x == 1)) = f
     assert stmt_lambda_default()(1) is True
     case def stmt_lambda_case_default:

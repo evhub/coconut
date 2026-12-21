@@ -67,6 +67,7 @@ from coconut.compiler.util import (
     tuple_str_of,
     getline,
     lazy_compile_regex,
+    is_literal_code,
     names_in_code,
     dont_reuse_failures_over,
 )
@@ -982,11 +983,18 @@ class Matcher(object):
         and assigns the result to assign_to if assign_to is currently _coconut_sentinel."""
         self.runs_other_code = True
         default_expr, = default
-        if "const" in default:
+        assign_prefix = assign_to + " = "
+        # (including the definitions of any statement lambdas in the default, which can only go in the code to exec)
+        code = None if "const" in default else self.comp.reformat(assign_prefix + default_expr, ignore_errors=False)
+        # (a literal doesn't need the names that have been matched so far, nor the slow exec that gives them to it; since type
+        #  checkers would see it as one of the types of the argument, which would then only be allowed to be used as something
+        #  of its type, they don't see it, just as they don't see what's in an exec)
+        if code is None or code.startswith(assign_prefix) and is_literal_code(code[len(assign_prefix):]):
             self.add_def(handle_indentation("""
-if {assign_to} is _coconut_sentinel:
+if {hide}{assign_to} is _coconut_sentinel:
     {assign_to} = {default_expr}
             """.format(
+                hide="not TYPE_CHECKING and " if code is not None else "",
                 assign_to=assign_to,
                 default_expr=default_expr,
             )))
@@ -1008,8 +1016,6 @@ if {set_name_var} is not _coconut_sentinel:
                         name=name,
                     )
                 )
-            # (including the definitions of any statement lambdas in the default, which can only go in the code to exec)
-            code = self.comp.reformat(assign_to + " = " + default_expr, ignore_errors=False)
             # the variables of an enclosing function aren't in the function's locals() unless the function itself
             #  refers to them, so refer to the names in the default here (skipping any that aren't defined, or are
             #  local variables that aren't set yet, which will get looked up as globals as before)

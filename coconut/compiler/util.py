@@ -4139,6 +4139,19 @@ class FixPytestNames(ast.NodeTransformer):
         return node
 
 
+def is_literal_code(code):
+    """Determine whether the given Python expression is just a literal (or a tuple, list, dict, or set of them), such that it
+    doesn't matter where it's evaluated."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ast.literal_eval(code)
+    except Exception:
+        return False
+    # (Python 3.9+ also accepts set() as a literal, but set is a name like any other)
+    return not names_in_code(code)
+
+
 def names_in_code(code):
     """Get the names that the given Python code refers to or assigns to, or None if it can't be parsed."""
     try:

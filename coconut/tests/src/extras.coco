@@ -4146,6 +4146,9 @@ class C(_coconut_data_fields_C, _coconut.object):
     assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
     assert "if TYPE_CHECKING:\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
+    # type checkers don't see a literal default, since they'd otherwise see its type as one of the types of the argument, and so
+    #  reject code that uses the argument as anything else
+    assert "    if not TYPE_CHECKING and _coconut_match_temp_0 is _coconut_sentinel:\n" in parse("match def f(x=()) = x", "lenient")
     # pattern-matching functions' parameters are annotated as Any where the target allows it (so type checkers don't treat the first one as self)
     setup(line_numbers=False, target="3.5")
     assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse("match def f(x) = x", "lenient")
