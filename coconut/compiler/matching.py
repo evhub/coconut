@@ -1309,19 +1309,12 @@ if {assign_to} is _coconut_sentinel:
         with self.item_as_name(item) as item:
             self.match_dict_named(tokens, item)
 
-    @staticmethod
-    def split_dict_match(tokens):
-        """Split dictionary match tokens into [(key, match)] and what comes after the ** (or None)."""
+    def match_dict_named(self, tokens, item):
+        """Matches a dictionary, where item is a name."""
         if len(tokens) == 1:
             matches, rest = tokens[0], None
         else:
             matches, rest = tokens
-        # ({name=} is {"name": name})
-        return [match if len(match) == 2 else ('"' + match[0][0] + '"', match[0]) for match in matches], rest
-
-    def match_dict_named(self, tokens, item):
-        """Matches a dictionary, where item is a name."""
-        matches, rest = self.split_dict_match(tokens)
 
         fact_item = self.resolve_fact_item(item)
         self.add_fact_check(
@@ -2574,7 +2567,10 @@ except _coconut.Exception as _coconut_view_func_exc:
             return "[" + ", ".join(self.python_pattern(match, bound, class_vars, suppress)[0] for match in tokens) + "]", False
 
         if "dict" in tokens:
-            matches, rest = self.split_dict_match(tokens)
+            if len(tokens) == 1:
+                matches, rest = tokens[0], None
+            else:
+                matches, rest = tokens
             items = []
             for k, v in matches:
                 key = self.python_literal_pattern(k)

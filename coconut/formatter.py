@@ -1219,8 +1219,9 @@ class Formatter(object):
         if text == "=":
             if frame.in_lambda_params:
                 return "keyword arg"
-            # (in a call, an anonymous namedtuple, or a class pattern, or name elision in a dict)
-            if frame.kind in ("parens", "braces") and len(frame.items) == 1 and frame.items[0].kind == NAME:
+            if frame.kind == "parens" and frame.items and frame.items[0].kind == NAME and (
+                len(frame.items) == 1
+            ):
                 return "keyword arg"
             return "binary"
         if text in unary_only_ops:

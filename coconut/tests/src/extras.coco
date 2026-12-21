@@ -4946,14 +4946,6 @@ def f[T](x):
     #  (which Python 3.15 calls a duplicate parameter, rather than a duplicate argument)
     duplicate_err = error_of("def f(x, x):\n    pass\n")
     assert "duplicate argument" in duplicate_err.bare_message or "duplicate parameter" in duplicate_err.bare_message, duplicate_err.bare_message
-    #  (any number of positional parameters can be called _, but not any other name)
-    assert "def f(_coconut_unused_0, x, _coconut_unused_1):" in parse("def f(_, x, _): pass\n")
-    assert "def f(_, x):" in parse("def f(_, x): pass\n")
-    if sys.version_info >= (3,):
-        setup(target="3")
-        for duplicate_params in ("_, x, _, x", "_, *, _", "_, *x, _"):
-            duplicate_err = error_of(f"def f({duplicate_params}):\n    pass\n")
-            assert "duplicate argument" in duplicate_err.bare_message or "duplicate parameter" in duplicate_err.bare_message, duplicate_err.bare_message
     #  (with or without line numbers, as long as it's clear which source line the error is on)
     setup(line_numbers=True)
     assert error_of("s = '''\nmulti\nline\n'''\nreturn s\n").line == 4
@@ -6473,7 +6465,6 @@ def test_formatter() -> bool:
         #  (operators that are names, and Unicode operators)
         ("operator log10\nx=100 log10\ny=log10 100\nz=1 log10 2\n\\log10=1\n", "operator log10\nx = 100 log10\ny = log10 100\nz = 1 log10 2\n\\log10 = 1\n"),
         ("operator \u2295\nx = a\u2295b\n", "operator \u2295\nx = a \u2295 b\n"),
-        ("x = {name = , 'b':2,age =}\n{name = , **rest} = x\nd{a=,  b=}\n", "x = {name=, 'b': 2, age=}\n{name=, **rest} = x\nd{a=, b=}\n"),
         #  (only after they're declared, including by importing them, and not by strings or comments)
         ("x = a+++b\noperator +++\ny = a+++b\n", "x = a + ++b\noperator +++\ny = a +++ b\n"),
         ("from  .m  import  operator  <$>\nfrom .. import operator -->\nx = a<$>b-->c\n", "from .m import operator <$>\nfrom .. import operator -->\nx = a <$> b --> c\n"),

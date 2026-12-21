@@ -34,6 +34,9 @@ Don't propose these again:
 - Generating data-type methods based on which ones the user defined.
 - New syntax for chained destructuring like `x = [a] + rest = xs` (an `and` pattern already does it).
 - Making `->` lambdas or top-level `case` blocks `--strict` errors.
+- Repeated `_` parameters in ordinary functions and lambdas, as in `(_, x, _) => x` (it conflicts with Python's lambdas, and `_` can be a real parameter; pattern-matching functions already allow it).
+- Name elision in dictionary displays and patterns, as in `{name=}` (use `dict(name=)`).
+- New syntax for updating every item in an update section (use `(.items |>= fmap$(.price *= 2))`).
 - Making `inspect.signature` or `__name__` work on what `flip`, `const`, and `lift` return.
 - Other designs for sum types than `union` (which replaced `case data`, now deprecated until v4): a `sealed class` with its variants defined at the top level (`data Circle(r) from Shape`), a `case class` with `case` variants inside it, `data class` or `union class` rather than `union`, `union Shape(Base):` rather than `from`, shared statements anywhere in the body rather than in a trailing `with:` block, and variants namespaced under their union (`Shape.Circle`).
 
@@ -119,5 +122,5 @@ gh api repos/evhub/coconut/actions/jobs/<job_id>/logs                 # a job's 
 
 ## Branches and Releases
 - `master` - Stable releases
-- `develop` - Active development (default branch for contributions). When `DEVELOP` in `coconut/root.py` has been bumped, each CI job that passes on a push to `develop` publishes `coconut-develop` to PyPI (the first one to finish uploads it), so one failing job doesn't stop it from being published.
+- `develop` - Active development (default branch for contributions). It's the place to try things: landing something there that later gets rolled back is fine. When `DEVELOP` in `coconut/root.py` has been bumped, each CI job that passes on a push to `develop` publishes `coconut-develop` to PyPI (the first one to finish uploads it), so one failing job doesn't stop it from being published.
 - Only start a release when the maintainer asks for one. CONTRIBUTING.md has the process.

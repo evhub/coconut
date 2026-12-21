@@ -974,8 +974,6 @@ Coconut provides the simple, clean `=>` operator as an alternative to Python's `
 
 Additionally, Coconut also supports an implicit usage of the `=>` operator of the form `(=> expression)`, which is equivalent to `((_=None) => expression)`, which allows an implicit lambda to be used both when no arguments are required, and when one argument (assigned to `_`) is required.
 
-Parameters that go unused can all be called `_`, e.g. `(_, _, x) => x`, which also works in any other kind of function, e.g. `def f(_, _): ...`. If more than one parameter is called `_`, then `_` isn't bound, as when it's used in a [pattern](#match). That doesn't include keyword-only parameters, since they have to be passed by name, so only one of those can be called `_`.
-
 _Note: If normal lambda syntax is insufficient, Coconut also supports an extended lambda syntax in the form of [statement lambdas](#statement-lambdas). Statement lambdas support full statements rather than just expressions and allow for the use of [pattern-matching function definition](#pattern-matching-functions)._
 
 _Deprecated: `->` can be used as an alternative to `=>`, though `->`-based lambdas are disabled inside type annotations to avoid conflicting with Coconut's [enhanced type annotation syntax](#enhanced-type-annotation)._
@@ -1711,7 +1709,7 @@ base_pattern ::= (
     | "class" NAME "(" patterns ")"  # classes
     | "(" name "=" pattern ... ")"   # anonymous named tuples
     | "{" pattern_pairs              # dictionaries
-        ["," "**" (NAME | "{}")] "}" #  (keys must be constants or equality checks, or NAME "=" for "NAME": NAME)
+        ["," "**" (NAME | "{}")] "}" #  (keys must be constants or equality checks)
     | ["s" | "f" | "m"] "{"
         pattern_consts
         ["," ("*_" | "*()")]
@@ -1777,7 +1775,7 @@ base_pattern ::= (
   - Classes (`class <name>(<args>)`): does [PEP-634-style class matching](https://www.python.org/dev/peps/pep-0634/#class-patterns). Also supports strict attribute matching and double-starred arguments (which match against a `dict` of the remaining attributes in `__match_args__`) as above.
   - Anonymous Named Tuples (`(<name>=<pattern>, ...)`): checks that the object is a `tuple` of the given length with the given attributes. For matching [anonymous `namedtuple`s](#anonymous-namedtuples).
 - Dict Destructuring:
-  - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns. Keys must be constants or equality checks. `{<name>=}` is [equivalent](#keyword-argument-name-elision) to `{"<name>": <name>}`.
+  - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns. Keys must be constants or equality checks.
   - Dicts With Rest (`{<pairs>, **<rest>}`): will match a mapping (`collections.abc.Mapping`) containing all the `<pairs>`, and will put a `dict` of everything else into `<rest>`. If `<rest>` is `{}`, will enforce that the mapping is exactly the same length as `<pairs>`.
 - Set Destructuring:
   - Sets (`s{<constants>, *_}`): will match a set (`collections.abc.Set`) that contains the given `<constants>`, though it may also contain other items. The `s` prefix and the `*_` are optional.
@@ -3386,8 +3384,6 @@ f(long_variable_name=long_variable_name)
 
 Such syntax is also supported in [partial application](#partial-application), [anonymous `namedtuple`s](#anonymous-namedtuples), and [`class`/`data`/anonymous `namedtuple` patterns](#match).
 
-Similarly, in a dictionary, `{long_variable_name=}` is a shorthand for `{"long_variable_name": long_variable_name}`, both in dictionary literals (including [`d{...}` and `fd{...}`](#dict-literals)) and in [dictionary patterns](#match).
-
 _Deprecated: Coconut also supports `f(...=long_variable_name)` as an alternative shorthand syntax._
 
 ##### Example
@@ -3400,10 +3396,6 @@ main_func(
     really_long_variable_name_1=,
     really_long_variable_name_2=,
 )
-
-def describe({name=, age=, **_}) = f"{name} is {age}"
-name, age = "Ada", 36
-describe({name=, age=, "job": "mathematician"}) |> print
 ```
 
 **Python:**
@@ -3414,12 +3406,6 @@ main_func(
     really_long_variable_name_1=really_long_variable_name_1,
     really_long_variable_name_2=really_long_variable_name_2,
 )
-
-def describe(person):
-    name, age = person["name"], person["age"]
-    return f"{name} is {age}"
-name, age = "Ada", 36
-print(describe({"name": name, "age": age, "job": "mathematician"}))
 ```
 
 
