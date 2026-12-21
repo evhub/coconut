@@ -26,6 +26,22 @@ def py3_test() -> bool:
     assert keyword_only(a=10) == 10
     čeština = "czech"
     assert čeština == "czech"
+    # names can have characters in them that \w doesn't match, like the vowel signs of many scripts and combining accents
+    नमस्ते = "hindi"
+    assert f"{नमस्ते} {नमस्ते=} नमस्ते" == "hindi नमस्ते='hindi' नमस्ते"
+    data ข้อมูล(ที่, x‿y)
+    จุด = ข้อมูล(1, x‿y=2)
+    assert repr(จุด) == "ข้อมูล(ที่=1, x‿y=2)"
+    assert จุด.ที่ == 1 == จุด |> .ที่
+    match ข้อมูล(ที่=கா, x‿y=2) in จุด:
+        assert கா == 1
+    else:
+        assert False
+    def café(è, é=1) = f"{è}{é}" if è <= 0 else café(è - 1, é * è)
+    assert café(4) == "024" == café(4, é=1)
+    match {"कि": ℘x, **स्} = {"कि": "ꀀ", "ख": 2}
+    assert (℘x, स्) == ("ꀀ", {"ख": 2})
+    assert {स्=} == {"स्": {"ख": 2}}
     class HasExecMethod:
         def \exec(self, x) = x()
     has_exec = HasExecMethod()

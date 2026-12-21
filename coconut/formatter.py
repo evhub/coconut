@@ -56,7 +56,11 @@ from coconut.constants import (
     comment_chars,
     new_operators,
 )
-from coconut.util import OperatorImportFinder
+from coconut.util import (
+    OperatorImportFinder,
+    is_nonword_name_char,
+    nonword_name_start_chars,
+)
 from coconut.exceptions import (
     CoconutException,
     CoconutSyntaxError,
@@ -143,7 +147,9 @@ max_builtin_op_len = max(len(op) for op in builtin_ops)
 operand_start_ops = frozenset(unary_signs) | unary_only_ops | atom_ops
 operand_start_keywords = frozenset(("await", "def", "async") + lambda_keywords)
 
-name_regex = re.compile(r"\\?[^\W\d]\w*", re.U)
+# (scan_name uses these to find all of a name, since names can have characters in them that \w doesn't match)
+name_start_regex = re.compile(r"\\?(?:[^\W\d]|[" + nonword_name_start_chars + r"])\w*", re.U)
+word_regex = re.compile(r"\w+", re.U)
 number_regex = re.compile(
     r"0[xX](?:_?[0-9a-fA-F])+[lL]?"
     r"|0[oO](?:_?[0-7])+[lL]?"
@@ -499,6 +505,19 @@ def find_custom_operators(code):
     return found
 
 
+def scan_name(code, i):
+    """Get the index of the end of the name in code that starts at i, if there is one, or else None."""
+    name_match = name_start_regex.match(code, i)
+    if name_match is None:
+        return None
+    i = name_match.end()
+    # (this is checked one character at a time since few names have characters in them that \w doesn't match)
+    while i < len(code) and is_nonword_name_char(code[i]):
+        word_match = word_regex.match(code, i + 1)
+        i = i + 1 if word_match is None else word_match.end()
+    return i
+
+
 def tokenize(code):
     """Split Coconut code (with only \\n newlines) into tokens."""
     custom_ops = find_custom_operators(code)
@@ -563,10 +582,9 @@ def tokenize(code):
                 i = end
                 kind = LINE_PASSTHROUGH
             else:
-                name_match = name_regex.match(code, i)
-                if name_match is None:
+                i = scan_name(code, i)
+                if i is None:
                     raise CoconutFormatError("unexpected backslash")
-                i = name_match.end()
                 kind = NAME
 
         elif c == "`":
@@ -615,18 +633,19 @@ def tokenize(code):
             kind = DOT
 
         else:
-            name_match = name_regex.match(code, i)
-            if name_match is not None:
-                i = name_match.end()
+            name_end = scan_name(code, i)
+            if name_end is not None:
+                i = name_end
                 # string prefixes
-                if code[i:i + 1] in ("'", '"') and string_prefix_regex.match(name_match.group(0)):
-                    end = scan_string(code, i, name_match.group(0))
+                name = code[start:i]
+                if code[i:i + 1] in ("'", '"') and string_prefix_regex.match(name):
+                    end = scan_string(code, i, name)
                     if end is None:
                         raise CoconutFormatError("unclosed string")
                     i = end
                     kind = STRING
                 else:
-                    kind = KEYWORD if name_match.group(0) in hard_keywords else NAME
+                    kind = KEYWORD if name in hard_keywords else NAME
             else:
                 kind = OP
                 for length in range(max_builtin_op_len, 0, -1):

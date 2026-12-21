@@ -27,6 +27,7 @@ import json
 import traceback
 import time
 import gc
+import unicodedata
 from zlib import crc32
 from warnings import warn
 from types import MethodType
@@ -195,6 +196,19 @@ class lazy_regex(pickleable_obj):
         if compiled is None:
             compiled = self.__dict__.setdefault("lazy_regex_compiled", re.compile(self.pattern, self.lazy_regex_flags))
         return self.__dict__.setdefault(attr, getattr(compiled, attr))
+
+
+# characters that names can have in them that \w doesn't match, besides those in the Unicode categories below (Other_ID_Start
+#  and Other_ID_Continue in Unicode's identifier syntax, which is what Python uses, and the zero-width (non-)joiners)
+other_nonword_name_chars = frozenset("\xb7\u0387\u200c\u200d\u2118\u212e\u30fb\uff65")
+# those of the characters that names can have in them that \w doesn't match that names can start with
+nonword_name_start_chars = "\u1885\u1886\u2118\u212e"
+
+
+def is_nonword_name_char(c):
+    """Whether c is a character that names can have in them but that \\w doesn't match, such as the vowel signs of Hindi and
+    Thai or a combining accent."""
+    return c > "\x7f" and (unicodedata.category(c) in ("Mn", "Mc", "Pc") or c in other_nonword_name_chars)
 
 
 class OperatorImportFinder(object):

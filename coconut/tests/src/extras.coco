@@ -2041,6 +2041,13 @@ line 6''')
         assert str(err) == """found undefined name 'x' (use explicit '\\x' syntax to bypass) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)
   2 + x
       ^~"""
+    # (names with characters in them that \w doesn't match are shown as they were written)
+    assert_raises(-> parse("x = 1\nprint(न\u094dx, 'न\u094d')\n"), CoconutStyleError, err_has="""
+found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line 2)
+  print(न\u094dx, 'न\u094d')
+        ^~~/
+    """.strip())
+    assert parse("न\u094d = 1\nf = def (x) => x + न\u094d", "lenient").count("न\u094d") == 2
     assert_raises(-> parse_with_state(d"""
     x = (
         "1"
@@ -6472,6 +6479,8 @@ def test_formatter() -> bool:
             "from m import operator <$>, f as g, :operator -->  # ops\nlazy from . import (operator +++,\n  h, operator !)\nx = a <$> b --> c +++ d!\n",
         ),
         ("s = '''\noperator .&.\n'''\n# operator .&.\nx = a.b&c.d\n", "s = '''\noperator .&.\n'''\n# operator .&.\nx = a.b & c.d\n"),
+        #  (names can have characters in them that \w doesn't match, which can also be custom operators)
+        ("operator \xb7\nस्=नमस्ते+\u2118x -  कि्\nx=a\xb7b\n", "operator \xb7\nस् = नमस्ते + \u2118x - कि्\nx = a \xb7 b\n"),
         #  (and a variable named operator doesn't declare anything)
         ("import operator\noperator = [operator.add(1,2)]\nx=operator [ 0 ]\ny = f(a = 1)\n", "import operator\noperator = [operator.add(1, 2)]\nx = operator [0]\ny = f(a=1)\n"),
         #  (an operator that's the start of another)

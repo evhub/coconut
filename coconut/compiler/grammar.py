@@ -4046,7 +4046,7 @@ class Grammar(object):
         )
         funcdef_name_regex = lazy_compile_regex(
             funcdef_start_regex.pattern
-            + r"(?:[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
+            + r"(?:[^\S\n]+([^\W\d]\w*(?:\.[^\W\d]\w*)*)"
             # (or, as in 'def (<op>)(a, b):' and 'case def (<op>):', the function of a custom operator, which is a name
             #  in the processed code)
             + r"|[^\S\n]*\([^\S\n]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[^\S\n]*\)[^\S\n]*[(\[:])",
@@ -4065,7 +4065,7 @@ class Grammar(object):
         just_non_none_atom = StartOfStrGrammar(~keyword("None") + known_atom + end_marker)
 
         # None-aware operator compilation
-        trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([A-Za-z_]\w*)$", options=re.S)
+        trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([^\W\d]\w*)$", options=re.S)
         simple_index_regex = lazy_compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
         await_yield_regex = lazy_compile_regex(r"(?<![\w.])(?:await|yield)\b")
 

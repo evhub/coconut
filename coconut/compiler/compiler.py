@@ -167,6 +167,8 @@ from coconut.util import (
     checksum,
     lazy_regex,
     OperatorImportFinder,
+    is_nonword_name_char,
+    nonword_name_start_chars,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -840,6 +842,7 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.str_proc,
         lambda self: self.passthrough_proc,
         lambda self: self.operator_proc,
+        lambda self: self.name_chars_proc,
         lambda self: self.ind_proc,
     ]
 
@@ -851,6 +854,8 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.endline_repl,
         lambda self: partial(self.base_passthrough_repl, wrap_char="\\"),
         lambda self: self.str_repl,
+        # name_chars_repl must come after str_repl, since names can also be in the strings that the compiler makes
+        lambda self: self.name_chars_repl,
     ]
     postprocs = reformatprocs + [
         lambda self: self.renumber_temp_vars_proc,
@@ -921,6 +926,9 @@ class Compiler(Grammar, CompilerSettings):
         self.f_str_parts = {}
         self.skips = []
         self.docstring = ""
+        # what name_chars_proc replaced characters with, and what each of those replaced
+        self.name_char_subs = {}
+        self.replaced_name_chars = {}
         # need to keep temp_var_counts in interpreter to avoid overwriting typevars
         if self.temp_var_counts is None or not keep_state:
             self.temp_var_counts = defaultdict(int)
@@ -1564,6 +1572,10 @@ class Compiler(Grammar, CompilerSettings):
             return "".join(chr(int(code_point, 16)) for code_point in match.group(2).split("_U")[1:])
         return custom_op_name_re.sub(unmangle, code)
 
+    def as_written(self, text):
+        """Turn names from the preprocessed source in text (to show it) back into how they were written."""
+        return self.restore_name_chars(self.unmangle_custom_ops(text))
+
     def reformat(self, snip, ignore_errors, for_display=False, **kwargs):
         """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
         than compiled."""
@@ -1938,7 +1950,8 @@ class Compiler(Grammar, CompilerSettings):
 
     def wrap_str_of(self, text, expect_bytes=False):
         """Wrap a string of a string."""
-        text_repr = ascii(text)
+        # (which might be a name, whose characters name_chars_repl couldn't find once they're escaped)
+        text_repr = ascii(text if expect_bytes else self.restore_name_chars(text))
         if expect_bytes:
             internal_assert(text_repr[0] == "b", "expected bytes but got str", text)
             text_repr = text_repr[1:]
@@ -2298,13 +2311,14 @@ class Compiler(Grammar, CompilerSettings):
             logger.log_loc("reformatted_endpt", snippet, endpt_in_snip)
 
         # build the error, with its message, like the snippet, in terms of the code as it was written
-        #  (whatever the message quotes from the processed source has the names of custom operators in it)
+        #  (whatever the message quotes from the processed source has the names of custom operators, and what
+        #  name_chars_proc replaced characters with, in it)
         if message is not None:
-            message = self.unmangle_custom_ops(message)
+            message = self.as_written(message)
         if extra is not None:
-            kwargs["extra"] = self.unmangle_custom_ops(extra)
+            kwargs["extra"] = self.as_written(extra)
         if suggestion is not None:
-            suggestion = tuple(self.unmangle_custom_ops(text) for text in suggestion)
+            suggestion = tuple(self.as_written(text) for text in suggestion)
         location = self.get_err_location(snippet, loc_in_snip, endpt_in_snip, ln)
         # (ln is the line that loc's logical line starts on, but the error can be on a later line of it, if it's in
         #  brackets that span lines, and the error message shows the line the error starts on)
@@ -3612,6 +3626,47 @@ class Compiler(Grammar, CompilerSettings):
 
         self.set_skips(skips)
         return "".join(out)
+
+    def get_name_char_sub(self, c):
+        """Get the letter that name_chars_proc replaces the given character with, which is one that isn't in the source."""
+        name_char_sub = self.name_char_subs.get(c)
+        if name_char_sub is None:
+            # (these are the syllables of the Yi script, starting from one that depends on only the character, so that the
+            #  same one is usually used for it everywhere)
+            first_sub, num_subs = 0xa000, 1165
+            for i in range(num_subs):
+                name_char_sub = chr(first_sub + (ord(c) + i) % num_subs)
+                if name_char_sub not in self.replaced_name_chars and not any(name_char_sub in line for line in self.original_lines):
+                    break
+            else:
+                raise CoconutInternalException("ran out of letters to replace characters in names with")
+            self.name_char_subs[c] = name_char_sub
+            self.replaced_name_chars[name_char_sub] = c
+        return name_char_sub
+
+    def name_chars_proc(self, inputstring, **kwargs):
+        """Replace the characters in names that \\w doesn't match (such as the vowel signs of Hindi and Thai, or a combining
+        accent) with letters that aren't used in the source until name_chars_repl, so that \\w matches every character of a
+        name. Each is replaced with a single letter, so locations stay the same."""
+        name_chars = "".join(sorted(c for c in set(inputstring) if is_nonword_name_char(c)))
+        if not name_chars:
+            return inputstring
+        name_chars_regex = compile_regex(r"(?:(?<=\w)|(?=[" + nonword_name_start_chars + r"]))[" + name_chars + r"]+")
+        return name_chars_regex.sub(lambda match: "".join(self.get_name_char_sub(c) for c in match.group()), inputstring)
+
+    def restore_name_chars(self, code):
+        """Turn what name_chars_proc replaced characters in names with back into those characters."""
+        for name_char_sub, c in self.replaced_name_chars.items():
+            code = code.replace(name_char_sub, c)
+        return code
+
+    def name_chars_repl(self, inputstring, reformatting=False, **kwargs):
+        """Undo name_chars_proc."""
+        # (the code of an inner expression, as in an f-string, is only part of the code being compiled, which still needs
+        #  its names to be the same as in the rest of it)
+        if self.outer_ln is not None and not reformatting:
+            return inputstring
+        return self.restore_name_chars(inputstring)
 
     def leading_whitespace(self, inputstring, ln=None):
         """Get leading whitespace (of line ln)."""
@@ -6833,7 +6888,7 @@ if TYPE_CHECKING:
         return stmt
 
     methodcaller_literal_arg_regex = lazy_compile_regex(
-        r"\s*(?:[A-Za-z_]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
+        r"\s*(?:[^\W\d]\w*\s*=\s*)?(?:(?P<strs>(?:" + strwrapper + r"\d+" + unwrapper + r"\s*)+)|[-+]?\.?\d[\w.]*(?:[eE][-+]?\d+)?j?|None|True|False)\s*$",
     )
     str_ref_regex = lazy_compile_regex(strwrapper + r"(\d+)" + unwrapper)
     literal_slice_regex = lazy_compile_regex(r"_coconut\.slice\(([^()]*)\)")
@@ -8877,7 +8932,7 @@ if not TYPE_CHECKING:
         for arg in generic_args:
             if (
                 arg.startswith("*")
-                or not re.match(r"[A-Za-z_]\w*$", arg)
+                or not re.match(r"[^\W\d]\w*$", arg, re.U)
                 or arg in not_typevars
                 or re.search(r"(?<![\w.])" + re.escape(arg) + r"(?!\w)", field_types)
             ):
@@ -10526,7 +10581,7 @@ if TYPE_CHECKING:
     super_or_class_cell_regex = lazy_compile_regex(r"\b(?:super|__class__)\b")
     # a parameter that a lambda can have (a name with an optional default, *args, **kwargs, *, or /)
     plain_lambda_param_regex = lazy_compile_regex(r"\s*(?:(?:\*\*?)?[^\W\d]\w*(?:\s*=[\s\S]*)?|\*|/)?\s*\Z")
-    python_name_regex = lazy_compile_regex(r"[A-Za-z_]\w*\Z")
+    python_name_regex = lazy_compile_regex(r"[^\W\d]\w*\Z")
 
     def is_call_arg_position(self, original, loc, allow_parens=True, allow_newlines=False):
         """Determine whether the expression at loc in original is an argument to a call (possibly in parentheses
@@ -11996,6 +12051,9 @@ __annotations__["{name}"] = {annotation}
         self.name_info[op_name]["referenced"].add(loc)
         return self.wrap_str(op_name, '"')
 
+    # the = specifier at the end of the expression in a replacement field, with any whitespace and line continuations after it
+    f_str_eq_specifier_regex = lazy_compile_regex(r"=(?:\s|\\\n)*\Z")
+
     def f_string_handle(self, original, loc, tokens, is_t=False):
         """Process Python 3.6 format strings and Python 3.14 template strings."""
         string, = tokens
@@ -12027,11 +12085,11 @@ __annotations__["{name}"] = {annotation}
         for i, expr in enumerate(exprs):
             # the = specifier shows the expression without comments (but with line breaks)
             shown_expr = strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr
-            expr_rstrip = shown_expr.rstrip()
-            if expr_rstrip.endswith("="):
+            eq_specifier = self.f_str_eq_specifier_regex.search(shown_expr)
+            if eq_specifier is not None:
                 before = string_parts[i]
                 string_parts[i] = assert_remove_suffix(before, "{") + self.f_str_literal_text(shown_expr, strchar, raw) + "{"
-                exprs[i] = assert_remove_suffix(expr_rstrip, "=")
+                exprs[i] = shown_expr[:eq_specifier.start()]
                 # with no conversion or format spec, the = specifier uses repr
                 if string_parts[i + 1].startswith("}"):
                     string_parts[i + 1] = "!r" + string_parts[i + 1]
@@ -14123,7 +14181,7 @@ else:
         if self.globals_modified:
             return
         # (or by the interpreter's earlier input)
-        if self.interpreter_names is not None and name in self.interpreter_names:
+        if self.interpreter_names is not None and self.restore_name_chars(name) in self.interpreter_names:
             return
         # expr setnames (e.g. comprehension variables) can be added after the name is referenced
         current_context = expr_setnames_context
