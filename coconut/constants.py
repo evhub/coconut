@@ -1300,6 +1300,7 @@ coconut_specific_builtins = (
     "cartesian_product",
     "multiset",
     "frozendict",
+    "sentinel",
     "cycle",
     "iterate",
     "unfold",

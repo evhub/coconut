@@ -1392,6 +1392,55 @@ class frozendict(_coconut_shared_builtin):
         return cls if GenericAlias is None else GenericAlias(cls, item)
 _coconut.abc.Mapping.register(frozendict)
             '''.format(**format_dict),
+            if_ge='''
+frozendict = frozendict{COMMENT.so_that_importing_it_from_coconut_builtins_works}
+            '''.format(**format_dict),
+            newline=True,
+        ),
+        def_sentinel=pycondition(
+            (3, 15),
+            if_lt='''
+class sentinel(_coconut_shared_builtin):
+    """sentinel(name, /, *, repr=None) is a unique object that shows up as name (backported from Python 3.15).
+    Copying it gives the same object, as does pickling it if it's assigned to name in the module that made it."""
+    _coconut_shared_as = "sentinel:1"
+    def __new__(*args, **kwargs):
+        if _coconut.len(args) != 2:
+            raise _coconut.TypeError("sentinel() takes exactly 1 positional argument (%s given)" % (_coconut.len(args) - 1,))
+        name, name_repr = args[1], kwargs.pop("repr", None)
+        if kwargs:
+            raise _coconut.TypeError("sentinel() got unexpected keyword arguments " + _coconut.repr(kwargs))
+        for arg, expected in ((name, "1 must be str"), (name if name_repr is None else name_repr, "'repr' must be str or None")):
+            if not _coconut.isinstance(arg, (_coconut.str, _coconut_py_str)):
+                raise _coconut.TypeError("sentinel() argument %s, not %s" % (expected, arg.__class__.__name__))
+        self = _coconut.object.__new__(args[0])
+        self.__dict__.update((("__name__", name), ("__module__", _coconut_sys._getframe(1).f_globals.get("__name__")), ("_coconut_repr", name if name_repr is None else name_repr)))
+        return self
+    def __init_subclass__(cls, **kwargs):
+        raise _coconut.TypeError("type 'sentinel' is not an acceptable base type")
+    def __setattr__(self, attr, value):
+        if attr != "__module__":
+            raise _coconut.AttributeError("can't set attribute '" + attr + "' of a sentinel")
+        self.__dict__["__module__"] = value
+    def __repr__(self):
+        return _coconut_py_str(self._coconut_repr)
+    def __reduce__(self):
+        return _coconut_py_str(self.__name__){COMMENT.pickles_as_a_reference_to_its_name_in_its_module}
+    def __copy__(self):
+        return self
+    def __deepcopy__(self, memo):
+        return self
+    def __or__(self, other):
+        return _coconut.typing.Union[self, other]
+    def __ror__(self, other):
+        return _coconut.typing.Union[other, self]
+    if _coconut_sys.version_info < (3, 11):{COMMENT.typing_only_accepts_what_can_be_called_as_a_type_here}
+        def __call__(self, *args, **kwargs):
+            raise _coconut.TypeError("'sentinel' object is not callable")
+            '''.format(**format_dict),
+            if_ge='''
+sentinel = sentinel{COMMENT.so_that_importing_it_from_coconut_builtins_works}
+            '''.format(**format_dict),
             newline=True,
         ),
         def_async_map=async_def(

@@ -1056,6 +1056,30 @@ match def decorated(int(x)) = x
 decorated("a")
 '''
 
+# (lines marked "# ERR" should get errors from both type checkers)
+sentinel_snip = '''
+MISSING = sentinel("MISSING")
+
+def lookup(table: dict[str, int], key: str, default: int | MISSING = MISSING) -> int:
+    if key in table:
+        return table[key]
+    if default is MISSING:
+        raise KeyError(key)
+    return default
+
+def show(value: int | None | MISSING) -> str = match value:
+    case is MISSING = "missing"
+    case None = "none"
+    case int(n) = str(n + 1)
+
+def not_narrowed(value: int | MISSING) -> int = value  # ERR
+
+assert lookup({"a": 1}, "a") + lookup({}, "a", 2) == 3
+assert [MISSING, None, 1] |> map$(show) |> list == ["missing", "none", "2"]
+lookup({}, "a", None)  # ERR
+lookup({}, "a", "b")  # ERR
+'''.lstrip()
+
 generated_code_snip = '''
 import typing
 
@@ -3534,6 +3558,25 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(generated_names_dir)
 
+        if PY310:  # (the newest MyPy that supports older Pythons doesn't know about sentinels)
+            def test_sentinel_type_checks(self):
+                sentinel_dir = tempfile.mkdtemp()
+                try:
+                    sentinel_coco = os.path.join(sentinel_dir, "sentinel_type_test.coco")
+                    with open(sentinel_coco, "w") as sentinel_file:
+                        sentinel_file.write(sentinel_snip)
+                    expected_errors = set(i + 1 for i, line in enumerate(sentinel_snip.splitlines()) if "# ERR" in line)
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(sentinel_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", sentinel_coco, "--force", "--no-cache", "--target", "sys"] + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"sentinel_type_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (checker_args, error_lines, expected_errors, output)
+                finally:
+                    shutil.rmtree(sentinel_dir)
+
         def test_builtins_typing_test_type_checks(self):
             # every type: ignore in builtins_typing_test.coco marks an error that the stubs should give, so MyPy should
             #  need every one of them, and neither type checker should give any other errors (Pyright isn't asked about
@@ -4531,6 +4574,7 @@ class TestShell(unittest.TestCase):
                     "def failed() = safe_call(int, 'not a number')\n"
                     "def table() = frozendict(a=1)\n"
                     "def bag() = multiset((1, 1, 2))\n"
+                    "MISSING = sentinel('MISSING')\n"
                     "def fail_to_match():\n"
                     "    match {'k': x} = {}\n"
                     "    return x\n"
@@ -4542,6 +4586,7 @@ class TestShell(unittest.TestCase):
                     "        return ('error', type(err).__name__)\n"
                     "    return 'not an Expected'\n"
                     "def kinds(x) = (isinstance(x, Expected), isinstance(x, frozendict), isinstance(x, multiset))\n"
+                    "def is_sentinel(x) = isinstance(x, sentinel)\n"
                     "def same(x, y) = x == y and y == x and not x != y and hash(x) == hash(y)\n"
                     "def misuse_addpattern() = addpattern(abs)\n"
                     "def catches_match_error(f, *args):\n"
@@ -4636,6 +4681,9 @@ class TestShell(unittest.TestCase):
                     "    assert isinstance(bag, multiset) and lib.kinds(multiset()) == (False, False, True)\n"
                     "    assert bag == multiset((1, 1, 2)) and multiset((1, 1, 2)) == bag and bag + multiset((3,)) == multiset((1, 1, 2, 3))\n"
                     "    assert not isinstance(set(), multiset) and lib.kinds({1: 2}) == (False, False, False)\n"
+                    # sentinel
+                    "    assert isinstance(lib.MISSING, sentinel) and lib.is_sentinel(sentinel('here')) and not isinstance(None, sentinel)\n"
+                    "    assert pickle.loads(pickle.dumps(lib.MISSING)) is lib.MISSING and repr(lib.MISSING) == 'MISSING'\n"
                     # every object is still an object of the class that made it, which is what it's pickled as
                     "    for obj in (ok, failed, table, bag, Expected(1), frozendict(a=1), multiset((1,)), mine):\n"
                     "        unpickled = pickle.loads(pickle.dumps(obj))\n"

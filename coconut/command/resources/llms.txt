@@ -403,6 +403,8 @@ assert flip(pow)(2, 3) == 9 and const(0)(1, 2) == 0 and call(pow, 2, 3) == 8    
 assert m{"a", "a", "b"}["a"] == 2 and all_equal([1, 1, 1])                                    # multiset (a Counter with set ops)
 config = fd{"debug": False, "level": 1}                                                       # frozendict: an immutable, hashable dict (builtin on 3.15+)
 assert config | {"level": 2} == {"debug": False, "level": 2} and {config: "x"}[f{"level": 1, "debug": False}] == "x"   # f{k: v} is a frozendict too
+NOT_GIVEN = sentinel("NOT_GIVEN")                                                             # a unique value, e.g. for a default (builtin on 3.15+)
+assert (def (x=NOT_GIVEN) -> x is NOT_GIVEN)() and repr(NOT_GIVEN) == "NOT_GIVEN"             # test for it with `is` (or `case is NOT_GIVEN`)
 assert fs{} == frozenset() and d{} == {} and s{} == set()                                     # fs{}: empty frozenset; d{}: explicit dict; s{}: empty set
 assert count(1)$[:3] |> list == [1, 2, 3] and cycle("ab", 2) |> list == ["a", "b", "a", "b"]    # count(start, step) is infinite; cycle(xs, times)
 assert zip_longest("ab", [1], fillvalue=0) |> list == [("a", 1), ("b", 0)] and starmap(pow, [(2, 3)]) |> list == [8]

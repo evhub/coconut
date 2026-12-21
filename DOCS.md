@@ -368,7 +368,7 @@ When Coconut code that was compiled separately is used in the same program (for 
 Coconut makes the built-in types that are passed between such pieces of code work with every copy of the header:
 
 - There is only one [`MatchError`](#matcherror) class and only one [`CoconutWarning`](#coconutwarning) class, so a `MatchError` raised by any of them can be caught by `except MatchError` in any other, and a warning filter for `CoconutWarning` set up by any of them applies to the warnings of all of them. That's the class of whichever copy of the header was loaded first, whatever order the code is imported in, and it keeps the module it's from (and so is pickled as) when other copies are loaded. Since all of the code uses that one class, each version of these classes works with code compiled by any version of Coconut, and they're numbered so that a copy of the header with a newer version of one of them than the one in use updates it, while one with an older version leaves it alone.
-- An [`Expected`](#expected), [`multiset`](#multiset), or [`frozendict`](#frozendict) made by one of them is also an instance of the others' `Expected`, `multiset`, or `frozendict`, so `isinstance` checks and class patterns such as `Expected(result)` accept it, as do `Expected`'s own methods (e.g. `.join()`). `Expected`s, `frozendict`s, and `multiset`s made by different copies are equal whenever their contents are (and such `Expected`s and `frozendict`s also hash the same).
+- An [`Expected`](#expected), [`multiset`](#multiset), [`frozendict`](#frozendict), or [`sentinel`](#sentinel) made by one of them is also an instance of the others' `Expected`, `multiset`, `frozendict`, or `sentinel`, so `isinstance` checks and class patterns such as `Expected(result)` accept it, as do `Expected`'s own methods (e.g. `.join()`). `Expected`s, `frozendict`s, and `multiset`s made by different copies are equal whenever their contents are (and such `Expected`s and `frozendict`s also hash the same).
 
 These are instances of each other's classes only when they're the same version of that type (which a version of Coconut that changes what one of them has or does increases). Each object is still an object of the class that made it, which is the class it is pickled and copied as (so that, for example, unpickling an `Expected` made by a library doesn't need a different package that happened to be imported first), and all of this only applies to the classes themselves, not to subclasses of them: an object of a subclass of one copy's `Expected` is an instance of every copy's `Expected`, but an `Expected` is only an instance of that subclass if it was made by it. Coconut's other built-in types (such as `map`, `count`, or `reiterable`) are different classes in each copy of the header, so an `isinstance` check against one of them only accepts objects made by code that uses the same copy, though such objects can otherwise be used by any Coconut (or Python) code as usual.
 
@@ -4649,6 +4649,52 @@ defaults = MappingProxyType({"color": "red", "size": 1})
 settings = MappingProxyType({**defaults, "size": 2})
 assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
 cache = {tuple(settings.items()): "cached"}  # MappingProxyType isn't hashable
+```
+
+#### `sentinel`
+
+**sentinel**(_name_, /, \*, _repr_=`None`)
+
+Coconut provides Python 3.15's built-in [`sentinel`](https://docs.python.org/3.15/library/functions.html#sentinel) ([PEP 661](https://peps.python.org/pep-0661/)) on all Python versions. On Python 3.15+, `sentinel` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way. `sentinel("NAME")` makes a unique object for representing a special value, such as a missing argument, that can't be confused with any value that a user might pass (as `None` can). It should be assigned to a variable of the same name.
+
+Compared to the usual `object()`, a `sentinel`:
+
+- shows up as its name (or _repr_, if it's given), e.g. in the signatures that `help` shows,
+- stays the same object when it's copied, or when it's pickled if it was assigned to its name at the top level of a module (so it can be passed to [`process_map`](#process_map-and-thread_map)), and
+- can be used as its own type, e.g. `int | MISSING`, which type checkers narrow when it's compared using `is` or matched against an [`is` pattern](#match).
+
+_Note: MyPy supports sentinels as types as of MyPy 2.5, and Pyright doesn't accept the `repr` argument yet._
+
+##### Example
+
+**Coconut:**
+```coconut
+MISSING = sentinel("MISSING")
+
+def first(xs, default=MISSING):
+    match [x] :: _ in xs:
+        return x
+    if default is MISSING:
+        raise ValueError("first() of an empty iterable")
+    return default
+```
+
+**Python:**
+```coconut_python
+class Missing:
+    def __repr__(self):
+        return "MISSING"
+    def __reduce__(self):
+        return "MISSING"
+
+MISSING = Missing()
+
+def first(xs, default=MISSING):
+    for x in xs:
+        return x
+    if default is MISSING:
+        raise ValueError("first() of an empty iterable")
+    return default
 ```
 
 #### `Expected`
