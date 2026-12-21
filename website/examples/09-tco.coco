@@ -1,6 +1,0 @@
-# title: Tail call optimization
-# blurb: Tail calls don't use up the stack, and <code>recursive def</code> makes the compiler check that every recursive call is one.
-recursive def sum_to(n, total=0) =
-    total if n == 0 else sum_to(n - 1, total + n)
-
-sum_to(100_000) |> print

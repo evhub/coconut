@@ -1,0 +1,10 @@
+# title: Tail call optimization
+# blurb: Tail calls are optimized automatically, so recursive functions, even ones that call each other, can go 100,000 calls deep where Python would raise a <code>RecursionError</code>.
+def sum_to(n, total=0) =
+    total if n == 0 else sum_to(n - 1, total + n)
+
+def is_even(n) = True if n == 0 else is_odd(n - 1)
+def is_odd(n) = False if n == 0 else is_even(n - 1)
+
+sum_to(100_000) |> print
+is_even(100_000) |> print
