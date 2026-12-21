@@ -1928,8 +1928,9 @@ Coconut checks for one of two things, depending on the match:
 A case only counts as handling a value when its pattern is guaranteed to match it, so:
 - cases with an `if <cond>` guard don't count as handling anything, since the guard might fail;
 - cases that bind the same name more than once (such as `case Node(x, x):`, which only matches when the two values are equal) don't count as handling anything either, for the same reason;
-- capture patterns (e.g. `x` or `_`), class and data patterns (including through `|` and `as`), `isinstance` checks, and `None`, `True`, `False`, string, number, and dotted-name constants (e.g. enum members) are all understood, including nested inside of class and data patterns (e.g. `Node(Leaf(_), r)`); and
-- if any case uses a pattern that can't be expressed to a type checker (such as sequence, mapping, string, view, or iterator patterns), Coconut skips the check for that match entirely rather than risk a spurious error (for a [`case def`](#case-functions), just for the calls that such a case could match).
+- capture patterns (e.g. `x` or `_`), class and data patterns (including through `|` and `as`), `isinstance` checks, and `None`, `True`, `False`, string, number, and dotted-name constants (e.g. enum members) are all understood, including nested inside of class and data patterns (e.g. `Node(Leaf(_), r)`);
+- sequence patterns that only match one length (e.g. `(a, b)`, `[]`, or `[Circle(_), _]`) are understood too, but only count as handling tuples, since type checkers don't know the length of other sequences; and
+- if any case uses a pattern that can't be expressed to a type checker (such as mapping, string, view, iterator, or other sequence patterns, or both sequence and class or data patterns for the same value, since data types are sequences too), Coconut skips the check for that match entirely rather than risk a spurious error (for a [`case def`](#case-functions), just for the calls that such a case could match).
 
 To skip the check for a particular match, add a catch-all case such as `case _: pass`, or put a `# type: ignore` comment on its `match` (or `case def`) line.
 

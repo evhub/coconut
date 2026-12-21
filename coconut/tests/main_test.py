@@ -593,6 +593,67 @@ def sequence(x: Shape | list[int]) -> None:
         case Circle(_):
             pass
 
+# (sequence patterns that only match one length are understood for tuples)
+union Either[A, B]:
+    data Left(l: A)
+    data Right(r: B)
+
+def elems_missing_variant(e: Either[str, (int; int)]) -> None:
+    match e:  # ERR
+        case Right((a, b)):
+            pass
+
+def elems_missing_nested(pair: (Shape; Shape)) -> None:
+    match pair:  # ERR
+        case (Circle(_), _):
+            pass
+        case [_, Circle(_)]:
+            pass
+
+def elems_missing_equal(e: Either[str, (int; int)]) -> None:
+    match e:  # ERR
+        case Left(_):
+            pass
+        case Right((a, a)):
+            pass
+
+def elems_complete(e: Either[str, (int; (int; str))], pair: (Shape; Shape)) -> None:
+    match e:
+        case Left(_):
+            pass
+        case Right((0, _)) | Right((_, [_, _])):
+            pass
+    match pair:
+        case Circle(_), _:
+            pass
+        case _, Circle(_):
+            pass
+        case (Square(_), Square(_)):
+            pass
+
+def elems_lengths_complete(t: tuple[int] | tuple[int, int] | tuple[()] | None) -> None:
+    match t:
+        case (_,) | ():
+            pass
+        case [_, _] | None:
+            pass
+        case _:
+            assert_never(t)
+
+# (type checkers don't know the length of a list)
+def list_elems(xs: list[int]) -> None:
+    match xs:  # PURE
+        case [_]:
+            pass
+        case [_, _]:
+            pass
+
+# (other sequence patterns aren't understood)
+def star_elems(e: Either[list[int], (int; int)]) -> None:
+    match e:
+        case Left([_, *_]):
+            pass
+
 def one_line(x: int | str) -> None:
     match int(_) in x:
         pass
@@ -1129,6 +1190,22 @@ def exhaustive(x: int | str) -> int:
             return n
         case str(s):
             return len(s)
+union Either[A, B]:
+    data Left(l: A)
+    data Right(r: B)
+def exhaustive_elems(e: Either[str, (int; int)], pair: (Shape; Shape)) -> int:
+    match pair:
+        case Circle(_), _:
+            pass
+        case [_, Circle(_)]:
+            return 1
+        case (Square(_), Square(_)):
+            return 2
+    match e:
+        case Left(s):
+            return len(s)
+        case Right((a, b)):
+            return a + b
 def last_catch_all(x: int | str) -> int:
     match x:
         case int(n) if n > 0:
