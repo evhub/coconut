@@ -4218,6 +4218,8 @@ class Grammar(object):
         implicit_lambda_start_regex = lazy_compile_regex(r"[ \t]*(?:[=-]>|[\u21d2\u2192])")
         # (the clauses of a statement that can make other clauses of it not run)
         branch_clause_regex = lazy_compile_regex(r"(if|elif|else|try|except|case)\b")
+        # (what might be just a call of a name, if the brackets around its arguments match)
+        simple_call_regex = lazy_compile_regex(r"([^\W\d]\w*)[ \t]*(\(.*\))\Z", options=re.S)
         # (what comes before the name of the exception on the line of an except clause)
         except_name_prefix_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*except\b.*[^\w.]as[ \t]+\Z", options=re.S)
         # (what starts a clause that has an expression in it and that has to come right after another clause)

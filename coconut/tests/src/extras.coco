@@ -5120,6 +5120,37 @@ def f[T](x):
     ):
         assert not finally_warnings(not_exiting), not_exiting
 
+    # except clauses that call a built-in exception class, which can't catch anything
+    def called_exc_warnings(code) =
+        with collect_warnings() as collected:
+            parse(code)
+        [warn.bare_message for warn in collected if "in an 'except' clause can't catch anything" in warn.bare_message]
+    assert called_exc_warnings("try: pass\nexcept OSError(errno=2): pass\n") == [
+        "'OSError(...)' in an 'except' clause can't catch anything, but raises a TypeError once there's an exception to catch,"
+        + " since it's an exception rather than a type of exception (use 'OSError' to catch any OSError, or a guard to catch"
+        + " only some of them, as in 'except OSError as e if e.errno == 2:') (add '# NOQA' to suppress)",
+    ]
+    setup(line_numbers=False, target="3.11")
+    for called_exc_code, called_excs in (
+        ("except (KeyError, OSError('a', 2)) as e:", ["OSError"]),
+        ("except KeyError, OSError ( [1, (2)] ), MatchError() as e if e:", ["OSError", "MatchError"]),
+        ("except* ((ValueError(1))):", ["ValueError"]),
+        ("except ValueError(1):  # NOQA", []),
+        # (none of these have to be exceptions, rather than types of exceptions)
+        ("except type(OSError(1)), (KeyError, len(OSError(1))), len.OSError(2):", []),
+        ("except (OSError(1) or KeyError(2)):", []),
+        ("except OSError(1) if len else KeyError(2):", []),
+    ):
+        called_exc_msgs = called_exc_warnings("try: pass\n" + called_exc_code + "\n    pass\n")
+        assert [msg.split("'")[1] for msg in called_exc_msgs] == [f"{exc}(...)" for exc in called_excs], (called_exc_code, called_exc_msgs)
+        assert all("as e if <guard>:'" in msg for msg in called_exc_msgs) or called_exc_code.startswith("except*"), (called_exc_code, called_exc_msgs)
+    setup(line_numbers=False)
+    # (nor do names that have been redefined)
+    assert not called_exc_warnings("from os import error as \\OSError\ntry: pass\nexcept OSError(1): pass\n")
+    assert not called_exc_warnings("from os import *\ntry: pass\nexcept OSError(1): pass\n")
+    assert len(called_exc_warnings("def f(\\OSError):\n    try: pass\n    except OSError(1): pass\ntry: pass\nexcept OSError(1): pass\n")) == 1
+    assert not called_exc_warnings("def f():\n    try: pass\n    except OSError(1): pass\ndef \\OSError(x) = KeyError\n")
+
     # ambiguous operator partials, whose operand binds less tightly than their operator
     def partial_warnings(code) =
         with collect_warnings() as collected:

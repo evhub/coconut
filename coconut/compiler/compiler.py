@@ -123,6 +123,7 @@ from coconut.constants import (
     reserved_command_symbols,
     streamline_grammar_for_len,
     all_builtins,
+    highlight_exceptions,
     pure_mutation_ok_methods,
     unshadow_checked_builtins,
     in_place_op_funcs,
@@ -12540,7 +12541,64 @@ for {match_to_var} in {item}:
     def except_types_handle(self, original, loc, tokens):
         """Handle the types of an except clause."""
         types, = tokens
+        if USE_COMPUTATION_GRAPH:
+            # find each type that's a call of a built-in exception class, which might turn out to have been redefined
+            for exc_type in split_at_top_level(strip_enclosing_parens(types), ",")[0]:
+                call_match = self.simple_call_regex.match(strip_enclosing_parens(exc_type))
+                if call_match is None:
+                    continue
+                name, call_args = call_match.groups()
+                # (naive string analysis is safe here since strings have been replaced with markers)
+                if (
+                    name in highlight_exceptions
+                    and name != "NotImplemented"
+                    and strip_enclosing_parens(call_args) != call_args.strip()
+                    and self.exception_call_regex(name).search(original, loc) is not None
+                ):
+                    scope = self.current_parsing_context("scope")
+                    self.root_scope(scope)["callbacks"].append(partial(
+                        self.check_called_exception_type,
+                        original,
+                        loc,
+                        name,
+                        call_args,
+                        scope,
+                        self.outer_ln,
+                    ))
         return "(" + types + ")" if "list" in tokens else types
+
+    def exception_call_regex(self, name):
+        """Get a regex for the start of a call of the exception class of the given name."""
+        return re.compile(r"(?<![\w.])" + name + r"[ \t]*\(")
+
+    def check_called_exception_type(self, original, loc, name, call_args, scope, outer_ln):
+        """Run a deferred check for a call of the given built-in exception class being used as one of the types of the except
+        clause whose types start at loc, as in 'except OSError(errno=2):'."""
+        if self.star_import or self.globals_modified or not self.name_is_builtin(name, scope):
+            return
+        call_match = self.exception_call_regex(name).search(original, loc)
+        call_loc = call_match.start()
+        close_loc = closing_bracket(original, call_match.end(), len(original))
+        if original[original.rfind("\n", 0, loc) + 1:loc].rstrip(" \t(").endswith("*"):
+            suggestion = ""
+        else:
+            # (a guard for the arguments, as in 'e.errno == 2' for 'errno=2', where that's simple)
+            attr_match = re.match(r"\([ \t]*([^\W\d]\w*)[ \t]*=[ \t]*(\w+)[ \t]*\)\Z", call_args, re.U)
+            suggestion = ", or a guard to catch only some of them, as in 'except {name} as e if {guard}:'".format(
+                name=name,
+                guard="e.{0} == {1}".format(*attr_match.groups()) if attr_match else "<guard>",
+            )
+        self.strict_err_or_warn(
+            (
+                "'{name}(...)' in an 'except' clause can't catch anything, but raises a TypeError once there's an exception to catch,"
+                + " since it's an exception rather than a type of exception (use '{name}' to catch any {name}{suggestion})"
+            ).format(name=name, suggestion=suggestion),
+            original,
+            call_loc,
+            ln=outer_ln,
+            noqa_able=True,
+            endpoint=close_loc + 1 if close_loc is not None else False,
+        )
 
     def except_guard_header_handle(self, original, loc, tokens):
         """Handle the types, name, and guard of an except clause with a guard.
@@ -14259,6 +14317,17 @@ else:
         "except": ("except", "else"),
         "case": ("case", "else"),
     }
+
+    def name_is_builtin(self, name, scope):
+        """Determine whether the given name of a built-in refers to it in the given scope, rather than to something that the
+        code defines (which can only be determined once all of the code has been handled)."""
+        if self.interpreter_names is not None and self.restore_name_chars(name) in self.interpreter_names:
+            return False
+        while scope is not None:
+            if scope["all_vars"] is None or name in scope["all_vars"]:
+                return False
+            scope = scope["parent"]
+        return True
 
     def is_except_name(self, original, loc):
         """Determine whether the name at loc is what an except clause calls the exception."""
