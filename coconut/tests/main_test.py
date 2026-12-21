@@ -2592,6 +2592,37 @@ main()
 '''
 
 
+# what test_prompt_completion completes
+prompt_completion_code = r"""
+import os
+lazy import json as unloaded
+code_run = []
+some_name = _private_name = 1
+xs = [1, 2]
+class Slotted:
+    __slots__ = ("slot",)
+    def __init__(self):
+        self.slot = "abc"
+class Class:
+    klass = "abc"
+    _private = 1
+    def __init__(self):
+        self.inst = [1, 2]
+        self.slotted = Slotted()
+    def method(self) = 1
+    @property
+    def prop(self):
+        code_run.append("prop")
+        return "abc"
+    def __getattr__(self, name):
+        code_run.append(name)
+        return "abc"
+obj = Class()
+data Point(field_x, field_y)
+point = Point(1, 2)
+"""
+
+
 def spawn_interpreter(temp_dir, hold_module=None, fail_module=None):
     """Start the interpreter in a terminal (with its history in temp_dir), with importing hold_module waiting until
     the returned go function is called and importing fail_module failing (see spawn_interpreter_script)."""
@@ -4061,6 +4092,79 @@ class TestShell(unittest.TestCase):
         unloaded_prompt.set_style("none")
         assert unloaded_prompt.style is None
 
+    def test_prompt_completion(self):
+        from coconut.command.util import Prompt, Runner
+        from coconut.compiler import Compiler
+        comp = Compiler(target="sys")
+        runner = Runner(comp)
+        runner.run(
+            comp.parse_block(prompt_completion_code),
+            use_eval=False,
+        )
+        prompt = Prompt()
+        assert prompt.load()
+        prompt.set_runner(runner)
+
+        from prompt_toolkit.document import Document
+        from prompt_toolkit.completion import CompleteEvent
+
+        def complete(line, more=False):
+            completions = prompt.get_completer(more).get_completions(Document(line), CompleteEvent(completion_requested=True))
+            return [completion.text for completion in completions]
+
+        # attributes, of names and of their attributes, wherever they are in the line
+        for line, attr in [
+            ("xs.app", "append"),
+            ("xs.", "append"),
+            ("print(xs.app", "append"),
+            ("range(3)..xs.app", "append"),
+            ("obj?.inst", "inst"),
+            ("obj.inst.app", "append"),
+            ("obj.klass.up", "upper"),
+            ("obj.meth", "method"),
+            ("obj.pro", "prop"),
+            ("obj._pri", "_private"),
+            ("obj.slotted.slot.up", "upper"),
+            ("Class.meth", "method"),
+            ("point.fie", "field_x"),
+            ("os.path.joi", "join"),
+            ("str.joi", "join"),
+        ]:
+            assert complete(line)[0] == attr or line.endswith(".") and attr in complete(line), (line, complete(line))
+        # names, built-ins, and keywords
+        for line, name in [
+            ("some_n", "some_name"),
+            ("f(some_n", "some_name"),
+            ("f..some_n", "some_name"),
+            ("isinst", "isinstance"),
+            ("takewh", "takewhile"),
+            ("addpatt", "addpattern"),
+            ("nonloc", "nonlocal"),
+            ("_priv", "_private_name"),
+            ("_coconut_pip", "_coconut_pipe"),
+        ]:
+            assert complete(line)[0] == name, (line, complete(line))
+        # private names only once an underscore has been typed, and Coconut's own only once they've been started
+        assert not any(name.startswith("_") for line in ("", "x = ", "xs.", "obj.") for name in complete(line))
+        assert not any(name.startswith("_coconut") for name in complete("_"))
+        # nothing whose value isn't known without running code, like properties, __getattr__, and lazy imports
+        for line in [
+            "f(xs).app",
+            "'a'.joi",
+            "1.",
+            "xs |> .app",
+            "undefined.app",
+            "obj.prop.up",
+            "obj.dynamic.up",
+            "unloaded.dum",
+        ]:
+            assert not complete(line), (line, complete(line))
+        assert runner.vars["code_run"] == []
+        # indentation, at the start of the lines of a block
+        assert complete("", more=True) == ["    "]
+        assert complete("      ", more=True) == ["  "]
+        assert complete("    xs.app", more=True)[0] == "append"
+
     def test_code_interact(self):
         call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
 
@@ -4135,6 +4239,32 @@ class TestShell(unittest.TestCase):
                 assert interpreter_exit_status(p) == 0
             finally:
                 shutil.rmtree(temp_dir)
+
+        def test_interpreter_completion(self):
+            from coconut.command.util import Prompt
+            prompt = Prompt()
+            if prompt.load() and prompt.style is not None:
+                temp_dir = tempfile.mkdtemp()
+                try:
+                    p, go = spawn_interpreter(temp_dir)
+                    pexpect(p, ">>>")
+                    # (once something has been run, everything has been set up)
+                    p.sendline("xs = [42 * 101]; print(xs)")
+                    pexpect(p, r"\[4242\]")
+                    pexpect(p, ">>>")
+                    # tab completes attributes and names (once it's shown up, since typing more first gives up on it)
+                    p.send("xs.appe\t")
+                    pexpect(p, "nd")
+                    p.sendline("(42 * 102)")
+                    pexpect(p, ">>>")
+                    p.send("print(collectb\t")
+                    pexpect(p, "y")
+                    p.sendline("(type, xs)[int])")
+                    pexpect(p, r"\[4242, 4284\]")
+                    p.sendline("exit()")
+                    assert interpreter_exit_status(p) == 0
+                finally:
+                    shutil.rmtree(temp_dir)
 
         def test_interpreter_setup_errors(self):
             from coconut.command.util import Prompt

@@ -270,6 +270,8 @@ dest                destination directory for compiled files (defaults to
 --profile             collect and print timing info (only available in coconut-develop)
 ```
 
+In the interpreter, Tab completes the name before the cursor: a variable you've defined, a built-in, a keyword, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
+
 #### Coconut Scripts
 
 To run a Coconut file as a script, Coconut provides the command
