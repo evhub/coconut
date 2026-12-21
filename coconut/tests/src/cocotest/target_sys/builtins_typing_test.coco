@@ -1026,6 +1026,8 @@ def syntax_typing_test() -> bool:
 
     # iterator slicing, lazy lists, iterator chaining, and multiset literals
     xs = (| 1, 2, 3 |)
+    comp = (| str(x) for x in xs if x |)
+    pair_comp = (| (n, s) for n, s in enumerate("ab") |)
     chained = (1, 2) :: int_gen(2)
     ms = m{1, 1, 2}
     rows = Rows([[1, 2], [3]])
@@ -1037,6 +1039,10 @@ def syntax_typing_test() -> bool:
         assert_type(xs, reiterable[int])
         assert_type(xs$[1], int)
         assert_type(xs$[1:], Iterable[int])
+        assert_type(comp, reiterable[str])
+        assert_type(pair_comp, reiterable[Tuple[int, str]])
+        assert_type((| *xs for _ in range(2) |), reiterable[int])
+        assert_type((| x.missing for x in xs |), reiterable[Any])  # type: ignore[attr-defined]
         assert_type(chained, flatten[int])
         assert_type(ms, multiset[int])
         assert_type(ms ^ m{"a"}, multiset[Union[int, str]])
@@ -1046,6 +1052,8 @@ def syntax_typing_test() -> bool:
     assert rows$[0] == [1, 2] and rows$[1:]$[0]$[0] == 3
     assert xs$[1] == 2
     assert xs$[1:] |> list == [2, 3]
+    assert comp |> list == ["1", "2", "3"]
+    assert pair_comp |> list == [(0, "a"), (1, "b")]
     assert chained |> list == [1, 2, 0, 1]
     assert ms.count(1) == 2 and ms.total() == 3
     ms.add(3)

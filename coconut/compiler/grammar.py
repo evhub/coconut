@@ -96,6 +96,10 @@ from coconut.compiler.util import (
     combine,
     has_assignment_expr,
     has_none_aware_temp_var,
+    async_or_await_regex,
+    yield_regex,
+    find_comp_clauses,
+    find_first_comp_iterable,
     attach,
     add_list_spacing,
     fixto,
@@ -620,6 +624,28 @@ def make_lazy_list(loc, tokens, eager_names=False):
             lambdas=lambda_exprs,
             tuple_comma="," if len(tokens) == 1 else "",
         )
+
+
+def lazy_comp_handle(loc, tokens):
+    """Process lazy list comprehensions."""
+    comp, = tokens
+    if async_or_await_regex.search(comp):
+        raise CoconutDeferredSyntaxError("lazy lists can't be asynchronous, since they're only evaluated once they're needed (use a list comprehension or an asynchronous generator instead)", loc)
+    own_clauses, _ = find_comp_clauses(comp)
+    start, end = find_first_comp_iterable(own_clauses, comp)
+    # (anywhere else, it's already an error in Python)
+    if yield_regex.search(comp, start, end):
+        raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
+    # generator expressions evaluate their first iterable immediately, outside of the comprehension, so that has to be delayed
+    #  with a lambda (which is also created outside of the comprehension, so that it can't see the comprehension's variables)
+    first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")
+    return "_coconut_reiterable({elem}for {func_var} in (lambda: {iterable},) {target} {func_var}(){rest})".format(
+        func_var=func_var,
+        elem=comp[:first_for],
+        target=comp[first_for:start],
+        iterable=comp[start:end].strip(),
+        rest=" " + comp[end:] if comp[end:] else "",
+    )
 
 
 def chain_handle(loc, tokens):
@@ -1925,7 +1951,10 @@ class Grammar(object):
         dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
         lazy_items = Optional(tokenlist(test, comma))
-        lazy_list = attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
+        lazy_list = (
+            attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
+            | attach(lbanana.suppress() + comprehension_expr + rbanana.suppress(), lazy_comp_handle)
+        )
 
         # for const_atom, value should be known at compile time
         const_atom <<= (

@@ -686,6 +686,15 @@ duplicate data field 'x' (line 1)
         ("x = ( := b := 1)", "expected a name before ':='"),
         ("case def f:\n    case(0) = 1\n    case(n)  n", "expected '=' or ':' after the case's patterns (line 3)"),
         ("result = [a + b for Pair(a, b)  pairs]", "expected 'in' after 'for Pair(a, b)'"),
+        ("result = (| a + b for Pair(a, b)  pairs |)", "expected 'in' after 'for Pair(a, b)'"),
+        ("result = (| a + b for Pair(a, b) in |)", "expected an expression after 'in'"),
+        ("result = (| for a in pairs |)", "expected an expression before 'for'"),
+        ("result = (| a, b + |)", "expected an expression after '+'"),
+        ("match (| x for x in xs |) in ys:\n    pass", "a comprehension can't be used as a pattern"),
+        ("match ys:\n    case [x, [y for y in x]]:\n        pass", "a comprehension can't be used as a pattern (line 2)"),
+        ("[x for x in xs] = ys", "a comprehension can't be used as a pattern"),
+        ("def f(y, (| x for x in xs |)) = y", "a comprehension can't be used as a pattern"),
+        ("case def f:\n    case([x for x in xs]) = 1", "a comprehension can't be used as a pattern (line 2)"),
         ('out = "duplicate pair of "str(x)', "expected an operator before 'str(...)' (only names, attributes, constants, and numbers can be arguments in implicit function application, as in 'f x')"),
         ("data Leaf(item)  Tree", "expected 'from' or ':' after the data type's fields"),
         ("def f(key_value_func, iterable *, reduce_func=None) = 1", "expected ',' between parameters"),
@@ -3462,6 +3471,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "lambda _coconut_x" in parse("class A:\n    xs = [f()?.y for f in fs]", "block")
     assert "lambda _coconut_x" in parse("class A:\n    xs = [x for x in xs if f()?.y]", "block")
     assert "lambda _coconut_x" not in parse("xs = (| f()?.y |)", "block")
+    assert "lambda _coconut_x" not in parse("xs = (| f()?.y for f in fs |)", "block")
+    assert "lambda _coconut_x" in parse("xs = (| x for x in f()?.y |)", "block")
     assert "lambda _coconut_x" not in parse("xs = f()?.y :: ys", "block")
     # ??= only assigns when the target is None, evaluating the target's object and index once
     assert parse("a.b ??= c", "block") == "if a.b is None:\n    a.b = c\n"
@@ -3520,6 +3531,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # async comprehensions nested in non-async comprehensions need Python 3.11 (except in the first iterable)
     assert_raises(-> parse("async def f(a, b):\n    return [[i async for i in a] for j in b]"), CoconutTargetError, err_has="--target 3.11")
     assert parse("async def f(z):\n    return [x for x in [y async for y in z]]")
+    # lazy lists can't be asynchronous, and none of a lazy list comprehension is evaluated in the function it's in
+    for async_comp in ["await g(x) for x in xs", "x async for x in xs", "x for x in await xs", "x for x in xs if await x"]:
+        assert_raises(-> parse("async def f(xs):\n    return (| " + async_comp + " |)"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
+    assert_raises(-> parse("def f(xs):\n    return (| x for x in (yield xs) |)"), CoconutSyntaxError, err_has="'yield' inside lazy list comprehension")
+    assert_raises(-> parse("ys = (| x for x in (y := xs) |)"), CoconutSyntaxError, err_has="PEP 572 disallows assignment expressions in comprehension iterable expressions")
     # type aliases that can't be annotated, which are those of names declared global and every one below 3.6, are
     #  TypeAliasTypes to type checkers (see test_type_alias_type_checks in main_test.py for the type checking itself)
     assert "X = _coconut.TypeAliasType(\"X\", 'int')" in parse("def f():\n    global X\n    type X = int")
@@ -6354,6 +6370,7 @@ def test_formatter() -> bool:
         ("case def f:\n    case(xs) = [x for x in xs if x > limit_val]\n", "case def f:\n    case(xs) = [\n        x for x in xs if x > limit_val\n    ]\n"),
         ("from some.module import first, second, third\n", "from some.module import (\n    first,\n    second,\n    third,\n)\n"),
         ("ys = [f(x) for x in some_iterable if pred(x)]\n", "ys = [\n    f(x)\n    for x in some_iterable\n    if pred(x)\n]\n"),
+        ("ys = (|f(x) for x in some_iterable if pred(x)|)\n", "ys = (|\n    f(x)\n    for x in some_iterable\n    if pred(x)\n|)\n"),
         ("z = obj.method(first_arg).other(second_arg).third()\n", "z = (\n    obj.method(first_arg)\n    .other(second_arg)\n    .third()\n)\n"),
         ("y = f(*args, first_argument, **keyword_args)\n", "y = f(\n    *args,\n    first_argument,\n    **keyword_args\n)\n"),
         ("result = (|first_item, second_item, third_item|)\n", "result = (|\n    first_item, second_item, third_item\n|)\n"),
