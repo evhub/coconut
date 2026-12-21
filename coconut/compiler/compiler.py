@@ -116,6 +116,13 @@ from coconut.constants import (
     generated_file_from_source_comment,
     early_passthrough_wrapper,
     super_names,
+    tco_unneeded_builtins,
+    untcoable_builtins,
+    untcoable_imports,
+    untcoable_modules,
+    shadowable_no_tco_funcs,
+    modules_of_builtins,
+    star_importable_modules,
     custom_op_var,
     all_keywords,
     reserved_compiler_symbols,
@@ -268,6 +275,8 @@ from coconut.compiler.util import (
     is_lambda_expr,
     split_tail_ternary,
     stores_scope,
+    expr_bound_names,
+    word_regex,
     lambda_regex,
     in_lambda,
     is_called_at,
@@ -884,6 +893,8 @@ class Compiler(Grammar, CompilerSettings):
     operators = None
     # while compiling input for the interpreter, the names that its earlier input defined (see check_undefined_name)
     interpreter_names = None
+    # what the interpreter's earlier input defined (see remember_module_names)
+    earlier_names = None
 
     def get_empty_scope(self, inner=False):
         """Get an empty scope for the parsing_context."""
@@ -945,9 +956,11 @@ class Compiler(Grammar, CompilerSettings):
         self.lambda_setnames = defaultdict(set)
         # the names of the builders made by handle_expr_scope_closure (see code_added_before_in_lambda)
         self.lambda_builder_names = set()
-        # ("reexported" holds the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
+        # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
+        #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
+        #  and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
         #  and of imports in class bodies, which make class attributes)
-        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "module_assigned": set(), "handled": set()})
+        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -970,8 +983,20 @@ class Compiler(Grammar, CompilerSettings):
         #  being reassigned, which don't need check_redefined_func's warning too
         self.redefinition_err_locs = set()
         self.star_import = False
+        # the locations of the star imports that could replace built-ins, the names of the star importable modules (see
+        #  star_importable_modules) that there are star imports from, and the names in global statements and in passthroughs,
+        #  for known_import_targets
+        self.shadowing_star_import_locs = set()
+        self.known_star_imports = set()
+        self.global_names = set()
+        self.passthrough_names = set()
         # whether globals() is used in a way that could define names (as in 'globals().update(...)')
         self.globals_modified = False
+        # whether everything has been parsed, so that every name that the code defines is known
+        self.done_parsing = False
+        # need to keep earlier_names in interpreter, since later input uses what earlier input defined
+        if self.earlier_names is None or not keep_state:
+            self.earlier_names = {"assigned": set(), "import_targets": defaultdict(set), "unknown": False}
         # whether from __future__ import annotations has to be added to the header
         self.future_annotations = False
         # whether the code explicitly does from __future__ import annotations (which turns off lazy annotations)
@@ -2591,19 +2616,165 @@ class Compiler(Grammar, CompilerSettings):
                 names.update(self.type_expr_name_regex.findall(text))
         return names
 
+    def get_import_name_locs(self, original, name):
+        """Get the locations of name in the import statements that import something as it."""
+        info = self.name_info.get(name)
+        import_locs = set()
+        if info is None:
+            return import_locs
+        for imp_loc in info["imported"]:
+            stmt_end = import_stmt_end(original, imp_loc)
+            # (the location of an escaped name, as in 'import \len', is that of its backslash)
+            for name_match in re.finditer(r"(?<![\w.\\])\\?" + re.escape(name) + r"(?!\w)", original[imp_loc:stmt_end], re.U):
+                import_locs.add(imp_loc + name_match.start())
+        return import_locs
+
     def is_reassigned_import(self, original, name):
         """Whether name, which is imported, is also assigned to by something other than an import."""
         info = self.name_info.get(name)
         if info is None:
             return False
-        import_locs = set()
-        for imp_loc in info["imported"]:
-            stmt_end = import_stmt_end(original, imp_loc)
-            for name_match in re.finditer(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", original[imp_loc:stmt_end], re.U):
-                import_locs.add(imp_loc + name_match.start())
         # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, but those are
         #  places they're referenced, unlike real assignments)
-        return bool(info["assigned"] - info["referenced"] - import_locs)
+        return bool(info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name))
+
+    def remember_module_names(self, original):
+        """Remember the module-level names that the input that was just compiled defines, for when the interpreter's later
+        input uses them (see known_import_targets)."""
+        for name, info in self.name_info.items():
+            if name in self.global_names or info["module_assigned"]:
+                import_locs = self.get_import_name_locs(original, name)
+                if name in self.global_names or info["module_assigned"] - import_locs:
+                    self.earlier_names["assigned"].add(name)
+                self.earlier_names["import_targets"][name] |= self.import_targets.get(name, set())
+        for module in self.known_star_imports:
+            for name in star_importable_modules[module]:
+                self.earlier_names["import_targets"][name].add(module + "." + name)
+        self.earlier_names["assigned"] |= self.passthrough_names
+        if self.shadowing_star_import_locs or self.globals_modified:
+            self.earlier_names["unknown"] = True
+
+    def is_interpreter_builtin(self, name):
+        """Whether the interpreter has the given name as the built-in that it normally is."""
+        value = self.interpreter_names[name]
+        return any(
+            hasattr(module, name) and getattr(module, name) is value
+            for module in map(sys.modules.get, modules_of_builtins)
+        )
+
+    def known_import_targets(self, original, loc, func_scope, is_stmt_lambda, name, ignore_unknown=False):
+        """Get what the given name is known to be in the body of the function at loc, which has the given scope: the set of
+        what it's imported as (see import_targets), which is empty for a name that nothing defines, such as that of a
+        built-in, or None if it's defined some other way, or might be.
+
+        If ignore_unknown, only what defines the name itself counts, not what could define any name (a star import or the use
+        of globals()), which is for when nothing goes wrong if the name turns out to be something else.
+
+        (Compiled code should still depend on this as little as possible, since names can also be defined where the compiler
+        can't see it, as with 'module.any = ...' or in the globals that coconut_exec is given.)"""
+        targets = set(self.earlier_names["import_targets"].get(name, ()))
+        if (
+            name in self.earlier_names["assigned"]
+            or name in self.passthrough_names
+            or not ignore_unknown and (self.globals_modified or self.earlier_names["unknown"] and self.interpreter_names is None)
+        ):
+            return None
+
+        # find whether the name is bound in a scope that the function can see, and if so, whether at module level
+        info = self.name_info.get(name)
+        is_bound = False
+        in_module_scope = False
+        if info is not None:
+            scope = func_scope
+            while scope is not None:
+                if scope["all_vars"] is None:
+                    # (this scope's names aren't tracked, so it has to be assumed that whatever's bound somewhere is bound here)
+                    if is_stmt_lambda:
+                        return None
+                    is_bound = in_module_scope = bool(info["stmt_assigned"])
+                    break
+                # (the names of a class aren't visible in the functions defined in it, while the cases of a 'case def' have
+                #  scopes of their own, which its body is all of)
+                if scope is func_scope or not scope.get("is_class"):
+                    if any(name in vars_scope["all_vars"] for vars_scope in [scope] + scope.get("case_scopes", [])):
+                        is_bound = True
+                        in_module_scope = scope["parent"] is None
+                        break
+                scope = scope["parent"]
+            if not is_bound and (name in self.global_names or info["module_assigned"]):
+                is_bound = in_module_scope = True
+        if is_bound:
+            import_locs = self.get_import_name_locs(original, name)
+            if not import_locs or info["stmt_assigned"] - import_locs:
+                return None
+            targets |= self.import_targets[name]
+
+        # a statement lambda can also see the names of the lambdas and comprehensions that it's in
+        if is_stmt_lambda:
+            line_start = original.rfind("\n", 0, loc) + 1
+            line_end = original.find("\n", loc)
+            if name in expr_bound_names(original[line_start:len(original) if line_end == -1 else line_end]):
+                return None
+
+        # a star import could define anything that isn't imported after it
+        if self.shadowing_star_import_locs and not ignore_unknown and (not is_bound or in_module_scope):
+            last_star_loc = max(self.shadowing_star_import_locs)
+            if not is_bound or any(imp_loc < last_star_loc for imp_loc in info["imported"]):
+                return None
+        if not is_bound:
+            for module in self.known_star_imports:
+                if name in star_importable_modules[module]:
+                    targets.add(module + "." + name)
+
+        # if there's still something to parse, the name could be bound there
+        if not self.done_parsing and self.could_bind_name(original[loc:], name, ignore_unknown):
+            return None
+
+        # the interpreter also knows about what was defined some other way (e.g. by a star import or by '%run')
+        if (
+            self.interpreter_names is not None
+            and name in self.interpreter_names
+            and not (targets and ignore_unknown)
+            and not self.is_interpreter_builtin(name)
+        ):
+            return None
+
+        return targets
+
+    def could_bind_name(self, source, name, ignore_unknown=False):
+        """Whether the given (pre-processed) source, which might not have been parsed yet, could bind the given name: whether
+        there's a star import in it (unless ignore_unknown), or the name is anywhere in it other than as an attribute or as
+        something that's called."""
+        if not ignore_unknown and self.star_import_regex.search(source):
+            return True
+        for name_match in compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)(?:[ \t]*(\())?", re.U).finditer(source):
+            before = source[source.rfind("\n", 0, name_match.start()) + 1:name_match.start()]
+            if not name_match.group(1) or self.def_before_name_regex.search(before):
+                return True
+        return False
+
+    def is_known_builtin(self, name_targets, name):
+        """Whether name is known to be the built-in of that name, where name_targets is known_import_targets for the
+        function that it's in."""
+        targets = name_targets(name)
+        return targets is not None and all(target in [module + "." + name for module in modules_of_builtins] for target in targets)
+
+    def is_known_no_tco_func(self, name_targets, name, is_module):
+        """Whether name is known to be what's meant by it in shadowable_no_tco_funcs, or, if is_module, in untcoable_modules,
+        where name_targets is known_import_targets for the function that it's in."""
+        if not is_module and name in tco_unneeded_builtins:
+            return self.is_known_builtin(name_targets, name)
+        # (tail call optimizing these would add a frame that they can see, or keep type checkers from seeing what they are,
+        #  while not doing it if they turn out to be something else only leaves a tail call that isn't optimized)
+        elif not is_module and name in untcoable_builtins:
+            return self.is_known_builtin(partial(name_targets, ignore_unknown=True), name)
+        targets = name_targets(name, ignore_unknown=True)
+        if targets is None:
+            return False
+        elif is_module:
+            return all(target == name for target in targets)
+        else:
+            return bool(targets) and all(target in untcoable_imports[name] for target in targets)
 
     def resolve_typing_form(self, original, resolved, dotted_name):
         """Get which of the forms of typing that Coconut has its own type syntax for (as in coconut_type_syntax_forms)
@@ -3162,7 +3333,10 @@ class Compiler(Grammar, CompilerSettings):
                                 mark_cache_stale_for(pre_procd, mark_stale=cache_path is not None)
                                 parsed_whole_text = True
                                 parsed = parse(parser, pre_procd, inner=False)
+                        self.done_parsing = True
                         out = self.post(parsed, keep_state=keep_state, **postargs)
+                        if keep_state:
+                            self.remember_module_names(pre_procd)
                     except ParseBaseException as err:
                         raise self.make_parse_err(err)
                     except CoconutDeferredSyntaxError as err:
@@ -3468,6 +3642,7 @@ class Compiler(Grammar, CompilerSettings):
                     source_indent = line[:len(line) - len(line.lstrip(" \t"))]
                     out.append(self.wrap_passthrough(found, multiline, source_indent=source_indent))
                     self.user_passthrough = True
+                    self.passthrough_names.update(word_regex.findall(found))
                     found = None
                     hold = None
                     count = None
@@ -4238,8 +4413,10 @@ else:
             num_refs += len(self_ref_regex.findall(val)) + (0 if cond is None else len(self_ref_regex.findall(cond)))
         return tail_calls
 
-    def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False, self_ref_regex=None):
+    def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False, self_ref_regex=None, name_targets=None):
         """Apply TCO, TRE, async, and generator return universalization to the given function.
+
+        name_targets, which is only needed for functions that aren't async or generators, is known_import_targets for it.
 
         Returns (func_code, whether TCO was done, whether TRE was done, whether a generator returns a value
         in a way that needs _coconut_returning_async_gen or _coconut_returning_gen, self_refs).
@@ -4290,7 +4467,17 @@ else:
                 if tre_base is not None:
                     return tre_base, True
             if attempt_tco:
-                tco_base = self.post_transform(self.tco_return, base)
+                # (what isn't tail call optimized because of its name only isn't if it's known to be what it's named after)
+                tco_return = self.tco_return
+                name_match = self.return_func_name_regex.match(base)
+                if name_match:
+                    name, is_attr = name_match.groups()
+                    if (
+                        name in (untcoable_modules if is_attr else shadowable_no_tco_funcs)
+                        and not self.is_known_no_tco_func(name_targets, name, is_module=bool(is_attr))
+                    ):
+                        tco_return = self.shadowed_tco_return
+                tco_base = self.post_transform(tco_return, base)
                 if tco_base is not None:
                     return tco_base, False
             return None, False
@@ -4350,7 +4537,7 @@ else:
 
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
-            if attempt_tre and stores_scope(base):
+            if attempt_tre and stores_scope(base, partial(self.is_known_builtin, name_targets)):
                 tre_stopped_by = ("lambda" if lambda_regex.search(base) else "generator expression", line_ln)
                 attempt_tre = False
 
@@ -4758,7 +4945,10 @@ else:
             message += (
                 "this tail call comes after a {what}" + ("" if what_ln is None else " (on line {what_ln})") + " in the same function,"
                 + " where tail calls aren't turned into loop iterations, since the {what} could go on using the variables that the"
-                + " loop gives new values (move the {what} into another function, or make the tail call before it)"
+                + " loop gives new values (" + (
+                    "use a list comprehension instead, which is run right away" if what == "generator expression"
+                    else "move the {what} into another function"
+                ) + ", or make the tail call before it)"
             )
         message = message.format(
             name=self.shown_func_name(func_name),
@@ -5183,6 +5373,7 @@ if False:
                 tre_return_grammar,
                 is_gen=is_gen,
                 self_ref_regex=self_ref_regex,
+                name_targets=partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda),
             )
             if gen_returns_value:
                 decorators += "@_coconut_returning_gen\n"
@@ -9730,6 +9921,10 @@ else:
         imported_names, star_import = get_imported_names(imports)
         self.star_import = self.star_import or star_import
         if star_import:
+            if imp_from in star_importable_modules:
+                self.known_star_imports.add(imp_from)
+            else:
+                self.shadowing_star_import_locs.add(loc)
             if lazy:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import *", original, loc)
             if not self.has_noqa_comment(original, loc):
@@ -13409,6 +13604,8 @@ else:
             # (how deep in functions and lambdas the signature's own parameters are, so that the
             #  parameters of any lambda in it don't count as the signature's)
             context["case_def_type"] = (len(self.parsing_context["func"]), len(self.parsing_context["expr_setnames"]))
+        if context["scope"]["parent"] is not None:
+            context["scope"]["parent"].setdefault("case_scopes", []).append(context["scope"])
         with self.add_to_parsing_context(context):
             yield
 
@@ -13703,8 +13900,7 @@ else:
         #  error, the name is marked as used (e.g. for unused import checking)
         if assign:
             self.name_info[name]["assigned"].add(loc)
-            if expr_setname:
-                self.name_info[name]["expr_assigned"].add(loc)
+            self.name_info[name]["expr_assigned" if expr_setname else "stmt_assigned"].add(loc)
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
             assigned_scope = scope["parent"] if outer_setname else scope
@@ -14825,6 +15021,8 @@ else:
         global_stmt, = tokens
         # (assigning a global name in a function defines it at the module level for undefined name checking)
         names_match = self.global_names_regex.match(global_stmt)
+        if names_match:
+            self.global_names.update(names_match.group(1).replace(",", " ").split())
         module_scope = self.current_parsing_context("scope")
         if names_match and module_scope is not None:
             while module_scope["parent"] is not None:

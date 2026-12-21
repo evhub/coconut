@@ -81,7 +81,9 @@ from coconut.constants import (
     reserved_vars,
     func_var,
     untcoable_funcs,
+    untcoable_header_funcs,
     tco_unneeded_funcs,
+    tco_unneeded_header_funcs,
     early_passthrough_wrapper,
     new_operators,
     wildcard,
@@ -4055,6 +4057,31 @@ class Grammar(object):
             ) + end_marker
         )
 
+        # (lambdas, like the ones that x ?? y compiles to on some targets, and the methods of string literals, like the
+        #  format that f-strings compile to on some targets, can't return tail calls either)
+        tco_unneeded_expr = (
+            FollowedBy(lparen + keyword("lambda")) + parens
+            | string_atom + dot + unsafe_name
+        )
+        tco_unneeded_call_end = parens + (rparen | end_marker)
+        tco_func_call = (
+            condense(
+                any_of(
+                    unsafe_name,
+                    parens,
+                    string_atom,
+                    brackets,
+                    braces,
+                )
+                + ZeroOrMore(any_of(
+                    dot + unsafe_name,
+                    brackets,
+                    # don't match the last set of parentheses
+                    parens + ~end_marker + ~rparen,
+                )),
+            )
+            + original_function_call_tokens
+        )
         tco_return = StartOfStrGrammar(attach(
             keyword("return").suppress()
             + maybeparens(
@@ -4065,29 +4092,31 @@ class Grammar(object):
                         # (pipes into built-ins, like xs |> list, compile to calls of the built-in in parentheses)
                         lparen + any_keyword_in(tco_unneeded_funcs) + rparen
                         | any_keyword_in(tco_unneeded_funcs)
-                        # (lambdas, like the ones that x ?? y compiles to on some targets, and the methods of string
-                        #  literals, like the format that f-strings compile to on some targets, can't return tail calls either)
-                        | FollowedBy(lparen + keyword("lambda")) + parens
-                        | string_atom + dot + unsafe_name
+                        | tco_unneeded_expr
                     )
-                    + parens + (rparen | end_marker)
+                    + tco_unneeded_call_end
                 )
-                + condense(
-                    any_of(
-                        unsafe_name,
-                        parens,
-                        string_atom,
-                        brackets,
-                        braces,
+                + tco_func_call,
+                rparen,
+            ) + end_marker,
+            tco_return_handle,
+        ))
+        # (for when the name of the function might not be the built-in, or the import, that it looks like, as with the
+        #  user's own 'any', which leaves only the names that user code can't define)
+        shadowed_tco_return = StartOfStrGrammar(attach(
+            keyword("return").suppress()
+            + maybeparens(
+                lparen,
+                disallow_keywords(untcoable_header_funcs, with_suffix="(")
+                + ~(
+                    (
+                        lparen + any_keyword_in(tco_unneeded_header_funcs) + rparen
+                        | any_keyword_in(tco_unneeded_header_funcs)
+                        | tco_unneeded_expr
                     )
-                    + ZeroOrMore(any_of(
-                        dot + unsafe_name,
-                        brackets,
-                        # don't match the last set of parentheses
-                        parens + ~end_marker + ~rparen,
-                    )),
+                    + tco_unneeded_call_end
                 )
-                + original_function_call_tokens,
+                + tco_func_call,
                 rparen,
             ) + end_marker,
             tco_return_handle,
@@ -4192,6 +4221,11 @@ class Grammar(object):
         branch_clause_regex = lazy_compile_regex(r"(if|elif|else|try|except|case)\b")
         # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')
         globals_call_modifying_regex = lazy_compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
+        # (the name of what a return statement returns a call of, or of what that's an attribute of)
+        return_func_name_regex = lazy_compile_regex(r"return\b[ \t(]*([^\W\d]\w*)[ \t)]*(\.?)", re.U)
+        star_import_regex = lazy_compile_regex(r"\bimport[ \t(]*\*")
+        # (what comes before a name that's called in the source that defines it, rather than calling it)
+        def_before_name_regex = lazy_compile_regex(r"(?:\b(?:def|class|data|union|type|case)[ \t]+|`)\\?\Z")
         # (the names declared by a compiled global statement, which might be followed by an assignment to them)
         global_names_regex = lazy_compile_regex(r"global[ \t]*\(?([\w \t,]*)", re.U)
         # (the strings in the source, and those of them that look like type expressions, as in 'Optional[Node]',

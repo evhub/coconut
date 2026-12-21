@@ -2881,23 +2881,75 @@ def split_tail_ternary(inputstr):
 # (the brackets and keywords that decide whether a line of compiled code stores its scope)
 stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
 # what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
-#  (including a built-in in parentheses, which is what piping into it compiles to, and the calls that set and dict
-#  comprehensions compile to on targets that need them)
+#  (including a built-in in parentheses, which is what piping into it compiles to, the calls that set and dict comprehensions
+#  compile to on targets that need them, and the join method of a string literal, but not that of anything else, which might
+#  not be a string), where a name in a group only does if it's the built-in
 gen_expr_consumer_regex = lazy_compile_regex(
-    r"(?:(?<![\w.])(?:_coconut\.)?(?:" + "|".join(gen_expr_consuming_builtins) + r")"
-    + r"|(?<![\w.)\]}])\((?:" + "|".join(gen_expr_consuming_builtins) + r")\)"
+    r"(?:(?<![\w.])_coconut\.(?:" + "|".join(gen_expr_consuming_builtins) + r")"
+    + r"|(?<![\w.])(" + "|".join(gen_expr_consuming_builtins) + r")"
+    + r"|(?<![\w.)\]}])\((" + "|".join(gen_expr_consuming_builtins) + r")\)"
     + r"|(?<![\w.])_coconut_multiset"
     + r"|(?<![\w.])_coconut_mk_dict\(_coconut\.iter"
-    + r"|\.join)[ \t]*$",
+    + r"|" + strwrapper + r"[0-9]+" + unwrapper + r"\.join)[ \t]*$",
     options=re.U,
+)
+# what a comprehension assigns to
+comprehension_target_regex = lazy_compile_regex(r"\bfor\b((?:(?!\bin\b).)*)\bin\b", options=re.U | re.S)
+word_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*", options=re.U)
+
+
+def comprehension_target_names(line):
+    """Get the names that the comprehensions in the given line of code assign to (and any others in what they assign to)."""
+    return frozenset(
+        name
+        for target_match in comprehension_target_regex.finditer(line)
+        for name in word_regex.findall(target_match.group(1))
+    )
+
+
+# the arrow of a lambda (with the name that's its only parameter, if it has no parentheses), or the parameters of a keyword lambda
+lambda_params_regex = lazy_compile_regex(
+    r"(?:(?<![\w.])([^\W\d]\w*)[ \t]*)?(?:[=-]>|[\u21d2\u2192])|(?:\blambda\b|\u03bb)([^:]*):",
+    options=re.U | re.S,
 )
 
 
-def stores_scope(line):
+def expr_bound_names(line):
+    """Get the names that the lambdas and comprehensions in the given line of (pre-processed) source might bind, which are
+    all the names in their parameters or in what they assign to that aren't called."""
+    bound_code = [target_match.group(1) for target_match in comprehension_target_regex.finditer(line)]
+    for params_match in lambda_params_regex.finditer(line):
+        if params_match.group(1) is not None or params_match.group(2) is not None:
+            bound_code.append(params_match.group(1) or params_match.group(2))
+            continue
+        # find the parentheses before the arrow
+        params_end = len(line[:params_match.start()].rstrip())
+        depth = 0
+        for i in range(params_end - 1, -1, -1):
+            if line[i] in close_chars:
+                depth += 1
+            elif line[i] in open_chars:
+                depth -= 1
+                if depth <= 0:
+                    bound_code.append(line[i:params_end])
+                    break
+            elif depth == 0:
+                break
+    return frozenset(
+        name_match.group()
+        for code in bound_code
+        for name_match in word_regex.finditer(code)
+        if not code[name_match.end():].lstrip().startswith("(")
+    )
+
+
+def stores_scope(line, is_builtin):
     """Determine whether the given line of compiled code has anything in it that keeps a reference to the scope
     it's in to use later: a lambda, or a generator expression that isn't used up right away by the call it's in,
     as in 'sum(x for x in xs)' (list, set, and dict comprehensions are run right away too, so they don't count,
-    and neither do for loops)."""
+    and neither do for loops).
+
+    is_builtin gets whether the name of a built-in is known to be that built-in there."""
     open_groups = []
     gen_exprs = []
     for match in stores_scope_token_regex.finditer(line):
@@ -2920,10 +2972,22 @@ def stores_scope(line):
             if group["open"] == "(" and not group["has_for"]:
                 gen_exprs.append(group)
             group["has_for"] = True
+    if not gen_exprs:
+        return False
+    target_names = comprehension_target_names(line)
+
+    def is_consumer(func):
+        """Whether calling what the given code ends in uses up the generator expressions that it's given."""
+        match = gen_expr_consumer_regex.search(func)
+        if not match:
+            return False
+        name = match.group(1) or match.group(2)
+        return name is None or name not in target_names and is_builtin(name)
+
     for gen_expr in gen_exprs:
         before = line[:gen_expr["start"]]
         # the only argument of a call that uses it up, as in 'sum(x for x in xs)'
-        if gen_expr_consumer_regex.search(before):
+        if is_consumer(before):
             continue
         # a positional argument of one, as in 'max((x for x in xs), default=0)'
         call = gen_expr["parent"]
@@ -2932,7 +2996,7 @@ def stores_scope(line):
             and call["open"] == "("
             and not call["has_for"]
             and before.rstrip().endswith(("(", ","))
-            and gen_expr_consumer_regex.search(line[:call["start"]])
+            and is_consumer(line[:call["start"]])
         ):
             continue
         return True
