@@ -4193,7 +4193,6 @@ class TestShell(unittest.TestCase):
         import argparse
         options = [action for action in arguments._actions if action.option_strings and action.help != argparse.SUPPRESS]
         usage_options = re.findall(r"\[(--?[\w-]+)", code_block_after("\n#### Usage\n"))
-        assert usage_options == [action.option_strings[0] for action in options], usage_options
 
         def described(heading, pattern):
             descriptions = {}
@@ -4208,6 +4207,14 @@ class TestShell(unittest.TestCase):
             return {name: " ".join(" ".join(lines).split()) for name, lines in descriptions.items()}
 
         docs_options = described("\n##### Optional Arguments\n", r"^(-[\w-]+)(?:,? [^ ].*?)?(?: {2,}(.*))?$")
+        # (--trace and --profile only exist in coconut-develop, where the rest of this checks them, so in a release they're
+        #  only checked to be documented as such)
+        from coconut.root import DEVELOP
+        if not DEVELOP:
+            for develop_only in ("--trace", "--profile"):
+                assert docs_options.pop(develop_only).endswith("(only available in coconut-develop)"), develop_only
+                usage_options.remove(develop_only)
+        assert usage_options == [action.option_strings[0] for action in options], usage_options
         assert sorted(docs_options) == sorted(action.option_strings[0] for action in options), docs_options
         for action in options:
             assert docs_options[action.option_strings[0]] == help_text(action), (action.option_strings, docs_options[action.option_strings[0]], help_text(action))
