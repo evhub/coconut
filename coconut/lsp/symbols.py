@@ -38,6 +38,10 @@ KIND_OPERATOR = 25
 
 COCONUT_EXTENSIONS = (".coco", ".coc", ".coconut")
 
+# what the base class of a union is called in compiled code before its name (and of a case data, which older
+#  versions of Coconut compiled differently)
+UNION_BASE_PREFIXES = ("_coconut_union_", "_coconut_case_data_")
+
 SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "__pycache__", "__coconut_cache__", ".mypy_cache",
     ".pytest_cache", ".tox", ".nox", ".venv", "venv", "env", ".env", "build", "dist", "site-packages",
@@ -103,6 +107,8 @@ def document_symbols(doc, line_mapper=None):
         detail = ""
         if kind == KIND_STRUCT:
             detail = "data"
+        elif kind == KIND_CLASS and re.match(r"\s*(?:@.*)?(?:union|case\s+data)\b", src_line):
+            detail = "union"
         elif re.search(r"\bmatch\s+def\b|\bcase\s+def\b|\baddpattern\s+def\b", src_line):
             detail = "pattern-matching function"
         return {
@@ -114,9 +120,32 @@ def document_symbols(doc, line_mapper=None):
             "children": [],
         }
 
+    def base_names(node):
+        """Get the names of the base classes of a class that are names (or subscripts of them)."""
+        for base in node.bases:
+            if isinstance(base, ast.Subscript):
+                base = base.value
+            if isinstance(base, ast.Name):
+                yield base.id
+
+    def finish_union(sym):
+        """Put the children of a union in order, and extend it to cover them (as a union in it does its own)."""
+        for child in sym["children"]:
+            if child["detail"] == "union":
+                finish_union(child)
+        sym["children"].sort(key=lambda child: (child["range"]["start"]["line"], child["range"]["start"]["character"]))
+        for child in sym["children"]:
+            end, child_end = sym["range"]["end"], child["range"]["end"]
+            if (child_end["line"], child_end["character"]) > (end["line"], end["character"]):
+                sym["range"]["end"] = dict(child_end)
+
     def visit(body, parent_src, in_class):
         symbols = []
         seen = {}
+        # a union's base class has the with: block of the union, and is shown as the union, with its variants (which come
+        #  after it, and are bound beside it) in it, and the name of the union then left out (where type checkers see it)
+        unions = {}
+        union_names = set()
 
         def add(sym, nested=False):
             prev = seen.get(sym["name"])
@@ -136,10 +165,28 @@ def document_symbols(doc, line_mapper=None):
                 if sym is not None:
                     sym["children"] = visit(node.body, src_of(node.lineno), False)
             elif isinstance(node, ast.ClassDef):
-                is_data = any("_coconut_is_data" in ast.dump(stmt) for stmt in node.body[:6])
-                sym = make(node.name, KIND_STRUCT if is_data else KIND_CLASS, node, parent_src)
+                union_prefix = next((prefix for prefix in UNION_BASE_PREFIXES if node.name.startswith(prefix)), None)
+                if union_prefix is not None:
+                    sym = make(node.name[len(union_prefix):], KIND_CLASS, node, parent_src)
+                else:
+                    # (a data type's body starts with _coconut_is_data = True, which a class with a data type in it doesn't)
+                    is_data = any(
+                        isinstance(stmt, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "_coconut_is_data" for target in stmt.targets)
+                        for stmt in node.body[:6]
+                    )
+                    sym = make(node.name, KIND_STRUCT if is_data else KIND_CLASS, node, parent_src)
                 if sym is not None:
                     sym["children"] = visit(node.body, src_of(node.lineno), True)
+                    if union_prefix is not None:
+                        sym["detail"] = "union"
+                        unions[node.name] = sym
+                        union_names.add(sym["name"])
+                    # (a variant's first base class is its union, except with older versions of Coconut, such as 3.3.1,
+                    #  where a case data variant's namedtuple comes first)
+                    parent_union = next((unions[name] for name in base_names(node) if name in unions), None)
+                    if parent_union is not None:
+                        parent_union["children"].append(sym)
+                        continue
             elif isinstance(node, (ast.Assign, ast.AnnAssign)) and parent_src is None or (
                 in_class and isinstance(node, (ast.Assign, ast.AnnAssign))
             ):
@@ -161,10 +208,14 @@ def document_symbols(doc, line_mapper=None):
                 for handler in getattr(node, "handlers", []) or []:
                     nested += visit(handler.body, parent_src, in_class)
                 for nested_sym in nested:
-                    add(nested_sym, nested=True)
+                    if nested_sym["name"] not in union_names:
+                        add(nested_sym, nested=True)
                 continue
             if sym is not None:
                 add(sym)
+        for sym in symbols:
+            if sym["detail"] == "union":
+                finish_union(sym)
         return symbols
 
     return visit(tree.body, None, False)
@@ -184,12 +235,12 @@ def flatten_symbols(symbols, container=None):
 
 DEF_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?:@[^\n]*\n[ \t]*)*"
-    r"(?:(?:async|match|case|addpattern|copyclosure|yield)\s+)*"
-    r"(?P<kw>def|class|data|operator)\s+(?P<name>[A-Za-z_]\w*)",
+    r"(?:(?:async|match|case|addpattern|copyclosure|recursive|yield)\s+)*"
+    r"(?P<kw>def|class|data|union|operator)\s+(?:final\s+)?(?P<name>[A-Za-z_]\w*)",
     re.MULTILINE,
 )
 ASSIGN_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*(?::[^=\n]+)?=(?!=)", re.MULTILINE)
-KW_KIND = {"def": KIND_FUNCTION, "class": KIND_CLASS, "data": KIND_STRUCT, "operator": KIND_OPERATOR}
+KW_KIND = {"def": KIND_FUNCTION, "class": KIND_CLASS, "data": KIND_STRUCT, "union": KIND_CLASS, "operator": KIND_OPERATOR}
 
 
 def scan_symbols(text):

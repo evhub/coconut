@@ -14,9 +14,12 @@ type RecList = int | typing.List[RecList]
 
 type LaterAlias = DefinedLater
 
-type Pair[T] = typing.Tuple[T, T]
+type Pair[T] = (T; T)
 
 type Bounded[T <: int] = typing.List[T]
+
+# (a starred item in a tuple type is an unpacked TypeVarTuple, which is typing.Unpack below 3.11)
+type IntsTuple[*Ts] = (int; *Ts)
 
 class DefinedLater:
     type Inner = int
@@ -44,13 +47,21 @@ def lazy_type_alias_test() -> bool:
     (B,) = any_of(Bounded).__type_params__
     assert B.__bound__ in (int, typing.ForwardRef("int"))
     assert_raises(-> rec_list[int], TypeError)
+    ints_tuple_args = any_of(IntsTuple).__value__.__args__
+    assert ints_tuple_args[0] is int and len(ints_tuple_args) == 2, ints_tuple_args
+    # (as are starred items in tuple and callable types in annotations)
+    def prepend[*Ts](x: (*Ts;)) -> (int; *Ts) = (1,) + x
+    assert prepend(("a", b"b")) == (1, "a", b"b")
+    def repeat(n: int, s: str) -> str = s * n
+    def apply_int[*Ts](func: (int, *Ts) -> str, *args: *Ts) -> str = func(1, *args)
+    assert apply_int(repeat, "a") == "a"
 
     assert typing.Optional[RecList] == typing.Union[RecList, None] == rec_list | None
     assert pickle.loads(pickle.dumps(RecList)) is RecList
 
     def local_alias():
         local_type = bytes
-        type LocalAlias = typing.Tuple[local_type, LocalAlias]  # pyright: ignore
+        type LocalAlias = (local_type; LocalAlias)  # pyright: ignore
         return LocalAlias
     local = any_of(local_alias())
     assert local.__value__ == typing.Tuple[bytes, local]

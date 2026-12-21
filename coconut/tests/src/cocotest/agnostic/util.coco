@@ -5,6 +5,7 @@ import sys
 import random
 import pickle
 import typing
+import collections
 import operator  # NOQA
 from contextlib import contextmanager
 from functools import wraps
@@ -13,8 +14,6 @@ from collections import defaultdict, deque
 __doc__ = "docstring"
 
 # Helpers:
-___ = typing.cast(typing.Any, ...)
-
 def rand_list(n):
     '''Generate a random list of length n.'''
     return [random.randrange(10) for x in range(0, n)]
@@ -29,12 +28,13 @@ class AccessCounter():
         return super(AccessCounter, self).__getattribute__(attr)
 
 def assert_raises(c, exc, err_has=None):
-    """Test whether callable c raises an exception of type exc (whose message contains err_has)."""
+    """Test whether callable c raises an exception of type exc (whose message contains err_has, or all of them, for a list)."""
     try:
         c()
     except exc as err:
         if err_has is not None:
-            assert err_has in str(err), (err_has, err)
+            for has in (err_has if isinstance(err_has, list) else [err_has]):
+                assert has in str(err), (has, err)
     except BaseException as err:
         raise AssertionError(f"got wrong exception {err} (expected {exc})")
     else:
@@ -51,11 +51,11 @@ def pickle_round_trip(obj) = (
 try:
     prepattern()  # type: ignore
 except NameError, TypeError:
-    def prepattern(base_func, **kwargs):
+    def prepattern(base_func: typing.Callable, allow_any_func: bool = False):
         """Decorator to add a new case to a pattern-matching function,
         where the new case is checked first."""
         def pattern_prepender(func):
-            return addpattern(func, base_func, **kwargs)
+            return addpattern(func, base_func, allow_any_func=allow_any_func)
         return pattern_prepender
 
 
@@ -256,6 +256,22 @@ case def <>:
     case(x, y if x > y) = True
     case(x, y) = False
 
+# (operator functions defined like any other functions, with the operator function for the name)
+operator <+>
+def (<+>)(x, y=10, *rest) = x + y + sum(rest)
+
+operator <%>
+match def (<%>)(int(x), int(y)) = x % y
+addpattern def (<%>)(str(s), args) = s % args
+
+# (suite.coco adds patterns to this after importing it)
+match def value_kind(int()) = "int"
+
+operator <~>
+case def (<~>):
+    case(x, y if x == y) = True
+    case(x, y) = False
+
 # Type aliases:
 if sys.version_info >= (3, 5) or TYPE_CHECKING:
     type list_or_tuple = list | tuple
@@ -415,6 +431,13 @@ case def recurse_n_times_:
     case(0) = True
     case(n) = recurse_n_times_(n-1)
 
+# (the two blank lines after this function are part of the test: they used to make the
+#  function loop forever once it reached the end of its body)
+def recurse_then_fall_through(n):
+    if n > 0:
+        return recurse_then_fall_through(n - 1)
+
+
 def is_even(n) =
     if not n:
         return True
@@ -429,6 +452,49 @@ addpattern def is_even_(n) = is_odd_(n-1)
 
 def is_odd_(0) = False
 addpattern def is_odd_(n) = is_even_(n-1)
+
+# (tail calls in conditional expressions)
+def is_even_ternary(n) = True if n == 0 else is_odd_ternary(n - 1)
+def is_odd_ternary(n) = False if n == 0 else is_even_ternary(n - 1)
+def count_down_ternary(n, acc=0) = acc if n == 0 else count_down_ternary(n - 1, acc + 1)
+def collatz_steps(n, steps=0) = (
+    steps if n == 1
+    else collatz_steps(n // 2, steps + 1) if n % 2 == 0
+    else collatz_steps(3 * n + 1, steps + 1)
+)
+def ternary_not_tail(n) = (() => n) if n is None else (n, n + 1) if n > 0 else () if n == 0 else -n
+
+# (tail calls of things that can't return tail calls themselves, which are called directly)
+def plain_pair(x) = (x, x)
+def tail_call_pair(x) = plain_pair(x)
+def plain_empty() = ()
+def tail_call_empty() = plain_empty()
+def tail_call_one(f) = f(1)
+def takes_func_args_kwargs(func=None, args=None, kwargs=None) = (func, args, kwargs)
+def tail_call_func_args_kwargs(x) = takes_func_args_kwargs(func=x, args=x, kwargs=x)
+data tail_called_data(x)
+def tail_call_data(x) = tail_called_data(x)
+def raise_value_error(x):
+    raise ValueError(x)
+def tail_call_raiser(x) = raise_value_error(x)
+class tail_call_methods:
+    def plain(self, x) = x + 1
+    def tail_call_plain(self, x) = self.plain(x)
+    def tail_call_tco(self, n) = n if n <= 0 else self.tail_call_tco(n - 1)
+# (tail calls of what Coconut's syntax compiles to calls of, and of lambdas, which can't return tail calls, aren't tail call optimized)
+def tail_call_partial(f, x) = f$(x)
+def tail_call_section(x) = (.+x)
+def tail_call_lambda(x) = (y -> y + 1)(x)
+def tail_call_partial_call(f, x) = f$(x)()
+def tail_call_lambda_call(f, x) = (-> f)()(x)
+
+# (each case of a case def sees all the keyword arguments, whatever the cases before it did with them)
+case def kwargs_cases:
+    case(0, y) = ("a", y)
+    case(x, y if x < 0) = ("b", x, y)
+    case(1) = "c"
+    case(x, **kw if kw.pop("z", None) == 1) = ("d", x)
+    case(x, **kw) = ("e", x, kw)
 
 # TCO/TRE tests:
 
@@ -510,6 +576,182 @@ class methtest2:
     def inf_rec(self, x) = self.inf_rec(x)
     def inf_rec_(self, x) = self.inf_rec_(x)
 methtest2.inf_rec_ = returns_ten(methtest2.inf_rec_)  # type: ignore
+
+class methtest3:
+    # tail recursion elimination on methods
+    def sum_to(self, n, acc=0):
+        if n == 0:
+            return acc
+        return self.sum_to(n - 1, acc + n)
+    def sum_to_(self, n, acc=0) = self.sum_to_(n - 1, acc + n) if n else acc
+    def inner_sum_to(self, n):
+        def sum_to(n, acc=0):
+            if n == 0:
+                return acc
+            return sum_to(n - 1, acc + n)
+        return sum_to(n)
+
+class methtest3_sub(methtest3):
+    def sum_to(self, n, acc=0) = ("sub", n, acc)
+
+# tail calls with keyword and starred arguments
+def tre_swap(a, b, n):
+    if n <= 0:
+        return (a, b)
+    return tre_swap(b=a, a=b, n=n - 1)
+def tre_star(a, b, n):
+    if n <= 0:
+        return (a, b)
+    args = (b, a, n - 1)
+    return tre_star(*args)
+def tre_dubstar(a, b, n) = (a, b) if n <= 0 else tre_dubstar(**{"a": b, "b": a, "n": n - 1})
+class tre_swapper:
+    def swap(self, a, b, n) = (a, b) if n <= 0 else self.swap(b=a, a=b, n=n - 1)
+
+# tail calls written as pipes and infix calls
+def tre_pipe(n, acc=0) = acc if n <= 0 else n - 1 |> tre_pipe$(acc=acc + 1)
+def tre_star_pipe(n, acc=0):
+    if n <= 0:
+        return acc
+    return (n - 1, acc + 1) |*> tre_star_pipe
+def tre_back_pipe(n) = "done" if n <= 0 else tre_back_pipe <| n - 1
+def tre_infix(n, acc=0):
+    if n <= 0:
+        return acc
+    return (n - 1) `tre_infix` (acc + 1)
+class tre_piper:
+    def pipe(self, n, acc=0) = acc if n <= 0 else (n - 1, acc + 1) |*> self.pipe
+    def infix(self, n, acc=0):
+        if n <= 0:
+            return acc
+        return (n - 1) `self.infix` (acc + 1)
+
+# generator expressions go on using the function's variables, so tail calls after them can't reuse those
+def tre_gen_exprs(num, gens=()):
+    if num == 0:
+        return gens
+    gen = (num * mult for mult, _ in [(1, None)])
+    return tre_gen_exprs(num - 1, gens + (gen,))
+def tre_list_comps(num, lists=()):
+    if num == 0:
+        return lists
+    nums = [num * mult for mult, _ in [(1, None)]]
+    return tre_list_comps(num - 1, lists + (nums,))
+
+# functions whose recursion 'recursive def' has the compiler check is all turned into a loop
+recursive def rec_sum_to(n, acc=0):
+    """Add up the numbers up to n."""
+    if n <= 0:
+        return acc
+    return rec_sum_to(n - 1, acc + n)
+recursive def rec_count_down(n) = "done" if n <= 0 else rec_count_down(n - 1)  # (a comment on the def's line)
+recursive def rec_collatz(n, steps=0) =
+    if n == 1:
+        return steps
+    rec_collatz(n // 2 if n % 2 == 0 else 3 * n + 1, steps + 1)
+recursive match def rec_match(n `isinstance` int, acc=0) = acc if n <= 0 else rec_match(n - 1, acc + 1)
+match recursive def rec_match_(n `isinstance` int, acc=0) = acc if n <= 0 else rec_match_(n - 1, acc + 1)
+recursive case def rec_case:
+    """Add up the numbers up to n."""
+    case(0, acc=0) = acc
+    case(n, acc=0) = rec_case(n - 1, acc + n)
+case recursive def rec_case_:
+    case(0, acc=0) = acc
+    case(n, acc=0) = rec_case_(n - 1, acc + n)
+recursive def rec_swap(a, b, n) = (a, b) if n <= 0 else rec_swap(b=a, a=b, n=n - 1)
+recursive def rec_pipe(n, acc=0) = acc if n <= 0 else (n - 1, acc + 1) |*> rec_pipe
+recursive def n `rec_infix` acc = acc if n <= 0 else (n - 1) `rec_infix` (acc + 1)
+recursive def rec_try(n, acc=0):
+    try:
+        if n < 0:
+            raise ValueError()
+    except ValueError:
+        return rec_try(-n, acc)
+    else:
+        if n == 0:
+            return acc
+    return rec_try(n - 1, acc + 1)
+recursive def rec_strs(f, n, acc=""):
+    """rec_strs(f, 0) doesn't call rec_strs."""
+    if n <= 0:
+        return f"{acc}{f}"  # rec_strs(f, n - 1) isn't called here either
+    return rec_strs(f=f, n=n - 1, acc="" + acc)
+class rec_methods:
+    recursive def sum_to(self, n, acc=0):
+        """Add up the numbers up to n."""
+        if n <= 0:
+            return acc
+        return self.sum_to(n - 1, acc + n)
+    recursive def count_down(self, n) = self if n <= 0 else n - 1 |> self.count_down
+class rec_methods_sub(rec_methods):
+    def sum_to(self, n, acc=0) = ("sub", n, acc)
+data rec_data(base):
+    recursive def add(self, n, acc=0) = self.base + acc if n <= 0 else self.add(n - 1, acc + 1)
+# (pattern-matching methods call themselves on whatever name their patterns give their first argument, the same in every case)
+class rec_case_methods:
+    recursive case def sum_to:
+        """Add up the numbers up to n."""
+        case(self, 0, acc=0) = acc
+        case(self, n, acc=0) = self.sum_to(n - 1, acc + n)
+    case recursive def typed_sum_to:
+        type(self, n: int, acc: int = ...) -> int
+        case(self, 0, acc=0) = acc
+        case(_, n, acc=0 if n < 0) = -acc
+        case(self, n, acc=0) = self.typed_sum_to(n - 1, acc + n)
+    recursive match def count_down(this, int(n)) = this if n <= 0 else n - 1 |> this.count_down
+    recursive case def collatz:
+        case(self, 1, steps=0) = steps
+        case(self, n, steps=0 if n % 2 == 0) = self.collatz(n // 2, steps + 1)
+        case(self, n, steps=0) = self.collatz(3 * n + 1, steps + 1)
+    copyclosure recursive case def evens:
+        case(self, 0, acc=()) = acc
+        case(self, n, acc=()) = self.evens(n - 1, (2 * n,) + acc)
+class rec_case_methods_sub(rec_case_methods):
+    def sum_to(self, n, acc=0) = ("sub", n, acc)
+union rec_steps:
+    data rec_up(n)
+    data rec_done()
+    with:
+        recursive case def steps:
+            case(rec_up(n) as self, k=0 if k >= n) = k
+            case(rec_up(n) as self, k=0) = self.steps(k + 1)
+            case(rec_done() as self, k=0) = k
+def rec_nested(step):
+    recursive def loop(n, acc=0):
+        """Add up n steps."""
+        if n <= 0:
+            return acc
+        return loop(n - 1, acc + step)
+    return loop
+def rec_copyclosure(step):
+    recursive copyclosure def loop(n, acc=0) = acc if n <= 0 else loop(n - 1, acc + step)
+    return loop
+def rec_copyclosure_(step):
+    copyclosure recursive def loop(n, acc=0) = acc if n <= 0 else loop(n - 1, acc + step)
+    return loop
+# ('recursive' is still usable as a name)
+def rec_name(recursive=1) =
+    recursive = recursive + 1
+    recursive
+
+# (count_calls_func is itself tail call optimized, so tail calls to it have to run it, not what it wraps)
+counted_calls: typing.List[tuple] = []  # (typing.List since list[tuple] fails at runtime below 3.9 with --no-wrap)
+def count_calls(func):
+    @wraps(func)
+    def count_calls_func(*args, **kwargs):
+        counted_calls.append(args)
+        return func(*args, **kwargs)
+    return count_calls_func
+
+@count_calls
+def counted_countdown(n):
+    if n <= 0:
+        return n
+    return counted_countdown(n - 1)
+
+class pattern_walker:
+    match def walk(self, 0) = "walked"
+    addpattern def walk(self, n) = self.walk(n - 1)
 
 def ret_ret_func(func) = ret_args_kwargs(func=func)
 
@@ -594,7 +836,7 @@ data vector(x, y):
             return vector(self.x + x, self.y + y)
         else:
             raise TypeError()
-    def __add__(self, vector(x_, y_)) =  # type: ignore
+    def __add__(self, vector(x_, y_)) =
         vector(self.x + x_, self.y + y_)
     addpattern def __add__(self, int() as n) =
         vector(self.x + n, self.y + n)
@@ -617,6 +859,13 @@ data vector_with_id(x, y, i) from vector  # type: ignore
 data typed_vector(x:int=0, y:int=0):
     def __abs__(self):
         return (self.x**2 + self.y**2)**.5
+# (data types replace tuple's +, *, and reversed *, so their own can take and return anything)
+data dot_vector(*pts):
+    def __add__(self, dot_vector(*other_pts)) = map((+), self.pts, other_pts) |*> dot_vector
+    def __mul__(self, other) = map((*), self.pts, other.pts) |> sum
+    def __rmul__(self, other) = self.pts |> map$(.*other) |*> dot_vector
+data dot_point(x: int, y: int):
+    def __mul__(self, other) = self.x * other.x + self.y * other.y
 
 # Factorial:
 def factorial1(value):
@@ -634,7 +883,7 @@ def factorial3(value):
     match 0 in value:
         return 1
     match int() as n in value if n > 0:
-        return n * factorial3(n-1)  # pyright: ignore[reportOperatorIssue, reportCallIssue]
+        return n * factorial3(n-1)  # pyright: ignore[reportOperatorIssue]
     match [] in value:
         return []
     match [head] + tail in value:
@@ -654,7 +903,7 @@ def factorial5(value):
     raise TypeError()
 case def factorial6[Num: (int, float)]:
     """Factorial function"""
-    type(n: Num, acc: Num = ___) -> Num
+    type(n: Num, acc: Num = ...) -> Num
     case (0, acc=1):
         return acc
     case (int(n), acc=1 if n > 0):
@@ -662,10 +911,20 @@ case def factorial6[Num: (int, float)]:
     case (int(n), acc=... if n < 0):
         return None
 case def factorial7[Num <: int | float]:
-    type(n: Num, acc: Num = ___) -> Num
+    type(n: Num, acc: Num = ...) -> Num
     case(0, acc=1) = acc
     case(int(n), acc=1 if n > 0) = factorial7(n - 1, acc * n)
     case(int(n), acc=... if n < 0) = None
+# (a case's guard goes after its last argument, and can use any of them, and the defaults go in the case(...)s, since
+#  type(...) signatures are only seen by type checkers)
+case def pick_sign:
+    type(n: int, neg: str, pos: str) -> str
+    case(n, neg, pos if n < 0) = neg
+    case(n, neg, pos) = pos
+case def clamp_index:
+    type(i: int, xs: int[], fallback: int = ...) -> int
+    case(i, xs, fallback=-1 if i < 0) = fallback
+    case(i, xs, fallback=len(xs) - 1 if xs else 0) = min(i, fallback)
 
 match def fact(n) = fact(n, 1)
 match addpattern def fact(0, acc) = acc
@@ -1047,7 +1306,7 @@ def x_or_y(x and y) = (x, y)
 @recursive_generator
 def fibs() =
     fibs_calls[0] += 1
-    (1, 1) :: map((+), fibs(), fibs()$[1:])  # pyright: ignore[reportArgumentType]
+    (1, 1) :: map((+), fibs(), fibs()$[1:])
 
 fibs_calls = [0]
 
@@ -1388,7 +1647,7 @@ def fib(n if n < 2) = n
 addpattern def fib(n) = fib(n-1) + fib(n-2)
 
 @recursive_generator
-def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])  # pyright: ignore[reportArgumentType]
+def Fibs() = (0, 1) :: map((+), Fibs(), Fibs()$[1:])
 
 fib_ = reiterable(Fibs())$[]
 
@@ -1593,6 +1852,32 @@ case yield def just_it_of_int4:
     case(int() as x):
         yield x
 
+# (the type signatures of generator case defs mean what they would on yield defs: the whole generator)
+yield case def typed_it_of_ints:
+    type(x: int) -> typing.Iterator[int]
+    type(x: int, y: int) -> typing.Iterator[int]
+    case(x):
+        yield x
+    case(x, y):
+        yield x
+        yield y
+case yield def typed_it_of_int:
+    type(x: int, times: int = ...) -> typing.Iterator[int]
+    case(x, times=1):
+        for _ in range(times):
+            yield x
+class typed_it_methods:
+    yield case def items:
+        type(self, n: int) -> typing.Iterator[int]
+        case(self, n):
+            yield from range(n)
+    @staticmethod
+    case yield def static_items:
+        type(n: int) -> typing.Iterator[str]
+        case(n):
+            for i in range(n):
+                yield str(i)
+
 yield def num_it() -> int$[]:
     yield 5
 
@@ -1730,7 +2015,7 @@ matching_parens_4 = (
 )
 
 # point-free
-odd_digits_to_chars = (  # pyright: ignore[reportOperatorIssue, reportArgumentType]
+odd_digits_to_chars = (
     groupsof$(2)
     ..> starmap$(
         (c, x=None) ->
@@ -1836,7 +2121,7 @@ final_aim = (
     ..*> (*)
 )
 
-def gam_eps_rate(bitarr) = (  # pyright: ignore[reportArgumentType]
+def gam_eps_rate(bitarr) = (
     bitarr
     |*> zip
     |> map$(map$(int))
@@ -1983,7 +2268,7 @@ addpattern def twin_primes() =
 
 case def twin_primes_:
     case(_ :: [p, (.-2) -> p] :: ps) =
-        [(p, p+2)] :: twin_primes_([p + 2] :: ps)  # pyright: ignore[reportArgumentType]
+        [(p, p+2)] :: twin_primes_([p + 2] :: ps)
     case() =
         twin_primes_(primes())
 
@@ -2115,7 +2400,7 @@ def outer_func_3():
     funcs = []
     for x in range(5):
         class inner_cls
-        @staticmethod
+        @staticmethod  # pyright: ignore[reportAttributeAccessIssue]
         copyclosure def inner_cls.inner_func() = x
         funcs.append(inner_cls.inner_func)  # pyright: ignore[reportAttributeAccessIssue]
     return funcs
@@ -2157,16 +2442,67 @@ case def my_min[T]:
     case(x, y) = y
 
 
-# case data
+# unions
 
-case data Shape:
+union Shape:
     """A shape."""
-    case Circle(r: float)
-    case Square(side: float)
-    case Rect(w: float, h: float):
+    data Circle(r: float)
+    data Square(side: float)
+    data Rect(w: float, h: float):
         def is_square(self) -> bool = self.w == self.h
 
-    def kind(self) -> str = type(self).__name__.lower()
+    with:
+        def kind(self) -> str = type(self).__name__.lower()
+
+        # (type checkers see self in a shared method as a Shape, so it can be used as one and matched exhaustively)
+        def same(self) -> Shape = self
+
+        def scaled(self, k: float) -> Shape:
+            match self:
+                case Circle(r):
+                    return Circle(r * k)
+                case Square(s):
+                    return Square(s * k)
+                case Rect(w, h):
+                    return Rect(w * k, h * k)
+
+        # (as they do in the type signatures of a typed case def, whose cases then handle every variant, and in methods
+        #  with type parameters, or that annotate self as a Shape themselves)
+        case def sides:
+            type(self) -> int
+            case(Circle(_)) = 0
+            case(Square(_)) = 4
+            case(Rect(_, _)) = 4
+
+        case def stretched:
+            type(self: Shape, k: float) -> Shape
+            case(Circle(r), k) = Circle(r * k)
+            case(Square(s), k) = Rect(s * k, s)
+            case(Rect(w, h), k) = Rect(w * k, h)
+
+        case def describe:
+            type(self) -> str
+            type(self, short: bool) -> str
+            case(Circle(_)) = "circle"
+            case(Square(_) | Rect(_, _)) = "polygon"
+            case(Circle(_), True) = "c"
+            case(Circle(_), False) = "circle"
+            case(Square(_) | Rect(_, _), _) = "polygon"
+
+        # (whose cases handle the calls that pass its optional argument and the calls that don't)
+        case def padded_width:
+            type(self, pad: float = ...) -> float
+            case(Circle(r), pad=0.0) = 2 * r + 2 * pad
+            case(Square(s), pad=0.0) = s + 2 * pad
+            case(Rect(w, _), pad=0.0) = w + 2 * pad
+
+        case def is_round:
+            case(Circle(_)) = True
+            case(_) = False
+
+        def paired_with[T](self, x: T) -> (Shape; T) = (self, x)
+
+        def area(self: Shape) -> float = shape_area(self)
 
 def shape_area(shape: Shape) -> float:
     match shape:
@@ -2184,24 +2520,38 @@ case def shape_sides:
     case(Square(_)) = 4
     case(Rect(_, _)) = 4
 
+# (the cases of a typed case def handle each way of calling it that its type signature allows, with or without its
+#  optional arguments)
+case def shape_scaled_area:
+    type(shape: Shape, k: float = ...) -> float
+    case(Circle(r), k=1.0) = 3 * (k * r) ** 2
+    case(Square(s), k=1.0) = (k * s) ** 2
+    case(Rect(w, h), k=1.0) = k * w * k * h
+
+case def shapes_sides:
+    type(*shapes: Shape) -> int
+    case() = 0
+    case(Circle(_), *rest) = shapes_sides(*rest)
+    case(Square(_) | Rect(_, _), *rest) = 4 + shapes_sides(*rest)
+
 # (the pyright: ignores on BinTree uses work around Pyright mis-specializing the fields of recursive
 #  generic data types when another module uses them first)
-case data BinTree[T]:
-    case BinLeaf(value: T)
-    case BinNode(left: BinTree[T], right: BinTree[T])
+union BinTree[T]:
+    data BinLeaf(value: T)
+    data BinNode(left: BinTree[T], right: BinTree[T])
 
 def tree_sum(t: BinTree[int]) -> int:
     match t:
         case BinLeaf(v):
             return v
         case BinNode(l, r):
-            return tree_sum(l) + tree_sum(r)  # pyright: ignore[reportArgumentType]
+            return tree_sum(l) + tree_sum(r)
     raise TypeError(t)
 
-case data Token from object:
-    case Num(n: int)
-    case Op(sym: str)
-    case Empty()
+union Token from object:
+    data Num(n: int)
+    data Op(sym: str)
+    data Empty()
 
 # exhaustive matches (any missing case would be a type error in the MyPy tests)
 def token_str(tok: Token) -> str:
@@ -2219,9 +2569,9 @@ def leftmost(t: BinTree[int]) -> int:
         case BinLeaf(v):
             return v
         case BinNode(BinLeaf(v), _):
-            return v  # pyright: ignore[reportReturnType]
+            return v
         case BinNode(BinNode(l, _), _):
-            return leftmost(l)  # pyright: ignore[reportArgumentType]
+            return leftmost(l)
     raise TypeError(t)
 
 def tree_shape(t: BinTree[int]) -> str:
@@ -2276,67 +2626,559 @@ class ShapeNamer:
         case(self, Square(_)) = "square"
         case(self, Rect(_, _)) = "rect"
 
+# decorated unions (the decorators are applied to the base class, before the variants are defined)
+union_log: typing.List[(str; str; int)] = []  # (typing.List since list[...] fails at runtime below 3.9 with --no-wrap)
+
+def log_union(tag: str):
+    def logger[C <: type](cls: C) -> C:
+        union_log.append((tag, cls.__name__, len(cls.__subclasses__())))
+        return cls
+    return logger
+
+@log_union("outer")
+@log_union("inner")
+union Tagged[T]:
+    """A possibly tagged value."""
+    @log_union("variant")
+    data Tag(tag: str, value: T)
+    data Untagged(value: T):
+        def get(self) -> T = self.value
+
+    with:
+        def describe(self) -> str = type(self).__name__.lower()
+
+        def untag(self) -> Tagged[T]:
+            match self:
+                case Tag(_, v):
+                    return Untagged(v)
+                case Untagged(_):
+                    return self
+
+def tagged_value(t: Tagged[int]) -> int:
+    match t:
+        case Tag(_, v):
+            return v
+        case Untagged(v):
+            return v
+    raise TypeError(t)
+
+class UnionHolder:
+    registry: typing.List[type] = []  # (typing.List since list[type] fails at runtime below 3.9 with --no-wrap)
+
+    @classmethod
+    def register[C <: type](cls, registered: C) -> C:
+        cls.registry.append(registered)
+        return registered
+
+    @log_union("in class")
+    union Held:
+        data HeldInt(x: int)
+        @log_union("in class variant")
+        @(log_union("in class variant 2"))
+        data HeldNothing()
+
+# generic data types whose fields don't use all of their type parameters, which type checkers should still see
+#  constructed as the type expected of them when they're called through something else, as in a tail call
+union Outcome[E, A]:
+    data Failure(error: E)
+    data Success(value: A)
+
+def outcome_success(x: int) -> Outcome[str, int] =
+    Success(x)
+
+def outcome_failure(msg: str) -> Outcome[str, int]:
+    return Failure(msg)
+
+data Labeled[T, L](value: T, label: str = "")
+
+def labeled(x: int) -> Labeled[int, bytes] =
+    Labeled(x)
+
+data Bag[T, L](*items: T)
+
+def bag_of_two(x: int) -> Bag[int, bytes] =
+    Bag(x, x)
+
+class GenericUnionHolder:
+    union Either[L, R]:
+        data Left(left: L)
+        data Right(right: R)
+
+    @staticmethod
+    def right(x: int) -> GenericUnionHolder.Either[str, int] =
+        GenericUnionHolder.Right(x)
+
+@UnionHolder.register
+union Registered from UnionHolder:
+    data RegisteredInt(x: int)
+    data RegisteredNothing()
+
+# the methods in the with: block of a union apply to every variant (unless the variant's body
+#  defines its own), including those that the variants would otherwise generate or get from their fields
+union UnionOps:
+    data OpsLit(n: int)
+    data OpsNeg(e: UnionOps)
+    data OpsOwn(n: int):
+        # (equality and hashing that don't go together, which is what this tests, warn)
+        def __eq__(self, other) = False  # NOQA
+        def __contains__(self, x) = x == "own"
+
+    with:
+        def __add__(self, other) = ("add", self, other)
+        def __mul__(self, other) = ("mul", self, other)
+        def __rmul__(self, other) = ("rmul", other, self)
+        def __eq__(self, other) = type(self).__name__ == type(other).__name__  # NOQA
+        # (an ordering comparison without the other three, which is what this tests, warns)
+        def __lt__(self, other) = "lt"  # NOQA
+        def __contains__(self, x) = x == "in"
+        def __repr__(self) = "<" + type(self).__name__ + ">"
+        def count(self, x) = 42
+
+# (whose in, count(), and index() still search their fields, which is what this tests, so they warn)
+union UnionSeq:
+    data SeqOne(x)
+    data SeqTwo(x, y):
+        def __len__(self) -> int = 2  # NOQA
+
+    with:
+        def __iter__(self) = iter(["custom", "iter"])  # NOQA
+        def __len__(self) -> int = 7
+        def __getitem__(self, i) = "item"
+
+# (a variant with an __eq__ of its own still gets its __hash__ from the with: block, as if its body had it)
+union UnionHash:
+    data HashOne(x)
+    data HashEq(x):
+        def __eq__(self, other) = True
+
+    with:
+        def __hash__(self) = 5
+
+union UnionStar:
+    data StarOnly(*xs)
+    data StarAfter(a, *xs)
+
+    with:
+        def __repr__(self) = "star"
+
+class ReprLenMixin:
+    def __repr__(self) -> str = "mixin repr"
+    def __len__(self) -> int = 99
+    def mixin(self) = "mixin"
+    def shared(self) -> str = "mixin shared"
+
+# (while the classes after from come after the variants' fields, as for a data type)
+union UnionFromMixin from ReprLenMixin:
+    data MixedOne(x)
+    data MixedTwo(x):
+        def __repr__(self) -> str = "own repr"
+
+    with:
+        # (while the with: block comes before them)
+        def shared(self) -> str = "shared"
+
+@log_union("shared methods")
+union UnionGenericOps[T]:
+    """Generic shared methods."""
+    data GenOne(x: T)
+    data GenNone()
+
+    with:
+        # (an __iter__ without a __getitem__ and __len__ to match, which is what this tests, warns)
+        def __iter__(self) = iter(["generic"])  # NOQA
+        def __add__(self, other) = "generic add"
+
+# unions with classes and other unions as variants (whose with: blocks take precedence over the with: blocks of the
+#  unions they're in, and over the classes that class variants list, while the bodies of the variants themselves
+#  take precedence over all of them)
+class DescribeMixin:
+    def describe(self) -> str = "mixin"
+    def mixin_only(self) -> str = "mixin only"
+
+union ArithExpr:
+    """An arithmetic expression."""
+    data ArithLit(n: int)
+    union ArithOp:
+        """An arithmetic operation."""
+        data ArithAdd(l: ArithExpr, r: ArithExpr)
+        data ArithMul(l: ArithExpr, r: ArithExpr):
+            def symbol(self) -> str = "*"
+
+        with:
+            def symbol(self) -> str = "+"
+            def describe(self) -> str = "op " + self.symbol()
+    class ArithVar(DescribeMixin):
+        """A variable."""
+        __match_args__ = ("name",)
+        def __init__(self, name: str) -> None:
+            self.name = name
+        def __eq__(self, other) = isinstance(other, ArithVar) and self.name == other.name
+        def __hash__(self) = hash(self.name)
+    @ident
+    class ArithHole
+
+    with:
+        def describe(self) -> str = "expr"
+        def symbol(self) -> str = ""
+
+def arith_eval(e: ArithExpr, env: typing.Dict[str, int]) -> int = match e:
+    case ArithLit(n) = n
+    case ArithAdd(l, r) = arith_eval(l, env) + arith_eval(r, env)
+    case ArithMul(l, r) = arith_eval(l, env) * arith_eval(r, env)
+    case ArithVar(name) = env[name]
+    case ArithHole() = 0
+
+# (a pattern for a union in a union matches all of its variants)
+def arith_kind(e: ArithExpr) -> str = match e:
+    case ArithLit(_) = "lit"
+    case ArithOp() = "op " + e.symbol()
+    case ArithVar(_) | ArithHole() = "other"
+
+# generic unions with class variants
+union Stack[T]:
+    data Push(top: T, rest: Stack[T])
+    class Bottom
+
+def stack_list(s: Stack[int]) -> typing.List[int] = match s:
+    case Push(x, rest) = [x] + stack_list(rest)
+    case Bottom() = []
+
+
+# data types with sequence methods of their own, which are what they are as sequences, while everything that's about
+#  their fields still uses their fields (and which derive their in, count(), and index() from them, since tuple's search
+#  their fields)
+@derive_data_methods
+data SumTriple(a, b):
+    def __iter__(self):
+        yield self.a
+        yield self.b
+        yield self.a + self.b
+    def __getitem__(self, i) = list(self)[i]
+    def __len__(self) -> int = 3
+
+# (its repr has its own name, as subclasses of namedtuples' do on Python 3)
+class SumTripleSub(SumTriple)
+
+@derive_data_methods
+data Doubled(xs):
+    def __iter__(self) = (x * 2 for x in self.xs)
+    def __getitem__(self, i) = self.xs[i] * 2
+    def __len__(self) -> int = len(self.xs)
+
+@derive_data_methods
+data RepeatedRest(first, *rest):
+    def __iter__(self) = iter([self.first] + list(self.rest) * 2)
+    def __getitem__(self, i) = list(self)[i]
+    def __len__(self) -> int = 1 + 2 * len(self.rest)
+
+# (fields that have the names of tuple's methods stay fields)
+@derive_data_methods
+data CountIndex(count, index):
+    def __iter__(self) = iter([self.count])
+    def __getitem__(self, i) = [self.count][i]
+    def __len__(self) -> int = 1
+
+# data types whose sequence methods have nothing to do with their fields, which data patterns, pattern-matching functions,
+#  and everything else that's about their fields still read directly
+@derive_data_methods
+data Unrelated(a, b, c=3):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = ("item",) * len(self) |> .[i]
+    def __len__(self) -> int = 1
+    def __reversed__(self) = iter(["r"])
+
+@derive_data_methods
+data StarUnrelated(a, *rest):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = ("item",) * len(self) |> .[i]
+    def __len__(self) -> int = 9
+    def _asdict(self) = {"own": "asdict"}
+
+# (pattern-matching data types whose _replace reruns the constructor, and whose _replace can't)
+@derive_data_methods
+data CheckedUnrelated(int() as a, b):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = ("item",) * len(self) |> .[i]
+    def __len__(self) -> int = 1
+
+@derive_data_methods
+data UncheckedUnrelated([a, b]):
+    def __iter__(self) = iter(["x"])
+    def __getitem__(self, i) = ("item",) * len(self) |> .[i]
+    def __len__(self) -> int = 1
+
+match def unrelated_fields(Unrelated(x, y)) = (x, y)
+addpattern def unrelated_fields(Unrelated(x, y, z)) = (x, y, z)
+
+union Corners:
+    @derive_data_methods
+    data CornerSquare(side)
+    @derive_data_methods
+    data CornerRect(width, height)
+
+    with:
+        def __iter__(self) = iter(["corner"] * 4)
+        def __getitem__(self, i) = ["corner"] * 4 |> .[i]
+        def __len__(self) -> int = 4
+
+# data types with ordering comparisons of their own define all four, since the rest would still compare their fields
+data Reversed(n):
+    def __lt__(self, other) = self.n > other.n
+    def __le__(self, other) = self.n >= other.n
+    def __gt__(self, other) = self.n < other.n
+    def __ge__(self, other) = self.n <= other.n
+
+# or derive the rest from any one of them with derive_data_methods
+@derive_data_methods
+data DescLt(n):
+    def __lt__(self, other) = self.n > other.n if isinstance(other, DescLt) else NotImplemented
+
+@derive_data_methods
+data DescLe(n):
+    def __le__(self, other) = self.n >= other.n
+
+@derive_data_methods
+data DescGt(n):
+    def __gt__(self, other) = self.n < other.n
+
+@derive_data_methods
+data DescGe(n):
+    def __ge__(self, other) = self.n <= other.n
+
+@derive_data_methods
+data DescLtGe(n):
+    def __lt__(self, other) = self.n > other.n
+    def __ge__(self, other) = self.n <= other.n
+
+# (derive_data_methods derives the sequence methods of a data type from its __getitem__ and __len__)
+@derive_data_methods
+data Span(lo, hi):
+    def __getitem__(self, i) = range(self.lo, self.hi)[i]
+    def __len__(self) -> int = max(self.hi - self.lo, 0)
+
+# (including for union variants, from the with: blocks of their unions)
+union Card:
+    @derive_data_methods
+    data NumCard(n)
+    @derive_data_methods
+    data FaceCard(name)
+
+    with:
+        def rank(self) = self.n if isinstance(self, NumCard) else {"J": 11, "Q": 12, "K": 13}[self.name]
+        def __lt__(self, other) = self.rank() < other.rank()
+
+union Run:
+    @derive_data_methods
+    data Up(n)
+    @derive_data_methods
+    data Down(n)
+
+    with:
+        def __getitem__(self, i) = (range(self.n) if isinstance(self, Up) else range(self.n)[::-1])[i]
+        def __len__(self) -> int = self.n
+
+# (which raises a TypeError for data types whose __getitem__ or __len__ would still come from their fields)
+data OnlyIter(xs):
+    def __iter__(self) = iter(self.xs)  # NOQA
+
+data OnlyGetitem(xs):
+    def __getitem__(self, i) = self.xs[i]  # NOQA
+
+# (a union's variants can be pattern-matching data types, whose constructors and ._replace check their patterns)
+union Measure:
+    """A measurement."""
+    match data Meters(float(m) if m >= 0)
+    match data Items(int(n) if n >= 0):
+        def doubled(self) -> Measure = Items(self.n * 2)
+    @derive_data_methods
+    match data Kilos(int(kg) or float(kg)):
+        def __lt__(self, other) = self.kg < other.kg
+    data Percent(p: float)
+    union MPair:
+        match data Interval(int(lo), int(hi) if lo <= hi)
+        data Both(a: Measure, b: Measure)
+
+    with:
+        def size(self) -> float = match self:
+            case Meters(m) = m
+            case Items(n) = n
+            case Kilos(kg) = kg
+            case Percent(p) = p / 100
+            case Interval(lo, hi) = hi - lo
+            case Both(a, b) = a.size() + b.size()
+
+        case def unit:
+            type(self) -> str
+            case(Meters(_)) = "m"
+            case(Items(_)) = ""
+            case(Kilos(_)) = "kg"
+            case(Percent(_)) = "%"
+            case(MPair()) = "pair"
+
+        def __repr__(self) -> str = type(self).__name__ + "(" + ", ".join(map(repr, self)) + ")"
+
+union Lenient:
+    match data Checked(int(n) if n > 0)
+    data Unchecked(n: int)
+
+    with:
+        # (a __new__ in the with: block replaces the constructor that checks the patterns, but ._replace still checks them)
+        def __new__(cls, *args) = makedata(cls, *args)
+
+union Leafy[T]:
+    match data Sprout(x)
+    data Branch(l: Leafy[T], r: Leafy[T])
+
+def leafy_count(t: Leafy[int]) -> int = match t:
+    case Sprout(_) = 1
+    case Branch(l, r) = leafy_count(l) + leafy_count(r)
+
+# the variants of a union at runtime (which type checkers know the types of)
+def shape_variant_names(shape: Shape) -> typing.List[str] = [variant.__name__ for variant in type(shape).__union_variants__]
+
+# (and the union that a variant is in, its innermost one, which type checkers know the type of too)
+def arith_union_variant_names(e: ArithExpr) -> typing.List[str] = [variant.__name__ for variant in type(e).__union__.__union_variants__]
+
+# (which are what the variants' names are bound to, after any decorators)
+def resubclass[C <: type](cls: C) -> C =
+    typing.cast(C, type(cls.__name__, (cls,), {"__slots__": ()}))
+
+union Rebound:
+    @resubclass
+    data Rebound1(x: int)
+    data Rebound2()
+
 
 # match expressions
 
 def shape_area_expr(shape: Shape) -> float = match shape:
-    case Circle(r): 3 * r ** 2
-    case Square(s): s ** 2
-    case Rect(w, h): w * h
+    case Circle(r) = 3 * r ** 2
+    case Square(s) = s ** 2
+    case Rect(w, h) = w * h
 
 def command_reply(command: str) -> str:
     reply = match command.split():
-        case ["quit"] | ["exit"]: "Goodbye!"
-        case ["say", *words]: " ".join(words)
-        else: "Unknown command"
+        case ["quit"] | ["exit"] = "Goodbye!"
+        case ["say", *words] = " ".join(words)
+        case _ = "Unknown command"
     return reply
 
 def zero_or_other(x):
     return match x:
-        case 0: "zero"
-        case _: "other"
+        case 0 = "zero"
+        case _ = "other"
 
 def tree_depth_expr(t: BinTree[int]) -> int = match t:
-    case BinLeaf(_): 1
-    case BinNode(l, r):
-        left_depth = tree_depth_expr(l)  # pyright: ignore[reportArgumentType]
-        right_depth = tree_depth_expr(r)  # pyright: ignore[reportArgumentType]
+    case BinLeaf(_) = 1
+    case BinNode(l, r) =
+        left_depth = tree_depth_expr(l)
+        right_depth = tree_depth_expr(r)
         1 + max(left_depth, right_depth)
 
 def sign_expr(x: int) -> str:
     sign = match x:
-        case n if n > 0: "positive"
-        case 0: "zero"
-        else:
+        case n if n > 0 = "positive"
+        case 0 = "zero"
+        case _ =
             negative = "negative"
             negative
     return sign
 
 def int_or_str_expr(x: int | str) -> str = match x:
-    case int(_): "int"
-    case str(_): "str"
-    case _: typing.assert_never(x)
+    case int(_) = "int"
+    case str(_) = "str"
+    case _ = typing.assert_never(x)
 
 def count_down_expr(n: int, acc: int = 0) -> int = match n:
-    case 0: acc
-    case _: count_down_expr(n - 1, acc + 1)
+    case 0 = acc
+    case _ = count_down_expr(n - 1, acc + 1)
 
 case def token_len:
     type(tok: Token) -> int
     case(tok) = match tok:
-        case Num(n): len(str(n))
-        case Op(sym): len(sym)
-        case Empty(): 0
+        case Num(n) = len(str(n))
+        case Op(sym) = len(sym)
+        case Empty() = 0
+
+case def token_kind:
+    type(tok: Token, verbose: bool) -> str
+    case(tok, verbose) =
+        prefix = "a " if verbose else ""
+        match tok:
+            case Num(_) = prefix + "num"
+            case _ =
+                kind = "other"
+                prefix + kind
 
 match def first_or_default([x] + _, default) = match x:
-    case None: default
-    case _: x
+    case None = default
+    case _ = x
 
 class MatchExprKind:
     def kind(self, x) = match x:
-        case int(): "int"
-        case str(): "str"
-        else: "other"
+        case int() = "int"
+        case str() = "str"
+        case _ = "other"
+
+# (the block of an assignment function can end with a match expression, which is what it returns)
+
+def shape_name_block(shape: Shape) -> str =
+    """Get the name of a shape."""
+    match shape:
+        case Circle(_) = "circle"
+        case Square(_) = "square"
+        case Rect(_, _) = "rect"
+
+def sign_block(x: int) -> str =
+    doubled = x * 2
+    seen = []
+    match doubled:  # not the last thing in the block, so a match statement
+        case 0:
+            seen.append("zero")
+        case _:
+            seen.append("nonzero")
+    match [only] in seen:
+        seen.append(only)
+    match doubled:
+        case n if n > 0 =
+            "positive"
+        case 0 =
+            zero = seen[1]
+            zero
+        case _ =
+            negative = "negative"
+            negative
+
+def count_down_block(n: int, acc: int = 0) -> int =
+    """Count down (with tail recursion elimination)."""
+    match n:
+        case 0 = acc
+        case _ = count_down_block(n - 1, acc + 1)
+
+match def first_or_default_block([x] + _, default) =
+    """Get the first item, or the default if it's None."""
+    match x:
+        case None = default
+        case _ = x
+
+class MatchExprBlockKind:
+    def kind(self, x) =
+        """Get the kind of x."""
+        match x:
+            case int() = "int"
+            case str() = "str"
+            case _ = "other"
+
+def nested_match_block(x) =
+    def inner(y) =
+        match y:
+            case 0 = "zero"
+            case _ = "nonzero"
+    match x:
+        case [first] + _ =
+            inner(first)
+        case _ =
+            inner(x)
 
 
 # update sections
@@ -2345,6 +3187,9 @@ data UPoint(x: int, y: int)
 data UHolder(x, y)
 data UPlayer(name: str, pos: UPoint, hp: int)
 data UBag(items: typing.List[int], meta: typing.Dict[str, typing.Any])  # (typing.List since list[int] fails at runtime below 3.9 with --no-wrap)
+data UTeam(name: str, players: typing.List[UPlayer], tags: typing.Dict[str, typing.List[str]]):
+    def best(self, n: int = 0) -> UPlayer = self.players[n]
+    def named(self, name: str) -> typing.List[UPlayer] = [p for p in self.players if p.name == name]
 
 data UInterval(int() as lo, int() as hi if hi >= lo):
     def width(self) = self.hi - self.lo
@@ -2384,3 +3229,302 @@ class USlotted:
     def __init__(self, p, q):
         self.p = p
         self.q = q
+
+class UCopyCounter:
+    """Counts how many times copy.copy copies it."""
+    copies = [0]
+    def __init__(self, **attrs):
+        self.__dict__.update(attrs)
+    def __copy__(self):
+        UCopyCounter.copies[0] += 1
+        return UCopyCounter(**self.__dict__)
+
+class UScaled:
+    """Stores ten times what its x is set to."""
+    def __init__(self):
+        self._x = 0
+    @property
+    def x(self) -> int = self._x
+    @x.setter
+    def x(self, value: int) -> None:
+        self._x = value * 10
+
+class UTupleDict(dict):
+    """Stores the lists it's given as tuples."""
+    def __setitem__(self, key, value):
+        dict.__setitem__(self, key, tuple(value) if isinstance(value, list) else value)
+
+class UOrderedPair(collections.namedtuple("UOrderedPair", "lo hi")):
+    """A namedtuple whose _make, which namedtuple's _replace uses on CPython, and whose __new__, which it uses on PyPy,
+    check that lo <= hi."""
+    __slots__ = ()
+    def __new__(cls, lo, hi):
+        if lo > hi:
+            raise ValueError("lo > hi")
+        return super(UOrderedPair, cls).__new__(cls, lo, hi)
+    @classmethod
+    def _make(cls, iterable):  # type: ignore
+        new = super(UOrderedPair, cls)._make(iterable)
+        if new.lo > new.hi:
+            raise ValueError("lo > hi")
+        return new
+
+class UNewOrderedPair(collections.namedtuple("UNewOrderedPair", "lo hi")):
+    """A namedtuple whose __new__ checks that lo <= hi, which namedtuple's _replace goes through on PyPy but not on
+    CPython."""
+    __slots__ = ()
+    def __new__(cls, lo, hi):
+        if lo > hi:
+            raise ValueError("lo > hi")
+        return super(UNewOrderedPair, cls).__new__(cls, lo, hi)
+
+class UItemPair(collections.namedtuple("UItemPair", "a b")):
+    """A namedtuple with a __getitem__ of its own, which getting its fields goes through where namedtuple's field
+    getters index into it (below Python 3.8 and on PyPy) but not where they index into the tuple of its fields."""
+    __slots__ = ()
+    def __getitem__(self, i) = ("item",) * len(self) |> .[i]
+
+# matches with several class and data patterns, which check the class of what they match before anything else about it
+#  (or, for a data pattern, whether its class is a data type), in the module that defines the data types (whose
+#  patterns type checkers see as data patterns) and in another (see suite.coco, where they're classes as far as the
+#  compiler knows)
+class UPlainPair:
+    __match_args__ = ("a", "b")
+    def __init__(self, a, b) -> None:
+        self.a = a
+        self.b = b
+
+data UDataPair(a, b)
+data UDataDefault(a, b=0)
+
+def pair_kind(x) -> tuple:
+    match x:
+        case UDataPair(UPlainPair(a, _), b):
+            return ("data of plain", a, b)
+        case UPlainPair(UDataPair(a, _), b):
+            return ("plain of data", a, b)
+        case UDataPair(a, b) if a == b:
+            return ("same data", a)
+        case UPlainPair(a, b) if a == b:
+            return ("same plain", a)
+        case UDataDefault(a):
+            return ("default", a)
+        case UDataPair(a=a, b=_) | UPlainPair(a=a):
+            return ("pair", a)
+        case int(n):
+            return ("int", n)
+    return ("other", x)
+
+# matches and case defs whose cases check some of the same things about what they match (its class, whether it's a
+#  sequence or a mapping and how long it is, or how many arguments a function got), which they only check once, except
+#  across what could change it in between (a guard, a view pattern's function, or an iterator pattern, which consumes an
+#  iterator), and which cases that won't match check first
+def seq_shape(xs) -> str:
+    match xs:
+        case []:
+            return "empty"
+        case [x]:
+            return "one"
+        case [x, y] if x > y:
+            return "desc"
+        case [x, y]:
+            return "pair"
+        case [x, y, z]:
+            return "triple"
+        case [[x], y, z, w]:
+            return "nested"
+        case {"k": k}:
+            return "k"
+        case {"j": j}:
+            return "j"
+        case {"i": i} if i:
+            return "i"
+        case {"h": h}:
+            return "h"
+        case [x, y, *rest]:
+            return "many"
+    return "other"
+
+def interleaved_shape(x) -> str:
+    match x:
+        case [a]:
+            return "one"
+        case {"a": a}:
+            return "a"
+        case [a, b]:
+            return "two"
+        case {"b": b}:
+            return "b"
+        case [a, b, c]:
+            return "three"
+        case {"c": c}:
+            return "c"
+    return "other"
+
+def mutating_guard_shape(xs) -> str:
+    match xs:
+        case [x, y, z, w]:
+            return "four"
+        case [x, y, z]:
+            return "three"
+        case [x, y] if xs.pop() is None:
+            return "never"
+        case [x, y]:
+            return "two"
+        case [x]:
+            return "one"
+        case []:
+            return "empty"
+    return "other"
+
+class UGuardA:
+    a = 0
+
+class UGuardB:
+    a = 0
+
+def become_guard_b(x) -> bool:
+    x.__class__ = UGuardB
+    return False
+
+def class_changing_guard(x) -> str:
+    match x:
+        case UGuardB(a=1):
+            return "b1"
+        case UGuardB(a=2):
+            return "b2"
+        case UGuardB(a=3):
+            return "b3"
+        case UGuardA() if become_guard_b(x):
+            return "never"
+        case UGuardB():
+            return "b"
+    return "other"
+
+def iter_shape(it) -> str:
+    match it:
+        case (| a, b, c |):
+            return "three"
+        case (| a, b |):
+            return "two"
+        case (| |):
+            return "empty"
+    return "other"
+
+def split_shape(it) -> tuple:
+    match it:
+        case [x, y] :: rest:
+            return ("two and", x, y, list(rest))
+        case [x] :: rest:
+            return ("one and", x, list(rest))
+        case [] :: rest:
+            return ("none", list(rest))
+    return ("other",)
+
+case def shape_cd:
+    case(UDataPair(a, b)) = "data"
+    case(UPlainPair(a, b) if a == b) = "same plain"
+    case(UPlainPair(a, b)) = "plain"
+    case(UDataPair(a, b), c) = "data and"
+    case([]) = "empty"
+    case([x]) = "one"
+    case([x, y], scale=1) = "pair " + str(scale)
+    case((| x, y, z |)) = "three items"
+    case(x, y) = "two args"
+    case(x, y, *rest) = "args"
+
+case def kwarg_cd:
+    case(UDataPair(a, b), key=1) = ("data", key)
+    case(UPlainPair(a, b), key=2) = ("plain", key)
+    case(UDataDefault(a), *, flag) = ("default", flag)
+    case(x, **kwargs) = ("other", x, kwargs)
+
+# matches and case defs whose shorter sequence cases come before longer ones, on what type checkers know is a tuple (whose
+#  later cases type checkers used to check as if what they match couldn't be any longer than what an earlier case matched)
+data SeqPair(x: int, y: int)
+data SeqTriple(x: int, y: int, z: int)
+
+def tuple_total(xs: typing.Tuple[int, ...]) -> int:
+    match xs:
+        case ():
+            return 0
+        case (a,):
+            return a
+        case (a, b):
+            return a + b
+        case (a, b, c):
+            return a + b + c
+        case other:
+            return sum(other)
+
+def tuple_total_expr(xs: typing.Tuple[int, ...]) -> int = match xs:
+    case (a,) = a
+    case (a, b) = a + b
+    case (a, b, c, *rest) = a + b + c + len(rest)
+    case _ = 0
+
+def scaled_total(pair: (SeqPair | SeqTriple; typing.Tuple[int, ...])) -> int:
+    match pair:
+        case (SeqPair(x, y), (n,)):
+            return (x + y) * n
+        case (SeqTriple(x, y, z), (n, m)):
+            return (x + y + z) * n * m
+        case (SeqPair(x, y), (n, m, k)):
+            return (x + y) * n * m * k
+    return 0
+
+case def seq_or_pair_total:
+    case(SeqPair(x, y)) = x + y
+    case((a, b, c)) = a + b + c
+    case((a, b, c, d)) = a + b + c + d
+    case(_) = 0
+
+# matches whose cases tell apart tuples of different lengths by their lengths (which type checkers see, so that they don't
+#  see the cases as indexing past the end of the shorter tuples), and ones whose earlier cases check the class of something
+#  that could be anything before later cases index into it
+def short_or_triple_total(xs: (int;) | (int; int; int)) -> int:
+    match xs:
+        case [a]:
+            return a
+        case [a, b, c]:
+            return a + b + c
+    return 0
+
+def pair_or_triple_total(x) -> int:
+    match x:
+        case SeqPair(a, b):
+            return a + b
+        case [a, b, c]:
+            return a + b + c
+    return 0
+
+# as in Python, a class pattern only looks at the class's __match_args__ (which then has to be a tuple) if it has positional
+#  sub-patterns
+class StrMatchArgs:
+    __match_args__ = "a"
+    a = 1
+
+def str_match_args_kind(x) -> str:
+    match x:
+        case StrMatchArgs(a=1):
+            return "a=1"
+        case class StrMatchArgs(.a=2):
+            return "a=2"
+        case StrMatchArgs():
+            return "other"
+    return "no"
+
+# (the class gets passed in, since type checkers rightly reject a positional sub-pattern for StrMatchArgs itself)
+def positional_class_kind(x, cls) -> str:
+    match x:
+        case cls(a):
+            return "positional"
+    return "no"
+
+# (which, as in Python, has to be exactly a tuple, rather than an instance of a subclass of tuple)
+class TupleSubclass(tuple):
+    pass
+
+class TupleSubclassMatchArgs:
+    __match_args__ = TupleSubclass(("a",))
+    a = 1

@@ -19,6 +19,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import os
 import traceback
 
 from coconut._pyparsing import (
@@ -47,6 +48,39 @@ from coconut.util import (
 # ----------------------------------------------------------------------------------------------------------------------
 
 
+if PY2:
+    class CoconutPy2SyntaxError(SyntaxError):
+        """A SyntaxError whose message can contain non-ASCII characters on Python 2.
+
+        Python 2's unicode() of a SyntaxError calls its __str__, which only handles ASCII, so tracebacks
+        of SyntaxErrors with non-ASCII messages would show '<unprintable SyntaxError object>'."""
+
+        def __unicode__(self):
+            """Get the message, with the file and line as in Python 2's SyntaxError.__str__."""
+            msg = str(self.msg)
+            filename = self.filename if isinstance(self.filename, (py_str, str)) else None
+            lineno = self.lineno if isinstance(self.lineno, int) else None
+            if filename is not None and lineno is not None:
+                return msg + " (" + str(os.path.basename(filename)) + ", line " + str(lineno) + ")"
+            if filename is not None:
+                return msg + " (" + str(os.path.basename(filename)) + ")"
+            if lineno is not None:
+                return msg + " (line " + str(lineno) + ")"
+            return msg
+
+        def __str__(self):
+            """Get the message with non-ASCII characters escaped, as Python 2's traceback module does."""
+            return self.__unicode__().encode("ascii", "backslashreplace")
+
+    # (so tracebacks still say SyntaxError, and pickling gives a plain SyntaxError)
+    CoconutPy2SyntaxError.__name__ = SyntaxError.__name__
+    CoconutPy2SyntaxError.__module__ = SyntaxError.__module__
+
+    _SyntaxError = CoconutPy2SyntaxError
+else:
+    _SyntaxError = SyntaxError
+
+
 class BaseCoconutException(BaseException, pickleable_obj):
     """Coconut BaseException."""
 
@@ -64,14 +98,16 @@ class BaseCoconutException(BaseException, pickleable_obj):
 
     def syntax_err(self):
         """Converts to a SyntaxError."""
-        return SyntaxError(str(self))
+        return _SyntaxError(str(self))
 
     def __str__(self):
         """Get the exception message."""
         try:
             return self.message(*self.args)
         except BaseException:
-            return "error printing " + self.__class__.__name__ + ":\n" + traceback.format_exc()
+            # (without the exceptions being handled when this was called, which, if this is one of them, would show
+            #  this message again inside itself, and so on)
+            return "error printing " + self.__class__.__name__ + ":\n" + (traceback.format_exc() if PY2 else traceback.format_exc(chain=False))
 
     def __reduce__(self):
         """Get pickling information."""
@@ -125,6 +161,10 @@ class CoconutSyntaxError(CoconutException):
         """The 0-based column of the end of the error in the original source, or None if unknown."""
         return None if self.location is None else self.location[3]
 
+    # (old, new): a replacement that fixes the error, of the text old at or near its location with new,
+    #  set by the compiler when it knows one (see Compiler.make_err); editors offer these as quick fixes
+    suggestion = None
+
     @property
     def bare_message(self):
         """The error message without its line number or source snippet."""
@@ -135,10 +175,15 @@ class CoconutSyntaxError(CoconutException):
         return self.message(**kwargs)
 
     def __reduce__(self):
-        """Get pickling information, including the error location."""
-        if self.location is None:
+        """Get pickling information, including the error location and suggested fix."""
+        state = {}
+        if self.location is not None:
+            state["location"] = self.location
+        if self.suggestion is not None:
+            state["suggestion"] = self.suggestion
+        if not state:
             return (self.__class__, self.args)
-        return (self.__class__, self.args, {"location": self.location})
+        return (self.__class__, self.args, state)
 
     point_to_endpoint = False
     max_err_msg_lines = default_max_err_msg_lines
@@ -180,6 +225,15 @@ class CoconutSyntaxError(CoconutException):
                 endpoint_ind = getcol(endpoint, source) - 1
 
                 source_lines = tuple(literal_lines(source, keep_newlines=True))
+
+                # (a point at the very end of source, after a final linebreak, is on a line of its own that
+                #  source_lines doesn't have, so it points at the end of the line before)
+                if source_lines and point_ln > len(source_lines):
+                    point_ln = len(source_lines)
+                    point_ind = len(source_lines[-1])
+                if source_lines and endpoint_ln > len(source_lines):
+                    endpoint_ln = len(source_lines)
+                    endpoint_ind = len(source_lines[-1])
 
                 # walk the endpoint line back until it points to real text
                 while endpoint_ln > point_ln and not "".join(source_lines[endpoint_ln - 1:endpoint_ln]).strip():
@@ -275,7 +329,7 @@ class CoconutSyntaxError(CoconutException):
         filename = kwargs.get("filename")
         kwargs["point"] = kwargs["endpoint"] = kwargs["ln"] = kwargs["filename"] = None
 
-        err = SyntaxError(self.message(**kwargs))
+        err = _SyntaxError(self.message(**kwargs))
         if point is not None:
             err.offset = point
         if ln is not None:
@@ -342,10 +396,14 @@ class CoconutInternalSyntaxError(CoconutInternalException, CoconutSyntaxError):
 class CoconutDeferredSyntaxError(CoconutException):
     """Deferred Coconut SyntaxError."""
 
-    def __init__(self, message, loc):
-        """Creates the Coconut exception."""
-        self.args = (message, loc)
+    def __init__(self, message, loc, span_regex=None, suggestion=None):
+        """Creates the Coconut exception.
 
-    def message(self, message, loc):
+        If given, span_regex is a regex for what the error is about, which the error points at the first
+        match of (or of its first group, if it has one) on the rest of the line from loc, and suggestion
+        is (old, new), a replacement of the text old at or near the error with new that fixes it."""
+        self.args = (message, loc, span_regex, suggestion)
+
+    def message(self, message, loc, span_regex=None, suggestion=None):
         """Uses arguments to create the message."""
         return message + " (loc " + str(loc) + ")"

@@ -32,7 +32,7 @@ Information on every Coconut release is chronicled on the [GitHub releases page]
 
 ### Does Coconut support static type checking?
 
-Yes! Coconut compiles the [newest](https://www.python.org/dev/peps/pep-0526/), [fanciest](https://www.python.org/dev/peps/pep-0484/) type annotation syntax into version-independent type comments which can then by checked using Coconut's built-in [MyPy Integration](./DOCS.md#mypy-integration).
+Yes! Coconut compiles the [newest](https://www.python.org/dev/peps/pep-0695/), [fanciest](https://www.python.org/dev/peps/pep-0484/) type annotation syntax to code that works on your `--target` (as annotations where it supports them, and type comments where it doesn't), with precise types for all of Coconut's built-ins, and its built-in [type checking](./DOCS.md#type-checking) runs [Pyright](./DOCS.md#pyright-integration) (with `--pyright`, the recommended type checker) or [MyPy](./DOCS.md#mypy-integration) (with `--mypy`) on the compiled code, reporting errors in terms of your Coconut code.
 
 ### Help! I tried to write a recursive generator and my Python segfaulted!
 
@@ -56,7 +56,7 @@ You're probably seeing color codes while using a terminal that doesn't support t
 
 ### How will I be able to debug my Python if I'm not the one writing it?
 
-Ease of debugging has long been a problem for all compiled languages, including languages like `C` and `C++` that these days we think of as very low-level languages. The solution to this problem has always been the same: line number maps. If you know what line in the compiled code corresponds to what line in the source code, you can easily debug just from the source code, without ever needing to deal with the compiled code at all. In Coconut, this can easily be accomplished by passing the `--line-numbers` or `-l` flag, which will add a comment to every line in the compiled code with the number of the corresponding line in the source code. Alternatively, `--keep-lines` or `-k` will put in the verbatim source line instead of or in addition to the source line number. Then, if Python raises an error, you'll be able to see from the snippet of the compiled code that it shows you a comment telling you what line in your source code you need to look at to debug the error.
+Ease of debugging has long been a problem for all compiled languages, including languages like `C` and `C++` that these days we think of as very low-level languages. The solution to this problem has always been the same: line number maps. If you know what line in the compiled code corresponds to what line in the source code, you can easily debug just from the source code, without ever needing to deal with the compiled code at all. Coconut does this for you: every line of compiled code ends in a comment giving the line of the source code it came from (unless you pass `--no-line-numbers`), and whenever Coconut is in use (including when you run code with the `coconut` command, use [automatic compilation](./DOCS.md#automatic-compilation), or have run `coconut --site-install`), [tracebacks](./DOCS.md#tracebacks) show, under each line of compiled code, where in your Coconut source it came from and that line of Coconut. If you'd also like to see the source code itself in the compiled code, `--keep-lines` or `-k` will put each line of the source in a comment alongside its line number.
 
 ### If I'm already perfectly happy with Python, why should I learn Coconut?
 

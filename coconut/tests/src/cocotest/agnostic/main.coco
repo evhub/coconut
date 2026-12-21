@@ -68,6 +68,7 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
         py37_spec_test,
         py38_spec_test,
         py310_spec_test,
+        py314_spec_test,
     )
     if sys.version_info >= (2, 7):
         assert non_py26_test() is True
@@ -85,6 +86,8 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
         assert py38_spec_test() is True
     if sys.version_info >= (3, 10):
         assert py310_spec_test() is True
+    if sys.version_info >= (3, 14):
+        assert py314_spec_test() is True
 
     print_dot()  # .....
     from .suite import suite_test, tco_test
@@ -146,6 +149,17 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
 
     from .shadowed_builtins_test import shadowed_builtins_test
     assert shadowed_builtins_test() is True
+
+    # (WebAssembly builds of Python, such as the one that runs in the browser, can't start threads)
+    if sys.platform not in ("emscripten", "wasi"):
+        from .thread_safety_test import thread_safety_test
+        assert thread_safety_test() is True
+
+    from .matches_test import matches_test
+    assert matches_test() is True
+
+    from .frozendict_test import frozendict_test
+    assert frozendict_test() is True
 
     print_dot()  # .........
     from .non_strict_test import non_strict_test

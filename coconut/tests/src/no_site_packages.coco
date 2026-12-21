@@ -1,0 +1,130 @@
+# Compiled Coconut code only needs a Python: other than the features that are documented as needing a backport
+# on older Pythons, it should run with none of Coconut's dependencies installed (in particular, typing_extensions).
+# main_test runs this file with python -S, which leaves out site-packages, to check that it does.
+import sys
+from typing import Any, cast
+
+
+# type parameters on classes and data types
+class Stack[T]:
+    def __init__(self, items: T[] = ()):
+        self.items = tuple(items)
+
+    def push(self, item: T) -> Stack[T] = Stack(self.items + (item,))
+
+
+class IntStack(Stack[int])
+
+data Box[T](item: T)
+
+
+data Pair[T, U](first: T, second: U):
+    def swap(self) -> Pair[U, T] = Pair(self.second, self.first)
+
+
+union Tree[T]:
+    data Leaf(value: T)
+    data Node(left: Tree[T], right: Tree[T])
+
+
+case def depth:
+    case(Leaf(_)) = 1
+    case(Node(left, right)) = 1 + max(depth(left), depth(right))
+
+
+# type parameters on functions, with bounds, defaults, parameter specifications, and type variable tuples
+def same[T](x: T) -> T = x
+
+def bounded[T <: int](x: T) -> T = x
+
+def with_default[T = int](x: T) -> T = x
+
+def call_with[**P, T](func: (**P) -> T, *args: P.args, **kwargs: P.kwargs) -> T = func(*args, **kwargs)
+
+def all_of[*Ts](*args: *Ts) -> (*Ts,) = args
+
+
+# type aliases
+type Pairs[T] = (T; T)[]
+type Num = int | float
+type Handler = (int, str) -> bool
+
+
+def add_nums(x: Num, y: Num) -> Num = x + y
+
+# operator protocols, protocol intersection, and Coconut's other type annotation syntax
+def double(x: (+)) -> Any = x + x
+
+type AddSub = (+) &: (-)
+
+def add_sub(x: AddSub) -> Any = (x + x) - x
+
+def describe(xs: int[], names: dict[str, int] = {}, default: int? = None) -> (int; int) = (len(xs), len(names))
+
+
+def each[T](xs: T[]) -> T$[]:
+    yield from xs
+
+
+# annotations that refer to names that are only defined later
+def make_later() -> Later = Later()
+
+class Later
+
+# pattern-matching functions
+match def fact(0) = 1
+addpattern def fact(n `isinstance` int if n > 0) = n * fact(n - 1)
+
+
+# classes with typed attributes, and typed data types with defaults
+class Config:
+    name: str
+    retries: int = 3
+
+
+data Point(x: int, y: int = 0)
+
+
+def no_site_packages_test() -> bool:
+    """Runs the tests."""
+    assert "typing_extensions" not in sys.modules
+    assert TYPE_CHECKING is False
+    assert cast(int, 1) == 1
+    untyped: Any = 1
+    assert untyped == 1
+
+    assert IntStack().push(1).push(2).items == (1, 2)
+    assert Stack[str](["a"]).items == ("a",)
+    assert Box(1).item == 1
+    assert Pair(1, "a").swap() == Pair("a", 1)
+    assert depth(Node(Leaf(1), Node(Leaf(2), Leaf(3)))) == 3
+    match Node(Leaf(left_value), _) in Node(Leaf("x"), Leaf("y")):
+        assert left_value == "x"
+    else:
+        assert False
+
+    assert same(1) == bounded(1) == with_default(1) == 1
+    assert call_with((+), 1, 2) == 3
+    assert call_with(sorted, [2, 1], reverse=True) == [2, 1]
+    assert all_of(1, "a") == (1, "a")
+
+    pairs: Pairs[int] = [(1, 2)]
+    assert pairs == [(1, 2)]
+    assert add_nums(1, 2.5) == 3.5
+
+    assert double(2) == 4
+    assert add_sub(3) == 3
+    assert describe([1, 2]) == (2, 0)
+    assert each([1, 2]) |> list == [1, 2]
+    assert isinstance(make_later(), Later)
+    assert fact(4) == 24
+
+    assert Config.retries == 3
+    assert Point(1) == Point(1, 0)
+    assert "typing_extensions" not in sys.modules
+    return True
+
+
+if __name__ == "__main__":
+    assert no_site_packages_test() is True
+    print("<success>")

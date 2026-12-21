@@ -4,14 +4,16 @@ Everything inside of an `if TYPE_CHECKING:` block is only ever seen by type chec
 Those blocks use typing_extensions.assert_type to check the exact inferred types, and
 mark expected type errors (invalid uses that the stubs should reject) with
 `# type: ignore[<error code>]` comments, such that an unexpected kind of error fails
-the test. To also check that every expected error still happens, run MyPy on this file
-with --warn-unused-ignores and make sure it doesn't report any unused "type: ignore"
-comments on lines in this file.
+the test. test_builtins_typing_test_type_checks in main_test.py checks that every expected
+error still happens, by running MyPy on this file with --warn-unused-ignores (and that
+Pyright gives no errors on it either).
 
 Everything else is run normally, and checks that the runtime behavior matches what the
 stubs say. Note that the type checks come before the runtime checks, since asserting
 things like `x == 1` narrows the type of x.
 """
+
+import collections
 
 # (these are used in annotations, which aren't wrapped in strings with --no-wrap, so they have to exist at runtime)
 from typing import (
@@ -31,6 +33,7 @@ from typing import (
     Set,
     Tuple,
     Union,
+    overload,
 )
 
 if TYPE_CHECKING:
@@ -46,28 +49,30 @@ def show(x: int) -> str = str(x)
 def is_pos(x: int) -> bool = x > 0
 def neg_float(x: int) -> float = -x / 1
 def to_upper(s: str) -> str = s.upper()
-def three(a: int, b: str, c: float) -> Tuple[int, str, float] = (a, b, c)
+def three(a: int, b: str, c: float) -> (int; str; float) = (a, b, c)
 def safe_div(x: int, y: int) -> float = x / y
-def kv_swap(kv: Tuple[int, str]) -> Tuple[str, int] = (kv[1], kv[0])
-def swap(k: int, v: str) -> Tuple[str, int] = (v, k)
+def kv_swap(kv: (int; str)) -> (str; int) = (kv[1], kv[0])
+def swap(k: int, v: str) -> (str; int) = (v, k)
 def neg_err(err: BaseException) -> int = -1
 def err_args(err: Exception) -> Tuple[Any, ...] = err.args
 def wrap_err(err: BaseException) -> BaseException = RuntimeError(err)
 def recover(err: BaseException) -> Expected[str] = Expected("recovered")
 def maybe_show(x: int) -> Expected[str] = Expected(str(x))
-def is_pos_and_show(x: int) -> Tuple[bool, str] = (is_pos(x), show(x))
-def pos_or_none(x: int) -> Optional[int] = x if x > 0 else None
-def int_and_str() -> Tuple[int, str] = (1, "a")
+def is_pos_and_show(x: int) -> (bool; str) = (is_pos(x), show(x))
+def pos_or_none(x: int) -> int? = x if x > 0 else None
+def int_and_str() -> (int; str) = (1, "a")
 def int_gen(n: int) -> Iterator[int]:
     yield from range(n)
-def next_digit(n: int) -> Optional[Tuple[int, int]] = None if n == 0 else (n % 10, n // 10)
-def digit_str_from_none(n: Optional[int]) -> Optional[Tuple[str, int]] = None if n == 0 else (str((n or 1234) % 10), (n or 1234) // 10)
+def next_digit(n: int) -> (int; int)? = None if n == 0 else (n % 10, n // 10)
+def digit_str_from_none(n: int?) -> (str; int)? = None if n == 0 else (str((n or 1234) % 10), (n or 1234) // 10)
+def count_from_none(n: int?) -> int = 0 if n is None else n + 1
 if TYPE_CHECKING:
     async def ainc(x: int) -> int = x + 1
     async def ashow(x: int) -> str = str(x)
     async def aadd(x: int, y: int) -> int = x + y
 
 data Vec2(x: int, y: int)
+data Unit(pos: Vec2, hp: int, name: str, shield: int?)
 
 class Box[T]:
     def __init__(self, item: T) -> None:
@@ -82,6 +87,45 @@ class OverrideBase:
 class MemoClass:
     @memoize
     def meth(self, x: int) -> str = str(x)
+
+class SepSplitter:
+    sep = ","
+    # (a lambda in a class body can't see the class's names, so type checkers don't see this section as one)
+    split_on_sep = (.split(sep))
+
+class Rows:
+    """$[] calls an object's __iter_getitem__, so it gives back whatever __iter_getitem__ returns."""
+    def __init__(self, rows: List[List[int]]) -> None:
+        self.rows = rows
+    @overload
+    def __iter_getitem__(self, index: int) -> List[int]: ...
+    @overload
+    def __iter_getitem__(self, index: slice) -> "Rows": ...
+    def __iter_getitem__(self, index: int | slice) -> Union[List[int], "Rows"] =
+        Rows(self.rows[index]) if isinstance(index, slice) else self.rows[index]
+
+# a final case of a match that just binds a name gets the type of what the match matched, whatever the cases before it matched
+#  (which MyPy also sees; see test_pyright_match_cases in main_test.py for the types of the names that other cases bind, which
+#  MyPy sees as Any)
+def later_case_total(xs: Tuple[int, ...]) -> int:
+    match xs:
+        case (a,):
+            return a
+        case (a, b):
+            return a + b
+        case (a, b, c, *rest):
+            return a + b + c + len(rest)
+        case other:
+            if TYPE_CHECKING:
+                assert_type(other, Tuple[int, ...])
+            return len(other)
+
+# a starred capture in a sequence pattern is a list, which is what Coconut binds it to, even when what's matched is a tuple
+def star_rest(xs: Tuple[int, ...]) -> List[int]:
+    match xs:
+        case (_, *rest):
+            return rest
+    return []
 
 
 def enhanced_builtins_typing_test() -> bool:
@@ -168,9 +212,10 @@ def enhanced_builtins_typing_test() -> bool:
         assert_type(reversed(range(3)), range)
         assert_type(reversed(map(inc, [1])), map[int])
         assert_type(reversed({1: "a"}), Iterator[int])
-        next(r)  # type: ignore[call-overload]
+        assert_type(next(r), int)
         reversed(int_gen(3))  # type: ignore[call-overload]
     assert r[0] == 3
+    assert next(reversed([1, 2, 3])) == 3
     assert len(r) == 3
     assert 2 in r
     assert r.index(3) == 0
@@ -263,30 +308,38 @@ def iterator_builtins_typing_test() -> bool:
     assert cy[3] == 2
     assert reversed(cy) |> list == [2, 1, 2, 1]
 
-    # iterate (whose type comes from func: T -> T and x: T)
+    # iterate (whose type comes from func: T -> T and seed: T, or from func: T? -> T without a seed, which starts from None)
     itr = iterate(inc, 0)
     if TYPE_CHECKING:
         assert_type(itr, iterate[int])
         assert_type(itr[5], int)
         assert_type(itr$[5], int)
-        sliced_itr: Iterable[int] = itr[1:]
+        sliced_itr: int$[] = itr[1:]
         assert_type(itr[1:][0], int)
         assert_type(len(itr[:3]), int)
         assert_type(itr.func, Callable[[int], int])
-        assert_type(itr.x, int)
+        assert_type(itr.seed, int)
         assert_type(itr.times, Optional[int])
         assert_type(iterate(to_upper, "a", times=3), iterate[str])
         assert_type(reversed(iterate(inc, 0, 3))[0], int)
         assert_type(itr.index(3), int)
         assert_type(fmap(show, itr), map[str])
         assert_type(reiterable(itr), iterate[int])
+        assert_type(iterate(count_from_none), iterate[Optional[int]])
+        assert_type(iterate(count_from_none, times=3)[0], Optional[int])
+        assert_type(iterate(count_from_none, None), iterate[Optional[int]])
+        assert_type(iterate(count_from_none, seed=5), iterate[int])
+        assert_type(iterate(count_from_none).seed, Optional[int])
+        iterate(inc)  # type: ignore[arg-type]
         iterate(show, 0)  # type: ignore[arg-type]
         iterate(inc, "a")  # type: ignore[arg-type]
-        iterate(inc, 0, times="3")  # type: ignore[arg-type]
+        iterate(inc, 0, times="3")  # type: ignore[call-overload]
     assert itr[5] == 5 == itr$[5]
     assert itr[1:]$[:3] |> list == [1, 2, 3]
     assert iterate(to_upper, "a", times=3) |> list == ["a", "A", "A"]
     assert reversed(iterate(inc, 0, 3)) |> list == [2, 1, 0]
+    assert iterate(count_from_none)$[:3] |> list == [None, 0, 1] == iterate(count_from_none, times=3) |> list
+    assert iterate(count_from_none, seed=5)$[1] == 6
     assert fmap(show, itr)$[2] == "2"
 
     # unfold (whose type comes from func: S -> (T; S)?)
@@ -314,11 +367,15 @@ def iterator_builtins_typing_test() -> bool:
         assert_type(g, groupsof[int])
         assert_type(iter(g), Iterator[Tuple[int, ...]])
         assert_type(groupsof(2, [1], fillvalue=None), groupsof[Optional[int]])
+        assert_type(groupsof(size=2, iterable=[1]), groupsof[int])
+        assert_type(g.size, int)
+        groupsof(n=2, iterable=[1])  # type: ignore[call-overload]
         assert_type(w, windowsof[str])
         assert_type(windowsof(2, [1], step=2), windowsof[int])
         assert_type(windowsof(2, [1], "x", 2), windowsof[Union[int, str]])
-        g[0]  # type: ignore[index]
+        assert_type(g[0], Tuple[int, ...])
     assert g |> list == [(1, 2), (3,)]
+    assert g[0] == (1, 2)
     assert len(g) == 2
     assert groupsof(2, [1, 2, 3], fillvalue=None) |> list == [(1, 2), (3, None)]
     assert w |> list == [("a", "b"), ("b", "c")]
@@ -398,17 +455,22 @@ def parallel_builtins_typing_test() -> bool:
         assert_type(process_map(show, [1]).to_stream(), Iterator[str])
         assert_type(process_map(show, [1])[0], str)
         assert_type(process_map(show, [1]).result, Optional[Tuple[str, ...]])
+        assert_type(thread_map(show, [1], timeout=1.5), thread_map[str])
+        assert_type(process_map(add, [1], [2], strict=True, timeout=2), process_map[int])
+        assert_type(process_map(show, [1]).timeout, Optional[float])
         with process_map.multiple_sequential_calls() as nothing:
             assert_type(nothing, None)
         assert_type(thread_map.multiple_sequential_calls(max_workers=4), AbstractContextManager[None, Optional[bool]])
         process_map(show, [1], chunksize="10")  # type: ignore[call-overload]
+        thread_map(show, [1], timeout="10")  # type: ignore[call-overload]
         process_map.multiple_sequential_calls(max_workers="4")  # type: ignore[arg-type]
     with thread_map.multiple_sequential_calls(max_workers=2):
         assert thread_map(show, [1, 2], chunksize=2, ordered=True) |> list == ["1", "2"]
         assert thread_map(inc, [1, 2], stream=True).to_stream() |> list == [2, 3]
     tm = thread_map(add, [1, 2], [3, 4], strict=True)
     assert tm.to_tuple() == (4, 6)
-    assert tm.chunksize == 1 and tm.strict and not tm.stream and tm.ordered
+    assert tm.chunksize == 1 and tm.strict and not tm.stream and tm.ordered and tm.timeout is None
+    assert thread_map(show, [1, 2], timeout=60).timeout == 60
 
     # parallel starmap (and map.using_processes/map.using_threads, which are process_map/thread_map)
     if TYPE_CHECKING:
@@ -419,6 +481,7 @@ def parallel_builtins_typing_test() -> bool:
         assert_type(starmap(add, [(1, 2)], map_using=None), starmap[int])
         assert_type(map.using_processes(show, [1]), process_map[str])
         assert_type(map.using_threads(add, [1], [2], strict=True), thread_map[int])
+        assert_type(starmap.using_threads(add, [(1, 2)], timeout=1.5), thread_map[int])
         starmap.using_processes(add, [(1, 2)], chunksize="2")  # type: ignore[call-overload]
         starmap.using_threads(add, [(1, 2)], max_workers=2)  # type: ignore[call-overload]
         starmap.using_threads(add, [(1, 2)], map_using=map)  # type: ignore[call-overload]
@@ -440,6 +503,8 @@ def parallel_builtins_typing_test() -> bool:
         assert_type(mapreduce(is_pos_and_show, [1]), DefaultDict[bool, List[str]])
         assert_type(mapreduce(is_pos_and_show, [1], reduce_func=concat), Dict[bool, str])
         assert_type(mapreduce.using_threads(is_pos_and_show, [1], max_workers=2), DefaultDict[bool, List[str]])
+        assert_type(collectby.using_threads(is_pos, [1], value_func=show, timeout=1.5), DefaultDict[bool, List[str]])
+        assert_type(mapreduce.using_processes(is_pos_and_show, [1], reduce_func=concat, timeout=2), Dict[bool, str])
         collectby(is_pos, [1], max_workers=2)  # type: ignore[call-overload]
         collectby.using_threads(is_pos, [1], map_using=map)  # type: ignore[call-overload]
         collectby(is_pos, [1], reduce_func=concat)  # type: ignore[arg-type]
@@ -449,6 +514,7 @@ def parallel_builtins_typing_test() -> bool:
     assert collectby(is_pos, [-1, 1, 2], reduce_func=append_to, reduce_func_init=[0]) == {False: [0, -1], True: [0, 1, 2]}
     assert mapreduce(is_pos_and_show, [-1, 1, 2]) == {False: ["-1"], True: ["1", "2"]}
     assert collectby.using_threads(is_pos, [-1, 1, 2], value_func=show, ordered=True, max_workers=2) == {False: ["-1"], True: ["1", "2"]}
+    assert mapreduce.using_threads(is_pos_and_show, [-1, 1, 2], reduce_func=concat, ordered=True, timeout=60) == {False: "-1", True: "12"}
 
     # async_map, and_then, and_then_await
     if TYPE_CHECKING:
@@ -486,6 +552,11 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(show, m{1}), multiset[str])
         assert_type(fmap(show, Box(1)), Box[str])
         assert_type(fmap(x -> str(x), Box(1)), Box[str])
+        # (classes with overloaded constructors, like str, where the result has to be of a given type)
+        box_of_str: Box[str] = fmap(str, Box(1))
+        box_of_float: Box[float] = fmap(float, Box(1))
+        assert_type(box_of_str, Box[str])
+        assert_type(box_of_float, Box[float])
         def int_agen() -> AsyncIterator[int]:
             raise NotImplementedError
         assert_type(fmap(show, int_agen()), AsyncIterator[str])
@@ -505,6 +576,8 @@ def fmap_typing_test() -> bool:
     assert fmap(inc, Expected(1)) == Expected(2)
     assert fmap(show, m{1, 1}) == m{"1", "1"}
     assert fmap(show, Box(1)).item == "1"
+    str_box: Box[str] = fmap(str, Box(1))
+    assert str_box.item == "1"
     return True
 
 
@@ -540,6 +613,9 @@ def expected_typing_test() -> bool:
         int_exp: Expected[int] = bad
         Expected()  # type: ignore[call-overload]
         Expected(1, ValueError())  # type: ignore[call-overload]
+        # (an Expected of a given type only takes a result of that type)
+        assert_type(Expected[float](1), Expected[float])
+        Expected[int]("a")  # type: ignore[call-overload]
         good.join()  # type: ignore[misc]
         good.expect_error(ValueError())  # type: ignore[arg-type]
         good.handle(ValueError, to_upper)  # type: ignore[arg-type]
@@ -580,7 +656,7 @@ def function_builtins_typing_test() -> bool:
         call(add, 1)  # type: ignore[call-arg]
         call(add, 1, "2")  # type: ignore[arg-type]
         call(three, 1, "a", d=1.0)  # type: ignore[call-arg]
-        ident(1, side_effect=to_upper)  # type: ignore[arg-type]
+        # (side_effect isn't checked against the argument's type, so that partials like ident$(side_effect=print) stay generic)
     assert call(add, 1, 2) == 3
     assert call(int, "11", base=2) == 3
     assert ident(1, side_effect=side_effects.append) == 1 and side_effects == [1]
@@ -591,7 +667,7 @@ def function_builtins_typing_test() -> bool:
         assert_type(c, const[int])
         assert_type(c(1, a=2), int)
         assert_type(c.value, int)
-        const_func: Callable[[str], int] = c
+        const_func: str -> int = c
     assert c() == 10 == c(1, 2, a=3)
     assert c.value == 10
 
@@ -602,8 +678,8 @@ def function_builtins_typing_test() -> bool:
         assert_type(flip(three, 2)("a", 1, 1.0), Tuple[int, str, float])
         assert_type(flip(three, 2)("a", 1, c=1.0), Tuple[int, str, float])
         assert_type(flip(three, 1)(1, "a", 1.0), Tuple[int, str, float])
-        flipped_swap: Callable[[str, int], Tuple[str, int]] = flip(swap)
-        flip(swap)(1, "a")  # type: ignore[arg-type]
+        flipped_swap: (str, int) -> (str; int) = flip(swap)
+        flip(swap)(1, "a")  # type: ignore[call-overload]
         flip(three, 2)(1, "a", 1.0)  # type: ignore[arg-type]
     assert flip(swap)("a", 1) == ("a", 1)
     assert flip(three)(1.0, "a", 1) == (1, "a", 1.0)
@@ -618,7 +694,7 @@ def function_builtins_typing_test() -> bool:
         assert_type(lift(inc)(len)([1]), int)
         assert_type(lift_apart(add)(inc, len)(1, "abc"), int)
         assert_type(lift_apart(three, inc, show, neg_float)(1, 2, 3), Tuple[int, str, float])
-        lifted_add: Callable[[int], int] = lift(add)(inc, inc)
+        lifted_add: int -> int = lift(add)(inc, inc)
         lift(add)(inc, inc)("1")  # type: ignore[arg-type]
         lift_apart(add)(inc, len)(1, 2)  # type: ignore[arg-type]
     assert lift(add)(inc, inc)(1) == 4
@@ -660,7 +736,7 @@ def function_builtins_typing_test() -> bool:
 
     # recursive_generator
     @recursive_generator
-    def nats(n: int) -> Iterable[int] = (n,) :: nats(n + 1)
+    def nats(n: int) -> int$[] = (n,) :: nats(n + 1)
     @recursive_generator
     def nats_list(n: int) -> List[int] = [n]
     if TYPE_CHECKING:
@@ -714,18 +790,239 @@ def syntax_typing_test() -> bool:
         assert_type((|*>)((1, 2), add), int)
         assert_type((<*|)(add, (1, 2)), int)
         assert_type((..?>)(inc, show)(1), Optional[str])
-        composed: Callable[[int], str] = inc ..> show
+        composed: int -> str = inc ..> show
         (inc ..> show)("1")  # type: ignore[arg-type]
+        # lambdas' parameters get their types from what's star piped into them, and a lambda
+        #  as the first function in a composition doesn't get the type of an unsolved type variable
+        star_piped: str = (1, "a") |*> ((a, b) => str(a) + b)
+        dubstar_piped: int = dict(x=1) |**> (x => x + 1)
+        lambda_composed = (x => x * 2) ..> str
+        lambda_composed_str: str = lambda_composed(4)
+        back_lambda_composed = show <.. (x => x * 2)
+        back_lambda_composed_str: str = back_lambda_composed(4)
+        # chains that mix composition operators keep the parameters of their first function, even an overloaded one
+        mixed_composed = add ..> is_pos_and_show ..*> ((b, s) => s)
+        mixed_composed(1, 2)
+        mixed_composed(1)  # type: ignore[call-arg]
+        ((,) ..> map$(show) ..*> concat)(1, 2)
     assert 1 |> inc |> show == "2"
     assert (inc ..> show)(1) == "2"
     assert (show <.. inc)(1) == "2"
     assert (1, 2) |*> add == 3
+    assert (1, "a") |*> ((a, b) => str(a) + b) == "1a" == (1, "a") |*> (a, b) => str(a) + b
+    assert dict(x=1) |**> (x => x + 1) == 2 == (x => x + 1) <**| dict(x=1)
+    assert ((x => x * 2) ..> str)(4) == "8" == (show <.. (x => x * 2))(4)
+    assert (add ..> is_pos_and_show ..*> ((b, s) => s))(1, 2) == "3"
+    assert ((,) ..> map$(show) ..*> concat)(1, 2) == "12"
+
+    # right operator sections get the types their operators give
+    if TYPE_CHECKING:
+        assert_type((.*2)(3), int)
+        assert_type((.*2)(1.5), float)
+        assert_type((.*2)("ab"), str)
+        assert_type((.+1)(2), int)
+        assert_type((.-1)(3), int)
+        assert_type((./2)(3), float)
+        assert_type((.<2)(1), bool)
+        assert_type(range(5) |> map$(.*2) |> list, List[int])
+        assert_type((+)(1, 2), int)
+        # (Pyright also uses the operand's reflected method, e.g. float.__rmul__ here)
+        reflected_section: float = (.*2.5)(3)
+        # (-) gets the types of a.__sub__(b) (or b.__rsub__(a)) and -a, whatever they are
+        from datetime import datetime, timedelta
+        assert_type((-)(3, 1), int)
+        assert_type((-)(3), int)
+        reflected_minus_section: float = (.-1.5)(3)
+        time_diff: timedelta = (-)(datetime(2000, 1, 2), datetime(2000, 1, 1))
+        flipped_minus: int = flip((-))(1, 3)
+        assert_type(map((-), [1, 2]) |> list, List[int])
+        assert_type([1, 2] |> filter$((. > 1)) |> list, List[int])
+        # (power sections with literal integer exponents get the types that powers with them get)
+        assert_type((.**2)(3), int)
+        assert_type((.**2)(1.5), float)
+        assert_type((.**-1)(2), float)
+        assert_type(range(3) |> map$(.**2) |> list, List[int])
+        assert_type(filter((. == "a"), ["a", "b"]) |> list, List[str])
+    assert (.*2)(3) == 6 and (.-1)(3) == 2 and (./2)(3) == 1.5 and (.<2)(1)
+    assert (.*2.5)(2) == 5.0 and (.+"b")("a") == "ab"
+    assert (-)(3, 1) == 2 == flip((-))(1, 3) and (-)(3) == -3 and map((-), [1, 2]) |> list == [-1, -2]
+    assert [1, 2] |> filter$((. > 1)) |> list == [2] and filter((. == "a"), ["a", "b"]) |> list == ["a"]
+    assert (.**2)(3) == 9 and (.**2)(1.5) == 2.25 and (.**-1)(2) == 0.5 and range(3) |> map$(.**2) |> list == [0, 1, 4]
+    # left operator sections get the types their operators give too (while still being functools.partials at runtime)
+    if TYPE_CHECKING:
+        assert_type((1 < .)(2), bool)
+        assert_type((10 - .)(3), int)
+        assert_type((1 / .)(2), float)
+        assert_type([1, 2] |> map$(10 - .) |> list, List[int])
+        assert_type([1, 2] |> filter$(1 < .) |> list, List[int])
+    import functools, pickle
+    assert (1 < .)(2) and (10 - .)(3) == 7 and (1 / .)(2) == 0.5 and [1, 2] |> map$(10 - .) |> list == [9, 8]
+    assert [1, 2] |> filter$(1 < .) |> list == [2] and (1 < .) `isinstance` functools.partial
+    assert pickle.loads(pickle.dumps((10 - .)))(3) == 7
+
+    # update sections give their results the types of what they update, and type checkers check that each path exists
+    #  and that each new value has the type of what it replaces (for update sections that are the only argument to
+    #  a call, e.g. map$(.hp -= 1), when its value can be put in a lambda, as with methods' arguments in method sections)
+    unit = Unit(Vec2(1, 2), 10, "a", None)
+    dmg = 3
+    if TYPE_CHECKING:
+        assert_type(unit |> (.pos.x += 1) |> (.hp -= dmg), Unit)
+        assert_type(unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs), Unit)
+        damaged: List[Unit] = [unit] |> map$(.hp -= dmg) |> list
+        heal = (.hp += 10)
+        assert_type(unit |> heal, Unit)
+        bad_hp = unit |> (.hp = "a")  # type: ignore[arg-type]
+        bad_attr = unit |> (.nope = 1)  # type: ignore[attr-defined]
+        bad_mul = unit |> (.pos.x *= 2.5)  # type: ignore[arg-type]
+        bad_name = unit |> (.pos.x += 1) |> (.name = 2)  # type: ignore[arg-type]
+        bad_map = [unit] |> map$(.hp -= "a") |> list  # type: ignore[operator]
+    assert unit |> (.pos.x += 1) |> (.hp -= dmg) == Unit(Vec2(2, 2), 7, "a", None)
+    assert unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs) == Unit(Vec2(1, 2), 10, "b", 5)
+    assert [unit] |> map$(.hp -= dmg) |> list == [Unit(Vec2(1, 2), 7, "a", None)] and unit |> (.hp += 10) |> .hp == 20
+
+    # type checkers see implicit lambdas that use _ as taking one argument, whose type comes from where they're used,
+    #  and implicit lambdas that don't use _ as taking any arguments
+    if TYPE_CHECKING:
+        assert_type([1, 2] |> map$(=> _ + 1) |> list, List[int])
+        assert_type([1, 2] |> filter$(=> _ > 1) |> list, List[int])
+        assert_type(["a", "b"] |> map$(=> 0) |> list, List[int])
+        counts: DefaultDict[str, int] = collections.defaultdict(=> 0)
+        assert_type((=> "a")(), str)
+        assert_type((=> "a")(1, 2), str)
+        bad_implicit = [1, 2] |> map$(=> _ + "a") |> list  # type: ignore[operator]
+    assert [1, 2] |> map$(=> _ + 1) |> list == [2, 3] and [1, 2] |> filter$(=> _ > 1) |> list == [2]
+    assert ["a", "b"] |> map$(=> 0) |> list == [0, 0] and (=> "a")() == "a" == (=> "a")(1) and (=> [_])(1) == [1]
+    counts_at_runtime: DefaultDict[str, int] = collections.defaultdict(=> 0)
+    counts_at_runtime["a"] += 1
+    assert counts_at_runtime == {"a": 1}
+
+    # type checkers see statement lambdas passed to calls as the equivalent lambdas (when there is one), so their
+    #  parameters get types from where they're used (in Pyright; see test_pyright_sections in main_test.py)
+    pairs = ["a", "b"] |> enumerate |> list
+    if TYPE_CHECKING:
+        idxs: List[int] = pairs |> map$(def ((i, _)) => i) |> list
+        incs: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+        firsts: List[int] = [(1, 2, 3)] |> map$(def ([a, *_]) => a) |> list
+    assert pairs |> map$(def ((i, _)) => i) |> list == [0, 1] and [1, 2] |> map$(def (x) => x + 1) |> list == [2, 3]
+    assert [(1, 2, 3)] |> map$(def ([a, *_]) => a) |> list == [1] and sorted([3, 1, 2], key=(def (x) => -x)) == [3, 2, 1]
+    # ... and statement lambdas directly in class bodies as the equivalent lambdas, rather than methods
+    class HasStmtLambdas:
+        double = def (x) => x * 2
+        swap = def ((a, b)) => (b, a)
+        __repr__ = def (self) => "HasStmtLambdas()"
+        incs: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+    assert HasStmtLambdas.double(2) == 4 and HasStmtLambdas.swap((1, 2)) == (2, 1)
+    assert repr(HasStmtLambdas()) == "HasStmtLambdas()" and HasStmtLambdas.incs == [2, 3]
+
+    # type checkers see the fields of anonymous namedtuples, with the types of their values
+    point = (x=1, label="a")
+    if TYPE_CHECKING:
+        assert_type(point.x, int)
+        assert_type(point.label, str)
+        assert_type(point[1], str)
+        assert_type(point |> (.x += 1) |> .label, str)
+        assert_type(point._replace(label="b").label, str)
+        assert_type((outer=point, ys=[1.5]).outer.x, int)
+        assert_type((outer=point, ys=[1.5]).ys, List[float])
+        point_as_tuple: (int; str) = point
+        points = [(x=n, label=str(n)) for n in range(3)]
+        assert_type(points[0].x, int)
+        assert_type((index=1, count="a").count, str)
+        missing_field = point.y  # type: ignore[attr-defined]
+        bad_replace = point._replace(x="b")  # type: ignore[arg-type]
+    assert point.x == 1 and point.label == "a" and point[1] == "a" and point |> (.x += 1) |> .label == "a"
+    assert point._replace(label="b").label == "b" and (outer=point, ys=[1.5]).outer.x == 1
+    assert [(x=n, label=str(n)) for n in range(3)][2].label == "2" and (index=1, count="a").count == "a"
+
+    # a partial of ident with a side effect that takes anything, e.g. for debugging, keeps the type of its argument
+    dbg = ident$(side_effect=(x) => None)
+    if TYPE_CHECKING:
+        assert_type(ident$(side_effect=print)(1), int)
+        assert_type(ident(1, side_effect=print), int)
+        assert_type(ident("a", side_effect=.upper()), str)
+        debugged: List[int] = [1, 2] |> ident$(side_effect=print) |> map$(.+1) |> list
+    assert dbg(1) == 1 and ident("a", side_effect=.upper()) == "a"
+
+    # implicit itemgetter partials get the types of indexing with their index (for tuples, the types of their items, if
+    #  the index is 0, 1, 2, 3, or -1, and otherwise Any)
+    if TYPE_CHECKING:
+        assert_type((.[0])([1, 2]), int)
+        assert_type((.["a"])({"a": 1.5}), float)
+        assert_type((.[1:])([1, 2]), List[int])
+        assert_type([[1], [2]] |> map$(.[0]) |> list, List[int])
+        assert_type((.[1])((1, "a")), str)
+        assert_type((.[-1])((1, "a", 2.5)), float)
+        assert_type(enumerate(["a"]) |> map$(.[1]) |> list, List[str])
+        assert_type({"a": 1}.items() |> map$(.[0]) |> list, List[str])
+        assert_type(sorted([(1, "b"), (2, "a")], key=.[1]), List[Tuple[int, str]])
+        assert_type((.[4])((1, 2, 3, 4, "a")), Any)
+        homogeneous: Tuple[int, ...] = (1, 2)
+        assert_type((.[0])(homogeneous), int)
+        (.[0])(1)  # type: ignore[call-overload]
+    assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
+    assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
+    assert (.[-1])((1, "a", 2.5)) == 2.5 and enumerate(["a"]) |> map$(.[1]) |> list == ["a"]
+    assert {"a": 1}.items() |> map$(.[0]) |> list == ["a"] and sorted([(1, "b"), (2, "a")], key=.[1]) == [(2, "a"), (1, "b")]
+    # (and ones with an attribute, multiple indices, or iterator indexing are seen as the equivalent lambdas)
+    nested = [[[1, 2]], [[3]]]
+    if TYPE_CHECKING:
+        firsts_of_firsts: List[int] = nested |> map$(.[0][0]) |> list
+        tails_of_firsts: List[List[int]] = nested |> map$(.[0][1:]) |> list
+        iter_firsts: List[List[int]] = nested |> map$(.$[0]) |> list
+        assert_type(sorted(nested, key=.[0][0]), List[List[List[int]]])
+    assert nested |> map$(.[0][0]) |> list == [1, 3] and nested |> map$(.$[0]) |> list == [[1, 2], [3]]
+    assert nested |> map$(.[0][1:]) |> list == [[2], []]
+
+    # type checkers see attribute and method sections as the equivalent lambdas, so they check their attributes and
+    #  methods (and Pyright gives them the types of those attributes and methods, e.g. ps |> map$(.x) |> list is a
+    #  List[int], which MyPy, which also sees the attrgetter, makes a List[Any]; see test_pyright_sections in main_test.py)
+    vs = [Vec2(1, 2), Vec2(3, 4)]
+    if TYPE_CHECKING:
+        xs_of_vs: List[int] = vs |> map$(.x) |> list
+        split_strs: List[List[str]] = ["a,b"] |> map$(.split(",", maxsplit=1)) |> list
+        assert_type(sorted(vs, key=.y), List[Vec2])
+        assert_type(vs |> filter$(.x) |> list, List[Vec2])
+        assert_type(SepSplitter.split_on_sep("a,b"), Any)
+        vs |> map$(.z) |> list  # type: ignore[attr-defined]
+    assert vs |> map$(.x) |> list == [1, 3] and sorted(vs, key=.y)[0] == Vec2(1, 2)
+    assert ["a,b"] |> map$(.split(",", maxsplit=1)) |> list == [["a", "b"]] == [SepSplitter.split_on_sep("a,b")]
+    # partials with lambdas (or sections) in their arguments don't give the lambdas' parameters the function's
+    #  type variables before anything has solved them (which would make e.g. x + 1 an error)
+    inc_all = map$(x => x + 1) ..> list
+    xs_of = map$(.x) ..> list
+    first_words = map$(.split() ..*> (def (a, *_) => a)) ..> list
+    if TYPE_CHECKING:
+        sort_by_real = sorted$(key=x => x.real)
+        group_by_y = collectby$(.y, value_func=.x)
+    assert inc_all([1, 2]) == [2, 3] and xs_of(vs) == [1, 3] and first_words(["a b"]) == ["a"]
+    # (they're still attrgetters and methodcallers at runtime, so they can be pickled)
+    import pickle
+    assert pickle.loads(pickle.dumps((.split(","))))("a,b") == ["a", "b"]
+    assert pickle.loads(pickle.dumps((.real)))(1) == 1
+    # parenthesized attribute, method, and item sections are applied directly when piped into, like unparenthesized
+    #  ones (rather than being called, since type checkers don't give the parameters of lambdas called directly types)
+    v = Vec2(1, 2)
+    maybe_v = Vec2(3, 4) if v.x > 0 else None
+    if TYPE_CHECKING:
+        assert_type(v |> (.x), int)
+        assert_type(v |> (.x) |> (.bit_length()), int)
+        assert_type(nested |> (.[0][0]), List[int])
+        assert_type((.y) <| v, int)
+        assert_type(maybe_v |?> (.y), Optional[int])
+        v |> (.z)  # type: ignore[attr-defined]
+    assert v |> (.x) |> (.bit_length()) == 1 and nested |> (.[0][0]) == [1, 2] and (.y) <| v == 2
+    assert maybe_v |?> (.y) == 4 and [v] |*> (.x) == 1
 
     # iterator slicing, lazy lists, iterator chaining, and multiset literals
     xs = (| 1, 2, 3 |)
     chained = (1, 2) :: int_gen(2)
     ms = m{1, 1, 2}
+    rows = Rows([[1, 2], [3]])
     if TYPE_CHECKING:
+        assert_type(rows$[0], List[int])
+        assert_type(rows$[1:], Rows)
+        assert_type(rows$[1:]$[0]$[0], int)
+        rows$["a"]  # type: ignore[call-overload]
         assert_type(xs, reiterable[int])
         assert_type(xs$[1], int)
         assert_type(xs$[1:], Iterable[int])
@@ -735,6 +1032,7 @@ def syntax_typing_test() -> bool:
         assert_type(ms + m{1}, multiset[int])
         assert_type(ms.count(1), int)
         assert_type(ms.total(), int)
+    assert rows$[0] == [1, 2] and rows$[1:]$[0]$[0] == 3
     assert xs$[1] == 2
     assert xs$[1:] |> list == [2, 3]
     assert chained |> list == [1, 2, 0, 1]
@@ -754,11 +1052,26 @@ def syntax_typing_test() -> bool:
     assert (??)(pos_or_none(-1), 1) == 1
     assert (in)(1, {1}) and (not in)(2, {1})
 
+    # pattern matching (see later_case_total and star_rest)
+    assert later_case_total((1,)) == 1
+    assert later_case_total((1, 2)) == 3
+    assert later_case_total((1, 2, 3, 4)) == 7
+    assert later_case_total(()) == 0
+    assert star_rest((1, 2, 3)) == [2, 3]
+
     # operator Protocols
     if TYPE_CHECKING:
         addable: (+) = 1
         invertible: (~) = 1
         not_addable: (+) = object()  # type: ignore[assignment]
+
+    # partials of map, filter, starmap, and scan are still functools.partials at runtime (without --use-mypy-types, i.e.
+    #  when not compiling for MyPy, type checkers give them types that check their function against the iterables each
+    #  call gives; see test_pyright_sections in main_test.py)
+    inc_all = map$(.+1)
+    assert inc_all([1, 2]) |> list == [2, 3] and inc_all `isinstance` functools.partial and inc_all.func is map
+    assert filter$(bool)([0, 1]) |> list == [1] and filter$(None)([0, 1]) |> list == [1]
+    assert starmap$(add)([(1, 2)]) |> list == [3] and scan$(add)([1, 2]) |> list == [1, 3]
 
     return True
 

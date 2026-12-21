@@ -26,6 +26,7 @@ from coconut._pyparsing import PYPARSING_INFO
 
 from coconut.constants import (
     documentation_url,
+    package_name,
     default_recursion_limit,
     main_sig,
     style_env_var,
@@ -34,6 +35,7 @@ from coconut.constants import (
     prompt_vi_mode,
     py_version_str,
     base_default_jobs,
+    default_format_line_length,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -55,6 +57,17 @@ def warning_regex(regex):
         return re.compile(regex)
     except re.error as err:
         raise argparse.ArgumentTypeError("invalid regex {regex!r}: {err}".format(regex=regex, err=err))
+
+
+def positive_int(value):
+    """Parse a positive integer argument (like --line-length)."""
+    try:
+        result = int(value)
+    except ValueError:
+        result = 0
+    if result <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer, not {value!r}".format(value=value))
+    return result
 
 
 arguments = argparse.ArgumentParser(
@@ -208,9 +221,16 @@ arguments.add_argument(
 )
 
 arguments.add_argument(
+    "--use-mypy-types", "--usemypytypes",
+    action="store_true",
+    help="compile types in a form that MyPy can check (implied by --mypy): type parameters compile to TypeVars without infer_variance=True on targets below 3.12, partials of built-ins like map$(f) get simpler types, classes with keyword arguments get base classes that MyPy can check on Python 2 targets, and MyPy is shown the types of the names that patterns capture on targets 3.10 and up",
+)
+
+# (the deprecated name of --use-mypy-types)
+arguments.add_argument(
     "--no-infer-variance", "--noinfervariance",
     action="store_true",
-    help="compile type parameters to TypeVars without infer_variance=True on targets below 3.12, for type checkers that don't support it (implied by --mypy)",
+    help=argparse.SUPPRESS,
 )
 
 arguments.add_argument(
@@ -281,13 +301,35 @@ arguments.add_argument(
 arguments.add_argument(
     "--lsp",
     action="store_true",
-    help="start the Coconut language server (communicates over stdio; install coconut[lsp] for completions, hover, go to definition, and linting)",
+    help="start the Coconut language server (communicates over stdio; install " + package_name + "[lsp] for completions, hover, go to definition, and linting)",
 )
 
 arguments.add_argument(
     "--mcp",
     action="store_true",
     help="start a Model Context Protocol server with tools for AI coding assistants to check and compile Coconut code and look up its documentation (communicates over stdio)",
+)
+
+arguments.add_argument(
+    "--format",
+    action="store_true",
+    help="format the Coconut files in the given source file/folder in place before compiling them"
+    + " (only changing layout and deprecated syntax, and only in ways that don't change what the code does)",
+)
+
+arguments.add_argument(
+    "--format-check",
+    action="store_true",
+    help="check that the Coconut files in the given source file/folder are formatted before compiling them, showing what --format would change and exiting with an error if anything would",
+)
+
+arguments.add_argument(
+    "--line-length",
+    metavar="N",
+    type=positive_int,
+    help="with --format or --format-check, split lines that are N characters or longer (default: the line-length in the [tool.coconut] table of the project's pyproject.toml, or else {default})".format(
+        default=default_format_line_length,
+    ),
 )
 
 arguments.add_argument(

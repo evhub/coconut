@@ -1,0 +1,389 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Evan Hubinger, Claude
+License: Apache 2.0
+Description: Rewrites type checkers' messages about compiled Coconut code so that they
+talk about what the Coconut code says rather than the internals it compiles to (e.g.
+"(. + int)" rather than "_coconut_operator_section[_coconut_add_func, int]"). Other than
+coconut.root, it uses only the standard library, so that other tools (e.g. editor plugins) can copy it.
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import re
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# the operators of the operator function classes in Coconut's stubs (_coconut_<name>_func)
+op_func_symbols = {
+    "add": "+",
+    "minus": "-",
+    "sub": "-",
+    "mul": "*",
+    "truediv": "/",
+    "floordiv": "//",
+    "mod": "%",
+    "pow": "**",
+    "matmul": "@",
+    "and": "&",
+    "or": "|",
+    "xor": "^",
+    "lshift": "<<",
+    "rshift": ">>",
+    "lt": "<",
+    "gt": ">",
+    "le": "<=",
+    "ge": ">=",
+    "eq": "==",
+    "ne": "!=",
+}
+
+# Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
+builtin_names = (
+    "map",
+    "zip",
+    "zip_longest",
+    "filter",
+    "reversed",
+    "enumerate",
+    "count",
+    "range",
+    "cycle",
+    "flatten",
+    "reiterable",
+    "scan",
+    "starmap",
+    "multiset",
+    "groupsof",
+    "windowsof",
+    "tee",
+    "cartesian_product",
+    "lift",
+    "ident",
+    "fmap",
+    "super",
+    "type",
+    "py_str",
+    "frozendict",
+    "mapreduce",
+    "collectby",
+    "Expected",
+    "MatchError",
+    "CoconutWarning",
+)
+
+# other names that compiled code and Coconut's stubs use, and what to call them instead
+renamed_names = {
+    "_coconut_partial": "partial",
+    "_coconut_complex_partial": "partial",
+    "_coconut_lambda_partial": "partial",
+    "_coconut_builtin_partial": "partial",
+    "_coconut_map_partial": "partial",
+    "_coconut_filter_partial": "partial",
+    "_coconut_starmap_partial": "partial",
+    "_coconut_scan_partial": "partial",
+    "_coconut_comma_op": "(,)",
+    "_coconut_chain_op": "(::)",
+    "_coconut_updater": "update section",
+    "_coconut_lru_cache_wrapper": "_lru_cache_wrapper",
+    "_coconut_base_compose": "compose",
+    "_coconut_map_using_processes": "process_map",
+    "_coconut_map_using_threads": "thread_map",
+    "_coconut_itemgetter": "itemgetter",
+    # (the argument of attribute and method sections like (.attr) and (.method()))
+    "_coconut_obj": "obj",
+}
+
+# matches anything that refers to Coconut's internals
+internal_name_regex = re.compile(r"(?<![\w.])_{1,2}coconut")
+
+# the module prefixes of internal names, e.g. _coconut.operator.add or __coconut__._coconut_partial
+internal_module_regex = re.compile(r"(?<![\w.])(?:__coconut__|__coconut|_coconut)\.(?:(?:typing|operator|collections|abc|itertools|functools|builtins)\.)*")
+
+# Pyright's names for type variables include the scope they're from (e.g. _T@_coconut_comma_op),
+#  and MyPy's names for the NamedTuple bases of data types include their position (e.g. Point@base1)
+internal_scope_regex = re.compile(r"(?<![\w.])(\w+)@(?:_coconut\w*|base\d+)\b")
+
+section_regex = re.compile(r"(?<![\w.])_coconut_(operator|left)_section\[")
+itemgetter_regex = re.compile(r"(?<![\w.])_coconut_itemgetter_(neg_)?(\d+)\b")
+op_func_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_func\b")
+anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\w+?)+)(?=\W|$)(\[)?")
+builtin_regex = re.compile(r"(?<![\w.])_coconut_(" + "|".join(builtin_names) + r"|Supports\w+)\b")
+renamed_regex = re.compile(r"(?<![\w.])(" + "|".join(sorted(renamed_names, key=len, reverse=True)) + r")\b")
+quoted_compose_regex = re.compile(r'"_coconut_base_compose"')
+# the name of a custom operator's function: _coconut_op, then _U and the hex code point of each of its characters,
+#  as in _coconut_op_U3c_U2b_U3e for <+>
+custom_op_regex = re.compile(r"(?<!\w)_coconut_op((?:_U[0-9a-f]+)+)\b")
+
+# the checks that Coconut generates for type checkers to make sure that pattern-matching
+#  handles everything it has to (see coconut/compiler/exhaustiveness.py), as Pyright and MyPy report them
+union_check_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "UnhandledUnionVariants\[(?P<unhandled>.*?)\]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_union"'),
+    # MyPy
+    #  (which shows any Any in what's left over, as from a value that could also be anything, outside the brackets)
+    re.compile(r'^Argument 1 to "match_must_handle_union" has incompatible type\s+"(?P<before>(?:Any\s*\|\s*)*)UnhandledUnionVariants\[(?P<unhandled>.*?)\](?P<after>(?:\s*\|\s*Any)*)";\s+expected\s+"ExhaustiveMatch"'),
+)
+union_check_message = "not every union variant is handled (unhandled: {unhandled})"
+# (the same check as generated for case data by versions of Coconut before union replaced it)
+case_data_check_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "UnhandledCaseDataVariants\[(?P<unhandled>.*?)\]" cannot be assigned to parameter "leftover" of type "ExhaustiveMatch" in function "match_must_handle_case_data"'),
+    # MyPy
+    re.compile(r'^Argument 1 to "match_must_handle_case_data" has incompatible type\s+"(?P<before>(?:Any\s*\|\s*)*)UnhandledCaseDataVariants\[(?P<unhandled>.*?)\](?P<after>(?:\s*\|\s*Any)*)";\s+expected\s+"ExhaustiveMatch"'),
+)
+case_data_check_message = "not every case data variant is handled (unhandled: {unhandled})"
+total_check_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "(?P<unhandled>.*?)" cannot be assigned to parameter "unhandled" of type "(?:NoReturn|Never)" in function "match_must_be_total"'),
+    # MyPy
+    re.compile(r'^Argument 1 to "match_must_be_total" has incompatible type\s+"(?P<unhandled>.*?)";\s+expected\s+"(?:NoReturn|Never)"'),
+)
+total_check_message = "not every possible value is handled, but this match must be total (unhandled: {unhandled})"
+
+# what Pyright and MyPy say about an attribute of a Union type itself, which is what a union is to them,
+#  so they report accessing the static methods, class methods, and class attributes of a union
+#  (a generic union on a target of 3.12+ is defined with a type statement, so it's a TypeAliasType)
+union_attr_regexes = (
+    # Pyright
+    re.compile(r'^Cannot access attribute "(?P<attr>\w+)" for class "(?:UnionType|TypeAliasType)"'),
+    # MyPy
+    re.compile(r'^"UnionType\[.*\]" has no attribute "(?P<attr>\w+)"'),
+)
+union_attr_hint = ' (type checkers see a union as the Union of its variants, so if this is one, access "{attr}" through one of its variants instead)'
+
+# what MyPy messages end with after the message itself (e.g. "  [arg-type]")
+mypy_error_code_regex = re.compile(r"\s+\[[\w-]+\]\s*$")
+
+# matches type checkers' reports of unneeded type: ignore and pyright: ignore comments: MyPy's
+# 'Unused "type: ignore" comment' (or 'Unused "type: ignore[code]" comment') and Pyright's
+# 'Unnecessary "# type: ignore" comment', 'Unnecessary "# pyright: ignore" comment', and
+# 'Unnecessary "# pyright: ignore" rule: "reportX"'
+unused_ignore_report_regex = re.compile(
+    r'(?:Unused|Unnecessary)\s+"(?:#\s*)?(?:(?P<type>type):\s*ignore(?:\[[^\]]*\])?"\s+comment|pyright:\s*ignore"\s+(?:comment|rule:\s+"(?P<rule>\w+)"))',
+)
+
+# -----------------------------------------------------------------------------------------------------------------------
+# UTILITIES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def mentions_internals(message):
+    """Whether a type checker's message still refers to Coconut's internals."""
+    return internal_name_regex.search(message) is not None
+
+
+def unused_ignore_comment_regex(message):
+    """If the message is a type checker's report of an unneeded type: ignore or pyright: ignore comment,
+    get a regex that matches that comment (and only comments that would ignore the same thing), else None.
+
+    Coconut's generated code has such comments of its own, which aren't always needed, and copies the
+    comments on a line of Coconut code to every line that that line compiles to, so these reports are
+    only worth showing if the Coconut code has that comment and none of its copies are needed."""
+    match = unused_ignore_report_regex.search(message)
+    if match is None:
+        return None
+    if match.group("type"):
+        return re.compile(r"#\s*type:\s*ignore\b")
+    if match.group("rule"):
+        return re.compile(r"#\s*pyright:\s*ignore\[[^\]]*\b" + match.group("rule") + r"\b")
+    return re.compile(r"#\s*pyright:\s*ignore(?!\[)")
+
+
+def split_bracketed(text, start):
+    """Split the comma-separated contents of the brackets that open right before text[start]
+    into their top-level items, returning (items, index after the closing bracket), or (None, start)."""
+    items = []
+    depth = 0
+    item_start = start
+    i = start
+    while i < len(text):
+        c = text[i]
+        if c in "[(":
+            depth += 1
+        elif c in "])":
+            if depth == 0:
+                if c != "]":
+                    return None, start
+                items.append(text[item_start:i].strip())
+                return items, i + 1
+            depth -= 1
+        elif c == "," and depth == 0:
+            items.append(text[item_start:i].strip())
+            item_start = i + 1
+        elif c == "\n":
+            return None, start
+        i += 1
+    return None, start
+
+
+def decode_anon_namedtuple_fields(encoded_fields):
+    """Get the fields of an anonymous namedtuple from the end of its type's name, written as
+    _<length><name> for each field (see anon_namedtuple_type_name in coconut/compiler/util.py), or None."""
+    fields = []
+    i = 0
+    while i < len(encoded_fields):
+        if encoded_fields[i] != "_":
+            return None
+        start = j = i + 1
+        while j < len(encoded_fields) and encoded_fields[j].isdigit():
+            j += 1
+        if j == start:
+            return None
+        end = j + int(encoded_fields[start:j])
+        if end > len(encoded_fields):
+            return None
+        fields.append(encoded_fields[j:end])
+        i = end
+    return fields
+
+
+def rewrite_generics(message, regex, render):
+    """Rewrite each match of regex (which ends with an open bracket) and the bracketed type arguments
+    after it with render(match, type arguments), unless render returns None."""
+    pieces = []
+    last = 0
+    for match in regex.finditer(message):
+        if match.start() < last:
+            continue
+        type_args, end = split_bracketed(message, match.end())
+        if type_args is None:
+            continue
+        rendered = render(match, type_args)
+        if rendered is None:
+            continue
+        pieces.append(message[last:match.start()])
+        pieces.append(rendered)
+        last = end
+    pieces.append(message[last:])
+    return "".join(pieces)
+
+
+def render_section(match, type_args):
+    """Render an operator section type like _coconut_operator_section[_coconut_add_func, int] as (. + int)."""
+    if len(type_args) != 2:
+        return None
+    func, operand = type_args
+    op_match = op_func_regex.match(func)
+    if not op_match or op_match.end() != len(func) or op_match.group(1) not in op_func_symbols:
+        return None
+    op = op_func_symbols[op_match.group(1)]
+    if match.group(1) == "left":
+        return "(" + operand + " " + op + " .)"
+    else:
+        return "(. " + op + " " + operand + ")"
+
+
+def rewrite_anon_namedtuples(message):
+    """Rewrite anonymous namedtuple types into what they'd look like in Coconut."""
+    pieces = []
+    last = 0
+    for match in anon_namedtuple_regex.finditer(message):
+        if match.start() < last:
+            continue
+        fields = decode_anon_namedtuple_fields(match.group(1))
+        if fields is None:
+            continue
+        end = match.end()
+        if match.group(2):
+            type_args, end = split_bracketed(message, match.end())
+            if type_args is None or len(type_args) != len(fields):
+                continue
+            rendered = "(" + ", ".join(field + ": " + type_arg for field, type_arg in zip(fields, type_args)) + ")"
+        else:
+            rendered = "(" + ", ".join(fields) + ")"
+        pieces.append(message[last:match.start()])
+        pieces.append(rendered)
+        last = end
+    pieces.append(message[last:])
+    return "".join(pieces)
+
+
+def render_custom_op(match):
+    """Render the name of a custom operator's function, like _coconut_op_U3c_U2b_U3e, as its operator function, (<+>)."""
+    return "(" + "".join(chr(int(code_point, 16)) for code_point in match.group(1).split("_U")[1:]) + ")"
+
+
+def rewrite_check_message(message):
+    """Rewrite the messages of the type-checker-only exhaustiveness checks that Coconut generates, or return None."""
+    first_line, newline, rest = message.partition("\n")
+    for regexes, new_message in (
+        (union_check_regexes, union_check_message),
+        (case_data_check_regexes, case_data_check_message),
+        (total_check_regexes, total_check_message),
+    ):
+        for regex in regexes:
+            # (MyPy wraps its messages with --pretty, so this also looks past the first line)
+            match = regex.match(first_line) or regex.match(message)
+            if match:
+                unhandled = match.group("unhandled")
+                groups = match.groupdict()
+                # (with any Any around it, as Pyright shows it inside the brackets)
+                if groups.get("before"):
+                    unhandled = " ".join(groups["before"].split()) + " " + unhandled
+                if groups.get("after"):
+                    unhandled += " " + " ".join(groups["after"].split())
+                code_match = mypy_error_code_regex.search(message)
+                return new_message.format(unhandled=unhandled) + ("  " + code_match.group(0).strip() if code_match else "")
+    return None
+
+
+def add_union_attr_hint(message):
+    """Explain a type checker's message about accessing an attribute of a Union type, if it's one, since that's
+    what accessing a static method, class method, or class attribute of a union gives."""
+    first_line, newline, rest = message.partition("\n")
+    for regex in union_attr_regexes:
+        match = regex.match(first_line)
+        if match:
+            hint = union_attr_hint.format(attr=match.group("attr"))
+            code_match = mypy_error_code_regex.search(first_line)
+            if code_match:
+                first_line = first_line[:code_match.start()] + hint + first_line[code_match.start():]
+            else:
+                first_line += hint
+            return first_line + newline + rest
+    return message
+
+# -----------------------------------------------------------------------------------------------------------------------
+# MAIN:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def clean_message(message):
+    """Rewrite a Pyright or MyPy message about compiled Coconut code to not refer to Coconut's internals where possible.
+
+    Pyright messages can have more lines that explain the first; a rewritten exhaustiveness check
+    replaces them all, since they only explain the internals. Anything that isn't recognized is left as-is."""
+    message = add_union_attr_hint(message)
+    if not mentions_internals(message) and "@base" not in message and "match_must_" not in message and "._coconut_op_" not in message:
+        return message
+
+    check_message = rewrite_check_message(message)
+    if check_message is not None:
+        return check_message
+
+    message = custom_op_regex.sub(render_custom_op, message)
+    message = internal_module_regex.sub("", message)
+    message = internal_scope_regex.sub(r"\1", message)
+    message = rewrite_generics(message, section_regex, render_section)
+    message = rewrite_anon_namedtuples(message)
+    message = itemgetter_regex.sub(lambda m: "(.[" + ("-" if m.group(1) else "") + m.group(2) + "])", message)
+    message = op_func_regex.sub(lambda m: "(" + op_func_symbols[m.group(1)] + ")" if m.group(1) in op_func_symbols else m.group(0), message)
+    message = quoted_compose_regex.sub("function composition", message)
+    message = builtin_regex.sub(r"\1", message)
+    message = renamed_regex.sub(lambda m: renamed_names[m.group(1)], message)
+    return message

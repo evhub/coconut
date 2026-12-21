@@ -40,9 +40,10 @@
       <h1>Coconut</h1>
       <p class="tagline">Simple, elegant, Pythonic functional programming.</p>
       <div class="hero-buttons">
-        <a class="btn primary" href="#playground">Try it in your browser</a>
+        <a class="btn" href="#playground">Try It</a>
         <a class="btn" href="https://coconut.readthedocs.io/en/master/HELP.html">Tutorial</a>
         <a class="btn" href="https://coconut.readthedocs.io/en/master/DOCS.html">Documentation</a>
+        <a class="btn" href="https://github.com/evhub/coconut">GitHub</a>
       </div>
     </div>
   </div>
@@ -53,8 +54,9 @@
 <section id="about" class="section">
   <div class="two-col">
     <div>
-      <p class="lead">Coconut is a <strong>functional programming language</strong> that <strong>compiles to <a href="https://www.python.org/">Python</a></strong>. Since <strong>all valid Python is valid Coconut</strong>, using Coconut will only extend and enhance what you're already capable of in Python.</p>
-      <p>Coconut aims to enhance the repertoire of Python programmers to include the tools of modern functional programming in as Pythonic a way as possible. Additionally, <strong>Coconut code runs the same on any Python version</strong>, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.</p>
+      <p class="lead">Coconut is a <strong>functional programming language</strong> that <strong>compiles to <a href="https://www.python.org/">Python</a></strong>. Since <strong>all valid Python is valid Coconut</strong>, Coconut is a strict extension of Python meant to bring modern functional programming features to Python.</p>
+      <p><strong>Coconut code runs the same on any Python version</strong>, meaning that even if you just use Coconut to write pure Python, you no longer have to worry about any core Python version differences: Coconut can backport almost all modern Python features as far back as Python 2.6.</p>
+      <p>Coconut was first released in 2015 and continues to be maintained over 10 years later. In the age of <a href="https://claude.ai/code">Claude Code</a>, Coconut's design philosophy is to ensure that, when Claude writes Coconut, it is beautiful and elegant, with features such as <a href="https://coconut.readthedocs.io/en/master/DOCS.html#pure-mode"><code>--pure</code> mode</a> to enforce strong functional programming norms on AI-written Coconut.</p>
     </div>
     <div id="install" class="install-steps">
       <p>Installing Coconut is as easy as</p>
@@ -93,21 +95,25 @@
       <button id="run" class="btn primary" type="button" disabled>Run</button>
     </div>
     <div class="playground-panes">
-      <textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
+      <div class="editor">
+        <pre class="highlight editor-highlight" aria-hidden="true"><code id="editor-highlight"></code></pre>
+        <textarea id="editor" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Coconut code">
 # Edit me, then press Run (or Ctrl+Enter)!
-case data Shape:
-    case Circle(radius: float)
-    case Rect(width: float, height: float)
+union Shape:
+    data Circle(radius: float)
+    data Rect(width: float, height: float)
 
-def area(shape: Shape) -> float = match shape:
-    case Circle(r): 3.14159 * r ** 2
-    case Rect(w, h): w * h
+case def area:
+    type(shape: Shape) -> float
+    case(Circle(r)) = 3.14159 * r ** 2
+    case(Rect(w, h)) = w * h
 
 shapes = [Circle(1), Rect(2, 3), Circle(0.5)]
 shapes |> map$(area) |> sorted |> print
 
 "hello, world!" |> .title() |> print
 </textarea>
+      </div>
       <pre id="output" class="playground-output" aria-live="polite" aria-label="Output"></pre>
     </div>
   </div>
@@ -118,11 +124,9 @@ shapes |> map$(area) |> sorted |> print
   <div class="cards">
     <div class="card">
       <h3>Type checking</h3>
-      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>match</code>:</p>
-      <pre class="output">shapes.coco:5: error: Argument of type
-"UnhandledCaseDataVariants[Rect]" cannot be
-assigned to parameter "leftover" of type
-"ExhaustiveMatch"</pre>
+      <p>Coconut's built-ins are fully typed, and <code>coconut --pyright</code> (or <code>--mypy</code>) type checks your code with errors pointing at your Coconut source, including <a href="https://coconut.readthedocs.io/en/master/DOCS.html#exhaustiveness-checking">exhaustiveness checking</a> for <code>case def</code> and <code>match</code>:</p>
+      <pre class="output">shapes.coco:5: error: not every union
+variant is handled (unhandled: Rect)</pre>
     </div>
     <div class="card">
       <h3>Editors</h3>
@@ -162,6 +166,8 @@ assigned to parameter "leftover" of type
 </footer>
 
 <script id="examples-data" type="application/json">/* EXAMPLES */null</script>
+<script id="highlight-data" type="application/json">/* HIGHLIGHT */null</script>
+<script src="scripts/highlight.js"></script>
 <script src="scripts/site.js"></script>
 </body>
 </html>

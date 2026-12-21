@@ -7,7 +7,9 @@ License: Apache 2.0
 Description: Builds index.html from index.template.html and the examples in examples/.
 
 Every example is compiled with --strict and run with the installed Coconut, and its output is
-shown under it on the page, so the examples on the website always work. Run with: python3 build.py
+shown under it on the page, so the examples on the website always work. The page also gets the
+tables of Coconut's Pygments lexer, which scripts/highlight.js uses to highlight the playground's
+editor like the examples. Run with: python3 build.py
 """
 
 import html
@@ -18,8 +20,10 @@ import subprocess
 import sys
 import tempfile
 
-from pygments import highlight
+from pygments import highlight, unistring as uni
 from pygments.formatters import HtmlFormatter
+from pygments.formatters.html import _get_ttype_class
+from pygments.token import _TokenType
 
 from coconut.highlighter import CoconutLexer
 
@@ -81,6 +85,122 @@ def pygments_css():
     )
 
 
+def js_regex(pattern):
+    """Convert one of the Pygments lexer's Python regexes to JavaScript (with the u flag), returning (source, flags)."""
+    flags = ""
+    if pattern.startswith("(?i)"):
+        pattern = pattern[len("(?i)"):]
+        flags += "i"
+    # (JavaScript can match Unicode identifiers by property, rather than with Pygments' long character classes)
+    pattern = pattern.replace("[" + uni.xid_start + "]", r"[\p{ID_Start}_]").replace("[" + uni.xid_continue + "]", r"[\p{ID_Continue}]")
+    pattern = re.sub(r"\(\?P<(\w+)>", r"(?<\1>", pattern)
+    pattern = re.sub(r"\(\?P=(\w+)\)", r"\\k<\1>", pattern)
+
+    out = []
+    i = 0
+    in_class = False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            e = pattern[i + 1]
+            if e in "pP" and pattern[i + 2:i + 3] == "{":
+                end = pattern.index("}", i)
+                out.append(pattern[i:end + 1])
+                i = end + 1
+                continue
+            if e == "A" and not in_class:
+                out.append(r"(?<![\s\S])")
+            elif e == "Z" and not in_class:
+                out.append(r"(?![\s\S])")
+            elif e.isalnum() or e in "^$\\.*+?()[]{}|/" or (in_class and e == "-"):
+                out.append(c + e)
+            else:
+                # (the u flag doesn't allow escaping characters that don't need it, like \: or \')
+                out.append(e)
+            i += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+            elif c == "[":
+                c = r"\["
+            out.append(c)
+            i += 1
+            continue
+        if c == "[":
+            in_class = True
+            out.append(c)
+            i += 1
+            if pattern[i:i + 1] == "^":
+                out.append("^")
+                i += 1
+            # (a ] right after the [ is a literal ] in Python, but would end an empty class in JavaScript)
+            if pattern[i:i + 1] == "]":
+                out.append(r"\]")
+                i += 1
+            continue
+        if c == "{":
+            quantifier = re.compile(r"\{(\d*)(,?)(\d*)\}").match(pattern, i)
+            if quantifier and (quantifier.group(1) or quantifier.group(3)):
+                low, comma, high = quantifier.groups()
+                out.append("{" + (low or "0") + comma + high + "}")
+                i = quantifier.end()
+                continue
+            c = r"\{"
+        elif c == "}":
+            c = r"\}"
+        out.append(c)
+        i += 1
+    return "".join(out), flags
+
+
+def lexer_tables():
+    """Export the state tables of Coconut's Pygments lexer for scripts/highlight.js, which runs them in the browser to
+    highlight the playground's editor exactly like the examples."""
+    lexer_class = type(CoconutLexer())  # (instantiating it processes its token definitions into _tokens)
+    patterns = []
+    pattern_indices = {}
+
+    def pattern_index(rex_match, groups):
+        source, flags = js_regex(rex_match.__self__.pattern)
+        # (rules whose groups get different token types need the indices of their groups)
+        key = (source, flags + ("d" if groups else ""))
+        if key not in pattern_indices:
+            pattern_indices[key] = len(patterns)
+            patterns.append(list(key))
+        return pattern_indices[key]
+
+    def group_action(action):
+        if action is None:
+            return None
+        if isinstance(action, _TokenType):
+            return _get_ttype_class(action)
+        if action.__qualname__.startswith("using."):
+            # (using(this) lexes the group from the root state; that's the only use of using() in Coconut's lexer)
+            closure = dict(zip(action.__code__.co_freevars, (cell.cell_contents for cell in action.__closure__)))
+            assert not closure["gt_kwargs"] and not closure["kwargs"], closure
+            return {"using": "root"}
+        raise TypeError("unsupported Pygments action: {action!r}".format(action=action))
+
+    states = {}
+    for state, rules in lexer_class._tokens.items():
+        out = []
+        for rex_match, action, new_state in rules:
+            if action is None or isinstance(action, _TokenType):
+                js_action = group_action(action)
+                groups = False
+            else:
+                assert action.__qualname__.startswith("bygroups."), action
+                (args,) = (cell.cell_contents for cell in action.__closure__)
+                js_action = [group_action(arg) for arg in args]
+                groups = True
+            if new_state is not None and not isinstance(new_state, (int, tuple)):
+                raise TypeError("unsupported Pygments state change: {new_state!r}".format(new_state=new_state))
+            out.append([pattern_index(rex_match, groups), js_action, list(new_state) if isinstance(new_state, tuple) else new_state])
+        states[state] = out
+    return {"patterns": patterns, "states": states}
+
+
 def feature_html(example):
     out = ['<article class="feature" id="{name}">'.format(name=example["name"])]
     out.append("<h3>{title}</h3>".format(title=html.escape(example["title"])))
@@ -107,6 +227,7 @@ def build():
     playground_examples = {example["name"]: {"title": example["title"], "code": example["code"]} for example in examples if example["playground"] == "yes"}
     # (</ can't appear inside a script tag)
     page = page.replace("/* EXAMPLES */null", json.dumps(playground_examples, indent=1).replace("</", "<\\/"))
+    page = page.replace("/* HIGHLIGHT */null", json.dumps(lexer_tables(), separators=(",", ":")).replace("</", "<\\/"))
 
     def highlight_snippet(m):
         return '<pre class="highlight code">{code}</pre>'.format(code=highlight_coconut(html.unescape(m.group(1).strip("\n")) + "\n").rstrip("\n"))

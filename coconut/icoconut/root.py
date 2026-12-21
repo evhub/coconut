@@ -35,6 +35,7 @@ from coconut.exceptions import (
 )
 from coconut.constants import (
     PY311,
+    package_name,
     codemirror_mode,
     mimetype,
     version_banner,
@@ -50,7 +51,7 @@ from coconut.terminal import logger
 from coconut.util import override, memoize_with_exceptions, replace_all
 from coconut.compiler import Compiler
 from coconut.compiler.util import should_indent, paren_change, get_comment
-from coconut.command.util import Runner
+from coconut.command.util import Runner, ignoring_compile_warnings
 
 try:
     from IPython.core.interactiveshell import InteractiveShell, InteractiveShellABC  # NOQA (InteractiveShell is used in exec'd code)
@@ -67,7 +68,7 @@ except ImportError:
     else:
         raise CoconutException(
             "--jupyter flag requires Jupyter library",
-            extra="run '{python} -m pip install coconut[jupyter]' to fix".format(python=sys.executable),
+            extra="run '{python} -m pip install {package}[jupyter]' to fix".format(python=sys.executable, package=package_name),
         )
 else:
     LOAD_MODULE = True
@@ -77,6 +78,11 @@ try:
     from IPython.core.inputtransformer import CoroutineInputTransformer
 except ImportError:
     IPythonInputSplitter = None
+
+try:
+    from IPython.core.async_helpers import _should_be_async
+except ImportError:
+    _should_be_async = None
 
 try:
     from papermill.translators import (
@@ -96,9 +102,24 @@ COMPILER = Compiler(**coconut_kernel_kwargs)
 RUNNER = Runner(COMPILER)
 
 
+def shell_namespace():
+    """Get the namespace of the running IPython shell, or None if there isn't one."""
+    try:
+        if InteractiveShell.initialized():
+            return InteractiveShell.instance().user_ns
+    except Exception:
+        pass
+    return None
+
+
 @memoize_with_exceptions(128)
 def memoized_parse_block(code):
-    return COMPILER.parse_block(code, keep_state=True)
+    # (so that it can warn about undefined names, other than those that earlier cells defined)
+    COMPILER.interpreter_names = shell_namespace()
+    try:
+        return COMPILER.parse_block(code, keep_state=True, python_check=True)
+    finally:
+        COMPILER.interpreter_names = None
 
 
 def should_indent_input(code):
@@ -171,7 +192,9 @@ if LOAD_MODULE:
         def ast_parse(self, source, *args, **kwargs):
             """Version of ast_parse that compiles Coconut code first."""
             compiled = syntaxerr_memoized_parse_block(source)
-            return super(CoconutCompiler, self).ast_parse(compiled, *args, **kwargs)
+            # (Coconut already gave the warnings Python's compiler gives for the code it compiled, at the Coconut source)
+            with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
+                return super(CoconutCompiler, self).ast_parse(compiled, *args, **kwargs)
 
         @override
         def cache(self, code, *args, **kwargs):
@@ -191,7 +214,8 @@ if LOAD_MODULE:
                 compiled = syntaxerr_memoized_parse_block(source)
             else:
                 compiled = source
-            return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
+            with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
+                return super(CoconutCompiler, self).__call__(compiled, *args, **kwargs)
 
     if IPythonInputSplitter is not None:
         class CoconutSplitter(IPythonInputSplitter, object):
@@ -306,6 +330,24 @@ if asyncio is not None and hasattr(InteractiveShell, "run_cell_async"):
         # same as above
         kwargs = filter_kwargs_for(InteractiveShell.run_cell_async, kwargs)
         return super({cls}, self).run_cell_async(raw_cell, store_history, silent, shell_futures=True, **kwargs)
+
+if _should_be_async is not None and hasattr(InteractiveShell, "should_run_async"):
+    @override
+    def should_run_async(self, raw_cell, *args, **kwargs):
+        """Version of should_run_async that checks whether the compiled code needs to be run asynchronously
+        (e.g. for a top-level await), rather than the Coconut code, which isn't valid Python if it uses Coconut syntax."""
+        if not self.autoawait or kwargs.get("preprocessing_exc_tuple") is not None:
+            return super({cls}, self).should_run_async(raw_cell, *args, **kwargs)
+        cell = kwargs.get("transformed_cell")
+        if cell is None:
+            cell = self.transform_cell(raw_cell)
+        try:
+            compiled = memoized_parse_block(cell)
+        except CoconutException:
+            # (the error is shown when the cell is run)
+            return False
+        with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
+            return _should_be_async(compiled)
 
 @override
 def user_expressions(self, expressions):

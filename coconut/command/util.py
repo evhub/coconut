@@ -27,6 +27,7 @@ import shutil
 import threading
 import json
 import linecache
+import warnings
 from select import select
 from contextlib import contextmanager
 from functools import partial
@@ -54,6 +55,8 @@ from coconut.util import (
     get_clock_time,
     assert_remove_prefix,
     univ_open,
+    compile_cached,
+    compile_string_cached,
 )
 from coconut.constants import (
     WINDOWS,
@@ -63,6 +66,7 @@ from coconut.constants import (
     PY26,
     PY32,
     PY34,
+    PY37,
     fixpath,
     base_dir,
     main_prompt,
@@ -87,9 +91,11 @@ from coconut.constants import (
     interpreter_uses_auto_compilation,
     interpreter_uses_coconut_breakpoint,
     interpreter_compiler_var,
+    interpreter_header_cache_name,
     must_use_specific_target_builtins,
     kilobyte,
     min_stack_size_kbs,
+    thread_join_interval,
     coconut_base_run_args,
     high_proc_prio,
     call_timeout,
@@ -105,6 +111,8 @@ if PY26:
     import imp
 else:
     import runpy
+if PY37:
+    import importlib.util
 if PY34:
     from importlib import reload
 else:
@@ -115,43 +123,60 @@ try:
 except ImportError:
     pass
 
-try:
-    import prompt_toolkit
+# prompt_toolkit and pygments are slow to import, so they're only imported once the prompt needs them (see load_prompt_toolkit)
+prompt_toolkit = None
+prompt_toolkit_loaded = False
+
+
+def load_prompt_toolkit():
+    """Import prompt_toolkit and pygments, if not already imported, and return whether they're available."""
+    global prompt_toolkit, prompt_toolkit_loaded, PygmentsLexer, style_from_pygments_cls, FuzzyWordCompleter, AutoSuggestFromHistory, pygments, CoconutLexer
+    if prompt_toolkit_loaded:
+        return prompt_toolkit is not None
+    prompt_toolkit_loaded = True
     try:
-        # prompt_toolkit v2
-        from prompt_toolkit.lexers.pygments import PygmentsLexer
-        from prompt_toolkit.styles.pygments import style_from_pygments_cls
-        from prompt_toolkit.completion import FuzzyWordCompleter
-        from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+        import prompt_toolkit
+        try:
+            # prompt_toolkit v2
+            from prompt_toolkit.lexers.pygments import PygmentsLexer
+            from prompt_toolkit.styles.pygments import style_from_pygments_cls
+            from prompt_toolkit.completion import FuzzyWordCompleter
+            from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+        except ImportError:
+            # prompt_toolkit v1
+            from prompt_toolkit.layout.lexers import PygmentsLexer
+            from prompt_toolkit.styles import style_from_pygments as style_from_pygments_cls
+            from prompt_toolkit.contrib.completers import WordCompleter as FuzzyWordCompleter
+            from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+
+        import pygments
+        import pygments.styles
+
+        from coconut.highlighter import CoconutLexer
     except ImportError:
-        # prompt_toolkit v1
-        from prompt_toolkit.layout.lexers import PygmentsLexer
-        from prompt_toolkit.styles import style_from_pygments as style_from_pygments_cls
-        from prompt_toolkit.contrib.completers import WordCompleter as FuzzyWordCompleter
-        from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+        complain(
+            ImportError(
+                "failed to import prompt_toolkit and/or pygments (run '{python} -m pip install --upgrade prompt_toolkit pygments' to fix)".format(python=sys.executable),
+            ),
+        )
+        prompt_toolkit = None
+    except KeyError:
+        complain(
+            ImportError(
+                "detected outdated pygments version (run '{python} -m pip install --upgrade pygments' to fix)".format(python=sys.executable),
+            ),
+        )
+        prompt_toolkit = None
+    return prompt_toolkit is not None
 
-    import pygments
-    import pygments.styles
 
-    from coconut.highlighter import CoconutLexer
-except ImportError:
-    complain(
-        ImportError(
-            "failed to import prompt_toolkit and/or pygments (run '{python} -m pip install --upgrade prompt_toolkit pygments' to fix)".format(python=sys.executable),
-        ),
-    )
-    prompt_toolkit = None
-except KeyError:
-    complain(
-        ImportError(
-            "detected outdated pygments version (run '{python} -m pip install --upgrade pygments' to fix)".format(python=sys.executable),
-        ),
-    )
-    prompt_toolkit = None
-try:
-    import psutil
-except ImportError:
-    psutil = None
+def get_psutil():
+    """Import psutil (which is slow to import, and only needed for --jobs), or return None if it isn't installed."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    return psutil
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -222,25 +247,42 @@ def rem_encoding(code):
     return "\n".join(new_lines)
 
 
-def compile_with_filename(code, filename, mode="exec"):
+@contextmanager
+def ignoring_compile_warnings(ignore=True):
+    """Ignore the warnings Python's compiler gives (e.g. for 'x is 1' or an invalid escape sequence) while compiling,
+    if ignore, for compiled code that Coconut already gave them for, at the Coconut source (or that has a NOQA comment there)."""
+    if not ignore:
+        yield
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        yield
+
+
+def compile_with_filename(code, filename, mode="exec", ignore_warnings=False):
     """Compile the given Python code under the given filename, registering it
-    with linecache so that tracebacks can show its lines."""
+    with linecache so that tracebacks can show its lines (and ignoring the warnings
+    Python's compiler gives for it, if ignore_warnings)."""
     # (on Python 2, compile needs the filename to be a native str)
     if not isinstance(filename, py_str):
         filename = filename.encode(sys.getfilesystemencoding() or "utf-8")
     # (an mtime of None stops linecache.checkcache from clearing the entry)
     linecache.cache[filename] = (len(code), None, code.splitlines(True), filename)
-    return compile(code, filename, mode)
+    with ignoring_compile_warnings(ignore_warnings):
+        return compile(code, filename, mode)
 
 
-def interpret(code, in_vars, filename=None):
-    """Try to evaluate the given code, otherwise execute it."""
+def interpret(code, in_vars, filename=None, ignore_warnings=False):
+    """Try to evaluate the given code, otherwise execute it (ignoring the warnings
+    Python's compiler gives for it, if ignore_warnings)."""
     # only a SyntaxError from compiling the code (not one raised by running it) means it isn't an expression
     try:
         if filename is None:
-            eval_code = compile(code, "<string>", "eval")
+            with ignoring_compile_warnings(ignore_warnings):
+                eval_code = compile(code, "<string>", "eval")
         else:
-            eval_code = compile_with_filename(code, filename, "eval")
+            eval_code = compile_with_filename(code, filename, "eval", ignore_warnings)
     except SyntaxError:
         pass  # exec code outside of exception context
     else:
@@ -248,7 +290,12 @@ def interpret(code, in_vars, filename=None):
         if result is not None:
             logger.print(ascii(result))
         return result  # don't also exec code
-    _coconut_exec(code if filename is None else compile_with_filename(code, filename), in_vars)
+    if filename is None:
+        with ignoring_compile_warnings(ignore_warnings):
+            exec_code = compile(code, "<string>", "exec")
+    else:
+        exec_code = compile_with_filename(code, filename, ignore_warnings=ignore_warnings)
+    _coconut_exec(exec_code, in_vars)
 
 
 @contextmanager
@@ -267,6 +314,7 @@ def handling_broken_process_pool():
 
 def kill_children():
     """Terminate all child processes."""
+    psutil = get_psutil()
     if psutil is None:
         logger.warn(
             "missing psutil; --jobs may not properly terminate",
@@ -305,15 +353,57 @@ def splitname(path):
     return dirpath, name, exts
 
 
+def compile_file_cached(path):
+    """Compile the Python file at path, caching its bytecode next to it as Python does for the modules it imports
+    (see compile_cached), so that files with big headers (as files Coconut compiles on their own have) aren't compiled
+    every time they're run. Requires Python 3.7+ (for hash-based .pyc files)."""
+    with open(path, "rb") as opened:
+        source = opened.read()
+    try:
+        cache_path = importlib.util.cache_from_source(path)
+    except Exception:
+        logger.log_exc()
+        cache_path = None
+    return compile_cached(source, path, cache_path, dont_inherit=True)
+
+
 def run_file(path):
     """Run a module from a path and return its variables."""
     if PY26:
         dirpath, name, _ = splitname(path)
         found = imp.find_module(name, [dirpath])
-        module = imp.load_module("__main__", *found)
+        module = imp.load_module(py_str("__main__"), *found)
         return vars(module)
+    elif PY37:
+        # run the file as runpy.run_path(path, run_name="__main__") would, but with its bytecode cached
+        code = compile_file_cached(path)
+        module = types.ModuleType(py_str("__main__"))
+        module.__dict__.update({
+            "__file__": path,
+            "__cached__": None,
+            "__loader__": None,
+            "__package__": "",
+            "__spec__": None,
+        })
+        old_main = sys.modules.get("__main__")
+        old_argv0 = sys.argv[0] if sys.argv else None
+        sys.modules["__main__"] = module
+        if sys.argv:
+            sys.argv[0] = path
+        try:
+            exec(code, module.__dict__)
+        finally:
+            if old_main is None:
+                sys.modules.pop("__main__", None)
+            else:
+                sys.modules["__main__"] = old_main
+            if sys.argv:
+                sys.argv[0] = old_argv0
+        return module.__dict__.copy()
     else:
-        return runpy.run_path(path, run_name="__main__")
+        # (the name has to be a str, since on Python 2, cPickle can't import the module of a class defined in it
+        #  when that module's name, which the class's __module__ is set from, is unicode)
+        return runpy.run_path(path, run_name=py_str("__main__"))
 
 
 def interrupt_thread(thread, exctype=OSError):
@@ -577,6 +667,14 @@ def is_empty_pipe(pipe, default=None):
 
 def stdin_readable():
     """Determine whether stdin has any data to read."""
+    # in the browser (Pyodide), nothing can be piped in, select always says there's something to read,
+    #  and reading stdin either asks the user for input or blocks forever
+    if sys.platform == "emscripten":
+        return False
+    # nothing is piped into a terminal (as Windows, where select doesn't work on stdin, already assumes below), even
+    #  when something has already been typed into it, which select says is there to read
+    if isatty(sys.stdin, default=False):
+        return False
     stdin_is_empty = is_empty_pipe(sys.stdin)
     if stdin_is_empty is not None:
         return not stdin_is_empty
@@ -631,18 +729,50 @@ def invert_mypy_arg(arg):
         return None
 
 
-def run_with_stack_size(stack_kbs, func, *args, **kwargs):
-    """Run the given function with a stack of the given size in KBs."""
+def wait_for_event(event):
+    """Wait for the given threading.Event to be set while still letting KeyboardInterrupts through (which a wait with no
+    timeout blocks on Python 2)."""
+    while not event.is_set():
+        event.wait(thread_join_interval)
+
+
+def run_with_stack_size(stack_kbs, func, args=(), kwargs=None, on_interrupt=None):
+    """Run func(*args, **kwargs) with a stack of the given size in KBs. Since func then runs in a thread other than the
+    main thread, which is the only one that gets KeyboardInterrupts, on a KeyboardInterrupt this calls on_interrupt(),
+    which should return whether it passed it on to func (if it didn't, this stops waiting for func and raises it)."""
     if stack_kbs < min_stack_size_kbs:
         raise CoconutException("--stack-size must be at least " + str(min_stack_size_kbs) + " KB")
+    if kwargs is None:
+        kwargs = {}
     old_stack_size = threading.stack_size(stack_kbs * kilobyte)
     out = []
-    thread = threading.Thread(target=lambda *args, **kwargs: out.append(func(*args, **kwargs)), args=args, kwargs=kwargs)
+    # (rather than joining the thread, this waits for it to say it's done, since on Python 3.9 to 3.12 a
+    #  KeyboardInterrupt that interrupts joining a thread marks it as finished even though it's still running)
+    done = threading.Event()
+
+    def run_func():
+        try:
+            out.append((True, func(*args, **kwargs)))
+        except BaseException as err:
+            out.append((False, err))
+        finally:
+            done.set()
+    thread = threading.Thread(target=run_func)
+    # (so that the thread doesn't keep the process running if we stop waiting for it below)
+    thread.daemon = True
     thread.start()
-    thread.join()
+    try:
+        wait_for_event(done)
+    except KeyboardInterrupt:
+        if on_interrupt is None or not on_interrupt():
+            raise
+        wait_for_event(done)
     logger.log("Stack size used:", old_stack_size, "->", stack_kbs * kilobyte)
     internal_assert(len(out) == 1, "invalid threading results", out)
-    return out[0]
+    returned, result = out[0]
+    if not returned:
+        raise result
+    return result
 
 
 def stdin_is_tty():
@@ -761,22 +891,48 @@ class Prompt(object):
 
     # default values
     session = None
-    style = None
+    _style = None
+    style_set = False
+    history = None
     runner = None
     lexer = None
     suggester = True if prompt_use_suggester else None
 
     def __init__(self, setup_now=False):
-        """Set up the prompt."""
-        if prompt_toolkit is not None:
-            self.set_style(os.getenv(style_env_var, default_style))
-            self.set_history_file(prompt_histfile)
-            if setup_now:
-                self.setup()
+        """Set up the prompt (which only loads prompt_toolkit once it's used, unless setup_now)."""
+        if setup_now:
+            self.setup()
+
+    @property
+    def style(self):
+        """The pygments style to highlight input with, or None for no highlighting.
+
+        Unless a style has been set, getting it loads prompt_toolkit and the default style, so that code that wraps
+        input (e.g. editors' interpreter integrations) sees the style that input will use."""
+        if not self.style_set:
+            self.load()
+        return self._style
+
+    @style.setter
+    def style(self, style):
+        self._style = style
+
+    def load(self):
+        """Load prompt_toolkit and set the default style and history file (unless they've been set already)."""
+        if load_prompt_toolkit():
+            if not self.style_set:
+                self.set_style(os.getenv(style_env_var, default_style))
+            if self.history is None:
+                self.set_history_file(prompt_histfile)
+        elif not self.style_set:
+            self.style = None
+        return prompt_toolkit is not None
 
     def setup(self):
         """Actually initialize the underlying Prompt.
         We do this lazily since it's expensive."""
+        if not self.load():
+            return
         if self.lexer is None:
             self.lexer = PygmentsLexer(CoconutLexer)
         if self.suggester is True:
@@ -784,14 +940,16 @@ class Prompt(object):
 
     def set_style(self, style):
         """Set pygments syntax highlighting style."""
+        self.style_set = True
         if style == "none":
             self.style = None
-        elif prompt_toolkit is None:
+        elif not load_prompt_toolkit():
             raise CoconutException("syntax highlighting requires prompt_toolkit (run 'pip install -U prompt_toolkit' to fix)")
         elif style == "list":
             logger.print("Coconut Styles: none, " + ", ".join(pygments.styles.get_all_styles()))
             sys.exit(0)
-        elif style in pygments.styles.get_all_styles():
+        # (checking pygments' own styles first, since get_all_styles looks through every installed package for plugins)
+        elif style in getattr(pygments.styles, "STYLE_MAP", ()) or style in pygments.styles.get_all_styles():
             self.style = style
         else:
             raise CoconutException("unrecognized pygments style", style, extra="use '--style list' to show all valid styles")
@@ -819,30 +977,53 @@ class Prompt(object):
             msg = more_prompt
         else:
             msg = main_prompt
-        # only use prompt_toolkit if we're actually reading from a terminal
-        if self.style is not None and stdin_is_tty():
+        if self.uses_prompt_toolkit():
             internal_assert(prompt_toolkit is not None, "without prompt_toolkit cannot highlight style", self.style)
             try:
                 return self.prompt(msg)
             except EOFError:
                 raise  # issubclass(EOFError, Exception), so we have to do this
             except (Exception, AssertionError):
-                logger.print_exc()
-                logger.show_sig("Syntax highlighting failed; switching to --style none.")
-                self.style = None
+                self.stop_using_prompt_toolkit()
         return input(msg)
 
-    def prompt(self, msg):
-        """Get input using prompt_toolkit."""
-        self.setup()
+    def uses_prompt_toolkit(self):
+        """Whether input uses prompt_toolkit (which it only does when actually reading from a terminal)."""
+        return stdin_is_tty() and self.load() and self.style is not None
+
+    def stop_using_prompt_toolkit(self, err=None):
+        """Report the error (the current one, or err) that prompting for input with prompt_toolkit ran into, and
+        switch to --style none."""
+        logger.print_exc(err)
+        logger.show_sig("Syntax highlighting failed; switching to --style none.")
+        self.style = None
+
+    def prepare(self):
+        """Do everything input will do before it prompts for input (load prompt_toolkit, set up the prompt, and create its
+        session), so that the first prompt can come up right away once other things have been started (see
+        Command.start_running). Any error is left for input to report (when it runs into it again)."""
+        try:
+            if self.uses_prompt_toolkit():
+                self.setup()
+                self.get_prompt_func()
+        except (Exception, AssertionError):
+            logger.log_exc()
+
+    def get_prompt_func(self):
+        """Get prompt_toolkit's function for prompting for input (creating its session, if it hasn't been yet)."""
         try:
             # prompt_toolkit v2
             if self.session is None:
                 self.session = prompt_toolkit.PromptSession(history=self.history)
-            prompt = self.session.prompt
+            return self.session.prompt
         except AttributeError:
             # prompt_toolkit v1
-            prompt = partial(prompt_toolkit.prompt, history=self.history)
+            return partial(prompt_toolkit.prompt, history=self.history)
+
+    def prompt(self, msg):
+        """Get input using prompt_toolkit."""
+        self.setup()
+        prompt = self.get_prompt_func()
         return prompt(
             msg,
             multiline=self.multiline,
@@ -871,19 +1052,38 @@ class Runner(object):
         #  defined in it can be pickled (e.g. for process_map) and found by name like normal
         self.main_module = types.ModuleType(py_str("__main__"))
         self.main_module.__dict__.update(self.build_vars(path, init=True))
-        self.vars = self.main_module.__dict__
         self.stored = [] if store else None
-        if comp is not None:
+        # running the header in our vars is slow, so it's put off until they're needed (see run_header),
+        #  which they aren't for just running a file (as coconut-run does), since files have their own headers
+        self.header_comp = comp
+        self.file_vars = {}
+        if comp is not None and self.stored is not None:
             self.store(comp.getheader("package:0"))
-            self.run(comp.getheader("code"), use_eval=False, store=False)
+
+    @property
+    def vars(self):
+        """The variables code is run in, with the header run in them."""
+        self.run_header()
+        return self.main_module.__dict__
+
+    def run_header(self):
+        """Run the header in our vars, if it hasn't been run yet."""
+        if self.header_comp is not None:
+            comp, self.header_comp = self.header_comp, None
+            self.run(comp.getheader("code"), use_eval=False, store=False, cache_name=interpreter_header_cache_name)
             self.fix_pickle()
-            self.vars[interpreter_compiler_var] = comp
+            # (comp may be a stand-in that only creates the compiler once it's needed)
+            self.main_module.__dict__[interpreter_compiler_var] = getattr(comp, "compiler", comp)
+            # the variables of files that were run before the header take precedence over it
+            self.main_module.__dict__.update(self.file_vars)
+            self.file_vars = {}
 
     @staticmethod
     def build_vars(path=None, init=False):
         """Build initial vars."""
         init_vars = {
-            "__name__": "__main__",
+            # (a str, as in run_file, so that things defined in it can be pickled on Python 2)
+            "__name__": py_str("__main__"),
             "__package__": None,
             "reload": reload,
             "__file__": None if path is None else fixpath(path)
@@ -917,8 +1117,9 @@ class Runner(object):
     def fix_pickle(self):
         """Fix pickling of Coconut header objects."""
         __coconut__ = import_coconut_header()
+        header_vars = set(dir(__coconut__))
         for var in self.vars:
-            if not var.startswith("__") and var in dir(__coconut__) and var not in must_use_specific_target_builtins:
+            if not var.startswith("__") and var in header_vars and var not in must_use_specific_target_builtins:
                 cur_val = self.vars[var]
                 static_val = getattr(__coconut__, var)
                 if getattr(cur_val, "__doc__", None) == getattr(static_val, "__doc__", None):
@@ -953,14 +1154,17 @@ class Runner(object):
             update_vars = self.vars
         global_vars.update(update_vars)
 
-    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None):
+    def run(self, code, use_eval=False, path=None, all_errors_exit=False, store=True, filename=None, on_error=None, ignore_compile_warnings=False, cache_name=None):
         """Execute Python code.
 
         If filename is given, the code is run under that filename (instead of <string>),
         such that tracebacks show its lines. If on_error is given, it's called after
-        any error that doesn't exit."""
+        any error that doesn't exit. If ignore_compile_warnings, the warnings Python's
+        compiler gives for the code are ignored (for code Coconut already gave them for).
+        If cache_name is given (and neither filename nor use_eval is), the code's bytecode
+        is cached under that name (see coconut.util.compile_string_cached)."""
         if use_eval is None:
-            run_func = partial(interpret, filename=filename)
+            run_func = partial(interpret, filename=filename, ignore_warnings=ignore_compile_warnings)
         elif use_eval:
             run_func = eval
         else:
@@ -969,10 +1173,16 @@ class Runner(object):
         start_time = get_clock_time()
         result = None
         with self.handling_errors(all_errors_exit, on_error):
-            if filename is None or use_eval is None:
+            if use_eval is None:
                 run_code = code
+            elif filename is None:
+                with ignoring_compile_warnings(ignore_compile_warnings):
+                    if cache_name is not None and not use_eval:
+                        run_code = compile_string_cached(code, cache_name)
+                    else:
+                        run_code = compile(code, "<string>", "eval" if use_eval else "exec")
             else:
-                run_code = compile_with_filename(code, filename, "eval" if use_eval else "exec")
+                run_code = compile_with_filename(code, filename, "eval" if use_eval else "exec", ignore_compile_warnings)
             if path is None:
                 with self.using_main_module():
                     result = run_func(run_code, self.vars)
@@ -998,7 +1208,10 @@ class Runner(object):
         logger.log("Running " + repr(path) + "...")
         with self.handling_errors(all_errors_exit):
             module_vars = run_file(path)
-            self.vars.update(module_vars)
+            if self.header_comp is None:
+                self.vars.update(module_vars)
+            else:
+                self.file_vars.update(module_vars)
             self.store("from " + splitname(path)[1] + " import *")
 
     def was_run_code(self, get_all=True):
@@ -1011,9 +1224,144 @@ class Runner(object):
             return self.stored[-1]
 
 
+class HeldOutput(object):
+    """Stands in for sys.stdout or sys.stderr (stream) while thread runs, holding on to what thread writes to it (in
+    written, which the stand-ins for both streams share, to keep their order) instead of writing it (see
+    BackgroundCall), and passing everything else on to stream."""
+    __slots__ = ("stream", "thread", "written")
+
+    def __init__(self, stream, thread, written):
+        self.stream = stream
+        self.thread = thread
+        self.written = written
+
+    def write(self, text):
+        if threading.current_thread() is self.thread:
+            self.written.append((self.stream, text))
+            return len(text)
+        return self.stream.write(text)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def flush(self):
+        if threading.current_thread() is not self.thread:
+            self.stream.flush()
+
+    def __getattr__(self, attr):
+        # (not self.stream, which would call this again if stream weren't set)
+        return getattr(object.__getattribute__(self, "stream"), attr)
+
+
+class BackgroundCall(object):
+    """Calls func() in a thread of its own (see start) while the thread that started it goes on with other things (e.g.
+    bringing up the interpreter's prompt; see Command.start_running), and then (see join and get_result) gives what it
+    returned or raises what it raised, as if that thread had called it itself. What it writes to sys.stdout or sys.stderr
+    is held back until join, so that it doesn't show up in the middle of what that thread shows. The thread is a daemon
+    thread, so that exiting doesn't wait for it."""
+    __slots__ = ("thread", "finished", "result", "exc_info", "held_output", "stand_ins")
+
+    def __init__(self, func):
+        self.finished = threading.Event()
+        self.result = self.exc_info = None
+        self.thread = threading.Thread(target=self.call, args=(func,))
+        self.thread.daemon = True
+        self.held_output = []
+        self.stand_ins = []
+
+    def start(self):
+        """Start calling func() in the background (raising RuntimeError if a thread can't be started)."""
+        for name in ("stdout", "stderr"):
+            stream = getattr(sys, name)
+            if stream is not None:
+                stand_in = HeldOutput(stream, self.thread, self.held_output)
+                self.stand_ins.append((name, stand_in))
+                setattr(sys, name, stand_in)
+        try:
+            self.thread.start()
+        except BaseException:
+            self.release_output()
+            raise
+
+    def call(self, func):
+        """Call func(), keeping what it returns or raises."""
+        try:
+            self.result = func()
+        except BaseException:
+            self.exc_info = sys.exc_info()
+        finally:
+            self.finished.set()
+
+    def in_thread(self):
+        """Whether this is being called from func (in the thread that calls it)."""
+        return threading.current_thread() is self.thread
+
+    def is_finished(self):
+        """Whether func has returned or raised (without waiting for it)."""
+        return self.finished.is_set()
+
+    def result_if_finished(self):
+        """What func returned, if it has returned, or else None (without waiting for it)."""
+        if self.finished.is_set() and self.exc_info is None:
+            return self.result
+        return None
+
+    def join(self):
+        """Wait for func to return or raise (letting KeyboardInterrupts through, after which it keeps going in the
+        background), then write out what it wrote."""
+        # (waiting for it to say it's done rather than joining the thread; see run_with_stack_size)
+        wait_for_event(self.finished)
+        self.release_output()
+
+    def get_result(self):
+        """After join, return what func returned or raise what it raised."""
+        if self.exc_info is not None:
+            # (raising it from here adds this frame to the traceback it was raised with in the thread)
+            raise self.exc_info[1]
+        return self.result
+
+    def release_output(self):
+        """Put back sys.stdout and sys.stderr (unless something else has replaced them since) and write out what func
+        wrote to them."""
+        for name, stand_in in self.stand_ins:
+            if getattr(sys, name) is stand_in:
+                setattr(sys, name, stand_in.stream)
+        self.stand_ins = []
+        # (taking each piece out as it's written, so that none is written twice if this is interrupted and called again)
+        while self.held_output:
+            stream, text = self.held_output.pop(0)
+            stream.write(text)
+            stream.flush()
+
+
+class RunnerVarNames(object):
+    """The names of the variables of the Runner that get_runner() returns, looked up each time they're iterated over
+    (or none, while it returns None)."""
+    __slots__ = ("get_runner",)
+
+    def __init__(self, get_runner):
+        self.get_runner = get_runner
+
+    def __iter__(self):
+        runner = self.get_runner()
+        return iter(() if runner is None else runner.vars)
+
+
+class PendingRunner(object):
+    """Stands in for a Runner that's being set up in the background (see Command.start_running) for the prompt, which
+    only needs the names of its variables, to complete input (see Prompt.get_completer). They're looked up each time
+    they're needed, so that they're completed as soon as the Runner is ready, even in the middle of the first input."""
+    __slots__ = ("vars",)
+
+    def __init__(self, get_runner):
+        self.vars = RunnerVarNames(get_runner)
+
+
 def highten_process():
     """Set the current process to high priority."""
-    if high_proc_prio and psutil is not None:
+    psutil = get_psutil() if high_proc_prio else None
+    if psutil is not None:
         try:
             p = psutil.Process()
             if WINDOWS:

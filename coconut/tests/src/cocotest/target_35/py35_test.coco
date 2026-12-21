@@ -95,5 +95,102 @@ def py35_test() -> bool:
         ) == 0
     loop.run_until_complete(atest())
 
+    # addpattern with async generator functions, which only match their arguments once they're first advanced
+    async match def agen_pats35(0):
+        yield "zero"
+    async addpattern def agen_pats35(int() as n):
+        for x in range(n):
+            yield x
+    async def agen_pats35_test():
+        got = []
+        async for x in agen_pats35(0):
+            got.append(x)
+        async for x in agen_pats35(3):
+            got.append(x)
+        assert got == ["zero", 0, 1, 2]
+        try:
+            async for x in agen_pats35("3"):
+                got.append(x)
+        except MatchError:
+            pass
+        else:
+            assert False
+        return True
+    assert loop.run_until_complete(agen_pats35_test())
+
+    # case defs can be async functions and async generators, as functions and as methods, with their keywords in any
+    #  order, and their type signatures mean what they would on async defs (what awaiting them gives, or the whole async generator)
+    async case def adouble:
+        type(x: int) -> int
+        type(x: str) -> str
+        case(int() as x) = x * 2
+        case(str() as s) = s + s
+    case async def aplus:
+        type(x: int, y: int = ...) -> int
+        case(x, y=1) = await adouble(x) + y
+    async yield case def acount:
+        type(n: int) -> typing.AsyncIterator[int]
+        case(0):
+            yield -1
+        case(int() as n):
+            for i in range(n):
+                yield await adouble(i)
+    yield case async def acount_:
+        type(n: int) -> typing.AsyncIterator[int]
+        case(n):
+            async for x in acount(n):
+                yield x
+    class acase_methods:
+        async case def get:
+            type(self, x: int) -> int
+            case(self, x) = await aplus(x)
+        case yield async def items:
+            type(self, n: int) -> typing.AsyncIterator[int]
+            case(self, n):
+                async for x in acount_(n):
+                    yield x
+        @staticmethod
+        case async def sget:
+            type(x: str) -> str
+            case(x) = await adouble(x)
+        @classmethod
+        async case yield def citems:
+            type(cls, n: int) -> typing.AsyncIterator[str]
+            case(cls, n):
+                for i in range(n):
+                    yield cls.__name__ + str(i)
+    async def acase_test():
+        doubled: int = await adouble(3)
+        doubled_str: str = await adouble("a")
+        plussed: int = await aplus(3) + await aplus(3, 2)
+        assert (doubled, doubled_str, plussed) == (6, "aa", 15)
+        counted: typing.List[int] = []
+        async for i in acount(3):
+            counted.append(i)
+        async for i in acount_(0):
+            counted.append(i)
+        assert counted == [0, 2, 4, -1]
+        got: int = await acase_methods().get(2)
+        sgot: str = await acase_methods.sget("b")
+        assert (got, sgot) == (5, "bb")
+        items: typing.List[int] = []
+        async for i in acase_methods().items(2):
+            items.append(i)
+        assert items == [0, 2]
+        citems: typing.List[str] = []
+        async for s in acase_methods.citems(2):
+            citems.append(s)
+        assert citems == ["acase_methods0", "acase_methods1"]
+        not_an_int: typing.Any = "3"
+        try:
+            async for _ in acount(not_an_int):
+                pass
+        except MatchError:
+            pass
+        else:
+            assert False
+        return True
+    assert loop.run_until_complete(acase_test())
+
     loop.close()
     return True

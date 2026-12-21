@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Authors: Evan Hubinger, Claude, Adam Forest, Sam (esvanha)
+Authors: Evan Hubinger, Claude, Adam Forest (ad4mf06), Sam (esvanha), nae3x, Anton (anki-code)
 License: Apache 2.0
 Description: Defines the Coconut grammar.
 """
@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from coconut.root import _coconut_partial as partial
 from coconut._pyparsing import (
     USE_LINE_BY_LINE,
+    Empty,
     Forward,
     Group,
     Literal,
@@ -46,6 +47,7 @@ from coconut._pyparsing import (
     originalTextFor,
     nestedExpr,
     FollowedBy,
+    NoMatch,
     restOfLine,
 )
 
@@ -54,6 +56,7 @@ from coconut.util import (
     get_clock_time,
     keydefaultdict,
     assert_remove_prefix,
+    lazy_regex,
 )
 from coconut.exceptions import (
     CoconutInternalException,
@@ -64,19 +67,21 @@ from coconut.terminal import (
     internal_assert,
 )
 from coconut.constants import (
+    default_whitespace_chars,
     non_syntactic_newline,
     openindent,
     closeindent,
     strwrapper,
     unwrapper,
     lnwrapper,
+    funcwrapper,
     keyword_vars,
     pure_mutating_methods,
     const_vars,
     reserved_vars,
-    none_coalesce_var,
     func_var,
     untcoable_funcs,
+    tco_unneeded_funcs,
     early_passthrough_wrapper,
     new_operators,
     wildcard,
@@ -84,10 +89,15 @@ from coconut.constants import (
     reserved_prefix,
     custom_op_var,
     update_op_funcs,
+    reserved_compiler_symbols,
+    reserved_command_symbols,
 )
 from coconut.compiler.util import (
     combine,
+    has_assignment_expr,
+    has_none_aware_temp_var,
     attach,
+    add_list_spacing,
     fixto,
     addspace,
     condense,
@@ -96,17 +106,15 @@ from coconut.compiler.util import (
     interleaved_tokenlist,
     itemlist,
     longest,
-    exprlist,
     disable_inside,
     disable_outside,
-    final,
     split_trailing_indent,
     split_leading_indent,
     collapse_indents,
     base_keyword,
-    match_in,
     disallow_keywords,
     regex_item,
+    LastIndentedBlock,
     stores_loc_item,
     invalid_syntax,
     skip_to_in_line,
@@ -115,8 +123,7 @@ from coconut.compiler.util import (
     any_char,
     any_len_perm,
     any_len_perm_at_least_one,
-    boundary,
-    compile_regex,
+    lazy_compile_regex,
     always_match,
     caseless_literal,
     using_fast_grammar_methods,
@@ -124,6 +131,18 @@ from coconut.compiler.util import (
     any_of,
     StartOfStrGrammar,
     tuple_str_of,
+    alternatives,
+    alternative,
+    whole_pattern,
+    strip_enclosing_parens,
+    split_at_top_level,
+)
+from coconut.compiler.parse_errors import (
+    misplaced_match_expr_else,
+    match_expr_else_message,
+    case_block_missing_def,
+    strip_line,
+    line_bounds,
 )
 
 
@@ -137,19 +156,87 @@ Literal = memoize()(Literal)
 Optional = memoize()(Optional)
 
 
-def attrgetter_atom_split(tokens):
-    """Split attrgetter_atom_tokens into (attr_or_method_name, method_args_or_none_if_attr)."""
-    if len(tokens) == 1:  # .attr
-        return tokens[0], None
-    elif len(tokens) >= 2 and tokens[1] == "(":  # .method(...
-        if len(tokens) == 2:  # .method()
-            return tokens[0], ""
-        elif len(tokens) == 3:  # .method(args)
-            return tokens[0], tokens[2]
+def implicit_partial_split(tokens):
+    """Split the tokens of an attribute access, method call, and/or indexing implicit partial (e.g. .a[0].b(x)) into
+    its steps, in the order they're applied to its argument, each one of:
+        - ("attr", name) for .name,
+        - ("call", name, args) for .name(args) (where args is "" if there aren't any), and
+        - ("index", op, args) for [args] or $[args] (where op is "[" or "$[")."""
+    steps = []
+    for tok in tokens:
+        if isinstance(tok, str):  # .name
+            steps.append(("attr", tok))
+        elif tok[0] == "(":  # the (args) of a call of the name before it
+            internal_assert(steps and steps[-1][0] == "attr" and len(tok) <= 2, "invalid implicit partial method call tokens", tokens)
+            steps[-1] = ("call", steps[-1][1], tok[1] if len(tok) == 2 else "")
+        elif tok[0] in ("[", "$[") and len(tok) == 2:  # [args] or $[args]
+            op, args = tok
+            steps.append(("index", op, args))
         else:
-            raise CoconutInternalException("invalid methodcaller literal tokens", tokens)
-    else:
-        raise CoconutInternalException("invalid attrgetter literal tokens", tokens)
+            raise CoconutInternalException("invalid implicit partial tokens", tokens)
+    internal_assert(steps, "invalid implicit partial tokens", tokens)
+    return steps
+
+
+def implicit_partial_pieces(steps):
+    """Group the steps of an implicit partial (see implicit_partial_split) into the simple implicit partials that it's
+    the forward composition of, each one of:
+        - ("attrgetter", name, args) for attributes and then maybe a method call (e.g. .a.b or .a.b(x)), where name
+          is a dotted name and args is None if nothing is called, and
+        - ("itemgetter", attr, ops_and_args) for maybe attributes and then indexes (e.g. .a.b[0][1] or .$[0]), where
+          attr is a dotted name or None and ops_and_args is a list of (op, args).
+    An implicit partial that's just one piece is one that needs no composition (see implicit_partial_runtime)."""
+    pieces = []
+    attrs = []
+    for step in steps:
+        if step[0] == "attr":
+            attrs.append(step[1])
+        elif step[0] == "call":
+            pieces.append(("attrgetter", ".".join(attrs + [step[1]]), step[2]))
+            attrs = []
+        elif step[0] == "index":
+            # (an index right after another index goes in the same piece)
+            if not attrs and pieces and pieces[-1][0] == "itemgetter":
+                pieces[-1][2].append(step[1:])
+            else:
+                pieces.append(("itemgetter", ".".join(attrs) if attrs else None, [step[1:]]))
+                attrs = []
+        else:
+            raise CoconutInternalException("invalid implicit partial step", step)
+    if attrs:
+        pieces.append(("attrgetter", ".".join(attrs), None))
+    return pieces
+
+
+def implicit_partial_apply(obj, steps):
+    """Get the code that applies the steps of an implicit partial (see implicit_partial_split) to the object that
+    the code obj evaluates to."""
+    out = obj
+    for step in steps:
+        if step[0] == "attr":
+            out += "." + step[1]
+        elif step[0] == "call":
+            out += "." + step[1] + "(" + step[2] + ")"
+        elif step[1] == "[":
+            out += "[" + step[2] + "]"
+        elif step[1] == "$[":
+            out = "_coconut_iter_getitem(" + out + ", (" + step[2] + "))"
+        else:
+            raise CoconutInternalException("invalid implicit partial step", step)
+    return out
+
+
+def implicit_partial_display(steps):
+    """Get how to show an implicit partial with the given steps (see implicit_partial_split) in messages."""
+    out = ""
+    for step in steps:
+        if step[0] == "attr":
+            out += "." + step[1]
+        elif step[0] == "call":
+            out += "." + step[1] + ("(...)" if step[2] else "()")
+        else:
+            out += step[1] + "...]"
+    return out if out.startswith(".") else "." + out
 
 
 def infix_error(tokens):
@@ -188,6 +275,16 @@ def pipe_info(op):
     return direction, stars, none_aware
 
 
+def arg_span_regex(arg_regex, name=None):
+    """Get a span_regex for a CoconutDeferredSyntaxError about the argument in an argument list matching arg_regex,
+    or, if name is given, the argument written as arg_regex followed by name (or None if name isn't a plain name)."""
+    if name is not None:
+        if not isinstance(name, str) or not plain_name_regex.match(name):
+            return None
+        arg_regex += r"[ \t\f]*" + re.escape(name)
+    return r"[(,][ \t\f]*(" + arg_regex + r")(?![\w.])"
+
+
 def split_args_list(tokens, loc):
     """Splits function definition arguments.
 
@@ -201,6 +298,7 @@ def split_args_list(tokens, loc):
     dubstar_arg = None
     pos = 0
     saw_slash = False
+    slash_span_regex = arg_span_regex("/")
     for arg in tokens:
         # only the first two components matter; if there's a third it's a typedef
         arg = arg[:2]
@@ -209,16 +307,26 @@ def split_args_list(tokens, loc):
             if arg[0] == "*":
                 # star sep (pos = 2)
                 if pos >= 2:
-                    raise CoconutDeferredSyntaxError("star separator at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "star separator at invalid position in function definition",
+                        loc,
+                        # (the separator, which is after a star argument or another separator)
+                        r"\*.*?[(,][ \t\f]*(\*)(?=[ \t\f]*[,)])",
+                    )
                 pos = 2
             elif arg[0] == "/":
                 # slash sep (pos = 0, or pos = 1 after positional-only arguments with defaults)
                 if pos > 1:
-                    raise CoconutDeferredSyntaxError("slash separator at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError("slash separator at invalid position in function definition", loc, slash_span_regex)
                 if saw_slash:
-                    raise CoconutDeferredSyntaxError("only one slash separator allowed in function definition", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "only one slash separator allowed in function definition",
+                        loc,
+                        # (the second separator)
+                        r"[(,][ \t\f]*/[ \t\f]*,.*?[(,][ \t\f]*(/)(?=[ \t\f]*[,)])",
+                    )
                 if not req_args and not default_args:
-                    raise CoconutDeferredSyntaxError("slash separator must come after arguments to mark as positional-only", loc)
+                    raise CoconutDeferredSyntaxError("slash separator must come after arguments to mark as positional-only", loc, slash_span_regex)
                 saw_slash = True
                 pos_only_args = req_args + default_args
                 req_args = []
@@ -231,7 +339,11 @@ def split_args_list(tokens, loc):
                 elif pos == 2:
                     kwd_only_args.append((arg[0], None))
                 else:
-                    raise CoconutDeferredSyntaxError("non-default arguments must come first or after star argument/separator", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "non-default arguments must come first or after star argument/separator",
+                        loc,
+                        arg_span_regex("", arg[0]),
+                    )
 
         else:
             internal_assert(arg[1] is not None, "invalid arg[1] in split_args_list", arg)
@@ -239,13 +351,17 @@ def split_args_list(tokens, loc):
             if arg[0] == "*":
                 # star arg (pos = 2)
                 if pos >= 2:
-                    raise CoconutDeferredSyntaxError("star argument at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError("star argument at invalid position in function definition", loc, arg_span_regex(r"\*", arg[1]))
                 pos = 2
                 star_arg = arg[1]
             elif arg[0] == "**":
                 # dub star arg (pos = 3)
                 if pos == 3:
-                    raise CoconutDeferredSyntaxError("double star argument at invalid position in function definition", loc)
+                    raise CoconutDeferredSyntaxError(
+                        "double star argument at invalid position in function definition",
+                        loc,
+                        arg_span_regex(r"\*\*", arg[1]),
+                    )
                 pos = 3
                 dubstar_arg = arg[1]
             else:
@@ -286,7 +402,7 @@ def add_bracks_handle(tokens):
     return "[" + item + "]"
 
 
-collapse_non_syntactic_newlines_regex = re.compile(re.escape(non_syntactic_newline) + r"[ \t]*")
+collapse_non_syntactic_newlines_regex = lazy_regex(re.escape(non_syntactic_newline) + r"[ \t]*")
 
 
 def collapse_non_syntactic_newlines_handle(tokens):
@@ -294,7 +410,8 @@ def collapse_non_syntactic_newlines_handle(tokens):
 
     Raw text (e.g. xonsh shell commands) is passed through verbatim, so any line continuations in it,
     which are represented by non_syntactic_newline, need to be collapsed, otherwise they'd be expanded
-    back out into (indented) separate lines without their original backslashes."""
+    back out into (indented) separate lines without their original backslashes.
+    (Based on anki-code's fix in #905.)"""
     item, = tokens
     return collapse_non_syntactic_newlines_regex.sub(" ", item)
 
@@ -324,60 +441,144 @@ def comp_pipe_handle(loc, tokens):
     if direction == "backwards":
         funcs.reverse()
         info_per_func.reverse()
-    func = funcs.pop(0)
-    func_infos = zip(funcs, info_per_func)
+    merged = merge_update_sections([(funcs[0], None)] + list(zip(funcs[1:], info_per_func)))
+    (func, _), func_infos = merged[0], merged[1:]
+    if not func_infos:
+        return func
     return "_coconut_base_compose(" + func + ", " + ", ".join(
         "(%s, %s, %s)" % (f, stars, none_aware) for f, (stars, none_aware) in func_infos
     ) + ")"
 
 
-def none_coalesce_handle(loc, tokens):
-    """Process the None-coalescing operator."""
-    if len(tokens) == 1:
-        return tokens[0]
-    elif tokens[0] == "None":
-        return none_coalesce_handle(loc, tokens[1:])
-    elif match_in(Grammar.just_non_none_atom, tokens[0]):
-        return tokens[0]
-    elif tokens[0].isalnum():
-        return "({b} if {a} is None else {a})".format(
-            a=tokens[0],
-            b=none_coalesce_handle(loc, tokens[1:]),
-        )
-    else:
-        else_expr = none_coalesce_handle(loc, tokens[1:])
-        # := changes meaning inside lambdas, so we must disallow it when wrapping
-        #  user expressions in lambdas (and naive string analysis is safe here)
-        if ":=" in else_expr:
-            raise CoconutDeferredSyntaxError("illegal assignment expression with None-coalescing operator", loc)
-        return "(lambda {x}: {b} if {x} is None else {x})({a})".format(
-            x=none_coalesce_var,
-            a=tokens[0],
-            b=else_expr,
-        )
+class NoneCoalesceResult(str):
+    """The compiled code of an (unparenthesized) None-coalescing expression, marked as such so that
+    the operators around it can warn that Python 3.16 (and Coconut v4) give ?? a lower precedence."""
+
+    def __new__(cls, code, loc):
+        self = super(NoneCoalesceResult, cls).__new__(cls, code)
+        self.loc = loc
+        return self
 
 
-none_coalesce_handle.ignore_one_token = True
+class ImplicitPartialResult(str):
+    """The compiled code of an attribute access or indexing implicit partial (e.g. .x or .[0]), marked as such
+    (along with how to show it in messages) so that comparisons with one (e.g. .x == 1) can be caught."""
+
+    def __new__(cls, code, display=None):
+        self = super(ImplicitPartialResult, cls).__new__(cls, code)
+        self.display = display
+        return self
 
 
-def attrgetter_atom_handle(loc, tokens):
-    """Process attrgetter literals."""
-    name, args = attrgetter_atom_split(tokens)
+lambda_keyword_regex = lazy_regex(r"\blambda\b")
+
+
+# the built-ins whose partials (e.g. map$(.+1)) compile to _coconut_builtin_partial, which is _coconut_partial at
+#  runtime but which type checkers give types that check the function against the iterables each call gives (where
+#  their own support for functools.partial doesn't work for overloaded functions like map given overloaded or generic
+#  functions like str or (.+1), with which pyright made e.g. map$(.+1)([1]) an error)
+builtin_partial_funcs = (
+    "map",
+    "filter",
+    "starmap",
+    "scan",
+)
+
+
+def partial_func_for(args, func=None):
+    """Get the name of the partial function for partially applying the given compiled function to the given compiled
+    arguments.
+
+    Type checkers check functools.partial's arguments against the function's parameters, which gives the parameters
+    of a lambda in them the function's type variables before anything has solved them (making e.g. x + 1 in
+    map$(x => x + 1) an error), so a partial with a lambda in its arguments uses _coconut_lambda_partial, which is
+    _coconut_partial at runtime but whose arguments type checkers don't check against the function's parameters."""
+    if lambda_keyword_regex.search(args):
+        return "_coconut_lambda_partial"
+    if func in builtin_partial_funcs:
+        return "_coconut_builtin_partial"
+    return "_coconut_partial"
+
+
+# the compiled operator functions whose left operator sections (e.g. (1+.)) compile to _coconut_left_section, which is
+#  _coconut_partial at runtime but which type checkers give the types the operators give (as for right operator
+#  sections), where they'd otherwise check them as partials (which pyright types well but mypy doesn't, and whose
+#  __call__ could match TypeGuard overloads, e.g. making xs |> filter$(0 < .) a filter of Any in pyright)
+left_section_ops = (
+    "_coconut.operator.add",
+    "_coconut_minus",
+    "_coconut.operator.mul",
+    "_coconut.operator.mod",
+    "_coconut.operator.truediv",
+    "_coconut.operator.floordiv",
+    "_coconut.operator.pow",
+    "_coconut.operator.and_",
+    "_coconut.operator.or_",
+    "_coconut.operator.xor",
+    "_coconut.operator.lshift",
+    "_coconut.operator.rshift",
+    "_coconut.operator.lt",
+    "_coconut.operator.le",
+    "_coconut.operator.gt",
+    "_coconut.operator.ge",
+    "_coconut.operator.eq",
+    "_coconut.operator.ne",
+)
+
+
+# the compiled operator functions that are exactly their infix operators, so that piping into one of their sections,
+#  as in 3 |> (.**2), can compile to the operator itself, as in ((3) ** (2)), which is faster and which type checkers
+#  type better than the operator function (e.g. operator.pow and operator.lt return Any in typeshed) (not 'and', 'or',
+#  or '??', which would short-circuit their second operand, '@', which isn't syntax on all targets, or 'is' and
+#  'is not', whose operator functions are already typed well and which Python warns about with literals)
+infix_ops_for_funcs = {
+    "_coconut.operator.add": "+",
+    "_coconut_minus": "-",
+    "_coconut.operator.mul": "*",
+    "_coconut.operator.mod": "%",
+    "_coconut.operator.truediv": "/",
+    "_coconut.operator.floordiv": "//",
+    "_coconut.operator.pow": "**",
+    "_coconut.operator.and_": "&",
+    "_coconut.operator.or_": "|",
+    "_coconut.operator.xor": "^",
+    "_coconut.operator.lshift": "<<",
+    "_coconut.operator.rshift": ">>",
+    "_coconut.operator.lt": "<",
+    "_coconut.operator.le": "<=",
+    "_coconut.operator.gt": ">",
+    "_coconut.operator.ge": ">=",
+    "_coconut.operator.eq": "==",
+    "_coconut.operator.ne": "!=",
+    "_coconut_in": "in",
+    "_coconut_not_in": "not in",
+}
+
+
+def left_section_func_for(op, arg):
+    """Get the name of the partial function for the left operator section of the given compiled operator function
+    and argument (e.g. _coconut.operator.add and 1 for (1+.))."""
+    partial_func = partial_func_for(arg)
+    if partial_func == "_coconut_partial" and op in left_section_ops:
+        return "_coconut_left_section"
+    return partial_func
+
+
+def attrgetter_runtime_funcs(name, args):
+    """Get the code for the attrgetter and/or methodcaller that, applied in order, implement the given attributes
+    and then maybe method call (where args is None if nothing is called) at runtime."""
     if args is None:
-        return '_coconut.operator.attrgetter("' + name + '")'
+        return ['_coconut.operator.attrgetter("' + name + '")']
     elif "." in name:
         attr, method = name.rsplit(".", 1)
-        return '_coconut_forward_compose(_coconut.operator.attrgetter("{attr}"), {methodcaller})'.format(
-            attr=attr,
-            methodcaller=attrgetter_atom_handle(loc, [method, "(", args]),
-        )
+        return attrgetter_runtime_funcs(attr, None) + attrgetter_runtime_funcs(method, args)
     elif args == "":
-        return '_coconut.operator.methodcaller("' + name + '")'
+        return ['_coconut.operator.methodcaller("' + name + '")']
     else:
-        return '_coconut.operator.methodcaller("' + name + '", ' + args + ")"
+        return ['_coconut.operator.methodcaller("' + name + '", ' + args + ")"]
 
 
-plain_name_regex = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+plain_name_regex = lazy_regex(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def lazy_list_handle(loc, tokens):
@@ -404,9 +605,16 @@ def make_lazy_list(loc, tokens, eager_names=False):
             ) for tok in tokens
         )
         # := changes meaning inside lambdas, so we must disallow it when wrapping
-        #  user expressions in lambdas (and naive string analysis is safe here)
-        if ":=" in lambda_exprs:
+        #  user expressions in lambdas
+        if has_assignment_expr(lambda_exprs):
             raise CoconutDeferredSyntaxError("illegal assignment expression in lazy list or chain expression", loc)
+        # the None-aware operators' temporary variables are fine inside the lambdas, but not in a comprehension's iterable
+        if has_none_aware_temp_var(lambda_exprs):
+            return "_coconut_reiterable(_coconut.map(lambda {func_var}: {func_var}(), ({lambdas}{tuple_comma})))".format(
+                func_var=func_var,
+                lambdas=lambda_exprs,
+                tuple_comma="," if len(tokens) == 1 else "",
+            )
         return "_coconut_reiterable({func_var}() for {func_var} in ({lambdas}{tuple_comma}))".format(
             func_var=func_var,
             lambdas=lambda_exprs,
@@ -460,6 +668,26 @@ def lambdef_handle(tokens):
         return "lambda " + tokens[0] + ":"
     else:
         raise CoconutInternalException("invalid lambda tokens", tokens)
+
+
+# whether the body of an implicit lambda (=> <body>) uses its parameter, _
+#  (naive string analysis is safe here since strings have been replaced with markers)
+implicit_lambda_param_regex = lazy_compile_regex(r"(?<![\w.])_(?!\w)")
+
+
+def implicit_lambdef_handle(tokens):
+    """Process implicit lambdas (=> <body>), which are (_=None) => <body>.
+
+    MyPy only gives a lambda's parameters types from where it's used when the lambda's parameters are of the same kinds as
+    what's expected there (e.g. a required positional parameter for map), so the lambda is passed to _coconut_implicit_lambda,
+    which returns it at runtime but whose stub gives it type (...) -> <body type> (such that it can be called with or
+    without an argument); if the body uses _, though, type checkers instead see a lambda that takes exactly one argument,
+    which they give a type from where it's used (e.g. making xs |> map$(=> _ + 1) |> list a list of what _ + 1 gives)."""
+    body, = tokens
+    runtime = "_coconut_implicit_lambda(lambda _=None: " + body + ")"
+    if implicit_lambda_param_regex.search(body):
+        return "((lambda _: " + body + ") if TYPE_CHECKING else " + runtime + ")"
+    return runtime
 
 
 def typedef_callable_handle(loc, tokens):
@@ -556,14 +784,14 @@ def subscriptgroup_handle(tokens):
         return "_coconut.slice(" + ", ".join(args) + ")"
 
 
-def itemgetter_handle(tokens):
-    """Process implicit itemgetter partials."""
-    if len(tokens) == 1:
-        attr = None
-        ops_and_args, = tokens
-    else:
-        attr, ops_and_args = tokens
-    if attr is None and len(ops_and_args) == 1:
+def itemgetter_runtime(attr, ops_and_args, composed=False):
+    """Get the code for the object that implements an implicit itemgetter partial at runtime, where composed is
+    whether it's one of the pieces of a longer implicit partial (see implicit_partial_runtime)."""
+    # (as a piece of a longer implicit partial, even a single index is Coconut's own indexing object, whose stub is a
+    #  function of anything, since the stubs of the others are overloaded for calling them directly, so a composition
+    #  of one would get the type of its first overload, which only takes tuples, and that's the type that type checkers
+    #  go by when there's no TYPE_CHECKING lambda, and that MyPy, which checks both branches, unions the lambda's type with)
+    if attr is None and len(ops_and_args) == 1 and not composed:
         (op, args), = ops_and_args
         if op == "[":
             return "_coconut.operator.itemgetter((" + args + "))"
@@ -576,6 +804,25 @@ def itemgetter_handle(tokens):
             attr=repr(attr),
             is_iter_and_items=", ".join("({is_iter}, ({item}))".format(is_iter=op == "$[", item=args) for op, args in ops_and_args),
         )
+
+
+def implicit_partial_runtime(pieces):
+    """Get the code for the object that implements an implicit partial made of the given pieces (see
+    implicit_partial_pieces) at runtime: operator.attrgetter, operator.methodcaller, operator.itemgetter, or one of
+    Coconut's own indexing objects if there's only one piece, or else the forward composition of the pieces' attrgetters,
+    methodcallers, and indexing objects, in order (all of which, unlike a lambda, can be pickled, and show what they do
+    in their repr)."""
+    funcs = []
+    for piece in pieces:
+        if piece[0] == "attrgetter":
+            funcs.extend(attrgetter_runtime_funcs(piece[1], piece[2]))
+        elif piece[0] == "itemgetter":
+            funcs.append(itemgetter_runtime(piece[1], piece[2], composed=len(pieces) > 1))
+        else:
+            raise CoconutInternalException("invalid implicit partial piece", piece)
+    if len(funcs) == 1:
+        return funcs[0]
+    return "_coconut_forward_compose(" + ", ".join(funcs) + ")"
 
 
 def class_suite_handle(tokens):
@@ -602,7 +849,10 @@ def compose_expr_handle(tokens):
     if len(tokens) == 1:
         return tokens[0]
     internal_assert(len(tokens) >= 1, "invalid function composition tokens", tokens)
-    return "_coconut_forward_compose(" + ", ".join(reversed(tokens)) + ")"
+    funcs = [func for func, _ in merge_update_sections([(func, (0, False)) for func in reversed(tokens)])]
+    if len(funcs) == 1:
+        return funcs[0]
+    return "_coconut_forward_compose(" + ", ".join(funcs) + ")"
 
 
 compose_expr_handle.ignore_one_token = True
@@ -611,10 +861,10 @@ compose_expr_handle.ignore_one_token = True
 def tco_return_handle(tokens):
     """Process tail-call-optimizable return statements."""
     internal_assert(len(tokens) >= 1, "invalid tail-call-optimizable return statement tokens", tokens)
-    if len(tokens) == 1:
-        return "return _coconut_tail_call(" + tokens[0] + ")"
-    else:
-        return "return _coconut_tail_call(" + tokens[0] + ", " + ", ".join(tokens[1:]) + ")"
+    return "return _coconut_tail_call_of(" + tokens[0] + ")(" + ", ".join(tokens[1:]) + ")"
+
+
+ln_number_regex = lazy_compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
 
 
 def join_match_funcdef(tokens):
@@ -629,6 +879,12 @@ def join_match_funcdef(tokens):
     # after_docstring and body are their own self-contained suites, but we
     # expect them to both be one suite, so we have to join them together
     after_docstring, dedent = split_trailing_indent(after_docstring)
+    if docstring is not None:
+        # after_docstring has the def's line number, so the body has to go back to the docstring's
+        #  (otherwise lines in the body without their own line numbers would get the def's next line's)
+        docstring_lns = [int(ln) for ln in ln_number_regex.findall(docstring)]
+        if docstring_lns:
+            after_docstring += "\n" + lnwrapper + str(max(docstring_lns)) + unwrapper
     indent, body = split_leading_indent(body)
     indentation = collapse_indents(dedent + indent)
     return (
@@ -652,7 +908,7 @@ def partial_op_item_handle(tokens):
     tok_grp, = tokens
     if "left partial" in tok_grp:
         _, arg, _, op, _ = tok_grp
-        return "_coconut_partial(" + op + ", " + arg + ")"
+        return left_section_func_for(op, arg) + "(" + op + ", " + arg + ")"
     elif "right partial" in tok_grp:
         _, op, _, arg, _ = tok_grp
         return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
@@ -683,13 +939,62 @@ def update_section_handle(tokens):
     return "_coconut_updater(" + update_section_item(tokens) + ")"
 
 
+def is_parenthesized(code):
+    """Determine whether the given compiled code is a single parenthesized expression, as in (a, b) but not (a) + (b)."""
+    return code.startswith("(") and split_at_top_level(code, "", start=1, stop_at=")")[1] == len(code) - 1
+
+
+def updater_items(code):
+    """Get the code of each (path, op, value) tuple of the given compiled function, if it's exactly an update section or
+    update sections merged into one (as compiled by update_section_handle and merge_update_sections), in any number of
+    parentheses, and otherwise None (since Coconut code can't refer to _coconut_updater, only those compile to it)."""
+    code = strip_enclosing_parens(code)
+    func_start = "_coconut_updater("
+    if not code.startswith(func_start):
+        return None
+    args = code[len(func_start):]
+    # (the call has to be all of the code, as opposed to e.g. _coconut_updater(...)(x), so the parenthesis that
+    #  opens its arguments has to be the one that the code ends by closing)
+    items, end = split_at_top_level(args, ",", stop_at=")")
+    if end != len(args) - 1:
+        return None
+    items = [item.strip() for item in items]
+    if not all(is_parenthesized(item) for item in items):
+        return None
+    return items
+
+
+def merge_update_sections(funcs_and_infos):
+    """Merge each run of update sections that are composed one after another into a single update section, such that,
+    as with consecutive update sections in pipes (see Compiler.pipe_handle), (.x = 1) ..> (.y = 2) makes one copy.
+
+    Takes and returns a list of (compiled function, info) pairs, with the functions in the order they're applied,
+    where info is how a function is applied to the result of the function before it (as (stars, none_aware), as in
+    comp_pipe_handle). Since an update section's value is evaluated when it's created, and _coconut_updater applies its
+    updates in order, getting the same result as applying them one at a time, an update section only merges into the one
+    before it when it's applied to its result without stars or None-awareness (which, for the first update section of a
+    run, can be anything, as it is what the merged update section is applied with)."""
+    merged = []
+    for func, info in funcs_and_infos:
+        items = updater_items(func)
+        if items is not None and merged and merged[-1][2] is not None and info == (0, False):
+            _, prev_info, prev_items = merged[-1]
+            merged[-1] = (None, prev_info, prev_items + items)
+        else:
+            merged.append((func, info, items))
+    return [
+        (func if func is not None else "_coconut_updater(" + ", ".join(items) + ")", info)
+        for func, info, items in merged
+    ]
+
+
 def partial_arr_concat_handle(tokens):
     """Handle array concatenation operator function implicit partials."""
     tok_grp, = tokens
     if "left arr concat partial" in tok_grp:
         arg, op = tok_grp
         internal_assert(op.lstrip(";") == "", "invalid arr concat op", op)
-        return "_coconut_partial(_coconut_arr_concat_op, " + str(len(op)) + ", " + arg + ")"
+        return partial_func_for(arg) + "(_coconut_arr_concat_op, " + str(len(op)) + ", " + arg + ")"
     elif "right arr concat partial" in tok_grp:
         op, arg = tok_grp
         internal_assert(op.lstrip(";") == "", "invalid arr concat op", op)
@@ -763,6 +1068,33 @@ def typedef_op_item_handle(loc, tokens):
     return proto
 
 
+case_def_case_regex = lazy_regex(r"case[ \t]*\(")
+
+
+def match_stmt_equals_case_handle(original, loc, tokens):
+    """Raise the error for a case written as a match expression's, as in 'case <pattern> = <result>', in a match
+    statement (or, for a match statement that would be the match expression at the end of an assignment function but
+    for an 'else' lined up with its 'match', the error for that 'else', and for a 'case def' case, as in 'case(0) = 1',
+    in a 'case <name>:' block, the error for the 'def' missing after its 'case')."""
+    line_start, line_end = line_bounds(original, loc)
+    if case_def_case_regex.match(strip_line(original[line_start:line_end])):
+        missing_def = case_block_missing_def(original, loc)
+        if missing_def is not None:
+            msg, def_loc, suggestion = missing_def
+            # (pointing at the 'case' that the 'def' goes after)
+            raise CoconutDeferredSyntaxError(msg, def_loc - len("case"), r"case\b", suggestion)
+    else_loc = misplaced_match_expr_else(original, loc)
+    if else_loc is not None:
+        raise CoconutDeferredSyntaxError(match_expr_else_message, else_loc, r"else\b")
+    raise CoconutDeferredSyntaxError(
+        "'case <pattern> = <result>' is only for match expressions, where the match's value is used (as in"
+        + " 'x = match ...:', 'return match ...:', or 'def f(...) = match ...:', or at the end of an assignment"
+        + " function); the cases of a match statement are written 'case <pattern>:', followed by statements",
+        loc,
+        "=",
+    )
+
+
 # end: HANDLERS
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN GRAMMAR:
@@ -792,7 +1124,7 @@ class Grammar(object):
         rbrack = Literal("]")
         lbrace = Literal("{")
         rbrace = Literal("}")
-        lbanana = disambiguate_literal("(|", ["(|)", "(|>", "(|*", "(|?"])
+        lbanana = disambiguate_literal("(|", ["(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?"])
         rbanana = Literal("|)")
         lparen = ~lbanana + Literal("(")
         rparen = Literal(")")
@@ -932,6 +1264,9 @@ class Grammar(object):
         base_name_regex += r"(?![0-9])\w+\b(?![{" + strwrapper + r"])"
         base_name = regex_item(base_name_regex)
 
+        # the name that a custom operator's function is stored under (which operator_proc replaces the operator with)
+        custom_op_name = regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+\b")
+
         refname = Forward()
         expr_setname = Forward()
         final_setname = Forward()
@@ -973,14 +1308,28 @@ class Grammar(object):
         bin_num = combine(caseless_literal("0b") + Optional(underscore.suppress()) + binint)
         oct_num = combine(caseless_literal("0o") + Optional(underscore.suppress()) + octint)
         hex_num = combine(caseless_literal("0x") + Optional(underscore.suppress()) + hexint)
-        non_decimal_num = any_of(
+        # (these all start with a 0, which is checked first, since they're tried first wherever a number could be)
+        non_decimal_num = FollowedBy(Literal("0")) + any_of(
             hex_num,
             bin_num,
             oct_num,
             use_adaptive=False,
         )
-        number = (
-            non_decimal_num
+        # (Python 3 doesn't allow integers like 0777, though it allows floats like 0777.5, 0777e1, and 0777j)
+        leading_zero_int = invalid_syntax(
+            regex_item(r"0[0_]*[1-9][0-9_]*(?![0-9_.eEjJi\u23e8])"),
+            "leading zeros aren't allowed in integers (use the '0o' prefix for an octal number, as in '0o17')",
+        )
+        # fast path for the most common kind of number, a decimal integer that nothing after it could continue (or make
+        #  an invalid one, like 0777), which parses to the same tokens as maybe_imag_num but without the dozens of parses
+        #  it takes to get there (the empty match after it is tried right where it ends, without skipping whitespace,
+        #  as maybe_imag_num's checks for what could continue it are, so that parsing gets exactly as far as before)
+        simple_decimal_int = regex_item(r"(?:0+|[1-9][0-9]*)(?![\w.\u23e8])") + Empty().leaveWhitespace()
+        # (every number starts with a digit or a dot, which is checked first, since numbers are tried before names)
+        number = FollowedBy(regex_item(r"[0-9.]")) + (
+            simple_decimal_int
+            | non_decimal_num
+            | leading_zero_int
             # must come last
             | maybe_imag_num
         )
@@ -1042,8 +1391,9 @@ class Grammar(object):
         nonbf_string = string | u_string | d_string
         nonb_string = nonbf_string | f_string | t_string | df_string | dt_string
         any_string = nonb_string | b_string
-        moduledoc = any_string + newline
-        docstring = condense(moduledoc)
+        # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports)
+        moduledoc = nonbf_string + newline
+        docstring = condense(any_string + newline)
 
         pipe_augassign = any_of(
             combine(pipe + equals),
@@ -1107,6 +1457,12 @@ class Grammar(object):
             | keyword("is")
         )
 
+        # whether an operator can come next, which it can't if what's next always ends an expression (a closing bracket,
+        #  a comma, a semicolon, a colon other than in ::, the end of the line, a comment, or an = other than in ==),
+        #  since none of the operators start with any of those (checked before trying all the operators of a kind
+        #  after every operand, which most of the time is at the end of the expression)
+        op_may_follow = FollowedBy(regex_item(r"[^)\]},;:\n#=]|==|::"))
+
         atom_item = Forward()
         const_atom = Forward()
         expr = Forward()
@@ -1168,10 +1524,20 @@ class Grammar(object):
             yield_from
             | yield_classic
         )
+        # yield from as a whole statement, which can compile to multiple statements without hoisting them
+        yield_from_stmt = Forward()
+        yield_from_stmt_ref = keyword("yield").suppress() + keyword("from").suppress() + test
+        yield_stmt = (
+            # yield_from_stmt must come first
+            yield_from_stmt
+            | yield_classic
+        )
         normal_dict_comp_ref = test + colon.suppress() + test + comp_for
         match_dict_comp_ref = test + colon.suppress() + test + match_comp_for
         # PEP 798 dict unpacking in dict comprehensions
-        unpack_dict_comp_ref = dubstar.suppress() + expr + comp_for
+        unpack_comp_item = Forward()
+        unpack_comp_item_ref = expr
+        unpack_dict_comp_ref = dubstar.suppress() + unpack_comp_item + (comp_for | match_comp_for)
         dict_comp = lbrace.suppress() + (
             normal_dict_comp
             | match_dict_comp
@@ -1242,7 +1608,7 @@ class Grammar(object):
             | fixto(keyword("and"), "_coconut_bool_and")
             | fixto(keyword("or"), "_coconut_bool_or")
             | fixto(dubquestion, "_coconut_none_coalesce")
-            | fixto(unsafe_dubcolon, "_coconut.itertools.chain")
+            | fixto(unsafe_dubcolon, "_coconut_chain_op")
             | fixto(dollar, "_coconut_partial")
             | fixto(keyword("assert"), "_coconut_assert")
             | fixto(keyword("raise"), "_coconut_raise")
@@ -1259,10 +1625,20 @@ class Grammar(object):
             | fixto(keyword("is"), "_coconut.operator.is_")
             | fixto(keyword("in"), "_coconut_in")
         )
-        partialable_op = ~keyword("if") + (base_op_item | infix_op)
+        # (every operator starts with one of these, so trying them all fails without getting past where they start
+        #  wherever this doesn't match, which, since the left operand of every parenthesized expression is tried as
+        #  that of a left operator section, is most places this is tried)
+        partialable_op_start = regex_item(
+            r"[!$%&*+,\-./:<=>?@^`|~\xab\xac\xbb\xd7\xf7\u207b\u2191\u21a4\u21a6\u2218\u2229\u222a\u2260\u2264\u2265\u2286\u2287\u228a\u228b]"
+            r"|(?:and|assert|if|in|is|not|or|raise)\b"
+        )
+        partialable_op = FollowedBy(partialable_op_start) + ~keyword("if") + (base_op_item | infix_op)
         partial_op_item_tokens = (
             # (the stored locations are used to check that the operand doesn't bind less tightly than the operator)
-            labeled_group(dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
+            # ('.$[' always starts an iterator indexing implicit partial, never a right partial of '$' given a list: otherwise
+            #  (.$[0]) would be both, and which one it was compiled as would depend on the order any_of tries its alternatives
+            #  in, which changes with what's been parsed before; it's also what lets one start a left partial, as in (.$[0] ..> .))
+            labeled_group(~(dot + dollar + lbrack) + dot.suppress() + stores_loc_item + partialable_op + stores_loc_item + test_no_infix + stores_loc_item, "right partial")
             | labeled_group(stores_loc_item + test_no_infix + stores_loc_item + partialable_op + stores_loc_item + dot.suppress(), "left partial")
         )
         partial_op_item = Forward()
@@ -1273,6 +1649,16 @@ class Grammar(object):
             # must stay in exactly this order
             partial_op_item
             | update_section
+            | typedef_op_item
+            | base_op_item
+        )
+        # (the same, but for an operator function that's the only argument to a function call, e.g. map$(.hp -= 1),
+        #  where update sections are compiled such that type checkers can give them their argument's type from the call)
+        update_section_arg = Forward()
+        call_op_item = (
+            # must stay in exactly this order
+            partial_op_item
+            | update_section_arg
             | typedef_op_item
             | base_op_item
         )
@@ -1292,13 +1678,16 @@ class Grammar(object):
         typedef_ref = setname + colon.suppress() + typedef_test + arg_comma
         # *args: *Ts (PEP 646) and **kwargs: **TD (PEP 692)
         star_unpack_typedef_ref = star.suppress() + typedef_test
-        varargs_typedef_ref = setname + colon.suppress() + (star_unpack_typedef | typedef_test) + arg_comma
+        # (these include the star, so that the star can go on the same line as the name when type comments are used)
+        varargs_typedef_ref = star + setname + colon.suppress() + (star_unpack_typedef | typedef_test) + arg_comma
         unpack_typedef_ref = dubstar.suppress() + typedef_test
-        kwargs_typedef_ref = setname + colon.suppress() + (unpack_typedef | typedef_test) + arg_comma
+        kwargs_typedef_ref = dubstar + setname + colon.suppress() + (unpack_typedef | typedef_test) + arg_comma
         default = condense(equals + test)
         # defaults for parameters (as opposed to keyword arguments in calls), which --pure checks
         param_default = Forward()
         param_default_ref = default
+        lambda_param_default = Forward()
+        lambda_param_default_ref = param_default
         unsafe_typedef_default_ref = setname + colon.suppress() + typedef_test + Optional(param_default)
         typedef_default_ref = unsafe_typedef_default_ref + arg_comma
         tfpdef = condense(setname + arg_comma) | typedef
@@ -1320,6 +1709,7 @@ class Grammar(object):
 
         match = Forward()
         many_match = Forward()
+        matches_pattern = Forward()
 
         args_list = (
             ~just_op
@@ -1328,8 +1718,10 @@ class Grammar(object):
                     condense(
                         # everything here must end with arg_comma
                         tfpdef_default
-                        | star + (condense(setname + arg_comma) | varargs_typedef)
-                        | dubstar + (condense(setname + arg_comma) | kwargs_typedef)
+                        | star + condense(setname + arg_comma)
+                        | varargs_typedef
+                        | dubstar + condense(setname + arg_comma)
+                        | kwargs_typedef
                         | star_sep_arg
                         | slash_sep_arg
                     )
@@ -1343,7 +1735,7 @@ class Grammar(object):
                 ZeroOrMore(
                     condense(
                         # everything here must end with setarg_comma
-                        expr_setname + Optional(param_default) + setarg_comma
+                        expr_setname + Optional(lambda_param_default) + setarg_comma
                         | (star | dubstar) + expr_setname + setarg_comma
                         | star_sep_setarg
                         | slash_sep_setarg
@@ -1352,10 +1744,13 @@ class Grammar(object):
             )
         )
         match_arg_default = Group(
-            const_atom("const")
+            # (constants are evaluated directly, but only when they're the whole default, as opposed to
+            #  e.g. the 1 in x=1 + 2)
+            const_atom("const") + FollowedBy(comma | rparen)
             | test("expr")
         )
-        match_args_list = Group(Optional(
+        # (all of the parameters of a pattern-matching function are matched together, as one whole pattern)
+        match_args_list = whole_pattern(Group(Optional(
             tokenlist(
                 Group(
                     (star | dubstar) + match
@@ -1365,7 +1760,7 @@ class Grammar(object):
                 ),
                 comma,
             )
-        ))
+        )))
 
         call_item = (
             unsafe_name + default
@@ -1381,7 +1776,7 @@ class Grammar(object):
             rparen.suppress()
             | tokenlist(Group(call_item), comma) + rparen.suppress()
             | Group(attach(comprehension_expr, add_parens_handle)) + rparen.suppress()
-            | Group(op_item) + rparen.suppress()
+            | Group(call_op_item) + rparen.suppress()
         )
         function_call = Forward()
         questionmark_call_tokens = Group(
@@ -1394,8 +1789,16 @@ class Grammar(object):
                 comma,
             )
         )
+        # (processed like function call arguments, so that e.g. name= shorthands work)
+        methodcaller_call_args = Forward()
+        methodcaller_call_args_ref = (
+            Group(attach(comprehension_expr, add_parens_handle)) + FollowedBy(rparen)
+            | tokenlist(Group(call_item), comma)
+        )
         methodcaller_args = (
-            itemlist(condense(call_item), comma)
+            # (arguments have to go up to the closing parenthesis that always comes next, since otherwise the start of a
+            #  left partial or update section, as in .m(1 + .) or .m(.x = 1), would be taken for all of the arguments)
+            methodcaller_call_args + FollowedBy(rparen)
             | op_item
         )
 
@@ -1460,15 +1863,17 @@ class Grammar(object):
 
         list_expr = Forward()
         list_expr_ref = testlist_star_namedexpr_tokens
+        set_star_expr = Forward()
+        set_star_expr_ref = testlist_star_namedexpr_tokens
         array_literal_item = (
             attach(comprehension_expr, add_bracks_handle)
             | namedexpr_test + ~comma
             | list_expr
         )
-        # require at least one multisemicolon for array_literal to match
+        # require at least one multisemicolon for array_literal to match (with at most one item between separators)
         array_literal_contents = (
-            ZeroOrMore(array_literal_item)
-            + OneOrMore(multisemicolon + ZeroOrMore(array_literal_item))
+            Optional(array_literal_item)
+            + OneOrMore(multisemicolon + Optional(array_literal_item))
         )
         array_literal = attach(
             lbrack.suppress() + array_literal_contents + rbrack.suppress(),
@@ -1483,7 +1888,10 @@ class Grammar(object):
         )
 
         string_atom = Forward()
-        string_atom_ref = OneOrMore(nonb_string) | OneOrMore(b_string)
+        # (every string starts with a string prefix or the string itself (or one of the invalid unicode quotation marks
+        #  that string_item checks for), which is checked first, since strings are tried before names)
+        string_start = FollowedBy(regex_item(r"[rRuUfFtTdDbB" + strwrapper + r"\u201c\u201d\u2018\u2019]"))
+        string_atom_ref = string_start + (OneOrMore(nonb_string) | OneOrMore(b_string))
         fixed_len_string_tokens = OneOrMore(nonbf_string) | OneOrMore(b_string)
         f_string_atom = Forward()
         f_string_atom_ref = ZeroOrMore(nonbf_string) + (f_string | df_string) + ZeroOrMore(nonb_string)
@@ -1493,18 +1901,28 @@ class Grammar(object):
 
         set_literal = Forward()
         set_letter_literal = Forward()
+        dict_letter_literal = Forward()
         set_s = caseless_literal("s")
         set_f = caseless_literal("f")
         set_m = caseless_literal("m")
-        set_letter = set_s | set_f | set_m
+        # fs{} is an explicit frozenset, since f{k: v} is a frozendict
+        set_fs = fixto(caseless_literal("fs") | caseless_literal("sf"), "fs")
+        # (fs must come before s and f)
+        set_letter = set_fs | set_s | set_f | set_m
+        dict_d = caseless_literal("d")
+        dict_fd = fixto(caseless_literal("fd") | caseless_literal("df"), "fd")
+        # (fd must come before d and f)
+        dict_letter = dict_fd | dict_d | set_f
         setmaker = Group(
             (new_namedexpr_test + FollowedBy(rbrace))("test")
             | (new_namedexpr_testlist_has_comma + FollowedBy(rbrace))("list")
             | (comprehension_expr + FollowedBy(rbrace))("comp")
-            | (testlist_star_namedexpr + FollowedBy(rbrace))("testlist_star_expr")
+            | (set_star_expr + FollowedBy(rbrace))("testlist_star_expr")
         )
         set_literal_ref = lbrace.suppress() + setmaker + rbrace.suppress()
         set_letter_literal_ref = combine(set_letter + lbrace.suppress()) + Optional(setmaker) + rbrace.suppress()
+        # (the letter has to come right before the {, since otherwise it's implicit function application)
+        dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
         lazy_items = Optional(tokenlist(test, comma))
         lazy_list = attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
@@ -1517,16 +1935,47 @@ class Grammar(object):
             | typedef_ellipsis
             | ellipsis
         )
+        # the letters of string prefixes and of set and dict literals that a name can start with, as far into the name as
+        #  trying every kind of known_atom gets: r, u, f, t, d, b, s, or m (in either case, and including the long s,
+        #  which CaselessLiteral matches as an s), fs or sf, or any order of d and r and of one of b, f, or t with them
+        #  (as in dfr"..." or rb"...")
+        literal_prefix_regex = (
+            r"[uUmM]"
+            + r"|[sS\u017f][fF]?"
+            + r"|[fF](?:[sS\u017f]|[dD][rR]?|[rR][dD]?)?"
+            + r"|[tTbB](?:[dD][rR]?|[rR][dD]?)?"
+            + r"|[dD](?:[rR][bBfFtT]?|[bBfFtT][rR]?)?"
+            + r"|[rR](?:[dD][bBfFtT]?|[bBfFtT][dD]?)?"
+        )
+        quote_or_lbrace = r"[" + strwrapper + r"\u201c\u201d\u2018\u2019{]"
+        # what a known_atom can start with: a number, an ellipsis, a string (or the invalid unicode quotation marks that
+        #  string_item checks for), a bracket, a constant, or the letters above followed by a string or a brace (which is
+        #  checked first since otherwise every other name, before getting to refname, would have to go through every
+        #  kind of known_atom)
+        known_atom_start = regex_item(
+            r"[0-9.\u2026\[{" + strwrapper + r"\u201c\u201d\u2018\u2019]"
+            + r"|\(\|"
+            + r"|(?:" + "|".join(const_vars) + r")\b"
+            + r"|(?:" + literal_prefix_regex + r")" + quote_or_lbrace
+        )
         # for known_atom, type should be known at compile time
         known_atom = (
-            const_atom
-            | string_atom
-            | list_item
-            | dict_literal
-            | dict_comp
-            | set_literal
-            | set_letter_literal
-            | lazy_list
+            FollowedBy(known_atom_start) + (
+                const_atom
+                | string_atom
+                | list_item
+                | dict_literal
+                | dict_comp
+                | set_literal
+                # set_letter_literal must come before dict_letter_literal, since f{} is still a frozenset
+                | set_letter_literal
+                | dict_letter_literal
+                | lazy_list
+            )
+            # a name that starts with the letters of a string prefix or of a set or dict literal fails exactly where
+            #  trying every kind of known_atom would have: right after those letters (without skipping whitespace,
+            #  as inside the combine of each kind), where no string or brace is
+            | regex_item(literal_prefix_regex) + NoMatch().leaveWhitespace()
         )
         atom = (
             # known_atom must come before name to properly parse string prefixes
@@ -1535,9 +1984,29 @@ class Grammar(object):
             | paren_atom
             | passthrough_atom
         )
+        # (<op>).__name__ for a custom operator <op>, which is the name of the operator's function as a string;
+        #  it's only an atom of an expression, where it's read, not of what's assigned to or deleted, where
+        #  it's the attribute of the function, like any other
+        custom_op_name_str = Forward()
+        custom_op_name_str_ref = (
+            lparen.suppress()
+            + custom_op_name
+            + rparen.suppress()
+            + dot.suppress()
+            + regex_item(r"__name__\b").suppress()
+        )
+        expr_atom = (
+            # (checked first since this is tried at every operand)
+            FollowedBy(regex_item(r"\(")) + custom_op_name_str
+            | atom
+        )
 
         typedef_trailer = Forward()
         typedef_or_expr = Forward()
+
+        # what comes after the operator of a left operator section, as in (x |> .): the operand before
+        #  such an operator ends there, even where it otherwise couldn't end right before that operator
+        section_end = dot + rparen
 
         simple_trailer = any_of(
             condense(dot + unsafe_name),
@@ -1547,7 +2016,7 @@ class Grammar(object):
         call_trailer = (
             function_call
             | invalid_syntax(dollar + questionmark, "'?' must come before '$' in None-coalescing partial application")
-            | Group(dollar + ~lparen + ~lbrack)  # keep $ for item_handle
+            | Group(dollar + ~lparen + ~lbrack + ~section_end)  # keep $ for item_handle
         )
         known_trailer = typedef_trailer | (
             Group(condense(dollar + lbrack) + subscriptgroup + rbrack.suppress())  # $[
@@ -1565,44 +2034,53 @@ class Grammar(object):
         no_call_trailer = simple_trailer | partial_trailer | known_trailer
 
         no_partial_complex_trailer = call_trailer | known_trailer
-        no_partial_trailer = simple_trailer | no_partial_complex_trailer
+        # (every trailer starts with one of these, which is checked first, since trailers are tried after every atom)
+        trailer_start = FollowedBy(regex_item(r"[.\[($?]"))
+        no_partial_trailer = trailer_start + (simple_trailer | no_partial_complex_trailer)
 
         complex_trailer = no_partial_complex_trailer | partial_trailer
-        trailer = simple_trailer | complex_trailer
+        trailer = trailer_start + (simple_trailer | complex_trailer)
 
-        attrgetter_atom_tokens = dot.suppress() + unsafe_dotted_name + Optional(
-            lparen + Optional(methodcaller_args) + rparen.suppress()
+        # an attribute access, method call, and/or indexing implicit partial is a '.' and then any chain of attributes
+        #  (.name), method calls (.name(args)), indexes ([...]), and iterator indexes ($[...]), which are applied to its
+        #  argument in order, as in .a[0].b(x); its tokens are a name for each attribute or method, a group of '(' and
+        #  any arguments for each call (of the name before it), and a group of '[' or '$[' and the indices for each
+        #  index (see implicit_partial_split)
+        #  (only a name can be called, so that what's called is always a method of something in the chain: after a
+        #  call or an index, as in .m(x)(y) or .[0](x), a call would look like a call of the implicit partial itself)
+        #  (there's only this one rule for all of them, rather than one for each kind, so that there's only ever one way
+        #  to parse one, whatever order any_of tries its alternatives in)
+        implicit_partial_name = unsafe_name + Optional(Group(lparen + Optional(methodcaller_args) + rparen.suppress()))
+        implicit_partial_index = Group(
+            condense(Optional(dollar) + lbrack)
+            + subscriptgrouplist
+            + rbrack.suppress()
         )
-        attrgetter_atom = attach(attrgetter_atom_tokens, attrgetter_atom_handle)
-
-        itemgetter_atom_tokens = (
+        implicit_partial_chain_tokens = (
             dot.suppress()
-            + Optional(unsafe_dotted_name)
-            + Group(OneOrMore(Group(
-                condense(Optional(dollar) + lbrack)
-                + subscriptgrouplist
-                + rbrack.suppress()
-            )))
+            + (implicit_partial_name | implicit_partial_index)
+            + ZeroOrMore((dot.suppress() + implicit_partial_name) | implicit_partial_index)
         )
-        itemgetter_atom = attach(itemgetter_atom_tokens, itemgetter_handle)
+        implicit_partial_chain = Forward()
+
+        # (in pipes, these are applied directly, like unparenthesized ones; see pipe_handle)
+        paren_implicit_partial_chain_tokens = lparen.suppress() + implicit_partial_chain_tokens + rparen.suppress()
 
         implicit_partial_atom = (
-            # itemgetter must come before attrgetter
-            itemgetter_atom
-            | attrgetter_atom
+            implicit_partial_chain
             | fixto(dot + lbrack + rbrack, "_coconut.operator.getitem")
             | fixto(dot + dollar + lbrack + rbrack, "_coconut_iter_getitem")
         )
 
         trailer_atom = Forward()
-        trailer_atom_ref = atom + ZeroOrMore(trailer)
+        trailer_atom_ref = expr_atom + ZeroOrMore(trailer)
         atom_item <<= (
             trailer_atom
             | implicit_partial_atom
         )
 
         no_partial_trailer_atom = Forward()
-        no_partial_trailer_atom_ref = atom + ZeroOrMore(no_partial_trailer)
+        no_partial_trailer_atom_ref = expr_atom + ZeroOrMore(no_partial_trailer)
         partial_atom_tokens = no_partial_trailer_atom + partial_trailer_tokens
 
         # must be kept in sync with expr_assignlist block below
@@ -1709,17 +2187,24 @@ class Grammar(object):
 
         await_expr = Forward()
         await_expr_ref = keyword("await").suppress() + atom_item
-        await_item = await_expr | atom_item
+        await_item = (
+            # (await, or the colon that can come before it, is checked first since this is tried at every operand)
+            FollowedBy(regex_item(r":|await\b")) + await_expr
+            | atom_item
+        )
 
         factor = Forward()
         unary = neg_minus | plus | tilde
 
         # (like Python, the right side of ** can itself use **, as in a**b**c)
+        # (power and factor just join their tokens, after checking them for implicit partials like .x)
         power = Forward()
-        power <<= condense(exp_dubstar + ZeroOrMore(unary) + await_item + Optional(power))
+        power_ref = exp_dubstar + ZeroOrMore(unary) + await_item + Optional(power)
         power_in_impl_call = Forward()
 
-        impl_call_arg = condense((
+        # (every argument starts with a word character, a backslash, or a dot, checked first since an argument is tried
+        #  after every operand that could be a function, and almost never there)
+        impl_call_arg = FollowedBy(regex_item(r"[\w\\.]")) + condense((
             disallow_keywords(reserved_vars) + dotted_refname
             | number
             | keyword_atom
@@ -1737,7 +2222,7 @@ class Grammar(object):
             impl_call_item + OneOrMore(impl_call_arg)
         )
 
-        factor <<= condense(
+        factor_ref = (
             ZeroOrMore(unary) + (
                 impl_call
                 | await_item + Optional(power)
@@ -1755,7 +2240,7 @@ class Grammar(object):
         shift = any_of(lshift, rshift)
 
         term = Forward()
-        term_ref = tokenlist(factor, mulop, allow_trailing=False, suppress=False)
+        term_ref = tokenlist(factor, op_may_follow + mulop, allow_trailing=False, suppress=False)
 
         # we condense all of these down, since Python handles the precedence, not Coconut
         # arith_expr = exprlist(term, addop)
@@ -1766,23 +2251,27 @@ class Grammar(object):
             shift,
             amp,
         )
-        and_expr = exprlist(term, term_op)
+        # (and_expr, xor_expr, and bar_expr just join their tokens, after checking them for implicit partials like .x)
+        and_expr = Forward()
+        and_expr_ref = tokenlist(term, op_may_follow + term_op, suppress=False, allow_trailing=False)
 
         protocol_intersect_expr = Forward()
         protocol_intersect_expr_ref = tokenlist(and_expr, amp_colon, allow_trailing=False)
 
-        xor_expr = exprlist(protocol_intersect_expr, caret)
+        xor_expr = Forward()
+        xor_expr_ref = tokenlist(protocol_intersect_expr, caret, suppress=False, allow_trailing=False)
 
-        or_expr = typedef_or_expr | exprlist(xor_expr, bar)
+        bar_expr = Forward()
+        bar_expr_ref = tokenlist(xor_expr, bar, suppress=False, allow_trailing=False)
+        or_expr = typedef_or_expr | bar_expr
 
         chain_expr = attach(tokenlist(or_expr, dubcolon, allow_trailing=False), chain_handle)
 
-        compose_expr = attach(
-            tokenlist(
-                chain_expr,
-                dotdot + Optional(invalid_syntax(lambdef, "lambdas only allowed after composition pipe operators '..>' and '<..', not '..' (replace '..' with '<..' to fix)")),
-                allow_trailing=False,
-            ), compose_expr_handle,
+        compose_expr = Forward()
+        compose_expr_ref = tokenlist(
+            chain_expr,
+            dotdot + Optional(invalid_syntax(lambdef, "lambdas only allowed after composition pipe operators '..>' and '<..', not '..' (replace '..' with '<..' to fix)")),
+            allow_trailing=False,
         )
 
         infix_op <<= backtick.suppress() + test_no_infix + backtick.suppress()
@@ -1802,7 +2291,8 @@ class Grammar(object):
             | infix_item
         )
 
-        none_coalesce_expr = attach(tokenlist(infix_expr, dubquestion, allow_trailing=False), none_coalesce_handle)
+        none_coalesce_expr = Forward()
+        none_coalesce_expr_ref = tokenlist(infix_expr, dubquestion, allow_trailing=False)
 
         comp_pipe_op = any_of(
             comp_pipe,
@@ -1819,15 +2309,19 @@ class Grammar(object):
             comp_back_none_pipe,
             use_adaptive=False,
         )
-        comp_pipe_item = attach(
-            OneOrMore(none_coalesce_expr + comp_pipe_op) + (
+        comp_pipe_item = Forward()
+        # (the ~section_ends are what let a left operator section's operand end before its operator, as in (f ..> .))
+        comp_pipe_item_ref = (
+            OneOrMore(none_coalesce_expr + comp_pipe_op + ~section_end) + (
                 # lambdef must come first
                 lambdef | none_coalesce_expr
-            ),
-            comp_pipe_handle,
+            )
         )
+        # (every composition pipe starts with one of these, checked before trying them all after the first operand of
+        #  every expression that isn't followed by something that always ends it)
+        comp_pipe_op_start = FollowedBy(regex_item(r"[.<\u2218]"))
         comp_pipe_expr = (
-            none_coalesce_expr + ~comp_pipe_op
+            none_coalesce_expr + ~(op_may_follow + comp_pipe_op_start + comp_pipe_op + ~section_end)
             | comp_pipe_item
         )
 
@@ -1848,27 +2342,29 @@ class Grammar(object):
         )
         pipe_namedexpr_partial = lparen.suppress() + setname + (colon_eq + dot + rparen).suppress()
 
+        # (the ~section_end is what lets a left operator section's operand end before its operator, as in (x |> f |> .))
+        pipe_item_op = pipe_op + ~section_end
+
         # make sure to keep these three definitions in sync
         pipe_item = (
             # we need the pipe_op since any of the atoms could otherwise be the start of an expression
-            labeled_group(keyword("await"), "await") + pipe_op
-            | labeled_group(partial_atom_tokens, "partial") + pipe_op
-            # itemgetter must come before attrgetter
-            | labeled_group(itemgetter_atom_tokens, "itemgetter") + pipe_op
-            | labeled_group(attrgetter_atom_tokens, "attrgetter") + pipe_op
-            | labeled_group(partial_op_atom_tokens, "op partial") + pipe_op
-            | labeled_group(update_section_atom_tokens, "update") + pipe_op
-            | labeled_group(partial_arr_concat_tokens, "arr concat partial") + pipe_op
-            | labeled_group(pipe_namedexpr_partial, "namedexpr") + pipe_op
+            labeled_group(keyword("await"), "await") + pipe_item_op
+            | labeled_group(partial_atom_tokens, "partial") + pipe_item_op
+            | labeled_group(implicit_partial_chain_tokens, "implicit partial") + pipe_item_op
+            | labeled_group(paren_implicit_partial_chain_tokens, "paren implicit partial") + pipe_item_op
+            | labeled_group(partial_op_atom_tokens, "op partial") + pipe_item_op
+            | labeled_group(update_section_atom_tokens, "update") + pipe_item_op
+            | labeled_group(partial_arr_concat_tokens, "arr concat partial") + pipe_item_op
+            | labeled_group(pipe_namedexpr_partial, "namedexpr") + pipe_item_op
             # expr must come at end
-            | labeled_group(comp_pipe_expr, "expr") + pipe_op
+            | labeled_group(comp_pipe_expr, "expr") + pipe_item_op
         )
         pipe_augassign_item = (
             # should match pipe_item but with pipe_op -> end_simple_stmt_item and no expr
             labeled_group(keyword("await"), "await") + end_simple_stmt_item
             | labeled_group(partial_atom_tokens, "partial") + end_simple_stmt_item
-            | labeled_group(itemgetter_atom_tokens, "itemgetter") + end_simple_stmt_item
-            | labeled_group(attrgetter_atom_tokens, "attrgetter") + end_simple_stmt_item
+            | labeled_group(implicit_partial_chain_tokens, "implicit partial") + end_simple_stmt_item
+            | labeled_group(paren_implicit_partial_chain_tokens, "paren implicit partial") + end_simple_stmt_item
             | labeled_group(partial_op_atom_tokens, "op partial") + end_simple_stmt_item
             | labeled_group(update_section_atom_tokens, "update") + end_simple_stmt_item
             | labeled_group(partial_arr_concat_tokens, "arr concat partial") + end_simple_stmt_item
@@ -1880,8 +2376,9 @@ class Grammar(object):
             | longest(
                 keyword("await")("await"),
                 partial_atom_tokens("partial"),
-                itemgetter_atom_tokens("itemgetter"),
-                attrgetter_atom_tokens("attrgetter"),
+                implicit_partial_chain_tokens("implicit partial"),
+                # (this must come before expr, which it's the same length as)
+                paren_implicit_partial_chain_tokens("paren implicit partial"),
                 partial_op_atom_tokens("op partial"),
                 update_section_atom_tokens("update"),
                 partial_arr_concat_tokens("arr concat partial"),
@@ -1892,8 +2389,11 @@ class Grammar(object):
 
         normal_pipe_expr = Forward()
         normal_pipe_expr_tokens = OneOrMore(pipe_item) + last_pipe_item
+        # (every pipe starts with one of these, checked before trying them all after every expression that isn't
+        #  followed by something that always ends it)
+        pipe_op_start = FollowedBy(regex_item(r"[|<*?\u21a4\u21a6]"))
         pipe_expr = (
-            comp_pipe_expr + ~pipe_op
+            comp_pipe_expr + ~(op_may_follow + pipe_op_start + pipe_item_op)
             | normal_pipe_expr
         )
 
@@ -1903,12 +2403,25 @@ class Grammar(object):
         star_expr <<= Group(star + expr)
         dubstar_expr <<= Group(dubstar + expr)
 
-        comparison = exprlist(expr, comp_op)
-        not_test = addspace(ZeroOrMore(keyword("not")) + comparison)
+        # (these all check for unparenthesized ?? operands, whose meaning changes in Coconut v4)
+        comparison = Forward()
+        comparison_ref = tokenlist(expr, op_may_follow + comp_op, suppress=False, allow_trailing=False)
+        # x [not] matches <pattern> has the same precedence as x [not] in y, but doesn't chain
+        matches_test = Forward()
+        matches_test_ref = (
+            expr
+            # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
+            + FollowedBy(regex_item(r":|(?:not|matches)\b"))
+            + addspace(Optional(keyword("not")) + keyword("matches"))
+            - whole_pattern(matches_pattern)
+        )
+        not_test = Forward()
+        not_test_ref = ZeroOrMore(keyword("not")) + (matches_test | comparison)
         # we condense "and" and "or" into one, since Python handles the precedence, not Coconut
         # and_test = exprlist(not_test, keyword("and"))
         # test_item = exprlist(and_test, keyword("or"))
-        test_item = exprlist(not_test, keyword("and") | keyword("or"))
+        test_item = Forward()
+        test_item_ref = tokenlist(not_test, keyword("and") | keyword("or"), suppress=False, allow_trailing=False)
 
         simple_stmt_item = Forward()
         unsafe_simple_stmt_item = Forward()
@@ -1931,11 +2444,11 @@ class Grammar(object):
         keyword_lambdef = Forward()
         keyword_lambdef_ref = addspace(keyword("lambda") + condense(keyword_lambdef_params + colon))
         arrow_lambdef = attach(arrow_lambdef_params + lambda_arrow.suppress(), lambdef_handle)
-        implicit_lambdef = fixto(lambda_arrow, "lambda _=None:")
         lambdef_base = any_of(
             arrow_lambdef,
-            implicit_lambdef,
-            keyword_lambdef,
+            # (a keyword lambda starts with lambda, λ, or the colon that can come before λ, which is checked first since
+            #  this is tried wherever a lambda could start)
+            FollowedBy(regex_item(r"[:\u03bb]|lambda\b")) + keyword_lambdef,
         )
 
         match_guard = Optional(keyword("if").suppress() + namedexpr_test)
@@ -1983,13 +2496,35 @@ class Grammar(object):
             fixto(FollowedBy(comma), ",")
             | fixto(always_match, "")
         )
+        # what a statement lambda can start with: one of its keywords, or the colon that can come before a keyword (whether
+        #  or not a keyword follows it), so that, wherever this fails, trying every kind of statement lambda would have
+        #  failed without getting past where it started (which is checked first, before entering func_manage, since a
+        #  statement lambda is tried wherever a test could start, and failing to find any of its keywords takes dozens
+        #  of parses; see Compiler.bind)
+        stmt_lambdef_start = regex_item(r":|(?:async|copyclosure|match|def)\b")
 
-        expr_lambdef_ref = addspace(lambdef_base + test)
+        # what a lambda without a statement can start with: a lambda arrow (for an implicit lambda), what a keyword lambda
+        #  starts with, the parenthesis that its parameters can start with, or a name followed by a lambda arrow (with only
+        #  whitespace between them, since that's all the tokens between them skip), so that, wherever this fails, trying it
+        #  would have failed (which is checked first, before entering has_expr_setname_manage, since such a lambda is tried
+        #  wherever a test could start, and a name is a test far more often than it's the parameter of a lambda)
+        expr_lambdef_start = regex_item(r"[(:\u03bb]|lambda\b|[=-]>|[\u21d2\u2192]|\\?\w+[ \t\f]*(?:[=-]>|[\u21d2\u2192])")
+
+        # (implicit lambdas, (=> <body>), are handled with their bodies, since type checkers see them differently)
+        expr_lambdef_ref = (
+            attach(lambda_arrow.suppress() + test, implicit_lambdef_handle)
+            | addspace(lambdef_base + test)
+        )
         lambdef_no_cond = Forward()
-        lambdef_no_cond_ref = addspace(lambdef_base + test_no_cond)
+        lambdef_no_cond_ref = (
+            attach(lambda_arrow.suppress() + test_no_cond, implicit_lambdef_handle)
+            | addspace(lambdef_base + test_no_cond)
+        )
 
         typedef_callable_arg = Group(
             test("arg")
+            # *Ts, as in (int, *Ts) -> str (PEP 677), which is Unpack[Ts] below 3.11, as in a subscript
+            | typedef_star_subscript("arg")
             | (dubstar.suppress() + refname)("paramspec")
         )
         typedef_callable_params = Optional(Group(
@@ -2044,7 +2579,9 @@ class Grammar(object):
             unsafe_lambda_arrow,
         )
         typedef_test_ref = _typedef_test
-        lambda_arrow <<= _lambda_arrow
+        # (checked first since a lambda arrow is tried wherever a lambda could start and after the parameters of
+        #  every lambda without a keyword, which are just names, and is almost never there)
+        lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
 
         alt_ternary_expr = attach(keyword("if").suppress() + test_item + keyword("then").suppress() + test_item + keyword("else").suppress() + test, alt_ternary_handle)
         # fast path for the very common case of a bare name followed by a delimiter,
@@ -2103,7 +2640,8 @@ class Grammar(object):
 
         async_comp_for = Forward()
         comp_iter = Forward()
-        comp_it_item = (
+        comp_it_item = Forward()
+        comp_it_item_ref = (
             invalid_syntax(maybeparens(lparen, namedexpr, rparen), "PEP 572 disallows assignment expressions in comprehension iterable expressions")
             | test_item
         )
@@ -2114,7 +2652,11 @@ class Grammar(object):
         # pattern-matching for clauses only get used if the target isn't a valid assignment target
         comp_iter <<= any_of(comp_for, comp_if) | match_comp_for
         match_comp_for_ref = Group(
-            Optional(keyword("match")).suppress()
+            # handles [async] [match] for and match async for
+            any_len_perm(
+                keyword("match").suppress(),
+                keyword("async"),
+            )
             + keyword("for").suppress()
             + many_match
             + keyword("in").suppress()
@@ -2124,7 +2666,7 @@ class Grammar(object):
         normal_comp_expr_ref = namedexpr_test + comp_for
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
-        unpack_comp_expr_ref = star.suppress() + expr + comp_for
+        unpack_comp_expr_ref = star.suppress() + unpack_comp_item + (comp_for | match_comp_for)
         comprehension_expr <<= (
             normal_comp_expr
             | match_comp_expr
@@ -2164,8 +2706,11 @@ class Grammar(object):
             unsafe_dotted_imp_name + imp_as
             | dotted_imp_name
         )
+        # from <module> import operator <op>, which operator_proc leaves in place with <op> replaced by its name
+        imp_operator_name = keyword("operator").suppress() + FollowedBy(custom_op_name) + setname
         from_import_item = Group(
-            unsafe_imp_name + imp_as
+            imp_operator_name
+            | unsafe_imp_name + imp_as
             | imp_name
         )
 
@@ -2193,8 +2738,14 @@ class Grammar(object):
 
         augassign_stmt = Forward()
         # x <op>= y for a custom operator <op>, which operator_proc turns into x `<op name>`= y
-        custom_op_augassign = regex_item("`" + custom_op_var + r"(?:_U[0-9a-f]+)+`=(?!=)")
-        augassign_rhs = (
+        #  (the name is a reference to the operator's function like any other, so that it's checked and counts as a use of it)
+        custom_op_augassign = combine(
+            unsafe_backtick
+            + FollowedBy(regex_item(custom_op_var + r"(?:_U[0-9a-f]+)+`=(?!=)"))
+            + refname
+            + Literal("`=")
+        )
+        augassign_rhs = op_may_follow + (
             # pipe_augassign must come first
             labeled_group(pipe_augassign + pipe_augassign_item, "pipe")
             | labeled_group(augassign + test_expr, "simple")
@@ -2244,7 +2795,7 @@ class Grammar(object):
         match_number_sign = neg_minus | plus.suppress()
         complex_number = condense(Optional(match_number_sign) + number + (plus | sub_minus) + Optional(match_number_sign) + imag_num)
         match_const = condense(
-            (eq | match_check_equals).suppress() + negable_atom_item
+            (eq.suppress() | match_check_equals) + negable_atom_item
             | string_atom
             | complex_number
             | Optional(match_number_sign) + number
@@ -2301,9 +2852,9 @@ class Grammar(object):
         )("star")
         lazy_star_match = (lbanana.suppress() + matchlist_star + rbanana.suppress())("lazy_star")
 
-        base_match = Group(
-            (negable_atom_item + arrow.suppress() + match)("view")
-            | match_string
+        # (view patterns come first, since <expr> -> <pattern> starts with what looks like other patterns)
+        base_match_no_view = (
+            match_string
             | match_const("const")
             | (keyword_atom | keyword("is").suppress() + negable_atom_item)("is")
             | (keyword("in").suppress() + negable_atom_item)("in")
@@ -2327,8 +2878,10 @@ class Grammar(object):
             | (keyword("class").suppress() + dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("class")
             | (dotted_refname + lparen.suppress() + matchlist_data + rparen.suppress())("data_or_class")
             | (lparen.suppress() + matchlist_anon_named_tuple + rparen.suppress())("anon_named_tuple")
-            | Optional(keyword("as").suppress()) + setname("var"),
+            # (the wildcard doesn't bind anything, so it isn't a setname)
+            | Optional(keyword("as").suppress()) + (keyword(wildcard) | setname)("var")
         )
+        base_match = Group((negable_atom_item + arrow.suppress() + match)("view") | base_match_no_view)
 
         matchlist_isinstance = base_match + OneOrMore(keyword("is").suppress() + negable_atom_item)
         isinstance_match = (
@@ -2336,9 +2889,11 @@ class Grammar(object):
             | base_match
         )
 
-        matchlist_bar_or = isinstance_match + OneOrMore(bar.suppress() + isinstance_match)
+        # (only one of the patterns in an or pattern ends up binding its names)
+        bar_or_alternative = alternative(isinstance_match)
+        matchlist_bar_or = bar_or_alternative + OneOrMore(bar.suppress() + bar_or_alternative)
         bar_or_match = (
-            labeled_group(matchlist_bar_or, "or")
+            alternatives(labeled_group(matchlist_bar_or, "or"))
             | isinstance_match
         )
 
@@ -2346,6 +2901,24 @@ class Grammar(object):
         infix_match = (
             labeled_group(matchlist_infix, "infix")
             | bar_or_match
+        )
+
+        # the pattern in x matches <pattern> can't have and, or, or as at the top level (including after
+        #  the -> of a view pattern), since x matches A() and y should mean (x matches A()) and y,
+        #  so those patterns need parentheses (otherwise, these are the same as the patterns above)
+        matches_base_match = Group((negable_atom_item + arrow.suppress() + matches_pattern)("view") | base_match_no_view)
+        matches_isinstance_match = (
+            labeled_group(matches_base_match + OneOrMore(keyword("is").suppress() + negable_atom_item), "isinstance_is")
+            | matches_base_match
+        )
+        matches_bar_or_alternative = alternative(matches_isinstance_match)
+        matches_bar_or_match = (
+            alternatives(labeled_group(matches_bar_or_alternative + OneOrMore(bar.suppress() + matches_bar_or_alternative), "or"))
+            | matches_isinstance_match
+        )
+        matches_pattern <<= (
+            labeled_group(matches_bar_or_match + OneOrMore(Group(infix_op + Optional(negable_atom_item))), "infix")
+            | matches_bar_or_match
         )
 
         matchlist_as = infix_match + OneOrMore(keyword("as").suppress() + setname)
@@ -2360,18 +2933,23 @@ class Grammar(object):
             | as_match
         )
 
-        matchlist_kwd_or = and_match + OneOrMore(keyword("or").suppress() + and_match)
+        kwd_or_alternative = alternative(and_match)
+        matchlist_kwd_or = kwd_or_alternative + OneOrMore(keyword("or").suppress() + kwd_or_alternative)
         kwd_or_match = (
-            labeled_group(matchlist_kwd_or, "or")
+            alternatives(labeled_group(matchlist_kwd_or, "or"))
             | and_match
         )
 
         match <<= kwd_or_match
-        many_match <<= (
+        # (a pattern that isn't part of another pattern, which is matched as one whole pattern)
+        many_match <<= whole_pattern(
             labeled_group(matchlist_star, "star")
             | labeled_group(matchlist_tuple_items, "implicit_tuple")
             | match
         )
+        # the pattern of one case in a block of cases, where only one of the cases' patterns ends up binding its names
+        #  (the block of cases has to be marked with alternatives)
+        case_pattern = alternative(many_match)
 
         else_stmt = condense(keyword("else") - suite)
         # (with no line numbers in between, the code that comes before the body of a full_suite or func_suite
@@ -2395,30 +2973,32 @@ class Grammar(object):
         base_destructuring_stmt = Optional(keyword("match").suppress()) + many_match + equals.suppress() + test_expr
         destructuring_stmt_ref, match_dotted_name_const_ref = disable_inside(base_destructuring_stmt, must_be_dotted_name + ~lparen)
 
+        # (a case written as a match expression's, as in 'case <pattern> = <value>', in a match statement, whose value isn't used)
+        match_stmt_equals_case = attach(equals + nocolon_suite, match_stmt_equals_case_handle, ignore_arguments=True)
         # both syntaxes here must be kept the same except for the keywords
         case_match_co_syntax = Group(
             (keyword("match") | keyword("case")).suppress()
             + stores_loc_item
-            + many_match
+            + case_pattern
             + Optional(keyword("if").suppress() + namedexpr_test)
-            - full_suite
+            - (full_suite | match_stmt_equals_case)
         )
         # (match_case_tokens gives the code for each case its line number)
         cases_stmt_co_syntax = (
             (keyword("cases") | keyword("case")) + testlist_star_namedexpr + colon.suppress() + newline.suppress()
-            + indent.suppress() + Group(OneOrMore(case_match_co_syntax))
+            + indent.suppress() + alternatives(Group(OneOrMore(case_match_co_syntax)))
             + dedent.suppress() + Optional(keyword("else").suppress() + suite)
         )
         case_match_py_syntax = Group(
             keyword("case").suppress()
             + stores_loc_item
-            + many_match
+            + case_pattern
             + Optional(keyword("if").suppress() + namedexpr_test)
-            - full_suite
+            - (full_suite | match_stmt_equals_case)
         )
         cases_stmt_py_syntax = (
             keyword("match") + testlist_star_namedexpr + colon.suppress() + newline.suppress()
-            + indent.suppress() + Group(OneOrMore(case_match_py_syntax))
+            + indent.suppress() + alternatives(Group(OneOrMore(case_match_py_syntax)))
             + dedent.suppress() + Optional(keyword("else").suppress() - suite)
         )
         cases_stmt = Forward()
@@ -2446,18 +3026,25 @@ class Grammar(object):
         simple_assert_stmt = Forward()
         simple_assert_stmt_ref = (
             keyword("assert").suppress()
-            + assert_simple_operand
-            + comp_op
-            + assert_simple_operand
+            + (
+                assert_simple_operand + comp_op + assert_simple_operand
+                # (as the formatter writes long asserts)
+                | lparen.suppress() + assert_simple_operand + comp_op + assert_simple_operand + rparen.suppress()
+            )
             + end_simple_stmt_item
         )
+        # (a condition and an optional message, or, as per PEP 679, a condition and a message in parentheses, with an
+        #  optional trailing comma)
         assert_stmt = (
             simple_assert_stmt
             | addspace(
                 keyword("assert")
                 - (
-                    lparen.suppress() + testlist + rparen.suppress() + end_simple_stmt_item
-                    | testlist
+                    lparen.suppress()
+                    + attach(test + comma + test + Optional(comma.suppress()), add_list_spacing)
+                    + rparen.suppress()
+                    + end_simple_stmt_item
+                    | attach(test + Optional(comma + test), add_list_spacing)
                 )
             )
         )
@@ -2466,16 +3053,24 @@ class Grammar(object):
             - ZeroOrMore(addspace(keyword("elif") - condense(namedexpr_test - suite)))
             - Optional(else_stmt)
         )
-        while_stmt = addspace(keyword("while") - condense(namedexpr_test - suite - Optional(else_stmt)))
+        # (the parts of a loop that run on every iteration, which rebind whatever names they bind in the loop's scope; see
+        #  Compiler.loop_manage)
+        while_loop_cond = Forward()
+        while_loop_body = Forward()
+        for_loop_target = Forward()
+        for_loop_match_target = Forward()
+        for_loop_body = Forward()
 
-        for_stmt = addspace(keyword("for") + assignlist + keyword("in") - condense(new_testlist_star_expr - suite - Optional(else_stmt)))
+        while_stmt = addspace(keyword("while") - condense(while_loop_cond - (colon + while_loop_body) - Optional(else_stmt)))
 
-        suite_with_else_tokens = colon.suppress() + condense(nocolon_suite + Optional(else_stmt))
+        for_stmt = addspace(keyword("for") + for_loop_target + keyword("in") - condense(new_testlist_star_expr - (colon + for_loop_body) - Optional(else_stmt)))
+
+        suite_with_else_tokens = colon.suppress() + condense(for_loop_body + Optional(else_stmt))
 
         base_match_for_stmt = Forward()
         base_match_for_stmt_ref = (
             keyword("for").suppress()
-            + many_match
+            + for_loop_match_target
             + keyword("in").suppress()
             - new_testlist_star_expr
             - suite_with_else_tokens
@@ -2520,7 +3115,18 @@ class Grammar(object):
 
         funcname_typeparams = Forward()
         funcname_typeparams_tokens = dotted_outer_setname + Optional(type_params)
-        name_funcdef = condense(funcname_typeparams + parameters)
+        # 'def (<op>)(a, b):' defines the function of the custom operator <op> like any other function, with the
+        #  operator function for its name (and any type parameters after that, as in 'def (<op>)[T](a: T, b: T):')
+        op_funcname_typeparams = Forward()
+        op_funcname_typeparams_tokens = (
+            lparen.suppress()
+            + FollowedBy(custom_op_name + rparen)
+            + outer_setname
+            + rparen.suppress()
+            + Optional(type_params)
+        )
+        any_funcname_typeparams = funcname_typeparams | op_funcname_typeparams
+        name_funcdef = condense(any_funcname_typeparams + parameters)
         op_tfpdef = unsafe_typedef_default | condense(setname + Optional(param_default))
         op_funcdef_arg = setname | condense(lparen.suppress() + op_tfpdef + rparen.suppress())
         op_funcdef_name = unsafe_backtick.suppress() + funcname_typeparams + unsafe_backtick.suppress()
@@ -2557,11 +3163,40 @@ class Grammar(object):
         )
         python_op_funcdef = Forward()
         python_op_funcdef_ref = Group(Optional(op_funcdef_arg)) + python_op_funcdef_op + Group(Optional(op_funcdef_arg))
+        # 'def (+)(a, b):' is 'def a + b:' with a normal parameter list
+        paren_python_op = lparen.suppress() + python_op_funcdef_op + rparen.suppress()
+        python_op_name_funcdef = Forward()
+        python_op_name_funcdef_ref = paren_python_op + Group(Optional(type_params)) + parameters
+        # (nothing else in the place of the operator function is something that a def can define: neither another
+        #  operator function, nor an operator or a name that hasn't been declared as a custom operator)
+        undeclared_op = regex_item(
+            r"[^\s\w\\" + "".join(re.escape(sym) for sym in reserved_compiler_symbols + reserved_command_symbols if len(sym) == 1) + r"]+",
+        )
+        undefinable_op = (
+            labeled_group(base_op_item + rparen.suppress(), "operator function")
+            | labeled_group(undeclared_op + rparen.suppress(), "undeclared operator")
+            | labeled_group(~custom_op_name + base_name + rparen.suppress(), "name")
+        )
+        undefinable_op_funcdef = Forward()
+        undefinable_op_funcdef_ref = (
+            lparen.suppress()
+            + ~(python_op_funcdef_op + rparen)
+            + undefinable_op
+            + (lparen | lbrack).suppress()
+        )
+        # (and a case def can't define a Python operator either, since which one it is depends on how many
+        #  parameters there are)
+        undefinable_op_case_funcdef = Forward()
+        undefinable_op_case_funcdef_ref = (
+            lparen.suppress()
+            + (labeled_group(python_op_funcdef_op + rparen.suppress(), "Python operator") | undefinable_op)
+            + (colon | lbrack).suppress()
+        )
 
         return_typedef = Forward()
         return_typedef_ref = arrow.suppress() + typedef_test
         end_func_colon = return_typedef + colon.suppress() | colon
-        base_funcdef = name_funcdef | op_funcdef | python_op_funcdef
+        base_funcdef = name_funcdef | op_funcdef | python_op_funcdef | python_op_name_funcdef | undefinable_op_funcdef
         funcdef = addspace(keyword("def") + condense(base_funcdef + end_func_colon + nocolon_suite))
 
         name_match_funcdef = Forward()
@@ -2576,11 +3211,27 @@ class Grammar(object):
                 ) | interior_name_match
             )
         ))
-        name_match_funcdef_ref = keyword("def").suppress() + funcname_typeparams + lparen.suppress() + match_args_list + match_guard + rparen.suppress()
+        name_match_funcdef_ref = keyword("def").suppress() + any_funcname_typeparams + lparen.suppress() + match_args_list + match_guard + rparen.suppress()
         op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + op_funcdef_name + op_match_funcdef_arg + match_guard
         python_op_match_funcdef = Forward()
         python_op_match_funcdef_ref = keyword("def").suppress() + op_match_funcdef_arg + python_op_funcdef_op + op_match_funcdef_arg + match_guard
-        base_match_funcdef = name_match_funcdef | op_match_funcdef | python_op_match_funcdef
+        python_op_name_match_funcdef = Forward()
+        python_op_name_match_funcdef_ref = (
+            keyword("def").suppress()
+            + paren_python_op
+            + Group(Optional(type_params))
+            + lparen.suppress()
+            + match_args_list
+            + match_guard
+            + rparen.suppress()
+        )
+        base_match_funcdef = (
+            name_match_funcdef
+            | op_match_funcdef
+            | python_op_match_funcdef
+            | python_op_name_match_funcdef
+            | keyword("def").suppress() + undefinable_op_funcdef
+        )
         func_suite = (
             (
                 newline.suppress()
@@ -2606,16 +3257,21 @@ class Grammar(object):
 
         where_suite = keyword("where").suppress() - full_suite
 
+        # (the items of where statements are handled as soon as they're parsed, so they have to make sure that their
+        #  where comes next: any statement that can't be parsed as anything else is tried as a where statement, so the
+        #  start of a line with a syntax error in it, such as the 'a.b' of an 'a.b(...)', would otherwise be handled as
+        #  the item of one, as if it were all of the statement, with the errors and warnings that it would get as such;
+        #  see unparsed_stmt_start for the errors that the start of such a line does get)
         where_stmt = Forward()
         where_item = Forward()
-        where_item_ref = unsafe_simple_stmt_item
+        where_item_ref = unsafe_simple_stmt_item + FollowedBy(keyword("where"))
         where_stmt_ref = where_item + where_suite
 
         # <lhs> = where:
         #     <stmts>
         #     <result expr>
         block_where_item = Forward()
-        block_where_item_ref = Group(assignlist)
+        block_where_item_ref = Group(assignlist) + FollowedBy(equals + keyword("where") + colon)
         block_where_result = condense(new_testlist_star_expr + newline)
         block_where_stmt = Forward()
         # (where_stmt_handle gives the main statement its line number)
@@ -2635,14 +3291,15 @@ class Grammar(object):
         )
 
         # match <value>:
-        #     case <pattern> [if <cond>]: <result expr>
-        #     case <pattern> [if <cond>]:
+        #     case <pattern> [if <cond>] = <result expr>
+        #     case <pattern> [if <cond>] =
         #         <stmts>
         #         <result expr>
-        #     [else: <result expr or block as above>]
         # (only allowed as <lhs> = match ..., return match ..., and def f(...) = match ...)
         # (the result's newline is kept separate, since it can contain comments that need to
         #  go after any type: ignore comment added to the result by the exhaustiveness check)
+        # (the deprecated 'case <pattern> [if <cond>]: <result>' and 'else: <result>', with either
+        #  kind of body, still work, and store where their ':' and 'else' are for the warnings about them)
         match_expr_result = testlist_star_expr + newline
         # (match_case_tokens gives the code for each case its line number)
         match_expr_body = (
@@ -2663,10 +3320,12 @@ class Grammar(object):
         match_expr_case = Group(
             keyword("case").suppress()
             + stores_loc_item
-            + many_match
+            + case_pattern
             + match_guard
-            - colon.suppress()
-            - match_expr_body
+            - (
+                labeled_group(stores_loc_item + equals.suppress() - match_expr_body, "equals")
+                | labeled_group(stores_loc_item + colon.suppress() - match_expr_body, "colon")
+            )
         )
         match_expr_tokens = (
             keyword("match").suppress()
@@ -2674,8 +3333,8 @@ class Grammar(object):
             + colon.suppress()
             + newline.suppress()
             + indent.suppress()
-            - Group(OneOrMore(match_expr_case))
-            - Optional(keyword("else").suppress() - colon.suppress() - match_expr_body)
+            - alternatives(Group(OneOrMore(match_expr_case)))
+            - Optional(labeled_group(stores_loc_item + keyword("else").suppress() - colon.suppress() - match_expr_body, "else"))
             - dedent.suppress()
         )
         assign_match_expr_stmt = Forward()
@@ -2685,22 +3344,45 @@ class Grammar(object):
         return_match_expr_stmt = keyword("return").suppress() + return_match_expr
 
         implicit_return = (
-            invalid_syntax(return_stmt, "assignment function expected expression as last statement but got return instead")
+            invalid_syntax(
+                return_stmt,
+                "an assignment function returns its last expression without 'return' (leave off the 'return', or, to"
+                + " use 'return', define the function with 'def f(...):' instead)",
+                # (fixed by leaving off the 'return')
+                suggestion=("return ", ""),
+            )
             | attach(new_testlist_star_expr, implicit_return_handle)
         )
         implicit_return_where = Forward()
         implicit_return_where_item = Forward()
-        implicit_return_where_item_ref = implicit_return
+        implicit_return_where_item_ref = implicit_return + FollowedBy(keyword("where"))
         implicit_return_where_ref = implicit_return_where_item + where_suite
+        # (see unparsed_stmt_start)
+        unparsed_implicit_return_start = Forward()
+        unparsed_implicit_return_start_ref = implicit_return
         implicit_return_stmt = (
             condense(implicit_return + newline)
             | implicit_return_where
+            | unparsed_implicit_return_start + ~always_match
         )
         # the body of def f(...) = <body> when it starts on the same line
         #  (match expressions must come first, since where statements would greedily parse match as a name)
         implicit_return_suite = attach(return_match_expr | implicit_return_stmt, make_suite_handle)
 
-        math_funcdef_body = condense(ZeroOrMore(~(implicit_return_stmt + dedent) + stmt) - implicit_return_stmt)
+        # the indented body of def f(...) = <body>, which ends with what it returns: an expression, or a match expression,
+        #  which is recognized by its shape alone (a 'match' header followed by an indented block that is the last thing
+        #  in the body), since a match expression can't be backtracked out of once it's been started on, and a match
+        #  statement anywhere else in the body has to stay a match statement
+        # (but not 'match def f(...):' and the like, whose blocks are normal blocks)
+        final_match_expr_shape = (
+            keyword("match")
+            + ~regex_item(r"(?:def|addpattern|yield|copyclosure|recursive|data|class|async)\b")
+            + LastIndentedBlock()
+        )
+        math_funcdef_body = condense(
+            ZeroOrMore(~(implicit_return_stmt + dedent) + ~final_match_expr_shape + stmt)
+            - (FollowedBy(final_match_expr_shape) + return_match_expr | implicit_return_stmt)
+        )
         math_funcdef_suite = (
             condense(newline - indent - math_funcdef_body - dedent)
             | implicit_return_suite
@@ -2772,6 +3454,8 @@ class Grammar(object):
             + Group(
                 funcname_typeparams_tokens
                 | op_funcdef_name_tokens
+                | op_funcname_typeparams_tokens
+                | undefinable_op_case_funcdef
             )
             + colon.suppress()
             - newline.suppress()
@@ -2795,12 +3479,14 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
             )
         ) + (funcdef | math_funcdef)
         keyword_match_funcdef = Group(
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 keyword("match").suppress(),
                 # addpattern is detected later
                 keyword("addpattern"),
@@ -2810,6 +3496,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 required=(keyword("case").suppress(),),
             )
         ) + base_case_funcdef
@@ -2852,6 +3539,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 required=(keyword("async").suppress(),),
             )
         ) + (funcdef | math_funcdef)
@@ -2859,6 +3547,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 keyword("match").suppress(),
                 # addpattern is detected later
                 keyword("addpattern"),
@@ -2869,6 +3558,7 @@ class Grammar(object):
             any_len_perm_at_least_one(
                 keyword("yield"),
                 keyword("copyclosure"),
+                keyword("recursive"),
                 required=(
                     keyword("async").suppress(),
                     keyword("case").suppress(),
@@ -2895,7 +3585,7 @@ class Grammar(object):
         async_with_for_stmt_ref = (
             labeled_group(
                 (keyword("async") + keyword("with") + keyword("for")).suppress()
-                + assignlist + keyword("in").suppress()
+                + for_loop_target + keyword("in").suppress()
                 - test
                 - suite_with_else_tokens,
                 "normal",
@@ -2905,7 +3595,7 @@ class Grammar(object):
                     keyword("match"),
                     required=(keyword("async"), keyword("with")),
                 ) + keyword("for")).suppress()
-                + many_match + keyword("in").suppress()
+                + for_loop_match_target + keyword("in").suppress()
                 - test
                 - suite_with_else_tokens,
                 "match",
@@ -2963,12 +3653,19 @@ class Grammar(object):
             + data_suite
         )
 
-        # case data blocks define a sum type whose variants are data types inheriting from it
+        # case data blocks (the deprecated spelling of unions) define a sum type whose variants are data types inheriting from it
         case_data_variant = Forward()
-        case_data_variant_ref = keyword("case").suppress() + classname + data_args + data_suite
+        case_data_variant_ref = (
+            Optional(decorators, default="")
+            + keyword("case").suppress()
+            + classname
+            + data_args
+            + data_suite
+        )
         case_datadef = Forward()
         case_datadef_ref = (
-            keyword("case").suppress()
+            Optional(decorators, default="")
+            + keyword("case").suppress()
             + keyword("data").suppress()
             + classname
             + Optional(type_params, default=())
@@ -2981,6 +3678,77 @@ class Grammar(object):
                 # variants must come first so that case lines aren't parsed as statements
                 # (with locations so that line numbers can be kept accurate after reordering)
                 labeled_group(stores_loc_item + case_data_variant, "variant")
+                | labeled_group(stores_loc_item + stmt, "stmt")
+            ))
+            - dedent.suppress()
+        )
+
+        # unions define a sum type whose variants are data types, classes, or other unions inheriting from it
+        #  (the variants are defined in the scope enclosing the union, and are made in the handler for the
+        #  outermost union, which is the only one with a handler of its own)
+        union_data_variant = Forward()
+        union_data_variant_ref = (
+            Optional(decorators, default="")
+            + keyword("data").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + data_args
+            + Optional(keyword("from").suppress() + testlist, default="")
+            + data_suite
+        )
+        # (which, as for match_datadef, is only tried after union_data_variant, and only takes
+        #  type parameters for the error that union variants can't have them)
+        union_match_data_variant = Forward()
+        union_match_data_variant_ref = (
+            Optional(decorators, default="")
+            + Optional(keyword("match").suppress())
+            + keyword("data").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + match_data_args
+            + Optional(keyword("from").suppress() + testlist, default="")
+            + data_suite
+        )
+        union_class_variant = Forward()
+        union_class_variant_ref = (
+            Optional(decorators, default="")
+            + keyword("class").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + classlist
+            + class_suite
+        )
+        # (a union in a union is managed like its other variants, rather than handled itself)
+        union_stmt = Forward()
+        nested_union = Forward()
+        union_body = Forward()
+        union_ref = (
+            Optional(decorators, default="")
+            + keyword("union").suppress()
+            + classname
+            + Optional(type_params, default=())
+            + Optional(keyword("from").suppress() + testlist, default="")
+            + colon.suppress()
+            - union_body
+        )
+        # the with: block, which is the body of the union's base class
+        union_with_block = keyword("with").suppress() + colon.suppress() - (
+            newline.suppress() + indent.suppress() + stores_loc_item + Group(OneOrMore(stmt)) - dedent.suppress()
+            | stores_loc_item + Group(simple_stmt)
+        )
+        union_body <<= (
+            newline.suppress()
+            - indent.suppress()
+            - Optional(docstring, default="")
+            - Group(ZeroOrMore(
+                # (with locations so that line numbers can be kept accurate after reordering)
+                labeled_group(stores_loc_item + union_data_variant, "data")
+                | labeled_group(stores_loc_item + union_match_data_variant, "match data")
+                | labeled_group(stores_loc_item + union_class_variant, "class")
+                | labeled_group(stores_loc_item + nested_union, "union")
+                | labeled_group(stores_loc_item + union_with_block, "with")
+                # (everything else is an error, which the handler explains, including the variants of a case data)
+                | labeled_group(stores_loc_item + case_data_variant, "case")
                 | labeled_group(stores_loc_item + stmt, "stmt")
             ))
             - dedent.suppress()
@@ -3014,7 +3782,15 @@ class Grammar(object):
 
         passthrough_stmt = condense(passthrough_block - (base_suite | newline))
 
-        compound_stmt = any_of(
+        # what a compound statement can start with: a decorator, a passthrough, the colon that can come before a keyword,
+        #  or one of the keywords that start them, so that, wherever this fails, trying every kind of compound statement
+        #  would have failed without getting past where it started (which is checked first since a compound statement
+        #  is tried at the start of every statement, and failing to find one takes dozens of parses and enters the
+        #  function and class parsing contexts several times)
+        compound_stmt_start = regex_item(
+            r"[@\\:]|(?:addpattern|async|case|class|copyclosure|data|def|for|if|match|recursive|try|union|while|with|yield)\b",
+        )
+        compound_stmt = FollowedBy(compound_stmt_start) + any_of(
             # decorators should be integrated into the definitions of any items that need them
             if_stmt,
             decoratable_func_stmt,
@@ -3026,6 +3802,7 @@ class Grammar(object):
             async_stmt,
             decoratable_data_stmt,
             case_datadef,
+            union_stmt,
             match_stmt,
             passthrough_stmt,
         )
@@ -3035,7 +3812,7 @@ class Grammar(object):
             simple_raise_stmt,
             break_stmt,
             continue_stmt,
-            yield_expr,
+            yield_stmt,
             complex_raise_stmt,
         )
         keyword_stmt = any_of(
@@ -3068,8 +3845,18 @@ class Grammar(object):
             + (newline | endline_semicolon)
         )
 
+        # when a statement can't be parsed, as much of the start of it as can be parsed gets handled anyway, for the
+        #  syntax errors that only the handlers find (such as the '?' with nothing after it in 'y = x ? 1 : 2', which
+        #  explain what's wrong better than an error for where parsing stopped would), and then never matches
+        #  (unparsed_stmt_start_manage turns off the style checks for it, since what could be parsed isn't necessarily
+        #  what the statement is: the 'a.b' of an 'a.b(...)' with a syntax error in the '...' is no expression statement)
+        unparsed_stmt_start = Forward()
+        unparsed_stmt_start_ref = unsafe_simple_stmt_item
+
         anything_stmt = Forward()
-        stmt <<= final(
+        # (no statement starts at a dedent or at the end of the file, which are where every block and the file itself
+        #  try to parse one more statement, so those are checked first)
+        stmt_ref = ~(dedent | end_marker) + (
             compound_stmt
             | simple_stmt  # includes destructuring
             | cases_stmt  # must be after destructuring due to ambiguity
@@ -3079,6 +3866,8 @@ class Grammar(object):
             | return_match_expr_stmt  # return match <value>: <cases with results>
             | where_stmt  # slows down parsing when put before simple_stmt
             | block_where_stmt  # lhs = where: <body with last stmt as result>
+            # only reached by what can't be parsed as a statement, to find a better syntax error for it
+            | unparsed_stmt_start + ~always_match
             # at the very end as a fallback case for the anything parser
             | anything_stmt
         )
@@ -3111,7 +3900,9 @@ class Grammar(object):
 
         # both of these pass through raw xonsh code, compiling the Coconut code in any @(...)
         unsafe_anything_stmt = Forward()
-        unsafe_anything_stmt_ref = originalTextFor(regex_item("[^\n]+\n+"))
+        # (a line starting with an indentation marker starts or ends a block, which isn't something to pass through;
+        #  otherwise, a passed-through line at the end of a block would take the next line's dedent with it)
+        unsafe_anything_stmt_ref = originalTextFor(regex_item("[^\n" + openindent + closeindent + "][^\n]*\n+"))
         unsafe_xonsh_command = Forward()
         unsafe_xonsh_command_ref = originalTextFor(
             (Optional(at) + dollar | bang)
@@ -3123,17 +3914,19 @@ class Grammar(object):
                 unsafe_name,
             )
         )
-        unsafe_xonsh_parser, _impl_call_ref = disable_inside(
-            single_input - end_marker,
+        # (xonsh_parser parses interactive commands, xonsh_exec_parser whole .xsh files; based on anki-code's work in #907)
+        unsafe_xonsh_parser, unsafe_xonsh_exec_parser, _impl_call_ref = disable_inside(
+            (single_input - end_marker, file_input - end_marker),
             unsafe_impl_call_ref,
         )
         impl_call_ref <<= _impl_call_ref
-        _xonsh_parser, _anything_stmt, _xonsh_command = disable_outside(
-            unsafe_xonsh_parser,
+        _xonsh_parser, _xonsh_exec_parser, _anything_stmt, _xonsh_command = disable_outside(
+            (unsafe_xonsh_parser, unsafe_xonsh_exec_parser),
             unsafe_anything_stmt,
             unsafe_xonsh_command,
         )
         xonsh_parser = StartOfStrGrammar(_xonsh_parser)
+        xonsh_exec_parser = StartOfStrGrammar(_xonsh_exec_parser)
         anything_stmt <<= _anything_stmt
         xonsh_command <<= _xonsh_command
 
@@ -3143,41 +3936,93 @@ class Grammar(object):
 # -----------------------------------------------------------------------------------------------------------------------
 
         # we don't need to include opens/closes here because those are explicitly disallowed
-        existing_operator_regex = compile_regex(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$")
+        existing_operator_regex = lazy_compile_regex(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$")
 
-        whitespace_regex = compile_regex(r"\s")
+        whitespace_regex = lazy_compile_regex(r"\s")
         # (only comments made entirely of --flags are directives, so that e.g. "# coconut: a language" isn't one;
         #  flags must be separated by whitespace, since otherwise a long run of dashes backtracks exponentially)
-        file_directive_regex = compile_regex(r"#\s*coconut:\s*(--[\w-]+(?:\s+--[\w-]+)*)\s*$")
+        file_directive_regex = lazy_compile_regex(r"#\s*coconut:\s*(--[\w-]+(?:\s+--[\w-]+)*)\s*$")
 
-        def_regex = compile_regex(r"((async|addpattern|copyclosure)\s+)*def\b")
-        addpattern_def_regex = compile_regex(r"(?:copyclosure\s+)*addpattern\s+(?:copyclosure\s+)*def\s+([\w.]+)")
+        # a '.' with spaces around it between two names (or a closing bracket and a name), as in 'f . g'
+        spaced_dot_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\.[ \t]+)([^\W\d]\w*)", re.U)
+        # '++' between two expressions, as in 'xs ++ ys'
+        double_plus_regex = lazy_compile_regex(
+            r"((?<![\w.])[^\W\d]\w*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t]*\+\+[ \t]*)(?=[\w(\[{" + strwrapper + r"])",
+            re.U,
+        )
+        # Haskell's operator sections '(+ 1)' and '(* 2)', which are unary '+' and unpacking into a tuple here (in
+        #  parentheses that aren't a call's, and, for '*', only of a number, since '(*xs)' unpacks xs)
+        unary_section_regex = lazy_compile_regex(r"(?<![\w)\]}$])\([ \t]*(\+[ \t]*(?:\d[\w.]*|[^\W\d]\w*)|\*[ \t]*\d[\w.]*)[ \t]*\)", re.U)
+        # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]'
+        left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 
-        yield_regex = compile_regex(r"\byield(?!\s+_coconut\.asyncio\.From)\b")
-        yield_from_regex = compile_regex(r"\byield\s+from\b")
+        def_regex = lazy_compile_regex(r"((async|addpattern|copyclosure|recursive)\s+)*def\b")
+        # (a pattern-matching function's signature, and a pattern-matching method's names for its first argument, come right
+        #  before its def; see Compiler.name_match_funcdef_handle)
+        addpattern_def_regex = lazy_compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:(?:matchsig|matchself)\s+\d+" + unwrapper + r")*def\s+([\w.]+)")
 
-        tco_disable_regex = compile_regex(r"\b(try\b|(async\s+)?(with\b|for\b)|while\b)")
-        return_regex = compile_regex(r"\breturn\b")
+        yield_regex = lazy_compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
+        async_generator_yield_from_regex = lazy_compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
+        stmt_lambdef_async_regex = lazy_compile_regex(r"\s*(?:(?:match|copyclosure)\s+)*async\b")
 
-        noqa_regex = compile_regex(r"\b[Nn][Oo][Qq][Aa]\b")
+        tco_disable_regex = lazy_compile_regex(r"\b(try\b|(async\s+)?(with\b|for\b)|while\b)")
+        return_regex = lazy_compile_regex(r"\breturn\b")
+
+        noqa_regex = lazy_compile_regex(r"\b[Nn][Oo][Qq][Aa]\b")
         # (statements that end the block they're in, so that anything after them in that block never runs)
-        terminal_stmt_regex = compile_regex(r"(?:return|raise|break|continue)\b")
+        terminal_stmt_regex = lazy_compile_regex(r"(?:return|raise|break|continue)\b")
         # a bare yield after a return is the standard way to make a function a generator
-        generator_idiom_regex = compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
-        type_ignore_regex = compile_regex(r"\btype:\s*ignore\b")
-        word_regex = compile_regex(r"\w+")
-        temp_var_num_regex = compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
-        method_kind_decorator_regex = compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
-        assert_never_call_regex = compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
-        ln_marker_regex = compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
-        ln_number_regex = compile_regex(re.escape(lnwrapper) + r"([0-9]+)" + re.escape(unwrapper))
+        generator_idiom_regex = lazy_compile_regex(r"yield(?:\s+None)?\s*(?:#|$)")
+        type_ignore_regex = lazy_compile_regex(r"\btype:\s*ignore\b")
+        word_regex = lazy_compile_regex(r"\w+")
+        temp_var_num_regex = lazy_compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
+        method_kind_decorator_regex = lazy_compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
+        # (in the source of a function definition's decorators, where the decorators after the first are indented)
+        classmethod_decorator_regex = lazy_compile_regex(r"^[^\S\n]*@[^\S\n]*classmethod\b(?![.(])", options=re.M)
+        func_ref_regex = lazy_compile_regex(re.escape(funcwrapper) + r"([0-9]+)")
+        leading_comma_regex = lazy_compile_regex(r"[^\S\n]*,")
+        # a function definition's first line up to its name (or the first name in a dotted name)
+        def_name_regex = lazy_compile_regex(r"[^\S\n]*(?:async[^\S\n]+)?def[^\S\n]+(\w+)")
+        # a function definition's first line up to the name of its first parameter, if that comes on the same line,
+        #  after any type parameters (see Compiler.annotate_union_self)
+        first_param_regex = lazy_compile_regex(def_name_regex.pattern + r"[^\S\n]*(?:\[[^\n]*?\][^\S\n]*)?\([^\S\n]*(\w+)")
+        # (if that parameter is just a name, without an annotation or a default)
+        plain_first_param_regex = lazy_compile_regex(first_param_regex.pattern + r"(?=[^\S\n]*[,)])")
+        annotation_colon_regex = lazy_compile_regex(r"[^\S\n]*:[^\S\n]*")
+        # a name with the spaces that add_code_before markers have around them (see Compiler.add_code_before_marker_with_replacement),
+        #  after a comma if there is one
+        comma_then_marker_regex = lazy_compile_regex(r"([^\S\n]*,)?[ ]*(\w+)[ ]*")
+        # the global statements that tail-recursive methods' store of themselves is declared with (see Compiler.proc_funcdef)
+        method_tre_store_regex = lazy_compile_regex(r"^[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b", options=re.M)
+        # the keywords before a typed case def's function definition (see Compiler.base_case_funcdef_handle), with the
+        #  reference to its type signatures and exhaustiveness checks
+        case_def_prefix_regex = lazy_compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))
+        assert_never_call_regex = lazy_compile_regex(r"^(?:[\w.]+\.)?assert_never\(.*\)$")
+        ln_marker_regex = lazy_compile_regex(re.escape(lnwrapper) + r"[0-9]+" + re.escape(unwrapper))
+        ln_number_regex = ln_number_regex
 
         # --pure mode checks
-        funcdef_name_regex = compile_regex(r"\bdef\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")
-        mutable_default_regex = compile_regex(
+        # (matched at the start of a function definition, so that statement lambdas get no name)
+        # the decorators of a function definition (and any blank or comment lines between them)
+        funcdef_decorators_regex = lazy_compile_regex(r"(?:[^\S\n]*(?:[@#][^\n]*)?\n)*[^\S\n]*")
+        funcdef_start_regex = lazy_compile_regex(
+            funcdef_decorators_regex.pattern
+            + r"(?:(?:match|async|copyclosure|recursive|addpattern|yield|case)[^\S\n]+)*"
+            + r"def\b",
+        )
+        funcdef_name_regex = lazy_compile_regex(
+            funcdef_start_regex.pattern
+            + r"(?:[^\S\n]+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
+            # (or, as in 'def (<op>)(a, b):' and 'case def (<op>):', the function of a custom operator, which is a name
+            #  in the processed code)
+            + r"|[^\S\n]*\([^\S\n]*(" + custom_op_var + r"(?:_U[0-9a-f]+)+)[^\S\n]*\)[^\S\n]*[(\[:])",
+        )
+        mutable_default_regex = lazy_compile_regex(
             r"=\s*(?:\[.*\]|\{.*\}|(?:_coconut\.)?(?:collections\.)?(?:list|dict|set|bytearray|deque|defaultdict|OrderedDict|Counter)\(.*\))\s*$",
         )
-        mutating_method_call_regex = compile_regex(
+        # (the name of a parameter of a function definition, from just after the '(' or ',' before it)
+        param_name_regex = lazy_compile_regex(r"\s*([^\W\d]\w*)")
+        mutating_method_call_regex = lazy_compile_regex(
             r"^\(?[\w.\[\]'\"]+\.(?P<method>"
             + "|".join(pure_mutating_methods)
             + r")\)?\(.*\)\s*$",
@@ -3185,9 +4030,15 @@ class Grammar(object):
 
         just_non_none_atom = StartOfStrGrammar(~keyword("None") + known_atom + end_marker)
 
+        # None-aware operator compilation
+        trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([A-Za-z_]\w*)$", options=re.S)
+        simple_index_regex = lazy_compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
+        await_yield_regex = lazy_compile_regex(r"(?<![\w.])(?:await|yield)\b")
+
         original_function_call_tokens = (
             lparen.suppress() + rparen.suppress()
-            # we need to keep the parens here, since f(x for x in y) is fine but tail_call(f, x for x in y) is not
+            # we need to keep the parens here, since f(x for x in y) is fine but the tuple of the arguments that tail recursion
+            #  elimination can assign to the parameters, (x for x in y,), is not
             #  (but we only check for a comprehension if there's a for in the line, since otherwise
             #  we'd be fully parsing every argument list just to find out it isn't a comprehension)
             | condense(lparen + FollowedBy(regex_item(r"[^\n]*\bfor\b")) + originalTextFor(comprehension_expr) + rparen)
@@ -3209,6 +4060,18 @@ class Grammar(object):
             + maybeparens(
                 lparen,
                 disallow_keywords(untcoable_funcs, with_suffix="(")
+                + ~(
+                    (
+                        # (pipes into built-ins, like xs |> list, compile to calls of the built-in in parentheses)
+                        lparen + any_keyword_in(tco_unneeded_funcs) + rparen
+                        | any_keyword_in(tco_unneeded_funcs)
+                        # (lambdas, like the ones that x ?? y compiles to on some targets, and the methods of string
+                        #  literals, like the format that f-strings compile to on some targets, can't return tail calls either)
+                        | FollowedBy(lparen + keyword("lambda")) + parens
+                        | string_atom + dot + unsafe_name
+                    )
+                    + parens + (rparen | end_marker)
+                )
                 + condense(
                     any_of(
                         unsafe_name,
@@ -3242,11 +4105,16 @@ class Grammar(object):
         )
         rest_of_tfpdef = originalTextFor(
             ZeroOrMore(
+                # (a run of characters where none of the alternatives below could match but the last, which would parse
+                #  them one at a time, ending right after a character that isn't whitespace, as that would)
+                regex_item(r"(?:(?!lambda\b)[^,)=(\[{:\u03bb!<>])+(?<![" + default_whitespace_chars + "])")
                 # handle anything that could capture comma, rparen, or equals
-                parens
+                | parens
                 | brackets
                 | braces
                 | lambdas
+                # (comparisons with an equals sign in them, as in def f(x=a == b), aren't the end of the default)
+                | regex_item(r"[=!<>]=")
                 | ~comma + ~rparen + ~equals + any_char
             )
         )
@@ -3277,43 +4145,77 @@ class Grammar(object):
             - rparen.suppress()
         )
 
-        stores_scope = boundary + (
-            keyword("lambda")
-            # match comprehensions but not for loops
-            | ~indent + ~dedent + any_char + keyword("for") + unsafe_name + keyword("in")
-        )
-
         just_a_string = StartOfStrGrammar(string_atom + end_marker)
-
-        end_of_line = end_marker | Literal("\n") | pound
 
         unsafe_equals = Literal("=")
 
         parse_err_msg = StartOfStrGrammar(
             # should be in order of most likely to actually be the source of the error first
             fixto(
-                ZeroOrMore(~questionmark + ~Literal("\n") + any_char)
-                + questionmark
-                + ~dollar
-                + ~lparen
-                + ~lbrack
-                + ~dot,
+                # (a '?' on this line (lines joined inside brackets are separated by form feeds) that isn't part of a
+                #  None-aware operator, like '?.', '??', '|?>' or '<*?..')
+                regex_item(r"[^\n\x0c]*?(?<![?|.<*])\?(?![$(\[.?>*|\u21a6])"),
                 "misplaced '?' (naked '?' is only supported inside partial application arguments)",
             )
             | fixto(Optional(keyword("if") + skip_to_in_line(unsafe_equals)) + equals, "misplaced assignment (maybe should be '==')")
             | fixto(keyword("def"), "invalid function definition")
-            | fixto(end_of_line, "misplaced newline (maybe missing ':')")
         )
 
-        start_f_str_regex = compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
+        start_f_str_regex = lazy_compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
         start_f_str_regex_len = 5
-        yield_start_regex = compile_regex(r"\s*yield\b")
-        simple_name_regex = compile_regex(r"[^\W\d]\w*$", re.U)
+        yield_start_regex = lazy_compile_regex(r"\s*yield\b")
+        simple_name_regex = lazy_compile_regex(r"[^\W\d]\w*$", re.U)
         # (e.g. import a.b after import a just binds a to the same module again)
-        reimport_line_regex = compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
-        type_checking_false_regex = compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*False[ \t]*(?:$|[\n;])", re.M)
+        reimport_line_regex = lazy_compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
+        # (and from a import b after from a import b just binds b to the same thing again)
+        from_import_line_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
+        # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
+        addpattern_def_name_prefix_regex = lazy_compile_regex(
+            r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
+            re.U,
+        )
+        # (the start of the line of any def up to the name of the function, as in 'def f', 'async match def final f',
+        #  'def x `final f`', or 'def (<op>' for a custom operator's function, with the def's modifiers in group 1)
+        def_name_prefix_regex = lazy_compile_regex(
+            r"[ \t" + openindent + closeindent + r"]*((?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*)def(?:[ \t]+final)?(?:[ \t]+(?:[^\n`]*`[ \t]*(?:final[ \t]+)?)?|[ \t]*\([ \t]*)\Z",
+            re.U,
+        )
+        # (a decorator that makes a function one of the overloads of a function, as in '@overload' or '@typing.overload')
+        overload_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:[^\W\d]\w*[ \t]*\.[ \t]*)*overload[ \t]*$", re.U)
+        # (what comes after the first name of a dotted name, as in 'def obj.method(...)')
+        dotted_name_rest_regex = lazy_compile_regex(r"[ \t]*\.")
+        # (the 'final' before a name declared final, as in 'final x = 1', up to the name)
+        final_kwd_regex = lazy_compile_regex(r"final[ \t]+")
+        # (the start of an implicit lambda, as in '=> _ + 1')
+        implicit_lambda_start_regex = lazy_compile_regex(r"[ \t]*(?:[=-]>|[\u21d2\u2192])")
+        # (the clauses of a statement that can make other clauses of it not run)
+        branch_clause_regex = lazy_compile_regex(r"(if|elif|else|try|except|case)\b")
+        # (after 'globals', a call of it that isn't just reading it, as in 'globals().get(name)')
+        globals_call_modifying_regex = lazy_compile_regex(r"[ \t]*\([ \t]*\)(?![ \t]*\.[ \t]*(?:get|items|keys|values|copy)\b)")
+        # (the names declared by a compiled global statement, which might be followed by an assignment to them)
+        global_names_regex = lazy_compile_regex(r"global[ \t]*\(?([\w \t,]*)", re.U)
+        # (the strings in the source, and those of them that look like type expressions, as in 'Optional[Node]',
+        #  and the names at the start of the dotted names in those)
+        string_annotation_regex = lazy_compile_regex(re.escape(strwrapper) + r"(\d+)" + re.escape(unwrapper))
+        type_expr_regex = lazy_compile_regex(r"\s*[^\W\d][\w.]*\s*(?:(?:[\[\],|]|\.\.\.|\"[^\"]*\"|'[^']*')\s*(?:[^\W\d][\w.]*\s*)?)*\Z", re.U)
+        type_expr_name_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*", re.U)
+        type_expr_arg_end_regex = lazy_compile_regex(r"(?<![\w.])(?:cast[ \t]*\(|bound[ \t]*=)\Z")
+        # (the text before a name being deleted, as in 'del a, (b, c)', up to that name)
+        del_target_prefix_regex = lazy_compile_regex(r"(?<![\w.\\])del\b[\w \t,()\[\]]*\Z", re.U)
+        # (the text of a line before a name in the target of a for loop, as in 'for i, (k, v) in', up to that name, where
+        #  the for loop starts the line or follows the colon of a one-line compound statement, and lines joined inside
+        #  brackets are separated by form feeds)
+        for_target_prefix_regex = lazy_compile_regex(
+            r"(?:^|:)[ \t" + openindent + closeindent + r"]*(?:(?:async|match)[ \t]+)*for\b(?:(?!\bin\b)[\w \t\x0c,()\[\]*])*\Z",
+            re.U,
+        )
+        # (matched right after a name to tell whether it's the target of an assignment expression)
+        namedexpr_op_regex = lazy_compile_regex(r"[ \t]*:=")
+        # (the headers of blocks with their own scope)
+        scope_header_regex = lazy_compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
+        type_checking_false_regex = lazy_compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;])", re.M)
         # (matches up to the name being imported, from the start of a from typing import statement)
-        typing_import_regex = compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
+        typing_import_regex = lazy_compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized; :: is still Coconut's iterator chain operator though)

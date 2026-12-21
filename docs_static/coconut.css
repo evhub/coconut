@@ -1,0 +1,7 @@
+/* Show Coconut code exactly as it's typed: some monospace fonts (e.g. Cascadia Code, which the theme uses when it's
+   installed) have programming ligatures that draw operators like |>, ->, =>, and :: as single symbols (e.g. a triangle
+   for |>), which aren't valid Coconut (and aren't Coconut's actual Unicode alternatives either), so turn them off. */
+code, kbd, pre, samp, tt, .highlight, .highlight * {
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+}

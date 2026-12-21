@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import json
 import os
+import warnings
 import subprocess
 import sys
 import textwrap
@@ -57,10 +58,11 @@ else:
 
 class LspClient(object):
 
-    def __init__(self, root, init_options=None, cmd=None, cwd=None):
+    def __init__(self, root, init_options=None, cmd=None, cwd=None, env=None):
         self.proc = subprocess.Popen(
             cmd or SERVER_CMD,
             cwd=cwd,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -249,6 +251,10 @@ def td(uri):
     return {"uri": uri}
 
 
+def rng(start_line, start_col, end_line, end_col):
+    return {"start": {"line": start_line, "character": start_col}, "end": {"line": end_line, "character": end_col}}
+
+
 def test_capabilities(client):
     caps = client.init_result["capabilities"]
     for cap in ("hoverProvider", "completionProvider", "definitionProvider", "referencesProvider",
@@ -287,12 +293,167 @@ def test_lint_diagnostics(client, project):
     })
     titles = [a["title"] for a in actions]
     assert "Remove unused import 'sys'" in titles
+    # (and an unnecessary from __future__ import)
+    future_text = "from __future__ import division  # old\nx = 1\n"
+    future_uri = client.open(os.path.join(project, "future_import.coco"), future_text)
+    future_diag, = [d for d in client.diagnostics(future_uri) if "__future__" in d["message"]]
+    assert future_diag.get("tags") == [1], future_diag  # (DiagnosticTag.Unnecessary, which editors show faded out)
+    actions = client.request("textDocument/codeAction", {
+        "textDocument": td(future_uri), "range": future_diag["range"], "context": {"diagnostics": [future_diag]},
+    })
+    remove_future, = [a for a in actions if a["title"] == "Remove unnecessary from __future__ import"]
+    assert apply_edits(future_text, remove_future["edit"]["changes"][future_uri]) == "x = 1\n"
+    # (and an unused import of a custom operator, which is the whole 'operator <op>')
+    op_text = "from ops import operator $$  # dollars\nx = 1\n"
+    op_uri = client.open(os.path.join(project, "operator_import.coco"), op_text)
+    op_diag, = [d for d in client.diagnostics(op_uri) if d.get("source") == "coconut" and "unused import" in d["message"]]
+    assert "custom operator '$$'" in op_diag["message"] and op_diag.get("tags") == [1], op_diag
+    assert op_diag["range"] == {"start": {"line": 0, "character": 16}, "end": {"line": 0, "character": 27}}, op_diag
+    actions = client.request("textDocument/codeAction", {
+        "textDocument": td(op_uri), "range": op_diag["range"], "context": {"diagnostics": [op_diag]},
+    })
+    remove_op, = [a for a in actions if a["title"] == "Remove unused import of operator '$$'"]
+    assert apply_edits(op_text, remove_op["edit"]["changes"][op_uri]) == "x = 1\n"
     noqa = [d for d in diags if d.get("source") == "coconut" and "NOQA" in d["message"]]
     if noqa:
         actions = client.request("textDocument/codeAction", {
             "textDocument": td(uri), "range": noqa[0]["range"], "context": {"diagnostics": [noqa[0]]},
         })
         assert any(a["title"] == "Suppress with # NOQA" for a in actions)
+
+
+def test_suggested_fix_code_actions(client, project):
+    # quick fixes that make the changes Coconut's errors and warnings suggest
+    for name, text, fixed in (
+        ("pipe_fix.coco", "xs = [1]\nys = xs |> map(str) |> list\n", "xs = [1]\nys = xs |> map$(str) |> list\n"),
+        ("multiline_pipe_fix.coco", "xs = [1]\nys = xs |> map(\n    str,\n) |> list\n", "xs = [1]\nys = xs |> map$(\n    str,\n) |> list\n"),
+        ("elsif_fix.coco", "x = 1\nif x:\n    pass\nelsif x:\n    pass\n", "x = 1\nif x:\n    pass\nelif x:\n    pass\n"),
+        ("and_fix.coco", "a = b = 1\nc = a&&b\n", "a = b = 1\nc = a and b\n"),
+        ("not_fix.coco", "a = 1\nb = a != 2 and !a\n", "a = 1\nb = a != 2 and not a\n"),
+        ("deprecated_fix.coco", "s = f{}\n", "s = fs{}\n"),
+        ("u_string_fix.coco", 's = u"abc"\n', 's = "abc"\n'),
+        ("object_fix.coco", "class A(object):\n    pass\n", "class A:\n    pass\n"),
+        ("isinstance_pattern_fix.coco", "def f(x is int) = x\n", "def f(int(x)) = x\n"),
+        ("colon_fix.coco", "xs = [1]\nfor x in xs\n    print(x)\n", "xs = [1]\nfor x in xs:\n    print(x)\n"),
+        ("case_arrow_fix.coco", "x = 1\ny = match x:\n    case 1 -> 2\n    case _ = 0\n", "x = 1\ny = match x:\n    case 1 = 2\n    case _ = 0\n"),
+        ("case_colon_fix.coco", "x = 1\ny = match x:\n    case 1: 2\n    case _ = 0\n", "x = 1\ny = match x:\n    case 1 = 2\n    case _ = 0\n"),
+        ("match_expr_else_fix.coco", "x = 1\ny = match x:\n    case 1 = 2\n    else: 0\n", "x = 1\ny = match x:\n    case 1 = 2\n    case _ = 0\n"),
+        ("case_def_fix.coco", "case f:\n    case(0) = 1\n", "case def f:\n    case(0) = 1\n"),
+        ("haskell_def_fix.coco", "f x y = x + y\n", "def f(x, y) = x + y\n"),
+        ("class_fix.coco", "Stack(list):\n    pass\n", "class Stack(list):\n    pass\n"),
+        ("doubled_keyword_fix.coco", "from from typing import List\n", "from typing import List\n"),
+        ("then_fix.coco", "sign = x => if x > 0: 1 else: -1\n", "sign = x => if x > 0 then 1 else -1\n"),
+        ("doubled_name_fix.coco", "class Point Point:\n    pass\n", "class Point:\n    pass\n"),
+        ("self_fix.coco", "class A:\n    def __init__(self, x):\n        .x = x\n", "class A:\n    def __init__(self, x):\n        self.x = x\n"),
+        ("swapped_def_fix.coco", "plus1 def(x) = x + 1\n", "def plus1(x) = x + 1\n"),
+        ("doubled_call_fix.coco", "xs = range range(10)\n", "xs = range(10)\n"),
+        ("doubled_annotated_name_fix.coco", "names names: list[str] = []\n", "names: list[str] = []\n"),
+        ("swapped_generic_def_fix.coco", "first def[T](xs: list[T]) -> T = xs[0]\n", "def first[T](xs: list[T]) -> T = xs[0]\n"),
+        ("missing_comma_fix.coco", "a = b = 1\nxs = [\n    a\n    b\n]\n", "a = b = 1\nxs = [\n    a,\n    b\n]\n"),
+        ("lambda_def_fix.coco", "L = [1]\nM = L |> map$(x => y = 1/x; y * 2)\n", "L = [1]\nM = L |> map$(def (x) => y = 1/x; y * 2)\n"),
+        ("semicolon_fix.coco", "L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x\n    y * 2)\n", "L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x;\n    y * 2)\n"),
+        ("match_list_fix.coco", "xs = [1, 2]\nmatch [a, b] = xs\n", "xs = [1, 2]\n:match [a, b] = xs\n"),
+        ("assign_return_fix.coco", "def f(x) = return x + 1\n", "def f(x) = x + 1\n"),
+        ("addpattern_fix.coco", "def fact(0) = 1\ndef fact(n) = n * fact(n - 1)\n", "def fact(0) = 1\naddpattern def fact(n) = n * fact(n - 1)\n"),
+        ("addpattern_assign_fix.coco", "def fact(0) = 1\nfact(n) = n * fact(n - 1)\n", "def fact(0) = 1\naddpattern def fact(n) = n * fact(n - 1)\n"),
+        ("compose_fix.coco", "f = g = abs\nh = f . g\n", "f = g = abs\nh = f .. g\n"),
+        ("concat_fix.coco", "xs = ys = [1]\nzs = xs ++ ys\n", "xs = ys = [1]\nzs = xs + ys\n"),
+        ("cons_pattern_fix.coco", "def first(x :: rest) = x\n", "def first([x] :: rest) = x\n"),
+        ("cons_case_fix.coco", "xs = [1]\nmatch xs:\n    case h + t:\n        pass\n", "xs = [1]\nmatch xs:\n    case [h] + t:\n        pass\n"),
+        ("case_data_fix.coco", "case Shape:\n    case Circle(r: float)\n    case Square(side: float)\n", "union Shape:\n    case Circle(r: float)\n    case Square(side: float)\n"),
+        ("union_case_fix.coco", "union Shape:\n    case Circle(r: float)\n", "union Shape:\n    data Circle(r: float)\n"),
+        ("union_missing_data_fix.coco", "union Shape:\n    Circle(r: float)\n", "union Shape:\n    data Circle(r: float)\n"),
+        ("union_colon_fix.coco", "union Shape\n    data Circle(r: float)\n", "union Shape:\n    data Circle(r: float)\n"),
+        ("union_bases_fix.coco", "union Shape(object):\n    data Circle(r: float)\n", "union Shape from object:\n    data Circle(r: float)\n"),
+        ("pattern_as_fix.coco", "match def f(int() n) = n\n", "match def f(int() as n) = n\n"),
+        ("annotated_pattern_fix.coco", "match def f(x: int) = x\n", "match def f(int(x)) = x\n"),
+        ("annotated_pattern_default_fix.coco", "def f((a, b), p: Point = None) = a\n", "def f((a, b), Point() as p = None) = a\n"),
+        ("annotated_case_fix.coco", "case def f:\n    case(n: int) = n\n", "case def f:\n    case(int(n)) = n\n"),
+        ("case_of_fix.coco", "x = 1\ncase x of\n    1 -> 2\n", "x = 1\nmatch x:\n    1 -> 2\n"),
+        ("fun_lambda_fix.coco", "f = fun x y -> x + y\n", "f = (x, y) => x + y\n"),
+        ("slash_eq_fix.coco", "x = y = 1\nif x /= y:\n    pass\n", "x = y = 1\nif x != y:\n    pass\n"),
+        ("slash_comment_fix.coco", "x = 1\n// comment\n", "x = 1\n# comment\n"),
+        ("closure_fix.coco", "xs = [1]\nys = xs |> map$(|x| x + 1)\n", "xs = [1]\nys = xs |> map$(x => x + 1)\n"),
+        ("for_paren_fix.coco", "xs = [1]\nfor (x in xs):\n    pass\n", "xs = [1]\nfor x in xs:\n    pass\n"),
+        ("true_fix.coco", "x = true\n", "x = True\n"),
+        ("deprecated_alias_fix.coco", "f = of\n", "f = call\n"),
+        ("data_field_fix.coco", "data Point(x, y):\n    def first(self) = x\n", "data Point(x, y):\n    def first(self) = self.x\n"),
+        ("lambda_tuple_fix.coco", "f = lambda (x, y): x + y\n", "f = def ((x, y)) => x + y\n"),
+        ("ur_prefix_fix.coco", "x = ur\"abc\"\n", "x = r\"abc\"\n"),
+        ("semicolon_lambda_fix.coco", "f = x => (print(x); x)\n", "f = (def x => print(x); x)\n"),
+        ("semicolon_ended_lambda_fix.coco", "f = x => print(x); x\n", "f = def x => print(x); x\n"),
+        ("long_suffix_fix.coco", "x = 10L\n", "x = 10\n"),
+        ("hex_long_suffix_fix.coco", "x = 0x1FL\n", "x = 0x1F\n"),
+        ("elvis_fix.coco", "y = None\nx = y ?: 0\n", "y = None\nx = y ?? 0\n"),
+        ("new_fix.coco", "class Point:\n    pass\np = new Point()\n", "class Point:\n    pass\np = Point()\n"),
+        ("comprehension_where_fix.coco", "xs = [i for i in range(10) where i > 2]\n", "xs = [i for i in range(10) if i > 2]\n"),
+        ("this_fix.coco", "class A:\n    def f(self):\n        this.x = 1\n", "class A:\n    def f(self):\n        self.x = 1\n"),
+        ("c_declaration_fix.coco", "int x = 5\n", "x: int = 5\n"),
+        ("unless_fix.coco", "x = y = 1\nunless x or y:\n    pass\n", "x = y = 1\nif not (x or y):\n    pass\n"),
+        ("for_of_fix.coco", "xs = [1]\nfor x of xs:\n    pass\n", "xs = [1]\nfor x in xs:\n    pass\n"),
+        ("haskell_data_fix.coco", "data Point = Point(x, y)\n", "data Point(x, y)\n"),
+        ("to_range_fix.coco", "for x in 1 to 10:\n    pass\n", "for x in range(1, 11):\n    pass\n"),
+        ("console_log_fix.coco", "console.log(1)\n", "print(1)\n"),
+        ("placeholder_fix.coco", "g = pow(?, 2)\n", "g = pow$(?, 2)\n"),
+        ("scala_placeholder_fix.coco", "ys = [1] |> map$(_ * 2)\n", "ys = [1] |> map$(=> _ * 2)\n"),
+        ("case_typed_fix.coco", "x = 1\nmatch x:\n    case int n:\n        pass\n", "x = 1\nmatch x:\n    case int(n):\n        pass\n"),
+        ("case_when_fix.coco", "x = 1\nmatch x:\n    case n when n > 0:\n        pass\n", "x = 1\nmatch x:\n    case n if n > 0:\n        pass\n"),
+        ("or_return_fix.coco", "def f(y):\n    y or return\n", "def f(y):\n    if not y: return\n"),
+        ("raise_expr_fix.coco", "def f(x):\n    y = x or raise ValueError(\"no x\")\n    return y\n", "def f(x):\n    y = x or (raise)(ValueError(\"no x\"))\n    return y\n"),
+        ("lambda_return_fix.coco", "f = x => return x\n", "f = x => x\n"),
+        ("brace_block_fix.coco", "def f(x) { return x }\n", "def f(x): return x\n"),
+        ("case_default_fix.coco", "x = 1\nmatch x:\n    case 1:\n        pass\n    default:\n        pass\n", "x = 1\nmatch x:\n    case 1:\n        pass\n    case _:\n        pass\n"),
+        ("except_comma_fix.coco", "try:\n    pass\nexcept Exception, e:\n    pass\n", "try:\n    pass\nexcept Exception as e:\n    pass\n"),
+        ("unary_section_fix.coco", "xs = [1]\nys = map((+ 1), xs)\n", "xs = [1]\nys = map((. + 1), xs)\n"),
+        ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),
+        ("kwarg_comma_fix.coco", "x = 1\nprint(x sep=\", \")\n", "x = 1\nprint(x, sep=\", \")\n"),
+        ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
+    ):
+        uri = client.open(os.path.join(project, name), text)
+        diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
+        assert len(diags) == 1, (name, client.diagnostics(uri))
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags},
+        })
+        fixes = [a for a in actions if a.get("isPreferred") and a["title"].startswith(("Replace ", "Remove "))]
+        assert len(fixes) == 1, (name, actions)
+        assert apply_edits(text, fixes[0]["edit"]["changes"][uri]) == fixed, name
+    # (all at once, as with VS Code's "source.fixAll" on save)
+    text = "xs = [1]\nys = xs |> map(str) |> list()\ns = f{}\n"
+    uri = client.open(os.path.join(project, "fix_all.coco"), text)
+    client.diagnostics(uri)
+    actions = client.request("textDocument/codeAction", {
+        "textDocument": td(uri), "range": rng(0, 0, 0, 0), "context": {"diagnostics": [], "only": ["source.fixAll"]},
+    })
+    assert [a["kind"] for a in actions] == ["source.fixAll"], actions
+    assert apply_edits(text, actions[0]["edit"]["changes"][uri]) == "xs = [1]\nys = xs |> map$(str) |> list\ns = fs{}\n"
+    # (and on lines with characters that take two UTF-16 code units)
+    text = 'xs = ["\U0001F600"]\nys = ["\U0001F600"] |> map(str) |> list\n'
+    uri = client.open(os.path.join(project, "fix_emoji.coco"), text)
+    diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
+    assert len(diags) == 1, diags
+    actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags}})
+    fix = [a for a in actions if a["title"].startswith("Replace ")][0]
+    assert fix["edit"]["changes"][uri][0]["range"] == diags[0]["data"]["fix"]["range"] == rng(1, 15, 1, 23), fix
+    # (and for Python's warnings about invalid escape sequences, where Python gives them)
+    with warnings.catch_warnings(record=True) as python_warnings:
+        warnings.simplefilter("always")
+        compile('x = "\\d"\n', "<string>", "exec")
+    if python_warnings:
+        text = 'import re\nr = re.compile(\n    "a"  # NOQA\n    "\\d1"\n)\n'
+        uri = client.open(os.path.join(project, "escape_fix.coco"), text)
+        diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
+        assert len(diags) == 1, client.diagnostics(uri)
+        actions = client.request("textDocument/codeAction", {"textDocument": td(uri), "range": diags[0]["range"], "context": {"diagnostics": diags}})
+        fix = [a for a in actions if a["title"].startswith("Replace ")][0]
+        assert apply_edits(text, fix["edit"]["changes"][uri]) == 'import re\nr = re.compile(\n    "a"  # NOQA\n    "\\\\d1"\n)\n', fix
+    # (but only where what the fix replaces is there as a whole word or operator)
+    from coconut.lsp.compiler import _suggestion_fix
+    assert _suggestion_fix(("fn", "def"), ["fns = 1"], rng(0, 0, 0, 1)) is None
+    assert _suggestion_fix(("!", "not"), ["y = a != b"], rng(0, 0, 0, 1)) is None
+    assert _suggestion_fix(("!", "not"), ["y = a != b or !c"], rng(0, 0, 0, 1))["range"] == rng(0, 14, 0, 15)
+    assert _suggestion_fix(("range range", "range"), ["xs = range range(10)"], rng(0, 11, 0, 16))["newText"] == "range"
+    assert _suggestion_fix(("&&", "and"), ["y = a&&(b)"], rng(0, 5, 0, 7))["newText"] == " and "
 
 
 def test_hover_user_function(client, main_uri):
@@ -378,6 +539,31 @@ def test_document_symbols(client, main_uri):
     assert [c["name"] for c in point["children"]] == ["norm"]
     fact = symbols[2]
     assert fact["range"]["start"]["line"] == 8 and fact["range"]["end"]["line"] == 9
+
+
+def test_union_document_symbols(client, project):
+    text = (
+        "union Expr:\n"
+        "    data Num(n: int)\n"
+        "    union Op:\n"
+        "        data Add(left: Expr, right: Expr)\n"
+        "    class Hole\n"
+        "    with:\n"
+        "        def size(self) -> int = 1\n"
+        "x = Num(1)\n"
+    )
+    uri = client.open(os.path.join(project, "union_symbols.coco"), text)
+    client.diagnostics(uri)
+    symbols = client.request("textDocument/documentSymbol", {"textDocument": td(uri)})
+    # (a union is shown with its variants, including those of the unions in it, and the methods of its with: block in it)
+    assert [s["name"] for s in symbols] == ["Expr", "x"]
+    expr = symbols[0]
+    assert expr["detail"] == "union"
+    assert expr["range"]["start"]["line"] == 0 and expr["range"]["end"]["line"] == 6
+    assert [c["name"] for c in expr["children"]] == ["Num", "Op", "Hole", "size"]
+    num, op, hole, size = expr["children"]
+    assert num["detail"] == "data" and op["detail"] == "union"
+    assert [c["name"] for c in op["children"]] == ["Add"]
 
 
 def test_workspace_symbols(client, main_uri):
@@ -472,10 +658,14 @@ def test_coconut_lsp_flags_set_defaults(project):
     # flags passed to 'coconut --lsp' become the server's default settings
     c = LspClient(project, cmd=[sys.executable, "-m", "coconut", "--lsp", "--strict", "--pure"])
     try:
-        uri = c.open(os.path.join(project, "impure_cli.coco"), PURE_CODE)
-        diags = [d for d in c.diagnostics(uri) if "mutating method" in d["message"]]
+        uri = c.open(os.path.join(project, "impure_cli.coco"), PURE_CODE + "x = 1\nx = 2\n")
+        diags = c.diagnostics(uri)
+        reassigned = [d for d in diags if "reassignment of variable 'x'" in d["message"]]
         # reported once (as a style error), even though the server also recompiles without --strict
-        assert len(diags) == 1 and diags[0]["code"] == "CoconutStyleError", diags
+        assert len(reassigned) == 1 and reassigned[0]["code"] == "CoconutStyleError", diags
+        # only a warning, even with --strict, since whether a method mutates anything is only a guess from its name
+        mutating = [d for d in diags if "mutating method" in d["message"]]
+        assert len(mutating) == 1 and mutating[0]["severity"] == 2, diags
     finally:
         c.close()
 
@@ -550,6 +740,186 @@ def test_pyright_type_checking(project, setting):
         client.close()
 
 
+def test_unneeded_ignore_reports():
+    # Coconut's generated code (including the header) has type: ignore and pyright: ignore comments of its own,
+    #  which aren't always needed, so only reports of comments in the Coconut code are shown, and then only if
+    #  every line that the Coconut line compiles to (each of which gets a copy of the comment) leaves it unneeded
+    from coconut.lsp.typecheck import parse_pyright_output, parse_mypy_output
+    source = "x = 1\ny = 2  # type: ignore\nz = (3,\n    4)  # type: ignore\n"
+    compiled = (
+        "from __coconut__ import *  # pyright: ignore[reportAssignmentType]\n"
+        "x = 1  # pyright: ignore[reportRedeclaration]  #1 (line in Coconut source)\n"
+        "y = 2  # type: ignore  #2 (line in Coconut source)\n"
+        "z = (3,  # type: ignore  #3 (line in Coconut source)\n"
+        "    4)  # type: ignore  #4 (line in Coconut source)\n"
+        "z = (3, 4)  # type: ignore  #4 (line in Coconut source)\n"
+    )
+    target = os.path.abspath("typed.py")
+
+    def pyright_diag(line, message, severity="warning", rule="reportUnnecessaryTypeIgnoreComment"):
+        return {"file": target, "range": {"start": {"line": line, "character": 0}}, "message": message, "severity": severity, "rule": rule}
+    data = {"generalDiagnostics": [
+        pyright_diag(0, 'Unnecessary "# pyright: ignore" rule: "reportAssignmentType"'),
+        pyright_diag(1, 'Unnecessary "# pyright: ignore" rule: "reportRedeclaration"'),
+        pyright_diag(1, 'Type "int" is not assignable to declared type "str"', severity="error", rule="reportAssignmentType"),
+        pyright_diag(2, 'Unnecessary "# type: ignore" comment'),
+        pyright_diag(4, 'Unnecessary "# type: ignore" comment'),
+    ]}
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_pyright_output(data, target, source, compiled))
+    assert shown == [(0, 'Type "int" is not assignable to declared type "str"'), (1, 'Unnecessary "# type: ignore" comment')], shown
+    # (once every copy of the comment on the last line is unneeded, it's shown, once)
+    data["generalDiagnostics"].append(pyright_diag(5, 'Unnecessary "# type: ignore" comment'))
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_pyright_output(data, target, source, compiled))
+    assert shown == [(0, 'Type "int" is not assignable to declared type "str"'), (1, 'Unnecessary "# type: ignore" comment'), (3, 'Unnecessary "# type: ignore" comment')], shown
+
+    output = "\n".join([
+        target + ':2:1: error: Unused "type: ignore" comment  [unused-ignore]',
+        target + ':5:1: error: Unused "type: ignore" comment  [unused-ignore]',
+    ])
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_mypy_output(output, target, source, compiled))
+    assert shown == [], shown
+    output = "\n".join([
+        target + ':3:1: error: Unused "type: ignore" comment  [unused-ignore]',
+        target + ':5:1: error: Unused "type: ignore" comment  [unused-ignore]',
+        target + ':6:1: error: Unused "type: ignore" comment  [unused-ignore]',
+    ])
+    shown = sorted((d["range"]["start"]["line"], d["message"]) for d in parse_mypy_output(output, target, source, compiled))
+    assert shown == [(1, 'Unused "type: ignore" comment'), (3, 'Unused "type: ignore" comment')], shown
+
+
+def test_stubs_parse_as_python_3_7():
+    # jedi before 0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without positional-only
+    #  parameters, so it reads a one-line module-level def f(x, /) -> Name[T]: ... in Coconut's stubs as the annotated
+    #  assignment Name[T]: ..., which makes it fail to complete anything imported from them (e.g. fmap)
+    import re
+    from coconut.constants import base_stub_dir
+    with open(os.path.join(base_stub_dir, "__coconut__", "__init__.pyi"), encoding="utf-8") as stub_file:
+        stub = stub_file.read()
+    assert not re.findall(r"^def .*/\s*\)\s*->\s*[A-Za-z_]\w*\[.*\]:[ \t]*\.\.\.", stub, re.MULTILINE)
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_type_checking_finds_coconut_stubs(tmp_path, checker):
+    # the type checkers find Coconut's stubs even if coconut --pyright or --mypy has never installed them,
+    #  and even if the workspace has a compiled __coconut__.py, so that e.g. the TYPE_CHECKING that
+    #  pattern matching uses is defined
+    pytest.importorskip(checker)
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "__coconut__.py").write_text("compiled_header = True\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ)
+    env["COCONUT_HOME"] = str(home)
+    client = LspClient(str(project), init_options={"pyright": checker == "pyright", "mypy": checker == "mypy"}, env=env)
+    try:
+        text = textwrap.dedent("""
+            case def classify:
+                case(0) = "zero"
+                case(int(n)) = "int"
+                case(_) = "other"
+            def f(int(x)) = x + 1
+            match [a, b] in [1, 2]:
+                print(classify(a), f(b))
+            def g() -> int = 1
+            w: str = g()
+        """)
+        uri = client.open(str(project / "typed.coco"), text)
+        diags = client.wait_notification(
+            "textDocument/publishDiagnostics",
+            lambda p: p["uri"] == uri and any(d.get("source") == checker for d in p["diagnostics"]),
+            timeout=330,
+        )["diagnostics"]
+        found = sorted((d["range"]["start"]["line"], d["code"]) for d in diags if d.get("source") == checker)
+        assert found == [(9, "reportAssignmentType" if checker == "pyright" else "assignment")], diags
+    finally:
+        client.close()
+
+
+def make_venv(directory, packages):
+    """Make a virtual environment (with no pip) with the given packages, as {name: __init__.py source}, installed
+    (typed, so that the type checkers use their types); returns its site-packages directory."""
+    import glob
+    import venv
+    venv.create(str(directory), with_pip=False, symlinks=os.name != "nt")
+    site_dir, = glob.glob(os.path.join(str(directory), "lib", "*", "site-packages")) or glob.glob(os.path.join(str(directory), "Lib", "site-packages"))
+    for name, source in packages.items():
+        os.mkdir(os.path.join(site_dir, name))
+        with open(os.path.join(site_dir, name, "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(source)
+        with open(os.path.join(site_dir, name, "py.typed"), "w", encoding="utf-8"):
+            pass
+    return site_dir
+
+
+def without_virtual_env():
+    """The environment variables for a process that isn't in an activated virtual environment."""
+    env = dict(os.environ)
+    env.pop("VIRTUAL_ENV", None)
+    return env
+
+
+def test_find_environment(tmp_path, monkeypatch):
+    from coconut.lsp.environment import find_environment, site_packages
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    project = tmp_path / "proj"
+    site_dir = make_venv(project / ".venv", {"venvpkg": "x = 1\n"})
+    (project / "src" / "editable").mkdir(parents=True)
+    # (like an editable install's .pth file, plus lines that aren't directories to add)
+    with open(os.path.join(site_dir, "_proj.pth"), "w", encoding="utf-8") as f:
+        f.write("# comment\nimport sys\n" + str(project / "src") + "\nmissing_dir\n")
+    nested = project / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    doc = str(nested / "mod.coco")
+    # the nearest .venv in the file's directory or a parent directory
+    assert find_environment(doc, [str(project)]) == str(project / ".venv")
+    assert site_packages(str(project / ".venv")) == [site_dir, str(project / "src")]
+    # the python setting, as an interpreter or an environment directory, relative to the workspace folder
+    other = tmp_path / "elsewhere"
+    make_venv(other, {})
+    python = os.path.join(str(other), "Scripts", "python.exe") if os.name == "nt" else os.path.join(str(other), "bin", "python")
+    assert find_environment(doc, [str(project)], python) == str(other)
+    assert find_environment(doc, [str(project)], os.path.join("..", "elsewhere")) == str(other)
+    # then the activated virtual environment
+    monkeypatch.setenv("VIRTUAL_ENV", str(other))
+    assert find_environment(doc, [str(project)]) == str(other)
+    # but not the language server's own environment
+    monkeypatch.setenv("VIRTUAL_ENV", sys.prefix)
+    assert find_environment(doc, [str(project)]) is None
+
+
+@pytest.mark.parametrize("where", [".venv", "setting"])
+def test_project_environment(tmp_path, where):
+    # the server analyzes code with the packages in the project's environment, even if it isn't the
+    #  environment the server runs in (as when Coconut is installed as a tool with uv or pipx)
+    project = tmp_path / "proj"
+    project.mkdir()
+    make_venv(project / ("envs/coconut-project" if where == "setting" else ".venv"), {
+        "venvonlypkg": "def venv_only_function(x: int) -> str:\n    return str(x)\n",
+    })
+    init_options = {"python": "envs/coconut-project"} if where == "setting" else None
+    client = LspClient(str(project), init_options=init_options, env=without_virtual_env())
+    try:
+        text = "import venvonlypkg\nvenvonlypkg.venv_\n"
+        uri = client.open(str(project / "use.coco"), text)
+        client.diagnostics(uri)
+        result = client.request("textDocument/completion", {"textDocument": td(uri), "position": {"line": 1, "character": 17}})
+        assert "venv_only_function" in [i["label"] for i in result["items"]]
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_project_environment(tmp_path, checker):
+    pytest.importorskip(checker)
+    make_venv(tmp_path / ".venv", {"venvonlypkg": "def f() -> int:\n    return 1\n"})
+    path = tmp_path / "use.coco"
+    path.write_text("import venvonlypkg\nx: str = venvonlypkg.f()\n")
+    code, out, err = run_cli("check", str(path), "--" + checker, env=without_virtual_env())
+    # (without the project's environment, the import couldn't be resolved, so the type of f() would be unknown)
+    assert code == 1 and ":2:10: error:" in out and "could not be resolved" not in out and "Cannot find" not in out, out + err
+
+
 def test_workspace_modules_never_run(tmp_path):
     # the server's compile worker runs in the server's working directory (often the workspace), and the
     #  type checkers in the mirror of the workspace, so none of them can import from there instead of
@@ -616,6 +986,93 @@ def test_no_diagnostics_after_close(client, project):
     while not client.notifications.empty():
         msg = client.notifications.get()
         assert not (msg["method"] == "textDocument/publishDiagnostics" and msg["params"]["uri"] == uri), msg
+
+
+UNFORMATTED = "def f( x ) = x+1\nclass A:\n\n    y=[1,2]\nprint(f(1) , A.y)\n"
+FORMATTED = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n\n\nprint(f(1), A.y)\n"
+
+
+def apply_edits(text, edits):
+    """Apply LSP text edits (which don't overlap) to text."""
+    lines = text.split("\n")
+
+    def offset(pos):
+        return sum(len(line) + 1 for line in lines[:pos["line"]]) + pos["character"]
+
+    for edit in sorted(edits, key=lambda edit: offset(edit["range"]["start"]), reverse=True):
+        text = text[:offset(edit["range"]["start"])] + edit["newText"] + text[offset(edit["range"]["end"]):]
+    return text
+
+
+def test_formatting(client, project):
+    assert client.init_result["capabilities"]["documentFormattingProvider"]
+    options = {"tabSize": 4, "insertSpaces": True}
+    uri = client.open(os.path.join(project, "unformatted.coco"), UNFORMATTED)
+    edits = client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
+    assert apply_edits(UNFORMATTED, edits) == FORMATTED
+    # only the lines that change are replaced (not "class A:" on line 1)
+    assert all(edit["range"]["start"]["character"] == edit["range"]["end"]["character"] == 0 for edit in edits)
+    assert not any(edit["range"]["start"]["line"] <= 1 < edit["range"]["end"]["line"] for edit in edits)
+    # formatted code doesn't change
+    uri = client.open(os.path.join(project, "formatted.coco"), FORMATTED)
+    assert client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120) == []
+    # code that doesn't compile can't be formatted
+    uri = client.open(os.path.join(project, "unformattable.coco"), "x = (\n")
+    with pytest.raises(LspError) as err:
+        client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
+    assert "can't format" in str(err.value)
+
+
+LONG_LINE = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
+LONG_LINE_SPLIT = "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+
+
+def test_formatting_line_length(client, project):
+    options = {"tabSize": 4, "insertSpaces": True}
+    # lines are split when they're longer than 120 characters by default
+    uri = client.open(os.path.join(project, "long_line.coco"), LONG_LINE)
+    assert client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120) == []
+    # or than the line-length in the project's [tool.coconut] configuration
+    sub_project = os.path.join(project, "short_lines")
+    os.mkdir(sub_project)
+    with open(os.path.join(sub_project, "pyproject.toml"), "w") as config_file:
+        config_file.write("[tool.coconut]\nline-length = 88\n")
+    uri = client.open(os.path.join(sub_project, "long_line.coco"), LONG_LINE)
+    edits = client.request("textDocument/formatting", {"textDocument": td(uri), "options": options}, timeout=120)
+    assert [edit["newText"] for edit in edits] == [LONG_LINE_SPLIT]
+
+
+RANGE_UNFORMATTED = "x=1\ndef f( x ):\n  y=x+1\n\n\n  return y\nz = [1,2]  \n"
+
+
+def test_range_formatting(client, project):
+    assert client.init_result["capabilities"]["documentRangeFormattingProvider"] == {"rangesSupport": True}
+    options = {"tabSize": 4, "insertSpaces": True}
+    uri = client.open(os.path.join(project, "range.coco"), RANGE_UNFORMATTED)
+
+    def range_format(*ranges):
+        if len(ranges) == 1:
+            params = {"textDocument": td(uri), "range": ranges[0], "options": options}
+            edits = client.request("textDocument/rangeFormatting", params, timeout=120)
+        else:
+            params = {"textDocument": td(uri), "ranges": list(ranges), "options": options}
+            edits = client.request("textDocument/rangesFormatting", params, timeout=120)
+        return apply_edits(RANGE_UNFORMATTED, edits)
+
+    # only the statements in the range are formatted, keeping their block's indentation, and the rest (even its
+    #  blank lines and trailing whitespace) is left exactly as it is
+    assert range_format(rng(2, 3, 2, 5)) == "x=1\ndef f( x ):\n  y = x + 1\n\n\n  return y\nz = [1,2]  \n"
+    # (selecting whole lines ends the range at the start of the next line, which isn't formatted)
+    assert range_format(rng(0, 0, 2, 0)) == "x = 1\n\n\ndef f(x):\n  y=x+1\n\n\n  return y\nz = [1,2]  \n"
+    assert range_format(rng(2, 0, 3, 0), rng(6, 0, 6, 3)) == "x=1\ndef f( x ):\n  y = x + 1\n\n\n  return y\n\n\nz = [1, 2]\n"
+    # a range with no statements in it changes nothing
+    params = {"textDocument": td(uri), "range": rng(3, 0, 4, 0), "options": options}
+    assert client.request("textDocument/rangeFormatting", params, timeout=120) == []
+    # code that doesn't compile can't be formatted
+    uri = client.open(os.path.join(project, "range_unformattable.coco"), "x = (\n")
+    with pytest.raises(LspError) as err:
+        client.request("textDocument/rangeFormatting", {"textDocument": td(uri), "range": rng(0, 0, 0, 1), "options": options}, timeout=120)
+    assert "can't format" in str(err.value)
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -685,8 +1142,33 @@ def tool(mcp, name, **args):
 
 def test_mcp_tools_list(mcp):
     names = [t["name"] for t in mcp("tools/list")["result"]["tools"]]
-    assert names == ["coconut_check", "coconut_compile", "coconut_docs", "coconut_hover",
+    assert names == ["coconut_check", "coconut_compile", "coconut_format", "coconut_docs", "coconut_hover",
                      "coconut_definition", "coconut_references", "coconut_symbols"]
+
+
+def test_mcp_format(mcp, tmp_path):
+    text, err = tool(mcp, "coconut_format", code=UNFORMATTED)
+    assert not err
+    assert text == FORMATTED
+    text, err = tool(mcp, "coconut_format", code="x = (\n")
+    assert err
+    path = tmp_path / "messy.coco"
+    path.write_text(UNFORMATTED)
+    text, err = tool(mcp, "coconut_format", path=str(tmp_path), check=True)
+    assert not err
+    assert text.startswith("Would reformat 1 of 1 file.") and "messy.coco" in text, text
+    assert path.read_text() == UNFORMATTED
+    text, err = tool(mcp, "coconut_format", path=str(path))
+    assert text.startswith("Reformatted 1 of 1 file."), text
+    assert path.read_text() == FORMATTED
+    # (with the line-length in the project's [tool.coconut] configuration)
+    (tmp_path / "pyproject.toml").write_text("[tool.coconut]\nline-length = 88\n")
+    long_path = tmp_path / "long_line.coco"
+    long_path.write_text(LONG_LINE)
+    text, err = tool(mcp, "coconut_format", path=str(long_path))
+    assert not err and long_path.read_text() == LONG_LINE_SPLIT, (text, long_path.read_text())
+    text, err = tool(mcp, "coconut_format", code=LONG_LINE, path=str(long_path))
+    assert not err and text == LONG_LINE_SPLIT, text
 
 
 def test_mcp_check(mcp, coco_file):
@@ -752,9 +1234,9 @@ def test_mcp_unknown(mcp):
     assert err
 
 
-def run_cli(*args):
+def run_cli(*args, **kwargs):
     proc = subprocess.run(SERVER_CMD + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, timeout=240)
+                          universal_newlines=True, timeout=240, env=kwargs.get("env"))
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -769,6 +1251,18 @@ def test_cli_check(coco_file, tmp_path):
     assert code == 1
     data = json.loads(out)
     assert data["files_checked"] == 1 and data["diagnostics"][0]["severity"] == "error"
+    # (with the replacements that Coconut suggests)
+    bad.write_text("x = 1\nif x:\n    pass\nelsif x:\n    pass\n")
+    code, out, err = run_cli("check", str(bad), "--json")
+    assert code == 1
+    assert json.loads(out)["diagnostics"][0]["fix"] == {"line": 4, "column": 1, "end_line": 4, "end_column": 6, "replacement": "elif"}
+    # (and the errors that only Python's own compiler finds, at the line of Coconut source they come from)
+    bad.write_text("for i in range(3):\n    pass\nbreak\n")
+    code, out, err = run_cli("check", str(bad), "--json")
+    assert code == 1
+    diag, = json.loads(out)["diagnostics"]
+    # (PyPy says "'break' not properly in loop")
+    assert diag["severity"] == "error" and "'break'" in diag["message"] and "loop" in diag["message"] and diag["line"] == 3, diag
 
 
 def test_cli_check_pure(tmp_path):
@@ -789,6 +1283,26 @@ def test_cli_position_commands(coco_file):
     assert code == 0 and "def scale(p, k):" in out
     code, out, err = run_cli("docs", "fmap")
     assert code == 0 and "fmap" in out
+
+
+def test_cli_format(tmp_path):
+    messy = tmp_path / "messy.coco"
+    messy.write_bytes(UNFORMATTED.replace("\n", "\r\n").encode("utf-8"))
+    clean = tmp_path / "clean.coco"
+    clean.write_text(FORMATTED)
+    code, out, err = run_cli("format", "--check", str(tmp_path))
+    assert code == 1
+    assert "would reformat" in out and "messy.coco" in out and "clean.coco" not in out, out
+    assert messy.read_bytes() == UNFORMATTED.replace("\n", "\r\n").encode("utf-8")
+    code, out, err = run_cli("format", str(tmp_path))
+    assert code == 0, err
+    # (the file's line endings are kept)
+    assert messy.read_bytes() == FORMATTED.replace("\n", "\r\n").encode("utf-8")
+    assert run_cli("format", "--check", str(tmp_path))[0] == 0
+    broken = tmp_path / "broken.coco"
+    broken.write_text("x = (\n")
+    code, out, err = run_cli("format", str(broken))
+    assert code == 1 and "error" in err
 
 
 def test_cli_accepts_stdio_flag():
@@ -812,6 +1326,16 @@ def test_cli_check_pyright(tmp_path):
     path.write_text("def f(x: int) -> str = x\n")
     code, out, err = run_cli("check", str(path), "--pyright")
     assert code == 1 and ':1:24: error: Type "int" is not assignable to return type "str"' in out, out + err
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_internals(tmp_path, checker):
+    # errors that mention Coconut's internals are put in terms of the Coconut code, rather than left out
+    pytest.importorskip(checker)
+    path = tmp_path / "sections.coco"
+    path.write_text("x: int = (.+1)\n")
+    code, out, err = run_cli("check", str(path), "--" + checker)
+    assert code == 1 and ":1:" in out and "(. + int)" in out and "_coconut" not in out, out + err
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -845,6 +1369,14 @@ def test_source_mapping_roundtrip():
     assert doc.compiled_to_source(cl, cc, word="add") == (1, col, col + 3)
 
 
+def test_reexports_not_unused():
+    # imports like 'from os import path as path' are explicit re-exports (PEP 484), as are imports of names in __all__
+    result = compile_coconut("from os import path as path\nimport sys as sys\nfrom os import sep\n__all__ = ['sep']\nimport json\n")
+    assert result["compiled"] is not None
+    unused = [d["message"] for d in result["diagnostics"] if "unused" in d["message"]]
+    assert unused and all("json" in m for m in unused), unused
+
+
 @pytest.mark.parametrize("code, line, col", [
     ("x = 1\ny = (1 +\nz = 3\n", 1, 4),
     ("def f(x) =\n", 0, None),
@@ -859,6 +1391,158 @@ def test_error_positions(code, line, col):
         assert errors[0]["range"]["start"]["character"] == col
     rng = errors[0]["range"]
     assert (rng["end"]["line"], rng["end"]["character"]) >= (rng["start"]["line"], rng["start"]["character"])
+
+
+def error_diagnostics(code):
+    """The errors that compile_coconut finds in code, with their ranges and suggested fixes."""
+    return [
+        (diag["message"], diag["range"], diag.get("data", {}).get("fix"))
+        for diag in compile_coconut(code)["diagnostics"]
+        if diag["severity"] == 1
+    ]
+
+
+@pytest.fixture
+def incremental_compiles(monkeypatch):
+    """Compile with incremental parsing (as the language server's worker does), starting from an empty cache."""
+    from coconut.api import use_incremental_parsing
+    from coconut.lsp import compiler
+    if not use_incremental_parsing():
+        pytest.skip("incremental parsing isn't supported here")
+    use_incremental_parsing(False)  # (which empties the cache)
+    monkeypatch.setattr(compiler, "USE_INCREMENTAL", True)
+    yield
+    use_incremental_parsing(False)
+
+
+def check_incremental_errors(monkeypatch, texts):
+    """Check that compiling each of texts in turn with incremental parsing, which reuses what it can of parsing the
+    ones before it, finds the same errors (with the same ranges and fixes) as compiling it on its own without."""
+    from coconut.lsp import compiler
+    with monkeypatch.context() as patch:
+        patch.setattr(compiler, "USE_INCREMENTAL", False)
+        expected = [error_diagnostics(text) for text in texts]
+    for text, expected_errors in zip(texts, expected):
+        assert error_diagnostics(text) == expected_errors, text
+    return [[message for message, _, _ in errors] for errors in expected]
+
+
+def test_incremental_errors_in_another_document(incremental_compiles, monkeypatch):
+    # (another document's results don't show how far parsing this one got, nor do the results from parsing this one
+    #  before an edit or after finding the possible causes of an error)
+    elsif_code = "x = 1\nif x:\n    pass\nelsif x:\n"
+    class_code = "Stack(list):\n    pass\n"
+    messages = check_incremental_errors(monkeypatch, [
+        elsif_code,
+        class_code,
+        class_code.replace("pass", "pas"),
+        class_code,
+        class_code,
+    ])
+    assert messages[0] == ["use 'elif' instead of 'elsif'"]
+    assert messages[1:] == [["expected 'class' before 'Stack' to define a class"]] * 4
+
+
+@pytest.mark.parametrize("before_edit, after_edit", [
+    # an edit after the error, where parsing the error fails at the start of its statement after reusing results from
+    #  before the edit, rather than where compiling the code on its own finds it
+    ("xs = [\n    if not x\n]\n    assert f(2) == 3\n", "xs = [\n    if not x\n]\n    assertf(2) == 3\n"),
+    ('a, b, c d, e = (\n)\n    """doc"""\n', 'a, b, c d, e = (\n)\n   """doc"""\n'),
+])
+def test_incremental_errors_after_edit(incremental_compiles, monkeypatch, before_edit, after_edit):
+    messages = check_incremental_errors(monkeypatch, [before_edit, after_edit, before_edit, after_edit])
+    assert all(errors and errors[0] != "parsing failed" for errors in messages), messages
+
+
+def check_incremental_compiles(monkeypatch, texts):
+    """Check that compiling each of texts in turn with incremental parsing, which reuses the failures of parsing the
+    ones before it, gives the same compiled code, warnings, and errors as compiling it on its own without."""
+    from coconut.lsp import compiler
+
+    def compiled_and_diagnostics(text):
+        result = compile_coconut(text)
+        return result["compiled"], [
+            (diag["message"], diag["range"], diag["severity"])
+            for diag in result["diagnostics"]
+            if diag.get("source") == "coconut"
+        ]
+    with monkeypatch.context() as patch:
+        patch.setattr(compiler, "USE_INCREMENTAL", False)
+        expected = [compiled_and_diagnostics(text) for text in texts]
+    for text, expected_results in zip(texts, expected):
+        assert compiled_and_diagnostics(text) == expected_results, text
+    return expected
+
+
+def test_incremental_warnings_after_edit(incremental_compiles, monkeypatch):
+    # the statements in a block are handled (showing their warnings) as they're parsed, before a syntax error further
+    #  down makes parsing the block fail, so reusing that failure from before an edit mustn't skip their warnings
+    code = "if True:\n    class A(object):\n        pass\n    x = ,1\n"
+    results = check_incremental_compiles(monkeypatch, [code, "y = 1\n" + code, code])
+    assert all(any("inheriting from object" in message for message, _, _ in diagnostics) for _, diagnostics in results), results
+
+
+def test_incremental_inner_parse_warnings(incremental_compiles, monkeypatch):
+    # the expressions of an f-string are parsed on their own, and the warnings made while compiling them span what
+    #  they're about (as far as parsing it got) both with incremental parsing, whose cache is kept, and without
+    code = 'x = f"{f"infinite"}"\n'
+    results = check_incremental_compiles(monkeypatch, [code, "y = 1\n" + code])
+    assert all(
+        any("f-string with no expressions" in message and rng == {"start": {"line": line, "character": 7}, "end": {"line": line, "character": 18}} for message, rng, _ in diagnostics)
+        for line, (_, diagnostics) in enumerate(results)
+    ), results
+
+
+def test_incremental_skipped_failures(incremental_compiles, monkeypatch):
+    # what's compiled mustn't depend on what was done in the attempts at parsing that incremental parsing skips by
+    #  reusing their failures (see test_cache_skipped_failures in main_test.py)
+    code = (
+        "data TestPair(x, y)\n"
+        + "test_pairs = [TestPair(1, 2), TestPair(3, 4)]\n\n"
+        + "def count_down(n, acc=[]):\n"
+        + "    if not n:\n"
+        + "        return acc\n"
+        + "    acc.append(n)\n"
+        + "    return count_down(n - 1)\n\n"
+        + "class Counter:\n"
+        + "    def count_down(n, acc=count_down(0)):\n"
+        + "        if not n:\n"
+        + "            return acc\n"
+        + "        acc.append(n)\n"
+        + "        return count_down(n - 1)\n\n"
+        + "def firsts() = [(def -> fst)() for TestPair(fst, snd) in test_pairs]\n\n"
+        + "nested = list((def => (def => x)())() for x in range(2))\n"
+    )
+    edited = code.replace("\nclass Counter:\n", "\nedited = True\n\nclass Counter:\n")
+    results = check_incremental_compiles(monkeypatch, [code, code, edited, code])
+    assert all(compiled is not None for compiled, _ in results), results
+
+
+def test_incremental_reuse_after_parse_error(incremental_compiles, monkeypatch):
+    # finding the possible causes of a parse error parses in a cache of its own, which shouldn't keep later compiles
+    #  from reusing the results of earlier ones
+    from coconut.api import use_incremental_parsing
+    from coconut._pyparsing import ParserElement
+    from coconut.terminal import logger
+    monkeypatch.setattr(logger, "verbose", False)  # (which resets the cache's stats after each parse)
+    code = "".join(
+        "def f{n}(x, y=[{n}]):\n    return (x, y) |> map$(str) |> list\n\nassert f{n}(1) == ['1', '[{n}]']\n".format(n=n)
+        for n in range(20)
+    )
+
+    def parses_in(code):
+        misses = ParserElement.packrat_cache_stats[1]
+        compile_coconut(code)
+        return ParserElement.packrat_cache_stats[1] - misses
+
+    compile_coconut(code)
+    errors = error_diagnostics(code + "assert f0(1) = 2\n")
+    assert errors and errors[0][0].startswith("parsing failed (possible cause"), errors
+    parses_reusing = parses_in(code + "y = 1\n")
+    use_incremental_parsing(False)  # (which empties the cache)
+    use_incremental_parsing()
+    parses_without_reusing = parses_in(code + "y = 2\n")
+    assert parses_reusing * 2 < parses_without_reusing
 
 
 def test_repair_source():
@@ -883,9 +1567,31 @@ def test_docs():
     assert docs.keyword_entry("    return match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("def f(x) = match x:", 11, 16) == "match expression"
     assert docs.keyword_entry("match x:", 0, 5) == "match"
+    assert docs.keyword_entry("    case [a] if a == 1 = a", 4, 8) == "match expression"
+    assert docs.keyword_entry("    case Point(x=1, s='a=b') =  # comment", 4, 8) == "match expression"
+    assert docs.keyword_entry("    case [a] if a == 1:", 4, 8) == "case"
+    assert docs.keyword_entry('    case Point(x=1, s="a=b"):  # =', 4, 8) == "case"
+    assert docs.keyword_entry("    case(0) = 1", 4, 8) == "case"
+    # (strings on the line are skipped in linear time, even ones full of backslashes, and an escaped quote doesn't
+    #  end a string)
+    assert docs.keyword_entry('    case "' + "\\a" * 200 + ' = 1', 4, 8) == "match expression"
+    assert docs.keyword_entry('    case "' + "\\a" * 200 + '" = 1', 4, 8) == "match expression"
+    assert docs.keyword_entry('    case "a\\" = 1":', 4, 8) == "case"
     assert docs.keyword_entry("y == match(x)", 5, 10) is None
     assert docs.keyword_entry("data = 5", 0, 4) is None
     assert docs.keyword_entry("data Point(x, y)", 0, 4) == "data"
+    assert docs.keyword_entry("union Shape:", 0, 5) == "union"
+    assert docs.keyword_entry("    with:  # shared", 4, 8) == "union"
+    assert docs.keyword_entry("union = {1} | {2}", 0, 5) is None
+    # (the name a definition declared final defines, as in 'def final f', is the one after 'final')
+    from coconut.lsp.symbols import scan_symbols, KIND_FUNCTION, KIND_CLASS, KIND_STRUCT
+    assert [sym[:2] for sym in scan_symbols("def final f(x) = x\nmatch def final g(int(x)) = x\nclass final C: pass\ndata final D(x)\n")] == [
+        ("f", KIND_FUNCTION),
+        ("g", KIND_FUNCTION),
+        ("C", KIND_CLASS),
+        ("D", KIND_STRUCT),
+    ]
+    assert docs.lookup("union")["url"].endswith("#union")
     assert docs.search("pattern matching")
 
 
@@ -952,6 +1658,168 @@ def test_worker_env_never_shadows_stdlib(monkeypatch):
     monkeypatch.setattr(worker, "_site_dirs", lambda: set())
     env = worker.worker_env({})
     assert env["PYTHONPATH"] == package_parent
+
+
+# runs coconut_info with the given directories on sys.path in place of any with a real copy of Coconut (run with -S,
+#  so that no editable install's import hook finds Coconut anyway)
+INSTALL_INFO_SCRIPT = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from coconut.lsp import compiler
+for name in list(sys.modules):
+    if name == "coconut" or name.startswith("coconut."):
+        del sys.modules[name]
+sys.path[:] = sys.argv[2:] + [p for p in sys.path if not os.path.isdir(os.path.join(p or os.curdir, "coconut"))]
+info = compiler.coconut_info()
+print(json.dumps({"info": info, "message": compiler.coconut_unavailable_message(info), "fatal": compiler.compile_coconut("x = 1")["fatal"]}))
+"""
+
+
+def write_dist_info(site_dir, name, direct_url=None):
+    dist_info = os.path.join(site_dir, name.replace("-", "_") + "-9.9.9.dist-info")
+    os.makedirs(dist_info)
+    with open(os.path.join(dist_info, "METADATA"), "w") as f:
+        f.write("Metadata-Version: 2.1\nName: " + name + "\nVersion: 9.9.9\n")
+    if direct_url is not None:
+        with open(os.path.join(dist_info, "direct_url.json"), "w") as f:
+            json.dump(direct_url, f)
+
+
+def write_broken_coconut(parent):
+    os.makedirs(os.path.join(parent, "coconut"))
+    with open(os.path.join(parent, "coconut", "__init__.py"), "w") as f:
+        f.write("raise ImportError('This version of Coconut requires a newer cPyparsing')\n")
+    return os.path.join(parent, "coconut")
+
+
+def install_command(info):
+    from coconut.lsp.compiler import coconut_install_command
+    return coconut_install_command(info)
+
+
+def coconut_info_with(*path):
+    from coconut.lsp import compiler
+    coconut_parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(compiler.__file__))))
+    proc = subprocess.run(
+        [sys.executable, "-S", "-c", INSTALL_INFO_SCRIPT, coconut_parent] + list(path),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    # (the compile request reports the same problem)
+    assert result["fatal"] == result["message"]
+    return result["info"], result["message"]
+
+
+def test_coconut_not_installed(tmp_path):
+    # (a directory named coconut without an __init__.py isn't Coconut)
+    os.makedirs(str(tmp_path / "coconut"))
+    info, message = coconut_info_with(str(tmp_path))
+    assert info["coconut_version"] is None and not info["coconut_installed"], info
+    assert info["coconut_distribution"] is None
+    assert "ModuleNotFoundError" in info["coconut_error"]
+    command = install_command(info)
+    assert command.endswith(" -m pip install --upgrade coconut"), command
+    assert message == "Coconut isn't installed for {exe}; install it with: {cmd}".format(exe=sys.executable, cmd=command)
+
+
+def test_coconut_fails_to_load(tmp_path):
+    location = write_broken_coconut(str(tmp_path))
+    info, message = coconut_info_with(str(tmp_path))
+    assert info["coconut_version"] is None and info["coconut_installed"], info
+    assert os.path.samefile(info["coconut_location"], location)
+    assert info["coconut_distribution"] is None and info["coconut_editable"] is None
+    assert info["coconut_error"] == "ImportError: This version of Coconut requires a newer cPyparsing"
+    # (not installed with pip, e.g. a source checkout: installing it with pip wouldn't change what's imported)
+    assert message.startswith("Coconut is installed for " + sys.executable + " (from "), message
+    assert message.endswith(" but failed to load (ImportError: This version of Coconut requires a newer cPyparsing)"), message
+
+
+@pytest.mark.parametrize("dist", ["coconut-develop", "coconut"])
+def test_coconut_distribution_fails_to_load(tmp_path, dist):
+    write_broken_coconut(str(tmp_path))
+    write_dist_info(str(tmp_path), dist)
+    info, message = coconut_info_with(str(tmp_path))
+    assert info["coconut_installed"] and info["coconut_distribution"] == dist and info["coconut_editable"] is None, info
+    # (installing coconut over coconut-develop would replace it with the latest release)
+    command = install_command(info)
+    assert command.endswith(" -m pip install --upgrade " + dist), command
+    assert message == (
+        "Coconut is installed for {exe} ({dist}) but failed to load (ImportError: This version of Coconut requires a newer cPyparsing); "
+        "to upgrade it: {cmd}"
+    ).format(exe=sys.executable, dist=dist, cmd=command)
+
+
+def test_coconut_editable_install_fails_to_load(tmp_path):
+    site_dir, checkout = str(tmp_path / "site"), str(tmp_path / "checkout")
+    write_broken_coconut(checkout)
+    write_dist_info(site_dir, "coconut-develop", {"url": path_to_uri(checkout), "dir_info": {"editable": True}})
+    info, message = coconut_info_with(site_dir, checkout)
+    assert info["coconut_distribution"] == "coconut-develop" and os.path.samefile(info["coconut_editable"], checkout), info
+    # (upgrading it would replace the editable install with a copy from PyPI)
+    assert "(an editable install of coconut-develop from " + info["coconut_editable"] + ")" in message, message
+    command = install_command(info)
+    assert command.endswith(" -m pip install -e " + info["coconut_editable"]), command
+    assert message.endswith("; to reinstall it: " + command), message
+
+
+def test_coconut_shadowed_distribution(tmp_path):
+    # a copy of Coconut that comes first on sys.path isn't the installed distribution
+    site_dir, checkout = str(tmp_path / "site"), str(tmp_path / "checkout")
+    write_broken_coconut(checkout)
+    write_broken_coconut(site_dir)
+    write_dist_info(site_dir, "coconut-develop")
+    info, message = coconut_info_with(checkout, site_dir)
+    assert info["coconut_installed"] and info["coconut_distribution"] is None, info
+    assert install_command(info) is None
+    assert "pip install" not in message
+    # but the distribution that is imported needn't be the first one on sys.path
+    other_site_dir = str(tmp_path / "other_site")
+    write_dist_info(other_site_dir, "coconut-develop")
+    info, message = coconut_info_with(other_site_dir, site_dir)
+    assert info["coconut_distribution"] == "coconut-develop", info
+    assert os.path.samefile(info["coconut_location"], os.path.join(site_dir, "coconut"))
+
+
+def test_server_reports_coconut_failing_to_load(tmp_path):
+    # the language server itself loads, but compiling needs cPyparsing, which is too old here
+    fake_dir = tmp_path / "old_cpyparsing"
+    fake_dir.mkdir()
+    (fake_dir / "cPyparsing.py").write_text("__version__ = '2.4.7.0.0.1'\n")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(fake_dir)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])))
+    env.pop("COCONUT_PURE_PYTHON", None)
+    c = LspClient(str(tmp_path), env=env)
+    try:
+        status = c.wait_notification("coconut/status")
+        assert status["coconut_version"] is None and status["coconut_installed"], status
+        assert "cPyparsing" in status["coconut_error"]
+        assert status["coconut_location"] and "coconut_distribution" in status and "coconut_editable" in status
+        uri = c.open(str(tmp_path / "a.coco"), "x = 1\n")
+        message = c.wait_notification("window/showMessage")["message"]
+        assert message.startswith("Coconut is installed for "), message
+        assert " but failed to load (ImportError: " in message and "cPyparsing" in message, message
+        # (not that this version of Coconut has no formatter)
+        with pytest.raises(LspError) as err:
+            c.request("textDocument/formatting", {"textDocument": td(uri), "options": {"tabSize": 4, "insertSpaces": True}}, timeout=120)
+        assert "can't format this file: Coconut is installed for " in str(err.value) and " but failed to load (" in str(err.value), str(err.value)
+    finally:
+        c.close()
+
+
+def test_coconut_install_command():
+    from coconut.lsp.compiler import coconut_install_command
+    exe = "/path with spaces/python"
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": False}) == '"' + exe + '" -m pip install --upgrade coconut'
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": True, "coconut_distribution": "coconut-develop"}, extras="lsp") == '"' + exe + '" -m pip install --upgrade "coconut-develop[lsp]"'
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": True, "coconut_distribution": "coconut-develop", "coconut_editable": "/src"}) == '"' + exe + '" -m pip install -e /src'
+    assert coconut_install_command({"python_executable": exe, "coconut_installed": True}) is None
+
+
+def test_cli_info():
+    code, out, err = run_cli("info")
+    info = json.loads(out)
+    assert code == 0 and info["coconut_version"] and info["coconut_installed"], (info, err)
+    assert os.path.samefile(info["coconut_location"], os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def test_hover_docs_up_to_date():

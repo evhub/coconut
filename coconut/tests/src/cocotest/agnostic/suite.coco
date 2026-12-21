@@ -1,6 +1,9 @@
 # (tests redefine things on purpose, which MyPy allows with --allow-redefinition)
 # pyright: reportRedeclaration=false
 import collections
+import copy
+import traceback
+import typing
 
 from .util import *
 from .util import __doc__ as util_doc
@@ -15,6 +18,9 @@ from .util import operator “
 from .util import operator ”
 from .util import operator !
 from .util import operator <>
+from .util import operator <+>
+from .util import operator <%>
+from .util import operator <~>
 
 operator lol
 operator ++
@@ -22,6 +28,12 @@ from .util import (
     (lol),
     plus1 as (++),
 )
+
+# adding patterns to an imported function (which defines a new one that shadows it, so it needs explicit '\name'
+#  syntax), and to one under another name
+addpattern def \value_kind(str()) = "str"
+value_kind_ = value_kind
+addpattern def value_kind_(bytes()) = "bytes"
 
 def suite_test() -> bool:
     """Executes the main test suite."""
@@ -39,7 +51,7 @@ def suite_test() -> bool:
     assert all(same((1, 2, 3), [1, 2, 3]))
     assert chain2((|1, 2|), (|3, 4|)) |> list == [1, 2, 3, 4]
     assert threeple$(1, 2)(3) == (1, 2, 3)
-    assert 1 `range` 5 |> product == 24 == 1 `range` 5 |> product_  # pyright: ignore[reportCallIssue]
+    assert 1 `range` 5 |> product == 24 == 1 `range` 5 |> product_
     assert plus1(4) == 5 == plus1_(4)
     assert 2 `plus1` == 3 == plus1(2)
     assert plus1(plus1(5)) == 7 == (plus1..plus1)(5)
@@ -61,10 +73,10 @@ def suite_test() -> bool:
     assert 3 |> plus1 |> square == 16 == 3 |> plus1_ |> square
     assert reduce((|>), [3, plus1, square]) == 16 == pipe(pipe(3, plus1), square)  # type: ignore
     assert reduce((..), [sqrt, square, plus1])(3) == 4 == compose(compose(sqrt, square), plus1)(3)  # type: ignore
-    assert sum_([1,7,3,5]) == 16  # pyright: ignore[reportCallIssue]
+    assert sum_([1,7,3,5]) == 16
     assert add([1,2,3], [10,20,30]) |> list == [11,22,33]
     assert add_([1,2,3], [10,20,30]) |> list == [11,22,33]
-    assert zipsum([1,2,3], [10,20,30]) |> list == [11,22,33]  # pyright: ignore[reportCallIssue]
+    assert zipsum([1,2,3], [10,20,30]) |> list == [11,22,33]
     assert clean("   ab cd ef   ") == "ab cd ef" == "   ab cd ef   " |> clean
     assert add2 <| 2 <| 3 == 5
     qsorts = [qsort1, qsort2, qsort3, qsort4, qsort5, qsort6, qsort7, qsort8]
@@ -73,12 +85,12 @@ def suite_test() -> bool:
         assert to_sort |> qsort |> tuple == to_sort |> sorted |> tuple, qsort
     to_sort = rand_list(10)
     assert repeat(3)$[2] == 3 == repeat_(3)$[2]
-    assert sum_(repeat(1)$[:5]) == 5 == sum_(repeat_(1)$[:5])  # pyright: ignore[reportCallIssue]
-    assert (sum_(takewhile((x)-> x<5, N()))  # pyright: ignore[reportCallIssue, reportOperatorIssue]
+    assert sum_(repeat(1)$[:5]) == 5 == sum_(repeat_(1)$[:5])
+    assert (sum_(takewhile((x)-> x<5, N()))
             == 10
             == dropwhile((>)$(0), (range(-10, 0) :: N()))$[:5] |> sum
             )
-    assert "ABCDEFG" |> ((s) -> map(s[], (1, 3, 5))) |> sum_ == "BDF"  # pyright: ignore[reportCallIssue]
+    assert "ABCDEFG" |> ((s) -> map(s[], (1, 3, 5))) |> sum_ == "BDF"
     assert N()$[10:15] |> list == [10,11,12,13,14] == N_()$[10:15] |> list
     assert (N() |> takewhile$((>)$(5)) |> list
             == [0,1,2,3,4]
@@ -108,6 +120,10 @@ def suite_test() -> bool:
     assert vector(1, 2) != (1, 2)
     assert vector(1, 2) + vector(2, 3) == vector(3, 5)
     assert vector(1, 2) + 1 == vector(2, 3) == 1 + vector(1, 2)
+    assert dot_vector(1, 2) + dot_vector(3, 4) == dot_vector(4, 6) and 2 * dot_vector(1, 2) == dot_vector(2, 4)
+    assert dot_vector(1, 2) * dot_vector(3, 4) == 11 == dot_point(1, 2) * dot_point(3, 4)
+    assert_raises(-> dot_point(1, 2) + dot_point(3, 4), TypeError)
+    assert_raises(-> 2 * dot_point(1, 2), TypeError)
     assert triangle(3, 4, 5).is_right()
     assert (.)(triangle(3, 4, 5), "is_right")
     assert (.is_right())(triangle(3, 4, 5))
@@ -123,6 +139,14 @@ def suite_test() -> bool:
     test_factorial(factorial5)
     test_factorial(factorial6)
     test_factorial(factorial7)
+    assert factorial6(3, 2) == 12 == factorial7(3, acc=2)
+    assert pick_sign(-1, "neg", "pos") == "neg"
+    assert pick_sign(1, "neg", "pos") == "pos"
+    assert clamp_index(-5, [1, 2]) == -1
+    assert clamp_index(-5, [1, 2], 7) == 7
+    assert clamp_index(5, [1, 2, 3]) == 2
+    assert clamp_index(1, []) == 0
+    assert clamp_index(5, [1], fallback=7) == 5
     test_factorial(fact, test_none=False)
     test_factorial(fact_, test_none=False)
     test_factorial(factorial, test_none=False)
@@ -138,7 +162,7 @@ def suite_test() -> bool:
     assert classify({"a":1}) == "dict"
     assert classify({0}) == "set of 0" == classify(f{0})
     assert classify({0,1}) == "set" == classify(f{1})
-    assert classify(s{}) == "empty set" == classify(f{})
+    assert classify(s{}) == "empty set" == classify(fs{}) == classify(sf{})
     assert classify_sequence(()) == "empty"
     assert classify_sequence((1,)) == "singleton"
     assert classify_sequence((1, 1)) == "duplicate pair of 1"
@@ -197,7 +221,7 @@ def suite_test() -> bool:
     assert iadd(1, 2) == 3 == iadd_(1, 2)
     assert strmul("a", 3) == "aaa" == strmul_("a", 3)
     try:
-        strmul("a", "b")
+        strmul("a", "b")  # type: ignore
     except MatchError as err:
         assert err.pattern == "match def strmul(str() as a, int() as x):"
         assert err.value == ("a", "b")
@@ -262,13 +286,13 @@ def suite_test() -> bool:
     assert x == 25
     v = vector(1, 2)
     try:
-        v.x = 3
+        v.x = 3  # type: ignore
     except AttributeError as err:
         assert err
     else:
         assert False
     try:
-        v.new_attr = True
+        v.new_attr = True  # type: ignore
     except AttributeError as err:
         assert err
     else:
@@ -304,13 +328,13 @@ def suite_test() -> bool:
     assert one_int_or_str("a") == "a"
     assert x_is_int(4) == 4 == x_is_int(x=4)
     try:
-        x_is_int(x="herp")
+        x_is_int(x="herp")  # type: ignore
     except MatchError:
         pass
     else:
         assert False
     try:
-        x_is_int()
+        x_is_int()  # type: ignore
     except MatchError:
         pass
     else:
@@ -325,7 +349,7 @@ def suite_test() -> bool:
         assert False
     assert x_is_int_def_0() == 0 == x_is_int_def_0(x=0)
     try:
-        x_is_int_def_0("derp")
+        x_is_int_def_0("derp")  # type: ignore
     except MatchError:
         pass
     else:
@@ -333,7 +357,7 @@ def suite_test() -> bool:
     assert head_tail_def_none() == (None, []) == head_tail_def_none([None])
     assert kwd_only_x_is_int_def_0() == 0 == kwd_only_x_is_int_def_0(x=0)
     try:
-        kwd_only_x_is_int_def_0(1)
+        kwd_only_x_is_int_def_0(1)  # type: ignore
     except MatchError:
         pass
     else:
@@ -345,7 +369,7 @@ def suite_test() -> bool:
 def suite_test_part_2() -> bool:
     """Executes the main test suite (part 2 of 4)."""
     try:
-        must_pass_x(1, 2)
+        must_pass_x(1, 2)  # type: ignore
     except MatchError:
         pass
     else:
@@ -376,8 +400,8 @@ def suite_test_part_2() -> bool:
         pass
     else:
         assert False
-    assert Just(3) |> map$(-> _*2) |*> Just == Just(6) == Just(3) |> fmap$(-> _*2)  # type: ignore
-    assert Nothing() |> map$(-> _*2) |*> Nothing == Nothing() == Nothing() |> fmap$(-> _*2)  # type: ignore
+    assert Just(3) |> map$(-> _*2) |*> Just == Just(6) == Just(3) |> fmap$(-> _*2)
+    assert Nothing() |> map$(-> _*2) |*> Nothing == Nothing() == Nothing() |> fmap$(-> _*2)
     assert Elems(1, 2, 3) != Elems(1, 2)
     assert map(plus1, (1, 2, 3)) |> fmap$(times2) |> repr == map(times2..plus1, (1, 2, 3)) |> repr
     assert reversed((1, 2, 3)) |> fmap$(plus1) |> repr == map(plus1, (1, 2, 3)) |> reversed |> repr
@@ -405,7 +429,7 @@ def suite_test_part_2() -> bool:
     assert repr(t) == "Tuple_(*elems=(1, 2))"
     assert t.elems == (1, 2)
     assert isinstance(t.elems, tuple)
-    assert t |> fmap$(-> _+1) == Tuple_(2, 3)  # type: ignore
+    assert t |> fmap$(-> _+1) == Tuple_(2, 3)
     Tuple_(x, y) = t
     assert x == 1 and y == 2
     p = Pred("name", 1, 2)
@@ -432,9 +456,9 @@ def suite_test_part_2() -> bool:
         assert name == "name"
         assert var == "var"
         assert args == (1, 2)
-    assert Pred(0, 1, 2) |> fmap$(-> _+1) == Pred(1, 2, 3)  # type: ignore
+    assert Pred(0, 1, 2) |> fmap$(-> _+1) == Pred(1, 2, 3)
     assert Pred_(0, 1, 2) |> fmap$(-> _+1) == Pred_(1, 2, 3)  # type: ignore
-    assert Quant(0, 1, 2) |> fmap$(-> _+1) == Quant(1, 2, 3)  # type: ignore
+    assert Quant(0, 1, 2) |> fmap$(-> _+1) == Quant(1, 2, 3)
     assert Quant_(0, 1, 2) |> fmap$(-> _+1) == Quant_(1, 2, 3)  # type: ignore
     a = Nest()
     assert a.b.c.d == "data"
@@ -450,6 +474,7 @@ def suite_test_part_2() -> bool:
     assert myreduce((+), (1, 2, 3)) == 6
     assert recurse_n_times(10000)
     assert recurse_n_times_(10000)
+    assert recurse_then_fall_through(10000) is None
     assert fake_recurse_n_times(10000)
     a = clsA()
     assert ((not)..a.true)() is False
@@ -479,7 +504,7 @@ def suite_test_part_2() -> bool:
     one_list = [0]
     with context_produces(1) as one_list[0]:
         assert one_list[0] == 1
-    assert 1 ?? raise_exc() == 1
+    assert (1 ?? raise_exc()) == 1
     try:
         assert None ?? raise_exc()
     except Exception as err:
@@ -564,11 +589,11 @@ def suite_test_part_2() -> bool:
     else:
         assert False
     assert cnt.count == 1
-    assert plus1sq_all(1, 2, 3) |> list == [4, 9, 16] == plus1sq_all_(1, 2, 3) |> list  # pyright: ignore[reportCallIssue]
+    assert plus1sq_all(1, 2, 3) |> list == [4, 9, 16] == plus1sq_all_(1, 2, 3) |> list
     assert sqplus1_all(1, 2, 3) |> list == [2, 5, 10] == sqplus1_all_(1, 2, 3) |> list
-    assert square_times2_plus1_all(1, 2) |> list == [3, 9] == square_times2_plus1_all_(1, 2) |> list  # pyright: ignore[reportCallIssue]
+    assert square_times2_plus1_all(1, 2) |> list == [3, 9] == square_times2_plus1_all_(1, 2) |> list
     assert plus1_square_times2_all(1, 2) |> list == [8, 18] == plus1_square_times2_all_(1, 2) |> list
-    assert plus1sqsum_all(1, 2) == 13 == plus1sqsum_all_(1, 2)  # pyright: ignore[reportCallIssue]
+    assert plus1sqsum_all(1, 2) == 13 == plus1sqsum_all_(1, 2)
     assert sum_list_range(10) == 45
     assert sum2([3, 4]) == 7
     with process_map.multiple_sequential_calls():
@@ -610,19 +635,19 @@ def suite_test_part_2() -> bool:
 
     ret_dict = -> dict(x=2)
 
-    assert (ret_dict ..**> ret_args_kwargs$(1))() == ((1,), dict(x=2)) == ((..**>)(ret_dict, ret_args_kwargs$(1)))()  # pyright: ignore[reportCallIssue]
+    assert (ret_dict ..**> ret_args_kwargs$(1))() == ((1,), dict(x=2)) == ((..**>)(ret_dict, ret_args_kwargs$(1)))()
     x = ret_dict
     x ..**>= ret_args_kwargs$(1)
     assert x() == ((1,), dict(x=2))
 
-    assert (ret_args_kwargs$(1) <**.. ret_dict)() == ((1,), dict(x=2)) == ((<**..)(ret_args_kwargs$(1), ret_dict))()  # pyright: ignore[reportCallIssue]
+    assert (ret_args_kwargs$(1) <**.. ret_dict)() == ((1,), dict(x=2)) == ((<**..)(ret_args_kwargs$(1), ret_dict))()
     f = ret_args_kwargs$(1)
     f <**..= ret_dict
     assert f() == ((1,), dict(x=2))
 
-    assert data1(1) |> fmap$(-> _ + 1) == data1(2)  # type: ignore
+    assert data1(1) |> fmap$(-> _ + 1) == data1(2)
     assert data1(1).x == 1
-    assert data2(1) |> fmap$(-> _ + 1) == data2(2)  # type: ignore
+    assert data2(1) |> fmap$(-> _ + 1) == data2(2)
     try:
         data2("a")
     except MatchError as err:
@@ -655,7 +680,7 @@ def suite_test_part_2() -> bool:
     assert ret_globals()["my_glob"] == 1
     assert pos_only(1, 2) == (1, 2)
     try:
-        pos_only(a=1, b=2)
+        pos_only(a=1, b=2)  # type: ignore
     except MatchError as err:
         assert err
     else:
@@ -667,13 +692,13 @@ def suite_test_part_2() -> bool:
 def suite_test_part_3() -> bool:
     """Executes the main test suite (part 3 of 4)."""
     try:
-        kwd_only(10)
+        kwd_only(10)  # type: ignore
     except MatchError as err:
         assert err
     else:
         assert False
     try:
-        kwd_only()
+        kwd_only()  # type: ignore
     except MatchError as err:
         assert err
     else:
@@ -729,6 +754,82 @@ def suite_test_part_3() -> bool:
     assert inf_rec(5) == 10 == inf_rec_(5)
     m = methtest2()
     assert m.inf_rec(5) == 10 == m.inf_rec_(5)
+    # (deep enough to need TRE with --no-tco)
+    assert methtest3().sum_to(20000) == 200010000 == methtest3().inner_sum_to(20000)
+    assert methtest3().sum_to_(20000) == 200010000
+    assert count_down_ternary(20000) == 20000
+    assert collatz_steps(27) == 111
+    assert ternary_not_tail(2) == (2, 3) and callable(ternary_not_tail(None)) and ternary_not_tail(0) == () and ternary_not_tail(-1) == 1
+    assert tail_call_pair(1) == (1, 1) and tail_call_empty() == ()
+    assert tail_call_func_args_kwargs(2) == (2, 2, 2)
+    assert tail_call_data(3) == tail_called_data(3)
+    assert tail_call_one(-> _ + 1) == 2 and tail_call_one(tail_call_pair) == (1, 1) and tail_call_one(tail_call_data) == tail_called_data(1)
+    assert tail_call_methods().tail_call_plain(1) == 2 and tail_call_one(tail_call_methods().tail_call_plain) == 2
+    assert tail_call_methods().tail_call_tco(10) == 0
+    assert kwargs_cases(0, y=5) == ("a", 5) == kwargs_cases(0, 5)
+    assert kwargs_cases(x=-1, y=2) == ("b", -1, 2)
+    assert kwargs_cases(x=1, y=2) == ("e", 1, {"y": 2})
+    assert kwargs_cases(1) == "c"
+    assert kwargs_cases(2, z=1) == ("d", 2)
+    assert kwargs_cases(2, z=3) == ("e", 2, {"z": 3})
+    assert kwargs_cases(2, y=3) == ("e", 2, {"y": 3})
+    assert kwargs_cases(y=3, x=-2) == ("b", -2, 3)
+    try:
+        tail_call_one(5)
+    except TypeError as err:
+        assert "not callable" in str(err), err
+    else:
+        assert False
+    # (a plain function in a tail call is called from the frame of the function that calls it, as without tail call optimization)
+    try:
+        tail_call_raiser(1)
+    except ValueError:
+        assert "tail_call_raiser" in [frame[2] for frame in traceback.extract_tb(sys.exc_info()[2])]
+    else:
+        assert False
+    # when self.method isn't the method being run, the tail call calls whatever it is
+    assert methtest3_sub().sum_to(10) == ("sub", 10, 0)
+    assert tre_swap(1, 2, 20001) == (2, 1) == tre_star(1, 2, 20001)
+    assert tre_dubstar(1, 2, 20001) == (2, 1) == tre_swapper().swap(1, 2, 20001)
+    assert tre_pipe(20000) == 20000 == tre_star_pipe(20000) == tre_infix(20000)
+    assert tre_back_pipe(20000) == "done"
+    assert tre_piper().pipe(20000) == 20000 == tre_piper().infix(20000)
+    assert tre_gen_exprs(3) |> map$(list) |> list == [[3], [2], [1]]
+    assert tre_list_comps(20000)[:2] == ([20000], [19999])
+    assert rec_sum_to(20000) == 200010000 == rec_case(20000)
+    assert rec_sum_to.__name__ == "rec_sum_to" and rec_sum_to.__doc__ == "Add up the numbers up to n." == rec_case.__doc__
+    assert pickle_round_trip(rec_sum_to) is rec_sum_to
+    assert rec_count_down(20000) == "done"
+    assert rec_count_down.__name__ == "rec_count_down"
+    assert rec_collatz(27) == 111
+    assert rec_match(20000) == 20000 == rec_pipe(20000) == 20000 `rec_infix` 0
+    assert_raises(-> rec_match("abc"), MatchError)  # type: ignore
+    assert rec_swap(1, 2, 20001) == (2, 1)
+    assert rec_try(-20000) == 20000
+    assert rec_strs("f", 20000) == "f"
+    assert rec_methods().sum_to(20000) == 200010000
+    assert rec_methods.sum_to.__name__ == "sum_to" and rec_methods.sum_to.__doc__ == "Add up the numbers up to n."
+    assert rec_methods().count_down(20000) `isinstance` rec_methods
+    # (the recursion of a method is only a loop as long as the method isn't overridden)
+    assert rec_methods_sub().sum_to(10) == ("sub", 10, 0)
+    assert rec_methods.sum_to(rec_methods_sub(), 10) == ("sub", 9, 10)
+    assert rec_data(5).add(20000) == 20005
+    assert rec_case_methods().sum_to(20000) == 200010000 == rec_case_methods().typed_sum_to(20000)
+    assert rec_case_methods().typed_sum_to(-1, 5) == -5
+    assert rec_case_methods.sum_to.__name__ == "sum_to" and rec_case_methods.sum_to.__doc__ == "Add up the numbers up to n."
+    assert rec_case_methods().count_down(20000) `isinstance` rec_case_methods
+    assert rec_case_methods().collatz(27) == 111
+    assert rec_case_methods().evens(3) == (2, 4, 6) and len(rec_case_methods().evens(20000)) == 20000
+    assert rec_case_methods_sub().sum_to(10) == ("sub", 10, 0)
+    assert rec_case_methods.sum_to(rec_case_methods_sub(), 10) == ("sub", 9, 10)
+    assert rec_up(20000).steps() == 20000 and rec_done().steps() == 0
+    assert rec_nested(2)(20000) == 40000
+    assert rec_nested(2).__name__ == "loop" and rec_nested(2).__doc__ == "Add up n steps."
+    assert rec_copyclosure(3)(20000) == 60000
+    assert rec_copyclosure_(3)(20000) == 60000
+    assert rec_match_(20000) == 20000 and rec_case_(20000) == 200010000
+    assert rec_name() == 2 == rec_name(recursive=1)
+    assert methtest3.sum_to(methtest3_sub(), 10) == ("sub", 9, 10)
     assert reqs(lazy_client)$[:10] |> list == range(10) |> list == reqs(lazy_client_)$[:10] |> list
     class T(clsA, clsB, *(clsC, clsD), metaclass=Meta, e=5)  # type: ignore
     assert T.a == 1
@@ -736,6 +837,27 @@ def suite_test_part_3() -> bool:
     assert T.c == 3
     assert T.d == 4
     assert T.e == 5
+    # (the metaclass creates a class with keyword arguments once, with them, as in Python 3)
+    class CountingMeta(type):
+        created: list = []
+        def __new__(cls, name, bases, namespace, **kwargs):
+            CountingMeta.created.append((name, kwargs))
+            return super(CountingMeta, cls).__new__(cls, name, bases, namespace)
+        def __init__(cls, name, bases, namespace, **kwargs):
+            CountingMeta.created.append(("init " + name, kwargs))
+            super(CountingMeta, cls).__init__(name, bases, namespace)
+    class Counted(clsA, clsB, metaclass=CountingMeta, tag="a")
+    assert CountingMeta.created == [("Counted", {"tag": "a"}), ("init Counted", {"tag": "a"})]
+    assert type(Counted) is CountingMeta and Counted.__bases__ == (clsA, clsB) and Counted.a == 1 and Counted.b == 2
+    class CountedSub(Counted, tag="b")
+    assert CountingMeta.created[2:] == [("CountedSub", {"tag": "b"}), ("init CountedSub", {"tag": "b"})]
+    assert type(CountedSub) is CountingMeta and CountedSub.__bases__ == (Counted,)
+    class NoBases(metaclass=CountingMeta)
+    # (by name, since with --standalone on Python 2 each module has its own replacement for object, and util's is imported here)
+    assert CountingMeta.created[4:] == [("NoBases", {}), ("init NoBases", {})] and NoBases.__bases__ |> map$(.__name__) |> tuple == ("object",)
+    class CountedStar(*(clsA, clsB), metaclass=CountingMeta, tag="s")  # type: ignore
+    assert CountingMeta.created[6:] == [("CountedStar", {"tag": "s"}), ("init CountedStar", {"tag": "s"})]
+    assert type(CountedStar) is CountingMeta and CountedStar.a == 1 and CountedStar.b == 2
     d1 = {"a": 1}
     assert ret_args_kwargs(*[1], *[2], **d1, **{"b": 2}) == ((1, 2), {"a": 1, "b": 2})
     assert d1 == {"a": 1}
@@ -766,6 +888,12 @@ def suite_test_part_3() -> bool:
     assert just_it(1) |> list == [1]
     assert just_it_of_int1(1) |> list == [1] == just_it_of_int2(1) |> list
     assert just_it_of_int3(1) |> list == [1] == just_it_of_int4(1) |> list
+    typed_it: typing.Iterator[int] = typed_it_of_ints(1, 2)
+    assert typed_it |> list == [1, 2] == list(typed_it_of_int(1)) + list(typed_it_of_int(2, times=1))
+    assert typed_it_of_ints(3) |> list == [3] and typed_it_of_int(3, 0) |> list == []
+    typed_its: typing.List[int] = typed_it_methods().items(3) |> list
+    typed_strs: typing.List[str] = typed_it_methods.static_items(2) |> list
+    assert typed_its == [0, 1, 2] and typed_strs == ["0", "1"]
     assert must_be_int(4) == 4 == must_be_int_(4)
     assert typed_plus(1, 2) == 3
     (class inh_A() `isinstance` clsA) `isinstance` object = inh_A()
@@ -825,7 +953,7 @@ def suite_test_part_3() -> bool:
     assert odd_digits_to_chars("a1c1e1") == "abcdef"
     assert odd_digits_to_chars("a1b2c3d4e") == "abbdcfdhe"
     assert truncate_sentence(2)("hello how are you") == "hello how"
-    assert maxcolsum([range(3), range(1,4)]) == 6 == range(1, 4) |> sum  # pyright: ignore[reportCallIssue]
+    assert maxcolsum([range(3), range(1,4)]) == 6 == range(1, 4) |> sum  # pyright: ignore[reportArgumentType]
     (assert)(unrepresentable(), unrepresentable())  # type: ignore
     l = [199, 200, 208, 210, 200, 207, 240, 269, 260, 263]
     assert l |> binary_reduce$(<) |> sum == 7 == l |> binary_reduce_$(<) |> sum
@@ -871,10 +999,10 @@ forward 2""") == 900
     assert lenient_2vec("1", 2.5)._asdict() == {"x": 1, "y": 2} == lenient_2vec(1.5, "2")._asdict()
     assert manyvec(1, 2, 3)._asdict() == {"xs": (1, 2, 3)} == manyvec(4, 5)._replace(xs=(1, 2, 3))._asdict()
     def tup3(a: int, b: int, c: int?=None) = a, b, c
-    assert flip(tup3)(2, 1, 3) == (3, 1, 2)  # pyright: ignore[reportCallIssue]
+    assert flip(tup3)(2, 1, 3) == (3, 1, 2)
     assert flip(tup3, 2)(2, 1, 3) == (1, 2, 3)
-    assert flip2(tup3)(2, 1, 3) == (1, 2, 3) == flip2_(tup3)(2, 1, 3)  # type: ignore
-    assert flip(tup3)(2, 1, c=3) == (1, 2, 3) == flip(tup3, 2)(2, 1, c=3)  # pyright: ignore[reportCallIssue]
+    assert flip2(tup3)(2, 1, 3) == (1, 2, 3) == flip2_(tup3)(2, 1, 3)
+    assert flip(tup3)(2, 1, c=3) == (1, 2, 3) == flip(tup3, 2)(2, 1, c=3)
     assert ", 2" in repr(flip2(tup3))
     assert tup3 `of_data` (a=1, b=2, c=3) == (1, 2, 3)
     assert get_frame().f_locals["secret"] == "hidden"
@@ -890,7 +1018,7 @@ forward 2""") == 900
     assert split1_comma(",") == ("", "")
     assert split1_comma("abcd") == ("abcd", "")
     assert primes()$[:5] |> tuple == (2, 3, 5, 7, 11)
-    assert twin_primes()$[:5] |> list == [(3, 5), (5, 7), (11, 13), (17, 19), (29, 31)] == twin_primes_()$[:5] |> list  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert twin_primes()$[:5] |> list == [(3, 5), (5, 7), (11, 13), (17, 19), (29, 31)] == twin_primes_()$[:5] |> list
     assert stored_default(2) == [2, 1] == stored_default_cls()(2)
     assert stored_default(2) == [2, 1, 2, 1] == stored_default_cls()(2)
     if sys.version_info >= (3,):  # naive namespace classes don't work on py2
@@ -1007,10 +1135,15 @@ def suite_test_part_4() -> bool:
     match x ?int in 5.0:
         assert False
     assert CONST |> (.+1) == 11
-    assert "abc1020" == “"abc"” “10” “20”  # pyright: ignore[reportCallIssue]
+    assert "abc1020" == “"abc"” “10” “20”
     assert !0 == 1
     assert ![] is True
     assert (<$).__name__ == '_coconut_op_U3c_U24' == f"{(<$).__name__}"
+    # ((<op>).__name__ is the name that the operator's function is found under, whatever the function itself is called)
+    assert globals()[(<$).__name__] is (<$) and isinstance((<$).__name__, str)
+    assert globals()[(!!).__name__] is (!!) is bool and (!!).__name__ == "_coconut_op_U21_U21" != getattr((!!), "__name__") == "bool"
+    assert globals()[(++).__name__] is (++) and (++).__name__.endswith("_U2b_U2b")
+    assert ( *** ) .__name__ == (***).__name__ == [(***).__name__][0] == "_coconut_op_U2a_U2a_U2a"
     a_list: list_or_tuple = [1, 2, 3]
     a_list = (1, 2, 3)
     a_func: func_to_int = (.+1)
@@ -1018,7 +1151,7 @@ def suite_test_part_4() -> bool:
     a_seq: Seq[int] = a_tuple
     a_dict: TextMap[str, int] = {"a": 1}
     assert HasT().T == 1
-    assert dict_zip({"a": 1, "b": 2}, {"a": 3, "b": 4}) == {"a": [1, 3], "b": [2, 4]}  # pyright: ignore[reportCallIssue]
+    assert dict_zip({"a": 1, "b": 2}, {"a": 3, "b": 4}) == {"a": [1, 3], "b": [2, 4]}
     assert intdata(x=2).x == 2 == intdata_(x=2).x
     assert weird_recursor()  # type: ignore
     summer.acc = 0  # type: ignore
@@ -1051,8 +1184,11 @@ def suite_test_part_4() -> bool:
     assert cycle_slide("123", slide=1)$[:9] |> "".join == "123231312"
     assert "1234" |> windowsof_$(2) |> map$("".join) |> list == ["12", "23", "34"] == "1234" |> windowsof$(2) |> map$("".join) |> list
     assert try_divide(1, 2) |> fmap$(.+1) == Expected(1.5)
-    assert sum_evens(0, 5) == 6 == sum_evens(1, 6)  # pyright: ignore[reportCallIssue]
-    assert sum_evens(7, 3) == 0 == sum_evens(4, 4)  # pyright: ignore[reportCallIssue]
+    # (MyPy solves the parameters of a composition that starts with an overloaded function, here range, from only its first
+    #  overload, so from MyPy 2.5 on, which no longer gives up and makes sum_evens take anything, it thinks sum_evens takes one
+    #  argument; see https://github.com/python/mypy/issues/21560)
+    assert sum_evens(0, 5) == 6 == sum_evens(1, 6)  # type: ignore[call-arg, unused-ignore]
+    assert sum_evens(7, 3) == 0 == sum_evens(4, 4)  # type: ignore[call-arg, unused-ignore]
     assert num_it() |> list == [5]
     assert left_right_diff([10,4,8,3]) |> list == [15, 1, 11, 22]  # pyright: ignore[reportArgumentType]
     assert num_until_neg_sum([2,-1,0,1,-3,3,-3]) == 6
@@ -1074,8 +1210,8 @@ def suite_test_part_4() -> bool:
     assert E((+), 10, (*), 2) <| 3 == 16
     assert Phi1((,), (+), (*), 2) <| 3 == (5, 6)
     assert BE((,), (+), 10, 2, (*), 2) <| 3 == (12, 6)
-    assert (+) `on` (.*2) <*| (3, 5) == 16  # pyright: ignore[reportCallIssue]
-    assert test_super_B().method({'somekey': 'string', 'someotherkey': 42})  # type: ignore
+    assert (+) `on` (.*2) <*| (3, 5) == 16
+    assert test_super_B().method({'somekey': 'string', 'someotherkey': 42})
     assert outer_func_normal() |> map$(call) |> list == [4] * 5
     for outer_func in (outer_func_1, outer_func_2, outer_func_3, outer_func_4, outer_func_5, outer_func_6):
         assert outer_func() |> map$(call) |> list == range(5) |> list
@@ -1097,11 +1233,11 @@ def suite_test_part_4() -> bool:
     haslocobj = hasloc([[1, 2]])
     haslocobj |>= .loc[0][1]
     assert haslocobj == 2
-    assert hasloc([[1, 2]]).iloc$[0]$[1] == 2 == hasloc([[1, 2]]) |> .iloc$[0]$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert hasloc([[1, 2]]).iloc$[0]$[1] == 2 == hasloc([[1, 2]]) |> .iloc$[0]$[1]
     locgetter = .iloc$[0]$[1]
-    assert hasloc([[1, 2]]) |> locgetter == 2 == (hasloc([[1, 2]]) |> .iloc$[0])$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    assert hasloc([[1, 2]]) |> locgetter == 2 == (hasloc([[1, 2]]) |> .iloc$[0])$[1]
     haslocobj = hasloc([[1, 2]])
-    haslocobj |>= .iloc$[0]$[1]  # pyright: ignore[reportCallIssue, reportArgumentType]
+    haslocobj |>= .iloc$[0]$[1]
     assert haslocobj == 2
     assert safe_raise_exc(IOError).error `isinstance` IOError  # type: ignore
     assert safe_raise_exc(IOError).handle(IOError, const 10).unwrap() == 10 == safe_raise_exc(IOError).expect_error(IOError).result_or(10)  # type: ignore
@@ -1120,13 +1256,26 @@ def suite_test_part_4() -> bool:
     assert pickle_round_trip(.method(0)) <| (method=const 10) == 10
     assert pickle_round_trip(.method(x=10)) <| (method=x -> x) == 10
     assert sq_and_t2p1(10) == (100, 21)
-    assert first_false_and_last_true([3, 2, 1, 0, "11", "1", ""]) == (0, "1")  # pyright: ignore[reportArgumentType]
+    assert first_false_and_last_true([3, 2, 1, 0, "11", "1", ""]) == (0, "1")
     assert ret_args_kwargs ↤** dict(a=1) == ((), dict(a=1))
     assert ret_args_kwargs ↤**? None is None
     assert [1, 2, 3] |> reduce_with_init$(+) == 6 == (1, 2, 3) |> iter |> reduce_with_init$((+), init=0)
     assert min(1, 2) == 1 == my_min(1, 2)
     assert min([1, 2]) == 1 == my_min([1, 2])
     assert 3 <> 4
+    # (operator functions defined with 'def (<op>)(...)')
+    assert 1 <+> 2 == 3 == (<+>)(1, 2) == (1 <+> .)(2) == (. <+> 2)(1)
+    assert (<+>)(1) == 11 == (1 <+>)
+    assert (<+>)(1, 2, 3, 4) == 10
+    assert reduce((<+>), [1, 2, 3]) == 6
+    op_total = 1
+    op_total <+>= 2
+    assert op_total == 3
+    assert (<+>).__name__ == "_coconut_op_U3c_U2b_U3e" == getattr((<+>), "__name__")
+    assert 5 <%> 3 == 2 == (<%>)(5, 3)
+    assert "%s!" <%> "hi" == "hi!" == ("%s!" <%> .)("hi")
+    assert_raises(-> 1.5 <%> 2, MatchError)
+    assert 1 <~> 1 and not (1 <~> 2)
     assert stt([[1], [1,2], [1]]) == [({1}, s{}), ({2}, s{}), (s{}, {2}), (s{}, {1})]
 
     qsorts = [qsort1, qsort2, qsort3, qsort4, qsort5, qsort6, qsort7, qsort8]
@@ -1136,11 +1285,23 @@ def suite_test_part_4() -> bool:
         assert process_map(list .. .$[:2] .. loop, ([1], [2]))$[:2] |> tuple == ([1, 1], [2, 2])
         assert all(r == 4 for r in process_map(call$(?, [7,1,4,5]), [maxdiff1, maxdiff2, maxdiff3]))
 
-    # case data
+    # unions
     assert shape_area(Circle(1)) == 3 and shape_area(Square(2)) == 4 and shape_area(Rect(2, 3)) == 6
     assert shape_sides(Circle(1)) == 0 and shape_sides(Rect(1, 2)) == 4
+    assert shape_scaled_area(Circle(1)) == 3 and shape_scaled_area(Square(2), 2) == 16 and shape_scaled_area(Rect(2, 3), k=2) == 24
+    assert shapes_sides() == 0 and shapes_sides(Circle(1), Square(2), Rect(1, 2)) == 8
+    assert Circle(1).padded_width() == 2 and Rect(3, 1).padded_width(1) == 5 and Square(2).padded_width(pad=1) == 4
     assert Rect(2, 2).is_square() and not Rect(1, 2).is_square()
     assert Square(1).kind() == "square"
+    assert Square(1).same() == Square(1) and Rect(1, 2).scaled(2) == Rect(2, 4) and Circle(1).scaled(3) == Circle(3)
+    assert Circle(1).sides() == 0 and Square(1).sides() == 4 == Rect(1, 2).sides()
+    assert Circle(1).stretched(3) == Circle(3) and Square(2).stretched(2) == Rect(4, 2) and Rect(1, 2).stretched(3) == Rect(3, 2)
+    assert Circle(1).describe() == "circle" == Circle(1).describe(False) and Circle(1).describe(True) == "c"
+    assert Square(1).describe() == "polygon" == Rect(1, 2).describe(True)
+    assert Circle(1).is_round() and not Square(1).is_round()
+    assert Rect(1, 2).paired_with("a") == (Rect(1, 2), "a")
+    assert Square(2).area() == 4 and Rect(2, 3).area() == 6
+    assert Tag("a", 1).untag() == Untagged(1) and Untagged(2).untag() == Untagged(2)
     assert Circle(1) `isinstance` Shape and Rect(1, 2) `isinstance` Shape and not (1 `isinstance` Shape)
     assert repr(Rect(1, 2)) == "Rect(w=1, h=2)"
     assert Rect(1, 2)._replace(h=3) == Rect(1, 3)
@@ -1165,6 +1326,216 @@ def suite_test_part_4() -> bool:
     assert shape_kind(Rect(1, 2)) == "polygon" == shape_kind(Square(1), True)
     assert ShapeNamer().name(Rect(1, 2)) == "rect"
     assert pickle_round_trip(BinNode(BinLeaf(1), BinLeaf(2))) == BinNode(BinLeaf(1), BinLeaf(2))
+    assert union_log == [
+        ("inner", "Tagged", 0),
+        ("outer", "Tagged", 0),
+        ("variant", "Tag", 0),
+        ("in class", "Held", 0),
+        ("in class variant 2", "HeldNothing", 0),
+        ("in class variant", "HeldNothing", 0),
+        ("shared methods", "UnionGenericOps", 0),
+    ]
+    # (below Python 3.12, type checkers see a generic union as a plain Union of its variants, which has no __name__)
+    assert Tagged.__name__ == "Tagged" and Tagged.__doc__ == "A possibly tagged value."  # type: ignore
+    assert Tag `issubclass` Tagged and Untagged `issubclass` Tagged  # type: ignore
+    if sys.version_info >= (3, 7):  # (before 3.7, typing makes Tagged[T] a subclass of Tagged of its own, which the variants subclass)
+        assert Tagged.__subclasses__() == [Tag, Untagged]  # type: ignore
+    assert Tag("a", 1) `isinstance` Tagged and Untagged(1) `isinstance` Tagged  # type: ignore
+    assert Tag("a", 1).describe() == "tag" and Untagged(1).describe() == "untagged" and Untagged(1).get() == 1
+    assert tagged_value(Tag("a", 1)) == 1 == tagged_value(Untagged(1))
+    assert UnionHolder.HeldInt(1) `isinstance` UnionHolder.Held and UnionHolder.HeldNothing() `isinstance` UnionHolder.Held
+    assert outcome_success(1) == Success(1) and outcome_failure("a") == Failure("a")
+    assert labeled(1) == Labeled(1, "") and bag_of_two(1) == Bag(1, 1) and bag_of_two(1).items == (1, 1)
+    assert GenericUnionHolder.right(1) == GenericUnionHolder.Right(1)
+    assert value_kind(1) == "int" and value_kind("a") == "str"
+    assert value_kind_(1) == "int" and value_kind_("a") == "str" and value_kind_(b"a") == "bytes"
+    assert len(UnionHolder.registry) == 1 and RegisteredInt(1) `isinstance` UnionHolder.registry[0]
+    assert RegisteredInt(1) `isinstance` Registered and RegisteredNothing() `isinstance` UnionHolder
+    # (the methods in the with: block of a union replace the ones that its variants would otherwise have)
+    assert OpsLit(1) + OpsLit(2) == ("add", OpsLit(1), OpsLit(2)) and OpsNeg(OpsLit(1)) * 2 == ("mul", OpsNeg(OpsLit(1)), 2)
+    assert 2 * OpsLit(1) == ("rmul", 2, OpsLit(1)) and (OpsOwn(1) + 2)[0] == "add"
+    assert OpsLit(1) == OpsLit(2) and not (OpsLit(1) != OpsLit(2)) and OpsLit(1) != OpsOwn(1) and OpsOwn(1) != OpsOwn(1)
+    assert hash(OpsLit(1)) == hash(OpsLit(1)) and hash(OpsOwn(1)) == hash(OpsOwn(1)) and "own" in OpsOwn(1) and "in" not in OpsOwn(1)
+    assert (OpsLit(1) < OpsLit(2)) == "lt" and "in" in OpsLit(1) and 1 not in OpsLit(1) and OpsLit(1).count(1) == 42
+    assert repr(OpsNeg(OpsLit(1))) == "<OpsNeg>" == repr(pickle_round_trip(OpsNeg(OpsLit(1))))
+    assert OpsLit(1)._replace(n=2).n == 2 and OpsLit(1) |> fmap$(-> _ + 1) |> .n == 2 and OpsLit.__match_args__ == ("n",)
+    match OpsNeg(OpsLit(n)) in OpsNeg(OpsLit(3)):
+        assert n == 3
+    else:
+        assert False
+    assert list(SeqOne(1)) == ["custom", "iter"] == list(SeqTwo(1, 2)) and len(SeqOne(1)) == 7
+    assert SeqOne(1)[0] == "item" == SeqTwo(1, 2)[0] and len(SeqTwo(1, 2)) == 2
+    assert 1 in SeqOne(1) and "custom" not in SeqOne(1) and SeqTwo(1, 2).index(2) == 1 and SeqOne(1).count("iter") == 0
+    assert hash(HashOne(1)) == 5 == hash(HashEq(1)) and HashOne(1) == HashOne(1) and HashOne(1) != HashOne(2) and HashEq(1) == HashEq(2)
+    assert repr(StarOnly(1, 2)) == "star" == repr(StarAfter(1, 2)) and StarAfter(1, 2, 3).xs == (2, 3)
+    assert StarAfter(1, 2)._replace(a=3) == StarAfter(3, 2) and pickle_round_trip(StarOnly(1, 2)) == StarOnly(1, 2)
+    assert repr(MixedOne(1)) == "MixedOne(x=1)" and len(MixedOne(1)) == 1 and MixedOne(1).mixin() == "mixin" and MixedOne(1).shared() == "shared" == MixedTwo(1).shared()
+    assert repr(MixedTwo(1)) == "own repr" and MixedTwo(1) `isinstance` ReprLenMixin and MixedTwo(1) `isinstance` UnionFromMixin
+    assert list(GenOne(1)) == ["generic"] == list(GenNone()) and GenOne(1) + GenNone() == "generic add"
+    # data types with sequence methods of their own are those sequences, but are still made of their fields
+    st = SumTriple(1, 2)
+    # (type checkers still see the tuple of its fields, so they reject literal indices past them, like st[2])
+    assert list(st) == [1, 2, 3] and len(st) == 3 and st[len(st) - 1] == 3 and list(st$[1:]) == [2, 3] and st$[-1] == 3
+    assert 3 in st and 4 not in st and st.count(3) == 1 and st.index(3) == 2 and st.index(2, -2) == 1 and list(reversed(st)) == [3, 2, 1]
+    assert pickle_round_trip(st) == st and copy.copy(st) == st and copy.deepcopy(st) == st and repr(st) == "SumTriple(a=1, b=2)"
+    assert repr(SumTripleSub(1, 2)) == "SumTripleSub(a=1, b=2)" and str(st) == "SumTriple(a=1, b=2)"
+    assert st._replace(a=10) == SumTriple(10, 2) and st._asdict() == {"a": 1, "b": 2} and st |> (.a = 5) == SumTriple(5, 2)
+    assert st |> fmap$(.*10) == SumTriple(10, 20) and makedata(SumTriple, 3, 4) == SumTriple(3, 4) and hash(st) == hash(SumTriple(1, 2))
+    match SumTriple(x, y) in st:
+        assert (x, y) == (1, 2)
+    else:
+        assert False
+    assert st matches SumTriple(_, _) and st matches SumTriple(a=1, b=_) and not (st matches SumTriple(_, 3)) and st matches [1, 2, 3]
+    assert list(Doubled((1, 2, 3))) == [2, 4, 6] and 4 in Doubled((1, 2)) and 1 not in Doubled((1, 2)) and Doubled((1, 2))$[1] == 4
+    assert Doubled((1, 2, 3)).index(6) == 2 and Doubled((1, 2, 1)).count(2) == 2 and Doubled((1, 2, 1)).index(2, 1) == 2
+    assert_raises(-> Doubled((1, 2)).index(1), ValueError, err_has="1 is not in Doubled")
+    assert pickle_round_trip(Doubled((1, 2))) == Doubled((1, 2)) and Doubled((1, 2)) |> fmap$(ident) == Doubled((1, 2))
+    rr = RepeatedRest(1, 2, 3)
+    assert list(rr) == [1, 2, 3, 2, 3] and len(rr) == 5 and rr.rest == (2, 3) and rr._asdict() == {"first": 1, "rest": (2, 3)}
+    assert pickle_round_trip(rr) == rr and rr._replace(first=0) == RepeatedRest(0, 2, 3) and repr(rr) == "RepeatedRest(first=1, *rest=(2, 3))"
+    assert CountIndex(3, 4).count == 3 and CountIndex(3, 4).index == 4 and 3 in CountIndex(3, 4) and 4 not in CountIndex(3, 4)
+    u = Unrelated(1, 2)
+    assert list(u) == ["x"] and len(u) == 1 and u[0] == "item" and list(reversed(u)) == ["r"] and "x" in u and 1 not in u
+    assert u matches Unrelated(1, 2) and u matches Unrelated(1, 2, 3) and not (u matches Unrelated(_, _, 4)) and u matches Unrelated(a=1, b=2)
+    assert u matches data Unrelated(1, 2) and u matches class Unrelated(1, 2) and u matches (a=1, b=2, c=3)
+    match Unrelated(x, **rest) in u:
+        assert x == 1 and rest == {"b": 2, "c": 3}
+    else:
+        assert False
+    match Unrelated(*xs) in u:
+        assert xs == (1, 2, 3)
+    else:
+        assert False
+    assert unrelated_fields(u) == (1, 2) and unrelated_fields(Unrelated(1, 2, 4)) == (1, 2, 4)
+    assert u |> (.a = 5) |> (.[2] = 7) == Unrelated(5, 2, 7) and Unrelated._make((1, 2, 3)) == u and u._asdict() == {"a": 1, "b": 2, "c": 3}
+    su = StarUnrelated(1, 2, 3)
+    assert su.rest == (2, 3) and repr(su) == "StarUnrelated(a=1, *rest=(2, 3))" and su matches StarUnrelated(1, 2, 3)
+    match StarUnrelated(x, *ys) in su:
+        assert x == 1 and ys == (2, 3)
+    else:
+        assert False
+    assert su._replace(a=0) == StarUnrelated(0, 2, 3) and pickle_round_trip(su) == su and su |> fmap$(.*10) == StarUnrelated(10, 20, 30)
+    assert su._asdict() == {"own": "asdict"} and repr(StarUnrelated(1)) == "StarUnrelated(a=1, *rest=())"
+    cu = CheckedUnrelated(1, 2)
+    assert cu._replace(b=3) == CheckedUnrelated(1, 3) and cu |> (.a = 5) == CheckedUnrelated(5, 2) and repr(cu._replace(a=0)) == "CheckedUnrelated(a=0, b=2)"
+    # (cast to Any, since this deliberately passes the wrong type to check the error)
+    assert_raises(-> cu._replace(a=cast(typing.Any, "s")), MatchError)
+    uu = UncheckedUnrelated([1, 2])
+    assert uu._replace(b=3) == UncheckedUnrelated([1, 3]) and uu |> (.a = 5) == UncheckedUnrelated([5, 2]) and uu matches UncheckedUnrelated(1, 2)
+    assert list(CornerSquare(1)) == ["corner"] * 4 and "corner" in CornerRect(1, 2) and pickle_round_trip(CornerRect(1, 2)) == CornerRect(1, 2)
+    assert CornerRect(1, 2) |> fmap$(.+1) == CornerRect(2, 3) and CornerRect(1, 2) matches CornerRect(1, 2)
+    # data types with ordering comparisons of their own
+    assert Reversed(2) < Reversed(1) and Reversed(1) > Reversed(2) and not Reversed(2) > Reversed(1)
+    assert Reversed(2) <= Reversed(1) and Reversed(1) >= Reversed(2) and not Reversed(1) <= Reversed(2) and Reversed(1) <= Reversed(1)
+    assert max([Reversed(1), Reversed(3), Reversed(2)]) == Reversed(1) and sorted([Reversed(1), Reversed(3)]) == [Reversed(3), Reversed(1)]
+    # derive_data_methods
+    for Desc in (DescLt, DescLe, DescGt, DescGe, DescLtGe):
+        assert Desc(2) < Desc(1) and Desc(2) <= Desc(1) and Desc(2) <= Desc(2) and Desc(1) > Desc(2) and Desc(1) >= Desc(2) and Desc(2) >= Desc(2), Desc
+        assert not (Desc(1) < Desc(2) or Desc(1) <= Desc(2) or Desc(2) > Desc(1) or Desc(2) >= Desc(1) or Desc(2) < Desc(2) or Desc(2) > Desc(2)), Desc
+        assert sorted([Desc(1), Desc(3), Desc(2)]) == [Desc(3), Desc(2), Desc(1)] and max(Desc(1), Desc(2)) == Desc(1), Desc
+        assert Desc(1) == Desc(1) and Desc(1) != Desc(2) and hash(Desc(1)) == hash(Desc(1)) and Desc(1).n == 1, Desc
+        assert pickle_round_trip(Desc(1)) == Desc(1) and copy.copy(Desc(1)) == Desc(1) and Desc(1) |> fmap$(.+1) == Desc(2), Desc
+        assert Desc(1) matches Desc(1) and Desc(1)._replace(n=2) == Desc(2) and derive_data_methods(Desc) is Desc, Desc
+    # (cast to Any, since this deliberately passes the wrong type to check the error; the derived methods return
+    #  NotImplemented, which Python 2 follows by ordering the two types arbitrarily rather than raising a TypeError)
+    assert cast(typing.Any, DescLt(1)).__gt__(1) is NotImplemented and cast(typing.Any, DescLt(1)).__le__(1) is NotImplemented
+    if sys.version_info >= (3,):
+        assert_raises(-> DescLt(1) > cast(typing.Any, 1), TypeError)
+        assert_raises(-> DescLt(1) <= cast(typing.Any, 1), TypeError)
+    assert DescLtGe.__ge__.__name__ == "__ge__" and DescLt.__gt__.__name__ == "__gt__" and DescLt.__gt__.__qualname__.endswith("DescLt.__gt__")
+    sp = Span(3, 6)
+    assert list(sp) == [3, 4, 5] and len(sp) == 3 and sp[0] == 3 and sp[-1] == 5 and list(reversed(sp)) == [5, 4, 3] and bool(sp) and not Span(3, 3)
+    assert 4 in sp and 6 not in sp and sp.count(4) == 1 and sp.index(5) == 2 and sp$[1] == 4 and list(sp$[1:]) == [4, 5] and list(sp$[::-1]) == [5, 4, 3]
+    a, b, c = sp  # pyright: ignore[reportAssignmentType]  # (type checkers don't see the derived __iter__, so they unpack the tuple of its two fields)
+    assert (a, b, c) == (3, 4, 5) and sp matches [3, 4, 5] and sp matches (3, *_) and tuple(sp) == (3, 4, 5)
+    assert sp.lo == 3 and sp.hi == 6 and sp == Span(3, 6) and sp != Span(3, 7) and sp._asdict() == {"lo": 3, "hi": 6} and sp._replace(hi=4) == Span(3, 4)
+    assert pickle_round_trip(sp) == sp and copy.copy(sp) == sp and copy.deepcopy(sp) == sp and sp |> fmap$(.+1) == Span(4, 7) and sp |> (.hi = 5) == Span(3, 5)
+    assert repr(sp) == "Span(lo=3, hi=6)" and makedata(Span, 1, 2) == Span(1, 2)
+    match Span(x, y) in sp:
+        assert (x, y) == (3, 6)
+    else:
+        assert False
+    assert NumCard(2) < FaceCard("J") and FaceCard("K") > FaceCard("Q") and NumCard(10) <= FaceCard("J") and FaceCard("Q") >= NumCard(3)
+    assert sorted([FaceCard("K"), NumCard(7), FaceCard("J")]) == [NumCard(7), FaceCard("J"), FaceCard("K")] and NumCard(3) <= NumCard(3)
+    assert list(Up(3)) == [0, 1, 2] and list(Down(3)) == [2, 1, 0] and 2 in Up(3) and Down(3).index(0) == 2 and list(reversed(Down(3))) == [0, 1, 2]
+    assert Up(3) matches Up(3) and pickle_round_trip(Down(2)) == Down(2) and Down(2).n == 2
+    assert_raises(-> derive_data_methods(OnlyIter), TypeError, err_has=["can't derive __getitem__ or __len__ for data type 'OnlyIter'", "define __getitem__ and __len__ too"])
+    assert_raises(-> derive_data_methods(OnlyGetitem), TypeError, err_has=["can't derive __len__ for data type 'OnlyGetitem'", "define __len__ too"])
+    assert_raises(-> derive_data_methods(int), TypeError, err_has=["only works on data types", "functools.total_ordering", "collections.abc.Sequence"])
+    assert_raises(-> derive_data_methods(Shape), TypeError, err_has=["union 'Shape' as a whole", "put @derive_data_methods before each of its data variants instead"])
+    assert UnionGenericOps.__doc__ == "Generic shared methods."
+    # unions with classes and other unions as variants
+    arith = ArithAdd(ArithLit(2), ArithMul(ArithVar("x"), ArithHole()))
+    assert arith_eval(arith, {"x": 3}) == 2 and arith_eval(ArithMul(ArithLit(2), ArithVar("x")), {"x": 3}) == 6
+    assert arith_kind(arith) == "op +" and arith_kind(ArithMul(ArithLit(1), ArithLit(2))) == "op *" and arith_kind(ArithLit(1)) == "lit" and arith_kind(ArithHole()) == "other"
+    assert ArithLit(1).describe() == "expr" == ArithVar("x").describe() == ArithHole().describe()
+    assert ArithAdd(ArithLit(1), ArithLit(2)).describe() == "op +" and ArithMul(ArithLit(1), ArithLit(2)).describe() == "op *"
+    assert ArithVar("x").mixin_only() == "mixin only" and ArithVar("x").symbol() == "" == ArithLit(1).symbol()
+    assert arith `isinstance` ArithOp and arith `isinstance` ArithExpr and not (ArithLit(1) `isinstance` ArithOp) and ArithVar("x") `isinstance` ArithExpr
+    assert ArithVar("x") `isinstance` DescribeMixin and ArithHole() `isinstance` ArithExpr and ArithAdd `issubclass` ArithOp
+    assert ArithAdd.__bases__[0].__name__ == "ArithOp" and ArithAdd.__bases__[0].__doc__ == "An arithmetic operation." and ArithVar.__doc__ == "A variable."
+    assert ArithLit.__bases__[0].__name__ == "ArithExpr" == ArithHole.__bases__[0].__name__ and ArithAdd.__bases__[0].__bases__[0] is ArithLit.__bases__[0]
+    arith_vars = ArithAdd(ArithLit(2), ArithMul(ArithVar("x"), ArithLit(3)))
+    assert pickle_round_trip(arith_vars) == arith_vars and copy.copy(arith_vars) == arith_vars and copy.deepcopy(arith_vars) == arith_vars
+    assert copy.copy(arith) == arith and pickle_round_trip(ArithHole()) `isinstance` ArithHole and copy.deepcopy(ArithHole()) `isinstance` ArithHole
+    assert ArithLit(1)._replace(n=2) == ArithLit(2) and repr(ArithLit(1)) == "ArithLit(n=1)" and ArithLit(1) |> fmap$(.+1) == ArithLit(2)
+    assert stack_list(Push(1, Push(2, Bottom()))) == [1, 2]
+    # (a class variant of a generic union inherits from the union first, as its data variants do; type checkers see Stack
+    #  as the Union of its variants, so that's checked through their bases rather than with isinstance(..., Stack))
+    assert Bottom.__mro__[1] is Push.__mro__[1] and Bottom() `isinstance` Push.__mro__[1] and Bottom.__mro__[1].__name__ == "Stack"
+    assert pickle_round_trip(Push(1, Bottom())).top == 1
+    # (a union itself can't be instantiated, since its values are exactly those of its variants)
+    assert_raises(-> ArithLit.__bases__[0](), TypeError, err_has="union 'ArithExpr' can't be instantiated itself (instantiate one of its variants instead: ArithLit, ArithAdd, ArithMul, ArithVar, ArithHole)")
+    assert_raises(-> ArithAdd.__bases__[0](), TypeError, err_has="union 'ArithOp' can't be instantiated itself (instantiate one of its variants instead: ArithAdd, ArithMul)")
+    assert_raises(-> Circle.__bases__[0](), TypeError, err_has="union 'Shape' can't be instantiated itself (instantiate one of its variants instead: Circle, Square, Rect)")
+    assert_raises(-> ArithHole(1), TypeError, err_has="ArithHole() takes no arguments")  # type: ignore
+    # (a class variant keeps its own __init__; Python 2 doesn't name the missing argument, so check the error is __init__'s)
+    assert_raises(-> ArithVar(), TypeError, err_has="__init__()")  # type: ignore
+    # unions with pattern-matching data types as variants
+    assert Meters(2.0).size() == 2.0 and Items(3).size() == 3 and Kilos(2).size() == 2 and Percent(50).size() == 0.5
+    assert Both(Meters(1.0), Interval(1, 3)).size() == 3.0 and Interval(1, 3).unit() == "pair" == Both(Items(1), Items(2)).unit()
+    assert Meters(1.0).unit() == "m" and Kilos(1.5).unit() == "kg" and Items(2).doubled() == Items(4)
+    assert_raises(-> Meters(-1.0), MatchError)
+    assert_raises(-> Meters(1), MatchError)
+    assert_raises(-> Interval(3, 1), MatchError)
+    assert_raises(-> Interval(1, 3)._replace(hi=0), MatchError)
+    assert_raises(-> Interval(1, 3) |> (.lo = 4), MatchError)
+    assert Interval(1, 3)._replace(hi=5) == Interval(1, 5) and Interval(1, 3) |> (.hi += 1) == Interval(1, 4)
+    assert Meters(1.0) `isinstance` Measure and Interval(1, 2) `isinstance` MPair and Interval(1, 2) `isinstance` Measure and not (Meters(1.0) `isinstance` MPair)
+    assert_raises(-> Meters.__bases__[0](), TypeError, err_has="union 'Measure' can't be instantiated itself (instantiate one of its variants instead: Meters, Items, Kilos, Percent, Interval, Both)")
+    assert Kilos(1) < Kilos(2) and Kilos(2) >= Kilos(1.5) and sorted([Kilos(3), Kilos(1)]) == [Kilos(1), Kilos(3)]
+    assert repr(Items(1)) == "Items(1)" and repr(Interval(1, 2)) == "Interval(1, 2)" and Measure.__doc__ == "A measurement."
+    assert pickle_round_trip(Both(Meters(1.0), Interval(1, 2))) == Both(Meters(1.0), Interval(1, 2)) and copy.deepcopy(Interval(1, 2)) == Interval(1, 2)
+    assert Interval(1, 2) != Both(Items(1), Items(2)) and hash(Items(1)) == hash(Items(1)) and Items(1) != Meters(1.0)
+    assert Items(1) |> fmap$(.+1) == Items(2) and makedata(Meters, -1.0).m == -1.0
+    match Interval(lo, hi) in Interval(1, 2):
+        assert (lo, hi) == (1, 2)
+    else:
+        assert False
+    assert Checked(-1).n == -1 and Unchecked(1).n == 1 and Checked(1)._replace(n=2) == Checked(2)
+    assert_raises(-> Checked(1)._replace(n=-1), MatchError)
+    assert leafy_count(Branch(Sprout(1), Branch(Sprout(2), Sprout(3)))) == 3 and Sprout(1) `isinstance` Branch.__mro__[1]
+    # a union's variants are in its __union_variants__, which its variants inherit from their innermost union
+    assert Circle.__union_variants__ == (Circle, Square, Rect) and shape_variant_names(Rect(1, 2)) == ["Circle", "Square", "Rect"]
+    assert "__union_variants__" in vars(Circle.__bases__[0]) and "__union_variants__" not in vars(Circle)
+    assert ArithLit.__union_variants__ == (ArithLit, ArithAdd, ArithMul, ArithVar, ArithHole) == ArithHole.__union_variants__
+    assert ArithAdd.__union_variants__ == (ArithAdd, ArithMul) and "__union_variants__" in vars(ArithAdd.__bases__[0])
+    assert BinLeaf.__union_variants__ == (BinLeaf, BinNode) and Push.__union_variants__ == (Push, Bottom) == Bottom.__union_variants__
+    assert Tag.__union_variants__ == (Tag, Untagged) and UnionHolder.HeldNothing.__union_variants__ == (UnionHolder.HeldInt, UnionHolder.HeldNothing)
+    assert Meters.__union_variants__ == (Meters, Items, Kilos, Percent, Interval, Both) and Interval.__union_variants__ == (Interval, Both)
+    assert Rebound2.__union_variants__ == (Rebound1, Rebound2) and Rebound1.__bases__[0] is not Rebound1 and Rebound1.__bases__[0].__name__ == "Rebound1"
+    assert Rebound1(1).x == 1 and Rebound1(1) `isinstance` Rebound1 and pickle_round_trip(Rebound2()) == Rebound2()
+    # (and its __union__ is the union itself, which its variants also inherit from their innermost union)
+    assert Circle.__union__ is Shape is Rect(1, 2).__union__ and Circle.__union__.__union__ is Shape and Circle.__union__.__name__ == "Shape"
+    assert "__union__" in vars(Circle.__bases__[0]) and "__union__" not in vars(Circle) and Circle.__union__ is Circle.__bases__[0]
+    assert ArithLit.__union__ is ArithExpr is ArithVar.__union__ is ArithHole.__union__ and ArithAdd.__union__ is ArithOp is ArithMul.__union__
+    assert ArithAdd.__union__.__union__ is ArithOp and "__union__" in vars(ArithAdd.__bases__[0]) and issubclass(ArithAdd.__union__, ArithLit.__union__)
+    assert arith_union_variant_names(ArithMul(ArithLit(1), ArithLit(2))) == ["ArithAdd", "ArithMul"] and arith_union_variant_names(ArithHole()) == ["ArithLit", "ArithAdd", "ArithMul", "ArithVar", "ArithHole"]
+    assert BinLeaf.__union__ is BinTree is BinNode.__union__ and Push.__union__ is Stack is Bottom.__union__ and Tag.__union__ is Tagged is Untagged.__union__
+    assert UnionHolder.HeldNothing.__union__ is UnionHolder.Held is UnionHolder.HeldInt.__union__ and GenericUnionHolder.Left.__union__ is GenericUnionHolder.Either
+    assert Meters.__union__ is Measure is Kilos.__union__ is Percent.__union__ and Interval.__union__ is MPair is Both.__union__ and Sprout.__union__ is Leafy
+    assert Empty.__union__ is Token and RegisteredInt.__union__ is Registered and MixedTwo.__union__ is UnionFromMixin and GenOne.__union__ is UnionGenericOps
+    assert Rebound1.__union__ is Rebound is Rebound2.__union__ and Push(1, Bottom()).__union__ is Stack and Interval(1, 2).__union__ is MPair
 
     # match expressions
     assert shape_area_expr(Circle(1)) == 3 and shape_area_expr(Square(2)) == 4 and shape_area_expr(Rect(2, 3)) == 6
@@ -1177,6 +1548,7 @@ def suite_test_part_4() -> bool:
     assert int_or_str_expr(1) == "int" and int_or_str_expr("a") == "str"
     assert count_down_expr(10000) == 10000  # tail recursion elimination
     assert token_len(Num(123)) == 3 and token_len(Op("**")) == 2 and token_len(Empty()) == 0
+    assert token_kind(Num(1), True) == "a num" and token_kind(Op("+"), False) == "other"
     assert first_or_default([None, 1], 2) == 2 and first_or_default([3], 2) == 3
     assert MatchExprKind().kind(1) == "int" and MatchExprKind().kind("a") == "str" and MatchExprKind().kind(None) == "other"
     try:
@@ -1184,6 +1556,22 @@ def suite_test_part_4() -> bool:
     except MatchError as err:
         assert err.value is None
         assert err.pattern == "def shape_area_expr(shape: Shape) -> float = match shape:"
+    else:
+        assert False
+    assert shape_name_block(Circle(1)) == "circle" and shape_name_block(Square(2)) == "square" and shape_name_block(Rect(2, 3)) == "rect"
+    assert shape_name_block.__doc__ == "Get the name of a shape."
+    assert sign_block(5) == "positive" and sign_block(0) == "zero" and sign_block(-5) == "negative"
+    assert count_down_block(10000) == 10000  # tail recursion elimination
+    assert count_down_block.__doc__ == "Count down (with tail recursion elimination)."
+    assert first_or_default_block([None, 1], 2) == 2 and first_or_default_block([3], 2) == 3
+    assert MatchExprBlockKind().kind(1) == "int" and MatchExprBlockKind().kind("a") == "str" and MatchExprBlockKind().kind(None) == "other"
+    assert MatchExprBlockKind.kind.__doc__ == "Get the kind of x."
+    assert nested_match_block([0, 1]) == "zero" == nested_match_block(0) and nested_match_block([1]) == "nonzero" == nested_match_block(2)
+    try:
+        shape_name_block(None)  # type: ignore
+    except MatchError as err:
+        assert err.value is None
+        assert err.pattern == "match shape:"
     else:
         assert False
 
@@ -1215,7 +1603,7 @@ def suite_test_part_4() -> bool:
     assert UFromVec(1, 2) |> (.[1] = 5) |> (.[0] += 1) == UFromVec(2, 5)
     assert (a=1, b=2) |> (.b *= 3) |> (.[0] -= 1) == (a=0, b=6)
     assert_raises(-> player |> (.[1:] = (1, 2)), TypeError)
-    assert_raises(-> player |> (.[5] = 0), IndexError)
+    assert_raises(-> player |> (.[5] = 0), IndexError)  # type: ignore
     # tuples, lists, and dicts
     assert (1, 2, 3) |> (.[0] += 10) == (11, 2, 3)
     assert (1, 2, 3, 4) |> (.[1:3] = (0,)) |> (.[-1] *= 2) == (1, 0, 8)
@@ -1238,7 +1626,7 @@ def suite_test_part_4() -> bool:
     assert UPoint(7, 0) |> (.x += 2) |> .x == 9
     assert UPoint(7, 0) |> (.x -= 2) |> .x == 5
     assert UPoint(7, 0) |> (.x *= 2) |> .x == 14
-    assert UPoint(7, 0) |> (.x /= 2) |> .x == 3.5
+    assert UPoint(7, 0) |> (.x /= 2) |> .x == 3.5  # type: ignore
     assert UPoint(7, 0) |> (.x //= 2) |> .x == 3
     assert UPoint(7, 0) |> (.x %= 2) |> .x == 1
     assert UPoint(7, 0) |> (.x **= 2) |> .x == 49
@@ -1247,15 +1635,15 @@ def suite_test_part_4() -> bool:
     assert UPoint(6, 0) |> (.x ^= 3) |> .x == 5
     assert UPoint(1, 0) |> (.x <<= 3) |> .x == 8
     assert UPoint(8, 0) |> (.x >>= 3) |> .x == 1
-    assert {"a": None} |> (.["a"] ??= 1) == {"a": 1} == {"a": 1} |> (.["a"] ??= 2)
+    assert {"a": None} |> (.["a"] ??= 1) == {"a": 1} == {"a": 1} |> (.["a"] ??= 2)  # type: ignore
     chained = {"a": [1]} |> (.["a"] ::= [2])
     assert list(chained["a"]) == [1, 2] == list(chained["a"])
     assert {"a": 3} |> (.["a"] |>= (.+1)) == {"a": 4}
-    assert {"a": (1, 2)} |> (.["a"] |*>= (+)) == {"a": 3}
+    assert {"a": (1, 2)} |> (.["a"] |*>= (+)) == {"a": 3}  # type: ignore
     assert {"a": {"x": 1}} |> (.["a"] |**>= (x) => x) == {"a": 1}
-    assert {"a": (.+1)} |> (.["a"] <|= 1) == {"a": 2}
-    assert {"a": (+)} |> (.["a"] <*|= (1, 2)) == {"a": 3}
-    assert {"a": (x=0) => x} |> (.["a"] <**|= {"x": 5}) == {"a": 5}
+    assert {"a": (.+1)} |> (.["a"] <|= 1) == {"a": 2}  # type: ignore
+    assert {"a": (+)} |> (.["a"] <*|= (1, 2)) == {"a": 3}  # type: ignore
+    assert {"a": (x=0) => x} |> (.["a"] <**|= {"x": 5}) == {"a": 5}  # type: ignore
     assert {"a": None} |> (.["a"] |?>= (.+1)) == {"a": None}
     assert ({"a": (.+1)} |> (.["a"] ..>= (.*2)))["a"](3) == 8
     assert ({"a": (.+1)} |> (.["a"] ..= (.*2)))["a"](3) == 7
@@ -1271,10 +1659,63 @@ def suite_test_part_4() -> bool:
         for update in updates:
             separately = update(separately)
         assert reduce((..>), updates)(player) == separately  # type: ignore
+    # (as does merging consecutive update sections in compositions, which compile to one update section)
+    for merged_updates, separate_updates in [
+        ((.pos.x += 1) ..> (.hp -= 10), [(.pos.x += 1), (.hp -= 10)]),
+        ((.hp -= 10) <.. (.pos.x += 1), [(.pos.x += 1), (.hp -= 10)]),
+        ((.hp -= 10) .. (.pos.x += 1), [(.pos.x += 1), (.hp -= 10)]),
+        ((.pos = UPoint(0, 0)) ..> (.pos.x += 1) ..> (.[2] *= 2), [(.pos = UPoint(0, 0)), (.pos.x += 1), (.[2] *= 2)]),
+        ((.hp -= 1) ..> (.hp *= 2) ..> (.pos.y = 5) ..> (.hp += 3), [(.hp -= 1), (.hp *= 2), (.pos.y = 5), (.hp += 3)]),
+        (((.hp -= 1) ..> (.hp *= 2)) ..> ((.pos.y = 5) .. (.hp += 3)), [(.hp -= 1), (.hp *= 2), (.hp += 3), (.pos.y = 5)]),
+    ]:
+        separately = player
+        for update in separate_updates:
+            separately = update(separately)
+        assert merged_updates(player) == separately, merged_updates
+        assert pickle_round_trip(merged_updates)(player) == separately
+        assert repr(merged_updates) == " ..> ".join(repr(update) for update in separate_updates)
+    merged_heal = (.hp += 10) ..> (.pos.x = 0)
+    assert merged_heal == (.hp += 10) ..> (.pos.x = 0) != (.hp += 10) ..> (.pos.x = 1)
+    assert hash(merged_heal) == hash((.hp += 10) ..> (.pos.x = 0))
+    assert ((.pos.x = 0) ..> .pos ..> (.y += 1))(player) == UPoint(0, 3)
+    assert ((.hp *= 2) ..> (x -> x) ..> (.hp += 1) ..> (.hp *= 3))(player) == player._replace(hp=603)
+    assert ((.hp = 1) ..?> (.hp += 1) ..> (.hp *= 3))(player) == player._replace(hp=6)
+    assert ((.pos.x = 7) ..> .pos ..*> UPoint ..> (.y = 0))(player) == UPoint(7, 0)
+    # (each update section that's merged makes one copy, but only update sections that come one after another are merged)
+    UCopyCounter.copies[0] = 0
+    counted = UCopyCounter(a=1) |> (.a += 1) |> (.b = 2) |> (.a *= 3)  # type: ignore
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [1]
+    counted = ((.a += 1) ..> (.b = 2) ..> (.a *= 3))(UCopyCounter(a=1))
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [2]
+    counted = UCopyCounter(a=1) |> (.a += 1) |> ident |> (.b = 2) |> (.a *= 3)  # type: ignore
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [4]
+    counted = ((.a += 1) ..> ident ..> (.b = 2) ..?> (.a *= 3))(UCopyCounter(a=1))
+    assert counted.__dict__ == {"a": 6, "b": 2} and UCopyCounter.copies == [7]
+    # (merged updates still do exactly what applying them one at a time would, even when that means making more copies)
+    assert [1, 2, 3] |> (.[0:2] = [9]) |> (.[0:2] += [1]) == [9, 3, 1] == ((.[0:2] = [9]) ..> (.[0:2] += [1]))([1, 2, 3])
+    assert (UScaled() |> (.x = 1) |> (.x += 1)).x == 110 == ((.x = 1) ..> (.x += 1))(UScaled()).x
+    assert_raises(-> UTupleDict() |> (.["a"] = [1]) |> (.["a"] += [2]), TypeError)
+    assert_raises(-> ((.["a"] = [1]) ..> (.["a"] += [2]))(UTupleDict()), TypeError)
+    assert_raises(-> UOrderedPair(1, 2) |> (.lo = 5) |> (.hi = 10), ValueError)
+    assert_raises(-> ((.lo = 5) ..> (.hi = 10))(UOrderedPair(1, 2)), ValueError)
+    assert UOrderedPair(1, 2) |> (.hi = 10) |> (.lo = 5) == UOrderedPair(5, 10) == ((.hi = 10) ..> (.lo = 5))(UOrderedPair(1, 2))
+    #  (whether namedtuple's _replace goes through __new__ depends on the Python, so updating does whatever replacing one
+    #  field at a time does)
+    one_at_a_time = safe_call(-> UNewOrderedPair(1, 2)._replace(lo=5)._replace(hi=10))
+    for updated in (safe_call(-> UNewOrderedPair(1, 2) |> (.lo = 5) |> (.hi = 10)), safe_call(-> ((.lo = 5) ..> (.hi = 10))(UNewOrderedPair(1, 2)))):
+        assert updated.result == one_at_a_time.result and type(updated.error) is type(one_at_a_time.error)
+    ip = UItemPair(1, 2)
+    assert ip |> (.a = 10) |> (.a *= 2) == ip._replace(a=10) |> (p -> p._replace(a=p.a * 2)) == ((.a = 10) ..> (.a *= 2))(ip)
+    #  (including raising the same error, which the first update that fails raises)
+    assert_raises(-> player |> (.hp += "a") |> (.[5] = 0), TypeError)  # type: ignore
+    assert_raises(-> ((.hp += "a") ..> (.[5] = 0))(player), TypeError)  # type: ignore
+    assert_raises(-> player |> (.pos.x = 0) |> (.hp += "a") |> (.pos[5] = 0), TypeError)  # type: ignore
+    assert_raises(-> UMutable(1) |> (.a += "a") |> (.b[0] = 1), TypeError)  # type: ignore
     assert player |> (.hp -= 1) |> (.hp *= 2) |> (.pos.y = 5) |> (.hp += 3) == UPlayer("p", UPoint(1, 5), 201)
     assert player |> (.pos = UPoint(0, 0)) |> (.pos.x += 1) == player._replace(pos=UPoint(1, 0))
     assert player |> (.pos.x += 1) |> (.pos = UPoint(0, 0)) == player._replace(pos=UPoint(0, 0))
     assert [1, 2, 3, 4] |> (.[0:2] = [9]) |> (.[0] += 1) == [10, 3, 4]
+    assert ABC(1, 2, 3, 4) |> (.[2] = 5) |> (.[3] += 1) |> (.a += 1) |> (.c *= 2) == ABC(2, 2, 5, 5, 5, 5) == ((.[2] = 5) ..> (.[3] += 1) ..> (.a += 1) ..> (.c *= 2))(ABC(1, 2, 3, 4))
     assert None |?> (.hp = 1) is None
     assert player |?> (.hp = 1) |?> (.pos.x = 0) == player._replace(hp=1, pos=UPoint(0, 2))
     updated_player = player
@@ -1291,7 +1732,7 @@ def suite_test_part_4() -> bool:
     interval = UInterval(1, 3)
     assert interval._replace(hi=5) == UInterval(1, 5) and interval._replace(lo=2).width() == 1
     assert_raises(-> interval._replace(hi=0), MatchError)
-    assert_raises(-> interval._replace(lo="a"), MatchError)
+    assert_raises(-> interval._replace(lo="a"), MatchError)  # type: ignore
     assert_raises(-> interval._replace(foo=1), ValueError)  # type: ignore
     assert_raises(-> interval |> (.hi = 0), MatchError)
     assert_raises(-> interval |> (.[1] = 0), MatchError)
@@ -1300,9 +1741,9 @@ def suite_test_part_4() -> bool:
     assert interval |> (.hi = 10) |> (.lo = 5) == UInterval(5, 10)
     assert type(USubInterval(1, 3)._replace(hi=4)) is USubInterval
     assert UKwd(1, y=2)._replace(y=3) == UKwd(1, y=3) == UKwd(1) |> (.y = 3)
-    assert_raises(-> UKwd(1, y=2)._replace(y="a"), MatchError)
+    assert_raises(-> UKwd(1, y=2)._replace(y="a"), MatchError)  # type: ignore
     assert UStar(1, 2, 3)._replace(ys=(4,)) == UStar(1, 4)
-    assert_raises(-> UStar(1, 2)._replace(x="a"), MatchError)
+    assert_raises(-> UStar(1, 2)._replace(x="a"), MatchError)  # type: ignore
     assert UDubStar(1, a=2)._replace(kwargs={"b": 3}) == UDubStar(1, b=3)
     assert UAlias(1)._replace(b=2) == UAlias(2) == UAlias(1)._replace(a=2)
     assert UTwice(1, 1)._replace(x=2) == UTwice(2, 2)
@@ -1311,7 +1752,7 @@ def suite_test_part_4() -> bool:
     mutable = UMutable(1)
     new_mutable = mutable |> (.a = 2)
     assert mutable.a == 1 and new_mutable.a == 2 and type(new_mutable) is UMutable and new_mutable is not mutable
-    assert (mutable |> (.a += 1) |> (.b = [3]) |> (.b[0] *= 2)).__dict__ == {"a": 2, "b": [6]}
+    assert (mutable |> (.a += 1) |> (.b = [3]) |> (.b[0] *= 2)).__dict__ == {"a": 2, "b": [6]}  # type: ignore
     assert mutable.__dict__ == {"a": 1}
     class_attr_obj = UClassAttr()
     assert class_attr_obj |> (.x = 2) |> .x == 2 and class_attr_obj.x == 1 == UClassAttr.x
@@ -1335,19 +1776,239 @@ def suite_test_part_4() -> bool:
             separately = update(separately)
         assert reduce((..>), mutable_updates)(mutable).__dict__ == separately.__dict__  # type: ignore
     ordered = collections.OrderedDict([("a", 1)])
-    assert ordered |> (.["b"] = 2) == collections.OrderedDict([("a", 1), ("b", 2)]) and ordered == collections.OrderedDict([("a", 1)])
+    assert ordered |> (.["b"] = 2) == collections.OrderedDict([("a", 1), ("b", 2)]) and ordered == collections.OrderedDict([("a", 1)])  # type: ignore
     assert type(ordered |> (.["a"] = 0)) is collections.OrderedDict
     assert deque([1, 2]) |> (.[0] = 0) == deque([0, 2])
     # objects that copy.copy doesn't copy can't be updated without mutating them
     def no_copy_func() = None
-    assert_raises(-> no_copy_func |> (.x = 1), TypeError, err_has="'function' object without mutating it")
+    assert_raises(-> no_copy_func |> (.x = 1), TypeError, err_has="'function' object without mutating it")  # type: ignore
     assert not hasattr(no_copy_func, "x")
     assert_raises(-> "abc" |> (.[0] = "x"), TypeError, err_has="cannot update item 0 of")  # (the type is 'unicode' on Python 2)
-    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")
-    assert_raises(-> player |> (.["hp"] = 0), TypeError)
+    assert_raises(-> [1] |> (.a = 2), TypeError, err_has="attribute 'a' of 'list'")  # type: ignore
+    assert_raises(-> player |> (.["hp"] = 0), TypeError)  # type: ignore
     replaceable = UReplaceable(1, 2) |> (.a += 1) |> (.b = 5)
     assert (replaceable.a, replaceable.b) == (2, 5)
-    assert_raises(-> UReplaceable(1, 2) |> (.[0] = 1), TypeError)
+    assert_raises(-> UReplaceable(1, 2) |> (.[0] = 1), TypeError)  # type: ignore
+
+    # implicit partials that mix attributes, method calls, and indexes apply them in order
+    team = UTeam("t", [UPlayer("p", UPoint(1, 2), 100), UPlayer("q", UPoint(3, 4), 50)], {"a": ["x", "y"]})
+    assert (.players[0].pos)(team) == UPoint(1, 2) == team.players[0].pos == team |> .players[0].pos
+    assert (.players[1].pos.x)(team) == 3 == (team |> (.players[1].pos.x)) == (.players[1].pos.x) <| team
+    assert (.best().name)(team) == "p" == team |> .best().name
+    assert (.best(1).pos.y)(team) == 4 == team |> .best(n=1).pos.y
+    assert (.named("q")[0].hp)(team) == 50 == team |> .named("q")[0].hp
+    assert (.named("q")[0].pos._replace(x=0).x)(team) == 0 == team |> .named("q")[0].pos._replace(x=0).x
+    assert (.tags["a"][1].upper())(team) == "Y" == team |> .tags["a"][1].upper()
+    assert (.tags.get("a", [])[0])(team) == "x" == team |> .tags.get("a", [])[0]
+    assert (.name.upper().lower())(team) == "t" == " T " |> .strip().lower()
+    assert (.[0].pos.x)(team.players) == 1 == team.players |> .[0].pos.x
+    assert (.[1].pos[1])(team.players) == 4 == (.[1][1][1])(team.players)
+    assert (.["a"].count("x"))(team.tags) == 1 == team.tags |> .["a"].count("x")
+    assert (.["a"][::-1][0].upper())(team.tags) == "Y"
+    assert (.$[1].name)(iter(team.players)) == "q" == iter(team.players) |> .$[1].name
+    assert (.players$[1:]$[0].name)(team) == "q" == team |> .players$[1:]$[0].name
+    assert (.players$[::-1]$[0].pos.y)(team) == 4 == team |> .players$[::-1]$[0].pos.y
+    assert [team, team] |> map$(.players[0].hp) |> list == [100, 100]
+    assert team.players |> map$(.pos[0]) |> list == [1, 3] == list(map(.pos[0], team.players))
+    assert team.players |> fmap$(.name.upper()) == ["P", "Q"] == [team_player.name.upper() for team_player in team.players]
+    assert sorted(team.players, key=.pos[1], reverse=True)[0].name == "q"
+    assert (.players[0] ..> .pos ..> .x)(team) == 1 == (.players[0].pos ..> .[0])(team) == ((. + 0) <.. .players[0].pos.x)(team)
+    assert (.players[0].pos.x ..> .)(. * 5)(team) == 5 == (. <.. .players[0].pos.x)(. * 5)(team)
+    assert None |?> .players[0].pos is None and team |?> .players[0].pos == UPoint(1, 2)
+    dashed = "ab-cd"
+    dashed |>= .split("-")[1].upper()
+    assert dashed == "CD"
+    which = 1
+    assert (.players[which].pos[which - 1])(team) == 3 == team |> .players[which].pos[which - 1]
+    assert (.best(which).name)(team) == "q"
+    assert (.tags.get("zz", .players[0].name))(team)(team) == "p"
+    assert (. `call` team)(.players[0].hp) == 100
+    # (and pickle, hash, and compare like the simple ones they're made of)
+    for mixed_getter, mixed_got in (
+        (.players[0].pos, UPoint(1, 2)),
+        (.best(1).pos.y, 4),
+        (.tags["a"][1].upper(), "Y"),
+        (.players$[1:]$[0].name, "q"),
+        (.players[0].pos[1], 2),
+    ):
+        assert mixed_getter(team) == mixed_got == pickle_round_trip(mixed_getter)(team)
+        assert hash(mixed_getter) == hash(mixed_getter) and mixed_getter == mixed_getter
+    assert (.players[0].pos[1]) == (.players[0].pos[1]) != (.players[0].pos[0])
+    assert pickle_round_trip(.players[0].pos[1]) == (.players[0].pos[1])
+    assert repr(.players[0].pos[1]) == ".players[0] ..> .pos[1]"
+    # (as do update sections with paths like that)
+    assert team |> (.players[0].pos.x += 10) |> .players[0].pos == UPoint(11, 2)
+    assert team |> (.players[1].pos[1] = 0) |> .players == [team.players[0], UPlayer("q", UPoint(3, 0), 50)]
+    assert team |> (.tags["a"][0] *= 2) |> .tags == {"a": ["xx", "y"]}
+    assert team |> (.[1][0].hp -= 1) |> .players[0].hp == 99
+    assert [team] |> (.[0].players[1].pos.y |>= (. + 1)) |> .[0].players[1].pos == UPoint(3, 5)
+    assert {"t": [team]} |> (.["t"][0].tags["a"] ::= ["z"]) |> .["t"][0].tags["a"] |> list == ["x", "y", "z"]
+    assert (team,) |> (.[0].players[-1].name += "u") |> .[0].players[1].name == "qu"
+    assert (.players[0].pos.x = 0) ..> (.players[0].pos.y = 0) <| team |> .players[0].pos == UPoint(0, 0)
+    assert [team] |> map$(.players[0].pos.x -= 1) |> list == [team |> (.players[0].pos.x = 0)]
+    assert pickle_round_trip((.players[0].pos.x = 5))(team) == team |> (.players[0].pos.x = 5) != team
+    assert (.players[0].pos.x = 5) == (.players[0].pos.x = 5) != (.players[0].pos.y = 5)
+    assert repr((.players[0].pos.x += 1)) == "(.players[0].pos.x += 1)"
+    assert None |?> (.players[0].pos.x = 5) is None
+    assert team == UTeam("t", [UPlayer("p", UPoint(1, 2), 100), UPlayer("q", UPoint(3, 4), 50)], {"a": ["x", "y"]})
+
+    # matches with several class and data patterns (see pair_kind)
+    assert pair_kind(UDataPair(UPlainPair(1, 2), 3)) == ("data of plain", 1, 3)
+    assert pair_kind(UPlainPair(UDataPair(1, 2), 3)) == ("plain of data", 1, 3)
+    assert pair_kind(UDataPair(4, 4)) == ("same data", 4)
+    assert pair_kind(UPlainPair(5, 5)) == ("same plain", 5)
+    assert pair_kind(UDataDefault(6)) == ("default", 6)
+    assert pair_kind(UDataDefault(6, 1)) == ("other", UDataDefault(6, 1))
+    assert pair_kind(UDataPair(7, 8)) == ("pair", 7)
+    assert pair_kind(UPlainPair(9, 10)) == ("pair", 9)
+    assert pair_kind(11) == ("int", 11)
+    assert pair_kind(True) == ("int", True)
+    assert pair_kind("12") == ("other", "12")
+    def imported_pair_kind(x) -> tuple:
+        match x:
+            case UPlainPair(UDataPair(a, _), b):
+                return ("plain of data", a, b)
+            case UDataPair(a, b) if a > b:
+                return ("desc", a, b)
+            case UDataPair(a, b):
+                return ("data", a, b)
+            case UDataDefault(a):
+                return ("default", a)
+            case UDataDefault(a=a, b=b):
+                return ("defaults", a, b)
+        return ("other", x)
+    assert imported_pair_kind(UPlainPair(UDataPair(1, 2), 3)) == ("plain of data", 1, 3)
+    assert imported_pair_kind(UDataPair(2, 1)) == ("desc", 2, 1)
+    assert imported_pair_kind(UDataPair(1, 2)) == ("data", 1, 2)
+    assert imported_pair_kind(UDataDefault(3)) == ("default", 3)
+    assert imported_pair_kind(UDataDefault(3, 4)) == ("defaults", 3, 4)
+    plain_pair = UPlainPair(1, 2)
+    assert imported_pair_kind(plain_pair) == ("other", plain_pair)
+    assert imported_pair_kind((1, 2)) == ("other", (1, 2))
+
+    # matches and case defs whose cases check some of the same things (see seq_shape)
+    assert seq_shape([]) == "empty" == seq_shape(())
+    assert seq_shape([1]) == "one" == seq_shape((1,))
+    assert seq_shape([2, 1]) == "desc"
+    assert seq_shape([1, 2]) == "pair" == seq_shape((1, 1))
+    assert seq_shape([1, 2, 3]) == "triple"
+    assert seq_shape([[1], 2, 3, 4]) == "nested"
+    assert seq_shape([1, 2, 3, 4]) == "many" == seq_shape([[1, 2], 2, 3, 4])
+    assert seq_shape({"k": 1}) == "k"
+    assert seq_shape({"j": 1}) == "j"
+    assert seq_shape({"i": 1}) == "i"
+    assert seq_shape({"i": 0}) == "other"
+    assert seq_shape({"h": 1}) == "h"
+    assert seq_shape({"i": 0, "h": 1}) == "h"
+    assert seq_shape({"k": 1, "j": 2}) == "k"
+    assert seq_shape(5) == "other" == seq_shape(None)
+    assert interleaved_shape([1]) == "one"
+    assert interleaved_shape({"a": 1}) == "a"
+    assert interleaved_shape((1, 2)) == "two"
+    assert interleaved_shape({"b": 1}) == "b"
+    assert interleaved_shape([1, 2, 3]) == "three"
+    assert interleaved_shape({"c": 1}) == "c"
+    assert interleaved_shape({"d": 1}) == "other" == interleaved_shape([]) == interleaved_shape(1)
+    assert mutating_guard_shape([1, 2, 3, 4]) == "four"
+    assert mutating_guard_shape([1, 2, 3]) == "three"
+    # (the guard pops the second item, so the later cases see one)
+    assert mutating_guard_shape([1, 2]) == "one"
+    assert mutating_guard_shape([1]) == "one"
+    assert mutating_guard_shape([]) == "empty"
+    assert mutating_guard_shape(None) == "other"
+    # (the guard makes what it matches a UGuardB, so the last case matches it)
+    guarded_a = UGuardA()
+    assert class_changing_guard(guarded_a) == "b"
+    assert isinstance(guarded_a, UGuardB)
+    guarded_b = UGuardB()
+    guarded_b.a = 2
+    assert class_changing_guard(guarded_b) == "b2"
+    guarded_b.a = 3
+    assert class_changing_guard(guarded_b) == "b3"
+    assert class_changing_guard(UGuardB()) == "b"
+    assert class_changing_guard(None) == "other"
+    assert iter_shape([1, 2]) == "two" == iter_shape((1, 2))
+    assert iter_shape([1, 2, 3]) == "three"
+    assert iter_shape(iter([1, 2, 3])) == "three"
+    # (the first case consumes the iterator, so the second sees what's left of it)
+    assert iter_shape(iter([1, 2])) == "empty"
+    assert iter_shape(x for x in [1, 2, 3, 4]) == "empty"
+    assert iter_shape([]) == "empty"
+    assert iter_shape(1) == "other"
+    assert split_shape([1, 2, 3]) == ("two and", 1, 2, [3])
+    assert split_shape(iter([1, 2, 3])) == ("two and", 1, 2, [3])
+    assert split_shape([1]) == ("one and", 1, [])
+    assert split_shape([]) == ("none", [])
+    assert split_shape(None) == ("other",)
+    assert shape_cd(UDataPair(1, 2)) == "data"
+    assert shape_cd(UPlainPair(1, 1)) == "same plain"
+    assert shape_cd(UPlainPair(1, 2)) == "plain"
+    assert shape_cd(UDataPair(1, 2), 3) == "data and"
+    assert shape_cd([]) == "empty" == shape_cd(())
+    assert shape_cd([1]) == "one"
+    assert shape_cd([1, 2]) == "pair 1"
+    assert shape_cd([1, 2], 3) == "pair 3" == shape_cd([1, 2], scale=3)
+    assert shape_cd(x for x in [1, 2, 3]) == "three items"
+    assert shape_cd([1, 2, 3]) == "three items"
+    assert shape_cd(1, 2) == "two args" == shape_cd(UPlainPair(1, 2), 3)
+    assert shape_cd(1, 2, 3) == "args"
+    assert_raises(-> shape_cd(1), MatchError)
+    assert_raises(-> shape_cd(), MatchError)
+    assert_raises(-> shape_cd([1], scale=2), MatchError)
+    assert kwarg_cd(UDataPair(1, 2)) == ("data", 1)
+    assert kwarg_cd(UDataPair(1, 2), key=3) == ("data", 3) == kwarg_cd(UDataPair(1, 2), 3)
+    assert kwarg_cd(UPlainPair(1, 2)) == ("plain", 2)
+    assert kwarg_cd(UPlainPair(1, 2), key=4) == ("plain", 4)
+    assert kwarg_cd(UDataDefault(1), flag=True) == ("default", True)
+    assert kwarg_cd(UDataDefault(1)) == ("other", UDataDefault(1), {})
+    assert kwarg_cd(UDataDefault(1), other=5) == ("other", UDataDefault(1), {"other": 5})
+    assert kwarg_cd(5, key=1) == ("other", 5, {"key": 1})
+    # (see tuple_total)
+    assert tuple_total(()) == 0
+    assert tuple_total((1,)) == 1
+    assert tuple_total((1, 2)) == 3
+    assert tuple_total((1, 2, 3)) == 6
+    assert tuple_total((1, 2, 3, 4)) == 10
+    assert tuple_total_expr((1,)) == 1
+    assert tuple_total_expr((1, 2)) == 3
+    assert tuple_total_expr((1, 2, 3)) == 6
+    assert tuple_total_expr((1, 2, 3, 4, 5)) == 8
+    assert tuple_total_expr(()) == 0
+    assert scaled_total((SeqPair(1, 2), (3,))) == 9
+    assert scaled_total((SeqTriple(1, 2, 3), (2, 3))) == 36
+    assert scaled_total((SeqPair(1, 2), (1, 2, 3))) == 18
+    assert scaled_total((SeqPair(1, 2), (1, 2))) == 0
+    assert scaled_total((SeqTriple(1, 2, 3), (1,))) == 0
+    assert seq_or_pair_total(SeqPair(1, 2)) == 3
+    assert seq_or_pair_total((1, 2, 3)) == 6
+    # (a SeqTriple isn't a SeqPair, but it is a tuple of three things)
+    assert seq_or_pair_total(SeqTriple(1, 2, 3)) == 6
+    assert seq_or_pair_total([1, 2, 3, 4]) == 10
+    assert seq_or_pair_total((1, 2)) == 0
+    assert seq_or_pair_total(None) == 0
+    assert short_or_triple_total((1,)) == 1
+    assert short_or_triple_total((1, 2, 3)) == 6
+    assert pair_or_triple_total(SeqPair(1, 2)) == 3
+    assert pair_or_triple_total([1, 2, 3]) == 6
+    # (a SeqTriple isn't a SeqPair, but it is a sequence of three things)
+    assert pair_or_triple_total(SeqTriple(1, 2, 3)) == 6
+    assert pair_or_triple_total((1, 2)) == 0
+    str_match_args = StrMatchArgs()
+    assert str_match_args_kind(str_match_args) == "a=1"
+    str_match_args.a = 2
+    assert str_match_args_kind(str_match_args) == "a=2"
+    str_match_args.a = 3
+    assert str_match_args_kind(str_match_args) == "other"
+    assert str_match_args_kind(1) == "no"
+    assert_raises(-> positional_class_kind(str_match_args, StrMatchArgs), TypeError, err_has="__match_args__ must be a tuple")
+    assert positional_class_kind(1, StrMatchArgs) == "no"
+    tuple_subclass_match_args = TupleSubclassMatchArgs()
+    assert_raises(-> positional_class_kind(tuple_subclass_match_args, TupleSubclassMatchArgs), TypeError, err_has="__match_args__ must be a tuple")
+    assert positional_class_kind(tuple_subclass_match_args, StrMatchArgs) == "no"
+    match TupleSubclassMatchArgs(a=1) in tuple_subclass_match_args:
+        pass
+    else:
+        assert False
 
     # must come at end
     assert fibs_calls[0] == 1
@@ -1358,7 +2019,18 @@ def tco_test() -> bool:
     """Executes suite tests that rely on TCO."""
     assert is_even(5000) and is_odd(5001)
     assert is_even_(5000) and is_odd_(5001)
+    assert is_even_ternary(5000) and is_odd_ternary(5001)
     assert hasattr(ret_none, "_coconut_tco_func")
     assert hasattr(tricky_tco, "_coconut_tco_func")
+    assert not hasattr(tail_call_partial, "_coconut_tco_func") and tail_call_partial(-> _ + 1, 1)() == 2
+    assert not hasattr(tail_call_section, "_coconut_tco_func") and tail_call_section(1)(2) == 3
+    assert not hasattr(tail_call_lambda, "_coconut_tco_func") and tail_call_lambda(1) == 2
+    assert hasattr(tail_call_partial_call, "_coconut_tco_func") and tail_call_partial_call(-> _ + 1, 1) == 2
+    assert hasattr(tail_call_lambda_call, "_coconut_tco_func") and tail_call_lambda_call(-> _ + 1, 1) == 2
     assert methtest().recurse_n_times(100_000) == "done!"
+    assert counted_countdown(3) == 0
+    assert counted_calls == [(3,), (2,), (1,), (0,)]
+    assert counted_countdown(10_000) == 0
+    assert len(counted_calls) == 4 + 10_001
+    assert pattern_walker().walk(10_000) == "walked"
     return True

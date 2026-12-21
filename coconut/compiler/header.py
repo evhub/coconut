@@ -66,15 +66,6 @@ from coconut.compiler.util import (
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-def gethash(compiled):
-    """Retrieve a hash from a header."""
-    lines = compiled.splitlines()
-    if len(lines) < 3 or not lines[2].startswith(hash_prefix):
-        return None
-    else:
-        return assert_remove_prefix(lines[2], hash_prefix)
-
-
 def minify_header(compiled):
     """Perform basic minification of the header.
 
@@ -269,6 +260,336 @@ class Comment(object):
 COMMENT = Comment()
 
 
+# helpers for yield from and returning values in async generators below Python 3.16 (PEP 828)
+async_gen_helpers = r'''class _coconut_async_yield_from:
+    """Delegates from an async generator to an async iterable, for yield from in async generators (PEP 828)."""
+    __slots__ = ("aiter", "result")
+    def __init__(self, aiterable):
+        self.aiter = _coconut_type(aiterable).__aiter__(aiterable)
+        self.result = None
+    def stopped(self, stop):
+        self.result = _coconut.getattr(stop, "value", stop.args[0] if stop.args else None)
+        return True, None
+    async def send(self, value):
+        try:
+            if value is None:
+                item = await _coconut_type(self.aiter).__anext__(self.aiter)
+            else:
+                item = await self.aiter.asend(value)
+        except _coconut.StopAsyncIteration as stop:
+            return self.stopped(stop)
+        return False, item
+    async def throw(self, err):
+        if _coconut.isinstance(err, _coconut.GeneratorExit):
+            aclose = _coconut.getattr(self.aiter, "aclose", None)
+            if aclose is not None:
+                await aclose()
+            raise err
+        athrow = _coconut.getattr(self.aiter, "athrow", None)
+        if athrow is None:
+            raise err
+        try:
+            item = await athrow(err)
+        except _coconut.StopAsyncIteration as stop:
+            return self.stopped(stop)
+        return False, item
+class _coconut_async_gen_return:
+    """A value returned from an async generator, which async generators can't natively do below Python 3.16 (PEP 828)."""
+    __slots__ = ("value",)
+    def __init__(self, value):
+        self.value = value
+class _coconut_returning_async_gen_wrapper:
+    """An async generator that can return a value (PEP 828)."""
+    __slots__ = ("agen", "returned")
+    def __init__(self, agen):
+        self.agen = agen
+        self.returned = None
+    def __aiter__(self):
+        return self
+    async def resume(self, method, *args):
+        try:
+            item = await method(*args)
+            while _coconut.isinstance(item, _coconut_async_gen_return):
+                self.returned = item
+                item = await self.agen.__anext__()
+        except _coconut.StopAsyncIteration:
+            returned, self.returned = self.returned, None
+            if returned is None:
+                raise
+            stop = _coconut.StopAsyncIteration(returned.value)
+            stop.value = returned.value
+            raise stop from None
+        return item
+    def __anext__(self):
+        return self.resume(self.agen.__anext__)
+    def asend(self, value):
+        return self.resume(self.agen.asend, value)
+    def athrow(self, *args):
+        return self.resume(self.agen.athrow, *args)
+    def aclose(self):
+        return self.agen.aclose()
+    def __getattr__(self, name):
+        return _coconut.getattr(self.agen, name)
+def _coconut_returning_async_gen(async_gen_func):
+    """Decorator that lets an async generator function return a value (PEP 828)."""
+    @_coconut.functools.wraps(async_gen_func)
+    def returning_async_gen_func(*args, **kwargs):
+        return _coconut_returning_async_gen_wrapper(async_gen_func(*args, **kwargs))
+    returning_async_gen_func._coconut_returns_async_gen_value = True
+    return returning_async_gen_func'''
+
+
+# how addpattern functions call patterns that are async or generator functions, which only match their arguments (and so only
+#  raise their FunctionMatchError) once the coroutine, generator, or async generator that they return is first advanced;
+#  these are split up by the Python version that their syntax needs: 3.3 for generators...
+lazy_gen_pattern_helpers = r'''def _coconut_next_lazy_pattern(func, i, args, kwargs, kind):
+    """Call the patterns after the ith until one matches, returning (i, lazy, result), where lazy is whether result
+    is the given kind of object that only matches its pattern when it's first advanced."""
+    patterns = func.patterns
+    last = _coconut.len(patterns) - 1
+    while True:
+        i += 1
+        if i >= last:
+            return i, False, patterns[last](*args, **kwargs)
+        status, result = _coconut_try_pattern(func.FunctionMatchError, patterns[i], args, kwargs)
+        if status:
+            return i, status == 2 and _coconut_lazy_pattern_calls.get(_coconut_type(result)) is _coconut_lazy_pattern_calls[kind], result
+def _coconut_gen_pattern_call(func, i, gen, args, kwargs):
+    """Call an addpattern function whose ith pattern returned the generator gen without having matched its arguments yet."""
+    FunctionMatchError = func.FunctionMatchError
+    while True:
+        try:
+            item = _coconut_pattern_first_step(FunctionMatchError, gen.send, None)
+        except _coconut.StopIteration as stop:
+            return stop.value
+        except FunctionMatchError:
+            i, lazy, gen = _coconut_next_lazy_pattern(func, i, args, kwargs, "generator")
+            if not lazy:
+                return (yield from gen)
+        else:
+            break
+    while True:
+        try:
+            sent = yield item
+        except _coconut.GeneratorExit:
+            gen.close()
+            raise
+        except _coconut.BaseException as err:
+            try:
+                item = gen.throw(err)
+            except _coconut.StopIteration as stop:
+                return stop.value
+        else:
+            if sent is None:
+                return (yield from gen)
+            try:
+                item = gen.send(sent)
+            except _coconut.StopIteration as stop:
+                return stop.value
+def _coconut_named_lazy_pattern_call(lazy_pattern_call):
+    """Give what a lazy pattern call returns the name of the function that was called."""
+    def named_lazy_pattern_call(func, *call_args):
+        out = lazy_pattern_call(func, *call_args)
+        try:
+            if func.__name__ is not None:
+                out.__name__ = func.__name__
+            qualname = _coconut.getattr(func, "__qualname__", None)
+            if qualname is not None:
+                out.__qualname__ = qualname
+        except (_coconut.AttributeError, _coconut.TypeError):
+            pass
+        return out
+    return named_lazy_pattern_call
+_coconut_lazy_pattern_calls[_coconut.types.GeneratorType] = _coconut_lazy_pattern_calls["generator"] = _coconut_named_lazy_pattern_call(_coconut_gen_pattern_call)'''
+
+# ...and 3.6 for coroutines and async generators
+lazy_async_pattern_helpers = r'''class _coconut_pattern_awaitable:
+    """Awaits the coroutine (or the awaitable for an async generator's first item) that one of an addpattern function's patterns returned,
+    giving (False, None) if the pattern's arguments don't match and (True, result) otherwise."""
+    __slots__ = ("FunctionMatchError", "awaitable")
+    def __init__(self, FunctionMatchError, awaitable):
+        self.FunctionMatchError = FunctionMatchError
+        self.awaitable = awaitable
+    def __await__(self):
+        awaitable = self.awaitable
+        try:
+            item = _coconut_pattern_first_step(self.FunctionMatchError, awaitable.send, None)
+        except _coconut.StopIteration as stop:
+            return True, stop.value
+        except self.FunctionMatchError:
+            return False, None
+        while True:
+            try:
+                sent = yield item
+            except _coconut.GeneratorExit:
+                awaitable.close()
+                raise
+            except _coconut.BaseException as err:
+                try:
+                    item = awaitable.throw(err)
+                except _coconut.StopIteration as stop:
+                    return True, stop.value
+            else:
+                if sent is None:
+                    return True, (yield from awaitable.__await__())
+                try:
+                    item = awaitable.send(sent)
+                except _coconut.StopIteration as stop:
+                    return True, stop.value
+async def _coconut_coroutine_pattern_call(func, i, coro, args, kwargs):
+    """Call an addpattern function whose ith pattern returned the coroutine coro without having matched its arguments yet."""
+    while True:
+        matched, result = await _coconut_pattern_awaitable(func.FunctionMatchError, coro)
+        if matched:
+            return result
+        i, lazy, coro = _coconut_next_lazy_pattern(func, i, args, kwargs, "coroutine")
+        if not lazy:
+            if _coconut.hasattr(coro, "__await__"):
+                return await coro
+            return coro
+async def _coconut_async_gen_pattern_call(func, i, agen, args, kwargs, returning):
+    """Call an addpattern function whose ith pattern returned the async generator agen without having matched its arguments yet,
+    where returning is whether to yield a _coconut_async_gen_return of what the async generator returns (PEP 828)."""
+    # (and item, which type checkers would otherwise see as possibly unbound below, though done is True when nothing sets it)
+    delegator = result = item = None
+    while True:
+        try:
+            matched, item = await _coconut_pattern_awaitable(func.FunctionMatchError, agen.asend(None))
+        except _coconut.StopAsyncIteration as stop:
+            done, result = True, _coconut.getattr(stop, "value", None)
+            break
+        if matched:
+            delegator = _coconut_async_yield_from(agen)
+            done = False
+            break
+        i, lazy, agen = _coconut_next_lazy_pattern(func, i, args, kwargs, "async_generator")
+        if not lazy:
+            delegator = _coconut_async_yield_from(agen)
+            done, item = await delegator.send(None)
+            break
+    while not done:
+        try:
+            sent = yield item
+        except _coconut.BaseException as err:
+            done, item = await delegator.throw(err)
+        else:
+            done, item = await delegator.send(sent)
+    if delegator is not None:
+        result = delegator.result
+    if returning and result is not None:
+        yield _coconut_async_gen_return(result)
+_coconut_named_async_gen_pattern_call = _coconut_named_lazy_pattern_call(_coconut_async_gen_pattern_call)
+def _coconut_returning_async_gen_pattern_call(func, i, agen, args, kwargs):
+    """_coconut_async_gen_pattern_call, as an async generator that returns a value (PEP 828) if any of the patterns' async generators might."""
+    returning = func.__dict__.get("_coconut_returns_async_gen_value")
+    if returning is None:
+        # (native async generators, which nothing marks, can return values as of Python 3.16)
+        returning = func._coconut_returns_async_gen_value = _coconut_sys.version_info >= (3, 16) or _coconut.any(_coconut.getattr(pattern, "_coconut_returns_async_gen_value", False) for pattern in func.patterns)
+    out = _coconut_named_async_gen_pattern_call(func, i, agen, args, kwargs, returning)
+    return _coconut_returning_async_gen_wrapper(out) if returning else out
+_coconut_lazy_pattern_calls[_coconut.types.CoroutineType] = _coconut_lazy_pattern_calls["coroutine"] = _coconut_named_lazy_pattern_call(_coconut_coroutine_pattern_call)
+_coconut_lazy_pattern_calls[_coconut.types.AsyncGeneratorType] = _coconut_lazy_pattern_calls[_coconut_returning_async_gen_wrapper] = _coconut_lazy_pattern_calls["async_generator"] = _coconut_returning_async_gen_pattern_call'''
+
+# (the same as lazy_gen_pattern_helpers, for Pythons below 3.3, where generators can't return values or yield from)
+old_lazy_gen_pattern_helpers = r'''def _coconut_gen_pattern_call(func, i, gen, args, kwargs):
+    """Call an addpattern function whose ith pattern returned the generator gen without having matched its arguments yet."""
+    # (below 3.3, a StopIteration that a generator doesn't catch just ends the generator and is passed on as it is, which is also how
+    #  generators return values there, by its arguments or, for trollius coroutines, by raising a subclass, so none are caught here)
+    FunctionMatchError = func.FunctionMatchError
+    patterns = func.patterns
+    last = _coconut.len(patterns) - 1
+    while True:
+        try:
+            item = _coconut_pattern_first_step(FunctionMatchError, gen.send, None)
+        except FunctionMatchError:
+            status = 0
+            while not status:
+                i += 1
+                if i >= last:
+                    status, gen = 1, patterns[last](*args, **kwargs)
+                else:
+                    status, gen = _coconut_try_pattern(FunctionMatchError, patterns[i], args, kwargs)
+            if status == 2 and _coconut.isinstance(gen, _coconut.types.GeneratorType):
+                continue
+            started = False
+        else:
+            started = True
+        break
+    if not started:
+        if not _coconut.isinstance(gen, _coconut.types.GeneratorType):
+            for item in gen:
+                yield item
+            return
+        item = _coconut.next(gen)
+    while True:
+        try:
+            sent = yield item
+        except _coconut.GeneratorExit:
+            gen.close()
+            raise
+        except _coconut.BaseException:
+            item = gen.throw(*_coconut_sys.exc_info())
+        else:
+            item = gen.send(sent)
+_coconut_lazy_pattern_calls[_coconut.types.GeneratorType] = _coconut_gen_pattern_call'''
+
+returning_gen_helper = r'''def _coconut_returning_gen(gen_func):
+    """Decorator that lets a generator function compiled for a target below Python 3.3, which returns a value
+    by raising _coconut_gen_return, return it on Python 3.7+, where raising StopIteration in a generator is an
+    error (PEP 479)."""
+    @_coconut.functools.wraps(gen_func)
+    def returning_gen_func(*args, **kwargs):
+        try:
+            return (yield from gen_func(*args, **kwargs))
+        except _coconut.RuntimeError as err:
+            stop = err.__cause__
+            if _coconut.isinstance(stop, _coconut_gen_return):
+                return stop.value
+            raise
+    return returning_gen_func'''
+
+# async functions compiled for targets below Python 3.5 are generator functions decorated with
+#  _coconut.asyncio_coroutine, which await with yield from (targets 3.3 and 3.4) or yield _coconut.asyncio_From(...)
+#  (earlier targets) and return values by raising _coconut.asyncio_Return (targets below 3.4); before Python 3.5,
+#  those come from asyncio or trollius, while on Python 3.5+, these turn such functions into native coroutine functions
+asyncio_coroutine_helpers = r'''class asyncio_From(object):
+    """What a coroutine compiled for a target below Python 3.3 yields to await something."""
+    __slots__ = ("awaitable",)
+    def __init__(self, awaitable):
+        self.awaitable = awaitable
+class asyncio_Return(StopIteration):
+    """Raised to return a value from a coroutine compiled for a target below Python 3.4."""
+@types.coroutine
+def _coconut_yield_to_loop(value):
+    return (yield value)
+def asyncio_coroutine(gen_func):
+    """Decorator that turns an async function compiled for a target below Python 3.5 into a native coroutine function."""
+    gen_func = types.coroutine(gen_func)
+    @functools.wraps(gen_func)
+    async def coroutine_func(*args, **kwargs):
+        gen = gen_func(*args, **kwargs)
+        resume, arg = gen.send, None
+        while True:
+            try:
+                yielded = resume(arg)
+            except StopIteration as stop:
+                return stop.value
+            except RuntimeError as err:
+                if isinstance(err.__cause__, asyncio_Return):
+                    return err.__cause__.value
+                raise
+            try:
+                if isinstance(yielded, asyncio_From):
+                    arg = await yielded.awaitable
+                else:
+                    arg = await _coconut_yield_to_loop(yielded)
+            except BaseException as err:
+                resume, arg = gen.throw, err
+            else:
+                resume = gen.send
+    return coroutine_func'''
+
+
 def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
     """Create the dictionary passed to str.format in the header."""
     target_info = get_target_info(target)
@@ -312,7 +633,6 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         update_op_funcs="_coconut.dict((" + ", ".join(
             '("' + op + '", ' + func + ")" for op, func in sorted(update_op_funcs.items())
         ) + "))",
-        comma_bytearray=", bytearray" if not target.startswith("3") else "",
         lstatic="staticmethod(" if not target.startswith("3") else "",
         rstatic=")" if not target.startswith("3") else "",
         all_keys="self.func_kwargs.keys() | kwargs.keys()" if target_info >= (3,) else "_coconut.set(self.func_kwargs.keys()) | _coconut.set(kwargs.keys())",
@@ -334,14 +654,14 @@ import pickle
         lazy_module_import=pycondition(
             (2, 7),
             if_lt='''
-import imp
-mod = imp.load_module(name, *imp.find_module(name))
+__import__(mod_name)
+return _coconut_sys.modules[mod_name]
             ''',
             if_ge='''
 import importlib
-mod = importlib.import_module(name)
+return importlib.import_module(mod_name)
             ''',
-            indent=4,
+            indent=2,
         ),
         import_OrderedDict=prepare(
             r'''
@@ -371,22 +691,21 @@ zip_longest = itertools.zip_longest if _coconut_sys.version_info >= (3,) else it
         ),
         zip_iter=prepare(
             r'''
-for items in _coconut.iter(_coconut.zip(*self.iters, strict=self.strict) if _coconut_sys.version_info >= (3, 10) else _coconut.zip_longest(*self.iters, fillvalue=_coconut_sentinel) if self.strict else _coconut.zip(*self.iters)):
-    if self.strict and _coconut_sys.version_info < (3, 10) and _coconut.any(x is _coconut_sentinel for x in items):
-        raise _coconut.ValueError("zip(..., strict=True) arguments have mismatched lengths")
-    yield items
+if not self.strict:
+    return _coconut.zip(*self.iters)
+if _coconut_sys.version_info >= (3, 10):
+    return _coconut.zip(*self.iters, strict=True)
+return _coconut_strict_zip_iter(self.iters)
             '''
             if not target else
             r'''
-for items in _coconut.iter(_coconut.zip(*self.iters, strict=self.strict)):
-    yield items
+return _coconut.zip(*self.iters, strict=self.strict)
             '''
             if target_info >= (3, 10) else
             r'''
-for items in _coconut.iter(_coconut.zip_longest(*self.iters, fillvalue=_coconut_sentinel) if self.strict else _coconut.zip(*self.iters)):
-    if self.strict and _coconut.any(x is _coconut_sentinel for x in items):
-        raise _coconut.ValueError("zip(..., strict=True) arguments have mismatched lengths")
-    yield items
+if not self.strict:
+    return _coconut.zip(*self.iters)
+return _coconut_strict_zip_iter(self.iters)
             ''',
             indent=2,
         ),
@@ -462,6 +781,56 @@ return _coconut.types.MethodType(self.func, obj)
             if set_name is not None:
                 set_name(cls, k)'''
         ),
+        def_returning_gen=(
+            r'''class _coconut_gen_return(_coconut.StopIteration):
+    """Raised to return a value from a generator compiled for a target below Python 3.3, which doesn't support returning values from generators."""
+''' + (
+                returning_gen_helper + "\n"
+                if target_info >= (3, 7) else
+                # files compiled for different targets can share a __coconut__.py, so this always has to be
+                #  defined (and it can't use any syntax that the target doesn't support)
+                r'''if _coconut_sys.version_info >= (3, 7):
+    _coconut_returning_gen_ns = {"_coconut": _coconut, "_coconut_gen_return": _coconut_gen_return}
+    _coconut_exec(''' + repr(returning_gen_helper) + r''', _coconut_returning_gen_ns)
+    _coconut_returning_gen = _coconut_returning_gen_ns["_coconut_returning_gen"]
+else:
+    def _coconut_returning_gen(gen_func):
+        return gen_func
+'''
+            )
+        ),
+        def_async_gen_helpers=(
+            async_gen_helpers + "\n"
+            if target_info >= (3, 6) else
+            # files compiled for different targets can share a __coconut__.py, so these always have to be defined
+            #  on Pythons that support them (and they can't use any syntax that the target doesn't support)
+            r'''if _coconut_sys.version_info >= (3, 6):
+    _coconut_async_gen_ns = {"_coconut": _coconut, "_coconut_type": _coconut_type}
+    _coconut_exec(''' + repr(async_gen_helpers) + r''', _coconut_async_gen_ns)
+    _coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen = _coconut_async_gen_ns["_coconut_async_yield_from"], _coconut_async_gen_ns["_coconut_async_gen_return"], _coconut_async_gen_ns["_coconut_returning_async_gen"]
+'''
+        ),
+        def_lazy_pattern_helpers=(
+            lazy_gen_pattern_helpers + "\n" + lazy_async_pattern_helpers + "\n"
+            if target_info >= (3, 6) else
+            # (as above, these can't use any syntax that the target doesn't support)
+            lazy_gen_pattern_helpers + r'''
+if _coconut_sys.version_info >= (3, 6):
+    _coconut_exec(''' + repr(lazy_async_pattern_helpers) + r''', {"_coconut": _coconut, "_coconut_type": _coconut_type, "_coconut_lazy_pattern_calls": _coconut_lazy_pattern_calls, "_coconut_pattern_first_step": _coconut_pattern_first_step, "_coconut_next_lazy_pattern": _coconut_next_lazy_pattern, "_coconut_named_lazy_pattern_call": _coconut_named_lazy_pattern_call, "_coconut_async_yield_from": _coconut_async_yield_from, "_coconut_returning_async_gen_wrapper": _coconut_async_gen_ns["_coconut_returning_async_gen_wrapper"], "_coconut_async_gen_return": _coconut_async_gen_return, "_coconut_sys": _coconut_sys})
+'''
+            if target_info >= (3, 3) else
+            r'''if _coconut_sys.version_info >= (3, 3):
+    _coconut_lazy_pattern_ns = {"_coconut": _coconut, "_coconut_type": _coconut_type, "_coconut_lazy_pattern_calls": _coconut_lazy_pattern_calls, "_coconut_pattern_first_step": _coconut_pattern_first_step, "_coconut_try_pattern": _coconut_try_pattern}
+    _coconut_exec(''' + repr(lazy_gen_pattern_helpers) + r''', _coconut_lazy_pattern_ns)
+    if _coconut_sys.version_info >= (3, 6):
+        _coconut_lazy_pattern_ns["_coconut_async_yield_from"] = _coconut_async_yield_from
+        _coconut_lazy_pattern_ns["_coconut_returning_async_gen_wrapper"] = _coconut_async_gen_ns["_coconut_returning_async_gen_wrapper"]
+        _coconut_lazy_pattern_ns["_coconut_async_gen_return"] = _coconut_async_gen_return
+        _coconut_lazy_pattern_ns["_coconut_sys"] = _coconut_sys
+        _coconut_exec(''' + repr(lazy_async_pattern_helpers) + r''', _coconut_lazy_pattern_ns)
+else:
+''' + _indent(old_lazy_gen_pattern_helpers, by=1) + "\n"
+        ),
         set_qualname_none=pycondition(
             (3, 7),
             if_ge=r'''
@@ -499,6 +868,12 @@ NT.__match_args__ = _coconut.property(lambda self: self._fields)
             if_lt="import copy_reg as copyreg",
             if_ge="import copyreg",
             indent=1,
+        ),
+        py2_next=pycondition(
+            (3,),
+            if_lt="next = __next__",
+            indent=1,
+            newline=True,
         ),
         def_coconut_matmul=pycondition(
             (3, 5),
@@ -639,9 +1014,10 @@ def __call__(self, *args, **kwargs):
         ),
 
         # used in the second round
-        tco_comma="_coconut_tail_call, _coconut_tco, " if not no_tco else "",
+        tco_comma="_coconut_tail_call_of, _coconut_tco, " if not no_tco else "",
         call_set_names_comma="_coconut_call_set_names, " if target_info < (3, 6) else "",
-        handle_cls_args_comma="_coconut_handle_cls_kwargs, _coconut_handle_cls_stargs, " if not target.startswith("3") else "",
+        async_gen_comma="_coconut_async_yield_from, _coconut_async_gen_return, _coconut_returning_async_gen, " if target_info >= (3, 6) else "",
+        handle_cls_args_comma="_coconut_handle_cls_stargs, " if not target.startswith("3") else "",
         async_def_anext=async_def(
             "__anext__",
             async_def=r'''
@@ -659,25 +1035,13 @@ def __anext__(self):
             ),
             indent=1,
         ),
-        patch_cached_MatchError=pycondition(
-            (3,),
-            if_ge=r'''
-for _coconut_varname in dir(MatchError):
-    try:
-        setattr(_coconut_cached_MatchError, _coconut_varname, getattr(MatchError, _coconut_varname))
-    except (AttributeError, TypeError):
-        pass
-            ''',
-            indent=1,
-            initial_newline=True,
-        ),
     )
 
     # second round for format dict elements that use the format dict
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_reiterable, _coconut_self_match_types, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias".format(**format_dict),
         import_typing=pycondition(
             (3, 5),
             if_ge='''
@@ -704,12 +1068,12 @@ if not hasattr(typing, "TypeVar"):
     typing.TypeVar = TypeVar
     TypeVar = staticmethod(TypeVar)
 if not hasattr(typing, "Generic"):
-    class Generic_mock{object}:
-        """Runtime mock of typing.Generic for Python 3.4 and earlier."""
-        __slots__ = ()
-        def __getitem__(self, vars):
-            return _coconut.object
-    typing.Generic = Generic_mock()
+    class Generic_meta(_coconut_type(abc.Sequence)):
+        """Metaclass of the runtime mock of typing.Generic for Python 3.4 and earlier, which makes it and generic classes subscriptable
+        (and, as in Python 3.5 and 3.6, is an abc.ABCMeta, so that generic classes can also be abstract base classes)."""
+        def __getitem__(cls, params):
+            return cls
+    typing.Generic = Generic_meta(_coconut_py_str("Generic"), (object,), _coconut_py_dict(__slots__=(), __doc__="Runtime mock of typing.Generic for Python 3.4 and earlier."))
             '''.format(**format_dict),
             indent=1,
         ),
@@ -823,12 +1187,39 @@ def _coconut_trollius_coroutine(func):
         return raise_import_error
 types.ModuleType.__setattr__(asyncio, "coroutine", _coconut_trollius_coroutine)
 asyncio_Return = _coconut_lazy_module("trollius", attr="Return")
+# (staticmethods, so that Python 2 doesn't make them unbound methods of _coconut)
+asyncio_From = staticmethod(_coconut_lazy_module("trollius", attr="From"))
+asyncio_coroutine = staticmethod(_coconut_trollius_coroutine)
             ''',
             if_ge='''
-import asyncio
-asyncio_Return = StopIteration
+@_coconut_lazy_import
+def asyncio():
+    import asyncio
+    return asyncio
             ''',
             indent=1,
+        ) + pycondition(
+            (3, 5),
+            # (Python 3.4's asyncio.coroutine is the only use of asyncio that can't wait until it's needed)
+            if_lt='''
+if _coconut_sys.version_info >= (3, 4):
+    import asyncio
+    asyncio_Return = StopIteration
+    asyncio_From = _coconut_lazy_module("trollius", attr="From")
+    asyncio_coroutine = asyncio.coroutine
+            ''',
+            # (even targets 3.5 and above, which compile async functions to native ones, need these, since code compiled
+            #  for older targets can share their header, as with coconut.__coconut__; and they're defined in their own
+            #  namespace, since functions defined here can't see the other names defined here, and so that user code
+            #  can't rebind the names they use)
+            if_ge='''
+_coconut_asyncio_ns = {"types": types, "functools": functools}
+_coconut_exec(''' + repr(asyncio_coroutine_helpers) + ''', _coconut_asyncio_ns)
+asyncio_From, asyncio_Return, asyncio_coroutine = _coconut_asyncio_ns["asyncio_From"], _coconut_asyncio_ns["asyncio_Return"], _coconut_asyncio_ns["asyncio_coroutine"]
+del _coconut_asyncio_ns
+            ''',
+            indent=1,
+            initial_newline=True,
         ),
         class_amap=pycondition(
             (3, 3),
@@ -854,7 +1245,7 @@ class _coconut_amap(_coconut_baseclass):
             (3,),
             if_lt='''
 if _coconut.isinstance(obj, _coconut.bytes):
-    return _coconut_base_makedata(_coconut.bytes, [func(_coconut.ord(x)) for x in obj], from_fmap=True, fallback_to_init=fallback_to_init)
+    return _coconut_base_makedata(_coconut.bytes if _coconut_type(obj) is _coconut_py_bytes else obj.__class__, [func(_coconut.ord(x)) for x in obj], from_fmap=True, fallback_to_init=fallback_to_init)
             ''',
             indent=1,
             newline=True,
@@ -908,6 +1299,101 @@ def __neg__(self):
             '''.format(**format_dict),
             indent=1,
         ),
+        def_frozendict=pycondition(
+            (3, 15),
+            if_lt='''
+class frozendict(_coconut_shared_builtin):
+    """frozendict(mapping=(), /, **kwargs) is an immutable, hashable mapping (backported from Python 3.15).
+    Like dict, it keeps insertion order, but equality and hashing don't depend on it."""
+    __slots__ = ("_coconut_dict", "_coconut_hash")
+    _coconut_shared_as = "frozendict:1"
+    def __new__(cls, *args, **kwargs):
+        if _coconut.len(args) > 1:
+            raise _coconut.TypeError("frozendict expected at most 1 argument, got %s" % (_coconut.len(args),))
+        if cls is {_coconut_}frozendict and args and not kwargs and args[0].__class__ is {_coconut_}frozendict:
+            return args[0]
+        self = _coconut.object.__new__(cls)
+        self._coconut_dict = _coconut.dict(*args, **kwargs)
+        self._coconut_hash = None
+        return self
+    @_coconut.classmethod
+    def _coconut_from_dict(cls, new_dict):
+        self = _coconut.object.__new__(cls)
+        self._coconut_dict = new_dict
+        self._coconut_hash = None
+        return self
+    def __getitem__(self, key):
+        return self._coconut_dict[key]
+    def get(self, key, default=None):
+        return self._coconut_dict.get(key, default)
+    def __contains__(self, key):
+        return key in self._coconut_dict
+    def __iter__(self):
+        return _coconut.iter(self._coconut_dict)
+    def __reversed__(self):
+        return _coconut.reversed(self._coconut_dict if _coconut_sys.version_info >= (3, 8) else _coconut.tuple(self._coconut_dict))
+    def __len__(self):
+        return _coconut.len(self._coconut_dict)
+    def keys(self):
+        return self._coconut_dict.keys()
+    def values(self):
+        return self._coconut_dict.values()
+    def items(self):
+        return self._coconut_dict.items()
+    def copy(self):
+        if self.__class__ is {_coconut_}frozendict:
+            return self
+        return {_coconut_}frozendict._coconut_from_dict(_coconut.dict(self._coconut_dict))
+    @_coconut.classmethod
+    def fromkeys(cls, iterable, value=None):
+        return cls(_coconut.dict.fromkeys(iterable, value))
+    def __eq__(self, other):
+        if _coconut.isinstance(other, {_coconut_}frozendict):
+            return self._coconut_dict == other._coconut_dict
+        if _coconut.isinstance(other, _coconut.dict):
+            return self._coconut_dict == other
+        return _coconut.NotImplemented
+    def __ne__(self, other):
+        result = self.__eq__(other)
+        return result if result is _coconut.NotImplemented else not result
+    def __hash__(self):
+        # (if two threads compute the hash at once, they just both store the same value)
+        result = self._coconut_hash
+        if result is None:
+            result = self._coconut_hash = _coconut.hash(_coconut.frozenset(self._coconut_dict.items()))
+        return result
+    def __or__(self, other):
+        if not _coconut.isinstance(other, _coconut.abc.Mapping):
+            return _coconut.NotImplemented
+        new_dict = _coconut.dict(self._coconut_dict)
+        new_dict.update(other)
+        return {_coconut_}frozendict._coconut_from_dict(new_dict)
+    def __ror__(self, other):
+        if not _coconut.isinstance(other, _coconut.dict):
+            return _coconut.NotImplemented
+        new_dict = other.copy()
+        new_dict.update(self._coconut_dict)
+        return new_dict
+    def __repr__(self):
+        return self.__class__.__name__ + ("(" + _coconut.repr(self._coconut_dict) + ")" if self._coconut_dict else "()")
+    def __reduce__(self):
+        return (self.__class__, (_coconut.dict(self._coconut_dict),), _coconut.getattr(self, "__dict__", None))
+    def __copy__(self):
+        if self.__class__ is {_coconut_}frozendict:
+            return self
+        new_self = self.__class__(self._coconut_dict)
+        state = _coconut.getattr(self, "__dict__", None)
+        if state:
+            new_self.__dict__.update(state)
+        return new_self
+    @_coconut.classmethod
+    def __class_getitem__(cls, item):
+        GenericAlias = _coconut.getattr(_coconut.types, "GenericAlias", None)
+        return cls if GenericAlias is None else GenericAlias(cls, item)
+_coconut.abc.Mapping.register(frozendict)
+            '''.format(**format_dict),
+            newline=True,
+        ),
         def_async_map=async_def(
             "async_map",
             async_def='''
@@ -960,6 +1446,41 @@ def call(_coconut_f{comma_slash}, *args, **kwargs):
 
 
 @memoize()
+def get_future_imports(target, no_wrap):
+    """Get the __future__ imports that the header for the given target starts with."""
+    target_info = get_target_info(target)
+    if not target.startswith("3"):
+        return "from __future__ import print_function, absolute_import, unicode_literals, division\n"
+    # including generator_stop here is fine, even though to universalize generator returns
+    #  we raise StopIteration errors, since we only do so when target_info < (3, 3)
+    elif target_info >= (3, 14):
+        # 3.14 supports lazy annotations, so we should just use that instead of from __future__ import annotations
+        return "from __future__ import generator_stop\n"
+    elif target_info >= (3, 7):
+        if no_wrap:
+            return "from __future__ import generator_stop\n"
+        else:
+            return "from __future__ import generator_stop, annotations\n"
+    elif target_info >= (3, 5):
+        return "from __future__ import generator_stop\n"
+    else:
+        return ""
+
+
+def get_builtins_header(target, format_dict):
+    """Get the part of the header that defines Coconut's built-ins."""
+    target_info = get_target_info(target)
+    return _get_root_header(
+        "311" if target_info >= (3, 11)
+        else "39" if target_info >= (3, 9)
+        else "37" if target_info >= (3, 7)
+        else "3" if target.startswith("3")
+        else "27" if target_info >= (2, 7)
+        else "2" if target.startswith("2")
+        else "universal"
+    ) + get_template("header").format(**format_dict)
+
+
 def getheader(which, use_hash, target, no_tco, strict, no_wrap):
     """Generate the specified header.
 
@@ -979,10 +1500,23 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
 
     # initial, __coconut__, package:n, sys, code, file
 
-    target_info = get_target_info(target)
     # header_info only includes arguments that affect __coconut__.py compatibility
-    header_info = tuple_str_of((VERSION, target, strict), add_quotes=True)
+    if which.startswith("package") or which == "__coconut__":
+        header_info = tuple_str_of((VERSION, target, strict), add_quotes=True)
+    else:
+        header_info = None
     format_dict = process_header_args(which, use_hash, target, no_tco, strict, no_wrap)
+
+    def import_handle_cls_kwargs_from(module):
+        """Import _coconut_handle_cls_kwargs, which type checkers see as Annotated (so that, compiled for MyPy,
+        _coconut_handle_cls_kwargs[first_base, keyword_args] as a base class is just first_base to MyPy)."""
+        if target.startswith("3"):
+            return ""
+        return '''if TYPE_CHECKING:
+    from typing_extensions import Annotated as _coconut_handle_cls_kwargs
+else:
+    from {module} import _coconut_handle_cls_kwargs
+'''.format(module=module)
 
     if which == "initial" or which == "__coconut__":
         header = '''#!/usr/bin/env python{target_major}
@@ -1003,20 +1537,7 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap):
 
     header += section("Coconut Header", newline_before=False)
 
-    if not target.startswith("3"):
-        header += "from __future__ import print_function, absolute_import, unicode_literals, division\n"
-    # including generator_stop here is fine, even though to universalize generator returns
-    #  we raise StopIteration errors, since we only do so when target_info < (3, 3)
-    elif target_info >= (3, 14):
-        # 3.14 supports lazy annotations, so we should just use that instead of from __future__ import annotations
-        header += "from __future__ import generator_stop\n"
-    elif target_info >= (3, 7):
-        if no_wrap:
-            header += "from __future__ import generator_stop\n"
-        else:
-            header += "from __future__ import generator_stop, annotations\n"
-    elif target_info >= (3, 5):
-        header += "from __future__ import generator_stop\n"
+    header += get_future_imports(target, no_wrap)
 
     header += '''import sys as _coconut_sys
 import os as _coconut_os
@@ -1038,41 +1559,59 @@ import os as _coconut_os
 _coconut_cached__coconut__ = _coconut_sys.modules.get({__coconut__})
 _coconut_file_dir = {coconut_file_dir}
 _coconut_pop_path = False
+_coconut_other_header = None
 if _coconut_cached__coconut__ is None or getattr(_coconut_cached__coconut__, "_coconut_header_info", None) != _coconut_header_info and _coconut_os.path.dirname(_coconut_cached__coconut__.__file__ or "") != _coconut_file_dir:
-    if _coconut_cached__coconut__ is not None:
-        _coconut_sys.modules[{_coconut_cached__coconut__}] = _coconut_cached__coconut__
-        del _coconut_sys.modules[{__coconut__}]
-    _coconut_sys.path.insert(0, _coconut_file_dir)
-    _coconut_pop_path = True
-    _coconut_module_name = _coconut_os.path.splitext(_coconut_os.path.basename(_coconut_file_dir))[0]
-    if _coconut_module_name and _coconut_module_name[0].isalpha() and all(c.isalpha() or c.isdigit() for c in _coconut_module_name) and _coconut_os.path.exists(_coconut_os.path.join(_coconut_file_dir, "__init__.py")):
-        _coconut_full_module_name = str(_coconut_module_name + ".__coconut__")
-        import __coconut__ as _coconut__coconut__
-        _coconut__coconut__.__name__ = _coconut_full_module_name
-        for _coconut_v in vars(_coconut__coconut__).values():
-            if getattr(_coconut_v, "__module__", None) == {__coconut__}:
-                try:
-                    _coconut_v.__module__ = _coconut_full_module_name
-                except AttributeError:
-                    _coconut_v_type = type(_coconut_v)
-                    if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
-                        _coconut_v_type.__module__ = _coconut_full_module_name
-        _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
+    # (when the header in sys.modules is another package's, compiled by another version of Coconut or with other options,
+    #  use the header that was already loaded for this package if there is one, since running it again would give
+    #  this module different built-ins than the rest of its package, and put the other package's header back afterwards)
+    _coconut_other_header = _coconut_cached__coconut__
+    if _coconut_other_header is not None:
+        _coconut_sys.modules[{_coconut_cached__coconut__}] = _coconut_other_header
+    _coconut_headers = _coconut_sys.__dict__.setdefault("_coconut_headers", {{}})
+    _coconut_loaded_header = _coconut_headers.get(_coconut_header_info, _coconut_headers.get(_coconut_file_dir))
+    if _coconut_loaded_header is not None:
+        _coconut_sys.modules[{__coconut__}] = _coconut_loaded_header
+    else:
+        _coconut_sys.modules.pop({__coconut__}, None)
+        _coconut_sys.path.insert(0, _coconut_file_dir)
+        _coconut_pop_path = True
+        _coconut_module_name = _coconut_os.path.splitext(_coconut_os.path.basename(_coconut_file_dir))[0]
+        if _coconut_module_name and _coconut_module_name[0].isalpha() and all(c.isalpha() or c.isdigit() for c in _coconut_module_name) and _coconut_os.path.exists(_coconut_os.path.join(_coconut_file_dir, "__init__.py")):
+            _coconut_full_module_name = str(_coconut_module_name + ".__coconut__")
+            import __coconut__ as _coconut__coconut__
+            _coconut__coconut__.__name__ = _coconut_full_module_name
+            for _coconut_v in vars(_coconut__coconut__).values():
+                if getattr(_coconut_v, "__module__", None) == {__coconut__}:
+                    try:
+                        _coconut_v.__module__ = _coconut_full_module_name
+                    except AttributeError:
+                        _coconut_v_type = type(_coconut_v)
+                        if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
+                            _coconut_v_type.__module__ = _coconut_full_module_name
+            _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
 from __coconut__ import *  # pyright: ignore[reportAssignmentType]
 from __coconut__ import {underscore_imports}
-if _coconut_pop_path:
+{import_handle_cls_kwargs_from_coconut}if _coconut_pop_path:
     _coconut_sys.path.pop(0)
+    _coconut_loaded_header = _coconut_sys.modules.get({__coconut__})
+    if _coconut_loaded_header is not None:
+        _coconut_headers = _coconut_sys.__dict__.setdefault("_coconut_headers", {{}})
+        _coconut_headers.setdefault(getattr(_coconut_loaded_header, "_coconut_header_info", None), _coconut_loaded_header)
+        _coconut_headers.setdefault(_coconut_os.path.dirname(getattr(_coconut_loaded_header, "__file__", None) or ""), _coconut_loaded_header)
+if _coconut_other_header is not None:
+    _coconut_sys.modules[{__coconut__}] = _coconut_other_header
             ''',
             newline=True,
         ).format(
             coconut_file_dir=coconut_file_dir,
+            import_handle_cls_kwargs_from_coconut=import_handle_cls_kwargs_from("__coconut__"),
             **format_dict
         )
 
     if which == "sys":
         header += '''from coconut.__coconut__ import *  # pyright: ignore[reportAssignmentType]
 from coconut.__coconut__ import {underscore_imports}
-'''.format(**format_dict)
+'''.format(**format_dict) + import_handle_cls_kwargs_from("coconut.__coconut__")
 
     # remove coconut_cache_dir from __file__ if it was put there by auto compilation
     header += prepare(
@@ -1109,17 +1648,7 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
         newline=True,
     ).format(**format_dict)
 
-    header += _get_root_header(
-        "311" if target_info >= (3, 11)
-        else "39" if target_info >= (3, 9)
-        else "37" if target_info >= (3, 7)
-        else "3" if target.startswith("3")
-        else "27" if target_info >= (2, 7)
-        else "2" if target.startswith("2")
-        else "universal"
-    )
-
-    header += get_template("header").format(**format_dict)
+    header += get_builtins_header(target, format_dict)
 
     if which == "file":
         header += section("Compiled Coconut")

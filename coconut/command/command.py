@@ -20,6 +20,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import sys
+import difflib
 import os
 import time
 import shutil
@@ -29,7 +30,9 @@ import re
 import json
 import subprocess
 import tempfile
+import threading
 from contextlib import contextmanager
+from functools import partial
 from subprocess import CalledProcessError
 
 from coconut._pyparsing import (
@@ -39,18 +42,22 @@ from coconut._pyparsing import (
     print_profiling_results,
 )
 
-from coconut.compiler import Compiler
 from coconut.exceptions import (
     CoconutException,
+    CoconutSyntaxError,
     CoconutInternalException,
 )
+from coconut.tracebacks import register_coconut_source
 from coconut.terminal import (
     logger,
     format_error,
     internal_assert,
 )
 from coconut.constants import (
+    PY34,
     PY35,
+    package_name,
+    default_encoding,
     fixpath,
     code_exts,
     comp_ext,
@@ -59,7 +66,6 @@ from coconut.constants import (
     icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
     icoconut_custom_kernel_dir,
-    ai_docs_file,
     icoconut_old_kernel_names,
     exit_chars,
     verbose_mypy_args,
@@ -75,6 +81,7 @@ from coconut.constants import (
     error_color_code,
     jupyter_console_commands,
     base_default_jobs,
+    WASM,
     create_package_retries,
     default_use_cache_dir,
     coconut_cache_dir,
@@ -85,6 +92,7 @@ from coconut.constants import (
 )
 from coconut.util import (
     univ_open,
+    get_ai_docs,
     ver_tuple_to_str,
     install_custom_kernel,
     update_old_kernel_file,
@@ -116,42 +124,71 @@ from coconut.command.util import (
     find_module_source,
     get_python_lib,
     update_pyright_config,
+    stdin_is_tty,
+    BackgroundCall,
+    PendingRunner,
 )
-from coconut.compiler.util import (
-    should_indent,
-    rem_comment,
-    paren_change,
-    get_target_info_smart,
-    extract_line_num_from_comment,
+# (the compiler is only imported once it's needed; see Command.comp)
+from coconut.compiler_settings import (
+    CompilerSettings,
+    gethash,
 )
-from coconut.compiler.header import gethash
 from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
+from coconut.typecheck_messages import clean_message, unused_ignore_comment_regex
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n\x1b]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
 
+# matches the compiled location that map_mypy_line puts at the end of a MyPy message
+mypy_compiled_location_regex = re.compile(r" \(compiled: [^\n]*?:\d+\)")
+
+# matches the error count in MyPy's summary line
+mypy_error_count_regex = re.compile(r"^((?:\x1b\[[0-9;]*m)*Found )(\d+)( errors?)")
+
 # matches ANSI color codes
 ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
 
-# matches type checkers' reports of unused type: ignore comments
-unused_type_ignore_regex = re.compile(r'(?:Unused|Unnecessary)\s+"(?:#\s+)?type:\s+ignore(?:\[[^\]]*\])?"\s+comment')
+# matches where the message starts in a MyPy error line (after the location and severity)
+mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
 
-# matches a type: ignore comment in compiled code
-type_ignore_comment_regex = re.compile(r"#\s*type:\s*ignore\b")
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+class LazyCompiler(object):
+    """Stands in for a Command's compiler, only creating it (see Command.comp) once something other than its settings is needed."""
+    __slots__ = ("command",)
+
+    def __init__(self, command):
+        self.command = command
+
+    @property
+    def compiler(self):
+        """The compiler this stands in for, creating it if it hasn't been created yet."""
+        return self.command.comp
+
+    def get_cli_args(self):
+        """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
+        return self.command.settings.get_cli_args()
+
+    def __getattr__(self, attr):
+        return getattr(self.command.comp, attr)
+
+
 class Command(object):
     """Coconut command-line interface."""
-    comp = None  # current coconut.compiler.Compiler
+    _comp = None  # the current coconut.compiler.Compiler, once it's needed (see comp)
+    comp_settings = None  # the CompilerSettings to create the compiler with once it's needed (see comp)
+    comp_warm_up_kwargs = None  # how to warm up the compiler once it's created (see warm_up)
     runner = None  # the current Runner
+    background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
     exit_code = 0  # exit status to return
     errmsg = None  # error message to display
+    stop_watching = None  # stops --watch, while it's running
 
     display = False  # corresponds to --display flag
     jobs = 0  # corresponds to --jobs flag
@@ -161,6 +198,7 @@ class Command(object):
     stack_size = 0  # corresponds to --stack-size flag
     use_cache = USE_CACHE  # corresponds to --no-cache flag
     fail_fast = False  # corresponds to --fail-fast flag
+    profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
 
     prompt = Prompt()
@@ -242,20 +280,63 @@ class Command(object):
     def run_with_stack_size(self, func, *args, **kwargs):
         """Execute func with the correct stack size."""
         if self.stack_size:
-            return run_with_stack_size(self.stack_size, func, *args, **kwargs)
+            return run_with_stack_size(self.stack_size, func, args, kwargs, on_interrupt=self.pass_on_interrupt)
         else:
             return func(*args, **kwargs)
 
+    def pass_on_interrupt(self):
+        """Pass on a KeyboardInterrupt that the main thread got while running with --stack-size, if what's running in
+        the other thread can take it (only --watch can). Returns whether it was passed on."""
+        if self.stop_watching is None:
+            return False
+        self.stop_watching()
+        return True
+
+    @property
+    def comp(self):
+        """The current coconut.compiler.Compiler (or None before setup), which is only created (and the compiler only
+        imported) once it's needed, since running files that are already compiled (as coconut-run usually does) doesn't need it."""
+        self.finish_background_setup()
+        if self._comp is None and self.comp_settings is not None:
+            from coconut.compiler import Compiler
+            self._comp = Compiler(*self.comp_settings.__reduce__()[1])
+            self.comp_settings = None
+            if self.comp_warm_up_kwargs is not None:
+                warm_up_kwargs, self.comp_warm_up_kwargs = self.comp_warm_up_kwargs, None
+                self._comp.warm_up(**warm_up_kwargs)
+        return self._comp
+
+    @property
+    def settings(self):
+        """The CompilerSettings of the current compiler (or None before setup), without creating it (see comp)."""
+        self.finish_background_setup()
+        return self.comp_settings if self._comp is None else self._comp
+
     def setup(self, *args, **kwargs):
         """Set parameters for the compiler."""
-        if self.comp is None:
-            self.comp = Compiler(*args, **kwargs)
+        self.finish_background_setup()
+        if self._comp is None:
+            self.comp_settings = CompilerSettings(*args, **kwargs)
         else:
-            self.comp.setup(*args, **kwargs)
+            self._comp.setup(*args, **kwargs)
+
+    def warm_up(self, **kwargs):
+        """Warm up the compiler (see Compiler.warm_up) once it's created (see comp)."""
+        self.finish_background_setup()
+        if self._comp is None:
+            self.comp_warm_up_kwargs = kwargs
+        else:
+            self._comp.warm_up(**kwargs)
 
     def parse_block(self, code):
         """Compile a block of code for the interpreter."""
-        return self.comp.parse_block(code, keep_state=True)
+        self.finish_background_setup()
+        # (so that it can warn about undefined names, other than those that earlier input defined)
+        self.comp.interpreter_names = self.runner.vars if self.runner is not None else {}
+        try:
+            return self.comp.parse_block(code, keep_state=True, python_check=True)
+        finally:
+            self.comp.interpreter_names = None
 
     def exit_on_error(self):
         """Exit if exit_code is abnormal."""
@@ -281,7 +362,7 @@ class Command(object):
         logger.log("Using [tool.coconut] configuration from", config_file + ":", config)
         if args.target is None and "target" in config:
             args.target = config["target"]
-        for key in ("strict", "pure", "no_tco", "no_wrap_types", "no_infer_variance"):
+        for key in ("strict", "pure", "no_tco", "no_wrap_types", "use_mypy_types"):
             if config.get(key):
                 setattr(args, key, True)
 
@@ -336,7 +417,8 @@ class Command(object):
                     serve_mcp()
                 return
 
-            type_checking_arg = "--mypy" if args.mypy else "--pyright" if args.pyright else None
+            # (args.mypy is [] for a bare --mypy, which takes the rest of the arguments)
+            type_checking_arg = "mypy" if args.mypy is not None else "pyright" if args.pyright else None
 
             # validate args and show warnings
             if args.stack_size and args.stack_size % 4 != 0:
@@ -347,6 +429,8 @@ class Command(object):
                 logger.warn("extraneous --run argument passed; --interact implies --run")
             if args.package and type_checking_arg:
                 logger.warn("extraneous --package argument passed; --{type_checking_arg} implies --package".format(type_checking_arg=type_checking_arg))
+            if args.standalone and type_checking_arg:
+                logger.warn("ignoring --standalone argument; --{type_checking_arg} implies --package".format(type_checking_arg=type_checking_arg))
 
             # validate args and raise errors
             if args.line_numbers and args.no_line_numbers:
@@ -355,8 +439,6 @@ class Command(object):
                 raise CoconutException("cannot --site-install and --site-uninstall simultaneously")
             if args.standalone and args.package:
                 raise CoconutException("cannot compile as both --package and --standalone")
-            if args.standalone and type_checking_arg:
-                raise CoconutException("cannot compile as both --package (implied by --{type_checking_arg}) and --standalone".format(type_checking_arg=type_checking_arg))
             if args.no_write and type_checking_arg:
                 raise CoconutException("cannot compile with --no-write when using --{type_checking_arg}".format(type_checking_arg=type_checking_arg))
             if args.module is not None:
@@ -393,6 +475,7 @@ class Command(object):
             if args.recursion_limit is not None:
                 set_recursion_limit(args.recursion_limit)
             self.fail_fast = args.fail_fast
+            self.profile = args.profile
             self.display = args.display
             self.prompt.vi_mode = args.vi_mode
             if args.style is not None:
@@ -408,12 +491,26 @@ class Command(object):
             if args.tutorial:
                 launch_tutorial()
             if args.ai_docs:
-                with univ_open(ai_docs_file, "r") as ai_docs:
-                    print(ai_docs.read())
+                print(get_ai_docs())
             if args.site_uninstall:
                 self.site_uninstall()
             if args.site_install:
                 self.site_install()
+
+            # format the source files (in place) before compiling them
+            if args.format or args.format_check:
+                if args.source is None:
+                    raise CoconutException("a source file/folder must be specified with --format or --format-check")
+                and_args = getattr(args, "and") or []
+                # (files that don't compile get their errors from compiling them below)
+                self.format_paths(
+                    [args.source] + [pair[0] for pair in and_args],
+                    check=args.format_check,
+                    skip_syntax_errors=True,
+                    line_length=args.line_length,
+                )
+            elif args.line_length is not None:
+                logger.warn("extraneous --line-length argument passed; --line-length only applies with --format or --format-check")
 
             # for -m/--module, compile the module's package (python -m looks in the current directory, then the rest of sys.path)
             if args.module is not None:
@@ -424,6 +521,8 @@ class Command(object):
                 self.apply_project_config(args)
 
             # process general compiler args
+            if args.no_infer_variance:
+                logger.warn("--no-infer-variance is deprecated; use --use-mypy-types instead")
             if args.line_numbers:
                 line_numbers = True
             elif args.no_line_numbers:
@@ -442,11 +541,10 @@ class Command(object):
                 no_tco=args.no_tco,
                 no_wrap=args.no_wrap_types,
                 pure=args.pure,
-                # MyPy doesn't support infer_variance in TypeVars
-                infer_variance=not (args.no_infer_variance or args.mypy is not None),
+                use_mypy_types=args.use_mypy_types or args.no_infer_variance or args.mypy is not None,
             )
             if not self.using_jobs:
-                self.comp.warm_up(
+                self.warm_up(
                     streamline=(
                         args.watch
                         or args.profile
@@ -463,7 +561,8 @@ class Command(object):
                 self.set_mypy_args(args.mypy)
             if args.pyright:
                 self.enable_pyright()
-            logger.log_compiler_stats(self.comp)
+            if logger.verbose:
+                logger.log_compiler_stats(self.comp)
 
             # do compilation, keeping track of compiled filepaths
             filepaths = []
@@ -524,7 +623,7 @@ class Command(object):
 
             # handle extra cli tasks
             if args.code is not None:
-                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True)
+                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True, source=args.code)
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
@@ -534,7 +633,7 @@ class Command(object):
                 logger.log("Reading piped input from stdin...")
                 read_stdin = sys.stdin.read()
                 if read_stdin:
-                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True)
+                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True, source=read_stdin)
                     got_stdin = True
             if args.interact or (
                 interact and not (
@@ -665,6 +764,92 @@ class Command(object):
                     dirnames.remove(name)  # directories removed from dirnames won't appear in further os.walk iterations
         return filepaths
 
+    def coconut_files_in(self, source):
+        """Get the paths of the Coconut files in the given file or folder (skipping hidden folders, as compile_folder does)."""
+        source = fixpath(source)
+        if os.path.isfile(source):
+            return [source]
+        if not os.path.isdir(source):
+            raise CoconutException("could not find source path", source)
+        paths = []
+        for dirpath, dirnames, filenames in os.walk(source):
+            for filename in sorted(filenames):
+                if os.path.splitext(filename)[1] in code_exts:
+                    paths.append(os.path.join(dirpath, filename))
+            dirnames[:] = sorted(name for name in dirnames if is_special_dir(name) or not name.startswith("."))
+        return paths
+
+    def format_paths(self, sources, check=False, skip_syntax_errors=False, line_length=None):
+        """Format the Coconut files in the given files/folders in place (--format),
+        or show what formatting them would change (--format-check).
+
+        Lines longer than line_length are split; if line_length is None, each file's project configuration sets it."""
+        from coconut.formatter import format_code, configured_line_length
+        unformatted = 0
+        for source in sources:
+            for path in self.coconut_files_in(source):
+                with self.handling_exceptions():
+                    # (newline="" keeps \r\n line endings, which format_code keeps too)
+                    with univ_open(path, "r", newline="") as opened:
+                        code = opened.read()
+                    try:
+                        formatted = format_code(code, line_length=line_length if line_length is not None else configured_line_length(path))
+                    except CoconutSyntaxError:
+                        if not skip_syntax_errors:
+                            logger.show_tabulated("Couldn't format", showpath(path), "(doesn't compile):")
+                            raise
+                        if logger.verbose:
+                            logger.show_tabulated("Skipped formatting", showpath(path), "(doesn't compile).")
+                        continue
+                    if formatted == code:
+                        if logger.verbose:
+                            logger.show_tabulated("Left unchanged", showpath(path), "(already formatted).")
+                    elif check:
+                        unformatted += 1
+                        logger.print("".join(difflib.unified_diff(
+                            code.splitlines(True),
+                            formatted.splitlines(True),
+                            fromfile=showpath(path),
+                            tofile=showpath(path) + " (formatted)",
+                        )).rstrip("\n"))
+                    else:
+                        with univ_open(path, "w", newline="") as opened:
+                            opened.write(formatted)
+                        logger.show_tabulated("Formatted", showpath(path), ".")
+        if unformatted:
+            self.register_exit_code(errmsg="{n} file{s} would be reformatted".format(n=unformatted, s="s" if unformatted > 1 else ""))
+
+    def format_stdin(self, check=False, line_length=None, filename=None):
+        """Format the Coconut code on standard input, writing the formatted code to standard output,
+        or with check, show what formatting it would change.
+
+        filename is the path of the file the code comes from, if any, which sets the project configuration that applies
+        (else it's the current directory's)."""
+        from coconut.formatter import format_code, configured_line_length
+        # (reading and writing bytes keeps \r\n line endings, which format_code keeps too)
+        code = getattr(sys.stdin, "buffer", sys.stdin).read()
+        if isinstance(code, bytes):
+            code = code.decode(default_encoding)
+        if line_length is None:
+            line_length = configured_line_length(filename if filename is not None else os.getcwd())
+        formatted = format_code(code, line_length=line_length)
+        if check:
+            shown_path = showpath(filename) if filename is not None else "<stdin>"
+            if formatted != code:
+                logger.print("".join(difflib.unified_diff(
+                    code.splitlines(True),
+                    formatted.splitlines(True),
+                    fromfile=shown_path,
+                    tofile=shown_path + " (formatted)",
+                )).rstrip("\n"))
+                self.register_exit_code(errmsg=shown_path + " would be reformatted")
+        else:
+            if PY2 or hasattr(sys.stdout, "buffer"):
+                getattr(sys.stdout, "buffer", sys.stdout).write(formatted.encode(default_encoding))
+            else:
+                sys.stdout.write(formatted)
+            sys.stdout.flush()
+
     def compile_file(self, filepath, write=True, package=False, force=False, **kwargs):
         """Compile a file and return the compiled file's path."""
         set_ext = False
@@ -743,7 +928,7 @@ class Command(object):
                     if destpath is None:
                         # run under a filename so that tracebacks show the compiled lines,
                         #  just as they would if the compiled file had been written
-                        self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">")
+                        self.execute(compiled, path=codepath, allow_show=False, filename="<compiled from " + os.path.abspath(codepath) + ">", source_path=os.path.abspath(codepath))
                     else:
                         self.execute_file(destpath, argv_source_path=codepath)
                 if callback is not None:
@@ -751,6 +936,7 @@ class Command(object):
 
             parse_kwargs = dict(
                 codepath=codepath,
+                destpath=destpath,
                 use_cache=self.use_cache,
             )
             if package is True:
@@ -777,7 +963,7 @@ class Command(object):
             else:
                 break
         if package_level < 0:
-            if self.comp.strict:
+            if self.settings.strict:
                 logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
             package_level = 0
         return package_level
@@ -879,6 +1065,10 @@ class Command(object):
             if jobs < 0:
                 raise CoconutException("--jobs must be an integer >= 0 or 'sys'")
             self.jobs = jobs
+        if WASM and self.jobs not in (0, 1, None):
+            if self.jobs != "sys":
+                logger.warn("got --jobs {jobs} but this platform (WebAssembly) has no processes; disabling --jobs".format(jobs=self.jobs))
+            self.jobs = 0
         logger.log("Jobs:", self.jobs)
         if profile and self.jobs != 0:
             raise CoconutException("--profile incompatible with --jobs {jobs}".format(jobs=jobs))
@@ -925,7 +1115,7 @@ class Command(object):
                 compiled = opened.read()
             hashash = gethash(compiled)
             if hashash is not None:
-                newhash = self.comp.genhash(code, package_level)
+                newhash = self.settings.genhash(code, package_level)
                 if hashash == newhash:
                     return True
                 logger.log("old __coconut_hash__", hashash, "!= new __coconut_hash__", newhash)
@@ -948,11 +1138,78 @@ class Command(object):
         return received
 
     def start_running(self):
-        """Start running the Runner."""
-        self.comp.warm_up(enable_incremental_mode=interpreter_uses_incremental)
-        self.check_runner()
+        """Start running the Runner. When the interpreter's prompt can come up while the compiler and the Runner are
+        still being set up (see can_set_up_in_background), they're set up in the background, and whatever needs them
+        waits for them (see finish_background_setup)."""
+        if self.background_setup is None and self.can_set_up_in_background():
+            self.set_sys_vars()
+            # (prompt_toolkit is loaded first, so that bringing up the prompt doesn't have to share the CPU with setting up)
+            self.prompt.prepare()
+            # the header is only run in the Runner's variables in the background if the prompt would run it
+            #  (to complete input) before the first input, since otherwise the first input runs it (see finish_background_setup)
+            background_setup = BackgroundCall(partial(self.set_up_runner, run_header=self.prompt.uses_prompt_toolkit()))
+            try:
+                background_setup.start()
+            except RuntimeError:  # (if threads can't be started)
+                logger.log_exc()
+            else:
+                self.background_setup = background_setup
+                self.prompt.set_runner(PendingRunner(self.get_background_runner))
+        if self.background_setup is None:
+            self.comp.warm_up(enable_incremental_mode=interpreter_uses_incremental)
+            self.check_runner()
         self.running = True
         logger.log("Time till prompt: " + str(get_clock_time() - first_import_time) + " secs")
+
+    def can_set_up_in_background(self):
+        """Whether the compiler and the Runner can be set up in the background while the interpreter's prompt comes up:
+        only when the prompt reads from a terminal, there's something slow left to set up, and setting it up can't print
+        over the prompt (as with --verbose, --trace, or --profile), make the prompt wait anyway (as Python 2's global
+        import lock would), or have to be done in the main thread (which, e.g., --stack-size runs everything outside of)."""
+        return (
+            PY34  # (for threading.main_thread)
+            and threading.current_thread() is threading.main_thread()
+            and stdin_is_tty()
+            and not (logger.verbose or logger.tracing or self.profile)
+            and (self._comp is None or self.runner is None)
+        )
+
+    def set_up_runner(self, run_header):
+        """Set up the compiler and the Runner for the interpreter (in the background; see start_running), and, if
+        run_header, run the header in the Runner's variables (which the prompt completes). Return the Runner, and the
+        exc_info of the error running the header raised, if it raised one (see finish_background_setup)."""
+        self.comp.warm_up(enable_incremental_mode=interpreter_uses_incremental)
+        runner = self.ensure_runner()
+        header_exc_info = None
+        if run_header:
+            try:
+                runner.run_header()
+            except (Exception, AssertionError):
+                header_exc_info = sys.exc_info()
+        return runner, header_exc_info
+
+    def get_background_runner(self):
+        """The Runner being set up in the background (see start_running), if it's ready, or else None (without waiting for it)."""
+        background_setup = self.background_setup
+        result = None if background_setup is None else background_setup.result_if_finished()
+        return None if result is None else result[0]
+
+    def finish_background_setup(self):
+        """If the compiler and the Runner are being set up in the background (see start_running), wait for them (unless
+        this is being called from setting them up), and report any error as it would have been reported if they had
+        been set up here: an error setting up the compiler or the Runner is raised, and an error running the header is
+        reported as the prompt reports it when it runs into it while completing the first input (switching to --style
+        none). Everything that uses the compiler or the Runner calls this first."""
+        background_setup = self.background_setup
+        if background_setup is None or background_setup.in_thread():
+            return
+        # (a KeyboardInterrupt while waiting leaves them being set up in the background)
+        background_setup.join()
+        self.background_setup = None
+        runner, header_exc_info = background_setup.get_result()
+        self.prompt.set_runner(runner)
+        if header_exc_info is not None:
+            self.prompt.stop_using_prompt_toolkit(header_exc_info[1])
 
     def start_prompt(self):
         """Start the interpreter."""
@@ -969,12 +1226,17 @@ class Command(object):
             try:
                 code = self.get_input()
                 if code:
+                    # (the compiler and the Runner may still be being set up in the background)
+                    self.finish_background_setup()
                     compiled = self.handle_input(code)
                     if compiled:
                         num_inputs += 1
-                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs))
+                        self.execute(compiled, use_eval=None, filename="<coconut-input-{n}>".format(n=num_inputs), source=code)
             except KeyboardInterrupt:
                 logger.printerr("\nKeyboardInterrupt")
+        # (an error setting up the compiler and the Runner in the background is still reported, but exiting doesn't wait for them)
+        if self.background_setup is not None and self.background_setup.is_finished():
+            self.finish_background_setup()
 
     def exit_runner(self, exit_code=0):
         """Exit the interpreter."""
@@ -983,6 +1245,7 @@ class Command(object):
 
     def should_indent(self, code):
         """Determine whether the given interpreter input needs more lines."""
+        from coconut.compiler.util import should_indent
         no_strs_code = self.comp.remove_strs(code)
         # (the strings can't be removed if there's an unclosed string)
         return no_strs_code is None or should_indent(no_strs_code)
@@ -991,6 +1254,7 @@ class Command(object):
         """Determine whether the given multi-line interpreter input might be a complete
         statement that, as in Python's interpreter, doesn't need a blank line to end it
         (i.e. it doesn't need more lines and doesn't open a block)."""
+        from coconut.compiler.util import should_indent, paren_change, rem_comment
         no_strs_code = self.comp.remove_strs(code)
         if no_strs_code is None or should_indent(no_strs_code) or paren_change(no_strs_code) < 0:
             return False
@@ -1027,12 +1291,17 @@ class Command(object):
             logger.print_exc()
         return None
 
-    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None, register_errors=False):
+    def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None, register_errors=False, source=None, source_path=None):
         """Execute compiled code.
 
-        If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1."""
+        If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1.
+        The Coconut source the code was compiled from (or the path to it), if given with a filename,
+        lets tracebacks show the Coconut source that each line of the code came from."""
         self.check_runner()
         if compiled is not None:
+
+            if filename is not None and (source is not None or source_path is not None):
+                register_coconut_source(filename, source=source, source_path=source_path)
 
             if allow_show and self.display:
                 logger.print(compiled)
@@ -1055,6 +1324,8 @@ class Command(object):
                 all_errors_exit=path is not None,
                 filename=filename,
                 on_error=self.register_exit_code if register_errors else None,
+                # (Coconut already gave the warnings Python's compiler gives for the code it compiled, at the Coconut source)
+                ignore_compile_warnings=self.comp.compiled_code_runs_here(),
             )
 
             self.run_type_checking(code=self.runner.was_run_code())
@@ -1074,21 +1345,32 @@ class Command(object):
 
     def check_runner(self, set_sys_vars=True, argv_source_path=""):
         """Make sure there is a runner."""
+        self.finish_background_setup()
         if set_sys_vars:
-            # set sys.path
-            if os.getcwd() not in sys.path:
-                sys.path.append(os.getcwd())
-
-            # set sys.argv
-            if self.argv_args is not None:
-                sys.argv = [argv_source_path] + self.argv_args
-
-        # set up runner
-        if self.runner is None:
-            self.runner = Runner(self.comp, exit=self.exit_runner, store=self.type_checking)
-
+            self.set_sys_vars(argv_source_path)
+        self.ensure_runner()
         # pass runner to prompt
         self.prompt.set_runner(self.runner)
+
+    def set_sys_vars(self, argv_source_path=""):
+        """Set sys.path and sys.argv for running code."""
+        # set sys.path
+        if os.getcwd() not in sys.path:
+            sys.path.append(os.getcwd())
+
+        # set sys.argv
+        if self.argv_args is not None:
+            sys.argv = [argv_source_path] + self.argv_args
+
+    def ensure_runner(self):
+        """Create the runner, if there isn't one yet, and return it."""
+        if self.runner is None:
+            self.runner = Runner(
+                None if self.settings is None else LazyCompiler(self),
+                exit=self.exit_runner,
+                store=self.type_checking,
+            )
+        return self.runner
 
     @property
     def type_checking(self):
@@ -1098,7 +1380,8 @@ class Command(object):
     @property
     def type_checking_version(self):
         """What version of Python to type check against."""
-        return ver_tuple_to_str(get_target_info_smart(self.comp.target, mode="highest"))
+        from coconut.compiler.util import get_target_info_smart
+        return ver_tuple_to_str(get_target_info_smart(self.settings.target, mode="highest"))
 
     def set_mypy_args(self, mypy_args=None):
         """Set MyPy arguments."""
@@ -1154,16 +1437,34 @@ class Command(object):
                 args += ["-c", code]
             compiled_lines_cache = {}
             unused_ignore_reports = []
+            # (MyPy reports an error in code that the compiled code has twice, such as a case's guard, which type checkers
+            #  are also shown at the start of the case's body (see Matcher.guards_for_type_checkers), twice, at the same
+            #  Coconut line, so identical messages, but for where they are in the compiled code, are only shown once)
+            shown_msgs = set()
+            num_repeated = 0
             for line, is_err in mypy_run(args):
                 line = line.rstrip()
                 if code is None:  # file
                     # (unused type: ignore reports have to wait until we've seen them all; see filter_unused_ignore_reports)
                     location = mypy_location_regex.match(line.split("\n", 1)[0])
-                    if location and unused_type_ignore_regex.search(line):
+                    if location and unused_ignore_comment_regex(line) is not None:
                         logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                         unused_ignore_reports.append((location.group("path"), int(location.group("ln")) - 1, line))
                         continue
                     line = self.map_mypy_line(line, compiled_lines_cache)
+                    shown_msg = mypy_compiled_location_regex.sub("", line)
+                    if shown_msg in shown_msgs:
+                        logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
+                        if ": error: " in ansii_escape_regex.sub("", line):
+                            num_repeated += 1
+                        continue
+                    shown_msgs.add(shown_msg)
+                    count_match = mypy_error_count_regex.match(line)
+                    if count_match and num_repeated:
+                        num_errors = int(count_match.group(2)) - num_repeated
+                        line = count_match.group(1) + str(num_errors) + (" error" if num_errors == 1 else " errors") + line[count_match.end():]
+                else:  # interpreter
+                    line = "\n".join(self.clean_mypy_message(line.split("\n")))
                 logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
                 if line.startswith(mypy_silent_err_prefixes):
                     if code is None:  # file
@@ -1189,14 +1490,14 @@ class Command(object):
             if code is not None:
                 logger.warn("--pyright only works on files, not code snippets or at the interpreter (use --mypy instead)")
             if paths and self.type_checking_version.startswith("2"):
-                logger.warn("Pyright can't type check Python 2 code; skipping --pyright for --target " + self.comp.target)
+                logger.warn("Pyright can't type check Python 2 code; skipping --pyright for --target " + self.settings.target)
             elif paths:
                 try:
                     from pyright import run as pyright_run
                 except ImportError:
                     raise CoconutException(
                         "coconut --pyright requires Pyright",
-                        extra="run '{python} -m pip install coconut[pyright]' to fix".format(python=sys.executable),
+                        extra="run '{python} -m pip install {package}[pyright]' to fix".format(python=sys.executable, package=package_name),
                     )
                 project_file = self.make_pyright_project_file(paths)
                 try:
@@ -1216,13 +1517,20 @@ class Command(object):
                     unused_ignore_reports = [
                         (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)
                         for diagnostic in diagnostics
-                        if unused_type_ignore_regex.search(diagnostic.get("message", ""))
+                        if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None
                     ]
                     shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
+                    # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
+                    #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
+                    #  messages are only shown once)
+                    shown_msgs = set()
                     for diagnostic in diagnostics:
-                        if unused_type_ignore_regex.search(diagnostic.get("message", "")) and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
+                        if unused_ignore_comment_regex(diagnostic.get("message", "")) is not None and not any(diagnostic is shown for shown in shown_unused_ignore_reports):
                             continue
                         msg = self.format_type_checking_diagnostic(diagnostic, compiled_lines_cache)
+                        if msg in shown_msgs:
+                            continue
+                        shown_msgs.add(msg)
                         if diagnostic.get("severity") == "error":
                             logger.printerr(msg)
                             self.register_exit_code(errmsg="Pyright error")
@@ -1255,34 +1563,58 @@ class Command(object):
         return project_file
 
     def filter_unused_ignore_reports(self, reports, compiled_lines_cache):
-        """Get the type checker reports of unused type: ignore comments that are worth showing.
+        """Get the type checker reports of unneeded type: ignore and pyright: ignore comments that are worth showing.
 
-        Coconut puts a type: ignore comment on every line that its source line compiles to, so
-        it's only unused if every one of those copies is unused, in which case we show it once.
-        Takes and returns (compiled path, compiled line index, report) triples."""
+        Coconut puts the comments on a line of Coconut code on every line that that line compiles to, so such a
+        comment is only unneeded if every one of those copies is, in which case we show it once. Coconut's generated
+        code also has such comments of its own, which aren't always needed, so reports of comments that aren't on
+        the line of Coconut code (including those in the header) aren't shown.
+        Takes and returns (compiled path, compiled line index, report) triples, where reports are MyPy's output
+        lines or Pyright's diagnostics."""
+        from coconut.compiler.util import extract_line_num_from_comment
         shown = []
-        source_lines = []
-        reports_for_source_line = {}
+        groups = []
+        reports_for_group = {}
+        source_lines_cache = {}
         for compiled_path, line_ind, report in reports:
-            source_path, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
-            if coconut_ln is None:
+            comment_regex = unused_ignore_comment_regex(report.get("message", "") if isinstance(report, dict) else report)
+            source_path = self.dest_to_source.get(fixpath(compiled_path)) if compiled_path else None
+            if source_path is None:
+                # (not compiled Coconut code, so the comment is the user's)
                 shown.append(report)
-            else:
-                if (compiled_path, coconut_ln) not in reports_for_source_line:
-                    source_lines.append((compiled_path, coconut_ln))
-                reports_for_source_line.setdefault((compiled_path, coconut_ln), []).append(report)
-        for compiled_path, coconut_ln in source_lines:
-            source_line_reports = reports_for_source_line[compiled_path, coconut_ln]
-            num_type_ignores = sum(
+                continue
+            _, coconut_ln = self.coconut_location_for(compiled_path, line_ind, compiled_lines_cache)
+            if coconut_ln is None:
+                # (a comment in the header)
+                continue
+            if source_path not in source_lines_cache:
+                try:
+                    with univ_open(source_path, "r") as source_file:
+                        source_lines_cache[source_path] = source_file.read().splitlines()
+                except IOError:
+                    source_lines_cache[source_path] = []
+            source_lines = source_lines_cache[source_path]
+            if not 0 < coconut_ln <= len(source_lines) or not comment_regex.search(source_lines[coconut_ln - 1]):
+                # (a comment of Coconut's own)
+                continue
+            group = (compiled_path, coconut_ln, comment_regex.pattern)
+            if group not in reports_for_group:
+                groups.append((group, comment_regex))
+            reports_for_group.setdefault(group, []).append(report)
+        for group, comment_regex in groups:
+            compiled_path, coconut_ln, _ = group
+            group_reports = reports_for_group[group]
+            num_comments = sum(
                 1 for line in compiled_lines_cache.get(compiled_path, ())
-                if extract_line_num_from_comment(line) == coconut_ln and type_ignore_comment_regex.search(line)
+                if extract_line_num_from_comment(line) == coconut_ln and comment_regex.search(line)
             )
-            if len(source_line_reports) >= num_type_ignores:
-                shown.append(source_line_reports[0])
+            if len(group_reports) >= num_comments:
+                shown.append(group_reports[0])
         return shown
 
     def coconut_location_for(self, compiled_path, line_ind, compiled_lines_cache):
         """Get the (Coconut source path, Coconut line number) for the given compiled location, or (None, None)."""
+        from coconut.compiler.util import extract_line_num_from_comment
         source_path = self.dest_to_source.get(fixpath(compiled_path)) if compiled_path else None
         if source_path is None:
             return None, None
@@ -1300,30 +1632,65 @@ class Command(object):
             return None, None
         return source_path, coconut_ln
 
+    def mypy_message_end(self, msg_lines):
+        """Get the index of the last line of the message in the lines of a MyPy output line, before any code snippet."""
+        # (with --pretty, the message is wrapped, and followed by an indented snippet of the offending code)
+        end_of_msg_ind = 0
+        while end_of_msg_ind + 1 < len(msg_lines) and not ansii_escape_regex.sub("", msg_lines[end_of_msg_ind + 1])[:1].isspace():
+            end_of_msg_ind += 1
+        return end_of_msg_ind
+
+    def clean_mypy_message(self, msg_lines):
+        """Rewrite the message in the lines of a MyPy output line so that it doesn't refer to Coconut's internals."""
+        end_of_msg_ind = self.mypy_message_end(msg_lines)
+        # (unwrapped, since a rewritten message can't keep MyPy's wrapping, or colors)
+        msg = " ".join(ansii_escape_regex.sub("", msg_line).strip() for msg_line in msg_lines[:end_of_msg_ind + 1])
+        start_match = mypy_message_start_regex.search(msg)
+        if not start_match:
+            return msg_lines
+        new_msg = clean_message(msg[start_match.end():])
+        if new_msg == msg[start_match.end():]:
+            return msg_lines
+        return [msg[:start_match.end()] + new_msg] + msg_lines[end_of_msg_ind + 1:]
+
+    def source_lines_for(self, source_path, compiled_lines_cache):
+        """Get the lines of the given Coconut source file (cached in compiled_lines_cache)."""
+        key = ("source", source_path)
+        if key not in compiled_lines_cache:
+            try:
+                with univ_open(source_path, "r") as source_file:
+                    compiled_lines_cache[key] = source_file.read().splitlines()
+            except IOError:
+                compiled_lines_cache[key] = []
+        return compiled_lines_cache[key]
+
     def map_mypy_line(self, line, compiled_lines_cache):
-        """Rewrite the location at the start of a MyPy output line to point to the Coconut source if possible."""
+        """Rewrite a MyPy output line to point to the Coconut source if possible, and to not refer to Coconut's internals."""
         # MyPy messages can span multiple lines (with --pretty, the message is wrapped
         #  and followed by an indented snippet of the offending code), but the
         #  location is always at the start of the first line
-        msg_lines = line.split("\n")
+        msg_lines = self.clean_mypy_message(line.split("\n"))
         match = mypy_location_regex.match(msg_lines[0])
         if not match:
-            return line
+            return "\n".join(msg_lines)
         compiled_path, ln = match.group("path"), int(match.group("ln"))
         source_path, coconut_ln = self.coconut_location_for(compiled_path, ln - 1, compiled_lines_cache)
         if coconut_ln is None:
-            return line
+            return "\n".join(msg_lines)
         msg_lines[0] = "{color}{source}:{coconut_ln}{rest}".format(
             color=match.group("color"),
             source=showpath(source_path),
             coconut_ln=coconut_ln,
             rest=match.group("rest"),
         )
-        # put the compiled location at the end of the message, before any code snippet
-        end_of_msg_ind = 0
-        while end_of_msg_ind + 1 < len(msg_lines) and not ansii_escape_regex.sub("", msg_lines[end_of_msg_ind + 1])[:1].isspace():
-            end_of_msg_ind += 1
+        # put the compiled location at the end of the message, and show the Coconut source
+        #  line rather than the snippet of compiled code
+        end_of_msg_ind = self.mypy_message_end(msg_lines)
         msg_lines[end_of_msg_ind] += " (compiled: {compiled}:{ln})".format(compiled=compiled_path, ln=ln)
+        if end_of_msg_ind + 1 < len(msg_lines):
+            source_lines = self.source_lines_for(source_path, compiled_lines_cache)
+            if 1 <= coconut_ln <= len(source_lines):
+                msg_lines[end_of_msg_ind + 1:] = ["    " + source_lines[coconut_ln - 1].strip()]
         return "\n".join(msg_lines)
 
     def format_type_checking_diagnostic(self, diagnostic, compiled_lines_cache):
@@ -1333,7 +1700,7 @@ class Command(object):
         line_ind = start.get("line", 0)
         col_ind = start.get("character", 0)
         severity = diagnostic.get("severity", "error")
-        message = diagnostic.get("message", "").rstrip()
+        message = clean_message(diagnostic.get("message", "").rstrip())
         rule = diagnostic.get("rule")
         if rule:
             message += " [" + rule + "]"
@@ -1353,11 +1720,7 @@ class Command(object):
             severity=severity,
             message=message,
         )
-        try:
-            with univ_open(source_path, "r") as source_file:
-                source_lines = source_file.read().splitlines()
-        except IOError:
-            source_lines = []
+        source_lines = self.source_lines_for(source_path, compiled_lines_cache)
         if 1 <= coconut_ln <= len(source_lines):
             msg += "\n    " + source_lines[coconut_ln - 1].strip()
         return msg
@@ -1451,7 +1814,7 @@ class Command(object):
             else:
                 break
         else:  # no break
-            raise CoconutException("'coconut --jupyter' requires Jupyter (run 'pip install coconut[jupyter]' to fix)")
+            raise CoconutException("'coconut --jupyter' requires Jupyter (run '{python} -m pip install {package}[jupyter]' to fix)".format(python=sys.executable, package=package_name))
         return jupyter
 
     def start_jupyter(self, args):
@@ -1527,11 +1890,10 @@ class Command(object):
         """Watch a source and recompile on change."""
         from coconut.command.watch import Observer, RecompilationWatcher
 
-        for kwargs in all_compile_path_kwargs:
-            logger.show()
-            logger.show_tabulated("Watching", showpath(kwargs["source"]), "(press Ctrl-C to end)...")
-
         interrupted = [False]  # in list to allow modification
+
+        def stop_watching():
+            interrupted[0] = True
 
         def recompile(path, callback, **kwargs):
             def error_callback(err):
@@ -1572,17 +1934,28 @@ class Command(object):
             watchers.append(watcher)
 
         with self.running_jobs():
-            observer.start()
+            # (with --stack-size, this runs in a thread that doesn't get KeyboardInterrupts, so the main thread passes them
+            #  on by calling this)
+            self.stop_watching = stop_watching
             try:
-                while not interrupted[0]:
-                    time.sleep(watch_interval)
-            except KeyboardInterrupt:
-                interrupted[0] = True
+                observer.start()
+                try:
+                    # (only say that the sources are being watched once they are, so that changes made after this is
+                    #  shown get seen)
+                    for kwargs in all_compile_path_kwargs:
+                        logger.show()
+                        logger.show_tabulated("Watching", showpath(kwargs["source"]), "(press Ctrl-C to end)...")
+                    while not interrupted[0]:
+                        time.sleep(watch_interval)
+                except KeyboardInterrupt:
+                    interrupted[0] = True
+                finally:
+                    if interrupted[0]:
+                        logger.show_sig("Got KeyboardInterrupt; stopping watcher.")
+                    observer.stop()
+                    observer.join()
             finally:
-                if interrupted[0]:
-                    logger.show_sig("Got KeyboardInterrupt; stopping watcher.")
-                observer.stop()
-                observer.join()
+                self.stop_watching = None
 
     def site_install(self):
         """Add Coconut's pth file to site-packages."""

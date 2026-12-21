@@ -81,13 +81,16 @@ def primary_test_1() -> bool:
     range10 = range(0,10)
     reiter_range10 = reiterable(range10)
     reiter_iter_range10 = reiterable(iter(range10))
+    reiter_gen_range10 = reiterable(x for x in range10)
     for iter1, iter2 in [
         tee(range10),
         tee(iter(range10)),
         (reiter_range10, reiter_range10),
         (reiter_iter_range10, reiter_iter_range10),
+        (reiter_gen_range10, reiter_gen_range10),
     ]:
         assert iter1$[2:8] |> list == [2, 3, 4, 5, 6, 7] == (.$[])(iter2, slice(2, 8)) |> list, (iter1, iter2)
+    assert reiter_gen_range10 |> list == list(range10) == reiter_gen_range10 |> list and reiter_gen_range10$[9] == 9 and (reiter_gen_range10 |> tee)[0] is reiter_gen_range10
     \data = 5
     assert \data == 5
     \\data = 3
@@ -221,6 +224,8 @@ def primary_test_1() -> bool:
     assert thread_map(zip, (range(2),), (range(2),)) |> map$(tuple) |> tuple == (((0,0), (1,1)),)
     assert (range(0, 5), range(5, 10)) |*> map$(+) |> tuple == (5, 7, 9, 11, 13)
     assert thread_map((*)$(2)..(+)$(1), range(5)) |> tuple == (2, 4, 6, 8, 10)
+    # (an error in a worker is raised, with its traceback, where the results are used, and nothing is printed)
+    assert_raises(-> thread_map(int, ["1", "x"]) |> list, ValueError)
     assert 0 in range(1)
     assert range(1).count(0) == 1
     assert 2 in range(5)
@@ -308,6 +313,13 @@ def primary_test_1() -> bool:
     assert a == 1 == b
     assert count(5) == count(5)
     assert count(5) != count(3)
+    count_from_10 = count(10)
+    assert zip("ab", count_from_10) |> list == [("a", 10), ("b", 11)] == zip("ab", count_from_10) |> list  # (iterating a count doesn't change it)
+    assert count_from_10 == count(10) and count_from_10[0] == 10
+    assert count("a", "b") |> iter |> .$[:3] |> list == ["a", "ab", "abb"]
+    assert count(1.5, 0.5) |> iter |> .$[:3] |> list == [1.5, 2.0, 2.5]
+    assert zip([1, 2], "ab", strict=True) |> list == [(1, "a"), (2, "b")]
+    assert_raises(-> zip([1, 2], "abc", strict=True) |> list, ValueError)
     assert {count(5): True}[count(5)]
     assert (def x -> x)(1) == 1
     assert (def ([x] + xs) -> x, xs) <| range(5) == (0, [1,2,3,4])
@@ -372,9 +384,9 @@ def primary_test_1() -> bool:
     assert [1, 2, 3] |> fmap$(x -> x+1) == [2, 3, 4]
     assert (1, 2, 3) |> fmap$(x -> x+1) == (2, 3, 4)
     assert "abc" |> fmap$(.+"!") == "a!b!c!"
-    assert {1, 2, 3} |> fmap$(-> _+1) == {2, 3, 4}  # type: ignore
+    assert {1, 2, 3} |> fmap$(-> _+1) == {2, 3, 4}
     assert [[1, 2, 3]] |> fmap$((+)$([0])) == [[0, 1, 2, 3]]
-    assert range(3) |> fmap$(-> _+1) |> tuple == (1, 2, 3) == (|0, 1, 2|) |> iter |> fmap$(-> _+1) |> tuple  # type: ignore
+    assert range(3) |> fmap$(-> _+1) |> tuple == (1, 2, 3) == (|0, 1, 2|) |> iter |> fmap$(-> _+1) |> tuple
     assert issubclass(int, py_int)
     class pyobjsub(py_object)
     class objsub(\(object))
@@ -418,31 +430,71 @@ def primary_test_1() -> bool:
     assert (10,)[0] == 10
     x, x = 1, 2
     assert x == 2
-    assert 1 ?? 2 == 1 == (??)(1, 2)
-    assert None ?? 2 == 2 == (??)(None, 2)
+    assert (1 ?? 2) == 1 == (??)(1, 2)
+    assert (None ?? 2) == 2 == (??)(None, 2)
     one = 1
     two = 2
     none = None
-    assert one ?? two == one == (??)(one, two)
-    assert none ?? two == two == (??)(none, two)
+    assert (one ?? two) == one == (??)(one, two)
+    assert (none ?? two) == two == (??)(none, two)
     timeout: int? = None
     local_timeout: int? = 60
     global_timeout: int = 300
     def ret_timeout() -> int? = timeout
     def ret_local_timeout() -> int? = local_timeout
     def ret_global_timeout() -> int = global_timeout
-    assert timeout ?? local_timeout ?? global_timeout == 60
-    assert ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout() == 60
+    assert (timeout ?? local_timeout ?? global_timeout) == 60
+    assert (ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout()) == 60
     local_timeout = None
-    assert timeout ?? local_timeout ?? global_timeout == 300
-    assert ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout() == 300
+    assert (timeout ?? local_timeout ?? global_timeout) == 300
+    assert (ret_timeout() ?? ret_local_timeout() ?? ret_global_timeout()) == 300
     timeout ??= 10
     assert timeout == 10
     global_timeout ??= 10
     assert global_timeout == 300
-    assert (not None ?? True) is False
-    assert 1 == None ?? 1
-    assert 'foo' in None ?? ['foo', 'bar']
+    # ??= only evaluates its right side and assigns it when the target is None, evaluating the target's object and index once
+    class NoneHolder:
+        val: int? = None
+    holder = NoneHolder()
+    holder.val ??= 1
+    holder.val ??= 2
+    assert holder.val == 1
+    got_holder: list[int] = []
+    # (as in Python, annotating a function's variables doesn't evaluate or store the annotations)
+    assert "__annotations__" not in locals()
+    def get_holder() -> NoneHolder:
+        got_holder.append(1)
+        return holder
+    get_holder().val ??= 3
+    assert got_holder == [1] and holder.val == 1
+    maybe_ints: dict[str, int?] = {"k": None}
+    got_keys: list[int] = []
+    def get_key() -> str:
+        got_keys.append(1)
+        return "k"
+    maybe_ints[get_key()] ??= 5
+    maybe_ints[get_key()] ??= 6
+    assert maybe_ints == {"k": 5} and got_keys == [1, 1]
+    # None-aware operators on names don't need a new scope, so they can use class-level names
+    class NoneAwareClass:
+        sep = ","
+        default = "d"
+        some_str: str? = "a,b"
+        no_str: str? = None
+        parts = some_str?.split(sep)
+        no_parts = no_str?.split(sep)
+        val = no_str ?? default
+        piped = some_str |?> (.split(sep))
+    assert NoneAwareClass.parts == ["a", "b"] == NoneAwareClass.piped
+    assert NoneAwareClass.no_parts is None
+    assert NoneAwareClass.val == "d"
+    assert list((| maybe_ints.get("k")?.real, 2 |)) == [5, 2]
+    assert list(("ab".upper()?.lower() ?? "") :: "c") == ["a", "b", "c"]
+    assert [x for x in "ab".upper()?.lower() ?? ""] == ["a", "b"]
+    assert [*("ab".upper()?.lower() ?? "") for _ in range(2)] == ["a", "b", "a", "b"]
+    assert (not (None ?? True)) is False
+    assert 1 == (None ?? 1)
+    assert 'foo' in (None ?? ['foo', 'bar'])
     assert 3 == 1 + (None ?? 2)
     requested_quantity: int? = 0
     default_quantity: int = 1
@@ -450,9 +502,9 @@ def primary_test_1() -> bool:
     assert 0 == (requested_quantity ?? default_quantity) * price
     assert range(10) |> .[1] .. .[1:] == 2 == range(10) |> .[1:] |> .[1]
     assert None?.herp(derp) is None  # NOQA
-    assert None?[herp].derp is None  # type: ignore  # NOQA
-    assert None?(derp)[herp] is None  # type: ignore  # NOQA
-    assert None?$(herp)(derp) is None  # type: ignore  # NOQA
+    assert None?[herp].derp is None  # NOQA
+    assert None?(derp)[herp] is None  # NOQA
+    assert None?$(herp)(derp) is None  # NOQA
     return primary_test_1_part_2()
 
 
@@ -531,51 +583,61 @@ def primary_test_1_part_2() -> bool:
         scope_sentinel + "!"
     assert scope_sentinel == "outer"  # block where: variables must not leak to enclosing scope
     match_expr_out = match [1, 2, 3]:
-        case []: "empty"
-        case [x] + rest if len(rest) > 5: "long"
-        case [x] + rest:
+        case [] = "empty"
+        case [x] + rest if len(rest) > 5 = "long"
+        case [x] + rest =
             rest_len = len(rest)
             f"{x} then {rest_len} more"
     assert match_expr_out == "1 then 2 more"
     head, tail = match (1, 2, 3):  # destructuring assignment target
-        case (x, *xs): x, xs
+        case (x, *xs) = x, xs
     assert head == 1 and tail == [2, 3]
     match_expr_dict = {"key": "a"}
     match_expr_dict["key"] = match "a" + "b":
-        case "a" + rest: rest
+        case "a" + rest = rest
     assert match_expr_dict == {"key": "b"}
     nested_match_expr = match 1:
-        case 1:
+        case 1 =
             inner_match_expr = match 2:
-                case 2: "two"
-                else: "not two"
+                case 2 = "two"
+                case _ = "not two"
             "one and " + inner_match_expr
-        else: "neither"
+        case _ = "neither"
     assert nested_match_expr == "one and two"
     match_expr_outs: typing.List[str] = []  # (typing.List since list[str] fails at runtime below 3.9 with --no-wrap)
     for match_expr_i in range(3):
         match_expr_res = match match_expr_i:  # comment
             # comment
-            case 0: "zero"  # comment
-            case n if n * 2 > 2: str(n * 2)
-            else: str(match_expr_i)
+            case 0 = "zero"  # comment
+            case n if n * 2 > 2 = str(n * 2)
+            case _ = str(match_expr_i)
         match_expr_outs.append(match_expr_res)
     assert match_expr_outs == ["zero", "1", "4"]
     try:
         unbound_match_expr = match 5:
-            case 1: "one"
+            case 1 = "one"
     except MatchError as err:
         assert err.value == 5
     else:
         assert False
     assert "unbound_match_expr" not in locals()
+    # (an '=' or '==' in a case's pattern, guard, or result doesn't end its pattern)
+    def match_expr_eq(x) = match x:
+        case 0 if x == 0 = x == 0
+        case {"k": v} = v
+        case n if (n, 1) == (1, 1) = dict(n=n, eq=(n == 1))
+        case _ =
+            (y => y == 2)(
+                x,
+            )
+    assert [match_expr_eq(x) for x in (0, 1, {"k": "v"}, 2, 3)] == [True, {"n": 1, "eq": True}, "v", True, False]
     assert true where: true = True
     assert a == 5 where:
         {"a": a} = {"a": 5}
-    assert (None ?? False is False) is True
+    assert ((None ?? False) is False) is True
     one = 1
     false = False
-    assert (one ?? false is false) is false
+    assert ((one ?? false) is false) is false
     assert ... is Ellipsis
     assert 1or 2
     two = None
@@ -653,7 +715,7 @@ def primary_test_1_part_2() -> bool:
     match def f(a, /, b) = a, b
     assert f(1, 2) == (1, 2)
     assert f(1, b=2) == (1, 2)
-    assert_raises(-> f(a=1, b=2), MatchError)
+    assert_raises(-> f(a=1, b=2), MatchError)  # type: ignore
     class A
     a = A()  # type: ignore
     f = 10  # type: ignore
@@ -773,7 +835,7 @@ def primary_test_1_part_2() -> bool:
 
 def primary_test_1_part_3() -> bool:
     """Basic no-dependency tests (1/2) (part 3 of 4)."""
-    class a:  # type: ignore
+    class a:
         b = 1
     def must_be_a_b(==a.b) = True
     assert must_be_a_b(1)
@@ -808,7 +870,7 @@ def primary_test_1_part_3() -> bool:
         pass
     else:
         assert False
-    class A:  # type: ignore
+    class A:
         def __init__(self, x):
             self.x = x
     a1 = A(1)
@@ -982,15 +1044,15 @@ def primary_test_1_part_3() -> bool:
     assert x == 6
     {"a": as x} = {"a": 5}
     assert x == 5
-    ns = {}  # type: ignore
-    assert exec("x = 1", ns) is None  # type: ignore
+    ns = {}
+    assert exec("x = 1", ns) is None
     assert ns[py_str("x")] == 1
     assert [range(5), range(1)] |> .[0][3] == 3 == (.[0][3])([range(5), range(1)])
     assert (| (| 0, 1, 2 |) |) |> .$[0]$[1] == 1 == (.$[0]$[1])((| (| 0, 1, 2 |) |))
     x `isinstance` int = 10
     assert x == 10
-    l = range(5)  # type: ignore
-    l |>= map$(-> _+1)  # type: ignore
+    l = range(5)
+    l |>= map$(-> _+1)
     assert list(l) == [1, 2, 3, 4, 5]
     a = 1  # type: ignore
     a |>= (-> _+1) |> (f -> x -> (f(x), f(x)))  # type: ignore
@@ -1117,6 +1179,7 @@ def primary_test_1_part_3() -> bool:
 
 def primary_test_1_part_4() -> bool:
     """Basic no-dependency tests (1/2) (part 4 of 4)."""
+    import sys
     assert [[1,2;;] ;;; [3,4;;]] == [[[1,2]], [[3, 4]]] == [[[1,2;];;] ;;; [[3,4;];;]]
     assert [1, 2 ; 3, 4 ;; 5, 6 ; 7, 8] == [[1, 2, 3, 4], [5, 6, 7, 8]] == [1, 2 ; 3, 4 ;; 5, 6 ; 7, 8 ;]
     assert [1, 2 ;;
@@ -1323,7 +1386,14 @@ def primary_test_1_part_4() -> bool:
         assert False
     operator = ->_
     assert operator(1) == 1
-    operator()
+    operator()  # type: ignore
+    # union is only a keyword before the name of a union at the start of a statement, so it's a name everywhere else
+    union = {1} | {2}
+    assert union == {1, 2} and \union is union and {1}.union({3}) == {1, 3} and ((union=0) -> union + 1)() == 1
+    class Sets:
+        union = "attr"
+        def unite(self, *union) = union
+    assert Sets.union == "attr" and Sets().unite(1, 2) == (1, 2)
     assert isinstance((), tuple)
     assert [1,2;;3,4;;;5,6;;7,8] |> multi_enumerate |> list == [((0, 0, 0), 1), ((0, 0, 1), 2), ((0, 1, 0), 3), ((0, 1, 1), 4), ((1, 0, 0), 5), ((1, 0, 1), 6), ((1, 1, 0), 7), ((1, 1, 1), 8)]
     assert [1,2;;3,4;;;5,6;;7,8] |> multi_enumerate |> .[1:3] |> list == [((0, 0, 1), 2), ((0, 1, 0), 3)]
@@ -1336,7 +1406,7 @@ def primary_test_1_part_4() -> bool:
     for x in *(1, 2), *(3, 4):
         xs.append(x)
     assert xs == [1, 2, 3, 4]
-    assert \_coconut.typing.NamedTuple  # type: ignore
+    assert \_coconut.typing.NamedTuple
     class Asup:
         a = 1
     class Bsup(Asup):
@@ -1361,6 +1431,15 @@ def primary_test_1_part_4() -> bool:
         assert (False, "msg")
     except AssertionError:
         pass
+    else:
+        assert False
+    try:
+        assert (
+            1 > 2,
+            "msg",
+        )
+    except AssertionError as err:
+        assert str(err) == "msg"
     else:
         assert False
     mut = [0]
@@ -1423,7 +1502,7 @@ def primary_test_1_part_4() -> bool:
     assert all(it `isinstance` flatten for it in tee(flatten([[1], [2]])))
     fl12 = flatten([[1], [2]])
     assert fl12.get_new_iter() is fl12.get_new_iter()
-    res, err = safe_call(-> 1 / 0) |> fmap$(.+1)  # type: ignore
+    res, err = safe_call(-> 1 / 0) |> fmap$(.+1)
     assert res is None
     assert err `isinstance` ZeroDivisionError
     assert Expected(10).and_then(safe_call$(.*2)) == Expected(20)
@@ -1445,6 +1524,19 @@ def primary_test_1_part_4() -> bool:
     assert err is some_err
     assert Expected(error=TypeError()).map_error(const some_err) == Expected(error=some_err)
     assert Expected(10).map_error(const some_err) == Expected(10)
+    assert Expected(10) != Expected(11) and Expected(10) != Expected(error=some_err) and Expected(None) != Expected(error=some_err)
+    assert Expected(10) != (10, None) and (10, None) != Expected(10) and not Expected(10) == (10, None)
+    assert hash(Expected(10)) == hash(Expected(10)) and hash(Expected(error=some_err)) == hash(Expected(error=some_err))
+    assert {Expected(10): "found"}[Expected(10)] == "found" and Expected(10) in {Expected(10)} and (10, None) not in {Expected(10)}
+    assert isinstance(Expected(10), Expected) and isinstance(Expected(10), tuple) and issubclass(Expected, tuple)
+    assert not isinstance((10, None), Expected) and not isinstance(10, Expected) and not issubclass(tuple, Expected)
+    class SubExpected(Expected):
+        __slots__ = ()
+    assert isinstance(SubExpected(10), Expected) and issubclass(SubExpected, Expected) and not isinstance(Expected(10), SubExpected)
+    assert SubExpected(10) == SubExpected(10) and hash(SubExpected(10)) == hash(SubExpected(10)) and SubExpected(10).result == 10
+    assert SubExpected(10) != Expected(10) and Expected(10) != SubExpected(10) and SubExpected(10) |> fmap$(.+1) == SubExpected(11)
+    assert isinstance(multiset(), multiset) and not isinstance(set(), multiset) and not isinstance(collections.Counter(), multiset)
+    assert isinstance(frozendict(), frozendict) and not isinstance({}, frozendict) and not isinstance(multiset(), frozendict)
     assert repr(process_map((-), range(5))).startswith("process_map(")
 
     with process_map.multiple_sequential_calls():
@@ -1455,6 +1547,8 @@ def primary_test_1_part_4() -> bool:
         assert process_map((*)$(2)..(+)$(1), range(5)) |> tuple == (2, 4, 6, 8, 10)
         assert process_map((+), range(5), range(5), chunksize=2) |> list == map((*)$(2), range(5)) |> list == thread_map((+), range(5), range(5), chunksize=2) |> list
         assert process_map(pow$(?, 2), range(10)) |> tuple == (0, 1, 4, 9, 16, 25, 36, 49, 64, 81)
+        if sys.version_info >= (3,):  # (below Python 3, process_map prints a worker's error, since its traceback would be lost)
+            assert_raises(-> process_map(int, ["1", "x"]) |> list, ValueError)
         assert process_map((.+(10,)), [
             (a=1, b=2),
             (x=3, y=4),

@@ -29,7 +29,7 @@ DOCS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "do
 
 # Coconut keywords beyond Python's (soft keywords are only keywords in certain positions)
 COCONUT_KEYWORDS = (
-    "data", "match", "case", "cases", "where", "addpattern", "copyclosure", "operator", "then",
+    "data", "union", "match", "matches", "case", "cases", "where", "addpattern", "copyclosure", "recursive", "operator", "then",
     "async", "await", "type", "λ",
 )
 
@@ -122,6 +122,27 @@ def operator_at(line, col):
     return best
 
 
+# what's left of the rest of a line once strings, comments, and then brackets (from the innermost out) are removed
+#  (a backslash is only ever the start of an escape, so that no part of a line can be matched more than one way,
+#  which made lines like "\a\a\a... take exponentially long)
+line_string_re = re.compile(r"""(['"])(?:\\.|(?!\1)[^\\\n])*\1""")
+line_brackets_re = re.compile(r"\([^()\[\]{}]*\)|\[[^()\[\]{}]*\]|\{[^()\[\]{}]*\}")
+# the '=' between the pattern (and guard) of a match expression's case and its result, as in 'case <pattern> = <result>'
+case_result_equals_re = re.compile(r"(?<![=!<>:])=(?![=>])")
+
+
+def is_match_expr_case(rest):
+    """Whether rest, the rest of a line after a 'case' at its start, is the rest of a match expression's case, as in
+    'case <pattern> = <result>', rather than of a match statement's or a 'case def' case (as in 'case(<patterns>) =')."""
+    if rest.startswith("("):
+        return False
+    rest = line_string_re.sub("", rest).split("#", 1)[0]
+    stripped = None
+    while stripped != rest:
+        stripped, rest = rest, line_brackets_re.sub("", rest)
+    return bool(case_result_equals_re.search(rest))
+
+
 def keyword_entry(line, start, end):
     """If the word at line[start:end] is used as a Coconut keyword here, return its docs key."""
     word = line[start:end]
@@ -130,8 +151,8 @@ def keyword_entry(line, start, end):
     next_word = re.match(r"\s*(\w+)", after)
     next_word = next_word.group(1) if next_word else None
     docs = all_docs()
-    statement_start = before == "" or before.endswith(":") or re.match(r"^(@.*|async|match|case|addpattern|copyclosure)$", before)
-    if word in ("match", "case", "addpattern", "copyclosure", "yield") and next_word == "def":
+    statement_start = before == "" or before.endswith(":") or re.match(r"^(@.*|async|match|case|addpattern|copyclosure|recursive)$", before)
+    if word in ("match", "case", "addpattern", "copyclosure", "recursive", "yield") and next_word == "def":
         return word + " def"
     if word == "def":
         prev = re.search(r"(\w+)\s*$", before)
@@ -147,10 +168,18 @@ def keyword_entry(line, start, end):
         return "case data"
     if word == "data" and line[:start].strip() == "case":
         return "case data"
+    # (case <pattern> = <result>)
+    if word == "case" and before == "" and is_match_expr_case(after):
+        return "match expression"
     if word in ("match", "case") and statement_start:
         return word
     if word == "data" and statement_start and next_word:
         return "data"
+    if word == "union" and statement_start and next_word:
+        return "union"
+    # (a with: block without anything to enter is the with: block of a union)
+    if word == "with" and before == "" and re.match(r"\s*:\s*(?:#.*)?$", after):
+        return "union"
     if word == "where" and after.strip() == ":":
         return "where"
     if word == "operator" and before == "":

@@ -4,12 +4,13 @@ lazy import \collections.abc
 lazy from collections import OrderedDict
 import weakref
 import sys
+import time
 
 if TYPE_CHECKING or sys.version_info >= (3, 5):
-    from typing import Any, Iterable
+    from typing import Any
 from importlib import reload  # NOQA
 
-from .util import assert_raises, typed_eq
+from .util import assert_raises, typed_eq, pickle_round_trip
 
 operator !
 from math import factorial as (!)
@@ -19,12 +20,92 @@ from math import factorial as (!)
 def next_digit(n: int) -> (int; int)? = None if n == 0 else (n % 10, n // 10)
 def fib_step((a, b)) = (a, (b, a + b))
 def count_up_to_3(n: int?) -> (int; int)? = (0, 1) if n is None else None if n > 3 else (n, n + 1)
+def count_from_none(n: int?) -> int = 0 if n is None else n + 1
 def scale_add(x: int, y: int) -> int = 10 * x + y
+calls_in_this_process: list = []
+def record_call_in_this_process(x):
+    calls_in_this_process.append(x)
+    return x
+
+# module-level (and thus pickleable) data types whose __new__ doesn't just take their fields
+data StarFields(int(x), *ys)
+data DestructuredFields([a, b], c)
+data BumpsOnNew(x):
+    def __new__(cls, x) = makedata(cls, x + 1)
+class SubclassWithDict(StarFields):
+    pass
+class SubclassWithNewargs(StarFields):
+    def __getnewargs__(self) = (self.x, *self.ys)
+data CustomReduce(x):
+    def __reduce__(self) = (CustomReduce, (self.x * 10,))
+
+# a name used more than once in a pattern has to be equal each time, including inside class and data patterns
+class RepFoo:
+    __match_args__ = ("x",)
+    def __init__(self, x) -> None:
+        self.x = x
+data RepEq(a, b)
+def repeated_name_match(value, pattern_name):
+    match value:
+        case [RepFoo(a), RepFoo(a)] if pattern_name == "foofoo":
+            return a
+        case [RepFoo(x=a), a] if pattern_name == "kw":
+            return a
+        case [RepEq(a, a), RepFoo(a)] if pattern_name == "eqfoo":
+            return a
+        case [(1, a) | (2, a), a] if pattern_name == "or_same":
+            return a
+        case [RepEq(a, _), [RepFoo(a)]] if pattern_name == "deep":
+            return a
+        case [a, RepEq(RepEq(RepFoo(a), 0), 0)] if pattern_name == "deeper":
+            return a
+    return "no"
+match def repeated_name_func(RepFoo(a), a) = a
+
+# type checkers should be able to narrow the fields of nested data patterns and what case guards check
+class NarrowExpr
+data NarrowEq(a: int, b: int) from NarrowExpr
+data NarrowNot(elem: NarrowExpr) from NarrowExpr
+data NarrowPred(name: str, *args: int) from NarrowExpr
+def show_narrow(expr: NarrowExpr) -> str:
+    match expr:
+        case NarrowEq(a, b):
+            return f"{a + b} = {a} + {b}"
+        case NarrowNot(NarrowEq(a, b)):
+            return f"{a - b} != {a} - {b}"
+        case NarrowNot(elem):
+            return "not " + show_narrow(elem)
+    return "?"
+def same_pred_arity(pattern: NarrowExpr, target: NarrowExpr) -> int:
+    match pattern:
+        case NarrowPred(n, *xs) if isinstance(target, NarrowPred) and target.name == n:
+            return len(target.args) - len(xs)
+    return -1
+def add_if_int(pair: (int | str; int)) -> int:
+    match (a, b) in pair if isinstance(a, int):
+        return a + b
+    return 0
+def target_arity(p: NarrowExpr, target: NarrowExpr) -> int:
+    match def arity(x if isinstance(target, NarrowPred)) = len(target.args)
+    addpattern def arity(x) = -1
+    return arity(p)
+def plus_one_if_int(x: int | str) -> int:
+    case def plus_one:
+        case(y if isinstance(x, int)) = x + y
+        case(y) = 0
+    return plus_one(1)
+class BareAnnotated:
+    x: int
+    def __init__(self) -> None:
+        self.y: int
+def bare_annotated_local_is_unbound() -> bool:
+    a: int
+    return "a" not in locals()
 
 
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
-    recit: Iterable[int] = ([1,2,3] :: recit) |> map$(.+1)
+    recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
     assert tee(recit)
     rawit = (_ for _ in (0, 1))
     t1, t2 = tee(rawit)
@@ -83,8 +164,23 @@ def primary_test_2() -> bool:
     assert s{1, 2, *(2, 3, 4), *(4, 5)} == s{1, 2, 3, 4, 5}
     assert m{1, 2, *(2, 3, 4), *(4, 5)} == m{1, 2, 2, 3, 4, 4, 5}
     assert {*(1, 2)} == {1, 2}
+    starred_items = [3, 1, 3]
+    assert {*starred_items} == {1, 3} == s{*starred_items} == {*starred_items,}
+    assert {0, *starred_items, *range(2)} == {0, 1, 3}
+    assert {*()} == set() == s{*[]}
+    assert fs{*starred_items, 4} == frozenset((1, 3, 4))
+    assert m{*starred_items}[3] == 2
+    assert (,)(*starred_items, 4) == (3, 1, 3, 4) == (,)(3, *starred_items[1:], 4)
+    assert (,)(*starred_items, 4, *[5], 6, **{}) == (3, 1, 3, 4, 5, 6)
+    assert (,)$(*starred_items, 4)(5) == (3, 1, 3, 4, 5)
     assert cycle(range(3))[:5] |> list == [0, 1, 2, 0, 1] == cycle(range(3)) |> iter |> .$[:5] |> list
     assert cycle(range(2), 2)[:5] |> list == [0, 1, 0, 1] == cycle(range(2), 2) |> iter |> .$[:5] |> list
+    # cycles of sets and mappings index into them by position in iteration order
+    unordered_cycle = cycle({"a": 1, "b": 2}, 2)
+    assert unordered_cycle[1] == list({"a": 1, "b": 2})[1] == unordered_cycle[-1] and unordered_cycle[::3] |> list == (list({"a": 1, "b": 2}) * 2)[::3]
+    assert cycle({5, 6})[1:4] |> list == list({5, 6})[1:] + list({5, 6})
+    # slices far into a cycle index into it rather than iterating up to the start of the slice
+    assert cycle(range(3))[10**8:10**8 + 4] |> list == [1, 2, 0, 1] == cycle(range(3))$[10**8:] |> .$[:4] |> list
     assert 2 in cycle(range(3))
     assert reversed(cycle(range(2), 2)) |> list == [1, 0, 1, 0]
     assert cycle((_ for _ in range(2)), 2) |> list == [0, 1, 0, 1]
@@ -125,6 +221,15 @@ def primary_test_2() -> bool:
     assert groupsof(2, "123", fillvalue="") |> map$("".join) |> list == ["12", "3"]
     assert groupsof(2, "123", fillvalue="") |> len == 2
     assert groupsof(2, "123", fillvalue="") |> repr == "groupsof(2, '123', fillvalue='')"
+    # (groupsof's first parameter is called size, the same as windowsof's)
+    assert groupsof(size=2, iterable="123") |> map$("".join) |> list == ["12", "3"]
+    assert groupsof(iterable="123", size=2, fillvalue="") |> len == 2
+    assert groupsof(2, "123").size == 2 == windowsof(2, "123").size
+    assert groupsof$(iterable="123")(2) |> list == [("1", "2"), ("3",)] == groupsof$(size=2, iterable="123")() |> list
+    assert_raises(-> groupsof(n=2, iterable="123"), TypeError)  # type: ignore
+    assert_raises(-> groupsof(2, "123", n=2), TypeError)  # type: ignore
+    assert_raises(-> groupsof(0, "123"), ValueError, err_has="groupsof: size must be >= 1")
+    assert_raises(-> windowsof(0, "123"), ValueError, err_has="windowsof: size must be >= 1")
     assert flip((,), 0)(1, 2) == (1, 2)
     assert flatten([1, 2, [3, 4]], 0) == [1, 2, [3, 4]]
     assert flatten([1, 2, [3, 4]], None) |> list == [1, 2, 3, 4]
@@ -156,7 +261,7 @@ def primary_test_2() -> bool:
     HasStar(5, y=10) = HasStar(5, 10)
     HasStar(1, 2, 3, zs=(3,)) = HasStar(1, 2, 3)
     HasStar(x=1, y=2) = HasStar(1, 2)
-    match HasStar(x) in HasStar(1, 2):
+    match HasStar(x) in HasStar(1, 2):  # NOQA (which never matches)
         assert False
     match HasStar(x, y) in HasStar(1, 2, 3):
         assert False
@@ -179,7 +284,7 @@ def primary_test_2() -> bool:
     optx = (.+1)
     optx <?|= 5
     assert optx == 6
-    assert (+) <*?| None is None  # pyright: ignore[reportGeneralTypeIssues]
+    assert (+) <*?| None is None
     assert (+) <*?| (3, 4) == 7
     assert (<*?|)((+), None) is None
     assert (<*?|)((+), (3, 4)) == 7
@@ -190,7 +295,7 @@ def primary_test_2() -> bool:
     optx <*?|= (3, 4)
     assert optx == 7
     assert ((**kwargs) -> kwargs) <**?| None is None
-    assert ((**kwargs) -> kwargs) <**?| {"a": 1, "b": 2} == {"a": 1, "b": 2}  # type: ignore
+    assert ((**kwargs) -> kwargs) <**?| {"a": 1, "b": 2} == {"a": 1, "b": 2}
     assert (<**?|)((**kwargs) -> kwargs, None) is None
     assert (<**?|)((**kwargs) -> kwargs, {"a": 1, "b": 2}) == {"a": 1, "b": 2}
     optx = (**kwargs) -> kwargs
@@ -204,14 +309,14 @@ def primary_test_2() -> bool:
     assert `(.+1) <?.. const None` is None is (<?..)((.+1), const None)()
     assert `const 5 ..?> (.+1)` == 6 == (..?>)(const 5, (.+1))()
     assert `(.+1) <?.. const 5` == 6 == (<?..)((.+1), const 5)()
-    assert `const None ..?*> (+)` is None is (..?*>)(const None, (+))()  # type: ignore
-    assert `(+) <*?.. const None` is None is (<*?..)((+), const None)()  # type: ignore
-    assert `const((5, 2)) ..?*> (+)` == 7 == (..?*>)(const((5, 2)), (+))()  # type: ignore
-    assert `(+) <*?.. const((5, 2))` == 7 == (<*?..)((+), const((5, 2)))()  # type: ignore
-    assert `const None ..?**> (**kwargs) -> kwargs` is None is (..?**>)(const None, (**kwargs) -> kwargs)()  # type: ignore
-    assert `((**kwargs) -> kwargs) <**?.. const None` is None is (<**?..)((**kwargs) -> kwargs, const None)()  # type: ignore
-    assert `const({"a": 1}) ..?**> (**kwargs) -> kwargs` == {"a": 1} == (..?**>)(const({"a": 1}), (**kwargs) -> kwargs)()  # type: ignore
-    assert `((**kwargs) -> kwargs) <**?.. const({"a": 1})` == {"a": 1} == (<**?..)((**kwargs) -> kwargs, const({"a": 1}))()  # type: ignore
+    assert `const None ..?*> (+)` is None is (..?*>)(const None, (+))()
+    assert `(+) <*?.. const None` is None is (<*?..)((+), const None)()
+    assert `const((5, 2)) ..?*> (+)` == 7 == (..?*>)(const((5, 2)), (+))()
+    assert `(+) <*?.. const((5, 2))` == 7 == (<*?..)((+), const((5, 2)))()
+    assert `const None ..?**> (**kwargs) -> kwargs` is None is (..?**>)(const None, (**kwargs) -> kwargs)()
+    assert `((**kwargs) -> kwargs) <**?.. const None` is None is (<**?..)((**kwargs) -> kwargs, const None)()
+    assert `const({"a": 1}) ..?**> (**kwargs) -> kwargs` == {"a": 1} == (..?**>)(const({"a": 1}), (**kwargs) -> kwargs)()
+    assert `((**kwargs) -> kwargs) <**?.. const({"a": 1})` == {"a": 1} == (<**?..)((**kwargs) -> kwargs, const({"a": 1}))()
     optx = const None
     optx ..?>= (.+1)
     optx ..?*>= (+)
@@ -228,7 +333,7 @@ def primary_test_2() -> bool:
     s{*()} = s{}  # type: ignore
     s{*[]} = s{}  # type: ignore
     s{*s{}} = s{}  # type: ignore
-    s{*f{}} = s{}  # type: ignore
+    s{*fs{}} = s{}  # type: ignore
     s{*m{}} = s{}  # type: ignore
     match s{*()} in s{1, 2}:
         assert False
@@ -236,7 +341,11 @@ def primary_test_2() -> bool:
     f{1} = f{1, 2}
     f{1, *_} = f{1, 2}
     f{1, 2, *()} = f{1, 2}
-    match f{} in s{}:  # type: ignore
+    match fs{} in s{}:  # type: ignore
+        assert False
+    fs{} = fs{1, 2}
+    sf{1} = FS{1, 2}
+    match fs{1} in s{1}:
         assert False
     s{} = m{1, 1}
     s{1} = m{1}
@@ -269,8 +378,8 @@ def primary_test_2() -> bool:
             assert False
     assert two**2 three**2 == 2**2 * 3**2
     assert_raises(-> five (two + three), TypeError)  # type: ignore
-    assert_raises(-> 5 (10), TypeError)  # type: ignore
-    assert_raises(-> 5 [0], TypeError)  # type: ignore
+    assert_raises(-> 5 (10), TypeError)  # type: ignore  # NOQA
+    assert_raises(-> 5 [0], TypeError)  # type: ignore  # NOQA
     assert five ** 2 two == 50
     assert 2i x == 20i
     some_str = "some"
@@ -317,6 +426,14 @@ def primary_test_2_part_2() -> bool:
     a_dict = {"a": 1, "b": 2}
     a_dict |= {"a": 10, "c": 20}
     assert a_dict == {"a": 10, "b": 2, "c": 20} == {"a": 1, "b": 2} | {"a": 10, "c": 20}
+    assert type({"a": 1} | {"b": 2}) is dict and type(a_dict.copy()) is dict and type(a_dict) is dict
+    assert_raises(-> {"a": 1} | [("b", 2)], TypeError)  # type: ignore
+    # (on Python 2 too, where classes in Coconut code inherit from Coconut's object, a class with just __len__ is falsy when empty)
+    class Sized:
+        def __init__(self, n):
+            self.n = n
+        def __len__(self) = self.n
+    assert not Sized(0) and Sized(2) and bool(Sized(1)) is True
     assert ["abc" ; "def"] == ['abc', 'def'] == [;] <*| ("abc", "def")
     assert ["abc" ;; "def"] == [['abc'], ['def']] == [;;] <*| ("abc", "def")
     assert {"a":0, "b":1}$[0] == "a"
@@ -330,7 +447,10 @@ def primary_test_2_part_2() -> bool:
     assert (really_long_var=) == (10,)
     assert (really_long_var=, abc="abc") == (10, "abc")
     assert (abc="abc", really_long_var=) == ("abc", 10)
-    assert (really_long_var=).really_long_var == 10  # type: ignore
+    assert (really_long_var=).really_long_var == 10
+    assert "{really_long_var}" |> .format(really_long_var=) == "10" == (.format(really_long_var=))("{really_long_var}")
+    assert "{0}{1}{really_long_var}" |> .format(*("a", "b"), really_long_var=) == "ab10"
+    assert ", " |> .join(str(x) for x in range(3)) == "0, 1, 2" == (.join(str(x) for x in range(3)))(", ")
     n = [0]
     assert n[0] == 0
     assert_raises(-> m{{1:2,2:3}}, TypeError)
@@ -382,6 +502,29 @@ def primary_test_2_part_2() -> bool:
         b = c where:
             c = a + 1
     assert uses_outer_where() == 3
+    # (match is still just a name in an assignment function that ends with a where statement, as in Python)
+    def match_as_name(s) =
+        match = s.upper()
+        match: str = match * 2
+        match + suffix where:
+            suffix = "!"
+    assert match_as_name("a") == "AA!"
+    # where statements only rename their names where they're used as names: not attributes, keyword argument
+    #  names, or strings (but they do in the expressions of f-strings, and in parameters along with their uses)
+    class HasItems:
+        items = 5
+    def where_attrs(d, o) = (list(items), items, o.items, getattr(o, "items")) where:
+        items = d.items()
+    assert where_attrs({"a": 1}, HasItems()) == ([("a", 1)], d{"a": 1}.items(), 5, 5)
+    def where_kwargs() = (dict(sep=sep), "-".join(sep * 2 for _ in range(1)), lambda_sep(1), [sep_default()]) where:
+        sep = "|"
+        lambda_sep = (a, sep=sep) => sep
+        def sep_default(sep=sep) = sep * 2
+    assert where_kwargs() == ({"sep": "|"}, "||", "|", ["||"])
+    def where_f_strings(o) = (f"{sep}{sep!s}{o.items}", f"{sep:>{width}}") where:
+        sep = "|"
+        width = 3
+    assert where_f_strings(HasItems()) == ("||5", "  |")
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)
@@ -455,7 +598,7 @@ def primary_test_2_part_2() -> bool:
     assert_raises(-> "a" 10, TypeError)
     assert (,) ↤* (1, 2, 3) == (1, 2, 3)
     assert (,) ↤? None is None
-    assert (,) ↤*? None is None  # pyright: ignore[reportGeneralTypeIssues]
+    assert (,) ↤*? None is None
     assert '''\u2029'''!='''\n'''
     assert b"a" `isinstance` bytes
     assert b"a" `isinstance` py_bytes
@@ -486,7 +629,7 @@ def primary_test_2_part_2() -> bool:
     assert f"""
 "{x}"
 """ == '\n"2"\n'
-    assert f"\{1}" == "\\1"
+    assert f"\{1}" == "\\1"  # NOQA
     assert f''' '{1}' ''' == " '1' "
     tuple(x=) = (x=4)
     assert x == 4
@@ -509,7 +652,7 @@ def primary_test_2_part_2() -> bool:
     match (x=) in (x=13, y=13):
         assert False
     assert x == 12
-    assert (x=1).__match_args__ == ('x',)  # type: ignore
+    assert (x=1).__match_args__ == ('x',)
     assert reduce(function=(+), iterable=range(5), initial=-1) == 9
     assert takewhile(predicate=ident, iterable=[1, 2, 1, 0, 1]) |> list == [1, 2, 1]
     assert dropwhile(predicate=(not), iterable=range(5)) |> list == [1, 2, 3, 4]
@@ -517,7 +660,7 @@ def primary_test_2_part_2() -> bool:
     assert type(b"") == bytes
     @memoize(typed=True)
     def typed_memoized_func(x):
-        if x is 1:
+        if x is 1:  # NOQA
             return None
         else:
             return (x, typed_memoized_func(1))
@@ -588,9 +731,9 @@ def primary_test_2_part_3() -> bool:
     # 9. Typed final
     final final_typed_val: int = 999
     assert final_typed_val == 999
-    # 10. Final in for loop (new final binding per iteration)
+    # 10. Final in for loop, which rebinds it on every iteration, so it gets a warning (an error in v4), but compiles as without final
     final_result = []
-    for final final_i in [1, 2, 3]:
+    for final final_i in [1, 2, 3]:  # NOQA
         final_result.append(final_i)
     assert final_result == [1, 2, 3]
     # 11. Escape hatch - can bypass with backslash
@@ -619,6 +762,47 @@ def primary_test_2_part_3() -> bool:
         return final_inner_fn() + final_nested
     assert final_outer_fn() == 5
     assert final_nested == 1
+    # 15. Final definitions (with final before the name they define), which compile as without final
+    def final final_func(x) = x + 1
+    assert final_func(1) == 2
+    match def final final_match_func(int(x)) = x
+    addpattern def final_match_func(str(s)) = len(s)  # (addpattern def can add to a final def, as in --pure mode)
+    assert final_match_func(3) == 3 == final_match_func("abc")
+    case def final final_case_func:
+        case(0) = "zero"
+        case(n) = n
+    assert final_case_func(0) == "zero" and final_case_func(5) == 5
+    recursive def final final_rec_func(n, acc=0) = acc if n <= 0 else final_rec_func(n - 1, acc + n)
+    assert final_rec_func(10) == 55
+    copyclosure def final final_cc_func() = final_func(2)
+    assert final_cc_func() == 3
+    yield def final final_gen_func():
+        pass
+    assert final_gen_func() |> list == []
+    def x `final final_infix_func` y = x * y
+    assert 2 `final_infix_func` 3 == 6
+    def final_deco(f) = (*args) => f(*args) * 10
+    @final_deco
+    def final final_decorated(x) = x
+    assert final_decorated(2) == 20
+    class final FinalDefClass:
+        type final Inner = int | str
+        def final method(self) = 1
+        @staticmethod
+        def final static() = 2
+    assert FinalDefClass().method() == 1 and FinalDefClass.static() == 2
+    class FinalSubclass(FinalDefClass)  # (final doesn't make a class unsubclassable, unlike typing.final)
+    assert FinalSubclass().method() == 1
+    data final FinalData(x, y)
+    assert FinalData(1, 2).y == 2
+    match data final FinalMatchData(int(x))
+    assert FinalMatchData(1).x == 1
+    union final FinalUnion:
+        data FinalVariantA(x)
+        data final FinalVariantB()
+    assert FinalVariantA(1) `isinstance` FinalUnion and FinalVariantB() `isinstance` FinalUnion
+    final_alias_val: FinalDefClass.Inner = 1
+    assert final_alias_val == 1
 
     # d-string (PEP 822) tests
     assert d"""
@@ -753,6 +937,14 @@ def primary_test_2_part_3() -> bool:
     assert list(lazy_d) == [1, 2, 3]
     assert isinstance(lazy_d, lazy_deque)
     assert issubclass(type(lazy_d), lazy_deque)
+    # like normally imported ones, functions lazily imported in a class are methods of it, both before and after they're loaded
+    class LazyInClass:
+        lazy from copy import copy as lazy_cls_copy  # type: ignore
+        lazy from collections import OrderedDict as lazy_cls_odict
+    lazy_in_cls = LazyInClass()
+    assert type(lazy_in_cls.lazy_cls_copy()) is LazyInClass is type(lazy_in_cls.lazy_cls_copy())
+    assert type(LazyInClass.lazy_cls_copy(lazy_in_cls)) is LazyInClass
+    assert lazy_in_cls.lazy_cls_odict() == {} == lazy_in_cls.lazy_cls_odict()
 
     # Issue #882: parenthesized match patterns in string captures
     (int -> n882) + "G" = "8G"
@@ -779,6 +971,33 @@ def primary_test_2_part_3() -> bool:
     assert_raises(=> lazy_missing(), ImportError)
     lazy from coconut_nonexistent_test_module4.submodule import missing as lazy_missing2
     assert_raises((def => lazy_missing2.attr = 1), ImportError)
+    # relative lazy imports are resolved against this module's package
+    lazy from . import util as lazy_util
+    lazy from .util import assert_raises as lazy_assert_raises
+    assert lazy_util.assert_raises is lazy_assert_raises is assert_raises
+    lazy from . import coconut_nonexistent_test_module5  # type: ignore
+    assert_raises(=> coconut_nonexistent_test_module5.attr, ImportError, err_has="coconut_nonexistent_test_module5")
+    #  (lazily importing a submodule from a package imports the submodule, as a normal import would)
+    lazy from wsgiref import validate as lazy_wsgiref_validate
+    assert callable(lazy_wsgiref_validate.validator)
+    #  (and importing from a submodule only binds the imported name)
+    lazy from wsgiref.util import guess_scheme as lazy_guess_scheme
+    assert lazy_guess_scheme({}) == "http"
+    assert "wsgiref" not in locals()
+    #  ('lazy import a.b' binds a lazy module a that imports a.b too, which never changes a module a that's already imported)
+    import os as eager_os, types as eager_types
+    def lazy_import_os_path():
+        \os = eager_os
+        lazy import \os.path
+        return os
+    assert lazy_import_os_path() is eager_os
+    assert type(eager_os.path) is eager_types.ModuleType
+    lazy import email.mime
+    assert email.message_from_string("a: b")["a"] == "b"
+    assert email.mime.__name__ == "email.mime"
+    lazy import wsgiref
+    lazy import \wsgiref.handlers, \wsgiref.headers
+    assert wsgiref.handlers.BaseHandler.__name__ == "BaseHandler" and wsgiref.headers.Headers.__name__ == "Headers"
     # lazy from-imports resolve to the real object at the reference site (#890)
     return primary_test_2_part_4()
 
@@ -822,7 +1041,7 @@ def primary_test_2_part_4() -> bool:
         assert False
     match DubStarT(a=1, **{"b": 3}) in dst:
         assert False
-    match DubStarT(a=_) in dst:
+    match DubStarT(a=_) in dst:  # NOQA (which never matches)
         assert False
     class DubStarC:
         __match_args__ = ("p", "q")
@@ -833,6 +1052,25 @@ def primary_test_2_part_4() -> bool:
         assert dsc_rest == {"q": 20}
     else:
         assert False
+
+    # a keyword pattern for the attribute _ (right after a positional pattern, which needs the fix for gh-163121, and
+    #  anywhere, which MyPy 2.4's parser rejects, in the match statements that type checkers see)
+    class UnderscoreAttrC:
+        __match_args__ = ("a",)
+        def __init__(self):
+            self.a, self._, self.b = 1, 2, 3
+    match UnderscoreAttrC():
+        case UnderscoreAttrC(uac_p, _=uac_x, b=uac_y):
+            assert (uac_p, uac_x, uac_y) == (1, 2, 3)
+        case _:
+            assert False
+    match UnderscoreAttrC():
+        case UnderscoreAttrC(1, _=3):
+            assert False
+        case UnderscoreAttrC(1, _=uac_x):
+            assert uac_x == 2
+        case _:
+            assert False
 
     # informative assert messages
     def assert_msg_of(f):
@@ -855,6 +1093,14 @@ def primary_test_2_part_4() -> bool:
         assert assert_msg_of(def -> assert am_x is None) == "assert am_x is None failed (am_x = 1)"
         assert assert_msg_of(def -> assert am_xs[am_x] == 3) == "assert am_xs[am_x] == 3 failed (am_xs[am_x] = 2)"
         assert assert_msg_of(def -> assert am_x == am_x + 1) == ""  # not simple
+        # (in parentheses too, as the formatter writes long asserts)
+        assert assert_msg_of(def -> assert (am_x == 2)) == "assert am_x == 2 failed (am_x = 1)"
+        def assert_wrapped():
+            assert (
+                amc.attr
+                < am_xs[0]
+            )
+        assert assert_msg_of(assert_wrapped) == "assert amc.attr < am_xs[0] failed (amc.attr = 3, am_xs[0] = 1)"
         assert assert_msg_of(def -> assert am_x == 2, "custom") == "custom"
         assert assert_msg_of(def -> assert am_x == 1) is None
         am_y: int? = 1
@@ -968,6 +1214,8 @@ def primary_test_2_part_4() -> bool:
     assert lsp_b == ["y", "z"]
     (| *lsp_init, lsp_last |) = (x for x in range(4))
     assert lsp_init == [0, 1, 2]
+    (|*lsp_init2, lsp_last2|) = (x for x in range(4))
+    assert lsp_init2 == [0, 1, 2] and lsp_last2 == 3
     assert lsp_last == 3
     match (| 1, *lsp_mid, 4 |) in map(int, "1234"):
         assert lsp_mid == [2, 3]
@@ -981,10 +1229,10 @@ def primary_test_2_part_4() -> bool:
         assert False
 
     # chain operands that are just names are evaluated eagerly (#410)
-    chain_x: Iterable[int] = [0]
+    chain_x: int$[] = [0]
     chain_x = chain_x :: [1]
     assert list(chain_x) == [0, 1]
-    chain_y: Iterable[int] = (| 1 |)
+    chain_y: int$[] = (| 1 |)
     chain_y = [0] :: chain_y :: (| 2 |)
     assert list(chain_y) == [0, 1, 2]
 
@@ -1003,6 +1251,16 @@ def primary_test_2_part_4() -> bool:
     assert list(*xs for xs in unpack_xss) == [1, 2, 3]
     assert [*(x, -x) for x in range(3) if x] == [1, -1, 2, -2]
     assert {**ud for ud in [{"a": 1}, {"b": 2}, {"a": 3}]} == {"a": 3, "b": 2}
+    # (with pattern-matching for clauses)
+    unpack_pairs = [RepEq(1, [2, 3]), RepEq(4, [5])]
+    assert [*xs for RepEq(_, xs) in unpack_pairs] == [2, 3, 5] == [*xs match for RepEq(_, xs) in unpack_pairs]
+    assert {*xs for RepEq(_, xs) in unpack_pairs} == {2, 3, 5}
+    assert list(*xs for RepEq(_, xs) in unpack_pairs) == [2, 3, 5]
+    assert [*xs for RepEq(a, xs) in unpack_pairs if a > 1 for _ in range(2)] == [5, 5]
+    assert [*xs for p in unpack_pairs for RepEq(_, xs) in [p]] == [2, 3, 5]
+    assert [*(x, y) for RepEq(x, [y] + _) in unpack_pairs] == [1, 2, 4, 5]
+    assert {**ud for RepEq(_, ud) in [RepEq(1, {"a": 1}), RepEq(2, {"b": 2, "a": 3})]} == {"a": 3, "b": 2}
+    assert_raises(-> [*xs for RepEq(1, xs) in unpack_pairs], MatchError)
 
     # unary + in literal patterns (Python 3.15)
     match +1 in 1:
@@ -1042,6 +1300,60 @@ def primary_test_2_part_4() -> bool:
         with thread_map.multiple_sequential_calls(max_workers=2):
             assert thread_map(abs, [-1, -2]) |> list == [1, 2]
 
+    # where there are no processes or threads (e.g. in the browser), process_map and thread_map run in the calling thread
+    class no_pool_process_map(process_map):
+        __slots__ = ()
+        @classmethod
+        def _make_pool(cls, max_workers=None):
+            raise ImportError("no processes here")
+    class no_pool_thread_map(thread_map):
+        __slots__ = ()
+        @staticmethod
+        def _make_pool(max_workers=None):
+            raise RuntimeError("can't start new thread")
+    real_platform = sys.platform
+    sys.platform = "emscripten"
+    try:
+        serial_calls = []
+        def serial_double(x):
+            serial_calls.append(x)
+            return x * 2
+        serial_map = no_pool_process_map(serial_double, [1, 2, 3])
+        assert serial_calls == []
+        assert serial_map |> list == [2, 4, 6] == serial_map |> list
+        assert serial_calls == [1, 2, 3]
+        assert no_pool_thread_map((+), [1, 2], [3, 4]) |> list == [4, 6]
+        assert no_pool_process_map((x, y) => no_pool_thread_map((.+y), [x]) |> list, [1, 2], [10, 20], strict=True) |> list == [[11], [22]]
+        assert_raises(-> no_pool_process_map((+), [1, 2], [10], strict=True) |> list, ValueError)
+        with no_pool_thread_map.multiple_sequential_calls(max_workers=2):
+            assert no_pool_thread_map(serial_double, (5, 6)) |> tuple == (10, 12)
+            assert no_pool_thread_map(abs, [-1, -2], stream=True) |> list == [1, 2]
+            assert no_pool_thread_map(abs, [-1, -2], ordered=False) |> sorted == [1, 2]
+            serial_stream = no_pool_thread_map(abs, [-1, -2], stream=True, ordered=False)
+            assert next(serial_stream) == 1
+        assert_raises(-> next(serial_stream), RuntimeError)
+        del serial_calls[:]
+        serial_next = no_pool_process_map(serial_double, [1, 2])
+        assert next(serial_next) == 2
+        assert serial_calls == [1, 2]
+        assert next(serial_next) == 4 and next(serial_next, None) is None and serial_next |> list == [2, 4]
+        assert serial_calls == [1, 2]
+        # (and since a call there can't be interrupted, a result only misses a timeout by finishing after it or being asked for after it, which doesn't call the function)
+        assert no_pool_process_map(serial_double, [1, 2], timeout=60) |> list == [2, 4]
+        assert_raises(-> no_pool_thread_map(time.sleep, [0.3], timeout=0.1) |> list, TimeoutError, err_has="no_pool_thread_map result not available within 0.1 seconds")
+        del serial_calls[:]
+        with no_pool_thread_map.multiple_sequential_calls():
+            late_stream = no_pool_thread_map(serial_double, [1, 2], stream=True, timeout=0.5)
+            assert next(late_stream) == 2
+            time.sleep(0.6)
+            assert_raises(-> next(late_stream), TimeoutError)
+        assert serial_calls == [1]
+    finally:
+        sys.platform = real_platform
+    if real_platform not in ("emscripten", "wasi"):
+        assert_raises(-> no_pool_thread_map(abs, [-1]) |> list, RuntimeError)
+        assert_raises(-> no_pool_process_map(abs, [-1]) |> list, ImportError)
+
     # bare returns in generators (which used to compile to raise StopIteration() on old targets)
     def bare_return_gen(x):
         if not x:
@@ -1064,6 +1376,9 @@ def primary_test_2_part_4() -> bool:
     zl = zip_longest([1, 2, 3], [4], fillvalue=0)
     assert reversed(zl) |> list == [(3, 0), (2, 0), (1, 4)]
     assert zl[1:] |> list == [(2, 0), (3, 0)]
+    assert reversed(iter([1, 2, 3]))[0] == 3  # type: ignore
+    assert_raises(-> reversed(iter([1, 2])) |> list, TypeError, err_has="not reversible, so reversed() of it can be indexed and sliced but not iterated over")  # type: ignore
+    assert_raises(-> reversed(map(abs, iter([-1, -2]))), TypeError, err_has="use reversed(list(...))")
     from copy import copy
     filled_groups = groupsof(2, [1, 2, 3], fillvalue=0)
     assert copy(filled_groups) |> list == [(1, 2), (3, 0)] == pickle.loads(pickle.dumps(filled_groups)) |> list
@@ -1076,13 +1391,70 @@ def primary_test_2_part_4() -> bool:
         yield n
     assert list(addpattern_gen(0)) == []
     assert list(addpattern_gen(2)) == [2]
+    # generator functions only match their arguments once the generator is first advanced, which is when
+    #  addpattern moves on to the next pattern
+    gen_pats_log = []
+    match def gen_pats(0):
+        got = yield "zero"
+        yield ("got", got)
+    addpattern def gen_pats(1):
+        try:
+            yield "one"
+        except ValueError:
+            yield "caught"
+        finally:
+            gen_pats_log.append("closed")
+    addpattern def gen_pats(int() as x if x < 0) = iter((x, -x))
+    addpattern def gen_pats(int() as x):
+        gen_pats_log.append("started")
+        for i in range(x):
+            yield i
+    assert list(gen_pats(0)) == ["zero", ("got", None)]
+    assert list(gen_pats(1)) == ["one"]
+    assert list(gen_pats(-2)) == [-2, 2]
+    assert gen_pats_log == ["closed"]
+    lazy_gen = gen_pats(3)
+    assert gen_pats_log == ["closed"]
+    assert list(lazy_gen) == [0, 1, 2]
+    assert gen_pats_log == ["closed", "started"]
+    assert_raises(-> list(gen_pats("3")), MatchError)
+    # one of the patterns returns a plain iterator, so type checkers only know that the result is an iterator
+    sent_gen: Any = gen_pats(0)
+    assert next(sent_gen) == "zero"
+    assert sent_gen.send(10) == ("got", 10)
+    assert list(sent_gen) == []
+    thrown_gen: Any = gen_pats(1)
+    assert next(thrown_gen) == "one"
+    assert thrown_gen.throw(ValueError()) == "caught"
+    thrown_gen.close()
+    assert gen_pats_log == ["closed", "started", "closed"]
+    unstarted_gen: Any = gen_pats(1)
+    unstarted_gen.close()
+    assert list(unstarted_gen) == []
+    assert gen_pats_log == ["closed", "started", "closed"]
+    class GenPats:
+        match def items(self, 0):
+            yield "zero"
+        addpattern def items(self, x):
+            yield x
+    assert list(GenPats().items(0)) == ["zero"]
+    assert list(GenPats().items(2)) == [2]
+    # (a MatchError from a generator's own body isn't a pattern that didn't match)
+    match def gen_body_err(0):
+        yield "before"
+        match {"missing": _} = {"other": 1}
+    addpattern def gen_body_err(x):
+        yield "other"
+    body_err_gen = gen_body_err(0)
+    assert next(body_err_gen) == "before"
+    assert_raises(-> next(body_err_gen), MatchError)
 
     # iterate
     doubles = iterate((.*2), 1)
     assert doubles$[:5] |> list == [1, 2, 4, 8, 16] == doubles[:5] |> list
     assert doubles$[10] == 1024 == doubles[10]
     assert doubles |> iter |> .$[:3] |> list == [1, 2, 4] == doubles |> iter |> .$[:3] |> list  # iterating again starts over
-    assert doubles.func(3) == 6 and doubles.x == 1 and doubles.times is None
+    assert doubles.func(3) == 6 and doubles.seed == 1 and doubles.times is None
     assert repr(doubles) == "iterate(" + repr(doubles.func) + ", 1)"
     doubles_slice = doubles[2:10:3]
     assert doubles_slice |> list == [4, 32, 256] == doubles_slice |> list == doubles$[2:10:3] |> list
@@ -1119,6 +1491,14 @@ def primary_test_2_part_4() -> bool:
     assert repr(plus_threes) == "iterate(" + repr(plus_threes.func) + ", 0, times=4)"
     assert iterate(ident, 0, times=0) |> list == [] == iterate(ident, 0, times=0)$[::-1] |> list
     assert iterate(ident, 0, times=1) |> list == [0]
+    # iterate without a seed starts from None
+    assert iterate(count_from_none)$[:3] |> list == [None, 0, 1] == iterate(count_from_none, None)$[:3] |> list
+    assert iterate(count_from_none).seed is None and repr(iterate(count_from_none)) == "iterate(" + repr(count_from_none) + ")"
+    assert iterate(count_from_none, times=3) |> list == [None, 0, 1] == iterate(count_from_none, times=3) |> reversed |> reversed |> list
+    assert repr(iterate(count_from_none, times=3)) == "iterate(" + repr(count_from_none) + ", times=3)"
+    assert iterate(count_from_none, seed=5, times=2) |> list == [5, 6] == iterate(func=count_from_none, seed=5)$[:2] |> list
+    assert pickle.loads(pickle.dumps(iterate(count_from_none, times=3))) |> list == [None, 0, 1]
+    assert_raises(-> iterate(count_from_none, x=0), TypeError)  # type: ignore
     # iterate is efficient and lazy
     assert iterate((.+1), 0)$[10**6] == 10**6  # just applies (.+1) a million times without storing anything
     assert iterate((.+1), 0)$[10**6:]$[0] == 10**6
@@ -1157,7 +1537,7 @@ def primary_test_2_part_5() -> bool:
     import \pickle
     from copy import \copy
     # unfold
-    digits = unfold$(n => None if n == 0 else (n % 10, n // 10))  # pyright: ignore[reportOperatorIssue]
+    digits = unfold$(n => None if n == 0 else (n % 10, n // 10))
     digits_1234 = digits(1234)
     assert digits_1234 |> list == [4, 3, 2, 1] == digits_1234 |> list
     assert digits_1234.seed == 1234 and digits_1234.func(12) == (2, 1)
@@ -1221,6 +1601,105 @@ def primary_test_2_part_5() -> bool:
     assert map.using_processes is process_map and map.using_threads is thread_map
     assert map.using_threads(scale_add, [1, 3], [2, 4]) |> list == [12, 34]
 
+    # next() on a parallel map takes its results from the pool, in the same order and with the same options as iterating over it
+    for map_func in (process_map, thread_map):
+        lazy_next = map_func(scale_add$(1), [1, 2, 3])
+        gen_next = map_func(abs, (x for x in [-1, -2]))
+        unordered_next = map_func(abs, [-1, -2, -3], ordered=False)
+        with map_func.multiple_sequential_calls(max_workers=2):
+            assert next(lazy_next) == 11
+            assert next(lazy_next) == 12
+            assert lazy_next.result == (11, 12, 13) == tuple(lazy_next)
+            assert 13 in lazy_next
+            assert next(lazy_next) == 13
+            assert_raises(-> next(lazy_next), StopIteration)
+            assert next(lazy_next, None) is None
+            assert next(gen_next) == 1
+            assert list(gen_next) == [1, 2]
+            assert [next(unordered_next), next(unordered_next), next(unordered_next)] |> sorted == [1, 2, 3] == list(unordered_next) |> sorted
+            assert next(unordered_next, None) is None
+            stream_next = map_func(abs, [-1, -2, -3], stream=True, chunksize=2)
+            assert next(stream_next) == 1
+            assert list(stream_next) == [1, 2, 3]
+            assert next(stream_next) == 2
+            unordered_stream = map_func(abs, [-1, -2, -3], stream=True, ordered=False)
+            assert [next(unordered_stream), next(unordered_stream), next(unordered_stream)] |> sorted == [1, 2, 3]
+            assert next(unordered_stream, None) is None
+            strict_stream = map_func(scale_add, [1, 2], [3], stream=True, strict=True)
+            assert next(strict_stream) == 13
+            assert_raises(-> next(strict_stream), ValueError)
+        # (copies and pickles have their own next())
+        assert next(copy(lazy_next)) == 11 == next(pickle.loads(pickle.dumps(lazy_next)))
+        # (a stream ends with its multiple_sequential_calls block, after which next() needs a new block, where it starts a new stream)
+        assert_raises(-> next(stream_next), RuntimeError, err_has="cannot stream outside of")
+        assert_raises(-> next(map_func(abs, [-1], stream=True)), RuntimeError, err_has="cannot stream outside of")
+        with map_func.multiple_sequential_calls(max_workers=2):
+            assert next(stream_next) == 1
+            assert next(stream_next) == 2
+            with map_func.multiple_sequential_calls(max_workers=1):
+                assert next(stream_next) == 3
+            assert next(stream_next, None) is None
+    with thread_map.multiple_sequential_calls():
+        star_stream = starmap.using_threads(scale_add, arg_pairs, stream=True)
+        assert next(star_stream) == 12
+        assert next(star_stream) == 34
+    # (and never calls the function itself)
+    del calls_in_this_process[:]
+    assert next(process_map(record_call_in_this_process, [1, 2])) == 1
+    if sys.platform not in ("emscripten", "wasi"):
+        assert calls_in_this_process == []
+    # copies, slices, reversals, and fmaps of a parallel map are parallel maps with the same options (and making them doesn't run anything)
+    def map_options(parallel_map) = (parallel_map.chunksize, parallel_map.strict, parallel_map.stream, parallel_map.ordered, parallel_map.timeout)
+    del calls_in_this_process[:]
+    for map_func in (process_map, thread_map):
+        # (tuples, so that a pickled copy is equal too: lists that aren't the same list never are)
+        with_options = map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False, timeout=60)
+        for same_kind in (copy(with_options), with_options[1:], with_options$[:2], reversed(with_options), fmap(str, with_options), pickle.loads(pickle.dumps(with_options))):
+            assert same_kind `isinstance` map_func
+            assert map_options(same_kind) == (2, True, True, False, 60)
+        assert copy(with_options) == with_options == pickle.loads(pickle.dumps(with_options))
+        assert with_options != map_func(scale_add, (1, 2, 3), (4, 5, 6), chunksize=2, strict=True, stream=True, ordered=False)
+        assert map_func(scale_add, [1, 2, 3], chunksize=2) != map_func(scale_add, [1, 2, 3], chunksize=2)
+        with map_func.multiple_sequential_calls(max_workers=2):
+            assert with_options[1:] |> sorted == [25, 36] == with_options$[1:] |> sorted
+            assert reversed(with_options) |> sorted == [14, 25, 36] == copy(with_options) |> sorted
+            assert fmap(str, with_options) |> sorted == ["14", "25", "36"]
+        recorded = map_func(record_call_in_this_process, [1, 2, 3])
+        for same_kind in (copy(recorded), recorded[1:], reversed(recorded), fmap(str, recorded)):
+            assert same_kind `isinstance` map_func
+            assert map_options(same_kind) == (1, False, False, True, None)
+    assert calls_in_this_process == []
+    assert thread_map(record_call_in_this_process, [1, 2, 3]) |> reversed |> list == [3, 2, 1]
+    assert calls_in_this_process |> sorted == [1, 2, 3]
+
+    # with a timeout, a parallel map raises TimeoutError when a result isn't available within that many seconds of when the map started running, rather than wait forever on a stuck call
+    for map_func in (process_map, thread_map):
+        assert map_func(abs, [-1, -2], timeout=60) |> list == [1, 2]
+        assert_raises(-> map_func(time.sleep, [0, 5], timeout=0.2) |> list, TimeoutError, err_has=map_func.__name__ + " result not available within 0.2 seconds")
+        assert_raises(-> map_func(time.sleep, [5, 0], ordered=False, timeout=0.2) |> list, TimeoutError)
+        assert map_func(abs, [-1, -2, -3], chunksize=2, timeout=60) |> list == [1, 2, 3]
+        assert_raises(-> map_func(time.sleep, [0, 0, 5], chunksize=2, timeout=0.2) |> list, TimeoutError)
+        assert_raises(-> next(map_func(time.sleep, [5], timeout=0.2)), TimeoutError)
+        with map_func.multiple_sequential_calls(max_workers=2):
+            # (a block can go on using its pool after a timeout, and then terminates the pool rather than wait for the stuck call)
+            assert_raises(-> map_func(time.sleep, [5], timeout=0.2), TimeoutError)
+            assert map_func(abs, [-1], timeout=60) == (1,)
+            assert map_func(abs, [-1, -2], stream=True, timeout=60) |> list == [1, 2]
+            # (a result that comes in time is still given, even on slow runtimes, which the timeout leaves plenty of time
+            #  for, while the call after it is stuck for longer than the timeout wherever it runs)
+            stuck_stream = map_func(time.sleep, [0, 5], stream=True, timeout=2)
+            assert next(stuck_stream) is None
+            assert_raises(-> next(stuck_stream), TimeoutError)
+    assert_raises(-> starmap.using_threads(time.sleep, [(5,)], timeout=0.2) |> list, TimeoutError)
+    assert starmap.using_processes(scale_add, arg_pairs, timeout=60) |> list == [12, 34, 56]
+    assert_raises(-> collectby.using_threads(time.sleep, [0, 5], timeout=0.2), TimeoutError)
+    assert collectby.using_processes(abs, [-1, 1], reduce_func=(+), timeout=60) == {1: 0}
+    # (the clock starts when the map starts running, not when it's made, so a map made longer ago than its timeout still
+    #  has all of it, which leaves slow runtimes plenty of time to start a pool and get the result)
+    lazy_in_time = thread_map(abs, [-1], timeout=1)
+    time.sleep(1.2)
+    assert lazy_in_time |> list == [1]
+
     # chained exponentiation, which groups right to left (and used to be a parse error)
     two, three = 2, 3
     assert 2**3**2 == 512 == two ** three ** 2
@@ -1244,7 +1723,7 @@ cd' == b"abcd"
     assert pos_defaults(0) == (0, 1, 2)
     assert pos_defaults(0, 5) == (0, 5, 2)
     assert pos_defaults(0, 5, c=6) == (0, 5, 6)
-    assert_raises(-> pos_defaults(0, b=5), MatchError)
+    assert_raises(-> pos_defaults(0, b=5), MatchError)  # type: ignore
     match def pos_only_star(a, b=1, /, *rest) = (a, b, rest)
     assert pos_only_star(0) == (0, 1, ())
     assert pos_only_star(0, 2, 3, 4) == (0, 2, (3, 4))
@@ -1363,6 +1842,934 @@ cd' == b"abcd"
         __hash__ = None  # type: ignore
     assert OpBox(1) == OpBox(1)
     assert OpBox(1) != OpBox(2)
+    #  (as does a definition of the operator function, 'def (+)(self, other):', with an ordinary parameter list)
+    class OpPair:
+        def __init__(self, a, b):
+            self.a, self.b = a, b
+        def (+)(self, other) = OpPair(self.a + other.a, self.b + other.b)
+        def (-)(self) = OpPair(-self.a, -self.b)
+        def (-)(self, other):
+            """Docstring."""
+            return self + -other
+        def (~)(self) -> OpPair = OpPair(self.b, self.a)
+        def (==)(self, other) -> bool = isinstance(other, OpPair) and (self.a, self.b) == (other.a, other.b)
+        def (!=)(self, other) = not (self == other)
+        match def (*)(self, int(k)) = OpPair(self.a * k, self.b * k)
+        addpattern def (*)(self, OpPair(a=a, b=b)) = self.a * a + self.b * b
+        def (**)(self, n, mod=None) = OpPair(pow(self.a, n, mod), pow(self.b, n, mod))
+        def (<)(self, other=None) = other is None or self.a < other.a
+        __hash__ = None  # type: ignore
+    pair_a, pair_b = OpPair(1, 2), OpPair(3, 4)
+    assert pair_a + pair_b == OpPair(4, 6)
+    assert -pair_a == OpPair(-1, -2)
+    assert pair_b - pair_a == OpPair(2, 2)
+    assert ~pair_a == OpPair(2, 1)
+    assert pair_a != pair_b and not (pair_a != pair_a)
+    assert pair_a * 2 == OpPair(2, 4)
+    assert pair_a * pair_b == 11
+    assert_raises(-> pair_a * "2", MatchError)
+    assert pair_b ** 2 == OpPair(9, 16)
+    assert pow(pair_b, 2, 5) == OpPair(4, 1)
+    assert pair_a < pair_b and not (pair_b < pair_a)
+    assert OpPair.__sub__.__doc__ == "Docstring."
+    assert (OpPair.__add__.__name__, OpPair.__neg__.__name__, OpPair.__eq__.__name__) == ("__add__", "__neg__", "__eq__")
     assert OpVec.__add__.__name__ == "__add__"
+    # (piping into an operator section compiles to the operator itself)
+    assert 3 |> (.**2) == 9 == (.**2) <| 3
+    assert 3 |> (2 ** .) == 8
+    assert (1 < 3 |> (. < 5)) is False  # (1 < (3 < 5), not 1 < 3 < 5)
+    assert 5 |> (. - 1) |> (10 - .) == 6
+    assert 3 |> (. not in [1, 2]) and not (3 |> (. in [1, 2]))
+    assert [1] |> (. + [2]) |> (2 in .)
+    assert "a" |> (. * 3) == "aaa"
+    assert 4 |> (. % 3) |> (1 << .) == 2
+    assert 3 |> (+)$(1) == 4
+    assert op_a |> (. + op_b) == op_a + op_b
+    # (iterator built-ins support in/.count()/.index() without using up their iterators)
+    import pickle
+    import copy as copy_module
+    for mk_it in (
+        -> map((.+1), iter([1, 2, 2])),
+        -> filter((. > 0), iter([2, 3, 3])),
+        -> starmap((+), iter([(1, 1), (1, 2), (2, 1)])),
+        -> scan((+), iter([2, 1, 0])),
+        -> takewhile((. < 9), iter([2, 3, 3, 9, 1])),
+        -> dropwhile((. < 2), iter([0, 2, 3, 3])),
+        -> flatten(iter([iter([2]), iter([3, 3])])),
+        -> flatten(iter([[[2]], [[3], [3]]]), 2),
+        -> cycle(iter([2, 3, 3]), 1),
+    ):
+        it = mk_it()
+        assert 3 in it
+        assert 4 not in it
+        assert it.count(3) == 2
+        assert it.index(3) == 1
+        assert_raises(-> it.index(4), ValueError)
+        assert list(it) == [2, 3, 3]
+        assert list(it) == [2, 3, 3]
+    for it in (zip(iter([1, 2]), "ab"), enumerate(iter("ab"), 1), zip_longest(iter([1, 2]), "a"), multi_enumerate(iter([[1, 2]]))):
+        expected = list(copy_module.copy(it))
+        assert expected[1] in it
+        assert it.count(expected[1]) == 1
+        assert it.index(expected[1]) == 1
+        assert list(it) == expected
+    # (takewhile and dropwhile are reiterable)
+    tw = takewhile((. < 3), [1, 2, 3, 1])
+    assert list(tw) == [1, 2] == list(tw)
+    assert repr(takewhile(ident, [1])) == "takewhile(" + repr(ident) + ", [1])"
+    assert repr(dropwhile(ident, (1,))) == "dropwhile(" + repr(ident) + ", (1,))"
+    assert pickle.loads(pickle.dumps(dropwhile(ident, [1, 0, 1]))) |> list == [0, 1]
+    assert takewhile(ident, (1, 0)) == takewhile(ident, (1, 0)) != takewhile(ident, (1, 1))
+    assert fmap((.*2), takewhile(ident, [1, 2, 0, 3])) |> list == [2, 4]
+    assert reiterable(takewhile(ident, iter([1, 0]))) |> .$[0] == 1
+    assert takewhile(ident, [1]).func is ident
+    # (as with itertools, next can be called on takewhile and dropwhile, without changing what iterating over them gives)
+    tw = takewhile((. < 3), [1, 2, 3, 1])
+    assert next(tw) == 1 and next(tw) == 2 and list(tw) == [1, 2] and next(tw, None) is None
+    dw = dropwhile((. < 3), (1, 2, 3, 1))
+    assert next(dw) == 3 and list(dw) == [3, 1] and next(dw) == 1 and next(dw, None) is None
+    dw_it = dropwhile(ident, iter([1, 0, 2]))
+    assert next(dw_it) == 0 and next(dw_it) == 2
+    # (groupsof, windowsof, and cartesian_product support indexing and reversed)
+    assert groupsof(2, range(5))[1] == (2, 3) == groupsof(2, range(5))[-2]
+    assert groupsof(2, range(5), None)[-1] == (4, None)
+    assert groupsof(2, range(5)) |> reversed |> list == [(4,), (2, 3), (0, 1)]
+    assert groupsof(2, range(5))[::2] |> list == [(0, 1), (4,)]
+    assert_raises(-> groupsof(2, range(5))[3], IndexError)
+    assert windowsof(3, "abcdefg", step=2, fillvalue="")[-1] == ("g", "", "")
+    assert windowsof(2, range(5))[1:3] |> list == [(1, 2), (2, 3)]
+    assert windowsof(2, range(4)) |> reversed |> list == [(2, 3), (1, 2), (0, 1)]
+    assert windowsof(2, range(8), step=3) |> list == [(0, 1), (3, 4), (6, 7)]
+    assert len(windowsof(2, range(8), step=3)) == 3
+    assert windowsof(2, range(8), fillvalue=None, step=3) |> list == [(0, 1), (3, 4), (6, 7)]
+    assert windowsof(2, range(10), fillvalue=None, step=3) |> list == [(0, 1), (3, 4), (6, 7), (9, None)]
+    assert len(windowsof(2, range(10), fillvalue=None, step=3)) == 4
+    assert windowsof(2, range(10), fillvalue=None, step=3)[3] == (9, None)
+    assert cartesian_product("ab", range(3))[4] == ("b", 1) == cartesian_product("ab", range(3))[-2]
+    assert cartesian_product("ab", repeat=2) |> reversed |> list == [("b", "b"), ("b", "a"), ("a", "b"), ("a", "a")]
+    assert cartesian_product("ab", range(3))[1::2] |> list == [("a", 1), ("b", 0), ("b", 2)]
+    assert cartesian_product(range(10**3), repeat=3)[10**9 - 2:] |> list == [(999, 999, 998), (999, 999, 999)]
+    cp_slice = cartesian_product("ab", range(3))[1::2]
+    assert len(cp_slice) == 3 and cp_slice[-1] == ("b", 2) and cp_slice |> reversed |> list == [("b", 2), ("b", 0), ("a", 1)] and cp_slice[1:] |> list == [("b", 0), ("b", 2)]
+    assert repr(cp_slice) == repr(cartesian_product("ab", range(3))) + "$[1:6:2]"
+    assert cartesian_product("aba", range(3)).index(("a", 2)) == 2
+    assert cartesian_product("aba", range(3)).index(("b", 0)) == 3
+    assert_raises(-> cartesian_product("ab", range(3)).index(("c", 0)), ValueError)
+    cp_it = cartesian_product(iter([1, 2]), iter([3]))
+    assert (2, 3) in cp_it
+    assert cp_it[1] == (2, 3)
+    assert list(cp_it) == [(1, 3), (2, 3)]
+    # (bugs fixed while standardizing them)
+    assert len(scan((+), [1, 2, 3], 10)) == 4 == len(list(scan((+), [1, 2, 3], 10)))
+    assert pickle.loads(pickle.dumps(scan((+), [1, 2, 3]))) |> list == [1, 3, 6]
+    assert pickle.loads(pickle.dumps(groupsof(2, [1, 2, 3]))) |> list == [(1, 2), (3,)]
+    assert reversed([1, 2, 1, 3]).index(1) == 1
+    assert cycle([1, 2]).count(3) == 0
+    assert cycle([1, 2]).count(1) == float("inf")
+    assert 1 not in cycle([1, 2], 0)
+    assert_raises(-> cycle([1, 2], 0).index(1), ValueError)
+    assert cycle(iter([1, 2]), 2)[3] == 2
+    assert flatten([(x for x in [1, 2]), [3]]).index(3) == 2
+    assert flatten([1, [2, [1]]], None).count(1) == 2
+    assert iterate((.+1), 0, times=5).count(3) == 1
+    assert_raises(-> iterate((.+1), 0).count(3), TypeError)
+    assert unfold(n => None if n > 4 else (n % 2, n + 1), 0).count(1) == 2
+    # (recursive_generator functions look like the functions they wrap, and pickle by name)
+    from .util import fibs as recursive_fibs
+    assert recursive_fibs.__name__ == "fibs"
+    assert recursive_fibs.__wrapped__ is recursive_fibs.func  # type: ignore
+    assert pickle.loads(pickle.dumps(recursive_fibs)) is recursive_fibs
+    assert pickle.loads(pickle.dumps(recursive_generator(range)))(2) |> list == [0, 1]
+    # (operator sections and lifted functions can be hashed, e.g. to pass them to memoized functions)
+    assert hash((. + 1)) == hash((. + 1))
+    assert {(. * 2): 1}[(. * 2)] == 1
+    assert len({lift(max)(ident, ident), lift(max)(ident, ident)}) == 1
+    assert hash(zip((1,), (2,), strict=True)) == hash(zip((1,), (2,), strict=True))
+    assert hash(cartesian_product((1, 2), repeat=2)) == hash(cartesian_product((1, 2), repeat=2))
+    # (and that's true whatever they were given: something that can't be hashed, like a list, can change, so it
+    #  only ever counts as equal to itself, just like a default argument of a normal function)
+    def make_always_hashable(one, two, one_two, k_one) = [
+        (. + one),
+        (. in one),
+        (. not in one_two),
+        (one + .),
+        ident$(?, two),
+        dict$(?, a=one),
+        max$(?, *[one, two]),
+        ident$(one),
+        dict$(a=one),
+        (. + one) ..> (. + two),
+        (. + one) <.. (. + two),
+        (. + one) ..?> (. + two),
+        (,) ..*> max$(?, one),
+        ((. + one) ..> (.x = one)) ..> (ident$(?, two) <.. const(one)),
+        (.x = one),
+        (.[one] = 1),
+        (.[1:] = one),
+        (.a.b[0].c = k_one),
+        (.x += one),
+        (.x |>= (. + one)),
+        .a[one],
+        .a.b[1:2, one],
+        .[one],
+        .$[one],
+        .append(one),
+        .a.b(one),
+        const(one),
+        const(k_one),
+        const(slice(1, one)),
+        const((1, (2, one), one_two)),
+        flip((. + one), 2),
+        lift(max)((. + one), (. + two)),
+        lift(dict)(a=(. + one)),
+        lift_apart(max)((. + one), const(one)),
+        (. |> (. + one)),
+        (one |> .),
+        (. <| one),
+        ident$(side_effect=(. + one)),
+        map((. + one), one),
+        map$((. + one)),
+        zip(one, two),
+        zip_longest(one, two, fillvalue=one),
+        filter((. in one), one),
+        enumerate(one),
+        starmap(max, one),
+        reversed(one),
+        scan((+), one),
+        cycle(one),
+        flatten(one),
+        groupsof(2, one),
+        windowsof(2, one),
+        cartesian_product(one, two),
+        multi_enumerate(one),
+        iterate((. + one), one),
+        takewhile((. in one), one),
+        dropwhile((. in one), one),
+        MatchError("pattern", one),
+    ]
+    held_by_both = ([1], [2], {1, 2}, {"k": [1]})
+    num_equal_hashables = 0
+    for hashable_1, hashable_2, hashable_3 in zip(
+        make_always_hashable(*held_by_both),
+        make_always_hashable(*held_by_both),
+        make_always_hashable([1], [2], {1, 2}, {"k": [1]}),
+        strict=True,
+    ):
+        assert hash(hashable_1) == hash(hashable_1), hashable_1
+        assert hashable_1 == hashable_1 and not (hashable_1 != hashable_1), hashable_1
+        assert hashable_1 in {hashable_1} and {hashable_1: 1}[hashable_1] == 1, hashable_1
+        assert hashable_1 != hashable_3 and not (hashable_1 == hashable_3), hashable_1
+        assert hashable_3 not in {hashable_1} and len({hashable_1, hashable_3}) == 2, hashable_1
+        # (the ones that are just Python's own operator.itemgetter/methodcaller/attrgetter objects, or compositions of them, only ever equal themselves)
+        if hashable_1 == hashable_2:
+            num_equal_hashables += 1
+            assert hash(hashable_1) == hash(hashable_2), hashable_1
+            assert hashable_2 in {hashable_1} and {hashable_1: 1}[hashable_2] == 1, hashable_1
+    assert num_equal_hashables >= 54, num_equal_hashables
+    some_list = [1, 2]
+    assert (. in some_list) == (. in some_list) != (. in [1, 2])
+    assert (.x = some_list) == (.x = some_list) != (.x = [1, 2])
+    assert const(some_list) == const(some_list) != const([1, 2])
+    assert map(ident, some_list) == map(ident, some_list) != map(ident, [1, 2])
+    assert zip(some_list, some_list) == zip(some_list, some_list) != zip(some_list, [1, 2])
+    assert len({(. + some_list) ..> (.x = some_list), (. + some_list) ..> (.x = some_list), (. + some_list) ..> (.x = [1, 2])}) == 2
+    assert len({map(ident, some_list), map(ident, some_list), map(ident, [1, 2])}) == 2
+    # (anything that can be hashed is compared with ==)
+    assert (. in (1, 2)) == (. in (1, 2)) != (. in (1, 3))
+    assert (.x = (1,)) == (.x = (1,)) != (.x = (2,))
+    assert const(frozenset((1,))) == const(frozenset((1,))) != const({1})
+    assert map(ident, (1, 2)) == map(ident, (1, 2)) != map(ident, (1, 3))
+    assert zip(range(2), "ab") == zip(range(2), "ab") != zip(range(2), "ab", strict=True)
+    assert max$(?, 1, key=ident) == max$(?, 1, key=ident) != max$(?, 1, default=ident)
+    assert max$(?, 1, key=ident, default=0) == max$(?, 1, default=0, key=ident) != max$(?, 1, key=ident, default=1)
+    assert lift(dict)(a=ident, b=const(1)) == lift(dict)(b=const(1), a=ident) != lift(dict)(a=const(1), b=ident)
+    # (which includes partials and left sections)
+    assert ident$(1) == ident$(1) != ident$(2) != ident$(1, side_effect=ident) and hash(ident$(1)) == hash(ident$(1))
+    assert ident$(1) != const$(1) and not (ident$(1) != ident$(1))
+    assert args_and_kwargs$(a=1, b=2) == args_and_kwargs$(b=2, a=1) != args_and_kwargs$(a=1) != args_and_kwargs$(b=1)
+    assert hash(args_and_kwargs$(a=1, b=2)) == hash(args_and_kwargs$(b=2, a=1))
+    assert args_and_kwargs$("a", 1) != args_and_kwargs$(a=1) != args_and_kwargs$(1, a=1)
+    assert (1 + .) == (1 + .) != (2 + .) != (1 - .) and (1 + .) != (. + 1) and hash((1 + .)) == hash((1 + .))
+    assert (.$[0]) == (.$[0]) != (.$[1]) and (.$[1:]) == (.$[1:]) and hash(.$[1:]) == hash(.$[1:])
+    assert (1 |> .) == (1 |> .) != (2 |> .) and (1 `max` .) == max$(1)
+    assert ident$(some_list) == ident$(some_list) != ident$([1, 2]) and ident$((1, 2)) == ident$((1, 2))
+    assert ident$(ident$(1)) == ident$(ident$(1)) != ident$(ident$(2)) and hash(ident$(ident$(1))) == hash(ident$(ident$(1)))
+    assert (ident$(1) ..> ident) == (ident$(1) ..> ident) != (ident$(2) ..> ident)
+    assert len({ident$(1), ident$(1), (1 + .), (1 + .), (.$[0]), (.$[0])}) == 3
+    assert pickle_round_trip(ident$(1, side_effect=ident)) == ident$(1, side_effect=ident)
+    import functools
+    assert functools.partial(ident, 1) != functools.partial(ident, 1) != ident$(1) != functools.partial(ident, 1)
+    partial_calls: list[int] = []
+    @memoize()
+    def call_on_2(func):
+        partial_calls.append(2)
+        return func(2)
+    assert call_on_2((1 + .)) == 3 == call_on_2((1 + .)) and call_on_2(max$(1)) == 2 == call_on_2(max$(1))
+    assert partial_calls == [2, 2]
+    # (and tuples and slices can't change, so it's what's in them that counts)
+    assert (. + (1, some_list)) == (. + (1, some_list)) != (. + (1, [1, 2]))
+    assert hash((. + (1, some_list))) == hash((. + (1, some_list)))
+    a_from_1, also_a_from_1, a_from_2 = .a[1:], .a[1:], .a[2:]
+    assert a_from_1 == also_a_from_1 != a_from_2 and hash(a_from_1) == hash(also_a_from_1)
+    a_b_slices, also_a_b_slices, other_a_b_slices = .a.b[1:2, ::3], .a.b[1:2, ::3], .a.b[1:2, ::4]
+    assert a_b_slices == also_a_b_slices != other_a_b_slices and hash(a_b_slices) == hash(also_a_b_slices)
+    a_some_list, also_a_some_list, a_other_list = .a[1:, some_list], .a[1:, some_list], .a[1:, [1, 2]]
+    assert a_some_list == also_a_some_list != a_other_list and hash(a_some_list) == hash(also_a_some_list)
+    assert (.[1:] = 0) == (.[1:] = 0) != (.[2:] = 0) and hash((.[1:] = 0)) == hash((.[1:] = 0))
+    assert (.a.b[0] = 1) != (.a["b"][0] = 1) != (.a.b = 1) != (.["a"].b = 1)
+    assert const(slice(1, some_list)) == const(slice(1, some_list)) != const(slice(1, [1, 2]))
+    for always_hashable in (.[1:], .$[1:], .a[1:], const(bytearray(b"a")), const(slice(1, 2))):
+        assert hash(always_hashable) == hash(always_hashable) and always_hashable in {always_hashable}, always_hashable
+    # (so their hashes don't change when something they hold does)
+    seen_so_far: list[int] = []
+    not_seen = (. not in seen_so_far)
+    set_seen = (.seen = seen_so_far)
+    not_seen_hash, set_seen_hash, holding_seen = hash(not_seen), hash(set_seen), {not_seen, set_seen}
+    seen_so_far.append(1)
+    assert hash(not_seen) == not_seen_hash and hash(set_seen) == set_seen_hash
+    assert not_seen in holding_seen and set_seen in holding_seen
+    assert not not_seen(1) and not_seen(2)
+    # (while everything that can be hashed still counts)
+    assert hash((. + 1)) != hash((. + 2))
+    assert hash((.x = 1)) != hash((.x = 2))
+    assert hash(.a[1:]) != hash(.a[2:])
+    assert hash((.[1:] = 0)) != hash((.[2:] = 0))
+    assert hash(max$(?, 1, key=[1])) != hash(max$(?, 2, key=[1]))
+    @memoize()
+    def call_on_1(func) = func(1)
+    assert call_on_1((. in [1, 2])) is True and call_on_1(const([1]) ..> (. + [2])) == [1, 2]
+    # (and comparing them never raises either: if what they hold can't be compared, they're just not equal)
+    class CantCompare:
+        def __eq__(self, other):
+            raise ValueError("ambiguous")
+    cant_1, cant_2 = CantCompare(), CantCompare()
+    cants = (cant_1,)
+    assert (. + cant_1) == (. + cant_1) != (. + cant_2)
+    assert (.x = cant_1) == (.x = cant_1) != (.x = cant_2)
+    assert const(cant_1) == const(cant_1) != const(cant_2)
+    assert ident$(?, cant_1) ..> const(cant_1) != ident$(?, cant_2) ..> const(cant_1)
+    assert zip(cants, (1,)) == zip(cants, (1,)) != zip((cant_2,), (1,))
+    assert zip((cant_1,), (1,)) == zip((cant_1,), (1,))
+    assert len({(. + cant_1), (. + cant_2), (. + cant_1)}) == 2
+    assert {(.x = cant_1): 1, (.x = cant_2): 2}[(.x = cant_2)] == 2
+    assert call_on_1(const(cant_1)) is cant_1 and call_on_1(const(cant_2)) is cant_2
+    # (compositions starting with a class can be compared and pickled)
+    assert (range ..> tuple) == (range ..> tuple)
+    assert pickle.loads(pickle.dumps(range ..> tuple))(2) == (0, 1)
+    # (Expected errors can be pickled and copied, and their reprs can be evaluated)
+    exp_err = Expected(error=ValueError("bad"))
+    assert pickle.loads(pickle.dumps(exp_err)).error.args == ("bad",)
+    assert copy_module.copy(exp_err).error is exp_err.error
+    assert copy_module.deepcopy(exp_err).result is None
+    assert repr(exp_err) == "Expected(error=" + repr(exp_err.error) + ")"
+    assert repr(Expected(1)) == "Expected(result=1, error=None)"
+    assert eval(repr(Expected(1))) == Expected(1)
+    # (iterator slicing a reiterable gives a reiterable)
+    xs = filter(bool, range(6))
+    xs_slice = xs$[1:3]
+    assert list(xs_slice) == [2, 3] == list(xs_slice)
+    xs_slice = xs$[-2:]
+    assert list(xs_slice) == [4, 5] == list(xs_slice)
+    xs_slice = xs$[1:-1]
+    assert list(xs_slice) == [2, 3, 4] == list(xs_slice)
+    assert xs_slice$[1:] |> list == [3, 4] == xs_slice$[1:] |> list
+    assert xs_slice$[1] == 3 and xs_slice$[-1] == 4
+    assert 3 in xs_slice and 1 not in xs_slice
+    assert repr(xs$[2:]) == repr(xs) + "$[2:]"
+    assert pickle.loads(pickle.dumps(xs$[1:-1])) |> list == [2, 3, 4]
+    set_slice = {1, 2, 3}$[1:]
+    assert len(set_slice) == 2 == len(list(set_slice))  # type: ignore
+    lazy_slice = (| 1, 2, 3 |)$[1:]
+    assert list(lazy_slice) == [2, 3] == list(lazy_slice)
+    assert reiterable(lazy_slice) is lazy_slice and tee(lazy_slice)[1] is lazy_slice
+    me_slice = multi_enumerate([[1, 2]])$[1:]
+    assert list(me_slice) == [((0, 1), 2)] == list(me_slice)
+    windows_slice = windowsof(2, filter(bool, range(5)))$[1:]
+    assert list(windows_slice) == [(2, 3), (3, 4)] == list(windows_slice)
+    reit_slice = reiterable(windowsof(2, iter([1, 2, 3, 4]))$[1:])
+    assert list(reit_slice) == [(2, 3), (3, 4)] == list(reit_slice)
+    from collections import deque
+    assert deque([1, 2, 3])$[1:] |> list == [2, 3]
+    od_rev = reversed(OrderedDict([(1, 2), (3, 4)]))
+    assert list(od_rev) == [3, 1] == list(od_rev)
+    # (next() of a reversed object takes items from a separate iterator, as in Python's reversed)
+    assert next(od_rev) == 3 and next(od_rev) == 1 and list(od_rev) == [3, 1]
+    assert_raises(-> next(od_rev), StopIteration)
+    assert next(reversed([1, 2])) == 2
+    if sys.version_info >= (3, 8):  # (dicts can only be reversed on Python 3.8+)
+        assert next(reversed({"a": 1, "b": 2})) == "b"
+        # (reversed dict views can be pickled, as in Python, even though dict views can't)
+        rev_vals = reversed({"a": 1, "b": 2, "c": 3}.values())
+        assert pickle_round_trip(rev_vals) |> list == [3, 2, 1]
+        assert next(rev_vals) == 3
+        unpickled_rev_vals = pickle_round_trip(rev_vals)
+        assert next(unpickled_rev_vals) == 2 and list(unpickled_rev_vals) == [3, 2, 1] == list(rev_vals)
+    # (pickling a reversed object keeps where next() is up to, as in Python's reversed, but equality doesn't depend on it)
+    rev_source = [1, 2, 3]
+    rev_list = reversed(rev_source)
+    assert next(rev_list) == 3
+    unpickled_rev_list = pickle_round_trip(rev_list)
+    if sys.version_info >= (3,):
+        assert next(unpickled_rev_list) == 2 and list(unpickled_rev_list) == [3, 2, 1]
+    else:  # (CPython 2's own reverse iterators can't be pickled, so there the unpickled reversed starts over)
+        assert next(unpickled_rev_list) in (2, 3) and list(unpickled_rev_list) == [3, 2, 1]
+    assert rev_list == reversed(rev_source) != reversed([1, 2, 3])
+    assert_raises(-> (x for x in [1, 2])$[-5], IndexError)
+    assert reversed([1, 2, 3])$[:0] |> list == []
+    assert reversed([1, 2, 3])$[:0:-1] |> list == [1, 2]
+    # ((::) gives a reiterable chain, just like a :: b)
+    chained = (::)([1], (2, 3))
+    assert list(chained) == [1, 2, 3] == list(chained)
+    assert 2 in chained and 4 not in chained
+    assert [[1], [2]] |*> (::) |> list == [1, 2]
+    # (flatten keeps its repr and stays picklable after being searched)
+    fl = flatten([[1], [2]])
+    assert 2 in fl and fl.count(1) == 1
+    assert repr(fl) == "flatten([[1], [2]], 1)"
+    assert pickle.loads(pickle.dumps(fl)) |> list == [1, 2]
+    # (data types are copied and pickled by their fields, not by calling __new__ again)
+    for data_obj in (StarFields(1, 2, 3), DestructuredFields([1, 2], 3), BumpsOnNew(1)):
+        assert pickle.loads(pickle.dumps(data_obj)) == data_obj
+        assert pickle.loads(pickle.dumps(data_obj, protocol=0)) == data_obj
+        assert copy_module.copy(data_obj) == data_obj == copy_module.deepcopy(data_obj)
+    assert BumpsOnNew(1).x == 2 == copy_module.copy(BumpsOnNew(1)).x
+    assert copy_module.copy(StarFields(1, 2, 3)).ys == (2, 3)
+    assert pickle.loads(pickle.dumps(DestructuredFields([1, 2], 3))).a == 1
+    with_dict = SubclassWithDict(1, 2)
+    with_dict.extra = 5  # type: ignore
+    assert pickle.loads(pickle.dumps(with_dict)).extra == 5 == copy_module.copy(with_dict).extra  # type: ignore
+    assert type(copy_module.deepcopy(with_dict)) is SubclassWithDict
+    assert copy_module.copy(CustomReduce(1)).x == 10
+    assert copy_module.copy(SubclassWithNewargs(1, 2, 3)) == SubclassWithNewargs(1, 2, 3) == pickle.loads(pickle.dumps(SubclassWithNewargs(1, 2, 3)))
+    # (groupsof, windowsof, and cycle don't take anything from their iterables until they're asked for items)
+    taken: list[int] = []
+    def taking_gen():
+        for i in range(10):
+            taken.append(i)
+            yield i
+    windows_iter = iter(windowsof(3, taking_gen()))
+    assert taken == []
+    assert next(windows_iter) == (0, 1, 2) and taken == [0, 1, 2]
+    del taken[:]
+    groups_iter = iter(groupsof(3, taking_gen()))
+    assert taken == []
+    assert next(groups_iter) == (0, 1, 2) and taken == [0, 1, 2]
+    del taken[:]
+    cycle_iter = iter(cycle(reiterable(taking_gen()), 2))
+    assert taken == []
+    assert next(cycle_iter) == 0 and taken == [0]
+    assert list(cycle_iter) == list(range(1, 10)) + list(range(10))
+    for n in range(1, 5):
+        for k in range(9):
+            groups = [tuple(range(k)[i:i + n]) for i in range(0, k, n)]
+            assert groupsof(n, iter(range(k))) |> list == groups
+            assert groupsof(n, iter(range(k)), fillvalue=-1) |> list == [g + (-1,) * (n - len(g)) for g in groups]
+            assert windowsof(n, iter(range(k))) |> list == [tuple(range(k)[i:i + n]) for i in range(k - n + 1)]
+    # (groupsof never compares the items it groups)
+    class EqRaises:
+        def __eq__(self, other) = (raise)(TypeError("EqRaises can't be compared"))
+        __hash__ = object.__hash__
+    eq_raises = EqRaises()
+    assert groupsof(2, [eq_raises] * 3) |> map$(len) |> list == [2, 1]
+    assert scan((+), [1, 2], 0) |> list == [0, 1, 3]
+    assert scan((a, b) => (a, b), [1], None) |> list == [None, (None, 1)]  # type: ignore
+    assert cycle(iter([1, 2]), 2) |> list == [1, 2, 1, 2]
+    # (partials with a missing first argument use any keyword arguments they were given, including after being unpickled)
+    max_or_3 = max$(?, 3, key=abs)
+    assert max_or_3(-5) == -5 == pickle.loads(pickle.dumps(max_or_3))(-5)
+    assert max_or_3(2) == 3 == pickle.loads(pickle.dumps(max_or_3))(2)
+    assert max$(?, 3)(-5, key=abs) == -5
+    # (collectby and mapreduce, with and without map_using, collect the same way)
+    collect_kwargs_options: list[dict[str, Any]] = [{}, {"map_using": map}]
+    for collect_kwargs in collect_kwargs_options:
+        assert collectby((.%3), iter(range(7)), **collect_kwargs) == {0: [0, 3, 6], 1: [1, 4], 2: [2, 5]}
+        assert collectby((.%3), range(7), value_func=(.*2), **collect_kwargs) == {0: [0, 6, 12], 1: [2, 8], 2: [4, 10]}
+        assert collectby((.%3), range(7), reduce_func=(+), **collect_kwargs) == {0: 9, 1: 5, 2: 7}
+        assert collectby((.%3), range(7), value_func=const(1), reduce_func=(+), reduce_func_init=10, **collect_kwargs) == {0: 13, 1: 12, 2: 12}
+        assert mapreduce(x => (x % 3, x), range(7), reduce_func=(+), **collect_kwargs) == {0: 9, 1: 5, 2: 7}
+        collected_in: dict[int, int] = {5: 5}
+        assert collectby((.%3), range(3), collect_in=collected_in, **collect_kwargs) is collected_in == {0: 0, 1: 1, 2: 2, 5: 5}
+        assert_raises(-> collectby((.%3), range(4), collect_in={}, **collect_kwargs), ValueError)
+        assert_raises(-> collectby((.%3), range(4), reduce_func_init=0, **collect_kwargs), TypeError)
+        assert_raises(-> collectby((.%3), range(4), unknown_kwarg=0, **collect_kwargs), TypeError)  # type: ignore
+    assert type(collectby((.%3), range(7))) is collections.defaultdict
+    assert type(collectby((.%3), range(7), reduce_func=(+))) is dict
+    # (fmap keeps defaultdicts' default_factory, and maps over Counters' items rather than counting the mapped items)
+    mapped_defaultdict = collectby((.%3), range(7)) |> fmap$(def ((k, v)) => (k, len(v)))
+    assert mapped_defaultdict == {0: 3, 1: 2, 2: 2}
+    assert type(mapped_defaultdict) is collections.defaultdict and mapped_defaultdict.default_factory is list
+    assert collections.Counter("aab") |> fmap$(def ((k, v)) => (k.upper(), v * 2)) == collections.Counter({"A": 4, "B": 2})
+    assert type(collections.Counter("aab") |> fmap$(def ((k, v)) => (k, v))) is collections.Counter
+    assert multiset([1, 1, 2]) |> fmap$(.*2) == multiset([2, 2, 4])
+    # (lifted functions, with and without keyword arguments)
+    assert lift((+))(ident, (.*2))(3) == 9
+    assert lift((x, y=0) => (x, y))((.+1), y=(.*2))(3) == (4, 6)
+    assert lift_apart((+))(ident, (.*2))(3, 4) == 11
+    assert lift_apart((x, y=0) => (x, y))(ident, y=(.*2))(3, y=4) == (3, 8)
+    assert_raises(-> lift_apart((+))(ident, (.*2))(3), ValueError)  # type: ignore
+    assert_raises(-> lift_apart((+))(ident, (.*2))(3, 4, 5), ValueError)  # type: ignore
+    side_effects: list[int] = []
+    assert ident(2, side_effect=side_effects.append) == 2 and side_effects == [2]
+    assert_raises(-> ident(1, unknown_kwarg=2), TypeError)  # type: ignore
+    # (lengths of maps and zips, which list uses)
+    assert len(map(abs, [1, 2, 3])) == 3 == len(map((+), [1, 2, 3], range(10)))
+    assert len(map((+), [1, 2, 3], (1, 2))) == 2 == len(zip([1, 2], "abc"))
+    assert len(zip()) == 0
+    assert len(zip_longest([1, 2], "abc")) == 3
+    assert_raises(-> len(map(abs, iter([1]))), TypeError)
+    assert_raises(-> len(map((+), [1], iter([1]))), TypeError)
+    assert_raises(-> len(zip([1], iter([1]))), TypeError)
+    assert map(abs, iter([-1, -2])) |> list == [1, 2]
+    assert zip(iter([1]), [2]) |> list == [(1, 2)]
+    # (indexing and slicing enumerate gives the same positions as enumerating the indexed or sliced items would)
+    for enum_slice in (slice(None, None, -1), slice(None, None, 2), slice(1, None, 2), slice(-10, None), slice(-2, None), slice(None, -2), slice(10, None), slice(3, 0, -2)):
+        expected_enum = list(enumerate(range(5), 10))[enum_slice]
+        assert enumerate(range(5), 10)$[enum_slice] |> list == expected_enum
+        assert enumerate(iter(range(5)), 10)$[enum_slice] |> list == expected_enum
+    assert enumerate(range(5))$[-1] == (4, 4) == enumerate(iter(range(5)))$[-1]
+    assert enumerate(range(5))$[-5] == (0, 0) == enumerate(iter(range(5)))$[-5]
+    assert_raises(-> enumerate(range(5))$[-6], IndexError)
+    assert_raises(-> enumerate(iter(range(5)))$[-6], IndexError)
+    assert enumerate(count())$[10::-4] |> list == [(10, 10), (6, 6), (2, 2)]
+    assert enumerate(count(), 5)$[2:5] |> list == [(7, 2), (8, 3), (9, 4)]
+    assert_raises(-> enumerate(count())$[-1], IndexError)
+    # (count slices with negative steps count down through index 0, and need a start)
+    assert count()$[10::-1] |> list == list(range(10, -1, -1))
+    assert count(5, 2)$[3::-2] |> list == [11, 7]
+    assert count(1.5)$[2::-1] |> list == [3.5, 2.5, 1.5]
+    assert count(3, 0)$[::-1]$[:2] |> list == [3, 3]
+    assert_raises(-> count()$[::-1], IndexError)
+    assert_raises(-> count()$[:5:-1], IndexError)
+    assert_raises(-> count()$[::0], ValueError)
+    # (fmap keeps deques' maxlen)
+    mapped_deque = collections.deque([1, 2, 3], maxlen=5) |> fmap$(.+1)
+    assert type(mapped_deque) is collections.deque and mapped_deque == collections.deque([2, 3, 4]) and mapped_deque.maxlen == 5
+    # (zip, zip_longest, and map indexing, slicing, and reversing agree with doing the same to a list, including for unsized iterables of different lengths)
+    zl_slices = [slice(x, y, z) for x in (None, -5, -1, 1) for y in (None, -5, -1, 2) for z in (None, 2, -1, -2)]
+    # (slicing a range agrees with slicing a list, including on Python 2, where range is Coconut's own)
+    for r_args in [(1,), (10,), (2, 9), (9, 2, -1), (1, 10, 3), (10, 1, -3)]:
+        for r_slice in zl_slices:
+            assert range(*r_args)[r_slice] |> list == (range(*r_args) |> list)[r_slice], (r_args, r_slice)
+    for zipper in (zip, zip_longest, map$((,))):
+        for zl_a, zl_b in [(range(3), range(1)), (range(1), range(4))]:
+            zl_expected = zipper(zl_a, zl_b) |> list
+            for zl_mk in (ident, iter, reiterable..iter):
+                for zl_slice in zl_slices:
+                    assert zipper(zl_mk(zl_a), zl_mk(zl_b))$[zl_slice] |> list == zl_expected[zl_slice], (zipper, zl_mk, zl_slice)
+                for zl_i in range(-6, 6):
+                    if -len(zl_expected) <= zl_i < len(zl_expected):
+                        assert zipper(zl_mk(zl_a), zl_mk(zl_b))$[zl_i] == zl_expected[zl_i], (zipper, zl_mk, zl_i)
+                    else:
+                        assert_raises(-> zipper(zl_mk(zl_a), zl_mk(zl_b))$[zl_i], IndexError)
+                if zl_mk is not iter:
+                    assert reversed(zipper(zl_mk(zl_a), zl_mk(zl_b))) |> list == zl_expected[::-1], (zipper, zl_mk)
+    # (wrapping a lazy slice from the end of iterators in another built-in doesn't use up the iterators before they're iterated over)
+    assert starmap((+), zip(iter([1, 2, 3]), iter([4, 5, 6]))$[-2:]) |> list == [7, 9]
+    assert map(abs, zip(iter([1, 2, 3]), iter([4, 5, 6]))$[-2:] |> map$(.[0])) |> list == [2, 3]
+    assert map((+), iter([1, 2, 3]), iter([10]))$[-1:] |> list == [11]
+    # (indexing a cycle from before its start or indexing an empty cycle raises IndexError)
+    assert cycle(range(4), 2)$[-8] == 0
+    assert_raises(-> cycle(range(4), 2)$[-9], IndexError)
+    assert_raises(-> cycle(range(4), 2)$[8], IndexError)
+    assert_raises(-> cycle([], 2)$[0], IndexError)
+    assert_raises(-> cycle([])$[0], IndexError)
+    assert cycle([])$[:3] |> list == []
+    # (built-ins that don't know their length say so like len() does)
+    for no_len_obj in (map(abs, iter([1])), zip(iter([1])), zip_longest(iter([1])), enumerate(iter([1])), scan((+), iter([1])), cycle([1])):
+        assert_raises(-> len(no_len_obj), TypeError, err_has=f"object of type {type(no_len_obj).__name__!r} has no len()")
+    assert map(abs, iter([-1, -2])) |> list == [1, 2]
+
+    # the MatchErrors that addpattern functions' patterns raise skip MatchError.__init__ but still work like MatchErrors
+    match def fme_f(0) = "zero"
+    addpattern def fme_f(int(x)) = "int"
+    assert fme_f(0) == "zero" and fme_f(3) == "int"
+    # (a float, since Python 2 shows the repr of a string with a u prefix)
+    assert_raises(-> fme_f(1.5), MatchError, err_has="pattern-matching failed for 'addpattern def fme_f(int(x)) = \"int\"' in (1.5,)")
+    FME: type[MatchError] = getattr(fme_f, "FunctionMatchError")
+    fme = FME("def fme_f(0)", (5,))
+    assert isinstance(fme, MatchError)
+    assert fme.pattern == "def fme_f(0)" and fme.value == (5,)
+    assert str(fme) == "pattern-matching failed for 'def fme_f(0)' in (5,)" == fme.message
+    assert "pattern-matching failed" in repr(fme)
+    assert FME("p", (1,)) == FME("p", (1,)) and hash(FME("p", (1,))) == hash(FME("p", (1,)))
+    fme.pattern = "q"
+    assert fme.pattern == "q"
+    assert_raises(-> getattr(FME("p", (1,)), "not_an_attr"), AttributeError, err_has="not_an_attr")
+    match def fme_g(x if fme_f(x) == "int") = "g int"
+    addpattern def fme_g(x) = "g other"
+    assert fme_g(3) == "g int" and fme_g(0) == "g other"
+    assert_raises(-> fme_g("a"), MatchError, err_has="fme_f(int(x))")  # the guard's own MatchError isn't mistaken for the pattern not matching
+
+    # generators can return values on every target (on targets below 3.3, Python 3.7+ needs a wrapper because of PEP 479)
+    def returning_gen(n):
+        total = 0
+        while total < n:
+            sent = yield total
+            total += 1 if sent is None else sent
+        return total * 10
+    def delegating_gen(n):
+        returned = yield from returning_gen(n)
+        yield ("returned", returned)
+    assert list(delegating_gen(3)) == [0, 1, 2, ("returned", 30)]
+    rgen = returning_gen(5)
+    assert next(rgen) == 0 and rgen.send(2) == 2 and rgen.send(2) == 4
+    try:
+        rgen.send(2)
+    except StopIteration as stop:
+        assert stop.args == (60,)
+    else:
+        assert False
+    rgen = returning_gen(5)
+    next(rgen)
+    assert_raises(-> rgen.throw(ValueError("boom")), ValueError, err_has="boom")
+    def leaking_gen():
+        yield 1
+        next(iter(()))
+        return 2
+    if sys.version_info >= (3, 7):
+        assert_raises(-> list(leaking_gen()), RuntimeError)  # a StopIteration that's not a return is still an error (PEP 479)
+    class ReturningGens:
+        def meth(self, n):
+            yield n
+            return n + 1
+        @staticmethod
+        def smeth(n):
+            yield n
+            return n + 2
+    def delegating_to_methods():
+        a = yield from ReturningGens().meth(1)
+        b = yield from ReturningGens.smeth(1)
+        yield (a, b)
+    assert list(delegating_to_methods()) == [1, 1, (2, 3)]
+
+    # comparisons with an equals sign in them in parameter defaults
+    eq_a, eq_b = 1, 2
+    def eq_default(x=eq_a == eq_b, y=eq_a != eq_b, z: bool = eq_a <= eq_b, w=eq_a >= eq_b) = (x, y, z, w)
+    assert eq_default() == (False, True, True, False)
+    assert eq_default(w=eq_a==eq_a) == (False, True, True, True)
+    def eq_default_tre(n, acc=eq_a == eq_b):
+        if n == 0:
+            return acc
+        return eq_default_tre(n - 1, not acc)
+    assert eq_default_tre(10001) is True
+    match def eq_default_match(x, y=eq_a == eq_b) = (x, y)
+    assert eq_default_match(1) == (1, False)
+    # match def defaults that start with a constant, and that have statement lambdas in them
+    match def const_start_default(x=1 + 2, y=None or 3, z=1 if eq_a == eq_b else 4, w=1) = (x, y, z, w)
+    assert const_start_default() == (3, 3, 4, 1)
+    match def guarded_default(x, y=1 if x) = y
+    assert guarded_default(1) == 1
+    assert_raises(-> guarded_default(0), MatchError)
+    case def const_start_case_default:
+        case(x=1 + 2) = x
+    assert const_start_case_default() == 3
+    match def stmt_lambda_default(f=(def (x) => x == 1)) = f
+    assert stmt_lambda_default()(1) is True
+    case def stmt_lambda_case_default:
+        case(f=(def (x) => x == 2)) = f
+    assert stmt_lambda_case_default()(2) is True
+    # match def defaults that use the variables of an enclosing function
+    closure_var = 10
+    match def closure_default(x, y=closure_var + x, z=[i * closure_var for i in range(2)]) = (y, z)
+    assert closure_default(1) == (11, [0, 10])
+    match def late_closure_default(x=late_closure_var) = x
+    late_closure_var = 7
+    assert late_closure_default() == 7
+
+    # class patterns for subclasses of built-in types that match themselves, as in Python
+    class SubInt(int)
+    class SubDict(dict)
+    match SubInt(3):
+        case int(x):
+            assert x == 3 and type(x) is SubInt
+        case _:
+            assert False
+    match SubInt(4):
+        case SubInt(x):
+            assert x == 4
+        case _:
+            assert False
+    match SubDict(a=1):
+        case SubDict(sub_d):
+            assert sub_d == {"a": 1}
+        case _:
+            assert False
+    match multiset("aab"):
+        case dict(ms):
+            assert ms == multiset("aab")
+        case _:
+            assert False
+
+    # repeated names inside class and data patterns
+    assert repeated_name_match([RepFoo(1), RepFoo(1)], "foofoo") == 1
+    assert repeated_name_match([RepFoo(1), RepFoo(2)], "foofoo") == "no"
+    assert repeated_name_match([RepFoo(1), 1], "kw") == 1
+    assert repeated_name_match([RepFoo(1), 2], "kw") == "no"
+    assert repeated_name_match([RepEq(6, 6), RepFoo(6)], "eqfoo") == 6
+    assert repeated_name_match([RepEq(6, 6), RepFoo(7)], "eqfoo") == "no"
+    assert repeated_name_match([RepEq(6, 7), RepFoo(6)], "eqfoo") == "no"
+    assert repeated_name_match([(1, 8), 8], "or_same") == 8
+    assert repeated_name_match([(2, 8), 8], "or_same") == 8
+    assert repeated_name_match([(2, 8), 9], "or_same") == "no"
+    assert repeated_name_match([RepEq(9, 0), [RepFoo(9)]], "deep") == 9
+    assert repeated_name_match([RepEq(9, 0), [RepFoo(10)]], "deep") == "no"
+    assert repeated_name_match([11, RepEq(RepEq(RepFoo(11), 0), 0)], "deeper") == 11
+    assert repeated_name_match([11, RepEq(RepEq(RepFoo(12), 0), 0)], "deeper") == "no"
+    assert repeated_name_func(RepFoo(1), 1) == 1
+    assert_raises(-> repeated_name_func(RepFoo(1), 2), MatchError)
+
+    # nested data patterns and case guards (which type checkers should narrow)
+    assert show_narrow(NarrowNot(NarrowEq(3, 2))) == "1 != 3 - 2"
+    assert show_narrow(NarrowNot(NarrowNot(NarrowEq(1, 2)))) == "not -1 != 1 - 2"
+    assert show_narrow(NarrowEq(1, 2)) == "3 = 1 + 2"
+    assert same_pred_arity(NarrowPred("p", 1), NarrowPred("p", 1, 2)) == 1
+    assert same_pred_arity(NarrowPred("p", 1), NarrowPred("q", 1, 2)) == -1
+    assert same_pred_arity(NarrowPred("p", 1), NarrowEq(1, 2)) == -1
+    assert add_if_int((1, 2)) == 3
+    assert add_if_int(("x", 2)) == 0
+    assert target_arity(NarrowEq(1, 2), NarrowPred("p", 1, 2)) == 2
+    assert target_arity(NarrowEq(1, 2), NarrowEq(1, 2)) == -1
+    assert plus_one_if_int(2) == 3
+    assert plus_one_if_int("x") == 0
+    # (guards are only evaluated once)
+    guard_calls = []
+    def record_guard_call(n):
+        guard_calls.append(n)
+        return True
+    match 5:
+        case n if record_guard_call(n) and n > 0:
+            assert n == 5
+        case _:
+            assert False
+    assert guard_calls == [5]
+    # (a final case that just binds a name (or names) always matches, binding them to the value matched, which is
+    #  evaluated only once, as with any other case)
+    name_case_subjects = []
+    def name_case_subject(x):
+        name_case_subjects.append(x)
+        return x
+    def name_case(x):
+        match name_case_subject(x):
+            case 0:
+                return "zero"
+            case [a, b]:
+                return a + b
+            case other:
+                return ("other", other)
+    assert name_case(0) == "zero"
+    assert name_case([1, 2]) == 3
+    assert name_case("s") == ("other", "s")
+    assert name_case_subjects == [0, [1, 2], "s"]
+    def name_case_expr(x) = match name_case_subject(x):
+        case 0 = "zero"
+        case (other) =
+            doubled = other * 2
+            doubled, other
+    def name_case_assign(x):
+        y = match name_case_subject(x):
+            case 0 = "zero"
+            case _ as other = other + 1
+        return y
+    def name_case_co(x):
+        out = None
+        case name_case_subject(x):  # NOQA
+            match 0:
+                out = "zero"
+            match other:
+                out = other
+        return out
+    assert name_case_expr(0) == "zero" == name_case_assign(0) == name_case_co(0)
+    assert name_case_expr(3) == (6, 3)
+    assert name_case_assign(3) == 4
+    assert name_case_co(3) == 3
+    assert name_case_subjects == [0, [1, 2], "s", 0, 0, 0, 3, 3, 3]
+    def name_case_as(x) = match x:
+        case 0 = "zero"
+        case (a as b) as c = (a, b, c)
+    assert name_case_as(0) == "zero"
+    assert name_case_as(1) == (1, 1, 1)
+    def name_case_twice(x):
+        match x:
+            case 0:
+                return "zero"
+            case a as a:
+                return a
+        return "no match"
+    assert name_case_twice(1) == 1
+    assert name_case_twice(float("nan")) == "no match"
+    def name_case_builtin(x):
+        match x:
+            case 0:
+                return "zero"
+            case \list:
+                return list
+    assert name_case_builtin(0) == "zero"
+    assert name_case_builtin(1) == 1
+    def name_case_rebind(x):
+        match x:
+            case 0:
+                pass
+            case x:
+                x += 1
+        return x
+    assert name_case_rebind(0) == 0
+    assert name_case_rebind(1) == 2
+    def name_case_loop(xs):
+        out = []
+        for x in xs:
+            match x:
+                case None:
+                    continue
+                case "stop":
+                    break
+                case other:
+                    out.append(other)
+        return out
+    assert name_case_loop([1, None, 2, "stop", 3]) == [1, 2]
+    def name_case_count(n, acc=0) = match n:
+        case 0 = acc
+        case other = name_case_count(other - 1, acc + 1)
+    assert name_case_count(10) == 10
+    class NameCaseClass:
+        v = 3
+        match v:
+            case 0:
+                w = -1
+            case other:
+                w = other + 1
+    assert NameCaseClass.w == 4 and NameCaseClass.other == 3
+    # (an annotation without a value doesn't assign anything, as in Python, on every target)
+    assert "x" in BareAnnotated.__annotations__
+    assert not hasattr(BareAnnotated, "x")
+    assert not hasattr(BareAnnotated(), "y")
+    assert bare_annotated_local_is_unbound()
+    # (left operator sections of pipes, function composition, and partial application)
+    assert (3 |> .)((.+1)) == 4 == ((.+1) <| .)(3)
+    assert ((1, 2) |*> .)((+)) == 3 == ((+) <*| .)((1, 2))
+    assert ({"a": 1} |**> .)(dict) == {"a": 1} == (dict <**| .)({"a": 1})
+    assert (None |?> .)((.+1)) is None is ((.+1) <?| .)(None)
+    assert (3 |?> .)((.+1)) == 4 == ((.+1) <?| .)(3)
+    assert (None |?*> .)((+)) is None is ((+) <*?| .)(None)
+    assert ((1, 2) |?*> .)((+)) == 3 == ((+) <*?| .)((1, 2))
+    assert (None |?**> .)(dict) is None is (dict <**?| .)(None)
+    assert ({"a": 1} |?**> .)(dict) == {"a": 1} == (dict <**?| .)({"a": 1})
+    assert (3 |> (.+1) |> .)((.*2)) == 8 == (pow$ <| 2 <| .)(3)
+    assert (
+        3
+        |> (.+1)
+        |> .
+    )((.*2)) == 8
+    assert ((.+1) ..> .)((.*2))(3) == 8 == ((.*2) <.. .)((.+1))(3) == ((.*2) .. .)((.+1))(3)
+    assert ((x => (x, x)) ..*> .)((+))(3) == 6 == ((+) <*.. .)(x => (x, x))(3)
+    assert ((x => {"a": x}) ..**> .)(dict)(3) == {"a": 3} == (dict <**.. .)(x => {"a": x})(3)
+    assert ((x => None) ..?> .)((.+1))(3) is None is ((.+1) <?.. .)(x => None)(3)
+    assert ((.+1) ..?> .)((.*2))(3) == 8
+    assert ((x => None) ..?*> .)((+))(3) is None is ((x => None) ..?**> .)(dict)(3)
+    assert ((.+1) ..> (.*2) ..> .)(str)(3) == "8" == (str <.. (.*2) <.. .)((.+1))(3)
+    assert ((+) $ .)(1)(2) == 3 == (pow $ .)(1)(3) + 2
+    assert [(.+1), (.*2)] |> map$(3 |> .) |> list == [4, 6]
+    assert (.+1) |> (3 |> .) == 4 == ident(3 |> .)((.+1))
+    assert (.*2) |> ((.+1) ..> .) |> call$(?, 3) == 8 == ident((.+1) ..> .)((.*2))(3)
+    assert 3 |> (.+1) |> (.*2) == 8 == ((.+1) ..> (.*2))(3) == (3 |> (.+1)) * 2
+
+    # statement lambdas capture the values that the variables of all the lambdas and comprehensions
+    #  around them have where they're defined
+    assert [x for x in (def (y) => y)([1, 2])] == [1, 2]
+    assert {k: v for k, v in (def => [(1, 2)])()} == {1: 2}
+    assert list(x for x in (def (y) => y)([1, 2])) == [1, 2]
+    assert [(x, y, z) for x in [1] for y in (def (a) => [a])(x) for z in [3]] == [(1, 1, 3)]
+    assert [x for x in [1, 2] if (def => x > 1)() for y in [0]] == [2]
+    assert ((x, y=(def => 5)()) => x + y)(1) == 6
+    assert [[(def => x)() for y in [1]] for x in [1, 2]] == [[1], [2]]
+    assert [[(def => (x, y))() for y in [1]] for x in [1, 2]] == [[(1, 1)], [(2, 1)]]
+    assert [f() for f in [(def => x) for x in [1, 2]]] == [1, 2]
+    assert [f() for f in (def => y for y in range(3))] == [0, 1, 2]
+    assert sorted(f() for f in {def => y for y in range(3)}) == [0, 1, 2]
+    assert {k: f() for k, f in {y: (def => y) for y in range(3)}.items()} == {0: 0, 1: 1, 2: 2}
+    assert [f() for f in [def => (x, y) for x in range(2) for y in range(2)]] == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    assert [g() for g in [h for x in range(2) for h in [def => (x, y) for y in range(2)]]] == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    assert [f() for f in (x => [def => (x, y) for y in range(2)])(5)] == [(5, 0), (5, 1)]
+    assert (x => y => (def => (x, y))())(1)(2) == (1, 2)
+    assert (x => [(def => x + y)() for y in (def => [x])()])(1) == [2]
+    assert [[z for z in (def => [x])()] for x in [1, 2]] == [[1], [2]]
+    assert [w for x in [1, 2] for w in [z for z in (def => [x])()]] == [1, 2]
+    assert [f(10) for f in [def (z) => z + y for y in range(2)]] == [10, 11]
+    assert [f() for f in [def => t = y * 2; t + 1 for y in range(3)]] == [1, 3, 5]
+    assert [f((1, 2)) for f in [def ((a, b)) => a + b + y for y in range(2)]] == [3, 4]
+    assert [f() for f in [def => a + b for (a, [b]) in [(1, [2]), (3, [4])]]] == [3, 7]
+    assert [[x matches (==y) for y in [1, 2]] for x in [1, 2]] == [[True, False], [False, True]]
+    # (the first iterable of a comprehension is evaluated outside of it)
+    stmt_lambda_var = 7
+    assert [stmt_lambda_var for stmt_lambda_var in (def => [stmt_lambda_var, stmt_lambda_var + 1])()] == [7, 8]
+    # (names in patterns that aren't variables of the comprehension still refer to what they did before)
+    assert [(def => (Expected, a))() for Expected(a) in [Expected(1)]] == [(Expected, 1)]
+    assert [(def => (int, a))() for int(a) in [1, 2]] == [(int, 1), (int, 2)]
+    # (the variables of later for clauses aren't bound yet)
+    try:
+        [f() for x in [1] for f in [def => later_clause_var] for later_clause_var in [2]]  # NOQA
+    except NameError:
+        pass
+    else:
+        assert False
+    class StmtLambdasInComps:
+        fs = [def => y for y in range(2)]
+        gs = [def => y for y in (def => [5])()]
+        h = x => [def => (x, y) for y in range(2)]
+    assert [f() for f in StmtLambdasInComps.fs] == [0, 1]
+    assert [f() for f in StmtLambdasInComps.gs] == [5]
+    assert [f() for f in StmtLambdasInComps.__dict__["h"](4)] == [(4, 0), (4, 1)]
+
+    # iterator indexing implicit partials in sections, and sections as the argument of an implicit partial method call
+    assert (.$[0] ..> .)(. + 1)(count(5)) == 6 == count(5) |> (.$[0] ..> (. + 1))
+    assert (.$[1:3] ..> .)(list)(count()) == [1, 2] == (.$[1:3] ..> list)(count())
+    assert (.$[] ..> .)(. + 1)(count(5), 2) == 8
+    assert (. <.. .$[0])(. * 2)(count(5)) == 10
+    assert (.$[0])(count(5)) == 5 == (. $ [0])(count(5))
+    assert (. $ 5)(count)()$[0] == 5
+    data SectionArgHolder(x):
+        def apply(self, f) = f(self.x)
+    assert (SectionArgHolder(2) |> .apply(1 + .)) == 3 == (.apply(1 + .))(SectionArgHolder(2))
+    assert (SectionArgHolder(3) |> .apply(2 ** .)) == 8 == (.apply(. ** 3))(SectionArgHolder(2))
+    assert (SectionArgHolder([1, 2]) |> .apply(.[0] = 5)) == [5, 2] == (.apply(.[0] = 5))(SectionArgHolder([1, 2]))
+    assert (SectionArgHolder(len) |> .apply(str ..> .))(123) == 3
+
+    # fmap over a str or bytes says what's wrong when what the function returns can't be put back together into one
+    assert fmap(.upper(), "ab") `typed_eq` "AB"
+    assert fmap((. + 1), b"ab") == b"bc" and isinstance(fmap((. + 1), b"ab"), py_bytes)
+    assert fmap((. + 1), bytearray(b"ab")) `typed_eq` bytearray(b"bc")
+    assert_raises(-> fmap(ord, "ab"), TypeError, err_has="the function has to return strs")
+    assert_raises(-> fmap(str, b"ab"), TypeError, err_has="the function has to return ints")
+    assert_raises(-> fmap(str, bytearray(b"ab")), TypeError, err_has="use map instead of fmap")
+    assert_raises(-> fmap(x => (raise)(TypeError("from the function")), "ab"), TypeError, err_has="from the function")
+    assert_raises(-> fmap((. + 300), b"ab"), ValueError)
+    # (and over a subclass of one, gives back that subclass, made from what it would give for the class it subclasses)
+    class MyStr(str): pass
+    class MyBytes(py_bytes): pass
+    class MyBytearray(bytearray): pass
+    assert fmap(.upper(), MyStr("ab")) `typed_eq` MyStr("AB")
+    assert fmap((. + 1), MyBytes(b"ab")) `typed_eq` MyBytes(b"bc")
+    assert fmap((. + 1), MyBytearray(b"ab")) `typed_eq` MyBytearray(b"bc")
+    assert makedata(MyStr, "a", "b") `typed_eq` MyStr("ab")
+    assert_raises(-> fmap(ord, MyStr("ab")), TypeError, err_has="the function has to return strs")
+    class LowerStr(str):
+        def __new__(cls, s):
+            if s != s.lower():
+                raise ValueError("not lowercase: " + s)
+            return str.__new__(cls, s)
+    assert fmap(.lower(), LowerStr("ab")) `typed_eq` LowerStr("ab")
+    assert_raises(-> fmap(.upper(), LowerStr("ab")), ValueError, err_has="not lowercase: AB")
+    # (and bytes of ints are bytes, not text, on Python 2 too)
+    assert bytes([98, 99]) == b"bc" and isinstance(bytes([98, 99]), py_bytes) and not isinstance(bytes([98, 99]), str)
+    assert bytes(range(3)) == b"\x00\x01\x02" and bytes(bytearray(b"xy")) == b"xy" and len(bytes([200, 255])) == 2
+
+    # pattern-matching methods that take their class first can still be passed arguments named cls by keyword
+    #  (since the parameter their class goes to is called __cls, which Python mangles)
+    data KwCls(cls):
+        case def __new__:
+            case(klass, cls) = makedata(klass, cls)
+        @classmethod
+        match def make(klass, cls) = klass(cls)
+    assert KwCls(cls=5).cls == 5 == KwCls(5).cls
+    assert KwCls.make(cls=6) == KwCls(6)
 
     return True

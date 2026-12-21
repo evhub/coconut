@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import sys
 import os
+import re
 import shutil
 import json
 import traceback
@@ -55,8 +56,12 @@ from coconut.constants import (
     python_module_launch_code_template,
     WINDOWS,
     CPYTHON,
+    PY37,
     non_syntactic_newline,
     setuptools_distribution_names,
+    ai_docs_file,
+    ai_docs_newest_python_marker,
+    newest_py3_ver_str,
 )
 
 
@@ -73,6 +78,13 @@ def univ_open(filename, opentype="r+", encoding=None, **kwargs):
         kwargs["encoding"] = encoding
     # we use io.open from coconut.root here
     return open(filename, opentype, **kwargs)
+
+
+def get_ai_docs():
+    """Get Coconut's guide for AI coding assistants (what coconut --ai-docs prints and the documentation serves as llms.txt),
+    which says which version of Python is the newest whose syntax this version of Coconut supports."""
+    with univ_open(ai_docs_file, "r") as ai_docs:
+        return ai_docs.read().replace(ai_docs_newest_python_marker, newest_py3_ver_str)
 
 
 def checksum(data):
@@ -152,6 +164,37 @@ class override(pickleable_obj):
 
     def __reduce__(self):
         return (self.__class__, (self.func,))
+
+
+compiled_regex_type = type(re.compile(""))
+
+
+class lazy_regex(pickleable_obj):
+    """A regex that's compiled (as by re.compile(pattern, flags)) the first time it's used, for the regexes that are
+    defined when Coconut's compiler is imported, since compiling all of them then would take a good part of the import
+    time, and most of them are only needed for some code (or only for errors). It has the methods and attributes of
+    the compiled regex, but isn't one, so it can't be passed to re's functions."""
+
+    def __init__(self, pattern, flags=0):
+        # (the compiled regex's pattern is the one it was given, so getting it doesn't need to compile anything)
+        self.pattern = pattern
+        self.lazy_regex_flags = flags
+
+    def __reduce__(self):
+        return (self.__class__, (self.pattern, self.lazy_regex_flags))
+
+    def __repr__(self):
+        return "lazy_regex(" + repr(self.pattern) + ", " + repr(self.lazy_regex_flags) + ")"
+
+    def __getattr__(self, attr):
+        # (only called for what isn't set on this yet: each attribute of the compiled regex is set on this the first
+        #  time it's used, with setdefault, so that threads that compile it at the same time all use the same one)
+        if attr.startswith("__") or not hasattr(compiled_regex_type, attr):
+            raise AttributeError("'lazy_regex' object has no attribute '" + attr + "'")
+        compiled = self.__dict__.get("lazy_regex_compiled")
+        if compiled is None:
+            compiled = self.__dict__.setdefault("lazy_regex_compiled", re.compile(self.pattern, self.lazy_regex_flags))
+        return self.__dict__.setdefault(attr, getattr(compiled, attr))
 
 
 def clip(num, min=None, max=None):
@@ -383,6 +426,75 @@ def ensure_dir(dirpath, logger=None):
                 logger.log_exc()
             return False
     return True
+
+
+def compile_cached(source, filename, cache_path, dont_inherit=False):
+    """Compile the given Python source (bytes or text) with the given filename, caching its bytecode at cache_path
+    as Python does for the modules it imports (but checking the cache against the source's hash rather than a file's
+    modification time, since Coconut can rewrite a file within the same second), so that big pieces of code (like
+    Coconut's header) aren't compiled every time they're run. Requires Python 3.7+ (for hash-based .pyc files)."""
+    import marshal
+    import threading
+    import importlib.util
+    from coconut.terminal import logger  # hide to remove circular deps
+    try:
+        source_hash = importlib.util.source_hash(source if isinstance(source, bytes) else source.encode("utf-8"))
+    except Exception:
+        logger.log_exc()
+        cache_path = source_hash = None
+    if cache_path is not None:
+        try:
+            with open(cache_path, "rb") as opened:
+                cached = opened.read()
+        except (IOError, OSError):
+            pass
+        else:
+            # hash-based .pyc files (PEP 552) are the magic number, then flags (with bit 0 set),
+            #  then the source hash, then the marshaled code
+            if (
+                cached[:4] == importlib.util.MAGIC_NUMBER
+                and int.from_bytes(cached[4:8], "little") & 0b1
+                and cached[8:16] == source_hash
+            ):
+                try:
+                    return marshal.loads(cached[16:])
+                except Exception:
+                    logger.log_exc()
+    code = compile(source, filename, "exec", dont_inherit=dont_inherit)
+    if cache_path is not None and not sys.dont_write_bytecode:
+        # (a temporary file unique to this thread, so that concurrent writers can't see each other's partial files)
+        temp_path = cache_path + "." + str(os.getpid()) + "." + str(threading.get_ident()) + ".tmp"
+        try:
+            ensure_dir(os.path.dirname(cache_path))
+            with open(temp_path, "wb") as opened:
+                # flags 0b11 are hash-based (0b1) and checked against the source (0b10)
+                opened.write(importlib.util.MAGIC_NUMBER + (0b11).to_bytes(4, "little") + source_hash + marshal.dumps(code))
+            os.replace(temp_path, cache_path)
+        except Exception:  # (not just OSError, in case the interpreter can't marshal code objects)
+            logger.log_exc()
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+    return code
+
+
+def compile_string_cached(code, cache_name):
+    """Compile the given code as compile(code, "<string>", "exec") (or exec(code)) would in any of Coconut's own modules
+    (which all have the same __future__ imports as this one), but on Python 3.7+ caching its bytecode in Coconut's
+    __pycache__ under cache_name (see compile_cached), for big pieces of code that are run over and over, like the
+    headers the interpreter and coconut.__coconut__ run (which take about as long to compile as everything else that
+    has to happen before the interpreter's first prompt)."""
+    if PY37:
+        import importlib.util
+        try:
+            cache_path = importlib.util.cache_from_source(os.path.join(os.path.dirname(os.path.abspath(__file__)), cache_name))
+        except Exception:
+            from coconut.terminal import logger  # hide to remove circular deps
+            logger.log_exc()
+            cache_path = None
+        return compile_cached(code, "<string>", cache_path)
+    return compile(code, "<string>", "exec")
 
 
 def without_keys(inputdict, rem_keys):

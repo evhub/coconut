@@ -8,7 +8,8 @@
 """
 Authors: Evan Hubinger, Claude
 License: Apache 2.0
-Description: Test that Coconut's header doesn't look up names that user code could rebind.
+Description: Test that Coconut's header doesn't look up names that user code could rebind,
+    that the names it imports are in its type stubs, and that it (and compiled code) is deterministic.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -19,11 +20,24 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 
 from coconut.root import *  # NOQA
 
+import os
+import re
+import sys
+import subprocess
+import types
+import collections
 import unittest
 
+try:
+    from collections import abc
+except ImportError:
+    abc = collections
+
+from coconut.root import _wasm_methodcaller_extras
 from coconut.constants import (
     CPYTHON,
     specific_targets,
+    base_stub_dir,
 )
 from coconut.compiler.header import getheader
 
@@ -70,9 +84,77 @@ def public_global_lookups(code, filename):
     return lookups
 
 
+def read_stub(*path):
+    """Read the stub file at the given path under Coconut's base stub directory."""
+    with open(os.path.join(base_stub_dir, *path)) as stub_file:
+        return stub_file.read()
+
+
+def names_imported_from_coconut(header):
+    """Get the names that header explicitly imports from coconut.__coconut__."""
+    names = set()
+    for imports in re.findall(r"^\s*from coconut\.__coconut__ import ([^*(\n]+)$", header, re.M):
+        names.update(name.strip() for name in imports.split(","))
+    return names
+
+
+# Coconut code with a little of everything, for checking that compiling it always gives the same result
+determinism_sample = """
+import os.path
+from collections import defaultdict, OrderedDict
+data Point(x: int, y: int):
+    def __add__(self, other) = Point(self.x + other.x, self.y + other.y)
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
+    union Polygon:
+        data Rect(w: float, h: float)
+        class Irregular
+    with:
+        def name(self) -> str = type(self).__name__
+def area(s: Shape) -> float = match s:
+    case Circle(r) = 3.14 * r ** 2
+    case Square(side) = side ** 2
+    case Rect(w, h) = w * h
+    case Irregular() = 0.0
+operator <+>
+def (<+>)(a, b) = a + b
+match def fact(0) = 1
+addpattern def fact(int(n) if n > 0) = n * fact(n - 1)
+def total(n, acc=0) = total(n - 1, acc + n) if n else acc
+xs = [1, 2, 3] |> map$(.+1) |> filter$(x => x % 2) |> list
+{"a": a, **rest} = {"a": 1, "b": 2, "c": 3}
+[first] + others = xs
+move = (.x = 1) ..> (.y = 2)
+pairs = {k: v for k, v in zip("abc", count()) if v}
+class Thing:
+    def method(self, *args, **kwargs) = (args, kwargs, defaultdict(list), OrderedDict(), os.path.sep)
+result = value where:
+    value = 1 <+> 2
+"""
+
+# prints a hash of the headers for every target and of determinism_sample compiled for a few targets
+determinism_script = """
+import hashlib
+from coconut.constants import specific_targets
+from coconut.compiler.header import getheader
+from coconut.api import parse, setup
+outputs = []
+for target in ("",) + specific_targets:
+    for strict in (False, True):
+        for which in ("__coconut__", "package:1", "sys", "code", "file"):
+            outputs.append(getheader(which, use_hash=None, target=target, no_tco=False, strict=strict, no_wrap=False))
+for target in ("", "2", "35", "sys"):
+    setup(target=target)
+    outputs.append(parse({sample!r}, "sys"))
+print(hashlib.sha256("\\n".join(outputs).encode("utf-8")).hexdigest())
+""".format(sample=determinism_sample)
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
+
 
 class TestHeader(unittest.TestCase):
 
@@ -93,10 +175,157 @@ class TestHeader(unittest.TestCase):
                         "which break if user code rebinds the name (use _coconut.<name> or a _coconut_ alias instead): {unexpected}"
                     ).format(which=which, target=target, unexpected=unexpected)
 
+    def test_deterministic(self):
+        # Coconut's output has to be the same every time for the same version and options, since packages compiled
+        #  by the same version with the same --target and --strict share one __coconut__.py, and since a file isn't
+        #  recompiled when its __coconut_hash__ hasn't changed; that includes not depending on the order of sets and
+        #  dicts of strings, which changes between processes with hash randomization (set by PYTHONHASHSEED)
+        hashes = set()
+        for seed in ("0", "1", "2"):
+            # (os.environ.copy() rather than dict(os.environ), since on Python 2, Coconut's dict's keys() isn't the list that
+            #  subprocess needs)
+            env = os.environ.copy()
+            env[py_str("PYTHONHASHSEED")] = py_str(seed)
+            output = subprocess.check_output([sys.executable, "-c", determinism_script], env=env)
+            hashes.add(output.decode("utf-8").strip().splitlines()[-1])
+        assert len(hashes) == 1, hashes
+
+    def test_sys_imports_in_stubs(self):
+        # (names only imported as themselves are re-exported by stubs, which is what Pyright checks)
+        reexport_stub = read_stub("coconut", "__coconut__.pyi")
+        reexported = set(re.findall(r"^\s+(\w+) as \1,?\s*$", reexport_stub, re.M))
+        declaring_stub = read_stub("__coconut__", "__init__.pyi")
+        declared = set(re.findall(r"^\s*(?:(?:async\s+)?def|class)\s+(\w+)", declaring_stub, re.M))
+        declared.update(re.findall(r"^\s*(\w+)\s*[:=]", declaring_stub, re.M))
+        declared.update(re.findall(r"^\s*(?:from\s+\S+\s+)?import\s+\S+\s+as\s+(\w+)", declaring_stub, re.M))
+        for target in ("",) + specific_targets:
+            for no_tco in (False, True):
+                header = getheader("sys", use_hash=None, target=target, no_tco=no_tco, strict=False, no_wrap=False)
+                imported = names_imported_from_coconut(header)
+                assert "_coconut" in imported, imported
+                not_reexported = sorted(imported - reexported)
+                assert not not_reexported, (
+                    "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that coconut/__coconut__.pyi doesn't re-export: {names}"
+                ).format(target=target, no_tco=no_tco, names=not_reexported)
+                not_declared = sorted(imported - declared)
+                assert not not_declared, (
+                    "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that __coconut__/__init__.pyi doesn't declare: {names}"
+                ).format(target=target, no_tco=no_tco, names=not_declared)
+
+    def test_generic_mock(self):
+        # what the header uses as typing.Generic on Python 3.4 and earlier when typing_extensions isn't installed
+        header = getheader("file", use_hash=None, target="27", no_tco=False, strict=False, no_wrap=False)
+        mock_code = re.search(r'^([ \t]*)if not hasattr\(typing, "Generic"\):\n(?:\1[ \t]+.*\n)+', header, re.M)
+        assert mock_code, "the header for target '27' has no mock of typing.Generic"
+        indent = mock_code.group(1)
+        # (on Python 2, coconut.root's str and dict are Coconut's versions, not the native ones the header means)
+        typing = types.ModuleType(py_str("typing"))
+        exec("".join(line[len(indent):] for line in mock_code.group().splitlines(True)), {
+            "typing": typing,
+            "abc": abc,
+            "object": object,
+            "_coconut_type": type,
+            "_coconut_py_str": py_str,
+            "_coconut_py_dict": py_dict,
+        })
+        assert typing.Generic["T", "U"] is not object
+
+        # generic classes and data types get typing.Generic[...] as a base class before object (and a namedtuple)
+        class GenericClass(typing.Generic["T", "U"], object):
+            pass
+
+        class GenericData(collections.namedtuple("GenericData", "x y"), typing.Generic["T"], object):
+            __slots__ = ()
+
+        class GenericSubclass(GenericClass, typing.Generic["V"], object):
+            pass
+        assert GenericData(1, 2).y == 2
+        assert issubclass(GenericSubclass, GenericClass)
+
+        # generic classes can be subscripted, as the variants of a generic union do with their base class
+        class Variant(collections.namedtuple("Variant", "x"), GenericClass["T", "U"], object):
+            __slots__ = ()
+        assert isinstance(Variant(1), GenericClass)
+        assert isinstance(GenericClass[int, str](), GenericClass)
+
+        # and can also be abstract base classes
+        class GenericSequence(abc.Sequence, typing.Generic["T"], object):
+            def __getitem__(self, index):
+                return (1, 2)[index]
+
+            def __len__(self):
+                return 2
+        assert list(GenericSequence()) == [1, 2]
+        assert list(GenericSequence["T"]()) == [1, 2]
+
+    # (PyPy's operator.methodcaller is already written in Python, which is what the replacement checks for)
+    if CPYTHON and not PY2:
+        def test_wasm_methodcaller(self):
+            import functools
+            import operator
+            import pickle
+
+            class _coconut(object):
+                len, TypeError, isinstance, str, getattr, repr = len, TypeError, isinstance, str, getattr, repr
+
+            def run_extras(platform, version_info):
+                class fake_sys(object):
+                    pass
+                fake_sys.platform, fake_sys.version_info = platform, version_info
+                exec(_wasm_methodcaller_extras, {
+                    "_coconut_sys": fake_sys,
+                    "_coconut_getattr": getattr,
+                    "_coconut_functools": functools,
+                    "_coconut": _coconut,
+                })
+
+            builtin_methodcaller = operator.methodcaller
+            # only the WebAssembly Pythons whose built-in methodcaller crashes get the replacement
+            for platform, version_info in (
+                ("linux", (3, 13, 2)),
+                ("emscripten", (3, 12, 7)),
+                ("emscripten", (3, 14, 8)),
+                ("wasi", (3, 15, 0)),
+            ):
+                run_extras(platform, version_info)
+                assert operator.methodcaller is builtin_methodcaller, (platform, version_info)
+            try:
+                for platform, version_info in (
+                    ("emscripten", (3, 13, 2)),
+                    ("emscripten", (3, 14, 2)),
+                    ("wasi", (3, 14, 7)),
+                ):
+                    operator.methodcaller = builtin_methodcaller
+                    run_extras(platform, version_info)
+                    methodcaller = operator.methodcaller
+                    assert methodcaller is not builtin_methodcaller, (platform, version_info)
+                    # another header (each standalone file has its own) keeps the first one's replacement
+                    run_extras(platform, version_info)
+                    assert operator.methodcaller is methodcaller, (platform, version_info)
+
+                    assert (methodcaller.__module__, methodcaller.__name__) == ("operator", "methodcaller")
+                    assert methodcaller.__doc__ == builtin_methodcaller.__doc__
+                    for args, kwargs, obj, result in (
+                        (("upper",), {}, "a", "A"),
+                        (("split", ","), {}, "a,b", ["a", "b"]),
+                        (("format", 1), {"x": 2}, "{} {x}", "1 2"),
+                    ):
+                        caller = methodcaller(*args, **kwargs)
+                        assert caller(obj) == result == builtin_methodcaller(*args, **kwargs)(obj)
+                        assert repr(caller) == repr(builtin_methodcaller(*args, **kwargs))
+                        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+                            unpickled = pickle.loads(pickle.dumps(caller, protocol))
+                            assert type(unpickled) is methodcaller and unpickled(obj) == result
+                    for bad_args in ((), (1,)):
+                        with self.assertRaises(TypeError):
+                            methodcaller(*bad_args)
+            finally:
+                operator.methodcaller = builtin_methodcaller
 
 # -----------------------------------------------------------------------------------------------------------------------
 # MAIN:
 # -----------------------------------------------------------------------------------------------------------------------
+
 
 if __name__ == "__main__":
     unittest.main()

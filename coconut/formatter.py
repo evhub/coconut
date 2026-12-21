@@ -1,0 +1,3230 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Evan Hubinger, Claude
+License: Apache 2.0
+Description: The Coconut code formatter (coconut --format, python -m coconut.formatter).
+
+The formatter only changes layout (and deprecated syntax that has a direct replacement): it
+re-indents blocks with four spaces (and the contents of brackets that end their lines), normalizes
+the spacing around operators (including custom operators, which it finds the same way the compiler
+does), commas, brackets, and comments, removes trailing whitespace, and normalizes blank lines (as in
+PEP 8 and Black). It splits pipelines with two or more pipes so that
+each step is on its own line, in parentheses, and splits lines that are 120 characters or longer (or
+the line-length in [tool.coconut], or --line-length) the way Black does (adding parentheses and
+trailing commas where needed); otherwise, it doesn't wrap or join lines. As in Black, it leaves the lines from a
+# fmt: off comment to a # fmt: on comment, and statements with # fmt: skip at the end of a line, as they are.
+It can also format only the statements on some lines (as editors do to format a selection), leaving the rest
+exactly as it is.
+
+Every result is checked by compiling both the original and the formatted code and comparing
+the Python they compile to (and the strings and comments in them), so formatting never changes
+what code does. If a change to the spacing of a line would, that line's spacing is left as it was
+(and likewise for splitting a line or pipeline, or replacing deprecated syntax).
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import re
+import io
+import ast
+import sys
+import tokenize as py_tokenize
+import warnings
+import threading
+from collections import OrderedDict
+
+from coconut.terminal import logger
+from coconut.constants import (
+    reserved_vars,
+    allow_explicit_keyword_vars,
+    specific_targets,
+    default_format_line_length,
+    byte_order_mark,
+    delimiter_symbols,
+    comment_chars,
+    new_operators,
+)
+from coconut.exceptions import (
+    CoconutException,
+    CoconutSyntaxError,
+    CoconutTargetError,
+)
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+indent_unit = " " * 4
+
+# soft keywords that come before patterns
+pattern_soft_keywords = frozenset(("match", "case", "cases"))
+
+# keywords that can be written with a colon before them to force them to be keywords (e.g. :match)
+explicit_prefix_keywords = frozenset(reserved_vars + allow_explicit_keyword_vars)
+
+# token kinds
+NAME = "name"
+CUSTOM_OP = "custom op"
+# a custom operator along with the = after it, as in x <op>= y
+CUSTOM_AUGASSIGN = "custom op assignment"
+custom_op_kinds = (CUSTOM_OP, CUSTOM_AUGASSIGN)
+KEYWORD = "keyword"
+NUMBER = "number"
+STRING = "string"
+PASSTHROUGH = "passthrough"
+LINE_PASSTHROUGH = "line passthrough"
+OP = "op"
+OPEN = "open"
+CLOSE = "close"
+COMMA = "comma"
+SEMI = "semicolon"
+COLON = "colon"
+DOT = "dot"
+COMMENT = "comment"
+BACKSLASH = "backslash"
+NEWLINE = "newline"
+
+# the spacing between two tokens when it should stay as it was (collapsed to a single space)
+PRESERVE = None
+
+# keywords that are always keywords (soft keywords like match, case, and data are names here,
+#  so that the spacing around them is left as it is)
+hard_keywords = frozenset((
+    "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
+    "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
+    "or", "pass", "raise", "return", "try", "while", "with", "yield", "\u03bb",
+))
+lambda_keywords = ("lambda", "\u03bb")
+
+# operators that can be unary as well as binary
+maybe_unary_ops = frozenset(("-", "+", "*", "**", "@"))
+# operators that are only ever unary
+unary_only_ops = frozenset(("~", "\u207b", "\xac"))
+# operators that are atoms (Ellipsis)
+atom_ops = frozenset(("...", "\u2026"))
+# operators that don't get spaces around them in operator sections with simple operands, as in (.+1)
+section_ops = frozenset((
+    "+", "-", "*", "/", "//", "%", "**", "@", "&", "|", "^", "<<", ">>", "<", ">", "<=", ">=", "==", "!=",
+    "\xd7", "\u2191", "\xf7", "\xf7/", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265", "\u2287",
+    "\u228a", "\u228b", "\u2229", "\u222a", "\xab", "\xbb",
+))
+unary_signs = ("-", "+", "~", "\u207b")
+
+_pipes = ("|>", "|*>", "|**>", "<|", "<*|", "<**|", "|?>", "|?*>", "|?**>", "<?|", "<*?|", "<**?|")
+_compositions = ("..", "..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..")
+_augmentable = _pipes + _compositions + ("**", "//", "<<", ">>", "??", "::", "+", "-", "*", "/", "%", "@", "&", "|", "^")
+_unicode_ops = (
+    "\u21d2", "\u2192", "\xd7", "\u2191", "\xf7/", "\xf7", "\u207b", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265",
+    "\u2287", "\u228a", "\u228b", "\u2229", "\u222a", "\xab", "\xbb", "\u2026", "\u21a6", "\u21a4", "*\u21a6",
+    "\u21a4*", "**\u21a6", "\u21a4**", "?\u21a6", "\u21a4?", "?*\u21a6", "\u21a4*?", "?**\u21a6", "\u21a4**?",
+    "\u2218", "\u2218>", "<\u2218", "\u2218*>", "<*\u2218", "\u2218**>", "<**\u2218", "\u2218?>", "<?\u2218",
+    "\u2218?*>", "<*?\u2218", "\u2218?**>", "<**?\u2218",
+)
+builtin_ops = frozenset(
+    _pipes + _compositions + _unicode_ops
+    + tuple(op + "=" for op in _augmentable)
+    + ("...", "==", "!=", "<=", ">=", "->", "=>", ":=", "??", "?.", "&:", "::", "**", "//", "<<", ">>", "<>")
+)
+max_builtin_op_len = max(len(op) for op in builtin_ops)
+# what can start an operand of an infix function or custom operator, besides names, numbers, strings, and brackets
+operand_start_ops = frozenset(unary_signs) | unary_only_ops | atom_ops
+operand_start_keywords = frozenset(("await", "def", "async") + lambda_keywords)
+
+name_regex = re.compile(r"\\?[^\W\d]\w*", re.U)
+number_regex = re.compile(
+    r"0[xX](?:_?[0-9a-fA-F])+[lL]?"
+    r"|0[oO](?:_?[0-7])+[lL]?"
+    r"|0[bB](?:_?[01])+[lL]?"
+    r"|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE\u23e8][+-]?\d(?:_?\d)*)?[jJ]?",
+    re.U,
+)
+whitespace_regex = re.compile(r"[ \t\x0c]+")
+# string prefixes (including Coconut's d for dedented strings)
+string_prefix_regex = re.compile(r"[rRbBuUfFtTdD]{1,4}\Z")
+string_prefix_before_regex = re.compile(r"(?<!\w)[rRbBuUfFtTdD]{1,4}\Z", re.U)
+word_char_regex = re.compile(r"\w", re.U)
+# where strings, comments, passthroughs, and infix functions in backticks can start
+literal_start_regex = re.compile(r"[\"'#`\\]")
+# what a line of code is replaced with where it has a string, comment, or passthrough to find the custom operators in it
+#  (a character that none of them can be made of)
+literal_mask = '"'
+
+# custom operators are found the same way the compiler finds them (in Compiler.operator_proc), line by line:
+#  'operator <op>' and 'from <module> import operator <op>' lines declare <op> for the lines after them
+operator_stmt_regex = re.compile(r":?operator\b(?=\s)(.*)", re.U)
+_spaces = r"[ \t\x0c]*"
+_import_name = r"\\?(?![0-9])\w+\b"
+from_import_operator_regex = re.compile(
+    _spaces + r"from\b" + _spaces
+    + r"(?:(?:\." + _spaces + r")*" + _import_name + r"(?:" + _spaces + r"\.(?!\.)" + _spaces + _import_name + r")*|(?:\." + _spaces + r")+)"
+    + _spaces + r"import\b" + _spaces + operator_stmt_regex.pattern,
+    re.U,
+)
+#  and a declared operator is one wherever it comes after the start of the line, whitespace, a word boundary, or a
+#  delimiter and before whitespace, a word boundary, the end of the line, or a delimiter
+custom_op_delimiters = frozenset(delimiter_symbols)
+_any_delimiter = "|".join(re.escape(sym) for sym in delimiter_symbols)
+custom_op_before = r"(^|\s|(?<!\\)\b|" + _any_delimiter + r")"
+custom_op_after = r"(?=\s|\b|$|" + _any_delimiter + r")"
+# the operators that can't be declared as custom operators (the same as the compiler's Grammar.existing_operator_regex)
+existing_operator_regex = re.compile(r"([.;\\]|([+-=@%^&|*:,/<>~]|\*\*|//|>>|<<)=?|!=|" + r"|".join(new_operators) + r")$", re.U)
+
+# what statements that define functions and classes start with
+def_keywords = frozenset(("def", "class", "data", "union"))
+def_modifiers = frozenset(("async", "match", "addpattern", "case", "copyclosure", "recursive", "yield"))
+
+# the most blank lines allowed in a row at the top level and in indented blocks
+max_top_level_blank_lines = 2
+max_nested_blank_lines = 1
+
+# the most times to compile partially formatted code while looking for the lines whose spacing can't be changed
+max_fallback_attempts = 16
+
+# pipelines with at least this many pipes get each step on its own line
+min_pipes_to_split = 2
+pipe_ops = frozenset(_pipes + (
+    "\u21a6", "\u21a4", "*\u21a6", "\u21a4*", "**\u21a6", "\u21a4**",
+    "?\u21a6", "\u21a4?", "?*\u21a6", "\u21a4*?", "?**\u21a6", "\u21a4**?",
+))
+# operators that bind less tightly than pipes (or end an expression), so a pipeline next to one isn't the whole expression
+lower_than_pipe_ops = frozenset((
+    "==", "!=", "<", ">", "<=", ">=", "\u2260", "\xac=", "\u2264", "\u2265", "\u2286", "\u2287", "\u228a", "\u228b",
+    "=>", "\u21d2", "->", "\u2192", ":=",
+))
+# words that bind less tightly than pipes or start something a pipeline can't simply be split out of
+#  (soft keywords included, even though they could also be names, to be safe)
+lower_than_pipe_words = frozenset((
+    "if", "else", "then", "not", "and", "or", "in", "is", "lambda", "\u03bb", "for", "async", "def", "where",
+    "yield", "return", "match", "matches", "case", "cases", "import", "from", "del", "global", "nonlocal",
+    "raise", "pass", "break", "continue", "class", "data", "union", "with", "while", "try", "except", "finally",
+))
+# words that start pattern matching, which shows the line it's on in its errors (soft keywords included, to be safe)
+pattern_matching_words = frozenset(("match", "matches", "case", "cases", "addpattern"))
+# characters that, right after the # that starts a comment, mean it doesn't get a space after the # (as in Black)
+comment_exclusion_chars = " \t!:#'"
+# comments that apply to the line they're on, so the line can't be split without moving them
+line_comment_regex = re.compile(r"noqa|type\s*:|pyright\s*:|mypy\s*:|pragma|coconut\s*:", re.I)
+# comments on lines of their own that turn formatting off until the next fmt: on comment, and back on (as in Black)
+fmt_off_regex = re.compile(r"#\s*fmt:\s*off\s*\Z")
+fmt_on_regex = re.compile(r"#\s*fmt:\s*on\s*\Z")
+# comments at the end of a line that leave the statement the line is part of as it is (as in Black)
+fmt_skip_regex = re.compile(r"#\s*fmt:\s*skip\s*\Z")
+# the comments that format_code puts around the code outside the lines it's asked to format, which work like
+#  # fmt: off and # fmt: on (and are taken out again afterwards)
+range_off_marker = "# fmt: off (outside the lines being formatted)"
+range_on_marker = "# fmt: on (outside the lines being formatted)"
+
+any_whitespace_regex = re.compile(r"\s+", re.U)
+parens_regex = re.compile(r"[()]+")
+trailing_comma_regex = re.compile(r",(?=[)\]}])")
+
+# -----------------------------------------------------------------------------------------------------------------------
+# TOKENIZATION:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class CoconutFormatError(CoconutException):
+    """Code the formatter couldn't make sense of."""
+
+
+class Token(object):
+    """A token of Coconut code, with the whitespace that came before it in the original code."""
+    __slots__ = ("kind", "text", "ws", "role", "sep", "line")
+
+    def __init__(self, kind, text, ws=""):
+        self.kind = kind
+        self.text = text
+        self.ws = ws
+        # what the token does, which determines the spacing around it (set by Formatter.assign_roles)
+        self.role = None
+        # the new whitespace before the token (set by Formatter.assign_roles)
+        self.sep = None
+        # the index of the physical line the token starts on
+        self.line = None
+
+    def __repr__(self):
+        return "Token(" + repr(self.kind) + ", " + repr(self.text) + ")"
+
+
+def scan_string(code, i, prefix):
+    """Get the end of the string literal whose quote starts at code[i] (with the given prefix), or None."""
+    quote = code[i]
+    delim = quote * 3 if code.startswith(quote * 3, i) else quote
+    has_fields = "f" in prefix.lower() or "t" in prefix.lower()
+    j = i + len(delim)
+    while j < len(code):
+        c = code[j]
+        if c == "\\":
+            j += 2
+        elif code.startswith(delim, j):
+            return j + len(delim)
+        elif c == "\n" and len(delim) == 1:
+            return None
+        elif has_fields and c == "{":
+            if code.startswith("{{", j):
+                j += 2
+            else:
+                j = scan_replacement_field(code, j + 1)
+                if j is None:
+                    return None
+        else:
+            j += 1
+    return None
+
+
+def scan_replacement_field(code, j):
+    """Get the end of the f-string replacement field whose contents start at code[j], or None."""
+    depth = 0
+    while j < len(code):
+        c = code[j]
+        if c in "'\"":
+            prefix_match = string_prefix_before_regex.search(code, max(0, j - 4), j)
+            j = scan_string(code, j, prefix_match.group(0) if prefix_match else "")
+            if j is None:
+                return None
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return j + 1 if c == "}" else None
+            depth -= 1
+        elif c == ":" and depth == 0:
+            return scan_format_spec(code, j + 1)
+        j += 1
+    return None
+
+
+def scan_format_spec(code, j):
+    """Get the end of the f-string replacement field whose format spec starts at code[j], or None."""
+    while j < len(code):
+        c = code[j]
+        if c == "{":
+            j = scan_replacement_field(code, j + 1)
+            if j is None:
+                return None
+            continue
+        if c == "}":
+            return j + 1
+        j += 1
+    return None
+
+
+def scan_passthrough(code, i, line=False):
+    """Get the end of the passthrough that starts at code[i], or None.
+
+    Like the compiler, only counts parentheses (outside of strings and comments): a '\\(' passthrough ends at its
+    matching ')', and a '\\\\' line passthrough ends at the first newline where all its parentheses are closed."""
+    depth = 0
+    j = i + 2 if line else i + 1
+    while j < len(code):
+        c = code[j]
+        if c in "'\"":
+            prefix_match = string_prefix_before_regex.search(code, max(0, j - 4), j)
+            j = scan_string(code, j, prefix_match.group(0) if prefix_match else "")
+            if j is None:
+                return None
+            continue
+        if c == "#":
+            end = code.find("\n", j)
+            j = len(code) if end == -1 else end
+            continue
+        if c == "\n" and line and depth <= 0:
+            return j
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0 and not line:
+                return j + 1
+        j += 1
+    return len(code) if line else None
+
+
+def mask_literals(code):
+    """Get code with each character of its strings (after their prefixes), comments (after the #), and passthroughs
+    (after the backslashes they start with) replaced by literal_mask, which is what the compiler looks for custom
+    operators in (it takes all of those out first, leaving delimiters where they were)."""
+    out = []
+    done = 0
+    i = 0
+    while True:
+        match = literal_start_regex.search(code, i)
+        if match is None:
+            break
+        i = match.start()
+        c = code[i]
+        start = i
+        if c == "#":
+            start = i + 1
+            end = code.find("\n", i)
+            if end == -1:
+                end = len(code)
+        elif c == "`":
+            # (the tokenizer doesn't look for strings in infix functions in backticks)
+            end = code.find("`", i + 1)
+            i = i + 1 if end == -1 or "\n" in code[i:end] else end + 1
+            continue
+        elif c == "\\":
+            next_c = code[i + 1:i + 2]
+            if next_c == "(":
+                start = i + 1
+                end = scan_passthrough(code, i)
+            elif next_c == "\\":
+                start = i + 2
+                end = scan_passthrough(code, i, line=True)
+            else:
+                i += 1
+                continue
+        else:
+            prefix_match = string_prefix_before_regex.search(code, max(0, i - 4), i)
+            end = scan_string(code, i, prefix_match.group(0) if prefix_match else "")
+        if end is None:
+            # (unclosed, which the tokenizer raises an error for)
+            break
+        out.append(code[done:start])
+        out.append(literal_mask * (end - start))
+        done = i = end
+    out.append(code[done:])
+    return "".join(out)
+
+
+class CustomOperators(object):
+    """Finds the custom operators in lines of code (with their strings, comments, and passthroughs masked) the same way
+    the compiler does (in Compiler.operator_proc), so that what the formatter takes to be a custom operator is always
+    just what the compiler does."""
+
+    def __init__(self):
+        # (operator, the regexes for its uses as [(regex, whether it's for <op>=)]) for each declared operator,
+        #  in the order they were declared
+        self.declared = []
+        self.names = set()
+
+    @staticmethod
+    def declaration(line):
+        """Get the (start, end) of the operator that line declares, with operator <op> or
+        from <module> import operator <op>, or None if it doesn't declare one."""
+        base = line
+        for comment_char in comment_chars:
+            base = base.split(comment_char, 1)[0]
+        stripped = base.lstrip()
+        match = operator_stmt_regex.match(stripped)
+        offset = len(base) - len(stripped)
+        if match is None:
+            match = from_import_operator_regex.match(base)
+            offset = 0
+            if match is None:
+                return None
+        rest = match.group(1)
+        op = rest.strip()
+        # (as in the compiler, 'operator = 1', 'operator' on its own, and 'operator x \\' aren't declarations)
+        if not op or op.endswith("\\") or any_whitespace_regex.search(op):
+            return None
+        start = offset + match.start(1) + len(rest) - len(rest.lstrip())
+        return start, start + len(op)
+
+    def declare(self, op):
+        """Declare op as a custom operator for the lines after this."""
+        if op in self.names:
+            return
+        self.names.add(op)
+        escaped = re.escape(op)
+        # (in the order the compiler tries them in)
+        regexes = [(re.compile(r"(\(\s*)" + escaped + r"\s*\)", re.U), False)]
+        # x <op>= y, unless <op>= is already an operator (e.g. for !, since != is)
+        if not existing_operator_regex.match(op + "="):
+            regexes.append((re.compile(custom_op_before + escaped + r"=(?!=)", re.U), True))
+        regexes.append((re.compile(custom_op_before + escaped + custom_op_after, re.U), False))
+        self.declared.append((op, regexes))
+
+    def uses(self, line):
+        """Get the (start, end, whether it's <op>= rather than <op>) of each use of a declared custom operator in line."""
+        found = {}
+        # the index of the = of each <op>= found so far, to the index the <op> starts at
+        equals = {}
+        for op, regexes in self.declared:
+            if op not in line:
+                continue
+            for regex, in_place in regexes:
+                # (if <op>= was itself declared as an operator, that takes precedence)
+                if in_place and op + "=" in self.names:
+                    continue
+                chars = None
+                for match in regex.finditer(line):
+                    start = match.end(1)
+                    end = start + len(op)
+                    # (an operator that starts with the = of an <op>= found before makes that just an <op>)
+                    if start in equals:
+                        found[equals.pop(start)] = (start, False)
+                    if in_place:
+                        equals[end] = start
+                    found[start] = (end + 1 if in_place else end, in_place)
+                    # as in the compiler, where each operator is replaced by its function's name in backticks before
+                    #  the next one is looked for, nothing that's found can be part of another operator
+                    if chars is None:
+                        chars = list(line)
+                    chars[start:end] = "`" * len(op)
+                if chars is not None:
+                    line = "".join(chars)
+        return [(start, end, in_place) for start, (end, in_place) in sorted(found.items())]
+
+
+def find_custom_operators(code):
+    """Get {index of its first character: (index after its last character, CUSTOM_OP or CUSTOM_AUGASSIGN)} for each
+    custom operator in code (where it's declared, and everywhere it's used on the lines after that)."""
+    found = {}
+    # (a quick check, since most code doesn't declare any custom operators)
+    if "operator" not in code:
+        return found
+    operators = CustomOperators()
+    pos = 0
+    for line in mask_literals(code).split("\n"):
+        declaration = operators.declaration(line)
+        if declaration is not None:
+            start, end = declaration
+            found[pos + start] = (pos + end, CUSTOM_OP)
+            op = line[start:end]
+            # (the compiler doesn't allow delimiters in operators, so there's nothing to find on the lines after a
+            #  declaration of one that has any, and strings and comments, which are masked with one, are never operators)
+            if not any(sym in op for sym in delimiter_symbols):
+                operators.declare(op)
+        elif operators.declared:
+            for start, end, in_place in operators.uses(line):
+                found[pos + start] = (pos + end, CUSTOM_AUGASSIGN if in_place else CUSTOM_OP)
+        pos += len(line) + 1
+    return found
+
+
+def tokenize(code):
+    """Split Coconut code (with only \\n newlines) into tokens."""
+    custom_ops = find_custom_operators(code)
+    custom_op_starts = sorted(custom_ops)
+    next_custom_op = 0
+    tokens = []
+    open_brackets = []
+    ws = ""
+    i = 0
+    while i < len(code):
+        c = code[i]
+        start = i
+        kind = None
+        # where the next custom operator after this token starts, if there is one
+        limit = None
+
+        if c in " \t\x0c":
+            ws_match = whitespace_regex.match(code, i)
+            ws += ws_match.group(0)
+            i = ws_match.end()
+            continue
+
+        while next_custom_op < len(custom_op_starts) and custom_op_starts[next_custom_op] < i:
+            next_custom_op += 1
+        if next_custom_op < len(custom_op_starts):
+            limit = custom_op_starts[next_custom_op]
+
+        if limit == i:
+            i, kind = custom_ops[i]
+
+        elif c == "\n":
+            kind = NEWLINE
+            i += 1
+
+        elif c == "#":
+            end = code.find("\n", i)
+            i = len(code) if end == -1 else end
+            kind = COMMENT
+
+        elif c in "'\"":
+            end = scan_string(code, i, "")
+            if end is None:
+                raise CoconutFormatError("unclosed string")
+            i = end
+            kind = STRING
+
+        elif c == "\\":
+            next_c = code[i + 1:i + 2]
+            if next_c == "\n":
+                i += 1
+                kind = BACKSLASH
+            elif next_c == "(":
+                end = scan_passthrough(code, i)
+                if end is None:
+                    raise CoconutFormatError("unclosed passthrough")
+                i = end
+                kind = PASSTHROUGH
+            elif next_c == "\\":
+                end = scan_passthrough(code, i, line=True)
+                if end is None:
+                    raise CoconutFormatError("unclosed string in passthrough")
+                i = end
+                kind = LINE_PASSTHROUGH
+            else:
+                name_match = name_regex.match(code, i)
+                if name_match is None:
+                    raise CoconutFormatError("unexpected backslash")
+                i = name_match.end()
+                kind = NAME
+
+        elif c == "`":
+            end = code.find("`", i + 1)
+            if end == -1 or "\n" in code[i:end]:
+                raise CoconutFormatError("unclosed backtick")
+            i = end + 1
+            kind = OP
+
+        elif c.isdigit() or c == "." and code[i + 1:i + 2].isdigit():
+            number_match = number_regex.match(code, i)
+            i = number_match.end() if number_match is not None else i + 1
+            kind = NUMBER
+
+        elif c == "(" and code[i + 1:i + 2] == "|" and not code.startswith(("(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?", "(|="), i):
+            i += 2
+            kind = OPEN
+
+        elif c == "|" and code[i + 1:i + 2] == ")" and open_brackets and open_brackets[-1] == "(|":
+            i += 2
+            kind = CLOSE
+
+        elif c in "([{":
+            i += 1
+            kind = OPEN
+
+        elif c in ")]}":
+            i += 1
+            kind = CLOSE
+
+        elif c == ",":
+            i += 1
+            kind = COMMA
+
+        elif c == ";":
+            while i < len(code) and code[i] == ";":
+                i += 1
+            kind = SEMI
+
+        elif c == ":" and not code.startswith((":=", "::"), i):
+            i += 1
+            kind = COLON
+
+        elif c == "." and not code.startswith("..", i):
+            i += 1
+            kind = DOT
+
+        else:
+            name_match = name_regex.match(code, i)
+            if name_match is not None:
+                i = name_match.end()
+                # string prefixes
+                if code[i:i + 1] in ("'", '"') and string_prefix_regex.match(name_match.group(0)):
+                    end = scan_string(code, i, name_match.group(0))
+                    if end is None:
+                        raise CoconutFormatError("unclosed string")
+                    i = end
+                    kind = STRING
+                else:
+                    kind = KEYWORD if name_match.group(0) in hard_keywords else NAME
+            else:
+                kind = OP
+                for length in range(max_builtin_op_len, 0, -1):
+                    if code[i:i + length] in builtin_ops:
+                        i += length
+                        break
+                else:
+                    i += 1
+
+        # (only strings, comments, passthroughs, and infix functions in backticks can go past where a custom operator
+        #  starts, since the compiler doesn't look for custom operators in the first three, and the tokenizer keeps the
+        #  last together)
+        if limit is not None and start < limit < i and kind not in (STRING, COMMENT, PASSTHROUGH, LINE_PASSTHROUGH) and c != "`":
+            i = limit
+            if code[start:i] == ":":
+                kind = COLON
+
+        text = code[start:i]
+        if kind == OPEN:
+            open_brackets.append(text)
+        elif kind == CLOSE and open_brackets:
+            open_brackets.pop()
+        if kind == NEWLINE:
+            # (trailing whitespace is dropped)
+            tokens.append(Token(NEWLINE, text))
+        else:
+            tokens.append(Token(kind, text, ws))
+        ws = ""
+    return tokens
+
+# -----------------------------------------------------------------------------------------------------------------------
+# FORMATTING:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class Frame(object):
+    """The tokens inside a pair of brackets (or a statement) seen so far."""
+    __slots__ = ("kind", "items", "in_lambda_params", "complex_slice")
+
+    def __init__(self, kind, complex_slice=False):
+        self.kind = kind
+        # whether the brackets are a subscript with slices whose parts are more than names and numbers
+        self.complex_slice = complex_slice
+        # the tokens since the bracket or the last comma
+        self.items = []
+        # whether the tokens since the bracket or the last comma are a lambda's parameters
+        self.in_lambda_params = False
+
+
+class PhysicalLine(object):
+    """A line of the code being formatted (which can span several lines of text, if it has a multi-line string)."""
+    __slots__ = (
+        "tokens", "lineno", "leading_ws", "indent", "starts_statement", "depth", "level_indent", "new_indent", "blank_before",
+        "start", "verbatim",
+    )
+
+    def __init__(self, tokens, lineno):
+        self.tokens = tokens
+        # the line number in the original code the line starts on
+        self.lineno = lineno
+        # the original whitespace at the start of the line
+        self.leading_ws = tokens[0].ws if tokens else ""
+        # the original indentation (which, as in Python, starts after any form feed in that whitespace)
+        self.indent = self.leading_ws[self.leading_ws.rfind("\x0c") + 1:]
+        # whether the line starts a statement (or is a comment between statements), rather than continuing one
+        self.starts_statement = True
+        # the indentation level of the statement, and the original indentation of that level
+        self.depth = None
+        self.level_indent = None
+        self.new_indent = None
+        self.blank_before = 0
+        # the line the statement this line is part of starts on
+        self.start = None
+        # how the line is left as it is ("region" in a # fmt: off region, "skip" for a statement with # fmt: skip),
+        #  if it is
+        self.verbatim = None
+
+    @property
+    def is_comment(self):
+        return bool(self.tokens) and self.tokens[0].kind == COMMENT
+
+    @property
+    def is_range_marker(self):
+        """Whether the line is one of the comments format_code puts around the code it's leaving as it is."""
+        return self.is_comment and self.tokens[0].text.rstrip() in (range_off_marker, range_on_marker)
+
+    def render(self, use_spacing=True):
+        """Render the line, with the new spacing between its tokens if use_spacing (and the line isn't left as it is)."""
+        if not self.tokens:
+            return ""
+        if self.verbatim:
+            use_spacing = False
+        parts = [self.new_indent]
+        for i, tok in enumerate(self.tokens):
+            if i:
+                if use_spacing:
+                    sep = tok.sep
+                else:
+                    sep = tok.ws
+                parts.append(sep)
+            if tok.kind == COMMENT:
+                parts.append(normalize_comment(tok.text) if use_spacing else tok.text.rstrip())
+            else:
+                parts.append(tok.text)
+        return "".join(parts)
+
+
+def normalize_comment(comment):
+    """Put a space after the # that starts a comment, as in Black (except in comments like #!, #:, and ##)."""
+    comment = comment.rstrip()
+    if len(comment) > 1 and comment[1] not in comment_exclusion_chars:
+        return "# " + comment[1:]
+    return comment
+
+
+def indent_width(indent):
+    """Get the width of some indentation (with tabs as one level of indentation)."""
+    return len(indent.replace("\t", indent_unit))
+
+
+def is_atom_end(tok):
+    """Whether tok can end an operand, making an operator after it binary."""
+    if tok is None:
+        return False
+    return (
+        tok.kind in (NAME, NUMBER, STRING, PASSTHROUGH, CLOSE)
+        or tok.role in ("atom", "postfix", "placeholder", "custom postfix")
+    )
+
+
+def is_operand_start(tok):
+    """Whether tok can start an operand of an infix function or custom operator."""
+    if tok is None:
+        return False
+    return (
+        tok.kind in (NAME, NUMBER, STRING, PASSTHROUGH, OPEN, DOT)
+        or tok.kind == KEYWORD and tok.text in operand_start_keywords
+        or tok.kind == OP and tok.text in operand_start_ops
+    )
+
+
+def custom_op_stays(a, b):
+    """Whether, with no whitespace between tokens a and b, any custom operator among them would still be one (see
+    custom_op_before and custom_op_after)."""
+    before, after = a.text[-1], b.text[0]
+    at_word_boundary = bool(word_char_regex.match(before)) != bool(word_char_regex.match(after))
+    if b.kind in custom_op_kinds and not (before in custom_op_delimiters or at_word_boundary and before != "\\"):
+        return False
+    if a.kind == CUSTOM_OP and not (after in custom_op_delimiters or at_word_boundary):
+        return False
+    if a.kind == CUSTOM_AUGASSIGN and after == "=":
+        return False
+    return True
+
+
+class Formatter(object):
+    """Formats one piece of Coconut code."""
+
+    def __init__(self, code, keep_indentation=False):
+        self.tokens = tokenize(code)
+        # whether statements keep their indentation, rather than being re-indented with four spaces per level
+        #  (when only some lines are being formatted, so that the rest still line up with them)
+        self.keep_indentation = keep_indentation
+        self.lines = []
+        line = []
+        lineno = line_start = 1
+        for tok in self.tokens:
+            if tok.kind == NEWLINE:
+                self.lines.append(PhysicalLine(line, line_start))
+                line = []
+                lineno += 1
+                line_start = lineno
+            else:
+                tok.line = len(self.lines)
+                line.append(tok)
+                lineno += tok.text.count("\n")
+        if line:
+            self.lines.append(PhysicalLine(line, line_start))
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # STRUCTURE:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    def find_statements(self):
+        """Work out which lines start statements, and how deep each statement is indented."""
+        depth = 0
+        continued = False
+        indents = [""]
+        pending_comments = []
+        last_statement = None
+        blank_lines = 0
+        for line in self.lines:
+            if not line.tokens:
+                if depth or continued:
+                    line.starts_statement = False
+                    line.start = last_statement
+                else:
+                    blank_lines += 1
+                continue
+            if depth or continued:
+                line.starts_statement = False
+                line.start = last_statement
+            else:
+                line.blank_before = blank_lines
+                blank_lines = 0
+                line.start = last_statement = line
+                if line.is_comment:
+                    pending_comments.append((line, indents[:]))
+                else:
+                    if line.indent == indents[-1]:
+                        pass
+                    elif line.indent.startswith(indents[-1]):
+                        indents.append(line.indent)
+                    elif line.indent in indents:
+                        while indents[-1] != line.indent:
+                            indents.pop()
+                    else:
+                        raise CoconutFormatError("inconsistent indentation")
+                    line.depth = len(indents) - 1
+                    line.level_indent = line.indent
+                    for comment_line, indents_before in pending_comments:
+                        comment_line.depth, comment_line.level_indent = self.comment_level(comment_line.indent, indents_before, indents)
+                    pending_comments = []
+            for tok in line.tokens:
+                if tok.kind == OPEN:
+                    depth += 1
+                elif tok.kind == CLOSE and depth:
+                    depth -= 1
+            continued = line.tokens[-1].kind == BACKSLASH
+        for comment_line, indents_before in pending_comments:
+            comment_line.depth, comment_line.level_indent = self.comment_level(comment_line.indent, indents_before, indents_before)
+        self.find_verbatim()
+
+    @staticmethod
+    def comment_level(indent, indents_before, indents_after):
+        """Get the indentation level of a comment between statements from the levels of the statements around it,
+        along with the original indentation of that level."""
+        best, best_indent = 0, ""
+        for indents in (indents_before, indents_after):
+            for level, level_indent in enumerate(indents):
+                if indent.startswith(level_indent) and level > best:
+                    best, best_indent = level, level_indent
+        return best, best_indent
+
+    def find_verbatim(self):
+        """Mark the lines to leave as they are: the lines from a # fmt: off comment on a line of its own to the next
+        # fmt: on comment (or the end of the code), and the lines of each statement with a # fmt: skip comment at the end
+        of one of its lines."""
+        off = False
+        skipped = set()
+        for line in self.lines:
+            if line.is_comment:
+                comment = line.tokens[0].text
+                if not off and (fmt_off_regex.match(comment) or comment.rstrip() == range_off_marker):
+                    off = True
+                elif off and (fmt_on_regex.match(comment) or comment.rstrip() == range_on_marker):
+                    line.verbatim = "region"
+                    off = False
+                    continue
+            if off:
+                line.verbatim = "region"
+            elif (
+                line.tokens and not line.is_comment and line.tokens[-1].kind == COMMENT
+                and fmt_skip_regex.search(line.tokens[-1].text)
+            ):
+                skipped.add(id(line.start))
+        if skipped:
+            for line in self.lines:
+                if line.tokens and line.start is not None and id(line.start) in skipped and not line.verbatim:
+                    line.verbatim = "skip"
+
+    def set_indentation(self):
+        """Set the new indentation of every line."""
+        closers = self.matching_closers()
+        block_openers = self.block_openers()
+        # the brackets open at the start of the current line, innermost last, as (whether the bracket ends the line
+        #  it's on, the line it's on, how many levels its contents are indented past that line, and the old and new
+        #  columns of the bracket and of what comes after it)
+        open_brackets = []
+        for line in self.lines:
+            if not line.tokens:
+                line.new_indent = ""
+                continue
+            if line.verbatim:
+                line.new_indent = self.verbatim_indent(line)
+            elif line.starts_statement:
+                line.new_indent = line.level_indent if self.keep_indentation else indent_unit * line.depth
+            else:
+                line.new_indent = self.continuation_indent(line, open_brackets)
+            old_col, new_col = indent_width(line.indent), indent_width(line.new_indent)
+            for i, tok in enumerate(line.tokens):
+                if i:
+                    old_col += len(tok.ws)
+                    new_col += len(tok.ws if line.verbatim else tok.sep)
+                if tok.kind == OPEN:
+                    ends_line = all(after.kind == COMMENT for after in line.tokens[i + 1:])
+                    levels = 1
+                    # (as in PEP 8, the contents of a bracket in a line that opens a block, like a def's parameters,
+                    #  are indented two levels, to set them apart from the block, unless the closing bracket is on a
+                    #  line of its own)
+                    if ends_line and id(line.start) in block_openers:
+                        close = closers.get(id(tok))
+                        if close is None or self.lines[close.line].tokens[0] is not close:
+                            levels = 2
+                    columns = None
+                    if not ends_line:
+                        after = line.tokens[i + 1]
+                        columns = (
+                            old_col,
+                            new_col,
+                            old_col + len(tok.text) + len(after.ws),
+                            new_col + len(tok.text) + len(after.sep),
+                        )
+                    open_brackets.append((ends_line, line, levels, columns))
+                elif tok.kind == CLOSE and open_brackets:
+                    open_brackets.pop()
+                if "\n" in tok.text:
+                    # (after a multi-line string, the rest of the line is where it was)
+                    old_col = new_col = len(tok.text.rsplit("\n", 1)[1])
+                else:
+                    old_col += len(tok.text)
+                    new_col += len(tok.text)
+
+    def verbatim_indent(self, line):
+        """Get the new indentation of a line that's left as it is: its original indentation, moved along with the
+        statement it's part of if that statement's indentation changes (so that blocks still line up)."""
+        if self.keep_indentation:
+            return line.leading_ws
+        if line.starts_statement:
+            statement = line
+        elif line.start is not None and line.start.depth is not None:
+            statement = line.start
+        else:
+            return line.leading_ws
+        new_level_indent = indent_unit * statement.depth
+        if new_level_indent == statement.level_indent:
+            return line.leading_ws
+        return " " * max(indent_width(line.indent) + len(new_level_indent) - indent_width(statement.level_indent), 0)
+
+    def matching_closers(self):
+        """Get a dict from the id of each opening bracket to its closing bracket."""
+        closers = {}
+        stack = []
+        for line in self.lines:
+            for tok in line.tokens:
+                if tok.kind == OPEN:
+                    stack.append(tok)
+                elif tok.kind == CLOSE and stack:
+                    closers[id(stack.pop())] = tok
+        return closers
+
+    def block_openers(self):
+        """Get the ids of the lines that start statements that open blocks (that end in a colon)."""
+        last_tokens = {}
+        for line in self.lines:
+            for tok in line.tokens:
+                if tok.kind != COMMENT and line.start is not None:
+                    last_tokens[id(line.start)] = tok
+        return set(start_id for start_id, tok in last_tokens.items() if tok.kind == COLON)
+
+    @staticmethod
+    def continuation_indent(line, open_brackets):
+        """Get the new indentation of a line that continues a statement, given the brackets open at its start."""
+        if open_brackets:
+            ends_line, opener, levels, columns = open_brackets[-1]
+            # the contents of a bracket that ends its line are indented past that line (as in Black),
+            #  with the closing bracket back at that line's indentation
+            if ends_line:
+                if line.tokens[0].kind == CLOSE:
+                    return opener.new_indent
+                return opener.new_indent + indent_unit * levels
+            # lines lined up with what comes after the bracket (or with the bracket) stay lined up with it
+            old_bracket_col, new_bracket_col, old_after_col, new_after_col = columns
+            width = indent_width(line.indent)
+            if width == old_after_col:
+                return " " * new_after_col
+            if width == old_bracket_col:
+                return " " * new_bracket_col
+            base = opener
+        else:
+            base = line.start
+        # other continuation lines (like ones lined up with the contents of an earlier line's bracket) keep their
+        #  position relative to the line the innermost open bracket is on (or the line the statement starts on)
+        if base is None:
+            return line.indent.replace("\t", indent_unit)
+        width = indent_width(line.indent) + indent_width(base.new_indent) - indent_width(base.indent)
+        return " " * max(width, len(base.new_indent))
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # SPACING:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    def assign_roles(self):
+        """Work out what each token does and so what spacing should come before it."""
+        statement_tokens = []
+        for line in self.lines:
+            if line.starts_statement and line.tokens:
+                if statement_tokens:
+                    self.assign_statement_roles(statement_tokens)
+                statement_tokens = []
+            statement_tokens.extend(line.tokens)
+        if statement_tokens:
+            self.assign_statement_roles(statement_tokens)
+
+    def assign_statement_roles(self, tokens):
+        """Assign the roles and spacing of the tokens of one statement."""
+        frames = [Frame("statement")]
+        in_from_import = bool(tokens) and tokens[0].text == "from"
+        closes = self.matching_closes(tokens)
+        if self.starts_with_soft_keyword(tokens, closes):
+            tokens[0].kind = KEYWORD
+        # the next token that isn't a comment or backslash after each token
+        nexts = [None] * len(tokens)
+        nxt = None
+        for i in range(len(tokens) - 1, -1, -1):
+            nexts[i] = nxt
+            if tokens[i].kind not in (COMMENT, BACKSLASH):
+                nxt = tokens[i]
+        prev = prev_prev = None  # the previous tokens that aren't comments or backslashes
+        for i, tok in enumerate(tokens):
+            if tok.kind in (COMMENT, BACKSLASH):
+                tok.role = tok.kind
+                tok.sep = "  " if tok.kind == COMMENT else " "
+                continue
+            nxt = nexts[i]
+            frame = frames[-1]
+            tok.role = self.role_of(tok, prev, nxt, frame, in_from_import, tokens, i)
+            tok.sep = self.spacing(prev, tok)
+
+            # update the brackets
+            if tok.kind == OPEN:
+                frame.items.append(tok)
+                kind = self.bracket_kind(tok, prev, prev_prev)
+                frames.append(Frame(kind, kind == "subscript" and i in closes and self.is_complex_subscript(tokens, i, closes[i])))
+            elif tok.kind == CLOSE:
+                if len(frames) > 1:
+                    frames.pop()
+                frames[-1].items.append(tok)
+            elif tok.kind == COMMA:
+                frame.items = []
+            elif tok.kind == COLON:
+                frame.in_lambda_params = False
+                frame.items.append(tok)
+            else:
+                if tok.text in lambda_keywords:
+                    frame.in_lambda_params = True
+                elif tok.text == "import":
+                    in_from_import = False
+                frame.items.append(tok)
+            prev_prev, prev = prev, tok
+
+    @staticmethod
+    def starts_with_soft_keyword(tokens, closes):
+        """Whether the statement starts with a soft keyword followed by a pattern that starts with an operator,
+        as in case -1: or match +1 in x:, where the operator is unary rather than binary."""
+        if len(tokens) < 2 or tokens[0].kind != NAME or tokens[0].text not in pattern_soft_keywords:
+            return False
+        if tokens[1].text not in maybe_unary_ops and tokens[1].text not in unary_only_ops and tokens[1].text != "==":
+            return False
+        # (the statement has to open a block, since otherwise it could be an expression like case - 1)
+        i = 1
+        while i < len(tokens):
+            if tokens[i].kind == COLON:
+                return True
+            i = closes[i] + 1 if i in closes else i + 1
+        return False
+
+    @staticmethod
+    def matching_closes(tokens):
+        """Get a dictionary from the indices of opening brackets to the indices of their closing brackets."""
+        closes = {}
+        opens = []
+        for i, tok in enumerate(tokens):
+            if tok.kind == OPEN:
+                opens.append(i)
+            elif tok.kind == CLOSE and opens:
+                closes[opens.pop()] = i
+        return closes
+
+    @staticmethod
+    def is_complex_subscript(tokens, start, end):
+        """Whether the subscript between tokens[start] and tokens[end] has slices whose parts are more than
+        names and numbers, which, as in Black, get spaces around their colons."""
+        has_slice = False
+        depth = 0
+        prev = tokens[start]
+        is_complex = False
+        for tok in tokens[start + 1:end]:
+            if tok.kind in (COMMENT, BACKSLASH):
+                continue
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            if depth == 0 and (tok.kind == COLON or tok.text == "::"):
+                has_slice = True
+            elif tok.kind in (DOT, OPEN, KEYWORD) or tok.text in ("$", ":="):
+                is_complex = True
+            elif tok.kind in custom_op_kinds or tok.kind == OP and not (tok.text in unary_signs and not is_atom_end(prev) and prev.text != "?"):
+                is_complex = True
+            prev = tok
+        return has_slice and is_complex
+
+    @staticmethod
+    def bracket_kind(tok, prev, prev_prev):
+        """Get what kind of brackets an opening bracket starts."""
+        if tok.text == "[":
+            if prev is not None and prev.kind == NAME and prev_prev is not None and prev_prev.text in ("def", "class", "data", "union", "type"):
+                return "type params"
+            if is_atom_end(prev) or prev is not None and (prev.text in ("$", "?") or prev.role == "partial"):
+                return "subscript"
+            return "list"
+        elif tok.text == "{":
+            return "braces"
+        elif tok.text == "(|":
+            return "lazy list"
+        else:
+            return "parens"
+
+    def role_of(self, tok, prev, nxt, frame, in_from_import, tokens, i):
+        """Get the role of a token."""
+        kind, text = tok.kind, tok.text
+        if kind == KEYWORD:
+            if text == "except" and nxt is not None and nxt.text == "*":
+                return "except"
+            return "keyword"
+        if kind in (NAME, NUMBER, STRING, PASSTHROUGH, LINE_PASSTHROUGH):
+            return "atom"
+        if kind in (OPEN, CLOSE, COMMA, SEMI):
+            return kind
+        if kind == CUSTOM_AUGASSIGN:
+            return "binary"
+        if kind == CUSTOM_OP:
+            # custom operators work like infix functions, which can also be called on just what's before
+            #  them, just what's after them, or nothing (and one that comes right after another, as in
+            #  x <op> <op> y, isn't taken to be between two operands, so that it keeps its spacing)
+            if is_atom_end(prev) and prev.kind != CUSTOM_OP:
+                return "binary" if is_operand_start(nxt) else "custom postfix"
+            return "custom prefix" if is_operand_start(nxt) else "atom"
+        if kind == COLON:
+            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords:
+                return "keyword prefix"
+            if frame.kind == "subscript" and not frame.in_lambda_params:
+                return "complex slice" if frame.complex_slice else "slice"
+            return "colon"
+        if kind == DOT:
+            if in_from_import:
+                return "from"
+            if nxt is not None and nxt.kind == NAME and is_atom_end(prev):
+                return "attr"
+            if nxt is not None and (nxt.kind == NAME or nxt.text in ("[", "(", "$")):
+                return "partial"
+            return "placeholder"
+        # operators
+        if in_from_import and text in ("..", "..."):
+            return "from"
+        if in_from_import and text == "*":
+            return "atom"
+        if text in atom_ops:
+            return "atom"
+        if text == "$":
+            return "dollar"
+        if text == "?.":
+            return "none-aware"
+        if text == "?":
+            if is_atom_end(prev):
+                return "postfix"
+            return "atom"
+        if text == "::" and frame.kind == "subscript":
+            return "complex slice" if frame.complex_slice else "slice"
+        if text == "=":
+            if frame.in_lambda_params:
+                return "keyword arg"
+            if frame.kind == "parens" and frame.items and frame.items[0].kind == NAME and (
+                len(frame.items) == 1
+            ):
+                return "keyword arg"
+            return "binary"
+        if text in unary_only_ops:
+            return "unary"
+        if text == "==" and self.is_equality_pattern(tokens, i, prev):
+            return "unary"
+        if text in maybe_unary_ops:
+            if prev is None:
+                return "unary"
+            if prev.role == "except":
+                return "except star"
+            if not is_atom_end(prev):
+                return "unary"
+        if text in section_ops and self.is_simple_section(tokens, i, prev, nxt):
+            return "section"
+        if text == "**" and self.simple_power_operands(tokens, i):
+            return "power"
+        return "binary"
+
+    @staticmethod
+    def is_equality_pattern(tokens, i, prev):
+        """Whether the == at tokens[i] starts an equality check pattern, like case ==x or Point(==x, _)."""
+        if not is_atom_end(prev):
+            return True
+        if prev.kind == NAME and prev.text == "matches":
+            return i >= 2 and is_atom_end(tokens[i - 2])
+        return prev.kind == NAME and prev.text == "case" and i == 1
+
+    @staticmethod
+    def simple_operand_end(tokens, j):
+        """If a simple operand (a name, number, string, or attribute access, possibly with a sign) starts at tokens[j],
+        get the index after it, otherwise None."""
+        if j < len(tokens) and tokens[j].text in unary_signs:
+            j += 1
+        if j >= len(tokens):
+            return None
+        if tokens[j].kind in (NUMBER, STRING):
+            return j + 1
+        if tokens[j].kind == NAME:
+            j += 1
+            while j + 1 < len(tokens) and tokens[j].kind == DOT and tokens[j + 1].kind == NAME:
+                j += 2
+            return j
+        return None
+
+    def is_simple_section(self, tokens, i, prev, nxt):
+        """Whether the operator at tokens[i] is in an operator section with a simple operand, like (.+1) or (1<.)."""
+        if prev is not None and prev.role == "placeholder" and i >= 2 and tokens[i - 1] is prev and tokens[i - 2].kind == OPEN:
+            end = self.simple_operand_end(tokens, i + 1)
+            return end is not None and end < len(tokens) and tokens[end].kind == CLOSE
+        if nxt is not None and nxt.kind == DOT and i + 2 < len(tokens) and tokens[i + 1] is nxt and tokens[i + 2].kind == CLOSE:
+            for start in range(i - 1, -1, -1):
+                if tokens[start].kind == OPEN:
+                    return self.simple_operand_end(tokens, start + 1) == i
+                if tokens[start].kind not in (NAME, NUMBER, STRING, DOT) and tokens[start].text not in unary_signs:
+                    return False
+        return False
+
+    @staticmethod
+    def simple_power_operands(tokens, i):
+        """Whether both operands of the ** at tokens[i] are simple (names, numbers, and attribute accesses),
+        which, as in Black, don't get spaces around the **."""
+        # the operand before
+        j = i - 1
+        if tokens[j].role == "placeholder" or tokens[j].kind == NUMBER:
+            j -= 1
+        elif tokens[j].kind == NAME:
+            j -= 1
+            while j >= 1 and tokens[j].role == "attr" and tokens[j - 1].kind == NAME:
+                j -= 2
+            if j >= 0 and tokens[j].role == "attr":
+                return False
+        else:
+            return False
+        # the operand after
+        j = i + 1
+        if j < len(tokens) and tokens[j].text in ("-", "+", "~"):
+            j += 1
+        if j >= len(tokens):
+            return False
+        if tokens[j].kind == NUMBER:
+            j += 1
+        elif tokens[j].kind == NAME:
+            j += 1
+            while j + 1 < len(tokens) and tokens[j].kind == DOT and tokens[j + 1].kind == NAME:
+                j += 2
+        elif tokens[j].kind == DOT and (j + 1 >= len(tokens) or tokens[j + 1].kind in (CLOSE, COMMA)):
+            j += 1
+        else:
+            return False
+        return j >= len(tokens) or tokens[j].kind not in (OPEN, DOT) and tokens[j].text not in ("$", "?", "?.")
+
+    @classmethod
+    def spacing(cls, a, b):
+        """Get the whitespace that goes between tokens a and b (PRESERVE to keep what was there)."""
+        sep = cls.usual_spacing(a, b)
+        # (whitespace next to a custom operator is only taken out if it's still a custom operator without it)
+        if sep == "" and b.ws and a is not None and (a.kind in custom_op_kinds or b.kind in custom_op_kinds) and not custom_op_stays(a, b):
+            return " "
+        return sep
+
+    @staticmethod
+    def usual_spacing(a, b):
+        """Get the whitespace that usually goes between tokens a and b (PRESERVE to keep what was there)."""
+        if a is None:
+            return ""
+        if b.kind == COMMENT:
+            return "  "
+        if b.kind == BACKSLASH:
+            return " "
+        if b.role == "custom postfix" or a.role == "custom prefix" or a.kind == CUSTOM_OP and b.kind == CUSTOM_OP:
+            # (a custom operator that's called on just what's before it or just what's after it keeps its spacing
+            #  on that side, as in x! and !x, or 100 log10, and so do custom operators that are next to each other)
+            return PRESERVE
+        if a.role == "keyword prefix":
+            return ""
+        if b.role == "keyword prefix":
+            return PRESERVE
+        if a.kind == OPEN:
+            return ""
+        if b.kind == CLOSE:
+            return ""
+        if b.kind == SEMI and len(b.text) > 1:
+            return PRESERVE
+        if b.kind in (COMMA, SEMI):
+            return ""
+        if a.kind in (COMMA, SEMI):
+            return " "
+        if a.role == "slice" or b.role == "slice":
+            return ""
+        if b.role == "complex slice":
+            return "" if a.role == "complex slice" else " "
+        if a.role == "complex slice":
+            return " "
+        if b.kind == COLON:
+            return ""
+        if a.kind == COLON:
+            return " "
+        if a.role in ("keyword arg", "power", "section") or b.role in ("keyword arg", "power", "section"):
+            return ""
+        if b.role == "attr":
+            return PRESERVE if a.kind == NUMBER else ""
+        if a.role in ("attr", "partial"):
+            return ""
+        if a.role == "from":
+            return " " if b.kind == KEYWORD else ""
+        if b.role == "from":
+            return " " if a.kind == KEYWORD else ""
+        if b.role in ("dollar", "none-aware", "postfix") and (is_atom_end(a) or a.kind == DOT):
+            return ""
+        if a.role == "dollar" and b.kind == OPEN:
+            return ""
+        if a.role == "none-aware":
+            return ""
+        if a.role == "postfix" and b.text == "[":
+            return ""
+        if a.role == "except star":
+            return " "
+        if b.role == "except star":
+            return ""
+        if a.role == "unary":
+            return ""
+        if a.role == "binary" or b.role == "binary":
+            return " "
+        if a.kind == KEYWORD or b.kind == KEYWORD:
+            return " "
+        return PRESERVE
+
+    def resolve_spacing(self):
+        """Fill in the spacing that should stay as it was."""
+        for line in self.lines:
+            for i, tok in enumerate(line.tokens):
+                if i == 0:
+                    tok.sep = ""
+                elif tok.sep is PRESERVE:
+                    tok.sep = " " if tok.ws else ""
+
+    def keep_custom_operators(self):
+        """Leave the spacing of each line as it was if its new spacing would change what's a custom operator in it
+        (or make it declare one), since that depends on what's around it: after 'operator ++', the +s in 'a -++ b'
+        are unary operators, but those in 'a - ++b' would be the custom operator."""
+        def custom_ops(tokens):
+            return [(tok.kind, tok.text) for tok in tokens if tok.kind in custom_op_kinds]
+        if not any(tok.kind in custom_op_kinds or tok.kind == NAME and tok.text == "operator" for tok in self.tokens):
+            return
+        respaced = "\n".join(
+            "".join((tok.ws if k == 0 or line.verbatim else tok.sep) + tok.text for k, tok in enumerate(line.tokens))
+            for line in self.lines
+        )
+        try:
+            new_tokens = tokenize(respaced)
+        except CoconutFormatError:
+            return
+        new_lines = [[]]
+        for tok in new_tokens:
+            if tok.kind == NEWLINE:
+                new_lines.append([])
+            else:
+                new_lines[-1].append(tok)
+        for line, new_line in zip(self.lines, new_lines):
+            if custom_ops(line.tokens) != custom_ops(new_line):
+                for tok in line.tokens:
+                    tok.sep = tok.ws
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # BLANK LINES:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def is_def(line):
+        """Whether a line starts a function or class definition."""
+        tokens = line.tokens
+        i = 0
+        while i < len(tokens) and tokens[i].text in def_modifiers:
+            i += 1
+        if i + 1 >= len(tokens) or tokens[i].text not in def_keywords:
+            return False
+        # (def always starts a definition, including of an operator function, as in def (x) <op> (y): and def <op> x:,
+        #  while class and data, which can also be names, only do when they're followed by a name)
+        return tokens[i + 1].kind == NAME or tokens[i].kind == KEYWORD and tokens[i].text == "def"
+
+    def set_blank_lines(self):
+        """Work out how many blank lines go before each statement."""
+        statements = [line for line in self.lines if line.starts_statement and line.tokens]
+        opens_block = {}
+        for i, line in enumerate(statements):
+            following_code = None
+            for later in statements[i + 1:]:
+                if not later.is_comment:
+                    following_code = later
+                    break
+            opens_block[i] = not line.is_comment and following_code is not None and following_code.depth > line.depth
+
+        def is_decorator(line):
+            return line.tokens[0].text == "@" and line.tokens[0].role == "unary"
+
+        # the index of the statement before each one, not counting range markers (so that the blank lines before the
+        #  statements being formatted are the same as if all the code were being formatted)
+        prev_index = {}
+        last_index = None
+        for i, line in enumerate(statements):
+            prev_index[i] = last_index
+            if not line.is_range_marker:
+                last_index = i
+
+        # which statements start a definition's group (its decorators and the comments right before it)
+        group_start = set()
+        for i, line in enumerate(statements):
+            if self.is_def(line) and opens_block[i]:
+                start = i
+                while start > 0:
+                    before = statements[start - 1]
+                    if (
+                        before.depth == line.depth and statements[start].blank_before == 0
+                        and (before.is_comment and not before.is_range_marker or is_decorator(before))
+                    ):
+                        start -= 1
+                    else:
+                        break
+                group_start.add(start)
+
+        last_at_depth = {}
+        for i, line in enumerate(statements):
+            depth = line.depth
+            blank = line.blank_before
+            # (the blank lines in a # fmt: off region stay as they are)
+            if i > 0 and line.verbatim == "region" and statements[i - 1].verbatim == "region":
+                if not line.is_range_marker:
+                    last_at_depth[depth] = i
+                    for deeper in [d for d in last_at_depth if d > depth]:
+                        del last_at_depth[deeper]
+                continue
+            if i == 0:
+                blank = 0
+            blank = min(blank, max_top_level_blank_lines if depth == 0 else max_nested_blank_lines)
+            wanted = max_top_level_blank_lines if depth == 0 else max_nested_blank_lines
+            prev_i = prev_index[i]
+            if prev_i is not None:
+                prev = statements[prev_i]
+                if opens_block.get(prev_i) and depth > prev.depth or is_decorator(prev) and not line.is_comment:
+                    blank = 0
+                else:
+                    # blank lines after a definition
+                    last = last_at_depth.get(depth)
+                    if last is not None and self.is_def(statements[last]) and opens_block[last] and last != prev_i:
+                        blank = wanted
+                    # blank lines before a definition
+                    if i in group_start and prev.depth >= depth:
+                        blank = wanted
+            line.blank_before = blank
+            if not line.is_range_marker:
+                last_at_depth[depth] = i
+                for deeper in [d for d in last_at_depth if d > depth]:
+                    del last_at_depth[deeper]
+
+    # -------------------------------------------------------------------------------------------------------------------
+    # RENDERING:
+    # -------------------------------------------------------------------------------------------------------------------
+
+    def prepare(self):
+        """Work out all the formatting."""
+        self.find_statements()
+        self.assign_roles()
+        self.resolve_spacing()
+        self.keep_custom_operators()
+        # (after the spacing, since lines lined up with something in an earlier line move along with it)
+        self.set_indentation()
+        self.set_blank_lines()
+
+    def render(self, spacing_lines=None):
+        """Render the formatted code, using the new spacing within lines only for the lines in spacing_lines (all lines if None)."""
+        out = []
+        for i, line in enumerate(self.lines):
+            if line.starts_statement and not line.tokens:
+                # blank lines between statements are added back below
+                continue
+            if line.starts_statement and out:
+                out.extend([""] * line.blank_before)
+            out.append(line.render(spacing_lines is None or i in spacing_lines))
+        return "\n".join(out) + "\n" if out else ""
+
+    def respaced_lines(self):
+        """Get the indices of the lines whose spacing within the line changes."""
+        return [i for i, line in enumerate(self.lines) if line.render(True) != line.render(False)]
+
+# -----------------------------------------------------------------------------------------------------------------------
+# PIPELINES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def render_tokens(tokens):
+    """Render tokens with the whitespace between them (but not before the first)."""
+    return "".join((tok.ws if i else "") + tok.text for i, tok in enumerate(tokens))
+
+
+class PipelineSplitter(object):
+    """Puts each step of the pipelines in formatted code on its own line, as in
+
+        ys = (
+            xs
+            |> map$(f)
+            |> list
+        )
+
+    for pipelines with at least min_pipes_to_split pipes that are a whole statement, the value of an assignment
+    (or assignment function), or what's returned, yielded, or asserted, on a line of their own."""
+
+    def __init__(self, code):
+        self.code = code
+        self.text_lines = code.split("\n")
+        formatter = Formatter(code)
+        formatter.find_statements()
+        self.lines = formatter.lines
+        # (index of the line, the lines to replace it with)
+        self.candidates = []
+        for i, line in enumerate(self.lines):
+            if not line.tokens or not line.starts_statement or line.is_comment or line.verbatim:
+                continue
+            if i + 1 < len(self.lines) and not self.lines[i + 1].starts_statement:
+                continue
+            new_lines = self.split_line(line)
+            if new_lines is not None:
+                self.candidates.append((i, new_lines))
+
+    @staticmethod
+    def expression_start(tokens):
+        """Get the index of the first token of the expression that makes up the statement in tokens
+        (which are all at the top level of the statement), or None if it isn't one that gets split."""
+        first = tokens[0]
+        if first.kind == OP and first.text == "@":
+            # (decorators)
+            return None
+        if first.text in ("return", "yield", "assert"):
+            if first.text == "yield" and len(tokens) > 1 and tokens[1].text == "from":
+                return 2
+            return 1
+        assign = None
+        depth = 0
+        for i, tok in enumerate(tokens):
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0 and tok.kind == OP and tok.text == "=":
+                assign = i
+        if assign is None:
+            return 0
+        prefix = tokens[:assign]
+        # (assignments, annotated assignments, and assignment functions, but not, e.g., if c: x = ...)
+        if first.kind == KEYWORD and first.text not in ("def", "async"):
+            return None
+        # (pattern-matching functions show their first line in their errors, so splitting them would change those)
+        if any(tok.text == "def" for tok in prefix) and PipelineSplitter.is_pattern_matching_def(prefix):
+            return None
+        depth = 0
+        for tok in prefix:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0 and tok.kind in (SEMI, BACKSLASH):
+                return None
+            elif depth == 0 and tok.kind == COLON and first.kind == KEYWORD:
+                return None
+        return assign + 1
+
+    @staticmethod
+    def is_pattern_matching_def(tokens):
+        """Whether the tokens of the start of a function definition (up to its '=') might start a pattern-matching
+        function, rather than one with only plain parameters (names, with annotations or defaults, and *, **, and /)."""
+        i = 0
+        while i < len(tokens) and tokens[i].text != "def":
+            if tokens[i].text != "async":
+                # (match def, addpattern def, case def, ...)
+                return True
+            i += 1
+        i += 1
+        # (statement lambdas, like def (x) => x, have no name)
+        if i < len(tokens) and tokens[i].kind == NAME:
+            i += 1
+        # (type parameters, as in def f[T](x: T) = x)
+        if i < len(tokens) and tokens[i].text == "[":
+            depth = 0
+            while i < len(tokens):
+                if tokens[i].kind == OPEN:
+                    depth += 1
+                elif tokens[i].kind == CLOSE:
+                    depth -= 1
+                    if depth == 0:
+                        break
+                i += 1
+            i += 1
+        if i >= len(tokens) or tokens[i].text != "(":
+            return True
+        params = [[]]
+        depth = 0
+        for tok in tokens[i + 1:]:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and tok.kind == COMMA:
+                params.append([])
+                continue
+            params[-1].append(tok)
+        for param in params:
+            if not param or len(param) == 1 and param[0].text in ("*", "/"):
+                continue
+            j = 1 if param[0].text in ("*", "**") else 0
+            if j >= len(param) or param[j].kind != NAME:
+                return True
+            if j + 1 < len(param) and param[j + 1].kind != COLON and param[j + 1].text != "=":
+                return True
+        return False
+
+    @staticmethod
+    def pipeline_steps(tokens):
+        """Split tokens at their top-level pipes into [first step, (pipe, step), ...] if they're a pipeline
+        with enough pipes and nothing that binds less tightly than a pipe, or get None."""
+        steps = [[]]
+        depth = 0
+        for tok in tokens:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0:
+                if tok.kind in (COMMA, SEMI, COLON, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH, COMMENT):
+                    return None
+                if tok.kind in (NAME, KEYWORD) and tok.text in lower_than_pipe_words:
+                    return None
+                if tok.kind == CUSTOM_AUGASSIGN:
+                    return None
+                if tok.kind == OP:
+                    if tok.text in lower_than_pipe_ops or tok.text.endswith("=") and tok.text not in ("==", "!="):
+                        return None
+                    if tok.text in pipe_ops:
+                        steps.append([tok])
+                        continue
+            if depth < 0:
+                return None
+            steps[-1].append(tok)
+        if len(steps) - 1 < min_pipes_to_split or any(len(step) < (1 if i == 0 else 2) for i, step in enumerate(steps)):
+            return None
+        return steps
+
+    def split_line(self, line):
+        """Get the lines to replace line with to put the steps of its pipeline on their own lines, or None."""
+        tokens = line.tokens
+        comment = None
+        if tokens[-1].kind == COMMENT:
+            comment = tokens[-1]
+            tokens = tokens[:-1]
+            if not tokens or line_comment_regex.search(comment.text):
+                return None
+        if any("\n" in tok.text for tok in tokens):
+            return None
+        start = self.expression_start(tokens)
+        if start is None or start >= len(tokens):
+            return None
+        prefix, expr = tokens[:start], tokens[start:]
+        # (pattern matching, including in statement lambdas like def ((i, x)) => x, shows its line in its errors)
+        for k, tok in enumerate(expr):
+            if tok.kind in (NAME, KEYWORD) and (
+                tok.text in pattern_matching_words
+                or tok.text == "def" and self.is_pattern_matching_def(expr[k:])
+            ):
+                return None
+        # (an already parenthesized pipeline keeps its parentheses, as does one that's the only argument of a call)
+        paren = self.call_or_paren_start(expr)
+        steps = self.pipeline_steps(expr[paren + 1:-1] if paren is not None else expr)
+        if steps is None:
+            return None
+        if paren is not None:
+            opening = render_tokens(prefix + expr[:paren + 1])
+        elif prefix:
+            opening = render_tokens(prefix) + " ("
+        else:
+            opening = "("
+        step_indent = line.indent + indent_unit
+        new_lines = [line.indent + opening, step_indent + render_tokens(steps[0])]
+        for step in steps[1:]:
+            new_lines.append(step_indent + step[0].text + " " + render_tokens(step[1:]))
+        new_lines.append(line.indent + ")" + ("" if comment is None else "  " + comment.text))
+        return new_lines
+
+    @staticmethod
+    def call_or_paren_start(tokens):
+        """If tokens are in parentheses, or are a call of a (dotted) name with parentheses, get the index of the
+        opening parenthesis, or else None."""
+        i = 0
+        if tokens[0].kind == NAME:
+            i = 1
+            while i + 1 < len(tokens) and tokens[i].kind == DOT and tokens[i + 1].kind == NAME:
+                i += 2
+        if i >= len(tokens) or tokens[i].kind != OPEN or tokens[i].text != "(" or tokens[-1].kind != CLOSE:
+            return None
+        if i and tokens[i].ws:
+            # (a space before the parenthesis would make it an implicit call, not a call)
+            return None
+        depth = 0
+        for j in range(i, len(tokens)):
+            if tokens[j].kind == OPEN:
+                depth += 1
+            elif tokens[j].kind == CLOSE:
+                depth -= 1
+                if depth == 0:
+                    return i if j == len(tokens) - 1 else None
+        return None
+
+    def render(self, which=None):
+        """Render the code with the pipelines of the candidates at the given indices (all if None) split."""
+        replacements = {}
+        for k, (i, new_lines) in enumerate(self.candidates):
+            if which is None or k in which:
+                replacements[self.lines[i].lineno - 1] = new_lines
+        out = []
+        for lineno, text in enumerate(self.text_lines):
+            out.extend(replacements.get(lineno, [text]))
+        return "\n".join(out)
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# LINE WRAPPING:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+default_line_length = default_format_line_length
+
+# how loosely each kind of delimiter binds (lines are split at the loosest delimiters in them first, as in Black)
+comprehension_priority = 200
+comma_priority = 180
+ternary_priority = 160
+logic_priority = 140
+string_priority = 120
+comparison_priority = 100
+custom_op_priority = 95
+dot_priority = 10
+op_priorities = {}
+for _op in ("==", "!=", "<", ">", "<=", ">=", "≠", "\xac=", "≤", "≥", "⊆", "⊇", "⊊", "⊋"):
+    op_priorities[_op] = comparison_priority
+for _op in pipe_ops:
+    op_priorities[_op] = 98
+for _op in _compositions + tuple(op for op in _unicode_ops if "∘" in op):
+    op_priorities[_op] = 94 if _op in ("..", "∘") else 97
+op_priorities["??"] = 96
+op_priorities["::"] = 93
+for _ops, _priority in (
+    (("|", "∪"), 90),
+    (("^",), 80),
+    (("&:",), 75),
+    (("&", "∩"), 70),
+    (("<<", ">>", "\xab", "\xbb"), 60),
+    (("+", "-"), 50),
+    (("*", "/", "//", "%", "@", "\xd7", "\xf7", "\xf7/"), 40),
+):
+    for _op in _ops:
+        op_priorities[_op] = _priority
+
+augmented_assign_ops = frozenset(op + "=" for op in _augmentable)
+# the tokens that can come right before the brackets of lambda parameters and callable types, which can't get a trailing comma
+no_trailing_comma_after = frozenset(("=>", "⇒", "->", "→"))
+
+
+class LineWrapper(object):
+    """Splits the lines of formatted code that are line_length characters or longer (not counting a comment at the end) onto
+    several lines, as Black does, as in
+
+        result = some_function(
+            first_argument, second_argument, third_argument
+        )
+
+    putting what's in a pair of brackets on its own lines (with each item on its own line, and a trailing comma, if
+    they don't fit on one), or, for the value of an assignment (or of a return, yield, or assert) and the condition of
+    an if, elif, while, or for, adding parentheses to split it at its operators, as in
+
+        if (
+            first_condition
+            and second_condition
+        ):
+
+    Only single-line statements (other than pattern matching, whose errors show its lines) are wrapped, along with
+    the lines of a statement spanning several lines that are inside brackets and have no unclosed brackets."""
+
+    def __init__(self, code, line_length=default_line_length):
+        self.code = code
+        self.line_length = line_length
+        self.text_lines = code.split("\n")
+        formatter = Formatter(code)
+        formatter.find_statements()
+        formatter.assign_roles()
+        self.lines = formatter.lines
+        # (index of the line, the lines to replace it with)
+        self.candidates = []
+        statements = []
+        for i, line in enumerate(self.lines):
+            if not line.tokens:
+                continue
+            if line.starts_statement:
+                statements.append([i])
+            elif statements:
+                statements[-1].append(i)
+        for statement in statements:
+            first = self.lines[statement[0]]
+            if first.is_comment or not self.can_wrap([tok for i in statement for tok in self.lines[i].tokens]):
+                continue
+            if len(statement) == 1:
+                if self.too_long(first):
+                    self.add_candidate(statement[0], self.statement_lines)
+                continue
+            depth = 0
+            for k, i in enumerate(statement):
+                line = self.lines[i]
+                if depth > 0 and self.too_long(line) and self.is_balanced(line.tokens):
+                    # (whether the line is all that's in a pair of brackets)
+                    prev_tokens = [tok for tok in self.lines[statement[k - 1]].tokens if tok.kind != COMMENT]
+                    whole_body = (
+                        bool(prev_tokens) and prev_tokens[-1].kind == OPEN
+                        and k + 1 < len(statement)
+                        and self.lines[statement[k + 1]].tokens[0].kind == CLOSE
+                    )
+                    self.add_candidate(i, lambda tokens, indent: self.continuation_lines(tokens, indent, whole_body))
+                for tok in line.tokens:
+                    if tok.kind == OPEN:
+                        depth += 1
+                    elif tok.kind == CLOSE:
+                        depth -= 1
+
+    def add_candidate(self, i, wrap):
+        """Add a candidate to replace the line at index i with the lines wrap gives for its tokens."""
+        line = self.lines[i]
+        if line.verbatim:
+            return
+        tokens, comment = line.tokens, ""
+        if tokens[-1].kind == COMMENT:
+            comment = "  " + tokens[-1].text
+            tokens = tokens[:-1]
+        new_lines = wrap(tokens, line.indent)
+        if new_lines is None or len(new_lines) < 2:
+            return
+        new_lines[-1] += comment
+        self.candidates.append((i, new_lines))
+
+    @staticmethod
+    def can_wrap(tokens):
+        """Whether a statement can be wrapped."""
+        for k, tok in enumerate(tokens):
+            if tok.kind in (SEMI, BACKSLASH, PASSTHROUGH, LINE_PASSTHROUGH) or "\n" in tok.text:
+                return False
+            # (moving these comments could change what they apply to)
+            if tok.kind == COMMENT and line_comment_regex.search(tok.text):
+                return False
+            if tok.kind in (NAME, KEYWORD) and (k == 0 or tokens[k - 1].kind != DOT):
+                # (pattern matching shows its lines in its errors, so splitting them would change those)
+                if tok.text in pattern_matching_words and not (
+                    k + 1 < len(tokens) and tokens[k + 1].kind == OPEN and not tokens[k + 1].ws
+                ):
+                    return False
+                if tok.text == "def" and PipelineSplitter.is_pattern_matching_def(tokens[k:]):
+                    return False
+                if tok.text == "for" and LineWrapper.is_pattern_target(tokens, k + 1):
+                    return False
+                if tok.text == "where":
+                    return False
+        return True
+
+    @staticmethod
+    def is_pattern_target(tokens, start):
+        """Whether the target of a for that starts at tokens[start] is a pattern (as in for Point(x, y) in points),
+        rather than names (possibly unpacked from tuples or lists)."""
+        depth = 0
+        prev = None
+        for tok in tokens[start:]:
+            if depth == 0 and tok.text == "in":
+                return False
+            if tok.kind == OPEN:
+                if tok.text not in ("(", "[") or prev is not None and prev.kind in (NAME, CLOSE, DOT):
+                    return True
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif tok.kind not in (NAME, COMMA, DOT) and tok.text != "*" or tok.kind == NAME and tok.text in pattern_matching_words:
+                return True
+            prev = tok
+        return False
+
+    def works_alone(self, k):
+        """Whether the statement of the k-th candidate, compiled on its own, does the same thing wrapped as it did
+        before, or None if it can't be compiled on its own."""
+        i, new_lines = self.candidates[k]
+        line = self.lines[i]
+        if not line.starts_statement:
+            return None
+        indent = line.indent
+        original = [self.text_lines[line.lineno - 1][len(indent):]]
+        wrapped = [new_line[len(indent):] for new_line in new_lines]
+        tokens = [tok for tok in line.tokens if tok.kind != COMMENT]
+        if tokens[-1].kind == COLON:
+            original.append(indent_unit + "pass")
+            wrapped.append(indent_unit + "pass")
+        if tokens[0].text in ("return", "yield"):
+            original = ["def _coconut_formatter_check():"] + [indent_unit + text for text in original]
+            wrapped = ["def _coconut_formatter_check():"] + [indent_unit + text for text in wrapped]
+        original, wrapped = "\n".join(original) + "\n", "\n".join(wrapped) + "\n"
+        try:
+            isolated_verifier.summarize(original)
+        except CoconutException:
+            return None
+        return isolated_verifier.same(original, wrapped, added_parens=True)
+
+    def fits(self, indent, text):
+        """Whether text fits on a line with the given indentation (in fewer than line_length characters)."""
+        return indent_width(indent) + len(text) < self.line_length
+
+    def too_long(self, line):
+        """Whether a line is as long as the line length or longer, not counting a comment at its end."""
+        tokens = line.tokens
+        if tokens[-1].kind == COMMENT:
+            tokens = tokens[:-1]
+        return bool(tokens) and not self.fits(line.indent, render_tokens(tokens))
+
+    @staticmethod
+    def is_balanced(tokens):
+        """Whether every bracket in tokens is closed in them."""
+        depth = 0
+        for tok in tokens:
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+                if depth < 0:
+                    return False
+        return depth == 0
+
+    @staticmethod
+    def bracket_pairs(tokens):
+        """Get the (opening index, closing index) of each top-level pair of brackets in tokens with something in them."""
+        pairs = []
+        depth = 0
+        start = None
+        for i, tok in enumerate(tokens):
+            if tok.kind == OPEN:
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+                if depth == 0 and start is not None:
+                    if i > start + 1:
+                        pairs.append((start, i))
+                    start = None
+                elif depth < 0:
+                    depth = 0
+                    start = None
+        return pairs
+
+    @staticmethod
+    def top_level_indices(tokens, test):
+        """Get the indices of the top-level tokens in tokens that pass test."""
+        indices = []
+        depth = 0
+        for i, tok in enumerate(tokens):
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0 and test(tok):
+                indices.append(i)
+        return indices
+
+    @staticmethod
+    def delimiters(tokens):
+        """Get the (index, priority) of the top-level delimiters in tokens that a line can be split before
+        (or, for commas, after), not counting the first token."""
+        delimiters = []
+        depth = 0
+        seen_for = seen_if = in_lambda = in_lambda_body = for_needs_in = False
+        prev = None
+        for i, tok in enumerate(tokens):
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+            priority = None
+            if tok.kind == OPEN:
+                depth += 1
+            elif tok.kind == CLOSE:
+                depth -= 1
+            elif depth == 0:
+                text = tok.text
+                if tok.kind == COMMA:
+                    if not in_lambda:
+                        priority = comma_priority
+                        in_lambda_body = False
+                elif tok.kind == COLON:
+                    if in_lambda:
+                        in_lambda = False
+                        in_lambda_body = True
+                elif tok.kind == OP and text in ("=>", "\u21d2"):
+                    in_lambda_body = True
+                elif tok.kind == DOT:
+                    # (method calls after calls or subscripts, as in x.f(a).g(b), as in Black)
+                    if tok.role == "attr" and prev is not None and prev.kind == CLOSE:
+                        priority = dot_priority
+                elif tok.kind in (NAME, KEYWORD):
+                    if text in lambda_keywords:
+                        in_lambda = True
+                    elif text == "for" or text == "async" and nxt is not None and nxt.text == "for":
+                        if text == "for":
+                            seen_for = for_needs_in = True
+                        if prev is None or prev.text != "async":
+                            priority = comprehension_priority
+                    elif text == "if":
+                        seen_if = True
+                        priority = comprehension_priority if seen_for else ternary_priority
+                    elif text == "else" or text == "then" and seen_if:
+                        priority = ternary_priority
+                    elif text in ("and", "or"):
+                        priority = logic_priority
+                    elif text == "in":
+                        if for_needs_in:
+                            for_needs_in = False
+                        elif prev is None or prev.text != "not":
+                            priority = comparison_priority
+                    elif text == "not":
+                        if nxt is not None and nxt.text == "in":
+                            priority = comparison_priority
+                    elif text == "is":
+                        priority = comparison_priority
+                elif tok.kind == STRING:
+                    if prev is not None and prev.kind == STRING:
+                        priority = string_priority
+                elif tok.kind == CUSTOM_OP:
+                    if tok.role == "binary":
+                        priority = custom_op_priority
+                elif tok.kind == OP and len(text) > 2 and text.startswith("`") and text.endswith("`"):
+                    if is_atom_end(prev):
+                        priority = custom_op_priority
+                elif tok.kind == OP and tok.role == "binary":
+                    priority = op_priorities.get(text)
+            # (lambdas' parameters and bodies are only split at the commas after them)
+            if priority is not None and i > 0 and not ((in_lambda or in_lambda_body) and priority != comma_priority):
+                delimiters.append((i, priority))
+            prev = tok
+        return delimiters
+
+    def statement_lines(self, tokens, indent):
+        """Get the lines to replace a single-line statement with, or None."""
+        first = tokens[0]
+        # function and class definitions, which split their parameters, as do the cases of a case def, as in
+        #  case(x, xs if cond) = ..., rather than a short value after them
+        k = 0
+        while k < len(tokens) and tokens[k].text == "async":
+            k += 1
+        is_case = first.kind == NAME and first.text == "case" and len(tokens) > 1 and tokens[1].text == "(" and not tokens[1].ws
+        if is_case or k < len(tokens) and tokens[k].text in def_keywords and (tokens[k].kind == KEYWORD or k + 1 < len(tokens) and tokens[k + 1].kind == NAME):
+            # (splitting the parameters, rather than the type parameters, if there are any)
+            pairs = [(start, end) for start, end in self.bracket_pairs(tokens) if start > k]
+            pairs.sort(key=lambda pair: tokens[pair[0]].text != "(")
+            assign = self.top_level_indices(tokens, lambda tok: tok.kind == OP and tok.text == "=")
+            # (assignment functions, like def f(x) = ..., split their value instead, if the rest fits and the value is
+            #  longer than the parameters)
+            if assign and self.fits(indent, render_tokens(tokens[:assign[0] + 1])) and (
+                not pairs or pairs[0][0] > assign[0]
+                or len(render_tokens(tokens[assign[0] + 1:])) >= len(render_tokens(tokens[pairs[0][0] + 1:pairs[0][1]]))
+            ):
+                new_lines = self.value_lines(tokens, assign[0] + 1, len(tokens), indent)
+                if new_lines is None:
+                    # (values that are already in brackets get split there)
+                    new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=assign[0] + 1)
+                if new_lines is not None:
+                    return new_lines
+            if pairs and (not assign or pairs[0][0] < assign[0]):
+                start, end = pairs[0]
+                # (a guard, which goes after the last parameter of a case, can't have a comma after it)
+                has_guard = is_case and bool(self.top_level_indices(tokens[start + 1:end], lambda tok: tok.kind == KEYWORD and tok.text == "if"))
+                return self.bracket_lines(tokens, start, end, indent, trailing_comma=not has_guard)
+            return None
+        # from ... import ..., which gets parentheses around what it imports
+        if first.text == "from":
+            imports = self.top_level_indices(tokens, lambda tok: tok.text == "import")
+            if imports and imports[0] + 1 < len(tokens):
+                start = imports[0] + 1
+                if tokens[start].kind == OPEN:
+                    if (start, len(tokens) - 1) in self.bracket_pairs(tokens):
+                        return self.bracket_lines(tokens, start, len(tokens) - 1, indent, explode=True)
+                elif tokens[start].text != "*":
+                    body = self.body_lines(tokens[start:], indent + indent_unit, explode=True, trailing_comma=True)
+                    return [indent + render_tokens(tokens[:start]) + " ("] + body + [indent + ")"]
+            return None
+        value = self.value_range(tokens)
+        if value is not None:
+            new_lines = self.value_lines(tokens, value[0], value[1], indent)
+            if new_lines is not None:
+                return new_lines
+        return self.right_hand_lines(tokens, indent)
+
+    def value_range(self, tokens):
+        """Get the (start, end) indices of the value of a statement (an assignment's value, what's returned, yielded, or
+        asserted, or the condition of an if, elif, while, or for) that can get parentheses around it, or None."""
+        first = tokens[0]
+        top_colons = self.top_level_indices(tokens, lambda tok: tok.kind == COLON)
+        ends_block = tokens[-1].kind == COLON and top_colons == [len(tokens) - 1]
+        if first.kind == KEYWORD:
+            if first.text in ("return", "yield"):
+                if first.text == "yield" and len(tokens) > 1 and tokens[1].text == "from":
+                    return 2, len(tokens)
+                return 1, len(tokens)
+            if first.text == "assert":
+                # (assert x, message has a comma that adding parentheses would make into a tuple)
+                if self.top_level_indices(tokens, lambda tok: tok.kind == COMMA):
+                    return None
+                return 1, len(tokens)
+            if first.text in ("if", "elif", "while") and ends_block:
+                return 1, len(tokens) - 1
+            if first.text in ("for", "async") and ends_block:
+                ins = self.top_level_indices(tokens, lambda tok: tok.text == "in")
+                if ins:
+                    return ins[0] + 1, len(tokens) - 1
+            return None
+        if first.kind == OP and first.text == "@":
+            return None
+        assigns = self.top_level_indices(
+            tokens,
+            lambda tok: (
+                tok.kind == OP and (tok.text == "=" and tok.role == "binary" or tok.text in augmented_assign_ops)
+                or tok.kind == CUSTOM_AUGASSIGN
+            ),
+        )
+        if not assigns:
+            return None
+        return assigns[-1] + 1, len(tokens)
+
+    def value_lines(self, tokens, start, end, indent):
+        """Get the lines to split a statement into at the value between tokens[start] and tokens[end], or None."""
+        value = tokens[start:end]
+        if not value:
+            return None
+        # (values that are already in brackets get split there)
+        pairs = self.bracket_pairs(value)
+        if pairs and pairs[0] == (0, len(value) - 1):
+            return None
+        delimiters = self.delimiters(value)
+        if not delimiters:
+            new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=start)
+            if new_lines is None and self.fits(indent + indent_unit, render_tokens(value)):
+                new_lines = self.parenthesized_lines(tokens, start, end, indent)
+            return new_lines
+        max_priority = max(priority for i, priority in delimiters)
+        count = sum(1 for i, priority in delimiters if priority == max_priority)
+        # (with only one operator, as in x = a + f(b), the brackets at the end get split instead, if what comes before
+        #  them fits on a line, as in Black)
+        if count == 1 and max_priority != comma_priority:
+            if pairs and pairs[-1][1] == len(value) - 1:
+                bracket_start, bracket_end = start + pairs[-1][0], start + pairs[-1][1]
+                if self.fits(indent, render_tokens(tokens[:bracket_start + 1])) and self.fits(indent, render_tokens(tokens[bracket_end:])):
+                    return self.bracket_lines(tokens, bracket_start, bracket_end, indent)
+            # (as are any brackets that fit, for a single method call after a call, as in x = f(a).g(b))
+            if max_priority == dot_priority:
+                new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=start)
+                if new_lines is not None:
+                    return new_lines
+        return self.parenthesized_lines(tokens, start, end, indent)
+
+    def parenthesized_lines(self, tokens, start, end, indent):
+        """Get the lines to split a statement into by adding parentheses around tokens[start:end]."""
+        value = tokens[start:end]
+        has_comma = bool(self.top_level_indices(value, lambda tok: tok.kind == COMMA))
+        body = self.body_lines(value, indent + indent_unit, trailing_comma=has_comma)
+        return [indent + render_tokens(tokens[:start]) + " ("] + body + [indent + ")" + render_tokens(tokens[end:])]
+
+    def right_hand_lines(self, tokens, indent, require_fit=False, min_start=0):
+        """Get the lines to split tokens into at the last pair of brackets in them (starting at or after min_start) for
+        which what comes before and after them fits on a line (or, unless require_fit, the last pair of brackets), or None."""
+        # (not splitting the parameters of lambdas, like (x, y) => x + y, or of callable types, like (int, str) -> bool)
+        pairs = [
+            (start, end) for start, end in self.bracket_pairs(tokens)
+            if start >= min_start and (end + 1 >= len(tokens) or tokens[end + 1].text not in no_trailing_comma_after)
+        ]
+        for start, end in reversed(pairs):
+            if self.fits(indent, render_tokens(tokens[:start + 1])) and self.fits(indent, render_tokens(tokens[end:])):
+                return self.bracket_lines(tokens, start, end, indent)
+        if require_fit or not pairs:
+            return None
+        start, end = pairs[-1]
+        return self.bracket_lines(tokens, start, end, indent)
+
+    def bracket_lines(self, tokens, start, end, indent, explode=False, trailing_comma=True):
+        """Get the lines to split tokens into to put what's between the brackets at tokens[start] and tokens[end]
+        on their own lines (with a trailing comma if they're split at commas, unless not trailing_comma)."""
+        head, body, tail = tokens[:start + 1], tokens[start + 1:end], tokens[end:]
+        nxt = tokens[end + 1] if end + 1 < len(tokens) else None
+        trailing_comma = trailing_comma and tokens[start].text != "(|" and (nxt is None or nxt.text not in no_trailing_comma_after)
+        return (
+            self.item_lines(head, indent)
+            + self.body_lines(body, indent + indent_unit, explode=explode, trailing_comma=trailing_comma)
+            + self.item_lines(tail, indent)
+        )
+
+    def continuation_lines(self, tokens, indent, whole_body):
+        """Get the lines to split a line that continues a statement inside brackets into: its items, if it has several
+        (or, if it's all that's in the brackets, split at its loosest delimiters), each split at its brackets if it
+        doesn't fit on a line."""
+        if whole_body:
+            return self.body_lines(tokens, indent)
+        commas = self.top_level_indices(tokens, lambda tok: tok.kind == COMMA)
+        if commas and commas != [len(tokens) - 1]:
+            new_lines = []
+            for a, b in zip([0] + [i + 1 for i in commas], [i + 1 for i in commas] + [len(tokens)]):
+                if b > a:
+                    new_lines.extend(self.item_lines(tokens[a:b], indent))
+            return new_lines
+        return self.item_lines(tokens, indent)
+
+    def item_lines(self, tokens, indent):
+        """Get the lines to put tokens on, split at their brackets if they don't fit on one (or, for a pattern with a
+        guard, as in the last parameter of case(x, xs if cond), before the guard)."""
+        text = render_tokens(tokens)
+        if not self.fits(indent, text):
+            # (an if with no else is a guard, unless it's part of a comprehension)
+            guards = self.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))
+            if guards and guards[0] > 0 and [tokens[i].text for i in guards] == ["if"]:
+                return self.item_lines(tokens[:guards[0]], indent) + self.body_lines(tokens[guards[0]:], indent)
+            new_lines = self.right_hand_lines(tokens, indent)
+            if new_lines is not None:
+                return new_lines
+        return [indent + text]
+
+    def body_lines(self, tokens, indent, explode=False, trailing_comma=False):
+        """Get the lines to put the contents of a pair of brackets on: one line if they fit (and they don't end in a
+        comma, unless explode), or else split at their loosest delimiters (with a trailing comma, if splitting at commas
+        and trailing_comma)."""
+        text = render_tokens(tokens)
+        if not explode and tokens[-1].kind != COMMA and self.fits(indent, text):
+            return [indent + text]
+        delimiters = self.delimiters(tokens)
+        if not delimiters:
+            return self.item_lines(tokens, indent)
+        max_priority = max(priority for i, priority in delimiters)
+        splits = [i for i, priority in delimiters if priority == max_priority]
+        # (splitting off a single method call looks wrong, as in Black)
+        if max_priority == dot_priority and len(splits) == 1:
+            return self.item_lines(tokens, indent)
+        new_lines = []
+        if max_priority == comma_priority:
+            starts = [0] + [i + 1 for i in splits]
+            items = [tokens[a:b] for a, b in zip(starts, starts[1:] + [len(tokens)]) if b > a]
+            for item in items:
+                new_lines.extend(self.item_lines(item, indent))
+            last = items[-1]
+            # (*args and **kwargs don't get a trailing comma, which Python 2 doesn't allow after them)
+            if trailing_comma and last[-1].kind != COMMA and not (last[0].text in ("*", "**") and last[0].role != "binary"):
+                new_lines[-1] += ","
+        else:
+            starts = [0] + splits
+            for a, b in zip(starts, starts[1:] + [len(tokens)]):
+                new_lines.extend(self.body_lines(tokens[a:b], indent))
+        return new_lines
+
+    def render(self, which=None):
+        """Render the code with the lines of the candidates at the given indices (all if None) wrapped."""
+        replacements = {}
+        for k, (i, new_lines) in enumerate(self.candidates):
+            if which is None or k in which:
+                replacements[self.lines[i].lineno - 1] = new_lines
+        out = []
+        for lineno, text in enumerate(self.text_lines):
+            out.extend(replacements.get(lineno, [text]))
+        return "\n".join(out)
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# DEPRECATED SYNTAX:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def logical_lines(tokens):
+    """Get (indentation, index of first token, index of last token that isn't a comment) for each logical line of tokens
+    that has something other than comments on it."""
+    lines = []
+    depth = 0
+    start = None
+    last = None
+    for i, tok in enumerate(tokens):
+        if tok.kind == NEWLINE:
+            if depth == 0 and (last is None or tokens[last].kind != BACKSLASH):
+                if start is not None:
+                    lines.append((tokens[start].ws, start, last))
+                start = last = None
+            continue
+        if tok.kind == COMMENT:
+            continue
+        if start is None:
+            start = i
+        last = i
+        if tok.kind == OPEN:
+            depth += 1
+        elif tok.kind == CLOSE:
+            depth = max(depth - 1, 0)
+    if start is not None:
+        lines.append((tokens[start].ws, start, last))
+    return lines
+
+
+def deprecated_syntax_fixes(tokens):
+    """Find the deprecated syntax in tokens that has a direct replacement. Each fix is a list of
+    (token index, new whitespace before the token or None to keep it, new text)."""
+    fixes = []
+    meaningful = [i for i, tok in enumerate(tokens) if tok.kind not in (NEWLINE, COMMENT)]
+    for n, i in enumerate(meaningful):
+        tok = tokens[i]
+        prev = tokens[meaningful[n - 1]] if n > 0 else None
+        nxt = tokens[meaningful[n + 1]] if n + 1 < len(meaningful) else None
+        nxt2 = tokens[meaningful[n + 2]] if n + 2 < len(meaningful) else None
+
+        # f{} as an empty frozenset -> fs{}
+        if (
+            tok.kind == NAME and tok.text == "f"
+            and nxt is not None and nxt.kind == OPEN and nxt.text == "{" and not nxt.ws
+            and nxt2 is not None and nxt2.kind == CLOSE and nxt2.text == "}"
+            and (prev is None or prev.kind != DOT)
+        ):
+            fixes.append([(i, None, "fs")])
+
+        # ...=name -> name= (in calls and class patterns)
+        elif (
+            tok.kind == OP and tok.text == "..."
+            and prev is not None and (prev.kind == COMMA or prev.kind == OPEN and prev.text == "(")
+            and nxt is not None and nxt.kind == OP and nxt.text == "="
+            and nxt2 is not None and nxt2.kind == NAME
+        ):
+            fixes.append([(i, None, nxt2.text), (meaningful[n + 1], "", "="), (meaningful[n + 2], "", "")])
+
+        # =x as an equality pattern -> ==x
+        elif (
+            tok.kind == OP and tok.text == "="
+            and prev is not None and (
+                prev.kind in (OPEN, COMMA, COLON)
+                or prev.kind == NAME and prev.text in pattern_soft_keywords
+                or prev.kind == KEYWORD and prev.text in ("and", "or")
+                or prev.kind == OP and prev.text == "|"
+            )
+        ):
+            fixes.append([(i, None, "==")])
+
+    # type parameters: T <= bound -> T <: bound, and T: bound -> T <: bound (':' is for constraints, which are tuples)
+    for n, i in enumerate(meaningful):
+        tok = tokens[i]
+        if not (
+            (tok.kind == KEYWORD and tok.text in ("def", "class") or tok.kind == NAME and tok.text in ("data", "union", "type"))
+            and n + 2 < len(meaningful)
+            and tokens[meaningful[n + 1]].kind == NAME
+            and tokens[meaningful[n + 2]].kind == OPEN and tokens[meaningful[n + 2]].text == "["
+        ):
+            continue
+        depth = 0
+        m = n + 2
+        while m < len(meaningful):
+            j = meaningful[m]
+            inner = tokens[j]
+            if inner.kind == OPEN:
+                depth += 1
+            elif inner.kind == CLOSE:
+                depth -= 1
+                if depth == 0:
+                    break
+            elif depth == 1 and m + 1 < len(meaningful):
+                after = tokens[meaningful[m + 1]]
+                if inner.kind == OP and inner.text == "<=":
+                    fixes.append([(j, None, "<:")])
+                elif (
+                    inner.kind == COLON
+                    and tokens[meaningful[m - 1]].kind == NAME
+                    and not (after.kind == OPEN and after.text == "(")
+                ):
+                    fixes.append([(j, " ", "<:")])
+            m += 1
+
+    # case x: match pattern: ... (and cases x: ...) -> match x: case pattern: ...
+    lines = logical_lines(tokens)
+    for k, (indent, first, last) in enumerate(lines):
+        tok = tokens[first]
+        if not (tok.kind == NAME and tok.text in ("case", "cases") and tokens[last].kind == COLON and last > first + 1):
+            continue
+        # (a case that's a clause of a match statement isn't deprecated)
+        parent = None
+        for parent_indent, parent_first, parent_last in reversed(lines[:k]):
+            if len(parent_indent) < len(indent):
+                parent = (parent_first, parent_last)
+                break
+        if parent is not None and tokens[parent[0]].text == "match" and tokens[parent[1]].kind == COLON:
+            continue
+        clauses = []
+        child_indent = None
+        for child_indent_k, child_first, child_last in lines[k + 1:]:
+            if len(child_indent_k) <= len(indent):
+                break
+            if child_indent is None:
+                child_indent = child_indent_k
+            if child_indent_k == child_indent:
+                clauses.append(child_first)
+        if clauses and all(tokens[c].kind == NAME and tokens[c].text == "match" for c in clauses):
+            fixes.append([(first, None, "match")] + [(c, None, "case") for c in clauses])
+
+    fixes += match_expr_fixes(tokens, lines)
+    return fixes
+
+
+def top_level_index(tokens, start, end, kind, text=None):
+    """Get the index of the first token in tokens[start:end + 1] of the given kind (and text) outside of any brackets
+    opened in that range, or None."""
+    depth = 0
+    for i in range(start, end + 1):
+        tok = tokens[i]
+        if tok.kind == OPEN:
+            depth += 1
+        elif tok.kind == CLOSE:
+            depth -= 1
+        elif depth == 0 and tok.kind == kind and (text is None or tok.text == text):
+            return i
+    return None
+
+
+def block_children(lines, k):
+    """Get the logical lines (see logical_lines) at the indentation of the first one in the block of lines[k]."""
+    indent = lines[k][0]
+    children = []
+    child_indent = None
+    for child in lines[k + 1:]:
+        if len(child[0]) <= len(indent):
+            break
+        if child_indent is None:
+            child_indent = child[0]
+        if child[0] == child_indent:
+            children.append(child)
+    return children
+
+
+def is_match_expr_header(tokens, lines, k):
+    """Whether the logical line lines[k] of tokens (see logical_lines) is the first line of a match expression: a
+    'match <value>:' after the '=' of an assignment (including of an assignment function, as in 'def f(x) = match x:')
+    or after a 'return', or a 'match <value>:' block that's the last thing in the block of an assignment function (or of a
+    'case def' case with an '='), with 'case's in its block."""
+    indent, first, last = lines[k]
+    if tokens[last].kind != COLON:
+        return False
+    # (the 'match' after an '=' or a 'return', which, as in 'match def f(x) = match x:', isn't always the first one)
+    depth = 0
+    assigned = False
+    for i in range(first + 1, last):
+        tok = tokens[i]
+        if tok.kind == OPEN:
+            depth += 1
+        elif tok.kind == CLOSE:
+            depth -= 1
+        elif depth == 0 and tok.kind == NAME and tok.text == "match":
+            before = tokens[i - 1]
+            if before.kind == OP and before.text == "=" or before.kind == KEYWORD and before.text == "return" and i - 1 == first:
+                assigned = True
+                break
+    if not assigned:
+        if not (tokens[first].kind == NAME and tokens[first].text == "match"):
+            return False
+        # (not 'match def f(...):' and the like, whose blocks are normal blocks)
+        if first < last and tokens[first + 1].kind in (KEYWORD, NAME) and tokens[first + 1].text in (
+            "def", "addpattern", "yield", "copyclosure", "recursive", "data", "class", "async",
+        ):
+            return False
+        # (the last thing in the block it's in, which has to be that of an assignment function)
+        parent = None
+        for parent_k in range(k - 1, -1, -1):
+            if len(lines[parent_k][0]) < len(indent):
+                parent = lines[parent_k]
+                break
+        if parent is None:
+            return False
+        _, parent_first, parent_last = parent
+        if not (tokens[parent_last].kind == OP and tokens[parent_last].text == "="):
+            return False
+        if not (
+            top_level_index(tokens, parent_first, parent_last, KEYWORD, "def") is not None
+            or tokens[parent_first].kind == NAME and tokens[parent_first].text == "case"
+            and parent_first < parent_last and tokens[parent_first + 1].kind == OPEN
+        ):
+            return False
+        for after_indent, _, _ in lines[k + 1:]:
+            if len(after_indent) <= len(indent):
+                if after_indent == indent:
+                    return False
+                break
+    children = block_children(lines, k)
+    return bool(children) and tokens[children[0][1]].kind == NAME and tokens[children[0][1]].text == "case"
+
+
+def match_expr_fixes(tokens, lines):
+    """Find the deprecated cases and else of match expressions in tokens, 'case <pattern>: <result>' and 'else: <result>'
+    (with a result on the same line or a block that ends with one), and rewrite each as 'case <pattern> = <result>' or
+    'case _ = <result>'. The cases of match statements, which are valid Python, are left as they are."""
+    fixes = []
+    for k in range(len(lines)):
+        if not is_match_expr_header(tokens, lines, k):
+            continue
+        for _, child_first, child_last in block_children(lines, k):
+            tok = tokens[child_first]
+            if tok.kind == NAME and tok.text == "case":
+                colon = top_level_index(tokens, child_first + 1, child_last, COLON)
+                if colon is not None:
+                    fixes.append([(colon, " ", "=")])
+            elif tok.kind == KEYWORD and tok.text == "else" and child_first < child_last and tokens[child_first + 1].kind == COLON:
+                fixes.append([(child_first, None, "case _"), (child_first + 1, " ", "=")])
+    return fixes
+
+
+def is_match_clause(tokens, lines, k):
+    """Whether the logical line lines[k] of tokens (see logical_lines) is in the block of a match statement."""
+    indent = lines[k][0]
+    for parent_indent, parent_first, parent_last in reversed(lines[:k]):
+        if len(parent_indent) < len(indent):
+            return tokens[parent_first].text == "match" and tokens[parent_last].kind == COLON
+    return False
+
+
+def line_end(tokens, i):
+    """Get the index of the newline that ends the physical line that tokens[i] is on (or of the last token)."""
+    while i < len(tokens) - 1 and tokens[i].kind != NEWLINE:
+        i += 1
+    return i
+
+
+def case_data_fixes(tokens):
+    """Find the case data blocks in tokens, which are deprecated, and rewrite each as a union: 'case data X:' as
+    'union X:', each 'case' variant as a 'data' variant, and its other statements (other than a docstring) in a with:
+    block at the end of it. Each fix replaces the whole block, as the text of its first token, so a case data in another
+    one is left for after the other one is rewritten (see fix_deprecated_syntax)."""
+    fixes = []
+    lines = logical_lines(tokens)
+    covered_until = -1
+    for k, (indent, first, last) in enumerate(lines):
+        if not (
+            first > covered_until
+            and last >= first + 3
+            and tokens[first].kind == NAME and tokens[first].text == "case"
+            and tokens[first + 1].kind == NAME and tokens[first + 1].text == "data"
+            and tokens[first + 2].kind == NAME
+            and tokens[last].kind == COLON
+            and not is_match_clause(tokens, lines, k)
+        ):
+            continue
+        # the statements in the block (with each one's decorators, and the lines in its own block)
+        children = []
+        for child in lines[k + 1:]:
+            if len(child[0]) <= len(indent):
+                break
+            children.append(child)
+        if not children:
+            continue
+        child_indent = children[0][0]
+        if not child_indent.startswith(indent) or any(not child[0].startswith(child_indent) for child in children):
+            continue
+        # (each item is [its kind, the index of its first token after its decorators, the index of the newline that ends it])
+        items = []
+        decorated = False
+        for child_ws, child_first, child_last in children:
+            if child_ws != child_indent:
+                items[-1][2] = line_end(tokens, child_last)
+                continue
+            child_end = line_end(tokens, child_last)
+            if decorated:
+                items[-1][1:] = [child_first, child_end]
+            else:
+                items.append([None, child_first, child_end])
+            was_decorated = decorated
+            decorated = tokens[child_first].kind == OP and tokens[child_first].text == "@"
+            if not decorated:
+                if (
+                    tokens[child_first].kind == NAME and tokens[child_first].text == "case"
+                    and child_first + 2 <= child_last
+                    and tokens[child_first + 1].kind == NAME
+                    and tokens[child_first + 2].kind == OPEN and tokens[child_first + 2].text == "("
+                ):
+                    items[-1][0] = "variant"
+                elif len(items) == 1 and not was_decorated and all(tokens[i].kind == STRING for i in range(child_first, child_last + 1)):
+                    items[-1][0] = "docstring"
+                else:
+                    items[-1][0] = "stmt"
+        if decorated or not any(kind == "variant" for kind, _, _ in items):
+            continue
+        # (the comments and blank lines before each item go with it)
+        header_end = line_end(tokens, last)
+        starts = [header_end + 1] + [end + 1 for _, _, end in items[:-1]]
+        block_end = items[-1][2]
+        unit = child_indent[len(indent):]
+
+        def render(start, end, variant_at=None, extra_indent=""):
+            out = []
+            for i in range(start, end + 1):
+                tok = tokens[i]
+                text = "data" if i == variant_at else tok.text
+                ws = tok.ws
+                if extra_indent and tok.kind != NEWLINE and i > 0 and tokens[i - 1].kind == NEWLINE:
+                    ws = extra_indent + ws
+                out.append(ws + text)
+            return "".join(out)
+        header = "union" + render(first + 2, header_end)
+        body = []
+        shared = []
+        for (kind, item_first, item_end), item_start in zip(items, starts):
+            if kind == "stmt":
+                shared.append((item_start, item_end))
+            else:
+                body.append(render(item_start, item_end, variant_at=item_first if kind == "variant" else None))
+        if shared:
+            # (with the blank lines before the first shared statement before the with: block, rather than in it)
+            first_start, first_end = shared[0]
+            while first_start < first_end and tokens[first_start].kind == NEWLINE:
+                body.append(tokens[first_start].text)
+                first_start += 1
+            shared[0] = (first_start, first_end)
+            body.append(child_indent + "with:\n")
+            body += [render(start, end, extra_indent=unit) for start, end in shared]
+        new_text = header + "".join(body)
+        if tokens[block_end].kind != NEWLINE:
+            new_text = new_text.rstrip("\n")
+        fixes.append([(first, None, new_text)] + [(i, "", "") for i in range(first + 1, block_end + 1)])
+        covered_until = block_end
+    return fixes
+
+
+def render_fixes(tokens, fixes):
+    """Render tokens with the given fixes applied."""
+    changes = {}
+    for fix in fixes:
+        for i, ws, text in fix:
+            changes[i] = (ws, text)
+    out = []
+    for i, tok in enumerate(tokens):
+        ws, text = tok.ws, tok.text
+        if i in changes:
+            new_ws, text = changes[i]
+            if new_ws is not None:
+                ws = new_ws
+        out.append(ws + text)
+    return "".join(out)
+
+
+def fix_deprecated_syntax(code):
+    """Replace the deprecated syntax in code that has a direct replacement (like fs{} for f{}, or union for case data),
+    as long as the result compiles to the same Python (except for messages that show the changed lines)."""
+    code = apply_fixes(code, deprecated_syntax_fixes)
+    # (case data blocks are rewritten after the other fixes, since each fix rewrites a whole block, including any
+    #  other fixes in it, and a case data in another one is only rewritten once the other one is, so this goes on
+    #  until there are none left that can be)
+    for _ in range(max_fallback_attempts):
+        fixed = apply_fixes(code, case_data_fixes, reordered=True)
+        if fixed == code:
+            break
+        code = fixed
+    return code
+
+
+def apply_fixes(code, find_fixes, reordered=False):
+    """Apply the fixes that find_fixes finds in the tokens of code (see deprecated_syntax_fixes) that don't change what
+    the code does (and, if reordered, which can move statements, regardless of the order of its strings and comments)."""
+    formatter = Formatter(code)
+    tokens = formatter.tokens
+    fixes = find_fixes(tokens)
+    if fixes:
+        # (leaving the lines in # fmt: off regions and statements with # fmt: skip as they are)
+        formatter.find_statements()
+        #  (newlines aren't on any line of their own)
+        fixes = [fix for fix in fixes if not any(tokens[i].line is not None and formatter.lines[tokens[i].line].verbatim for i, _, _ in fix)]
+    if not fixes:
+        return code
+    original_lines = code.split("\n")
+    attempts = [0]
+
+    def works(candidate_fixes):
+        fixed = render_fixes(tokens, candidate_fixes)
+        changed = set()
+        for old_line, new_line in zip(original_lines, fixed.split("\n")):
+            if old_line.rstrip() != new_line.rstrip():
+                changed.update((old_line, new_line))
+        return verifier.same_fixed(code, fixed, changed, reordered=reordered)
+
+    def keep(candidates):
+        """Get the fixes among candidates that work (along with each other)."""
+        if not candidates or attempts[0] >= max_fallback_attempts:
+            return []
+        attempts[0] += 1
+        if works(candidates):
+            return list(candidates)
+        if len(candidates) == 1:
+            return []
+        half = len(candidates) // 2
+        return keep(candidates[:half]) + keep(candidates[half:])
+
+    kept = keep(fixes)
+    # (in case fixes that each work don't work together)
+    while kept and not works(kept):
+        kept.pop()
+    return render_fixes(tokens, kept) if kept else code
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# VERIFICATION:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class Verifier(object):
+    """Checks that formatted code does the same thing as the original."""
+    cache_size = 8
+
+    def __init__(self, target="sys"):
+        self.lock = threading.RLock()
+        self.target = target
+        self.comps = {}
+        self.cache = OrderedDict()
+        self.compiled_cache = OrderedDict()
+
+    def get_comp(self, target):
+        comp = self.comps.get(target)
+        if comp is None:
+            from coconut.compiler import Compiler
+            comp = Compiler(target=target, line_numbers=False)
+
+            # --strict and --pure only add errors, which shouldn't stop formatting (e.g. "found trailing whitespace")
+            def get_file_directives(inputstring, codepath=None):
+                directives = Compiler.get_file_directives(comp, inputstring, codepath)
+                directives.pop("strict", None)
+                directives.pop("pure", None)
+                return directives
+            comp.get_file_directives = get_file_directives
+            self.comps[target] = comp
+        return comp
+
+    def summarize(self, code, masked=frozenset()):
+        """Get a summary of what code does: the strings and comments in it and the Python it compiles to
+        (ignoring whitespace in the strings that compiled code uses to show Coconut code in error messages,
+        and leaving out the strings in the compiled code that contain any of masked)."""
+        key = (code, masked)
+        with self.lock:
+            if key in self.cache:
+                summary = self.cache.pop(key)
+                self.cache[key] = summary
+                return summary
+            target, strings, comments, compiled = self.compile(code)
+            summary = (target, strings, comments, self.summarize_compiled(compiled, masked))
+            self.cache[key] = summary
+            while len(self.cache) > self.cache_size:
+                self.cache.popitem(last=False)
+            return summary
+
+    def compile(self, code):
+        """Compile code, returning (the target it was compiled for, the strings and comments in it, the compiled code)
+        (cached separately from the summaries, since the same code is often summarized with different masks)."""
+        with self.lock:
+            if code in self.compiled_cache:
+                result = self.compiled_cache.pop(code)
+                self.compiled_cache[code] = result
+                return result
+            try:
+                result = self.compile_for(self.target, code)
+            except CoconutTargetError:
+                # code that uses syntax the target doesn't support (e.g. := when running on Python 3.7) can still be
+                #  formatted, since whether code compiles for a target doesn't depend on its whitespace, so it's
+                #  compiled for the newest target instead (and the summary says which target it's for)
+                result = self.compile_for(specific_targets[-1], code)
+            self.compiled_cache[code] = result
+            while len(self.compiled_cache) > self.cache_size:
+                self.compiled_cache.popitem(last=False)
+            return result
+
+    def compile_for(self, target, code):
+        """Compile code for the given target, returning (target, the strings and comments in it, the compiled code)."""
+        comp = self.get_comp(target)
+        with logger.collect_warnings():
+            comp.reset()
+            comp.str_proc(comp.prepare(code))
+            strings = [ref for ref in comp.refs if ref[0] in ("str", "f_str")]
+            # (with the whitespace around them stripped, since the formatter puts a space after the # that starts a comment)
+            comments = [data.strip() for reftype, data in comp.refs if reftype == "comment"]
+            compiled = comp.parse_block(code)
+        return (target, strings, comments, compiled)
+
+    @staticmethod
+    def summarize_compiled(compiled, masked=frozenset()):
+        """Get a summary of what compiled code does that doesn't depend on its layout
+        (with strings in it that contain any of masked, ignoring whitespace, left out)."""
+        try:
+            with warnings.catch_warnings():
+                # (e.g. invalid escape sequences in strings, which the compiler already warns about)
+                warnings.simplefilter("ignore")
+                tree = ast.parse(compiled)
+        except SyntaxError:
+            # code with passthroughs (e.g. to Cython) can compile to something that isn't Python,
+            #  in which case its tokens (with indentation as INDENT/DEDENT tokens) are compared instead
+            try:
+                return [
+                    (tok[0], "" if tok[0] in (py_tokenize.NEWLINE, py_tokenize.INDENT, py_tokenize.DEDENT) else any_whitespace_regex.sub("", tok[1]))
+                    for tok in py_tokenize.generate_tokens(io.StringIO(compiled).readline)
+                    if tok[0] != py_tokenize.NL
+                ]
+            except (SyntaxError, py_tokenize.TokenError):
+                # if it can't even be tokenized, any change to the compiled code counts
+                return compiled
+
+        def summarize_str(value):
+            value = any_whitespace_regex.sub("", value)
+            return "<masked>" if any(text in value for text in masked) else value
+        for node in ast.walk(tree):
+            if sys.version_info >= (3, 8):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    node.value = summarize_str(node.value)
+            elif isinstance(node, ast.Str):
+                node.s = summarize_str(node.s)
+        return ast.dump(tree)
+
+    def same(self, original, formatted, added_parens=False):
+        """Whether formatted code does the same thing as the original code
+        (which, if added_parens, can differ by parentheses and trailing commas as well as whitespace)."""
+        def stripped(text):
+            text = any_whitespace_regex.sub("", text)
+            if added_parens:
+                text = parens_regex.sub("", trailing_comma_regex.sub("", text))
+            return text
+        if stripped(original) != stripped(formatted):
+            return False
+        try:
+            return self.summarize(formatted) == self.summarize(original)
+        except CoconutSyntaxError:
+            return False
+
+    def same_fixed(self, original, fixed, changed_lines, reordered=False):
+        """Whether fixed (original with deprecated syntax replaced) does the same thing as the original code,
+        ignoring the strings that compiled code uses to show the given changed lines in messages
+        (and, if reordered, the order of the strings and comments in the code, but not in the Python it compiles to)."""
+        masked = frozenset(any_whitespace_regex.sub("", line) for line in changed_lines if line.strip())
+        try:
+            fixed_summary = self.summarize(fixed, masked)
+            original_summary = self.summarize(original, masked)
+        except CoconutSyntaxError:
+            return False
+        if reordered:
+            fixed_summary, original_summary = self.unordered(fixed_summary), self.unordered(original_summary)
+        return fixed_summary == original_summary
+
+    @staticmethod
+    def unordered(summary):
+        """Get a summary (see summarize) without the order of the strings and comments in the code."""
+        target, strings, comments, compiled = summary
+        return (target, sorted(strings, key=repr), sorted(comments), compiled)
+
+
+verifier = Verifier()
+# (for checking parts of the code on their own, without pushing the whole code out of the main verifier's cache)
+isolated_verifier = Verifier()
+
+# -----------------------------------------------------------------------------------------------------------------------
+# MAIN:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+def format_code(code, verify=True, line_length=None, line_ranges=None):
+    """Format Coconut code. Only whitespace changes (along with parentheses and trailing commas when splitting long
+    lines and pipelines onto several lines, and deprecated syntax that has a direct replacement), and only in ways that
+    don't change what the code does. Lines that are line_length (default 120) characters or longer are split where possible.
+
+    If line_ranges is given, as (first, last) pairs of line numbers (counting from 1), only the statements on those
+    lines (and the blank lines before them) are formatted: everything else is left exactly as it is, and the
+    statements that are formatted keep their indentation, so that they still line up with the rest.
+
+    Raises CoconutSyntaxError if the code doesn't compile (unless verify=False)."""
+    if code.startswith(byte_order_mark):
+        # (a byte order mark at the start of the code is kept, but the formatter only sees the code after it)
+        return byte_order_mark + format_code(code[len(byte_order_mark):], verify=verify, line_length=line_length, line_ranges=line_ranges)
+    if line_length is None:
+        line_length = default_line_length
+    elif isinstance(line_length, bool) or not isinstance(line_length, int) or line_length <= 0:
+        raise CoconutException("the line length to format code to must be a positive integer, not " + repr(line_length))
+    # (the code's line endings are kept, going by its first one)
+    first_newline = re.search(r"\r\n|\r|\n", code)
+    newline = "\n" if first_newline is None else first_newline.group(0)
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
+    runs = None
+    if line_ranges is None:
+        if verify:
+            # (raises CoconutSyntaxError for code that doesn't compile)
+            verifier.summarize(code)
+    else:
+        line_ranges = check_line_ranges(line_ranges)
+        try:
+            marked = mark_line_ranges(code, line_ranges)
+            if verify:
+                # (the marked code, which only has more comments, is what's compared with the formatted code)
+                verifier.summarize(code if marked is None else marked[0])
+        except CoconutException:
+            if verify:
+                # (raises CoconutSyntaxError for code that doesn't compile, with the right line numbers)
+                verifier.summarize(code)
+            raise
+        if marked is None:
+            # (nothing to format)
+            return code.replace("\n", newline) if newline != "\n" else code
+        code, runs = marked
+    if verify:
+        # (only when verifying, since the fixes are only kept if they don't change what the code does)
+        code = fix_deprecated_syntax(code)
+    formatter = Formatter(code, keep_indentation=runs is not None)
+    formatter.prepare()
+    unsplit = formatter.render()
+    splitter = PipelineSplitter(unsplit)
+    split = splitter.render() if splitter.candidates else unsplit
+    wrapper = LineWrapper(split, line_length)
+    # (checking the result with every pipeline and long line split first, since it usually does the same thing as the
+    #  original, so that it only has to be compiled once)
+    if wrapper.candidates:
+        formatted = wrapper.render()
+    else:
+        formatted = split
+    if verify and not verifier.same(code, formatted, added_parens=bool(splitter.candidates or wrapper.candidates)):
+        if splitter.candidates and verifier.same(code, split, added_parens=True):
+            formatted = split
+        else:
+            formatted = unsplit
+            if not verifier.same(code, formatted):
+                formatted = fallback_format(code, formatter)
+                splitter = PipelineSplitter(formatted)
+            formatted = apply_verified(code, splitter)
+            if formatted != split:
+                wrapper = LineWrapper(formatted, line_length)
+                if wrapper.candidates:
+                    wrapped = wrapper.render()
+                    if verifier.same(code, wrapped, added_parens=True):
+                        wrapper = None
+                        formatted = wrapped
+        if wrapper is not None and wrapper.candidates:
+            formatted = apply_verified(code, wrapper)
+    if runs is not None:
+        formatted = unmark_line_ranges(formatted, runs)
+    return formatted.replace("\n", newline) if newline != "\n" else formatted
+
+
+def check_line_ranges(line_ranges):
+    """Check that line_ranges are (first, last) pairs of line numbers, returning them as a list of tuples."""
+    ranges = []
+    for line_range in line_ranges:
+        try:
+            first, last = line_range
+        except (TypeError, ValueError):
+            first = last = None
+        if any(isinstance(num, bool) or not isinstance(num, int) for num in (first, last)):
+            raise CoconutException("the line ranges to format must be (first, last) pairs of line numbers, not " + repr(line_range))
+        ranges.append((first, last))
+    return ranges
+
+
+def mark_line_ranges(code, line_ranges):
+    """Put range_off_marker and range_on_marker comments around the statements in code that aren't on any of the lines
+    in line_ranges ((first, last) pairs of line numbers, counting from 1), so that formatting leaves them as they are.
+
+    Returns None if there are no statements on those lines, (code, None) if every statement is on them, and otherwise
+    the marked code along with the lines of the original code that follow each range_off_marker in it (up to the
+    marker or # fmt: on comment that ends the lines it leaves as they are), for unmark_line_ranges."""
+    ranges = check_line_ranges(line_ranges)
+    formatter = Formatter(code)
+    formatter.find_statements()
+    text_lines = code.split("\n")
+
+    def text_span(line):
+        """The first and last lines of text (counting from 1) that a line of code takes up."""
+        return line.lineno, line.lineno + sum(tok.text.count("\n") for tok in line.tokens)
+
+    # the first line of each statement to format
+    selected = set()
+    statements = set()
+    for line in formatter.lines:
+        if line.tokens:
+            statements.add(id(line.start))
+            first, last = text_span(line)
+            if any(start <= last and first <= end for start, end in ranges):
+                selected.add(id(line.start))
+    if not selected:
+        return None
+    if selected == statements:
+        return code, None
+
+    out = []
+    # the indices in out of each range_off_marker and of the end of the lines that follow it and are left as they are
+    run_bounds = []
+    # where a marker goes in out: right after the last line of code (so that the blank lines before a statement stay
+    #  with it, and are only normalized if it's being formatted)
+    insert_at = 0
+    off = False
+    next_text = 0
+    for line in formatter.lines:
+        first, last = text_span(line)
+        if line.tokens:
+            # (the lines in # fmt: off regions are left as they are anyway)
+            leave = id(line.start) not in selected or line.verbatim == "region"
+            if leave != off:
+                out.insert(insert_at, line.indent + (range_off_marker if leave else range_on_marker))
+                if leave:
+                    run_bounds.append([insert_at, None])
+                else:
+                    run_bounds[-1][1] = insert_at
+                off = leave
+        out.extend(text_lines[first - 1:last])
+        next_text = last
+        if line.tokens:
+            insert_at = len(out)
+            # (a # fmt: on comment in the code ends the lines that are left as they are, like range_on_marker)
+            if off and line.is_comment and fmt_on_regex.match(line.tokens[0].text):
+                run_bounds[-1][1] = insert_at
+                off = False
+    if off:
+        run_bounds[-1][1] = insert_at
+    out.extend(text_lines[next_text:])
+    return "\n".join(out), [out[start + 1:end] for start, end in run_bounds]
+
+
+def unmark_line_ranges(formatted, runs):
+    """Take the markers that mark_line_ranges put in code back out of the formatted code, along with the blank lines that
+    formatting put before each range_off_marker, and put back the original lines that follow each one exactly as they
+    were in runs (since formatting can still take the trailing whitespace off them)."""
+    lines = formatted.split("\n")
+    out = []
+    runs = iter(runs)
+    i = 0
+    while i < len(lines):
+        marker = lines[i].strip()
+        i += 1
+        if marker == range_off_marker:
+            while out and not out[-1]:
+                out.pop()
+            run = next(runs, None)
+            if run is not None and [line.rstrip() for line in lines[i:i + len(run)]] == [line.rstrip() for line in run]:
+                out.extend(run)
+                i += len(run)
+        elif marker != range_on_marker:
+            out.append(lines[i - 1])
+    return "\n".join(out)
+
+
+def apply_verified(code, splitter):
+    """Apply the candidates of splitter (a PipelineSplitter or LineWrapper) that don't change what the code does."""
+    if not splitter.candidates:
+        return splitter.code
+    candidates = list(range(len(splitter.candidates)))
+    # (leaving out the candidates that change what their line does on its own first, which is much faster than
+    #  checking them in the whole code)
+    works_alone = getattr(splitter, "works_alone", None)
+    if works_alone is not None:
+        candidates = [k for k in candidates if works_alone(k) is not False]
+        if not candidates:
+            return splitter.code
+        if verifier.same(code, splitter.render(set(candidates)), added_parens=True):
+            return splitter.render(set(candidates))
+    attempts = [0]
+
+    def keep(candidates, kept):
+        """Get the candidates that can be applied along with the ones in kept."""
+        if not candidates or attempts[0] >= max_fallback_attempts:
+            return []
+        attempts[0] += 1
+        if verifier.same(code, splitter.render(kept | set(candidates)), added_parens=True):
+            return list(candidates)
+        if len(candidates) == 1:
+            return []
+        half = len(candidates) // 2
+        kept_first = keep(candidates[:half], kept)
+        kept_second = keep(candidates[half:], kept | set(kept_first))
+        return kept_first + kept_second
+
+    return splitter.render(set(keep(candidates, set())))
+
+
+def fallback_format(code, formatter):
+    """Format code when changing the spacing within some of its lines would change what it does,
+    leaving the spacing of those lines as it was."""
+    respaced = formatter.respaced_lines()
+    layout_only = formatter.render(spacing_lines=set())
+    if not verifier.same(code, layout_only):
+        raise CoconutException(
+            "formatting this code would change what it does",
+            extra="this is a bug in the formatter; please report it at https://github.com/evhub/coconut/issues/new",
+        )
+    attempts = [0]
+
+    def keep(candidates, kept):
+        """Get the lines among candidates whose new spacing can be used along with the lines in kept."""
+        if not candidates or attempts[0] >= max_fallback_attempts:
+            return []
+        attempts[0] += 1
+        if verifier.same(code, formatter.render(spacing_lines=kept | set(candidates))):
+            return list(candidates)
+        if len(candidates) == 1:
+            return []
+        half = len(candidates) // 2
+        kept_first = keep(candidates[:half], kept)
+        kept_second = keep(candidates[half:], kept | set(kept_first))
+        return kept_first + kept_second
+
+    kept = set(keep(respaced, set()))
+    skipped = [formatter.lines[i].lineno for i in respaced if i not in kept]
+    if skipped:
+        logger.warn(
+            "left the spacing of some lines as it was, since changing it would change what the code does",
+            extra="on line" + ("s " if len(skipped) > 1 else " ") + ", ".join(str(ln) for ln in skipped)
+            + "; this is a bug in the formatter, so please report it at https://github.com/evhub/coconut/issues/new",
+        )
+    return formatter.render(spacing_lines=kept)
+
+
+def configured_line_length(path):
+    """The line length that the project configuration ([tool.coconut] in pyproject.toml) of the given file sets, if any."""
+    from coconut.project_config import find_project_config
+    return find_project_config(path).get("line_length")
+
+
+def main(args=None):
+    """Format the Coconut files in the given files/folders in place, or with --check, show what formatting them would change.
+    Run as 'python -m coconut.formatter [--check] <files or folders>' (which Coconut's pre-commit hooks use),
+    or as 'python -m coconut.formatter -' to format standard input to standard output (for editors)."""
+    import argparse
+    # (imported here, since coconut.command imports the compiler)
+    from coconut.command import Command
+    from coconut.command.cli import positive_int
+    parser = argparse.ArgumentParser(
+        prog="python -m coconut.formatter",
+        description="Format Coconut files in place with Coconut's formatter, which only changes layout and deprecated syntax, "
+        + "and only in ways that don't change what the code does (see 'coconut --format' to format and then compile).",
+    )
+    parser.add_argument(
+        "paths",
+        metavar="path",
+        nargs="+",
+        help="Coconut files to format, or folders to format the Coconut files in (including in subfolders),"
+        + " or '-' to format standard input, writing the formatted code to standard output",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="instead of formatting the files, show what formatting them would change, exiting with an error if anything would",
+    )
+    parser.add_argument(
+        "--line-length",
+        metavar="N",
+        type=positive_int,
+        help="split lines that are N characters or longer (default: the line-length in the [tool.coconut] table of the project's"
+        + " pyproject.toml, or else " + str(default_line_length) + ")",
+    )
+    parser.add_argument(
+        "--stdin-filename",
+        metavar="path",
+        help="the path of the file that the code on standard input comes from, which sets the pyproject.toml that"
+        + " applies to it (default: the current directory's)",
+    )
+    parsed_args = parser.parse_args(args)
+    from_stdin = "-" in parsed_args.paths
+    if from_stdin and len(parsed_args.paths) > 1:
+        parser.error("'-' (format standard input) can't be given along with other paths")
+    if parsed_args.stdin_filename is not None and not from_stdin:
+        parser.error("--stdin-filename only applies when formatting standard input ('-')")
+    command = Command()
+    with command.handling_exceptions():
+        if from_stdin:
+            command.format_stdin(check=parsed_args.check, line_length=parsed_args.line_length, filename=parsed_args.stdin_filename)
+        else:
+            command.format_paths(parsed_args.paths, check=parsed_args.check, line_length=parsed_args.line_length)
+    if from_stdin and command.errmsg is not None:
+        # (standard output is only for the formatted code, so editors don't take the error message for it)
+        logger.printerr("Coconut exiting with error: " + command.errmsg)
+        command.errmsg = None
+    command.exit_on_error()
+
+
+if __name__ == "__main__":
+    main()

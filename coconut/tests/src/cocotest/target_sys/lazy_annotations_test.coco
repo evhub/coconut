@@ -82,7 +82,7 @@ def make_closures() -> typing.Any:
 async def async_func(x: Later) -> Later = x
 
 class Holder:
-    dotted: typing.ClassVar[typing.Callable[..., typing.Any]]
+    dotted: typing.ClassVar[-> typing.Any]
 
 def Holder.dotted(x: Later) -> Later = x
 

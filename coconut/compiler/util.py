@@ -36,9 +36,10 @@ import __future__
 import itertools
 import weakref
 import warnings
-import datetime as dt
 from functools import reduce
-from collections import defaultdict
+from operator import itemgetter
+from collections import defaultdict, OrderedDict
+from bisect import bisect_left
 from contextlib import contextmanager
 from pprint import pformat, pprint
 from weakref import ref as wkref
@@ -50,9 +51,11 @@ from coconut._pyparsing import (
     SUPPORTS_INCREMENTAL,
     SUPPORTS_ADAPTIVE,
     SUPPORTS_PACKRAT_CONTEXT,
+    INCREMENTAL_CACHES_REUSED_FAILURES,
     ZeroOrMore,
     OneOrMore,
     Optional,
+    FollowedBy,
     SkipTo,
     CharsNotIn,
     ParseElementEnhance,
@@ -66,6 +69,7 @@ from coconut._pyparsing import (
     CaselessLiteral,
     Group,
     ParserElement,
+    ParseExpression,
     MatchFirst,
     And,
     StringStart,
@@ -89,6 +93,7 @@ from coconut.util import (
     literal_lines,
     const,
     pickleable_obj,
+    lazy_regex,
 )
 from coconut.terminal import (
     logger,
@@ -98,6 +103,7 @@ from coconut.terminal import (
 )
 from coconut.constants import (
     CPYTHON,
+    anon_namedtuple_type_prefix,
     open_chars,
     close_chars,
     openindent,
@@ -107,8 +113,6 @@ from coconut.constants import (
     supported_py3_vers,
     tabideal,
     embed_on_internal_exc,
-    specific_targets,
-    pseudo_targets,
     reserved_vars,
     packrat_cache_size,
     min_observed_ref_count,
@@ -120,10 +124,11 @@ from coconut.constants import (
     incremental_mode_cache_size,
     default_incremental_cache_size,
     repeatedly_clear_incremental_cache,
-    py_vers_with_eols,
     unwrapper,
+    lnwrapper,
     strwrapper,
     incremental_cache_limit,
+    incremental_texts_limit,
     incremental_mode_cache_successes,
     use_adaptive_any_of,
     use_fast_pyparsing_reprs,
@@ -134,6 +139,7 @@ from coconut.constants import (
     keep_if_unchanged_parse_name_prefix,
     incremental_use_hybrid,
     test_computation_graph_pickling,
+    gen_expr_consuming_builtins,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -158,20 +164,39 @@ indexable_evaluated_tokens_types = (ParseResults, list, tuple)
 
 
 def evaluate_all_tokens(all_tokens, expand_inner=True, **kwargs):
-    """Recursively evaluate all the tokens in all_tokens."""
+    """Recursively evaluate all the tokens in all_tokens.
+
+    Returns (evaluated tokens, ExceptionNode to short-circuit with, warnings for the WarningsNode of the evaluated tokens)."""
     all_evaluated_toks = []
+    later_exc_node = None
+    warnings = None
     for toks in all_tokens:
         evaluated_toks = evaluate_tokens(toks, **kwargs)
-        # if we're a final parse, ExceptionNodes will just be raised, but otherwise, if we see any, we need to
-        #  short-circuit the computation and return them, since they imply this parse contains invalid syntax
-        if isinstance(evaluated_toks, ExceptionNode):
-            return None, evaluated_toks
-        elif expand_inner and isinstance(evaluated_toks, MergeNode):
+        if isinstance(evaluated_toks, special_evaluated_nodes):
+            # what's evaluated is used without the warnings found evaluating it, which go with what this evaluates to
+            if isinstance(evaluated_toks, WarningsNode):
+                if warnings is None:
+                    warnings = evaluated_toks.warnings
+                else:
+                    warnings += evaluated_toks.warnings
+                evaluated_toks = evaluated_toks.tokens
+            # if we're a final parse, ExceptionNodes will just be raised, but otherwise, if we see any, we need to
+            #  short-circuit the computation and return them, since they imply this parse contains invalid syntax
+            #  (except that the rest still gets evaluated after an error that a syntax error in it should win over)
+            elif isinstance(evaluated_toks, LaterExceptionNode):
+                if later_exc_node is None:
+                    later_exc_node = evaluated_toks
+                continue
+            else:
+                return None, evaluated_toks, None
+        if expand_inner and isinstance(evaluated_toks, MergeNode):
             all_evaluated_toks = ParseResults(all_evaluated_toks)
             all_evaluated_toks += evaluated_toks  # use += to avoid an unnecessary copy
         else:
             all_evaluated_toks.append(evaluated_toks)
-    return all_evaluated_toks, None
+    if later_exc_node is not None:
+        return None, later_exc_node, None
+    return all_evaluated_toks, None, warnings
 
 
 def make_modified_tokens(old_tokens, new_toklist=None, new_tokdict=None, cls=ParseResults):
@@ -216,8 +241,9 @@ def evaluate_tokens(tokens, **kwargs):
             if old_toklist == eval_old_toklist:
                 new_toklist = eval_new_toklist
                 break
+        warnings = None
         if new_toklist is None:
-            new_toklist, exc_node = evaluate_all_tokens(old_toklist, is_final=is_final, evaluated_toklists=evaluated_toklists)
+            new_toklist, exc_node, warnings = evaluate_all_tokens(old_toklist, is_final=is_final, evaluated_toklists=evaluated_toklists)
             if exc_node is not None:
                 return exc_node
             # overwrite evaluated toklists rather than appending, since this
@@ -233,8 +259,11 @@ def evaluate_tokens(tokens, **kwargs):
                     new_value = None
                 else:
                     new_value = evaluate_tokens(value, is_final=is_final, evaluated_toklists=evaluated_toklists)
-                    if isinstance(new_value, ExceptionNode):
-                        return new_value
+                    if isinstance(new_value, special_evaluated_nodes):
+                        if not isinstance(new_value, WarningsNode):
+                            return new_value
+                        warnings = new_value.warnings if warnings is None else warnings + new_value.warnings
+                        new_value = new_value.tokens
                 new_occurrences.append(_ParseResultsWithOffset(new_value, position))
             new_tokdict[name] = new_occurrences
 
@@ -243,6 +272,8 @@ def evaluate_tokens(tokens, **kwargs):
         if DEVELOP:  # avoid the overhead of the call if not develop
             internal_assert(set(tokens._ParseResults__tokdict.keys()) <= set(new_tokens._ParseResults__tokdict.keys()), "evaluate_tokens on ParseResults failed to maintain tokdict keys", (tokens, "->", new_tokens))
 
+        if warnings is not None:
+            return WarningsNode(new_tokens, warnings)
         return new_tokens
 
     else:
@@ -268,7 +299,7 @@ def evaluate_tokens(tokens, **kwargs):
         if isinstance(tokens, (str, bool)) or tokens is None:
             return tokens
 
-        elif isinstance(tokens, (ComputationNode, SideEffectNode)):
+        elif isinstance(tokens, (ComputationNode, ManagedNode, SideEffectNode)):
             result = tokens.evaluate()
             if is_final and isinstance(result, ExceptionNode):
                 result.evaluate()
@@ -279,16 +310,22 @@ def evaluate_tokens(tokens, **kwargs):
                     return result[0]
                 else:
                     return MergeNode(result)
+            elif isinstance(result, WarningsNode):
+                return evaluate_warnings_node(result, is_final)
             else:
                 return result
 
         elif isinstance(tokens, list):
-            result, exc_node = evaluate_all_tokens(tokens, is_final=is_final, evaluated_toklists=evaluated_toklists)
-            return result if exc_node is None else exc_node
+            result, exc_node, warnings = evaluate_all_tokens(tokens, is_final=is_final, evaluated_toklists=evaluated_toklists)
+            if exc_node is not None:
+                return exc_node
+            return result if warnings is None else WarningsNode(result, warnings)
 
         elif isinstance(tokens, tuple):
-            result, exc_node = evaluate_all_tokens(tokens, expand_inner=False, is_final=is_final, evaluated_toklists=evaluated_toklists)
-            return tuple(result) if exc_node is None else exc_node
+            result, exc_node, warnings = evaluate_all_tokens(tokens, expand_inner=False, is_final=is_final, evaluated_toklists=evaluated_toklists)
+            if exc_node is not None:
+                return exc_node
+            return tuple(result) if warnings is None else WarningsNode(tuple(result), warnings)
 
         elif isinstance(tokens, ExceptionNode):
             if is_final:
@@ -298,8 +335,26 @@ def evaluate_tokens(tokens, **kwargs):
         elif isinstance(tokens, DeferredNode):
             return tokens
 
+        elif isinstance(tokens, WarningsNode):
+            return evaluate_warnings_node(tokens, is_final)
+
         else:
             raise CoconutInternalException("invalid computation graph tokens", tokens)
+
+
+def evaluate_warnings_node(node, is_final):
+    """Evaluate a WarningsNode that's among the tokens of a parse or is what a node evaluated to, showing its warnings
+    if it's a final parse and otherwise giving a WarningsNode of what it evaluates to (see WarningsNode)."""
+    result = node.tokens
+    if isinstance(result, ParseResults):
+        result = make_modified_tokens(result, cls=MergeNode)
+    elif isinstance(result, list):
+        result = result[0] if len(result) == 1 else MergeNode(result)
+    if is_final:
+        for warning in node.warnings:
+            warning.evaluate()
+        return result
+    return WarningsNode(result, node.warnings)
 
 
 class MergeNode(ParseResults):
@@ -406,8 +461,13 @@ class ComputationNode(pickleable_obj):
 
         if logger.tracing:  # avoid the overhead of the call if not tracing
             logger.log_trace(self.name, using_original, using_loc, evaluated_toks, self.tokens)
-        if isinstance(evaluated_toks, ExceptionNode):
-            return evaluated_toks  # short-circuit if we got an ExceptionNode
+        warnings = None
+        if isinstance(evaluated_toks, special_evaluated_nodes):
+            if not isinstance(evaluated_toks, WarningsNode):
+                return evaluated_toks  # short-circuit if we got an ExceptionNode
+            # (the action gets the tokens without the warnings found evaluating them, which go with what it returns)
+            warnings = evaluated_toks.warnings
+            evaluated_toks = evaluated_toks.tokens
         try:
             result = using_action(
                 using_original,
@@ -432,6 +492,8 @@ class ComputationNode(pickleable_obj):
                 dropped_keys -= set(out._ParseResults__tokdict.keys())
             if dropped_keys:
                 logger.log_tag(self.name, "DROP " + repr(dropped_keys), wrap=False)
+        if warnings is not None:
+            return add_warnings(out, warnings)
         return out
 
     def __repr__(self):
@@ -473,6 +535,46 @@ class SideEffectNode(object):
         return self.result
 
 
+class ManagedNode(pickleable_obj):
+    """A node in the computation graph that evaluates its tokens inside of the context manager
+    manager(original, loc, node), for managers that have to be active whenever the tokens they
+    manage get evaluated (as with manage_evaluation) rather than while they get parsed (as with manage)."""
+    __slots__ = ("manager", "original", "loc", "tokens")
+
+    def __init__(self, manager, original, loc, tokens):
+        self.manager = manager
+        self.original = original
+        self.loc = loc
+        self.tokens = tokens
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.manager, self.original, self.loc, self.tokens))
+
+    def evaluate(self):
+        """Evaluate the managed tokens inside of the manager."""
+        using_original = self.original if ComputationNode.override_original is None else ComputationNode.override_original
+        with self.manager(using_original, self.loc + ComputationNode.add_to_loc, self):
+            evaluated_toks = evaluate_tokens(self.tokens)
+        if isinstance(evaluated_toks, WarningsNode):
+            return add_warnings(self.evaluated_result(evaluated_toks.tokens), evaluated_toks.warnings)
+        return self.evaluated_result(evaluated_toks)
+
+    def evaluated_result(self, evaluated_toks):
+        """Get what evaluating the managed tokens gives, from the tokens they evaluated to."""
+        # a single token without any names is used as it is, just as if the manager wasn't there, rather than
+        #  merged into the outer tokens (returning a list makes evaluate_tokens do that), since merging turns
+        #  the outer tokens' new toklist into a ParseResults, which evaluate_tokens then reuses as the value of
+        #  any name for all of the outer tokens, making those tokens contain themselves
+        if (
+            isinstance(evaluated_toks, ParseResults)
+            and len(evaluated_toks._ParseResults__toklist) == 1
+            and not evaluated_toks._ParseResults__tokdict
+        ):
+            return evaluated_toks._ParseResults__toklist
+        return evaluated_toks
+
+
 class ExceptionNode(object):
     """A node in the computation graph that stores an exception that will be raised upon final evaluation."""
     __slots__ = ("exception_maker",)
@@ -485,6 +587,51 @@ class ExceptionNode(object):
     def evaluate(self):
         """Raise the stored exception."""
         raise self.exception_maker()
+
+
+class LaterExceptionNode(ExceptionNode):
+    """An ExceptionNode for an error that isn't a syntax error, such as those of --pure, which a syntax error in
+    the same statement should be reported instead of: what comes after it still gets evaluated, so that any syntax
+    error found by handling it is raised first."""
+    __slots__ = ()
+
+
+class WarningsNode(pickleable_obj):
+    """What a node in the computation graph evaluated to (tokens), together with warnings that were found evaluating it
+    but are only to be shown if the parse it's in gets used (as nodes that show them when evaluated), the way that an
+    ExceptionNode's error only gets raised then (see Compiler.name_handle).
+
+    Since what's greedy gets evaluated as it's parsed, including in parses that don't get used, evaluating anything
+    that the tokens of a WarningsNode are in gives a WarningsNode of what they evaluate to, with its warnings (so that
+    actions get the tokens without them, and what they return gets them), until the evaluation that's final, which
+    shows them. Among the tokens of a parse, and as what a node evaluates to, a WarningsNode stands for its tokens
+    as they would be there without the warnings."""
+    __slots__ = ("tokens", "warnings")
+
+    def __init__(self, tokens, warnings):
+        self.tokens = tokens
+        self.warnings = warnings
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.tokens, self.warnings))
+
+    def __repr__(self):
+        """Get a representation of the tokens and the warnings found evaluating them."""
+        return "WarningsNode(" + repr(self.tokens) + ", " + repr(self.warnings) + ")"
+
+
+# the nodes that evaluate_tokens can evaluate to that aren't tokens
+special_evaluated_nodes = (ExceptionNode, WarningsNode)
+
+
+def add_warnings(tokens, warnings):
+    """Add the given warnings (found evaluating what tokens came from) to what a node evaluated to (see WarningsNode)."""
+    if isinstance(tokens, ExceptionNode):
+        return tokens
+    if isinstance(tokens, WarningsNode):
+        return WarningsNode(tokens.tokens, warnings + tokens.warnings)
+    return WarningsNode(tokens, warnings)
 
 
 class CombineToNode(Combine, pickleable_obj):
@@ -565,12 +712,34 @@ def should_trim_arity(func):
     return True
 
 
+class NoGraphAction(pickleable_obj):
+    """A parse action for when there is no computation graph that, like ComputationNode, doesn't call action when
+    there are no tokens or only one token and it's set to ignore those."""
+    __slots__ = ("action", "trim_arity", "ignore_no_tokens", "ignore_one_token")
+
+    def __init__(self, action, trim_arity, ignore_no_tokens, ignore_one_token):
+        self.action = action
+        self.trim_arity = trim_arity
+        self.ignore_no_tokens = ignore_no_tokens
+        self.ignore_one_token = ignore_one_token
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.action, self.trim_arity, self.ignore_no_tokens, self.ignore_one_token))
+
+    def __call__(self, original, loc, tokens):
+        if self.ignore_no_tokens and len(tokens) == 0 or self.ignore_one_token and len(tokens) == 1:
+            return tokens
+        using_action = cached_trim_arity(self.action) if self.trim_arity else self.action
+        return using_action(original, loc, tokens)
+
+
 def attach(item, action, ignore_no_tokens=None, ignore_one_token=None, ignore_arguments=None, trim_arity=None, make_copy=None, **kwargs):
     """Set the parse action for the given item to create a node in the computation graph."""
     if ignore_arguments is None:
         ignore_arguments = getattr(action, "ignore_arguments", False)
     # if ignore_arguments, then we can just pass in the computation graph and have it be ignored
-    if not ignore_arguments and USE_COMPUTATION_GRAPH:
+    if not ignore_arguments:
         # use the action's annotations to generate the defaults
         if ignore_no_tokens is None:
             ignore_no_tokens = getattr(action, "ignore_no_tokens", False)
@@ -578,14 +747,18 @@ def attach(item, action, ignore_no_tokens=None, ignore_one_token=None, ignore_ar
             ignore_one_token = getattr(action, "ignore_one_token", False)
         if trim_arity is None:
             trim_arity = should_trim_arity(action)
-        # only include keyword arguments in the partial that are not the same as the default
-        if ignore_no_tokens:
-            kwargs["ignore_no_tokens"] = ignore_no_tokens
-        if ignore_one_token:
-            kwargs["ignore_one_token"] = ignore_one_token
-        if not trim_arity:
-            kwargs["trim_arity"] = trim_arity
-        action = partial(ComputationNode, action, **kwargs)
+        if USE_COMPUTATION_GRAPH:
+            # only include keyword arguments in the partial that are not the same as the default
+            if ignore_no_tokens:
+                kwargs["ignore_no_tokens"] = ignore_no_tokens
+            if ignore_one_token:
+                kwargs["ignore_one_token"] = ignore_one_token
+            if not trim_arity:
+                kwargs["trim_arity"] = trim_arity
+            action = partial(ComputationNode, action, **kwargs)
+        # (without the computation graph, actions are called right away, but still not on the tokens they ignore)
+        elif ignore_no_tokens or ignore_one_token:
+            action = NoGraphAction(action, trim_arity, ignore_no_tokens, ignore_one_token)
     return add_action(item, action, make_copy)
 
 
@@ -602,10 +775,30 @@ def final_evaluate_tokens(tokens):
 final_evaluate_tokens.enabled = True
 
 
-def final(item):
-    """Collapse the computation graph upon parsing the given item."""
+def final(item, manager=None):
+    """Collapse the computation graph upon parsing the given item (inside manager(original, loc, tokens) if given)."""
     # evaluate_tokens expects a computation graph, so we just call add_action directly
-    return add_action(trace(item), final_evaluate_tokens)
+    if manager is None:
+        return add_action(trace(item), final_evaluate_tokens)
+    return add_action(trace(item), ManagedFinalEvaluator(manager))
+
+
+class ManagedFinalEvaluator(pickleable_obj):
+    """A parse action that does final_evaluate_tokens inside of manager(original, loc, tokens) (see final)."""
+    __slots__ = ("manager",)
+
+    def __init__(self, manager):
+        self.manager = manager
+
+    def __reduce__(self):
+        """Get pickling information."""
+        return (self.__class__, (self.manager,))
+
+    def __call__(self, original, loc, tokens):
+        if not final_evaluate_tokens.enabled:  # handled by cached_parse
+            return tokens
+        with self.manager(original, loc, tokens):
+            return final_evaluate_tokens(tokens)
 
 
 def defer(item):
@@ -629,16 +822,47 @@ def in_incremental_mode():
 
 
 def force_reset_packrat_cache():
-    """Forcibly reset the packrat cache and all packrat stats."""
+    """Forcibly reset the packrat cache and all packrat stats, keeping how incremental parsing is set up."""
     if ParserElement._incrementalEnabled:
+        # (both of these have to be found before incremental parsing is disabled, since disabling it changes them: without
+        #  the settings it was enabled with, it would be enabled again with the defaults, which, for incremental mode, cache
+        #  successes as well, so that the cache of each parse in incremental mode after one in an isolated_packrat_cache
+        #  would get much larger)
+        cache_size = incremental_mode_cache_size if in_incremental_mode() else default_incremental_cache_size
+        incremental_info = ParserElement.getIncrementalInfo()
         ParserElement._incrementalEnabled = False
         ParserElement.enableIncremental(
-            incremental_mode_cache_size if in_incremental_mode() else default_incremental_cache_size,
-            **ParserElement.getIncrementalInfo()  # no comma for py2
+            cache_size,
+            **incremental_info  # no comma for py2
         )
     else:
         ParserElement._packratEnabled = False
         ParserElement.enablePackrat(packrat_cache_size)
+
+
+@contextmanager
+def isolated_packrat_cache():
+    """Give the parses in this context their own packrat cache, so that they leave the current one as it was.
+
+    In incremental mode, the current cache is saved to the cache file, where entries from parsing the file with a
+    different grammar (like the parse for an error's possible causes) would look like how far parsing the file got
+    the next time it's compiled."""
+    if not ParserElement._packratEnabled:
+        yield
+        return
+    old_cache = ParserElement.packrat_cache
+    old_cache_stats = ParserElement.packrat_cache_stats[:]
+    # (resetting the cache replaces these, rather than clearing them, so nothing from the parses in this context gets
+    #  into the ones put back)
+    old_incremental_state = [(attr, getattr(ParserElement, attr)) for attr in incremental_state_attrs if hasattr(ParserElement, attr)]
+    force_reset_packrat_cache()
+    try:
+        yield
+    finally:
+        ParserElement.packrat_cache = old_cache
+        ParserElement.packrat_cache_stats[:] = old_cache_stats
+        for attr, value in old_incremental_state:
+            setattr(ParserElement, attr, value)
 
 
 @contextmanager
@@ -692,6 +916,37 @@ def parsing_context(inner_parse=None):
             dehybridize_cache()
     else:
         yield
+
+
+@contextmanager
+def unshared_incremental_text(text, inner_parse=None):
+    """Context for parsing text that isn't a whole file (anything but inner_parse=False) without making incremental
+    parsing compare it to every other text it's parsed.
+
+    For each new text, incremental parsing finds what it has in common with every text it's parsed before, so that it
+    can reuse the cached parses of their common prefixes and suffixes, and keeps that list for as long as the cache
+    lasts. Coconut also parses many small texts along the way (each line for operator definitions, f-string expressions,
+    the rest of the file from each character of an f-string, ...), so without this, the lists (and the time it takes to
+    make them) would grow with the square of how many texts a process has parsed, never shrinking even when the cache is
+    cleared (e.g. after every file the command line compiles). So these texts are only compared with themselves (so
+    parsing the same text again still reuses its cached parses), and are forgotten once they're parsed."""
+    if not ParserElement._incrementalEnabled or inner_parse is False:
+        yield
+        return
+    all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+    if text in all_prefixes_and_suffixes:
+        yield
+        return
+    furthest_locs = ParserElement._furthest_locs
+    had_furthest_loc = text in furthest_locs
+    all_prefixes_and_suffixes[text] = [(text, len(text), len(text))]
+    try:
+        yield
+    finally:
+        all_prefixes_and_suffixes.pop(text, None)
+        if not had_furthest_loc:
+            furthest_locs.pop(text, None)
+        getattr(ParserElement, "_incremental_highest_locs", {}).pop(text, None)
 
 
 class StartOfStrGrammar(object):
@@ -764,7 +1019,7 @@ def _prep_grammar(grammar, for_scan, streamline=False, add_unpack=False):
 
 def parse(grammar, text, inner=None, eval_parse_tree=True, **kwargs):
     """Parse text using grammar."""
-    with parsing_context(inner):
+    with parsing_context(inner), unshared_incremental_text(text, inner):
         result = prep_grammar(grammar, for_scan=False).parseString(text, **kwargs)
         if eval_parse_tree:
             result = unpack(result)
@@ -777,7 +1032,7 @@ def all_matches(grammar, text, inner=None, eval_parse_tree=True):
     if CPYPARSING and isinstance(grammar, StartOfStrGrammar):
         grammar = grammar.grammar
         kwargs["maxStartLoc"] = 0
-    with parsing_context(inner):
+    with parsing_context(inner), unshared_incremental_text(text, inner):
         for tokens, start, stop in prep_grammar(grammar, for_scan=True).scanString(text, **kwargs):
             if eval_parse_tree:
                 tokens = unpack(tokens)
@@ -805,63 +1060,85 @@ def cached_parse(
         else:
             return parse(grammar, text, inner)
 
-    # only iterate over keys, not items, so we don't mark everything as alive
-    for key in computation_graph_cache:
-        prefix, is_at_end = key
-        if DEVELOP:  # avoid overhead
-            internal_assert(cache_prefixes or is_at_end, "invalid computation graph cache item", key)
-        # the assumption here is that if the prior parse didn't make it to the end,
-        #  then we can freely change the text after the end of where it made it,
-        #  but if it did make it to the end, then we can't add more text after that
-        if (
-            is_at_end and text == prefix
-            or not is_at_end and text.startswith(prefix)
-        ):
-            if scan_string:
-                tokens, start, stop = computation_graph_cache[key]
-            else:
-                tokens = computation_graph_cache[key]
-            if DEVELOP:
-                logger.record_stat("cached_parse", True)
-                logger.log_tag("cached_parse hit", (prefix, text[len(prefix):], tokens))
-            break
-    else:  # no break
+    hit_key = None
+    if cache_prefixes:
+        # only iterate over keys, not items, so we don't mark everything as alive
+        for key in computation_graph_cache:
+            prefix, is_at_end = key
+            # the assumption here is that if the prior parse didn't make it to the end,
+            #  then we can freely change the text after the end of where it made it,
+            #  but if it did make it to the end, then we can't add more text after that
+            if (
+                is_at_end and text == prefix
+                or not is_at_end and text.startswith(prefix)
+            ):
+                hit_key = key
+                break
+    # without cache_prefixes, only parses that made it to the end are stored,
+    #  so the only key that can match is the text itself
+    elif (text, True) in computation_graph_cache:
+        hit_key = (text, True)
+
+    if hit_key is not None:
+        if scan_string:
+            tokens, start, stop = computation_graph_cache[hit_key]
+        else:
+            tokens = computation_graph_cache[hit_key]
+        if DEVELOP:
+            logger.record_stat("cached_parse", True)
+            logger.log_tag("cached_parse hit", (hit_key[0], text[len(hit_key[0]):], tokens))
+    else:
         # disable token evaluation by final() to allow us to get a ComputationNode;
         #  this makes long parses very slow, however, so once a greedy parse action
         #  is hit such that evaluate_tokens gets called, evaluate_tokens will set
         #  final_evaluate_tokens.enabled back to True, which speeds up the rest of the
         #  parse and tells us that something greedy happened so we can't cache
         final_evaluate_tokens.enabled = False
-        try:
-            if scan_string:
-                for tokens, start, stop in all_matches(grammar, text, inner, eval_parse_tree=False):
-                    break
-                else:  # no break
-                    tokens = start = stop = None
-            else:
-                stop, tokens = parse(grammar, text, inner, eval_parse_tree=False, returnLoc=True)
-            if not include_tokens:
-                tokens = bool(tokens)
-            if not final_evaluate_tokens.enabled:
-                is_at_end = True if stop is None else stop >= len(text)
-                if cache_prefixes or is_at_end:
-                    prefix = text if stop is None else text[:stop + 1]
-                    if scan_string:
-                        computation_graph_cache[(prefix, is_at_end)] = tokens, start, stop
-                    else:
-                        computation_graph_cache[(prefix, is_at_end)] = tokens
-        finally:
-            if DEVELOP:
-                logger.record_stat("cached_parse", False)
-                logger.log_tag(
-                    "cached_parse miss " + ("-> stored" if not final_evaluate_tokens.enabled else "(not stored)"),
-                    text,
-                    multiline=True,
-                )
-            final_evaluate_tokens.enabled = True
+        # without incremental parsing, the parse gets a packrat cache of its own (see parsing_context), which is kept for
+        #  evaluating what it parsed, so that the errors and warnings made while evaluating it (e.g. for an f-string in the
+        #  expression of another one) see how far parsing it got, as they do with incremental parsing, whose cache is kept
+        #  (the parse itself then doesn't need a context of its own, which it would get a new cache from)
+        eval_in_parse_context = include_tokens and eval_parse_tree and not ParserElement._incrementalEnabled
+        with parsing_context(inner) if eval_in_parse_context else noop_context:
+            parse_inner = False if eval_in_parse_context else inner
+            try:
+                if scan_string:
+                    for tokens, start, stop in all_matches(grammar, text, parse_inner, eval_parse_tree=False):
+                        break
+                    else:  # no break
+                        tokens = start = stop = None
+                else:
+                    stop, tokens = parse(grammar, text, parse_inner, eval_parse_tree=False, returnLoc=True)
+                if not include_tokens:
+                    tokens = bool(tokens)
+                if not final_evaluate_tokens.enabled:
+                    is_at_end = True if stop is None else stop >= len(text)
+                    if cache_prefixes or is_at_end:
+                        prefix = text if stop is None else text[:stop + 1]
+                        if scan_string:
+                            computation_graph_cache[(prefix, is_at_end)] = tokens, start, stop
+                        else:
+                            computation_graph_cache[(prefix, is_at_end)] = tokens
+            finally:
+                if DEVELOP:
+                    logger.record_stat("cached_parse", False)
+                    logger.log_tag(
+                        "cached_parse miss " + ("-> stored" if not final_evaluate_tokens.enabled else "(not stored)"),
+                        text,
+                        multiline=True,
+                    )
+                final_evaluate_tokens.enabled = True
+            if eval_in_parse_context:
+                tokens = unpack(tokens)
+                eval_parse_tree = False
 
     if include_tokens and eval_parse_tree:
-        tokens = unpack(tokens)
+        # (in a packrat context of its own, like the parse that's being evaluated: evaluating parse results clears the
+        #  packrat cache, which, without incremental parsing, would otherwise be the cache of the parse that this is
+        #  in, so that the errors and warnings made later in that parse wouldn't see how far it had gotten, making them
+        #  end where they start, unlike with incremental parsing)
+        with parsing_context(inner):
+            tokens = unpack(tokens)
     if scan_string:
         return tokens, start, stop
     else:
@@ -929,7 +1206,7 @@ def transform(grammar, text, inner=None):
     if CPYPARSING and isinstance(grammar, StartOfStrGrammar):
         grammar = grammar.grammar
         kwargs["maxStartLoc"] = 0
-    with parsing_context(inner):
+    with parsing_context(inner), unshared_incremental_text(text, inner):
         result = prep_grammar(grammar, add_unpack=True, for_scan=True).transformString(text, **kwargs)
         if result == text:
             result = None
@@ -940,31 +1217,13 @@ def transform(grammar, text, inner=None):
 # TARGETS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-on_new_python = False
-
-raw_sys_target = str(sys.version_info[0]) + str(sys.version_info[1])
-if raw_sys_target in pseudo_targets:
-    sys_target = pseudo_targets[raw_sys_target]
-elif raw_sys_target in specific_targets:
-    sys_target = raw_sys_target
-elif sys.version_info > supported_py3_vers[-1]:
-    sys_target = "".join(str(i) for i in supported_py3_vers[-1])
-    on_new_python = True
-elif sys.version_info < supported_py2_vers[0]:
-    sys_target = "".join(str(i) for i in supported_py2_vers[0])
-elif sys.version_info < (3,):
-    sys_target = "".join(str(i) for i in supported_py2_vers[-1])
-else:
-    sys_target = "".join(str(i) for i in supported_py3_vers[0])
-
-
-def get_psf_target():
-    """Get the oldest PSF-supported Python version target."""
-    now = dt.datetime.now()
-    for ver, eol in py_vers_with_eols:
-        if now < eol:
-            break
-    return pseudo_targets.get(ver, ver)
+# (these are in coconut.compiler_settings so that they can be used without importing the compiler)
+from coconut.compiler_settings import (  # NOQA
+    on_new_python,
+    raw_sys_target,
+    sys_target,
+    get_psf_target,
+)
 
 
 def get_vers_for_target(target):
@@ -1028,10 +1287,30 @@ assert _lookup_elem == 0, "lookup must start with elem"
 
 # incremental value indices
 _value_exc_loc_or_ret = 0
-# _value_furthest_loc = 1
+_value_furthest_loc = 1
+_value_highest_loc_offset = 2
 _value_useful = -1
 assert _value_exc_loc_or_ret == 0, "value must start with exc loc / ret"
 assert _value_useful == -1, "value must end with usefullness obj"
+
+# the state of incremental parsing that resetting the packrat cache resets (along with the cache itself)
+incremental_state_attrs = ("_instring_prefixes_and_suffixes", "_furthest_locs", "_incremental_highest_locs")
+
+# how far parsing a string got in incremental mode, counting the parses that made the results it reused (which the
+#  cache doesn't show; see get_highest_parse_loc), on cPyparsing (but not pure-Python pyparsing, which has no
+#  incremental mode)
+get_incremental_highest_loc = getattr(ParserElement, "getIncrementalHighestLoc", None)
+
+
+def shallow_copy_elem(item):
+    """Copy the given grammar element without copying the elements it contains, which pyparsing's copy
+    method also copies (recursively, for ParseExpressions), though modifying the copy (by adding parse
+    actions or appending alternatives) doesn't modify them."""
+    if isinstance(item, ParseExpression):
+        new_item = ParserElement.copy(item)
+        new_item.exprs = item.exprs[:]
+        return new_item
+    return item.copy()
 
 
 def maybe_copy_elem(item, name):
@@ -1051,7 +1330,7 @@ def maybe_copy_elem(item, name):
     else:
         if DEVELOP:
             logger.record_stat("maybe_copy_" + name, True)
-        return item.copy()
+        return shallow_copy_elem(item)
 
 
 def hasaction(elem):
@@ -1120,6 +1399,13 @@ def get_pyparsing_cache():
         except Exception as err:
             complain(err)
             return {}
+
+
+def packrat_cache_in_use():
+    """Whether parsing anything now could change a packrat cache that matters: one that incremental parsing keeps
+    across parses, or one with entries from a parse that's still going on (which, on cPyparsing, any other parse
+    clears, changing where that parse's later errors and warnings end)."""
+    return ParserElement._incrementalEnabled or bool(get_pyparsing_cache())
 
 
 def should_clear_cache(force=False):
@@ -1239,28 +1525,345 @@ def get_cache_items_for(original, only_useful=False, exclude_stale=True):
             yield lookup, value
 
 
-def get_highest_parse_loc(original):
+def same_incremental_text(text):
+    """In incremental mode, get the string object that incremental parsing knows text by, if it's parsed (or been
+    told about) a string equal to text, or else text.
+
+    Incremental parsing looks up the strings it's parsed (and the cache items for them) by equality, which compares
+    every character of two equal strings unless they're the same object, so parsing a new string object equal to one
+    it's parsed before (as the language server does when it compiles the same text again, and as compiling a file
+    that hasn't changed since its cache file was saved does) would compare the whole text for every cache item it
+    reused (several times the time it takes to parse a large file)."""
+    if in_incremental_mode():
+        for other, _, _ in ParserElement._instring_prefixes_and_suffixes.get(text, ()):
+            if other == text:
+                return other
+    return text
+
+
+# the whole texts that incremental parsing knows (not the parts of them that are parsed on their own, which
+#  unshared_incremental_text forgets as soon as they're parsed), from the least to the most recently parsed, each with
+#  whether parsing it succeeded (see forget_old_incremental_texts)
+incremental_texts = OrderedDict()
+
+
+def add_incremental_text(text):
+    """In incremental mode, make the texts parsed after this compare themselves to text (as they do to every whole
+    file parsed before them), so that they can reuse the cache items from parsing text for what they have in common
+    with it, even though text hasn't been parsed in this process (as for the items loaded from a cache file)."""
+    if in_incremental_mode():
+        all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+        if text not in all_prefixes_and_suffixes:
+            all_prefixes_and_suffixes[text] = [(text, len(text), len(text))]
+            # (as if parsing it had succeeded, since its cache items were saved after it was parsed; see
+            #  forget_old_incremental_texts)
+            incremental_texts[text] = True
+
+
+def forget_old_incremental_texts(text, succeeded):
+    """After parsing text (a whole file) in incremental mode, forget the texts parsed before it that can't be reused
+    any more, or that have been parsed less recently than the incremental_texts_limit texts parsed most recently.
+
+    Incremental parsing compares each new text with every text it knows (every whole file parsed since the cache was
+    last reset), keeping a list of their common prefixes and suffixes for each one and going through it for every parse
+    that it doesn't find cached for the new text itself, and it keeps the cache items for each one, so without this,
+    each compile in a long language server session would take longer than the one before it, and use more memory
+    (until the cache got so large that half of it was thrown away). An earlier version of the same file (one that has
+    at least half of it in common with text, at its start and end) can't be reused once text is parsed and has the
+    useful cache items of the earlier version for what they have in common (see forget_incremental_texts), since later
+    versions will have more in common with text, except that, if parsing text failed, the last version that parsing
+    succeeded for is kept, since parsing text stopped where it failed, so that only the earlier version has cache items
+    for what comes after that."""
+    if not in_incremental_mode():
+        return
+    all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+    # (resetting the cache resets what incremental parsing knows)
+    for known_text in tuple(incremental_texts):
+        if known_text not in all_prefixes_and_suffixes:
+            del incremental_texts[known_text]
+    if text not in all_prefixes_and_suffixes:
+        return
+    incremental_texts.pop(text, None)
+    incremental_texts[text] = succeeded
+
+    forget = {}
+    for other, prefix_len, suffix_len in all_prefixes_and_suffixes[text]:
+        if (
+            other is not text
+            and other in incremental_texts
+            and prefix_len + suffix_len >= max(len(other), len(text)) // 2
+            and (succeeded or not incremental_texts[other])
+        ):
+            forget[other] = None if INCREMENTAL_CACHES_REUSED_FAILURES else (prefix_len, suffix_len)
+    num_to_forget = len(incremental_texts) - len(forget) - incremental_texts_limit
+    if num_to_forget > 0:
+        for other in incremental_texts:
+            if other is not text and other not in forget:
+                forget[other] = None
+                num_to_forget -= 1
+                if not num_to_forget:
+                    break
+    if forget:
+        forget_incremental_texts(forget, text)
+
+
+def forget_incremental_texts(forget, text):
+    """Make incremental parsing forget the texts in forget (a dict from each one to its common prefix and suffix lengths
+    with text, if the cache items for what it has in common with text should be kept for text, or else None), and their
+    cache items.
+
+    Before cPyparsing 2.4.7.2.5.1, which caches each failure that parsing text reuses from another text for text too
+    (see INCREMENTAL_CACHES_REUSED_FAILURES), the cache items for another text that parsing text could reuse are moved
+    to text (where they're useful, as in get_cache_items_reused_from), since parsing a later text would otherwise parse
+    again everything after an edit that has since been parsed without one (e.g. after edits in two places, each one
+    followed by a parse)."""
+    cache = get_pyparsing_cache()
+    text_len = len(text)
+    # for each text to forget, what get_cache_items_reused_from compares the location of each of its items to, and how
+    #  far each of its items in the common suffix moves (the same as there, but inlined here, since this is done for each
+    #  item after each parse)
+    bounds = {}
+    for other, prefix_and_suffix_lens in forget.items():
+        if prefix_and_suffix_lens is None:
+            bounds[other] = None
+        else:
+            prefix_len, suffix_len = prefix_and_suffix_lens
+            bounds[other] = (prefix_len - 1, len(other) - suffix_len, text_len - len(other))
+    # (the items of the texts to forget are found without running any Python code for each item in the cache, and
+    #  moved one at a time, letting go of each one before moving the next, so that there's never a second copy of them;
+    #  the rest is bound locally, since it's done for each of those items)
+    lookup_elem, lookup_orig, lookup_loc = _lookup_elem, _lookup_orig, _lookup_loc
+    value_exc_loc_or_ret, value_furthest_loc, value_useful = _value_exc_loc_or_ret, _value_furthest_loc, _value_useful
+    forget_lookups = list(itertools.compress(cache, map(bounds.__contains__, map(itemgetter(lookup_orig), cache))))
+    pop_lookup, pop_value = forget_lookups.pop, cache.pop
+    while forget_lookups:
+        lookup = pop_lookup()
+        value = pop_value(lookup)
+        other_bounds = bounds[lookup[lookup_orig]]
+        if other_bounds is None:
+            continue
+        usefulness = value[value_useful][0]
+        if not usefulness or usefulness >= 2:
+            continue
+        prefix_bound, suffix_bound, shift = other_bounds
+        loc = lookup[lookup_loc]
+        # (any item that text has where one is moved to is the same, since parsing text would have reused the one moved
+        #  there instead of parsing it again)
+        if loc < prefix_bound and value[value_furthest_loc] < prefix_bound:
+            cache[lookup[:lookup_orig] + (text,) + lookup[lookup_orig + 1:]] = value
+        elif loc > suffix_bound:
+            exc_loc_or_ret = value[value_exc_loc_or_ret]
+            if exc_loc_or_ret is not True:
+                # (a fatal failure's exception loc is cached as ~loc)
+                exc_loc_or_ret = exc_loc_or_ret + shift if exc_loc_or_ret >= 0 else ~(~exc_loc_or_ret + shift)
+            cache[(lookup[lookup_elem], text, loc + shift) + lookup[lookup_loc + 1:]] = (
+                (exc_loc_or_ret, value[value_furthest_loc] + shift) + value[value_furthest_loc + 1:]
+            )
+
+    all_prefixes_and_suffixes = ParserElement._instring_prefixes_and_suffixes
+    furthest_locs = ParserElement._furthest_locs
+    highest_locs = getattr(ParserElement, "_incremental_highest_locs", {})
+    for other in forget:
+        all_prefixes_and_suffixes.pop(other, None)
+        furthest_locs.pop(other, None)
+        highest_locs.pop(other, None)
+        incremental_texts.pop(other, None)
+    for known_text, prefixes_and_suffixes in all_prefixes_and_suffixes.items():
+        if any(other in forget for other, _, _ in prefixes_and_suffixes):
+            all_prefixes_and_suffixes[known_text] = [
+                (other, prefix_len, suffix_len)
+                for other, prefix_len, suffix_len in prefixes_and_suffixes
+                if other not in forget
+            ]
+
+
+def get_cache_items_reused_from(other, original, include_stale=False):
+    """Get the cache items from parsing other (which must have been loaded from a cache file, so that they start out
+    stale) that parsing original reused, moved to where they are in original.
+
+    Incremental parsing reuses the items for other where it's in a common prefix or suffix of original and other, but
+    only ever caches anything for original when it doesn't (before cPyparsing 2.4.7.2.5.1, which caches the failures it
+    reuses for original too, but not the ones that parsing original didn't reuse, such as the stale ones), so without
+    these, a cache saved after parsing an edited file would only cover what was parsed again after the edit. Stale
+    items (ones parsing original didn't use) that it could have used are included too if include_stale (see
+    Compiler.pickle_cache)."""
+    if other == original:  # then get_cache_items_for already gets them
+        return
+    for got_other, prefix_len, suffix_len in ParserElement._instring_prefixes_and_suffixes.get(original, ()):
+        if got_other is other:
+            break
+    else:
+        return
+    other_len = len(other)
+    shift = len(original) - other_len
+    for lookup, value in get_pyparsing_cache().items():
+        if lookup[_lookup_orig] is not other:
+            continue
+        (usefulness,) = value[_value_useful]
+        if not usefulness or usefulness >= 2 and not include_stale:
+            continue
+        loc = lookup[_lookup_loc]
+        furthest_loc = value[_value_furthest_loc]
+        # these are the same conditions under which cPyparsing reuses an item for another string
+        #  (where a prefix hit takes precedence over a suffix hit, though both might apply)
+        if loc < prefix_len - 1 and furthest_loc < prefix_len - 1:
+            yield lookup[:_lookup_orig] + (original,) + lookup[_lookup_orig + 1:], value
+        elif loc > other_len - suffix_len:
+            exc_loc_or_ret = value[_value_exc_loc_or_ret]
+            if exc_loc_or_ret is not True:
+                # (a fatal failure's exception loc is cached as ~loc)
+                exc_loc_or_ret = exc_loc_or_ret + shift if exc_loc_or_ret >= 0 else ~(~exc_loc_or_ret + shift)
+            yield (
+                (lookup[_lookup_elem], original, loc + shift) + lookup[_lookup_loc + 1:],
+                (exc_loc_or_ret, furthest_loc + shift) + value[_value_furthest_loc + 1:],
+            )
+
+
+def unique_cache_items(*all_cache_items):
+    """Chain the given iterables of cache items, leaving out the items whose lookups an earlier item had."""
+    seen_lookups = set()
+    for cache_items in all_cache_items:
+        for lookup, value in cache_items:
+            if lookup not in seen_lookups:
+                seen_lookups.add(lookup)
+                yield lookup, value
+
+
+def get_highest_parse_loc(original, include_stale=False):
     """Get the highest observed parse location.
-    Note that there's no point in filtering for successes/failures, since we always see both at the same locations."""
+    Note that there's no point in filtering for successes/failures, since we always see both at the same locations.
+
+    Stale entries (ones loaded from a cache file that this parse hasn't used) are skipped unless include_stale, which
+    is for after parsing has failed: when reparsing a file with a parse error, the cache items reused at the start of
+    the error's statement stand in for parsing the rest of it, so the stale entries from parsing the same original
+    before are the only ones that show how far parsing got (whereas, during parsing, they'd show how far parsing
+    eventually gets, rather than how far it's gotten). That's only an approximation, though (reusing the results of
+    parsing other texts leaves no entries at all), so in incremental mode, where cPyparsing records how far each parse
+    got, this uses that instead, whatever include_stale is."""
+    # in incremental mode, reusing a cached result skips caching all the parses that made it, and reusing a result
+    #  from parsing another text skips caching anything for this one, so if cPyparsing records how far parsing original
+    #  got, counting those parses, that's what the cache would show without incremental mode
+    if ParserElement._incrementalEnabled and get_incremental_highest_loc is not None:
+        highest_loc = get_incremental_highest_loc(original)
+        if highest_loc is not None:
+            return highest_loc
     # this is called for every error and warning, so it avoids get_cache_items_for's per-item overhead,
     #  and checks the location before doing a potentially expensive comparison of the original string
     highest_loc = 0
-    incremental = ParserElement._incrementalEnabled
+    skip_stale = ParserElement._incrementalEnabled and not include_stale
     for lookup, value in get_pyparsing_cache().items():
         loc = lookup[_lookup_loc]
         if loc <= highest_loc:
             continue
-        # skip stale entries, as in get_cache_items_for
-        if incremental and value[_value_useful][0] >= 2:
+        if skip_stale and value[_value_useful][0] >= 2:
             continue
         if lookup[_lookup_orig] == original:
             highest_loc = loc
     return highest_loc
 
 
+def mark_cache_stale_for(original, mark_stale=True):
+    """In incremental mode, before parsing original again, treat the cache items from parsing it before the way a cache
+    file's are treated when they're loaded (see Compiler.pickle_cache and Compiler.unpickle_cache).
+
+    Marking the items stale takes a while for a large cache, and only matters for saving the cache afterwards (how far
+    parsing got, which it was also for, is recorded for each parse by the versions of cPyparsing that Coconut
+    requires; see get_highest_parse_loc), so without mark_stale, this only removes the items that loading them from a
+    cache file would leave out."""
+    if not in_incremental_mode() or original not in ParserElement._furthest_locs:
+        return
+    cache = get_pyparsing_cache()
+    max_loc = len(original) - 1
+    new_items = []
+    del_keys = []
+    for lookup, value in cache.items():
+        if lookup[_lookup_orig] == original:
+            usefulness = value[_value_useful][0]
+            if usefulness >= 2:
+                continue
+            loc = lookup[_lookup_loc]
+            if usefulness and 0 < loc < max_loc:
+                if mark_stale:
+                    new_items.append((lookup, value[:-1] + ([usefulness + 1],)))
+            else:
+                del_keys.append(lookup)
+    for lookup in del_keys:
+        del cache[lookup]
+    add_packrat_cache_items(new_items)
+
+
+# for each text parsed in incremental mode, the (loc, start of the whitespace before loc) of each place where parsing it
+#  did something that reusing the cached failures of the parses over that place would skip (see dont_reuse_failures_over)
+failures_not_to_reuse = {}
+
+
+def dont_reuse_failures_over(original, loc):
+    """Make the failures cached for the parses of original that were parsing over loc (when this is called) not be
+    reused by later parses (once remove_failures_not_to_reuse removes them), since that would skip what was done at loc.
+
+    Coconut handles each statement as soon as it's parsed, and some things (e.g. type parameters) as soon as they're
+    parsed, even inside a parse that goes on to fail (e.g. each statement in a block that turns out to have a syntax error
+    in it further down shows its warnings before that error does), which plain parsing (like incremental parsing within
+    a single parse) only ever skips for what it's already done in the same parse. But reusing a cached failure from an
+    earlier parse skips the whole parse that failed, so that what was done along the way (e.g. showing those warnings)
+    would only be done the first time a text with that failure in it is parsed. So everything that does something there
+    that doesn't just go into what parsing returns calls this."""
+    dont_reuse_failures_over.count += 1
+    if in_incremental_mode():
+        # (a parse that's parsing over loc has started a parse at loc or at the whitespace before it; see
+        #  remove_failures_not_to_reuse)
+        ws_start = loc
+        while ws_start > 0 and original[ws_start - 1] in default_whitespace_chars:
+            ws_start -= 1
+        failures_not_to_reuse.setdefault(original, []).append((loc, ws_start))
+
+
+# how many times dont_reuse_failures_over has been called, for checking whether anything has called it
+dont_reuse_failures_over.count = 0
+
+
+def remove_failures_not_to_reuse():
+    """Remove the cached failures that dont_reuse_failures_over said not to reuse, which must be done once the parse that
+    it was called during is done (but before the cache is saved), since the failures are only cached once they fail."""
+    if not failures_not_to_reuse:
+        return
+    places_by_original = {}
+    for original, places in failures_not_to_reuse.items():
+        places = sorted(set(places))
+        places_by_original[original] = ([loc for loc, _ in places], [ws_start for _, ws_start in places])
+    failures_not_to_reuse.clear()
+    if not in_incremental_mode():
+        return
+    cache = get_pyparsing_cache()
+    del_keys = []
+    for lookup, value in cache.items():
+        locs_and_ws_starts = places_by_original.get(lookup[_lookup_orig])
+        if locs_and_ws_starts is None:
+            continue
+        exc_loc = value[_value_exc_loc_or_ret]
+        # (a success is parsed again whenever it's reused)
+        if exc_loc is True or isinstance(exc_loc, tuple):
+            continue
+        # a parse was parsing over loc if it started at or before loc, and it or a parse it did (or a parse that made a
+        #  result that it reused) started at or after the whitespace before loc, since it's parsed what was at loc (or a
+        #  parse it did has) by the time it does anything there (which would be the first place at or after where it
+        #  started that isn't whitespace, if it did it before parsing anything else)
+        start_loc = lookup[_lookup_loc]
+        locs, ws_starts = locs_and_ws_starts
+        i = bisect_left(locs, start_loc)
+        # (the whitespace before each place starts no earlier than the whitespace before the places before it, so only
+        #  the first place at or after where the parse started needs checking)
+        if i < len(locs) and ws_starts[i] <= start_loc + value[_value_highest_loc_offset]:
+            del_keys.append(lookup)
+    for lookup in del_keys:
+        del cache[lookup]
+
+
 def enable_incremental_parsing(reason="explicit enable_incremental_parsing call"):
     """Enable incremental parsing mode where prefix/suffix parses are reused."""
-    if not SUPPORTS_INCREMENTAL:
+    # (without the computation graph, parse results hold indices into their compile's references, so a later
+    #  compile can't reuse them)
+    if not SUPPORTS_INCREMENTAL or not USE_COMPUTATION_GRAPH:
         return False
     if in_incremental_mode():  # incremental mode is already enabled
         return True
@@ -1295,7 +1898,7 @@ def parse_elem_to_identifier(elem, validation_dict=None):
     return identifier
 
 
-identifier_regex = re.compile(r"^[A-Za-z_]\w*$")
+identifier_regex = lazy_regex(r"^[A-Za-z_]\w*$")
 
 
 def iter_identifiers(tokens):
@@ -1400,13 +2003,14 @@ def any_of(*exprs, **kwargs):
 class Wrap(ParseElementEnhance):
     """PyParsing token that wraps the given item in the given context manager."""
     global_instance_counter = 0
-    inside = False
+    nesting_depths = defaultdict(int)
 
-    def __init__(self, item, wrapper, greedy=False, include_in_packrat_context=True):
+    def __init__(self, item, wrapper, greedy=False, include_in_packrat_context=True, packrat_nesting_group=None):
         super(Wrap, self).__init__(item)
         self.wrapper = wrapper
         self.greedy = greedy
         self.include_in_packrat_context = SUPPORTS_PACKRAT_CONTEXT and include_in_packrat_context
+        self.packrat_nesting_group = packrat_nesting_group
         self.identifier = Wrap.global_instance_counter
         Wrap.global_instance_counter += 1
 
@@ -1414,44 +2018,78 @@ class Wrap(ParseElementEnhance):
     def wrapped_name(self):
         return get_name(self.expr) + " (Wrapped)"
 
-    @contextmanager
-    def wrapped_context(self):
-        """Context manager that edits the packrat_context.
+    def parse_wrapped(self, original, loc, args, kwargs):
+        """Parse the wrapped item inside of the right packrat_context.
 
-        Required to allow the packrat cache to distinguish between wrapped
-        and unwrapped parses. Only supported natively on cPyparsing."""
-        was_inside, self.inside = self.inside, True
-        if self.include_in_packrat_context:
-            old_packrat_context = ParserElement.packrat_context
-            new_packrat_context = old_packrat_context | frozenset((self.identifier,))
-            ParserElement.packrat_context = new_packrat_context
+        The packrat_context is required to allow the packrat cache to distinguish between wrapped
+        and unwrapped parses. Only supported natively on cPyparsing.
+
+        If the wrapper is in a packrat_nesting_group, parses are also distinguished
+        by how many of the wrappers in that group they're inside of and which ones
+        (in order), which is needed when what a wrapped parse produces depends on
+        all the wrappers around it, not just on whether there are any (e.g. a
+        statement lambda in a comprehension that's in another comprehension, which
+        would otherwise reuse what it was parsed as when only the inner comprehension
+        had been found). And since the parses inside a wrapper in a packrat_nesting_group
+        record what they find in the wrapper's context (e.g. the variables of a
+        comprehension, for the statement lambdas in it), when successes are cached
+        (which incremental mode doesn't do), they're also distinguished by where the
+        wrapper started, so that a wrapper never reuses what a parse inside another
+        wrapper (that started somewhere else) found, which would leave it out of the
+        wrapper's own context.
+
+        (This isn't a context manager, since it runs for every wrapped parse, and a
+        generator-based context manager's overhead is a noticeable part of compile times.)"""
+        if not self.include_in_packrat_context:
+            return self.parse_wrapped_item(original, loc, args, kwargs)
+        nesting_group = self.packrat_nesting_group
+        if nesting_group is None:
+            identifier = self.identifier
+        else:
+            Wrap.nesting_depths[nesting_group] += 1
+            if ParserElement._incrementalEnabled:
+                identifier = (self.identifier, Wrap.nesting_depths[nesting_group])
+            else:
+                identifier = (self.identifier, Wrap.nesting_depths[nesting_group], loc)
+        old_packrat_context = ParserElement.packrat_context
+        new_packrat_context = old_packrat_context | frozenset((identifier,))
+        ParserElement.packrat_context = new_packrat_context
         try:
-            yield
+            return self.parse_wrapped_item(original, loc, args, kwargs)
         finally:
-            if self.include_in_packrat_context:
-                internal_assert(ParserElement.packrat_context == new_packrat_context, "invalid popped Wrap identifier", self.identifier)
-                ParserElement.packrat_context = old_packrat_context
-            self.inside = was_inside
+            if ParserElement.packrat_context != new_packrat_context:
+                internal_assert(False, "invalid popped Wrap identifier", self.identifier)
+            ParserElement.packrat_context = old_packrat_context
+            if nesting_group is not None:
+                Wrap.nesting_depths[nesting_group] -= 1
+
+    def parse_wrapped_item(self, original, loc, args, kwargs):
+        """Parse the wrapped item (evaluating it right away if greedy)."""
+        parse_loc, tokens = ParseElementEnhance.parseImpl(self, original, loc, *args, **kwargs)
+        if self.greedy:
+            if logger.tracing and not final_evaluate_tokens.enabled:
+                logger.log_tag("cached_parse invalidated by", self)
+            tokens = ParseResults(evaluate_tokens(tokens))
+        return parse_loc, tokens
 
     @override
     def parseImpl(self, original, loc, *args, **kwargs):
         """Wrapper around ParseElementEnhance.parseImpl."""
         if logger.tracing:  # avoid the overhead of the call if not tracing
             logger.log_trace(self.wrapped_name, original, loc)
-        with logger.indent_tracing():
+        # (the same as logger.indent_tracing(), without a context manager's overhead)
+        logger.trace_ind += 1
+        try:
             reparse = False
             parse_loc = None
             while parse_loc is None:  # lets wrapper catch errors to trigger a reparse
-                with self.wrapper(original, loc, self, **(dict(reparse=True) if reparse else {})):
-                    with self.wrapped_context():
-                        parse_loc, tokens = super(Wrap, self).parseImpl(original, loc, *args, **kwargs)
-                        if self.greedy:
-                            if logger.tracing and not final_evaluate_tokens.enabled:
-                                logger.log_tag("cached_parse invalidated by", self)
-                            tokens = ParseResults(evaluate_tokens(tokens))
+                with (self.wrapper(original, loc, self, reparse=True) if reparse else self.wrapper(original, loc, self)):
+                    parse_loc, tokens = self.parse_wrapped(original, loc, args, kwargs)
                 if reparse and parse_loc is None:
                     raise CoconutInternalException("illegal double reparse in", self)
                 reparse = True
+        finally:
+            logger.trace_ind -= 1
         if logger.tracing:  # avoid the overhead of the call if not tracing
             logger.log_trace(self.wrapped_name, original, loc, tokens)
         return parse_loc, tokens
@@ -1463,12 +2101,14 @@ class Wrap(ParseElementEnhance):
         return self.wrapped_name
 
 
-def manage(item, manager, include_in_packrat_context, greedy=True):
+def manage(item, manager, include_in_packrat_context, greedy=True, packrat_nesting_group=None):
     """Attach a manager to the given parse item.
 
     include_in_packrat_context should be True if the manager changes whether a parse can succeed and False otherwise.
+    packrat_nesting_group should be given if what a parse inside produces depends on all the managers in that group
+    that it's inside of (see Wrap.parse_wrapped).
     """
-    return Wrap(item, manager, include_in_packrat_context=include_in_packrat_context, greedy=greedy)
+    return Wrap(item, manager, include_in_packrat_context=include_in_packrat_context, greedy=greedy, packrat_nesting_group=packrat_nesting_group)
 
 
 def handle_and_manage(item, handler, manager, **kwargs):
@@ -1476,41 +2116,180 @@ def handle_and_manage(item, handler, manager, **kwargs):
     return manage(attach(item, handler), manager, **kwargs)
 
 
-def disable_inside(item, *elems, **kwargs):
-    """Prevent elems from matching inside of item.
+def manage_evaluation(item, manager):
+    """Attach a manager to the given parse item that is entered whenever the item's tokens are evaluated.
 
-    Returns (item with elems disabled, *new versions of elems).
+    Unlike manage, this doesn't evaluate the item's tokens as soon as the item is parsed, so the handlers
+    inside of the item still run in the same order relative to the handlers outside of it as without the manager."""
+    if USE_COMPUTATION_GRAPH:
+        return add_action(item, partial(ManagedNode, manager))
+    # without the computation graph, tokens are evaluated as they're parsed
+    else:
+        return Wrap(item, manager, include_in_packrat_context=False)
+
+
+# the sets of alternatives that are currently being evaluated, innermost last, each as
+#  [loc of the set, loc of the alternative in the set that is currently being evaluated (or None)]
+alternatives_stack = []
+
+
+@contextmanager
+def alternatives_manage(original, loc, item):
+    """Manage a set of alternatives (see alternatives)."""
+    alternatives_stack.append([loc, None])
+    try:
+        yield
+    finally:
+        alternatives_stack.pop()
+
+
+@contextmanager
+def alternative_manage(original, loc, item):
+    """Manage one alternative in the innermost set of alternatives (see alternative)."""
+    if alternatives_stack:
+        alternatives_set = alternatives_stack[-1]
+        outer_alternative, alternatives_set[1] = alternatives_set[1], loc
+        try:
+            yield
+        finally:
+            alternatives_set[1] = outer_alternative
+    else:
+        yield
+
+
+def alternatives(item):
+    """Mark the given item as a set of alternatives, each marked with alternative, only one of which ends
+    up being used (e.g. the patterns of the cases in a match block, or the patterns in an or pattern), such
+    that a name bound in one alternative isn't a rebinding of the same name bound in another (see
+    current_alternatives and are_alternatives)."""
+    return manage_evaluation(item, alternatives_manage)
+
+
+def alternative(item):
+    """Mark the given item as one alternative in the set of alternatives that it is inside of (see alternatives)."""
+    return manage_evaluation(item, alternative_manage)
+
+
+def current_alternatives():
+    """Get which alternative of which sets of alternatives is currently being evaluated,
+    outermost first, as a tuple of (loc of the set, loc of the alternative)."""
+    return tuple(
+        (set_loc, alternative_loc)
+        for set_loc, alternative_loc in alternatives_stack
+        if alternative_loc is not None
+    )
+
+
+def are_alternatives(first_alternatives, second_alternatives):
+    """Determine whether two places, each given by its current_alternatives(), are in different alternatives
+    of the same set of alternatives, such that only one of the two can end up being used."""
+    for (first_set, first_alternative), (second_set, second_alternative) in zip(first_alternatives, second_alternatives):
+        if first_set != second_set:
+            return False
+        if first_alternative != second_alternative:
+            return True
+    return False
+
+
+# the whole patterns that are currently being evaluated, innermost last, each as the loc where it starts
+patterns_stack = []
+
+
+@contextmanager
+def whole_pattern_manage(original, loc, item):
+    """Manage a whole pattern (see whole_pattern)."""
+    patterns_stack.append(loc)
+    try:
+        yield
+    finally:
+        patterns_stack.pop()
+
+
+def whole_pattern(item):
+    """Mark the given item as a whole pattern, all of whose names get matched together (e.g. the pattern of a case,
+    or the parameters of a pattern-matching function), such that a name repeated in it, as in 'Rect(w, w)', checks
+    that each occurrence matches the same value rather than binding the name again (see current_pattern_start)."""
+    return manage_evaluation(item, whole_pattern_manage)
+
+
+def current_pattern_start():
+    """Get the loc where the innermost whole pattern that is currently being evaluated starts (or None)."""
+    return patterns_stack[-1] if patterns_stack else None
+
+
+class NoopContext(object):
+    """A context manager that does nothing (and, unlike noop_ctx(), can be reused)."""
+    __slots__ = ()
+
+    def __enter__(self):
+        pass
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        pass
+
+
+noop_context = NoopContext()
+
+
+class DisableInsideItemManager(object):
+    """The manager of the items of disable_inside, which counts how many of them parsing is inside of.
+
+    (These managers are classes, rather than generator-based context managers, since they're
+    used for some very commonly parsed items, like implicit function calls.)"""
+    __slots__ = ("level",)
+
+    def __init__(self):
+        self.level = 0  # number of wrapped items deep we are
+
+    def __call__(self, original, loc, wrap):
+        return self
+
+    def __enter__(self):
+        self.level += 1
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.level -= 1
+
+
+class DisableInsideElemManager(object):
+    """The manager of the elems of disable_inside, which stops them from matching inside of its items
+    (or, if invert, outside of them)."""
+    __slots__ = ("item_manager", "invert")
+
+    def __init__(self, item_manager, invert):
+        self.item_manager = item_manager
+        self.invert = invert
+
+    def __call__(self, original, loc, wrap):
+        if (self.item_manager.level > 0) is self.invert:
+            return noop_context
+        raise ParseException(original, loc, wrap.errmsg, wrap)
+
+
+def disable_inside(item, *elems, **kwargs):
+    """Prevent elems from matching inside of item (or inside of any of the items, if item is a tuple).
+
+    Returns (item(s) with elems disabled, *new versions of elems).
     """
     _invert = kwargs.pop("_invert", False)
     internal_assert(not kwargs, "excess keyword arguments passed to disable_inside", kwargs)
 
-    level = [0]  # number of wrapped items deep we are; in a list to allow modification
+    manage_item = DisableInsideItemManager()
+    for each_item in (item if isinstance(item, tuple) else (item,)):
+        yield Wrap(each_item, manage_item, include_in_packrat_context=True)
 
-    @contextmanager
-    def manage_item(original, loc, self):
-        level[0] += 1
-        try:
-            yield
-        finally:
-            level[0] -= 1
-
-    yield Wrap(item, manage_item, include_in_packrat_context=True)
-
-    @contextmanager
-    def manage_elem(original, loc, self):
-        if level[0] == 0 if not _invert else level[0] > 0:
-            yield
-        else:
-            raise ParseException(original, loc, self.errmsg, self)
-
+    # (the elems don't need to be in the packrat context, since whether they can match only depends on whether parsing is
+    #  inside one of the items, which the items being in it already tells apart, and their managers don't change how
+    #  anything inside of them parses; leaving them out lets parses inside of them reuse the same parses elsewhere)
+    manage_elem = DisableInsideElemManager(manage_item, _invert)
     for elem in elems:
-        yield Wrap(elem, manage_elem)
+        yield Wrap(elem, manage_elem, include_in_packrat_context=False)
 
 
 def disable_outside(item, *elems):
-    """Prevent elems from matching outside of item.
+    """Prevent elems from matching outside of item (or outside of all of the items, if item is a tuple).
 
-    Returns (item with elems enabled, *new versions of elems).
+    Returns (item(s) with elems enabled, *new versions of elems).
     """
     for wrapped in disable_inside(item, *elems, _invert=True):
         yield wrapped
@@ -1541,21 +2320,22 @@ def add_labels(tokens):
     return (item, tokens._ParseResults__tokdict.keys())
 
 
-def invalid_syntax_handle(msg, original, loc, tokens):
+def invalid_syntax_handle(msg, original, loc, tokens, suggestion=None):
     """Pickleable handler for invalid_syntax."""
-    raise CoconutDeferredSyntaxError(msg, loc)
+    raise CoconutDeferredSyntaxError(msg, loc, suggestion=suggestion)
 
 
 invalid_syntax_handle.trim_arity = False  # fixes pypy issue
 
 
-def invalid_syntax(item, msg, **kwargs):
-    """Mark a grammar item as an invalid item that raises a syntax err with msg."""
+def invalid_syntax(item, msg, suggestion=None, **kwargs):
+    """Mark a grammar item as an invalid item that raises a syntax err with msg (and, if given, the suggestion
+    (old, new) for fixing it)."""
     if isinstance(item, str):
         item = Literal(item)
     elif isinstance(item, tuple):
         item = reduce(lambda a, b: a | b, map(Literal, item))
-    return attach(item, partial(invalid_syntax_handle, msg), ignore_arguments=True, **kwargs)
+    return attach(item, partial(invalid_syntax_handle, msg, suggestion=suggestion), ignore_arguments=True, **kwargs)
 
 
 def skip_to_in_line(item):
@@ -1583,6 +2363,61 @@ def compile_regex(regex, options=None):
     else:
         options |= re.U
     return re.compile(regex, options)
+
+
+def lazy_compile_regex(regex, options=None):
+    """compile_regex, but compiled the first time it's used (see lazy_regex), for regexes defined at import time."""
+    return lazy_regex(regex, re.U if options is None else options | re.U)
+
+
+class LastIndentedBlock(Empty):
+    """PyParsing token that matches, without consuming anything, where everything from here up to the end of the
+    indented block that this is in is a single header (which may go over several lines inside of brackets) followed
+    by a single indented block (e.g. where a compound statement is the last statement in the block it's in).
+
+    This scans the text itself, rather than being built out of other parse elements, since those would leave cache
+    entries all the way down the block, and how far the cache's entries reach is how errors tell how far parsing
+    got (see get_highest_parse_loc), which a lookahead that just skips over a block says nothing about."""
+    indent_marker_regex = lazy_regex("[" + openindent + closeindent + "]", re.U)
+
+    def __init__(self):
+        super(LastIndentedBlock, self).__init__()
+        self.name = "last indented block"
+        self.errmsg = "Expected " + self.name
+        self.mayReturnEmpty = True
+        self.mayIndexError = False
+
+    def find_end(self, instring, loc):
+        """Get whether there is such a block starting at loc and how far in instring that depended on."""
+        level = 0
+        for marker in self.indent_marker_regex.finditer(instring, loc):
+            if marker.group() == openindent:
+                # (the header is a single logical line, after which only blank lines and comments can come before its
+                #  block: otherwise, as for 'match = x' and then 'y where:' with its block, the block isn't the header's)
+                if level == 0:
+                    for line in instring[loc:marker.start()].split("\n")[1:]:
+                        if line.strip() and not line.lstrip().startswith("#"):
+                            return False, marker.end()
+                level += 1
+            else:
+                level -= 1
+                # (the header can't be the end of the block that it's in, and the indented block
+                #  has to be directly followed by the end of the block that the header is in)
+                if level <= 0:
+                    return level == 0 and instring.startswith(closeindent, marker.end()), marker.end()
+        return False, len(instring) - 1
+
+    def parseImpl(self, instring, loc, *args, **kwargs):
+        """Check for a header followed by a single indented block up to the end of the current block."""
+        found, furthest_loc = self.find_end(instring, loc)
+        # incremental parsing only reuses results that never looked past where the text changed,
+        #  so it needs to know how far this looked, as the built-in parse elements tell it
+        furthest_locs = getattr(ParserElement, "_furthest_locs", None)
+        if furthest_locs is not None and in_incremental_mode():
+            furthest_locs[instring] = max(furthest_locs[instring], furthest_loc)
+        if not found:
+            raise ParseException(instring, loc, self.errmsg, self)
+        return loc, []
 
 
 def regex_item(regex, options=None):
@@ -1755,9 +2590,20 @@ def any_keyword_in(kwds):
 
 def base_keyword(name, explicit_prefix=False, require_whitespace=False):
     """Construct a grammar which matches name as a Python keyword."""
-    base_kwd = regex_item(name + r"\b" + (r"(?=\s)" if require_whitespace else ""))
+    kwd_regex = name + r"\b" + (r"(?=\s)" if require_whitespace else "")
+    base_kwd = regex_item(kwd_regex)
     if explicit_prefix and name in reserved_vars + allow_explicit_keyword_vars:
-        return combine(Optional(explicit_prefix.suppress()) + base_kwd)
+        # this matches exactly what combine(Optional(explicit_prefix.suppress()) + base_kwd) would, and fails at the
+        #  same place (after the prefix, if the prefix is there), but since a keyword is tried in many more places than
+        #  it's found, it first checks in one parse that either the prefix or the keyword is next (rather than taking
+        #  six parses to find that neither is), and it then finds a keyword without a prefix in one parse
+        return (
+            FollowedBy(regex_item(r"(?:" + explicit_prefix.pattern + r")|" + kwd_regex))
+            + (
+                base_kwd
+                | explicit_prefix.suppress() + regex_item(kwd_regex).leaveWhitespace()
+            )
+        )
     else:
         return base_kwd
 
@@ -1774,31 +2620,42 @@ def any_len_perm_with_one_of_each_group(*groups_and_elems):
             g, e = item
         else:
             g, e = None, item
-        elems.append(e)
         if g is not None:
-            groups[g].append(e)
+            groups[g].append(len(elems))
+        elems.append(e)
 
-    out = None
-    allow_none = False
-    ordered_subsets = list(ordered_powerset(elems))
-    # reverse to ensure that prefixes are matched last
-    ordered_subsets.reverse()
-    for ord_subset in ordered_subsets:
-        allow = True
-        for grp in groups.values():
-            if not any(e in ord_subset for e in grp):
-                allow = False
-                break
-        if allow:
-            if ord_subset:
-                ord_subset_item = reduce(lambda x, y: x + y, ord_subset)
-                if out is None:
-                    out = ord_subset_item
-                else:
-                    out |= ord_subset_item
+    def has_all_groups(used):
+        return all(any(i in used for i in grp) for grp in groups.values())
+
+    # The elems are always mutually exclusive (distinct keywords or prefixes), so this matches one elem at a time,
+    # each followed by what can come after it, rather than trying one alternative for each ordering of each subset
+    # of the elems: that grows factorially with the number of elems (1631 alternatives for six of them), and since
+    # every statement that might start a def tries them all, adding one keyword made compiling 20% slower.
+    continuations = {}
+
+    def continuation(used):
+        """Match one or more of the elems not in used, ending once each group is present (or None if impossible).
+        Matching as many as possible comes before stopping, so that a prefix is only matched last."""
+        if used in continuations:
+            return continuations[used]
+        out = None
+        for i, elem in enumerate(elems):
+            if i in used:
+                continue
+            new_used = used | frozenset((i,))
+            rest = continuation(new_used)
+            if has_all_groups(new_used):
+                alt = elem if rest is None else elem + Optional(rest)
+            elif rest is not None:
+                alt = elem + rest
             else:
-                allow_none = True
-    if allow_none:
+                continue
+            out = alt if out is None else out | alt
+        continuations[used] = out
+        return out
+
+    out = continuation(frozenset())
+    if has_all_groups(frozenset()):
         out = Optional(out)
     return out
 
@@ -1894,13 +2751,6 @@ def powerset(items, min_len=0):
     )
 
 
-def ordered_powerset(items, min_len=0):
-    """Return all orderings of each subset in the powerset of the given items."""
-    return itertools.chain.from_iterable(
-        itertools.permutations(items, perm_len) for perm_len in range(min_len, len(items) + 1)
-    )
-
-
 def multi_index_lookup(iterable, item, indexable_types, default=None):
     """Nested lookup of item in iterable."""
     for i, inner_iterable in enumerate(iterable):
@@ -1958,6 +2808,192 @@ def paren_change(inputstr, opens=open_chars, closes=close_chars):
     return count
 
 
+def strip_enclosing_parens(inputstr):
+    """Strip any parentheses that enclose the whole of inputstr."""
+    inputstr = inputstr.strip()
+    while inputstr.startswith("(") and inputstr.endswith(")"):
+        depth = 0
+        for i, c in enumerate(inputstr):
+            if c in open_chars:
+                depth += 1
+            elif c in close_chars:
+                depth -= 1
+            if depth == 0 and i < len(inputstr) - 1:
+                return inputstr
+        inputstr = inputstr[1:-1].strip()
+    return inputstr
+
+
+# (anything at the top level of an expression that means it isn't just a conditional expression to split)
+tail_ternary_token_regex = lazy_compile_regex(r"[()\[\]{}]|,|:=|\b(?:if|else|lambda|for|yield)\b", options=re.U)
+
+
+def split_ternary_once(inputstr):
+    """Split the given (compiled) expression at the top level of a conditional expression.
+    Returns (value if true, condition, value if false) if it's a conditional expression,
+    True if it's a single value with nothing at its top level that could make it not one, and otherwise None."""
+    depth = 0
+    if_ind = None
+    for match in tail_ternary_token_regex.finditer(inputstr):
+        token = match.group()
+        if token in open_chars:
+            depth += 1
+        elif token in close_chars:
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if token == "if" and if_ind is None:
+                if_ind = match.start()
+            elif token == "else" and if_ind is not None:
+                return (
+                    inputstr[:if_ind].strip(),
+                    inputstr[if_ind + len("if"):match.start()].strip(),
+                    inputstr[match.end():].strip(),
+                )
+            else:
+                return None
+    if depth != 0 or if_ind is not None:
+        return None
+    return True
+
+
+def split_tail_ternary(inputstr):
+    """If the given (compiled) expression is a conditional expression, split it into its
+    [(condition, value if true), ...] pairs and its value if all the conditions are false
+    (so 'a if b else c if d else e' gives ([("b", "a"), ("d", "c")], "e")), otherwise return None."""
+    conds_and_vals = []
+    inputstr = inputstr.strip()
+    while True:
+        # (look for a conditional expression inside of parentheses around the whole expression,
+        #  but keep the parentheses on a value, since they might make it a tuple, as in '()')
+        unwrapped = strip_enclosing_parens(inputstr)
+        split = split_ternary_once(unwrapped)
+        if isinstance(split, tuple):
+            if_true, cond, inputstr = split
+            conds_and_vals.append((cond, if_true))
+        elif conds_and_vals and (split is True or unwrapped != inputstr):
+            return conds_and_vals, inputstr
+        else:
+            return None
+
+
+# (the brackets and keywords that decide whether a line of compiled code stores its scope)
+stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
+# what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
+#  (including a built-in in parentheses, which is what piping into it compiles to, and the calls that set and dict
+#  comprehensions compile to on targets that need them)
+gen_expr_consumer_regex = lazy_compile_regex(
+    r"(?:(?<![\w.])(?:_coconut\.)?(?:" + "|".join(gen_expr_consuming_builtins) + r")"
+    + r"|(?<![\w.)\]}])\((?:" + "|".join(gen_expr_consuming_builtins) + r")\)"
+    + r"|(?<![\w.])_coconut_multiset"
+    + r"|(?<![\w.])_coconut_mk_dict\(_coconut\.iter"
+    + r"|\.join)[ \t]*$",
+    options=re.U,
+)
+
+
+def stores_scope(line):
+    """Determine whether the given line of compiled code has anything in it that keeps a reference to the scope
+    it's in to use later: a lambda, or a generator expression that isn't used up right away by the call it's in,
+    as in 'sum(x for x in xs)' (list, set, and dict comprehensions are run right away too, so they don't count,
+    and neither do for loops)."""
+    open_groups = []
+    gen_exprs = []
+    for match in stores_scope_token_regex.finditer(line):
+        token = match.group()
+        if token == "lambda":
+            return True
+        elif token in open_chars:
+            open_groups.append({
+                "open": token,
+                "start": match.start(),
+                "has_for": False,
+                "parent": open_groups[-1] if open_groups else None,
+            })
+        elif token in close_chars:
+            if open_groups:
+                open_groups.pop()
+        # (a for that isn't in any brackets is a for loop's)
+        elif open_groups:
+            group = open_groups[-1]
+            if group["open"] == "(" and not group["has_for"]:
+                gen_exprs.append(group)
+            group["has_for"] = True
+    for gen_expr in gen_exprs:
+        before = line[:gen_expr["start"]]
+        # the only argument of a call that uses it up, as in 'sum(x for x in xs)'
+        if gen_expr_consumer_regex.search(before):
+            continue
+        # a positional argument of one, as in 'max((x for x in xs), default=0)'
+        call = gen_expr["parent"]
+        if (
+            call is not None
+            and call["open"] == "("
+            and not call["has_for"]
+            and before.rstrip().endswith(("(", ","))
+            and gen_expr_consumer_regex.search(line[:call["start"]])
+        ):
+            continue
+        return True
+    return False
+
+
+lambda_regex = lazy_compile_regex(r"\blambda\b")
+
+
+def in_lambda(line, index):
+    """Determine whether the given index in a line of compiled code is inside of a lambda."""
+    for lambda_match in lambda_regex.finditer(line, 0, index):
+        depth = 0
+        in_body = False
+        for c in line[lambda_match.end():index]:
+            if c in open_chars:
+                depth += 1
+            elif c in close_chars:
+                depth -= 1
+                # (the lambda ends where the brackets it's in do)
+                if depth < 0:
+                    break
+            elif depth == 0:
+                if c == ":":
+                    in_body = True
+                # (or at a comma after its arguments)
+                elif c == "," and in_body:
+                    break
+        else:
+            return True
+    return False
+
+
+def is_called_at(code, start, end):
+    """Determine whether what is at code[start:end] in the given compiled code is called right there,
+    including in parentheses of its own, which is what a pipe into it or an infix call of it is compiled to."""
+    after = code[end:].lstrip()
+    if after.startswith("("):
+        return True
+    return (
+        after.startswith(")")
+        and after[1:].lstrip().startswith("(")
+        and code[:start].rstrip().endswith("(")
+    )
+
+
+def is_plain_positional_args(args, num_args):
+    """Determine whether the given (compiled) arguments of a call are just num_args positional arguments,
+    with no keyword or starred arguments."""
+    arg_list = [arg for arg in split_at_top_level(args, ",")[0] if arg.strip()]
+    return len(arg_list) == num_args and not any(
+        arg.lstrip().startswith("*") or find_top_level_assign(arg) != -1
+        for arg in arg_list
+    )
+
+
+def is_lambda_expr(inputstr):
+    """Determine whether the given compiled expression is a (possibly parenthesized) lambda."""
+    return re.match(r"lambda\b", strip_enclosing_parens(inputstr)) is not None
+
+
 def close_char_for(open_char):
     """Get the close char for the given open char."""
     return close_chars[open_chars.index(open_char)]
@@ -1973,23 +3009,38 @@ def ind_change(inputstr):
     return inputstr.count(openindent) - inputstr.count(closeindent)
 
 
-def defined_before_use(code, name, unless_def_has=None):
+def defined_before_use(code, name, ignore_uses=False, top_level=0):
     """Determine whether the given compiled block defines the given name at its top level
     (with a def or an assignment) before anything in it refers to that name.
 
-    If unless_def_has is passed, a definition that includes it doesn't count."""
-    def_regex = compile_regex(r"(?:async\s+)?def\s+" + re.escape(name) + r"\s*\(|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)")
+    The block can have the unprocessed function definitions that Compiler.with_raw_funcdefs gives, whose
+    keywords and references before the def (as for a match def's signature, a typed case def's types, or the names
+    of a pattern-matching method's first argument) still make them definitions, except for addpattern, which uses
+    the definition before it.
+    If ignore_uses is passed, any definition at the top level counts, even after a use. top_level is the
+    indentation level of the block's top level (1 for the indented body of a class that starts with its colon)."""
+    def_regex = compile_regex(
+        r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|matchself|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+" + re.escape(name) + r"\s*\("
+        + r"|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)",
+    )
     use_regex = compile_regex(r"\b" + re.escape(name) + r"\b")
     level = 0
     for line in code.splitlines(True):
         content = line.lstrip(openindent + closeindent + " \t")
         level += ind_change(line[:len(line) - len(content)])
-        if level == 0 and def_regex.match(content):
-            return unless_def_has is None or unless_def_has not in content
-        if use_regex.search(content):
+        if level == top_level and def_regex.match(content):
+            return True
+        if not ignore_uses and use_regex.search(content):
             return False
         level += ind_change(content)
     return False
+
+
+def join_words(words, conjunction):
+    """Join the given words into an English list, as in "a, b, and c" (for "and")."""
+    if len(words) <= 2:
+        return (" " + conjunction + " ").join(words)
+    return ", ".join(words[:-1]) + ", " + conjunction + " " + words[-1]
 
 
 def tuple_str_of(items, add_quotes=False, add_parens=True):
@@ -2004,6 +3055,37 @@ def tuple_str_of(items, add_quotes=False, add_parens=True):
     if add_parens:
         out = "(" + out + ")"
     return out
+
+
+def anon_namedtuple_type_name(fields):
+    """Get the name of the class that type checkers see anonymous namedtuples with the given fields as.
+
+    Each field is written as _<length><name>, such that anon_namedtuple_fields_of can get the fields back."""
+    return anon_namedtuple_type_prefix + "".join("_" + str(len(field)) + field for field in fields)
+
+
+anon_namedtuple_type_regex = lazy_regex(r"\b" + anon_namedtuple_type_prefix + r"(_\w+)", re.U)
+
+
+def anon_namedtuple_fields_of(encoded_fields):
+    """Get the fields from what follows the prefix of a name made by anon_namedtuple_type_name, or None if it isn't one."""
+    fields = []
+    i = 0
+    while i < len(encoded_fields):
+        if encoded_fields[i] != "_":
+            return None
+        start = j = i + 1
+        while j < len(encoded_fields) and encoded_fields[j].isdigit():
+            j += 1
+        if j == start:
+            return None
+        end = j + int(encoded_fields[start:j])
+        field = encoded_fields[j:end]
+        if end > len(encoded_fields) or not identifier_regex.match(field) or field.startswith("_"):
+            return None
+        fields.append(field)
+        i = end
+    return fields or None
 
 
 def tuple_str_of_str(argstr, add_parens=True):
@@ -2127,10 +3209,22 @@ def split_trailing_indent(inputstr, max_indents=None, handle_comments=True):
             max_indents -= 1
         indents_from_end.append(got_ind)
     if handle_comments:
-        inputstr, comment = split_trailing_comment(inputstr)
-        inputstr, inner_indent = split_trailing_indent(inputstr, max_indents, handle_comments=False)
-        inputstr = inputstr + comment
-        indents_from_end.append(inner_indent)
+        # move the trailing comment to before the indentation in front of it, and keep doing that
+        #  for comments on lines with only indentation before them (since, e.g., each blank line
+        #  after a block has its own line number marker, all of which can come after its dedents)
+        comments = []
+        while True:
+            rest, comment = split_trailing_comment(inputstr)
+            if not comment:
+                break
+            if comments and rest.rsplit("\n", 1)[-1].strip("".join(indchars) + " \t"):
+                break
+            inputstr, inner_indent = split_trailing_indent(rest, max_indents, handle_comments=False)
+            if max_indents is not None:
+                max_indents -= inner_indent.count(openindent) + inner_indent.count(closeindent)
+            comments.append(comment)
+            indents_from_end.append(inner_indent)
+        inputstr += "".join(reversed(comments))
     return inputstr, "".join(reversed(indents_from_end))
 
 
@@ -2240,6 +3334,28 @@ def interleaved_join(first_list, second_list):
     return "".join(interleaved)
 
 
+def none_aware_temp_var(base_var):
+    """Make the name of a temporary variable for a None-aware operator from the given temporary variable.
+
+    It's a dunder name since it can end up in a class namespace, where e.g. Enum would make any other name a member."""
+    return "_" + base_var + "__"
+
+
+none_aware_temp_assign_regex = lazy_regex(r"\(_" + re.escape(reserved_prefix) + r"_\w+__ := ")
+
+
+def has_assignment_expr(code):
+    """Determine if the given compiled code contains an assignment expression,
+    ignoring those Coconut uses for None-aware operators (naive string analysis is safe
+    here since strings have been replaced with markers)."""
+    return ":=" in none_aware_temp_assign_regex.sub("", code)
+
+
+def has_none_aware_temp_var(code):
+    """Determine if the given compiled code assigns a temporary variable for a None-aware operator."""
+    return none_aware_temp_assign_regex.search(code) is not None
+
+
 def handle_indentation(inputstr, add_newline=False, extra_indent=0):
     """Replace tabideal indentation with openindent and closeindent.
     Ignores whitespace-only lines."""
@@ -2273,19 +3389,26 @@ def handle_indentation(inputstr, add_newline=False, extra_indent=0):
     return out
 
 
-def literal_eval(py_code):
-    """Version of ast.literal_eval that attempts to be version-independent."""
+def literal_eval(py_code, python_warnings=None):
+    """Version of ast.literal_eval that attempts to be version-independent.
+
+    The warnings Python gives for py_code (e.g. for an invalid escape sequence) aren't shown,
+    but are added to python_warnings, if it's given."""
     try:
-        compiled = compile(
-            py_code,
-            "<string>",
-            "eval",
-            (
-                ast.PyCF_ONLY_AST
-                | __future__.unicode_literals.compiler_flag
-                | __future__.division.compiler_flag
-            ),
-        )
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always")
+            compiled = compile(
+                py_code,
+                "<string>",
+                "eval",
+                (
+                    ast.PyCF_ONLY_AST
+                    | __future__.unicode_literals.compiler_flag
+                    | __future__.division.compiler_flag
+                ),
+            )
+        if python_warnings is not None:
+            python_warnings.extend(caught_warnings)
         return ast.literal_eval(compiled)
     except BaseException:
         raise CoconutInternalException("failed to literal eval", py_code)
@@ -2385,6 +3508,86 @@ def move_endpt_to_non_whitespace(original, loc, backwards=False):
     )
 
 
+def move_endpt_before_comments(original, endpoint):
+    """Move the given endpoint (which comes after the last character of the text it ends)
+    back past any whitespace, indentation, and comments right before it."""
+    skip_chars = default_whitespace_chars + "".join(indchars)
+    while endpoint > 0:
+        if original[endpoint - 1] in skip_chars:
+            endpoint -= 1
+        elif original[endpoint - 1] == unwrapper:
+            # comments are replaced with #N followed by unwrapper, and line numbers are marked with lnwrapper, N, unwrapper
+            marker_start = endpoint - 1
+            while marker_start > 0 and original[marker_start - 1].isdigit():
+                marker_start -= 1
+            if marker_start == endpoint - 1 or marker_start == 0 or original[marker_start - 1] not in ("#", lnwrapper):
+                break
+            endpoint = marker_start - 1
+        else:
+            break
+    # don't cut wrapped objects in the middle
+    if endpoint < len(original) and original[endpoint] == unwrapper:
+        endpoint += 1
+    return endpoint
+
+
+keyword_arg_after_regex = lazy_regex(r"\s*=(?!=)")
+def_params_before_regex = lazy_regex(r"\bdef\s+\w+\s*(?:\[[^\n]*\])?\s*$", re.U)
+
+
+def is_keyword_arg_name(code, start, end):
+    """Determine whether the name at code[start:end] (compiled code) is the name of a keyword argument, as in
+    f(name=x) (but not as in def f(name=x) or lambda name=x: ..., where it's the name of a parameter)."""
+    if not keyword_arg_after_regex.match(code, end):
+        return False
+    before = code[:start].rstrip()
+    if not before or before[-1] not in "(,":
+        return False
+    # find the innermost open bracket (strings and comments are references here, but the line number comments
+    #  that say "(line in Coconut source)" aren't, and those are balanced)
+    depth = 0
+    i = start - 1
+    while i >= 0:
+        c = code[i]
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            if depth == 0:
+                break
+            depth -= 1
+        i -= 1
+    if i < 0 or code[i] != "(":
+        return False
+    if def_params_before_regex.search(code, 0, i):
+        return False
+    # (a lambda's parameters inside of a call: f(lambda a, name=x: ...))
+    in_call = code[i + 1:start]
+    lambda_ind = in_call.rfind("lambda")
+    if lambda_ind != -1 and ":" not in in_call[lambda_ind:]:
+        return False
+    return True
+
+
+def rename_names(code, renames):
+    """Rename each name that's a key of renames to its value wherever the given compiled code uses it as a name,
+    which isn't where it's an attribute (x.name) or the name of a keyword argument (f(name=x)).
+
+    Doesn't look into the code that the given code only refers to (such as passthroughs and f-strings)."""
+    if not renames:
+        return code
+    name_regex = compile_regex(r"(\.\s*)?\b(" + "|".join(re.escape(name) for name in renames) + r")\b")
+    out = []
+    last_end = 0
+    for match in name_regex.finditer(code):
+        if match.group(1) is not None or is_keyword_arg_name(code, match.start(2), match.end(2)):
+            continue
+        out.append(code[last_end:match.start(2)])
+        out.append(renames[match.group(2)])
+        last_end = match.end(2)
+    out.append(code[last_end:])
+    return "".join(out)
+
+
 def sub_all(inputstr, regexes, replacements):
     """Sub all regexes for replacements in inputstr."""
     for key, regex in regexes.items():
@@ -2392,7 +3595,8 @@ def sub_all(inputstr, regexes, replacements):
     return inputstr
 
 
-comp_clause_regex = re.compile(r"\b(async\s+for|for|in|if)\b")
+comp_clause_regex = lazy_regex(r"\b(async\s+for|for|in|if)\b")
+async_or_await_regex = lazy_regex(r"\b(?:async|await)\b")
 
 
 def has_nested_async_comp(elem, comp):
@@ -2545,6 +3749,21 @@ def is_same_bracket_level(original, loc1, loc2):
     return depth == 0
 
 
+def import_stmt_end(original, start):
+    """Find the end of the import statement that start is in: the first semicolon or newline after start outside
+    parentheses, not after a backslash (strings and comments are placeholders, so the parentheses can just be counted)."""
+    depth = 0
+    for i in range(start, len(original)):
+        c = original[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif depth <= 0 and (c == ";" or c == "\n" and original[i - 1] != "\\"):
+            return i
+    return len(original)
+
+
 def same_line(original, loc1, loc2):
     """Check if two locations are on the same line in the original string."""
     return lineno(loc1, original) == lineno(loc2, original)
@@ -2634,6 +3853,269 @@ def is_atomic_source(code):
     return True
 
 
+# the tokens of (preprocessed) Coconut type annotations, for TypeSyntaxConverter (with any run of operator
+#  characters, as in '->' or '==', as one token, and whitespace and comments skipped)
+type_token_regex = lazy_regex(
+    r"(?P<skip>[ \t\f\r\n" + openindent + closeindent + r"]+|#\d+" + unwrapper + r")"
+    + r"|(?P<str>" + strwrapper + r"\d+" + unwrapper + r")"
+    + r"|(?P<name>[^\W\d]\w*)"
+    + r"|(?P<number>\.?\d[\w.]*)"
+    + r"|(?P<open>[(\[{])"
+    + r"|(?P<close>[)\]}])"
+    + r"|(?P<sep>[,;])"
+    + r"|(?P<op>[-+*/%@&|^~<>=!:?$.]+)"
+    + r"|(?P<other>.)",
+    re.U,
+)
+
+
+def tokenize_type(code):
+    """Tokenize the given (preprocessed) Coconut type annotation code into (kind, text, start, end) tuples."""
+    return [
+        (match.lastgroup, match.group(), match.start(), match.end())
+        for match in type_token_regex.finditer(code)
+        if match.lastgroup != "skip"
+    ]
+
+
+def match_type_brackets(tokens):
+    """Get a dict from the index of each opening bracket in tokens to the index of the bracket that closes it
+    (leaving out brackets that aren't closed by the matching kind of bracket)."""
+    matches = {}
+    stack = []
+    for i, (kind, text, _, _) in enumerate(tokens):
+        if kind == "open":
+            stack.append(i)
+        elif kind == "close":
+            if not stack:
+                continue
+            open_i = stack.pop()
+            if close_char_for(tokens[open_i][1]) == text:
+                matches[open_i] = i
+    return matches
+
+
+def type_atom_end(tokens, matches, i):
+    """Get the index after the atom (with any trailers) that starts at tokens[i], or None if it doesn't start one."""
+    kind, text, _, _ = tokens[i]
+    if kind in ("name", "number", "str") or (kind, text) == ("op", "..."):
+        i += 1
+    elif kind == "open" and i in matches:
+        i = matches[i] + 1
+    else:
+        return None
+    while i < len(tokens):
+        kind, text, _, _ = tokens[i]
+        if (kind, text) == ("op", ".") and i + 1 < len(tokens) and tokens[i + 1][0] == "name":
+            i += 2
+        elif kind == "open" and text in "([" and i in matches:
+            i = matches[i] + 1
+        elif (kind, text) == ("op", "?"):
+            i += 1
+        elif (kind, text) == ("op", "$") and i + 1 < len(tokens) and tokens[i + 1][1] == "[" and i + 1 in matches:
+            i = matches[i + 1] + 1
+        else:
+            break
+    return i
+
+
+def type_precedence(code):
+    """Get how tightly the given (preprocessed) Coconut type binds: "atom" for an atom with any trailers (as in 'int',
+    'List[int]', 'int?', or '(int -> str)'), "or" for a union of those (as in 'int | str'), and "test" for anything
+    else (as in 'int -> str', or anything else that might not bind tightly enough to be in a union)."""
+    tokens = tokenize_type(code)
+    matches = match_type_brackets(tokens)
+    num_parts = 0
+    i = 0
+    while True:
+        if i >= len(tokens):
+            return "test"
+        i = type_atom_end(tokens, matches, i)
+        if i is None:
+            return "test"
+        num_parts += 1
+        if i == len(tokens):
+            return "atom" if num_parts == 1 else "or"
+        if tokens[i][:2] != ("op", "|"):
+            return "test"
+        i += 1
+
+
+def paren_type_for(code, precedences):
+    """Parenthesize the given (preprocessed) Coconut type unless its precedence is one of the given ones."""
+    return code if type_precedence(code) in precedences else "(" + code + ")"
+
+
+class TypeSyntaxConverter(object):
+    """Converts the forms of typing (and collections.abc) that Coconut has its own type annotation syntax for, as in
+    'Optional[int]', into that syntax, as in 'int?', in (preprocessed) Coconut code.
+
+    resolve is called with the dotted name in front of a subscript, as in 'typing.Optional', and returns which form
+    it refers to (a value of coconut_type_syntax_forms) or None."""
+    # (what can come before and after any type in a type annotation without binding more tightly to part of it, as in
+    #  'x: <type> = ...', 'def f() -> <type>:', 'List[<type>, ...]', '(<type>; ...)', or 'T <: <type>')
+    safe_before = (("open", "("), ("open", "["), ("sep", ","), ("sep", ";"), ("op", ":"), ("op", "->"), ("op", "="), ("op", "<:"))
+    safe_after = (("close", ")"), ("close", "]"), ("sep", ","), ("sep", ";"), ("op", ":"), ("op", "="))
+    converted_forms = ("Callable", "Optional", "Union", "Tuple", "Sequence", "Iterable")
+
+    def __init__(self, code, resolve):
+        self.code = code
+        self.resolve = resolve
+        self.tokens = tokenize_type(code)
+        self.matches = match_type_brackets(self.tokens)
+
+    def token_index_at(self, loc):
+        """Get the index of the token that starts at loc, or None."""
+        for i, (_, _, start, _) in enumerate(self.tokens):
+            if start == loc:
+                return i
+            if start > loc:
+                break
+        return None
+
+    def form_at(self, i):
+        """Get (form, open bracket index) for a subscripted dotted name starting at token i, or None."""
+        if self.tokens[i][0] != "name" or i > 0 and self.tokens[i - 1][:2] == ("op", "."):
+            return None
+        parts = [self.tokens[i][1]]
+        j = i + 1
+        while j + 1 < len(self.tokens) and self.tokens[j][:2] == ("op", ".") and self.tokens[j + 1][0] == "name":
+            parts.append(self.tokens[j + 1][1])
+            j += 2
+        if j >= len(self.tokens) or self.tokens[j][:2] != ("open", "[") or j not in self.matches:
+            return None
+        return self.resolve(".".join(parts)), j
+
+    def elements(self, open_i):
+        """Get the (start, stop) token indices of each comma-separated element in the brackets opened at open_i,
+        or None if one is empty (except for a trailing comma)."""
+        close_i = self.matches[open_i]
+        elems = []
+        start = i = open_i + 1
+        while i < close_i:
+            if self.tokens[i][:2] == ("sep", ","):
+                elems.append((start, i))
+                start = i + 1
+            elif i in self.matches:
+                i = self.matches[i]
+            i += 1
+        if start < close_i:
+            elems.append((start, close_i))
+        if any(start == stop for start, stop in elems):
+            return None
+        return elems
+
+    def is_only(self, start, stop, kind, text=None):
+        """Whether the tokens from start to stop are just one token of the given kind (and text)."""
+        return stop == start + 1 and self.tokens[start][0] == kind and (text is None or self.tokens[start][1] == text)
+
+    def is_starred(self, start):
+        """Whether the element at start is starred, as in '*Ts'."""
+        return self.tokens[start][:2] in (("op", "*"), ("op", "**"))
+
+    def convert_range(self, start, stop):
+        """Get the code of the tokens from start to stop with the forms in it converted."""
+        out = []
+        last = self.tokens[start][2]
+        i = start
+        while i < stop:
+            converted = self.convert_form_at(i, start, stop)
+            if converted is None:
+                i += 1
+            else:
+                new_code, end_i = converted
+                out.append(self.code[last:self.tokens[i][2]] + new_code)
+                last = self.tokens[end_i - 1][3]
+                i = end_i
+        out.append(self.code[last:self.tokens[stop - 1][3]])
+        return "".join(out)
+
+    def convert_form_at(self, i, start=0, stop=None):
+        """Convert the form starting at token i (in the tokens from start to stop, which is what it's checked against
+        to see whether it needs parentheses), returning (new code, index of the token after it) or None."""
+        if stop is None:
+            stop = len(self.tokens)
+        found = self.form_at(i)
+        if found is None:
+            return None
+        form, open_i = found
+        close_i = self.matches[open_i]
+        if form not in self.converted_forms or close_i >= stop:
+            return None
+        converted = self.convert_form(form, open_i)
+        if converted is None:
+            return None
+        prec = type_precedence(converted)
+        if prec != "atom":
+            before = self.tokens[i - 1][:2] if i > start else None
+            after = self.tokens[close_i + 1][:2] if close_i + 1 < stop else None
+            or_op = ("op", "|") if prec == "or" else None
+            if not (before is None or before in self.safe_before or before == or_op) or not (after is None or after in self.safe_after or after == or_op):
+                converted = "(" + converted + ")"
+        return converted, close_i + 1
+
+    def convert_form(self, form, open_i):
+        """Convert the given form subscripted at open_i, or return None if it has no Coconut type syntax."""
+        elems = self.elements(open_i)
+        if not elems:
+            return None
+        if form == "Callable":
+            return self.convert_callable(elems)
+        if any(self.is_starred(start) or self.is_only(start, stop, "op", "...") for start, stop in elems):
+            return None
+        args = [self.convert_range(start, stop) for start, stop in elems]
+        if form in ("Optional", "Sequence", "Iterable"):
+            if len(args) != 1:
+                return None
+            return paren_type_for(args[0], ("atom",)) + {"Optional": "?", "Sequence": "[]", "Iterable": "$[]"}[form]
+        if form == "Union":
+            # (a string can't be in a '|' at runtime, as in '"Node" | None', which Union[...] is fine with)
+            if len(args) < 2 or any(self.is_only(start, stop, "str") for start, stop in elems):
+                return None
+            return " | ".join(paren_type_for(arg, ("atom", "or")) for arg in args)
+        if form == "Tuple":
+            # (Tuple[()] is the empty tuple)
+            if len(elems) == 1 and elems[0][1] == elems[0][0] + 2 and self.tokens[elems[0][0]][1] == "(":
+                return None
+            return "(" + "; ".join(args) + (";" if len(args) == 1 else "") + ")"
+        return None
+
+    def convert_callable(self, elems):
+        """Convert Callable[<params>, <ret>], as in Callable[[int], str] to 'int -> str', or return None."""
+        if len(elems) != 2:
+            return None
+        (params_start, params_stop), (ret_start, ret_stop) = elems
+        ret = self.convert_range(ret_start, ret_stop)
+        params_tok = self.tokens[params_start]
+        # Callable[..., <ret>]
+        if self.is_only(params_start, params_stop, "op", "..."):
+            return "-> " + ret
+        # Callable[<ParamSpec>, <ret>]
+        if self.is_only(params_start, params_stop, "name"):
+            return "(**" + params_tok[1] + ") -> " + ret
+        # Callable[[<args>], <ret>]
+        if params_tok[:2] == ("open", "[") and self.matches.get(params_start) == params_stop - 1:
+            param_elems = self.elements(params_start)
+            paramspec = None
+        # Callable[Concatenate[<args>, <ParamSpec>], <ret>]
+        else:
+            found = self.form_at(params_start)
+            if found is None or found[0] != "Concatenate" or self.matches[found[1]] != params_stop - 1:
+                return None
+            param_elems = self.elements(found[1])
+            if not param_elems or not self.is_only(param_elems[-1][0], param_elems[-1][1], "name"):
+                return None
+            paramspec = self.tokens[param_elems.pop()[0]][1]
+        if param_elems is None or any(self.is_starred(start) or self.is_only(start, stop, "op", "...") for start, stop in param_elems):
+            return None
+        params = [self.convert_range(start, stop) for start, stop in param_elems]
+        if paramspec is not None:
+            params.append("**" + paramspec)
+        elif len(params) == 1 and type_precedence(params[0]) == "atom":
+            return params[0] + " -> " + ret
+        return "(" + ", ".join(params) + ") -> " + ret
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # EXTRAS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -2655,6 +4137,15 @@ class FixPytestNames(ast.NodeTransformer):
         """Special method to visit ast.aliases."""
         node.asname = self.fix_name(node.asname)
         return node
+
+
+def names_in_code(code):
+    """Get the names that the given Python code refers to or assigns to, or None if it can't be parsed."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return None
+    return set(node.id for node in ast.walk(tree) if isinstance(node, ast.Name))
 
 
 def pytest_rewrite_asserts(code, module_name=reserved_prefix + "_pytest_module"):

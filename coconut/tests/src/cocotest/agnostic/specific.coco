@@ -5,6 +5,8 @@ if TYPE_CHECKING:
 
 from .util import mod, assert_raises  # NOQA
 
+operator <^>
+
 
 def non_py26_test() -> bool:
     """Tests for any non-py26 version."""
@@ -16,6 +18,8 @@ def non_py26_test() -> bool:
     test2: dict = {}
     exec("b = mod(5, 3)", globals(), test2)
     assert test2["b"] == 2
+    exec("#!/usr/bin/env python\n# -*- coding: utf-8 -*-\nc = 3", test2)  # (which Python 2's exec doesn't allow, given unicode)
+    assert test2["c"] == 3
     assert 5 .bit_length() == 3
     assert 5 .imag == 0
     return True
@@ -109,7 +113,8 @@ def py36_spec_test(tco: bool) -> bool:
         )
     )
 
-    if tco:
+    # (freeing a structure nested this deeply overflows the stack of Python in the browser)
+    if tco and sys.platform != "emscripten":
         p = PrintLine('', Return(None))
         for _ in range(10000):
             p = PrintLine('', p)
@@ -122,6 +127,27 @@ def py36_spec_test(tco: bool) -> bool:
 
     class HasPSpec[**P]
     assert HasPSpec `issubclass` object
+
+    from abc import ABCMeta, abstractmethod
+    class AbstractGen[T](metaclass=ABCMeta):
+        @abstractmethod
+        def get(self, x: T) -> T: ...
+    class ConcreteGen(AbstractGen[int]):
+        def get(self, x: int) -> int = x
+    assert ConcreteGen().get(1) == 1
+    assert type(AbstractGen) is ABCMeta
+    assert_raises(AbstractGen, TypeError)
+
+    class FlagBase:
+        flag: bool = False
+        def __init_subclass__(cls, flag: bool = False, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.flag = flag
+    class FlagMixin:
+        def mixin(self) = "mixin"
+    class FlagSub(FlagBase, FlagMixin, metaclass=ABCMeta, flag=True)
+    assert FlagSub.flag is True and FlagSub().mixin() == "mixin"
+    assert FlagSub.__bases__ == (FlagBase, FlagMixin) and type(FlagSub) is ABCMeta
 
     data D1[T](x: T, y: T)
     assert D1(10, 20).y == 20
@@ -146,6 +172,12 @@ def py36_spec_test(tco: bool) -> bool:
         y: T = x
     assert duplicate(10) == (10, 10)
 
+    def (<^>)[T](x: T, y: T) -> T:
+        """Whichever of them is truthy."""
+        return x or y
+    assert 0 <^> 2 == 2 == (<^>)(2, 0) == (. <^> 0)(2)
+    assert (<^>).__doc__ == "Whichever of them is truthy."
+
     class HasStr[T <: str]:
         def __init__(self, x: T):
             self.x: T = x
@@ -167,7 +199,17 @@ def py36_spec_test(tco: bool) -> bool:
             else:
                 return newf(n - 1, f(x, *args, **kwargs), *args, **kwargs)
         return newf
-    assert mk_repeat(+)(3, 1, 2) == 7  # pyright: ignore[reportArgumentType]
+    assert mk_repeat(+)(3, 1, 2) == 7  # type: ignore  # (MyPy can't pass an object with an overloaded __call__ as a Concatenate[T, P])
+
+    # the bodies of methods can use their type parameters (and those of their classes, even in other classes' bodies)
+    from typing import cast, Tuple
+    class MethodTypeParams:
+        def get[T](self, x: T) -> T:
+            y: T = x
+            return cast(T, y)
+        class Inner[U]:
+            def pair[V](self, u: U, v: V) -> (U; V) = cast(Tuple[U, V], (u, v))
+    assert MethodTypeParams().get(1) == 1 and MethodTypeParams.Inner[int]().pair(1, "a") == (1, "a")
 
     return True
 
@@ -217,7 +259,25 @@ def py37_spec_test() -> bool:
     assert_raises(-> inv |> (.count -= 1) |> (.count += 2), ValueError)
     assert inv |> (.count += 2) |> (.count -= 1) == Inventory("me", [Item("a")], 1)
     assert [Item("a"), Item("b")] |> map$(.name *= 2) |> list == [Item("aa"), Item("bb")]
-    assert_raises(-> inv |> (.[0] = "you"), TypeError)
+    assert_raises(-> inv |> (.[0] = "you"), TypeError)  # type: ignore
+
+    # (starred base classes go to the class's metaclass with its other base classes, as in Python 3)
+    class NeedsName:
+        name: str = ""
+        def __init_subclass__(cls, name: str, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.name = name
+    class NamedMixin
+    class Named(NamedMixin, *(NeedsName,), name="named")  # type: ignore
+    assert Named.name == "named" and Named.__bases__ == (NamedMixin, NeedsName)
+    StarT = typing.TypeVar("StarT")
+    class StarGeneric(*(typing.Generic[StarT],))  # type: ignore
+    assert StarGeneric.__orig_bases__ == (typing.Generic[StarT],) and StarGeneric[int]  # type: ignore
+    class StarIterable(typing.Iterable[int], *(NamedMixin,)):  # type: ignore
+        def __iter__(self) = iter(())
+    assert NamedMixin in StarIterable.__bases__ and typing.Generic in StarIterable.__bases__
+    class StarPlain(*(NamedMixin,))  # type: ignore
+    assert StarPlain.__bases__ == (NamedMixin,) and "__orig_bases__" not in StarPlain.__dict__
     return True
 
 
@@ -307,4 +367,36 @@ def py310_spec_test() -> bool:
         """
     assert rtd_template.strings == ("Hello\\n, ", "!\n")
 
+    # t-strings that are returned (and so tail-call optimized) or that use the variables of enclosing functions
+    def returns_template(ret_x) = t"{ret_x} and {ret_x + 1}"
+    returned = returns_template(2)
+    assert returned.strings == ("", " and ", "") and returned.values == (2, 3), returned
+    def outer_template():
+        outer_z, outer_w, outer_p = 3.14159, 10, 3
+        def inner_template() = t"a{{b}}c{ outer_z !r:>{outer_w}.{outer_p}} {outer_z = :.2f}"
+        return inner_template()
+    nested = outer_template()
+    assert nested.strings == ("a{b}c", " outer_z = ", ""), nested
+    # (Python 3.15 leaves off the space before an expression, where 3.14 and Coconut's backport keep it)
+    assert [(i.value, i.expression.lstrip(), i.conversion, i.format_spec) for i in nested.interpolations] == [
+        (3.14159, "outer_z", "r", ">10.3"),
+        (3.14159, "outer_z", None, ".2f"),
+    ], nested
+    if sys.version_info < (3, 14):
+        assert nested.interpolations[0].expression == " outer_z", nested
+
+    return True
+
+
+def py314_spec_test() -> bool:
+    """Tests for any py314+ version."""
+    # (on 3.14+, this is string.templatelib.Template, whose constructor rejects even empty **kwargs)
+    Template = type(t"{0}")
+    def returns_built_template(parts) = Template(*parts)
+    assert returns_built_template(("a", "b")).strings == ("ab",)
+    class BuildsTemplates:
+        def build(self, parts) = Template(*parts)
+    assert BuildsTemplates().build(("a",)).strings == ("a",)
+    assert flip(Template)("b", "a").strings == ("ab",)  # type: ignore  # (MyPy can't match a type[C] value, like Template here, to flip's types)
+    assert (Template ..> .strings)("a") == ("a",)
     return True

@@ -1,0 +1,8 @@
+# title: Mapping over any container
+# blurb: <code>fmap</code> maps a function over a container and gives back the same type, so strings stay strings, tuples stay tuples, and dicts (mapped over their items) stay dicts.
+"HAL" |> fmap$(ord ..> (.+1) ..> chr) |> print
+
+grid = ((1, 2), (3, 4))
+grid |> fmap$(fmap$(.*10)) |> print
+
+{"a": 1, "b": 2} |> fmap$(reversed ..> tuple) |> print

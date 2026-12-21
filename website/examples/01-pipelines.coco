@@ -1,5 +1,5 @@
 # title: Pipelines
-# blurb: Write data transformations in the order they happen.
+# blurb: Write data transformations in the order they happen, with short lambdas (<code>=></code>) and operator sections like <code>(.**2)</code>.
 "hello, world!" |> print
 
 (

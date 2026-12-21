@@ -141,6 +141,19 @@ test-graalpy: clean
 	python ./coconut/tests --strict --keep-lines --force
 	graalpy ./coconut/tests/dest/runner.py
 
+# compiles the tests with python, then tries out the compiler (with cPyparsing and with pure-Python pyparsing)
+#  and runs the compiled tests in the browser's Python (Pyodide), on node
+# (python has to be the Python version of that Pyodide (314.x is Python 3.14), since that's who the tests get compiled for,
+#  cPyparsing has to have a wheel for that Pyodide, and node needs to be 22+)
+PYODIDE_VERSION ?= 314.0.8
+.PHONY: test-pyodide
+test-pyodide: export COCONUT_USE_COLOR=TRUE
+test-pyodide: clean
+	python -m pip wheel --no-deps --quiet --wheel-dir ./dist .
+	python ./coconut/tests --strict --keep-lines --force --target sys
+	npm install --no-save --no-package-lock pyodide@$(PYODIDE_VERSION)
+	node --experimental-wasm-jspi ./coconut/tests/pyodide_test.mjs ./dist ./coconut/tests/dest
+
 # same as test-univ but reverses any ofs
 .PHONY: test-any-of
 test-any-of: export COCONUT_ADAPTIVE_ANY_OF=TRUE
@@ -175,6 +188,7 @@ test-mypy-tests: clean-no-tests
 .PHONY: test-pyright
 test-pyright: export COCONUT_USE_COLOR=TRUE
 test-pyright: clean
+	python -m pytest -q -p no:cacheprovider ./coconut/tests/header_test.py
 	python ./coconut/tests --strict --keep-lines --force --target sys --no-cache --pyright
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py
@@ -265,16 +279,14 @@ test-no-wrap: clean
 	python ./coconut/tests/dest/runner.py
 	python ./coconut/tests/dest/extras.py
 
-# same as test-univ but watches tests before running them
+# tests --watch by running TestShell.test_watch, which watches a small temporary tree, changes and adds files in it, and
+#  checks that they get recompiled (make test-all runs it too)
 .PHONY: test-watch
-test-watch: export COCONUT_USE_COLOR=TRUE
-test-watch: clean
-	python ./coconut/tests --strict --keep-lines --force
-	make just-watch
-	python ./coconut/tests/dest/runner.py
-	python ./coconut/tests/dest/extras.py
+test-watch:
+	pytest --strict-markers -s ./coconut/tests/main_test.py -k test_watch
 
-# just watches tests
+# just watches tests, until you press Ctrl-C (it compiles with --strict, so it leaves coconut/tests/dest/cocotest with the
+#  --strict header, which non_strict_test fails with until the tests are compiled again)
 .PHONY: just-watch
 just-watch: export COCONUT_USE_COLOR=TRUE
 just-watch:

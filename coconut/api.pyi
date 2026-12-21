@@ -21,6 +21,7 @@ from typing import (
     List,
     Optional,
     Text,
+    Tuple,
 )
 
 from setuptools import find_packages as _find_packages
@@ -83,7 +84,8 @@ def setup(
     no_tco: bool = False,
     no_wrap: bool = False,
     pure: bool = False,
-    infer_variance: bool = True,
+    use_mypy_types: bool = False,
+    infer_variance: Optional[bool] = None,  # deprecated (use use_mypy_types=not infer_variance)
     state: Optional[Command] | bool = ...,
 ) -> None:
     """Set up the given state object."""
@@ -121,6 +123,17 @@ def parse(
     keep_internal_state: Optional[bool] = None,
 ) -> Text:
     """Compile Coconut code."""
+    ...
+
+
+def format_code(
+    code: Text,
+    line_length: Optional[int] = None,
+    line_ranges: Optional[Iterable[Tuple[int, int]]] = None,
+) -> Text:
+    """Format Coconut code (as with coconut --format), splitting lines that are line_length (default 120) characters
+    or longer where possible, and raising CoconutSyntaxError if it doesn't compile. If line_ranges is given, as
+    (first, last) pairs of line numbers (counting from 1), only the statements on those lines are formatted."""
     ...
 
 

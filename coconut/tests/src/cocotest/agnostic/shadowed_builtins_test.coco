@@ -52,9 +52,9 @@ data Vec(*xs)
 data Positive(n):
     def is_positive(self) = self.n > 0
 
-case data Shape:
-    case Circle(r)
-    case Square(s)
+union Shape:
+    data Circle(r)
+    data Square(s)
 
 import typing
 
@@ -80,6 +80,8 @@ case def area:
     case(Square(s)) = s * s
 
 def tail_recursive(n, acc=0) = acc if n == 0 else tail_recursive(n - 1, acc + n)
+# ('recursive def' is a keyword, so it doesn't look up the shadowed recursive)
+recursive def checked_recursive(n, acc=0) = acc if n == 0 else checked_recursive(n - 1, acc + n)
 def mutual_a(n) = "done" if n == 0 else mutual_b(n - 1)
 def mutual_b(n) = mutual_a(n)
 
@@ -147,8 +149,8 @@ def shadowed_builtins_test() -> bool:
 
     # match expressions
     def describe(shape) = match shape:
-        case Circle(r): "circle " + f"{r}"
-        case Square(s): "square " + f"{s}"
+        case Circle(r) = "circle " + f"{r}"
+        case Square(s) = "square " + f"{s}"
     assert describe(Circle(1)) == "circle 1"
     assert describe(Square(2)) == "square 2"
 
@@ -184,7 +186,7 @@ def shadowed_builtins_test() -> bool:
 
     # None-aware operators
     nothing = None
-    assert nothing ?? 5 == 5
+    assert (nothing ?? 5) == 5
     assert nothing?.attr is None
     assert Holder(1)?.value == 1
 
@@ -206,6 +208,7 @@ def shadowed_builtins_test() -> bool:
 
     # functions
     assert tail_recursive(100) == 5050
+    assert checked_recursive(100) == 5050
     assert mutual_a(10) == "done"
     assert kwonly(1, 2, k=3, j=4) == (1, (2,), 3, {"j": 4})
     base = 1

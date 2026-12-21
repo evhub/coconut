@@ -21,5 +21,6 @@ prune .pytest_cache
 prune *.egg-info
 prune .github
 prune website
+prune node_modules
 exclude index.rst
 exclude profile.json

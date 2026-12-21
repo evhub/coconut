@@ -36,7 +36,15 @@ else:
 
 import pytest
 
-from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file
+# (coverage.py only supports plugins with its C tracer)
+try:
+    from coverage.tracer import CTracer  # NOQA
+except ImportError:
+    coverage_ctracer_installed = False
+else:
+    coverage_ctracer_installed = True
+
+from coconut.util import noop_ctx, get_target_info, univ_open, get_kernel_argv, update_old_kernel_file, get_ai_docs, ver_str_to_tuple
 from coconut.terminal import (
     logger,
     LoggingStringIO,
@@ -45,12 +53,14 @@ from coconut.command.util import (
     call_output,
     reload,
     run_cmd,
+    run_file,
 )
 from coconut.compiler.util import (
     get_psf_target,
 )
 from coconut.constants import (
     ai_docs_file,
+    ai_docs_newest_python_marker,
     LSP,
     WINDOWS,
     PYPY,
@@ -61,15 +71,22 @@ from coconut.constants import (
     PY26,
     PY35,
     PY36,
+    PY37,
     PY38,
     PY39,
     PY310,
     PY312,
     CPYTHON,
     adaptive_any_of_env_var,
+    home_env_var,
+    pyright_config_file,
+    extra_pyright_args,
     reverse_any_of_env_var,
     supported_py2_vers,
     supported_py3_vers,
+    coconut_specific_builtins,
+    coconut_exceptions,
+    magic_methods,
     icoconut_default_kernel_names,
     icoconut_default_kernel_dirs,
     icoconut_custom_kernel_name,
@@ -79,6 +96,7 @@ from coconut.constants import (
     default_use_cache_dir,
     base_dir,
     fixpath,
+    info_tabulation,
 )
 
 from coconut.api import (
@@ -130,11 +148,12 @@ additional_dest = os.path.join(tests_dir, "dest", "additional_dest")
 
 src_cache_dir = os.path.join(src, coconut_cache_dir)
 cocotest_dir = os.path.join(src, "cocotest")
-agnostic_dir = os.path.join(cocotest_dir, "agnostic")
 
 runnable_coco = os.path.join(src, "runnable.coco")
 runnable_py = os.path.join(src, "runnable.py")
 runnable_compiled_loc = src_cache_dir if default_use_cache_dir else runnable_py
+
+no_site_packages_coco = os.path.join(src, "no_site_packages.coco")
 
 importable_coco = os.path.join(src, "importable.coco")
 importable_py = os.path.join(src, "importable.py")
@@ -220,6 +239,14 @@ cpython_tests_not_run = (
     "test.test_list.ListTest.test_reversed",
     "test.test_tuple.TupleTest.test_free_after_iterating",
     "test.test_tuple.TupleTest.test_reversed_pickle",
+    # (iterating over a Coconut reversed object always starts again from the end of the iterable as it is
+    #  then, even after next() or after being pickled, which pickles a copy of the iterable it was given)
+    "test.test_dict.DictTest.test_reversed",
+    "test.test_dict.DictTest.test_reversed_dict_after_clear_and_restore",
+    "test.test_dict.DictTest.test_reversed_dict_keys_changed_during_iteration",
+    "test.test_dict.DictTest.test_reverseiterator_pickling",
+    "test.test_dict.DictTest.test_reverseitemiterator_pickling",
+    "test.test_dict.DictTest.test_reversevaluesiterator_pickling",
     # importing typing gives Coconut's version of typing, which uses typing_extensions where possible,
     #  so it isn't the typing module (which dataclasses checks for in string annotations like "typing.ClassVar"),
     #  and some of its contents are typing_extensions' versions (e.g. TypeAliasType, which lacks evaluate_value)
@@ -258,6 +285,66 @@ bbopt_git = "https://github.com/evhub/bbopt.git"
 imp_issue_git = "https://github.com/evhub/coconut-issue.git"
 
 coconut_snip = "msg = '<success>'; pmsg = print$(msg); `pmsg`"
+# (double compiles to more than one line, so the commands after it are on different lines in the compiled code,
+#  and the echo at the end of the for block is followed by a dedent)
+xonsh_script_snip = """
+def double(x) = x * 2
+echo @(1 |> double |> str)
+for i in range(2):
+    echo @(i |> double |> str)
+echo done
+[1, 2] |> map$(double) |> list |> print
+match data Point(int(x), int(y))
+def norm(Point(x, y)) = abs(x) + abs(y)
+Point(3, -4) |> norm |> print
+"""
+coverage_snip = """
+def safe_div(a, b):
+    if b == 0:
+        return None
+    return a / b
+
+match def fact(0) = 1
+addpattern def fact(n is int if n > 0) = n * fact(n - 1)
+
+def unused(x):
+    y = (
+        x
+        |> (.+1)
+    )
+    return y
+
+def excluded(x):  # pragma: no cover
+    return x
+"""
+
+coverage_branches_snip = """
+def clamp(x):
+    if x > 10:
+        x = 10
+    return x
+
+def describe(p):
+    match p:
+        case (0, 0):
+            return "origin"
+        case (x, 0):
+            return "x-axis"
+        case _:
+            return "other"
+
+def total(n, acc=0):
+    if n == 0:
+        return acc
+    return total(n - 1, acc + n)
+
+data Point(x, y)
+
+def get_x(d):
+    {"x": x} = d
+    return x
+"""
+
 pickle_main_snip = """
 import pickle
 class PickleMainC:
@@ -275,6 +362,12 @@ always_err_strs = (
     "*** glibc detected ***",
     "INTERNAL ERROR",
 )
+# progress messages like "Compiling         <path> ...", whose paths can contain anything (like coconut-prelude's Control/Exception.coco)
+progress_line_starts = tuple(
+    label + " " * (info_tabulation - len(label))
+    for label in ("Compiling", "Compiled", "Compiled to", "Left unchanged")
+)
+
 ignore_error_lines_with = (
     # ignore SyntaxWarnings containing assert_raises or raise
     "raise",
@@ -376,15 +469,22 @@ def check_tutorial(tutorial):
 
 
 exhaustiveness_snip = """
-from typing import assert_never
+from typing import Any, assert_never
 
-case data Shape:
-    case Circle(r: float)
-    case Square(side: float)
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
 
-case data Tree:
-    case Leaf(value: int)
-    case Node(left: Tree, right: Tree)
+union Tree:
+    data Leaf(value: int)
+    data Node(left: Tree, right: Tree)
+
+union Expr:
+    data Num(n: int)
+    union Op:
+        data Add(l: Expr, r: Expr)
+        data Neg(e: Expr)
+    class Hole
 
 def shape_missing(shape: Shape) -> None:
     match shape:  # ERR
@@ -425,6 +525,45 @@ def tree_complete(t: Tree) -> None:
             pass
         case Node(Node(_, _), _):
             pass
+
+# (a case that binds the same name twice only matches when the values it binds are equal, like one with a guard)
+def tree_same_missing(t: Tree) -> None:
+    match t:  # ERR
+        case Leaf(_):
+            pass
+        case Node(x, x):
+            pass
+
+# (a nested union's pattern handles all of its variants)
+def expr_missing(e: Expr) -> None:
+    match e:  # ERR
+        case Num(_):
+            pass
+        case Add(_, _):
+            pass
+        case Hole():
+            pass
+
+def expr_complete(e: Expr) -> None:
+    match e:
+        case Num(_):
+            pass
+        case Op():
+            pass
+        case Hole():
+            pass
+
+def expr_missing_class_variant(e: Expr) -> None:
+    match e:  # ERR
+        case Num(_) | Add(_, _) | Neg(_):
+            pass
+
+def op_complete(o: Op) -> int = match o:
+    case Add(_, _) = 1
+    case Neg(_) = 2
+
+def op_missing(o: Op) -> int = match o:  # ERR
+    case Add(_, _) = 1
 
 def int_partial(x: int | str) -> None:
     match x:  # PURE
@@ -471,65 +610,360 @@ case def area_ignored:  # type: ignore
     type(shape: Shape) -> float
     case(Circle(r)) = r
 
+case def eval_missing:  # ERR
+    type(e: Expr) -> int
+    case(Num(n)) = n
+    case(Op()) = 0
+
 case def int_missing:  # PURE
     type(x: int) -> int
     type(x: str) -> int
     case(int(n)) = n
 
+case def same_missing:  # ERR
+    type(t: Tree, u: Tree) -> bool
+    case(x, x) = True
+
+# (in the methods of a union's with: block, self is the union, including in the type signatures of typed case defs)
+union Polygon:
+    data Tri(base: float, height: float)
+    data Quad(w: float, h: float)
+    with:
+        case def poly_area_complete:
+            type(self) -> float
+            case(Tri(b, h)) = b * h / 2
+            case(Quad(w, h)) = w * h
+
+        case def poly_area_missing:  # ERR
+            type(self) -> float
+            case(Quad(w, h)) = w * h
+
+        case def poly_scaled_complete:
+            type(self: Polygon, k: float) -> float
+            type(self, k: float, extra: float) -> float
+            case(Tri(b, h), k) = k * b * h / 2
+            case(Quad(w, h), k) = k * w * h
+            case(p, k, extra) = p.poly_scaled_complete(k) + extra
+
+        case def poly_scaled_missing:  # ERR
+            type(self, k: float) -> float
+            case(Tri(b, h), k) = k * b * h / 2
+
+        case def poly_untyped:
+            case(Tri(b, h)) = b * h
+
+        def poly_sides(self) -> int = match self:
+            case Tri(_, _) = 3
+            case Quad(_, _) = 4
+
+# (a union's variants can be pattern-matching data types)
+union Measure:
+    match data Meters(float(m) if m >= 0)
+    match data Items(int(n))
+    data Ratio(p: float)
+    with:
+        case def measure_unit:
+            type(self) -> str
+            case(Meters(_)) = "m"
+            case(Items(_)) = ""
+            case(Ratio(_)) = "%"
+
+        case def measure_unit_missing:  # ERR
+            type(self) -> str
+            case(Meters(_)) = "m"
+            case(Ratio(_)) = "%"
+
+def measure_size_missing(x: Measure) -> float = match x:  # ERR
+    case Meters(m) = m
+    case Ratio(p) = p
+
+def measure_size_complete(x: Measure) -> float = match x:
+    case Meters(m) = m
+    case Items(n) = n
+    case Ratio(p) = p
+
 def area_expr_missing(shape: Shape) -> float = match shape:  # ERR
-    case Circle(r): r
+    case Circle(r) = r
 
 def area_expr_complete(shape: Shape) -> float = match shape:
-    case Circle(r): r
-    case Square(s): s
+    case Circle(r) = r
+    case Square(s) = s
 
 def area_expr_guarded(shape: Shape) -> float = match shape:  # ERR
-    case Circle(r) if r > 0: r
-    case Square(s): s
+    case Circle(r) if r > 0 = r
+    case Square(s) = s
 
 def area_expr_else(shape: Shape) -> float = match shape:
-    case Circle(r): r
-    else: 0.0
+    case Circle(r) = r
+    case _ = 0.0
 
 def assign_expr_missing(shape: Shape) -> float:
     area = match shape:  # ERR
-        case Square(s): s
+        case Square(s) = s
     return area
 
 def assign_expr_complete(shape: Shape) -> float:
     area = match shape:
-        case Circle(r):
+        case Circle(r) =
             r_squared = r * r
             r_squared
-        case Square(s): s
+        case Square(s) = s
     return area
 
 def return_expr_missing(t: Tree) -> int:
     return match t:  # ERR
-        case Leaf(v): v
-        case Node(Leaf(lv), _): lv
+        case Leaf(v) = v
+        case Node(Leaf(lv), _) = lv
 
 def int_expr_guarded(x: int) -> str = match x:  # PURE
-    case pos if pos > 0: "positive"
-    case nonpos if nonpos <= 0: "nonpositive"
+    case pos if pos > 0 = "positive"
+    case nonpos if nonpos <= 0 = "nonpositive"
 
 def int_expr_total(x: int) -> str = match x:
-    case pos if pos > 0: "positive"
-    case _: "nonpositive"
+    case pos if pos > 0 = "positive"
+    case _ = "nonpositive"
 
 def int_expr_partial(x: int | str) -> int = match x:  # PURE
-    case int(n): n
+    case int(n) = n
 
 def int_expr_total_missing(x: int | str) -> int = match x:  # ERR
-    case int(n): n
-    case _: assert_never(x)
+    case int(n) = n
+    case _ = assert_never(x)
 
 def int_expr_total_complete(x: int | str) -> int:
     y = match x:
-        case int(n): n
-        case str(s): len(s)
-        else: assert_never(x)
+        case int(n) = n
+        case str(s) = len(s)
+        case _ = assert_never(x)
     return y
+
+def int_named_total_missing(x: int | str) -> None:
+    match x:  # ERR
+        case int(_):
+            pass
+        case unreachable:
+            assert_never(unreachable)
+
+def int_named_total_complete(x: int | str) -> int = match x:
+    case int(n) = n
+    case str(s) = len(s)
+    case _ as unreachable = assert_never(unreachable)
+
+# (what the checks of the earlier cases narrowed something that could be anything to, such as a Circle | Any after one
+#  checked for a Circle, isn't something left over, so only a match whose own type has variants can leave any over)
+def any_guarded(shape: Any) -> None:
+    match shape:
+        case Circle(r) if r > 0:
+            pass
+        case Square(s):
+            pass
+
+def untyped_guarded(shape) -> None:
+    match shape:
+        case Circle(r) if r > 0:
+            pass
+
+def any_or_shape_missing(shape: Shape | Any) -> None:
+    match shape:  # ERR
+        case Circle(r):
+            pass
+"""
+
+# (calls that pass or omit optional arguments are checked separately, against the cases that take what they pass)
+case_def_exhaustiveness_snip = """
+union Shape:
+    data Circle(r: float)
+    data Square(side: float)
+
+case def area_default_missing:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale=1.0) = scale * r
+
+case def area_default_complete:
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale=1.0) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+# (a case that takes an optional argument without a default doesn't handle the calls that omit it)
+case def area_default_required:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+# (and one that doesn't take it doesn't handle the calls that pass it)
+case def area_only_omitted:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r)) = r
+    case(Square(a), scale=1.0) = scale * a
+
+case def area_split_complete:
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r)) = r
+    case(Circle(r), scale) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+case def area_optional_shape_missing:  # ERR
+    type(scale: float, s: Shape = ...) -> float
+    case(scale, Circle(r)) = scale * r
+    case(scale) = scale
+
+case def area_optional_shape_complete:
+    type(scale: float, s: Shape = ...) -> float
+    case(scale, Circle(r)) = scale * r
+    case(scale, Square(a)) = scale * a
+    case(scale) = scale
+
+# (a call that passes no arguments isn't handled, but it passes no union variants either)
+case def area_no_args_partial:  # PURE
+    type(s: Shape = ...) -> float
+    case(Circle(r)) = r
+    case(Square(a)) = a
+
+case def area_no_args_complete:
+    type(s: Shape = ...) -> float
+    case(Circle(r)) = r
+    case(Square(a)) = a
+    case() = 0.0
+
+case def no_params_partial:  # PURE
+    type() -> int
+    case(x) = x
+
+case def area_kwd_case_complete:
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), *, scale=1.0) = scale * r
+    case(Square(a), *, scale=1.0) = scale * a
+    case(s, scale) = 0.0
+
+case def area_guarded_default_missing:  # ERR
+    type(s: Shape, scale: float = ...) -> float
+    case(Circle(r), scale=1.0 if scale > 0) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+case def total_area_complete:
+    type(*shapes: Shape) -> float
+    case() = 0.0
+    case(Circle(r), *rest) = r + total_area_complete(*rest)
+    case(Square(a), *rest) = a + total_area_complete(*rest)
+
+case def total_area_missing:  # ERR
+    type(*shapes: Shape) -> float
+    case() = 0.0
+    case(Circle(r), *rest) = r + total_area_missing(*rest)
+
+case def second_area_missing:  # ERR
+    type(*shapes: Shape) -> float
+    case() = 0.0
+    case(_) = 0.0
+    case(_, Circle(r), *rest) = r
+
+case def area_star_case_complete:
+    type(s: Shape) -> float
+    case(Circle(r), *_) = r
+    case(Square(a), *_) = a
+
+case def area_star_case_missing:  # ERR
+    type(s: Shape) -> float
+    case(Circle(r), *_) = r
+
+case def area_dubstar_case_complete:
+    type(s: Shape) -> float
+    case(Circle(r), **_) = r
+    case(Square(a), **_) = a
+
+case def area_dubstar_sig_complete:
+    type(s: Shape, **opts: int) -> float
+    case(Circle(r), **opts) = r
+    case(Square(a), **opts) = a
+
+# (a case without **kwargs doesn't handle calls that pass extra keyword arguments)
+case def area_dubstar_sig_missing:  # ERR
+    type(s: Shape, **opts: int) -> float
+    case(Circle(r), **opts) = r
+    case(Square(a)) = a
+
+data Canvas(name: str):
+    case def paint_complete:
+        type(self, s: Shape, scale: float = ...) -> float
+        case(self, Circle(r), scale=1.0) = scale * r
+        case(self, Square(a), scale=1.0) = scale * a
+
+    case def paint_missing:  # ERR
+        type(self, s: Shape, scale: float = ...) -> float
+        case(self, Circle(r), scale=1.0) = scale * r
+        case(self, Square(a), scale) = scale * a
+"""
+
+# (keyword-only parameters, and the self of a union's methods (which MyPy below Python 3 sees as the base class), on Python 3)
+case_def_exhaustiveness_py3_snip = """
+case def area_kwd_complete:
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), *, scale=1.0) = scale * r
+    case(Square(a), *, scale=1.0) = scale * a
+
+case def area_kwd_missing:  # ERR
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), *, scale=1.0) = scale * r
+    case(Square(a), *, scale) = scale * a
+
+# (a positional pattern with the name of a keyword-only parameter takes it)
+case def area_kwd_positional_complete:
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), scale=1.0) = scale * r
+    case(Square(a), scale=1.0) = scale * a
+
+case def area_kwd_required_complete:
+    type(s: Shape, *, scale: float) -> float
+    case(Circle(r), *, scale) = scale * r
+    case(Square(a), scale) = scale * a
+
+case def area_kwd_shape_missing:  # ERR
+    type(x: float, *, shape: Shape) -> float
+    case(x, *, Circle(r) as shape) = x * r
+
+case def area_kwd_shape_complete:
+    type(x: float, *, shape: Shape) -> float
+    case(x, *, Circle(r) as shape) = x * r
+    case(x, *, Square(a) as shape) = x * a
+
+case def area_dubstar_kwd_missing:  # ERR
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), **kwargs) = r
+    case(Square(a)) = a
+
+case def area_dubstar_kwd_complete:
+    type(s: Shape, *, scale: float = ...) -> float
+    case(Circle(r), **kwargs) = r
+    case(Square(a), **kwargs) = a
+
+union Polygon:
+    data Tri(base: float, height: float)
+    data Quad(w: float, h: float)
+    with:
+        case def scaled_area_complete:
+            type(self, k: float = ...) -> float
+            case(Tri(b, h), k=1.0) = k * b * h / 2
+            case(Quad(w, h), k=1.0) = k * w * h
+
+        case def scaled_area_missing:  # ERR
+            type(self, k: float = ...) -> float
+            case(Tri(b, h), k=1.0) = k * b * h / 2
+            case(Quad(w, h), k) = k * w * h
+
+        case def kwd_area_complete:
+            type(self, *, k: float = ...) -> float
+            case(Tri(b, h), *, k=1.0) = k * b * h / 2
+            case(Quad(w, h), *, k=1.0) = k * w * h
+
+        case def kwd_area_missing:  # ERR
+            type(self, *, k: float = ...) -> float
+            case(Tri(b, h), *, k=1.0) = k * b * h / 2
+            case(Quad(w, h), *, k) = k * w * h
+
+        case def star_area_missing:  # ERR
+            type(self, *ks: float) -> float
+            case(Tri(b, h), *ks) = b * h / 2
+            case(Quad(w, h)) = w * h
 """
 
 addpattern_snip = '''
@@ -563,6 +997,12 @@ def outer() -> None:
 def incompat(0) -> int = 0
 addpattern def incompat(str(s)) -> str = s  # MYPY
 
+def typed_normal(n: int, acc: int = 1) -> int:
+    if n <= 1:
+        return acc
+    return typed_normal(n - 1, acc * n)
+addpattern def typed_normal(0, acc=1) = acc
+
 # (this used to crash MyPy's overload merging)
 def redefined(0) = 0
 addpattern def redefined(n) = n
@@ -572,6 +1012,50 @@ addpattern def redefined(n) = n + 1
 '''
 
 # (Coconut's generated code for all of these should type check cleanly, with no unused type: ignore comments)
+match_signature_snip = '''
+match def f(int(x)) = x
+match def g(int(x), str(s), y=1) = s * x
+match def h([a, b], *rest, flag=False) = a
+match def num(int(n) or float(n)) = n
+data Point(x, y)
+match def area(Point(x, y)) = x * y
+
+a: int = f(1)
+b: str = g(1, "a", y=2)
+c: str = g(s="a", x=1)
+d: int | float = num(1.5)
+f("a")  # ERR
+g(1, 2)  # ERR
+h([1, 2], 3, 4, flag=True)
+h(a=[1, 2])  # ERR
+num("1")  # ERR
+area((1, 2))  # ERR
+area(Point(1, 2))
+# (a view pattern that applies one to something it doesn't match just doesn't match)
+match f -> n in "abc":
+    assert False
+f -> n = 2
+k: int = n
+area(1, 2)  # ERR
+
+def wrapper() -> None:
+    match def inner(str(s)) = s
+    inner(1)  # ERR
+
+# (the function that addpattern def makes takes anything, as do methods and decorated functions)
+match def multi(int(x)) = x
+addpattern def multi(str(s)) = len(s)
+multi("a")
+
+class C:
+    match def m(self, int(x)) = x
+C().m("a")
+
+@(f => f)
+match def decorated(int(x)) = x
+decorated("a")
+'''
+
 generated_code_snip = '''
 import typing
 
@@ -584,14 +1068,71 @@ data Vec(*pts: int):
     def __eq__(self, other: object) -> bool = isinstance(other, Vec) and self.pts == other.pts
     def __hash__(self) -> int = hash(self.pts)
 data Positive(n `isinstance` int if n > 0)
+match data MPoint(int(x), int(y))
+match data MRest(int(x), *rest)
+match data MLeaf(int(v))
+match data MTree(l `isinstance` MLeaf, v)
 
-case data Shape:
-    case Circle(r: float)
-    case Square(s: float)
+union Shape:
+    data Circle(r: float)
+    data Square(s: float)
 
 def area(shape: Shape) -> float = match shape:
-    case Circle(r): 3 * r * r
-    case Square(s): s * s
+    case Circle(r) = 3 * r * r
+    case Square(s) = s * s
+
+union Expr:
+    data Num(n: int)
+    union Op:
+        data Add(l: Expr, r: Expr)
+        data Neg(e: Expr)
+
+# (a '...' default in a case def's type(...) signature is fine for a parameter of any type)
+case def scale_by:
+    type(x: float, factor: float = ...) -> float
+    case(x, factor=2.0) = x * factor
+case def repeat_by:
+    type(x: int, times: int = ...) -> int
+    type(x: str, times: int = ...) -> str
+    case(int(x), times=2) = x * times
+    case(str(x), times=2) = x * times
+
+# returning from every case of an exhaustive match shouldn't need a return after
+#  it, and the names that patterns capture should get the types they match
+def exhaustive(x: int | str) -> int:
+    match x:
+        case int(n):
+            return n
+        case str(s):
+            return len(s)
+def last_catch_all(x: int | str) -> int:
+    match x:
+        case int(n) if n > 0:
+            return n
+        case y:
+            return len(str(y))
+def captures(xs: typing.List[int], d: typing.Dict[str, float], pt: Point | None) -> float:
+    match [a, b] + _ in xs:
+        return a + b
+    match {"k": v, **rest} in d:
+        rest_d: typing.Dict[str, float] = rest
+        return v + len(rest_d)
+    match Point(x=px) or (px is int) in pt:
+        return px
+    return 0.0
+
+class Box:
+    __match_args__ = ("item",)
+    def __init__(self, item: int) -> None:
+        self.item = item
+def classes(b: Box, v: int | str, clss: typing.Tuple[typing.Type[int], typing.Type[str]], cls: typing.Type[int] | typing.Type[str]) -> int:
+    match Box(n) in b:
+        return n + 1
+    match m `isinstance` clss in v:
+        return len(str(m))
+    match k `isinstance` cls in v:
+        return len(str(k))
+    return 0
 
 match def fact(0, acc) = acc
 addpattern match def fact(n, acc) = fact(n - 1, acc * n)
@@ -600,6 +1141,12 @@ class Holder:
     method: typing.ClassVar[typing.Callable[[Holder, int], int]]
 def Holder.method(self, x: int) -> int = x
 def Holder.undeclared(self) -> int = 1  # type: ignore
+
+class Pairs:
+    def pair(self, (int(i), str(s))) = i + len(s)
+    match def first(self, [x] + _) = x
+    @staticmethod
+    def spair((int(i), str(s))) = i + len(s)
 lazy import json
 
 p: Point = Point(1, 2)
@@ -616,10 +1163,948 @@ pos: Positive = Positive(1)._replace(n=2)
 a: float = area(Circle(1.0))
 h: int = Holder().method(1)
 j: str = json.dumps(1)
+pr: int = Pairs().pair((1, "a")) + Pairs.spair((2, "b")) + Pairs().first([3])
+mp: int = MPoint(1, 2).x + Positive(1).n
+mr: typing.Tuple[typing.Any, ...] = MRest(1, 2).rest
+ml: MLeaf = MTree(MLeaf(1), 2).l
+ops: int = (-)(10, 3) + (//)(7, 2) + (&)(6, 3)
+cmp: bool = (<)(1, 2) and (==)(1, 2)
+div: float = (/)(1, 2)
+scaled: float = scale_by(1.0) + scale_by(1.0, 3.0)
+repeated: str = repeat_by("a") + repeat_by("b", 3) + str(repeat_by(1, times=2))
+shape_variants: typing.Tuple[typing.Type[Circle] | typing.Type[Square], ...] = type(Circle(1.0)).__union__.__union_variants__
+op_variants: typing.Tuple[typing.Type[Add] | typing.Type[Neg], ...] = Add.__union__.__union_variants__ + type(Neg(Num(1))).__union__.__union_variants__
+expr_variants: typing.Tuple[typing.Type[Num] | typing.Type[Add] | typing.Type[Neg], ...] = Num.__union__.__union_variants__
+wrong_union: typing.Type[Circle] = Circle.__union__  # ERR
+wrong_op_variants: typing.Tuple[typing.Type[Add], ...] = Neg.__union__.__union_variants__  # ERR
+wrong_field: str = MPoint(1, 2).x  # ERR
+wrong_div: int = (/)(1, 2)  # ERR
 wrong: str = Point(1, 2).x  # ERR
 unused: int = 1  # type: ignore  # ERR
 '''
+# (none of the names that compiled pattern-matching code defines for itself should ever be possibly unbound, which Pyright
+#  reports by default, even though Coconut's own Pyright configuration doesn't, since names in a user's code can be)
+generated_names_snip = '''
+from typing import Optional
+
+data Pair(a, b)
+
+class Box:
+    __match_args__ = ("item",)
+    def __init__(self, item) -> None:
+        self.item = item
+
+def neg(x: Optional[int]) -> int:
+    match x:
+        case int(n) if n < 0:
+            return -n
+        case _:
+            return 0
+
+def neg_expr(x: Optional[int]) -> int = match x:
+    case int(n) if n < 0 = -n
+    case _ = 0
+
+def same_boxes(x) -> bool:
+    match x:
+        case [Box(a), Box(a)]:
+            return True
+    return False
+
+def unpair(x) -> int:
+    match x:
+        case Pair(Pair(a, _), b):
+            return a + b
+    return 0
+
+match def make(klass, arg=None) = klass(arg)
+
+case def describe:
+    case(Pair(a, b), key=1) = (a, b, key)
+    case(int() as n, *, flag=False) = (n, flag)
+'''
+# (Pyright should see the types that the patterns in pattern-matching functions match, and so what they return)
+pyright_match_funcs_snip = '''
+def pair((int(i), str(s))) = i + len(s)
+class C:
+    def pair(self, (int(i), str(s))) = i + len(s)
+a: str = pair((1, "a"))  # ERR
+b: str = C().pair((1, "a"))  # ERR
+c: int = pair((1, "a")) + C().pair((1, "a"))
+'''
+
+# (lines marked "# ERR" should get Pyright errors, which shows that Pyright knows the types of the names that the patterns bind)
+pyright_match_comps_snip = '''
+from typing import Dict, List, Tuple
+data Pt(x: int, name: str)
+dicts: List[Dict[str, int]] = [{"k": 1}]
+pairs: List[Tuple[int, List[str]]] = [(1, ["a", "b"])]
+pt_lists: List[List[Pt]] = [[Pt(1, "a")]]
+a: List[int] = [v for {"k": v} in dicts]
+b: List[str] = [v for {"k": v} in dicts]  # ERR
+c: List[Tuple[int, str]] = [(i, s) for (i, [s] + _) in pairs]
+d: List[Tuple[str, int]] = [(i, s) for (i, [s] + _) in pairs]  # ERR
+e: List[List[str]] = [ss for (_, [_] + ss) in pairs]
+f: List[List[int]] = [ss for (_, [_] + ss) in pairs]  # ERR
+g: List[List[Pt]] = [rest for [Pt(_, _), *rest] in pt_lists]
+h: List[List[int]] = [rest for [Pt(_, _), *rest] in pt_lists]  # ERR
+i: List[int] = [x for [Pt(x, _)] + _ in pt_lists]
+j: List[str] = [x for [Pt(x, _)] + _ in pt_lists]  # ERR
+k: Dict[int, List[str]] = {n: ss for (n, [_, *ss]) in pairs}
+l: Dict[str, List[str]] = {n: ss for (n, [_, *ss]) in pairs}  # ERR
+m: List[int] = [n for (int() as n, _) in pairs if n > 0]
+n: List[str] = [x.name for Pt(_, _) as x in pt_lists[0]]
+o: List[int] = [x.name for Pt(_, _) as x in pt_lists[0]]  # ERR
+def first_name_and_rest(pts: List[Pt]) -> Tuple[str, List[Pt]]:
+    match [Pt(_, name), *rest] in pts:
+        return name, rest
+    return "", []
+def first_x_and_rest(pts: List[Pt]) -> Tuple[str, List[str]]:
+    match [Pt(x, _)] + rest in pts:
+        return x, rest  # ERR
+    return "", []
+'''
+
+pyright_match_cases_snip = '''
+from typing import Tuple
+data Pair(x: int, y: int)
+data Triple(x: int, y: int, z: int)
+def total(xs: Tuple[int, ...]) -> int:
+    match xs:
+        case (a,):
+            return a
+        case (a, b):
+            return a + b
+        case (a, b, c):
+            s: str = c  # ERR
+            return a + b + c
+        case other:
+            o: Tuple[str, ...] = other  # ERR
+            return len(other)
+def total_str(xs: Tuple[int, ...]) -> str = match xs:
+    case (a,) = str(a)
+    case (a, b) = str(a + b)
+    case (a, b, c) = c  # ERR
+    case _ = ""
+def scaled(pair: (Pair | Triple; Tuple[int, ...])) -> int:
+    match pair:
+        case (Pair(x, y), (n,)):
+            return x * n
+        case (Triple(x, y, z), (n, m)):
+            s: str = z  # ERR
+            return z * m
+        case (Pair(x, y), (n, m, k)):
+            t: str = k  # ERR
+            return y * k
+    return 0
+case def pair_or_seq_total:
+    case(Pair(x, y)) = x + y
+    case((a, b, c)) = a + b + c
+    case((a, b, c, d)) = a + b + c + d
+    case(_) = 0
+'''
+
+# (type checkers' errors about these should be in terms of the Coconut code)
+type_checker_messages_snip = '''
+union Shape:
+    data Circle(r: float)
+    data Square(s: float)
+
+def add(x: int, y: int) -> int = x + y
+case def area:
+    type(shape: Shape) -> float
+    case(Circle(r)) = r
+a: int = (.+1)
+b: int = (a=1, b="x")
+c: int = add$(?, 1)
+'''
+
+pyright_sections_snip = '''
+from typing import List, NamedTuple
+class P(NamedTuple):
+    x: int
+    name: str
+ps = [P(1, "a")]
+a: List[int] = ps |> map$(.x) |> list
+b: List[str] = ps |> map$(.x) |> list  # ERR
+c: List[List[str]] = ["a,b"] |> map$(.split(",")) |> list
+d: List[str] = ["a,b"] |> map$(.split(",")) |> list  # ERR
+e: List[str] = ps |> map$(.name.upper()) |> list
+f: P = max(ps, key=.x)
+g = ps |> map$(.y) |> list  # ERR
+h = map$(.name) ..> list
+i = map$(x => x + 1) ..> list
+j = sorted$(key=x => x.real)
+k = collectby$(.name, value_func=.x)
+l = map$(.split() ..*> (def (a, *_) => a))
+class C:
+    sep = ","
+    split_on_sep = (.split(sep))
+class Q(NamedTuple):
+    ps: List[P]
+qs = [Q([P(1, "a")])]
+m: List[P] = qs |> map$(.ps[0]) |> list
+n: List[int] = qs |> map$(.ps[0]) |> list  # ERR
+o: List[List[P]] = qs |> map$(.ps[1:]) |> list
+r: List[str] = [[1, 2]] |> map$(.$[0]) |> list  # ERR
+s: List[P] = qs |> map$(.ps$[0]) |> list
+t: List[int] = [1, 2] |> filter$(. > 1) |> list
+u: List[str] = [1, 2] |> filter$(. > 1) |> list  # ERR
+v: List[str] = ["a"] |> enumerate |> map$(.[1]) |> list
+w: List[int] = ["a"] |> enumerate |> map$(.[1]) |> list  # ERR
+x: List[int] = [1, 2] |> filter$(1 < .) |> list
+y: List[str] = [1, 2] |> filter$(1 < .) |> list  # ERR
+z: List[P] = ps |> map$(.x -= 1) |> list
+aa = ps |> map$(.x = "a") |> list  # ERR
+ab: P = ps[0] |> (.name = "b") |> (.x += 1)
+ac = ps[0] |> (.nope = 1)  # ERR
+ad = ps[0] |> (.name = "b") |> (.x *= 2.5)  # ERR
+class D:
+    amt = 1
+    ae = ps |> map$(.x -= amt) |> list
+    af = ps[0] |> (.x -= amt)
+ag: List[int] = ["a"] |> enumerate |> map$(def ((i, s)) => i) |> list
+ah: List[str] = ["a"] |> enumerate |> map$(def ((i, s)) => i) |> list  # ERR
+ai: List[str] = {"a": 1}.items() |> map$(def ([k, _]) => k) |> list
+aj: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+ak: List[str] = [1, 2] |> map$(def (x) => x + 1) |> list  # ERR
+al: List[P] = sorted(ps, key=(def (p) => p.x))
+am = ps |> map$(def (p) => p.y) |> list  # ERR
+an = def (x) => x + 1
+ao: int = an(1)
+ap = [1] |> map$(def (x) => x + undefined_name) |> list  # ERR  # NOQA
+class E:
+    f = def (x) => x * 2
+    swap = def ((a, b)) => (b, a)
+    __repr__ = def (self) => "E()"
+    ys: List[int] = [1, 2] |> map$(def (x) => x + 1) |> list
+aq = E.f(1)
+ar: str = repr(E())
+as_ = E().f(1)  # ERR
+at: List[str] = map$(str)([1]) |> list
+au: List[int] = map$(.+1)([1]) |> list
+av: List[str] = map$(.+1)([1]) |> list  # ERR
+aw: List[int] = (map$(.[0]) ..> list)(ps)
+ax: List[int] = map$((+))([1], [2]) |> list
+ay = map$(len)([1])  # ERR
+az: List[int] = (filter$(. > 0) ..> list)([1])
+ba: List[int] = filter$(bool)([1]) |> list
+bb: List[int] = starmap$((+))([(1, 2)]) |> list
+bc: List[int] = scan$((+))([1, 2]) |> list
+bd: int = (range ..> filter$((.%2) ..> (.==0)) ..> sum)(0, 5)
+be: List[str] = (filter$(len) ..> list)(["a"])
+'''
+
+pyright_dict_literals_snip = '''
+from typing import Dict
+counts = {"a": 1}
+counts["b"] = 2
+counts["a"] += 1
+zeros = {k: 0 for k in ("x", "y")}
+zeros["z"] = 1
+merged = {**counts, "c": 3}
+merged["d"] = 4
+nested = {"p": {"q": 1}}
+nested["r"] = {"s": 2}
+counts[1] = 2  # ERR
+wrong: Dict[str, int] = {"a": "b"}  # ERR
+wrong_comp: Dict[str, int] = {k: "v" for k in "ab"}  # ERR
+'''
+
+class_kwargs_snip = '''
+from abc import ABCMeta
+class Base:
+    def __init_subclass__(cls, flag: bool = False, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+    def m(self) -> int:
+        return 1
+class Mixin:
+    def n(self) -> str:
+        return ""
+class Sub(Base, Mixin, metaclass=ABCMeta, flag=True):
+    pass
+x: int = Sub().m()
+s: str = Sub().n()
+b: Base = Sub()
+class Gen[T](Base, metaclass=ABCMeta):
+    def get(self, t: T) -> T:
+        return t
+g: int = Gen[int]().get(1)
+class NoBases(metaclass=ABCMeta):
+    pass
+nb: NoBases = NoBases()
+y: str = Sub().m()  # ERR
+z = Sub().nope  # ERR
+w: str = Gen[int]().get(1)  # ERR
+'''
+
+# (lines marked "# ERR" should get errors from both type checkers on every target, and lines marked "# MYPY" only
+#  from MyPy, which doesn't infer the variance of a data type's type parameters, and so treats them all as invariant)
+generic_data_snip = '''
+import typing
+data Pair[A, B](x: A, y: B)
+union Maybe[A]:
+    data Nothing()
+    data Just(x: A)
+union Either[A, B]:
+    data Left(a: A)
+    data Right(b: B)
+    with:
+        def is_left(self) -> bool = self `isinstance` Left
+union Num[N <: int]:
+    data Zero()
+    data Some(n: N, label: str)
+data WithDefault[A](x: A, n: int = 0):
+    def get(self) -> A = self.x
+data Starred[A](first: int, *rest: A)
+data Partly[A](x: A, untyped)
+data Odd[T](cls: T, count: int, index: str)
+union Tree[A]:
+    data Leaf(value: A)
+    data Node(left: Tree[A], right: Tree[A])
+def tree_sum(t: Tree[int]) -> int:
+    match t:
+        case Leaf(v):
+            return v
+        case Node(l, r):
+            return tree_sum(l) + tree_sum(r)
+    raise TypeError(t)
+def maybe_get(m: Maybe[int]) -> int:
+    match m:
+        case Just(x):
+            return x
+        case Nothing():
+            return 0
+    raise TypeError(m)
+def left_or(e: Either[int, str], default: int) -> int:
+    match e:
+        case Left(a):
+            return a
+        case Right(_):
+            return default
+    raise TypeError(e)
+p = Pair(1, "a")
+p_typed: Pair[int, str] = p
+px: int = p.x
+py: str = p.y
+p0: int = p[0]
+unpacked_x, unpacked_y = p
+unpacked: str = unpacked_y
+replaced: Pair[int, str] = p._replace(x=2)
+as_dict: typing.Dict[str, typing.Any] = p._asdict()
+fields: typing.Tuple[str, ...] = Pair._fields
+as_tuple: typing.Tuple[int, str] = p
+j = Just(1)
+j_typed: Just[int] = j
+jx: int = j.x
+m1: Maybe[int] = Just(1)
+m2: Maybe[int] = Nothing()
+e1: Either[int, str] = Left(1)
+e2: Either[int, str] = Right("a")
+is_left: bool = e1.is_left()
+s = Some(True, "one")
+s_typed: Some[bool] = s
+sn: bool = s.n
+z: Num[bool] = Zero()
+w = WithDefault("a")
+w_typed: WithDefault[str] = w
+wx: str = w.get()
+wn: int = w.n
+st = Starred(1, "a", "b")
+st_rest: typing.Tuple[str, ...] = st.rest
+st_first: int = st.first
+pt = Partly(1, 2)
+ptx: int = pt.x
+pt_untyped: str = pt.untyped
+odd = Odd([1], 2, "3")
+odd_cls: typing.List[int] = odd.cls
+odd_count: int = odd.count
+odd_index: str = odd.index
+tr: Tree[int] = Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+total: int = tree_sum(tr) + maybe_get(m1) + maybe_get(m2) + left_or(e1, 0) + left_or(e2, 5)
+bad1: Maybe[int] = Just("a")  # ERR
+bad2: Num[int] = Some("a", "b")  # ERR
+bad3: Pair[int, str] = Pair("a", "b")  # ERR
+bad4 = Pair(1)  # ERR
+p.x = 3  # ERR
+bad5: Tree[int] = Node(Leaf("a"), Leaf(1))  # ERR
+bad6 = Some(1, 2)  # ERR
+bad7: str = p.x  # ERR
+bad8: int = p[1]  # ERR
+bad9: str = j.x  # ERR
+bad10: int = w.get()  # ERR
+bad11: str = odd.count  # ERR
+bad12: typing.Tuple[int, ...] = st.rest  # ERR
+bad13: str = maybe_get(Just("a"))  # ERR
+bad14: Either[int, str] = Left("a")  # ERR
+# (a union's __union__ is the class that its variants inherit from, generic in Any, which has its __union_variants__)
+maybe_variants: typing.Tuple[type, ...] = type(m1).__union__.__union_variants__ + Just.__union__.__union_variants__
+either_union: type = Left(1).__union__
+bad15: typing.Type[Just[int]] = Just.__union__  # ERR
+bad16: int = type(e2).__union__.__union_variants__  # ERR
+data Box[A](x: A):
+    def has(self, y: A) -> bool = self.x == y
+data Handler[A](f: A -> None)
+data Out[A](x: A):
+    def get(self) -> A = self.x
+    def map[B](self, f: A -> B) -> Out[B] = Out(f(self.x))
+nothing: Maybe[typing.Never] = Nothing()
+box_has: bool = Box(1).has(2)
+mapped: Out[str] = Out(1).map(str)
+def never_as_int() -> Maybe[int] = nothing  # MYPY
+def bool_as_int(m: Maybe[bool]) -> Maybe[int] = m  # MYPY
+def just_bool_as_int(j: Just[bool]) -> Just[int] = j  # MYPY
+def pair_up(p: Pair[bool, bool]) -> Pair[int, object] = p  # MYPY
+def out_up(o: Out[bool]) -> Out[int] = o  # MYPY
+def handler_down(h: Handler[int]) -> Handler[bool] = h  # MYPY
+def bad_maybe(m: Maybe[object]) -> Maybe[int] = m  # ERR
+def bad_just(j: Just[object]) -> Just[int] = j  # ERR
+def bad_pair(p: Pair[int, object]) -> Pair[int, int] = p  # ERR
+def bad_box_up(b: Box[bool]) -> Box[int] = b  # ERR
+def bad_box_down(b: Box[int]) -> Box[bool] = b  # ERR
+def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
+'''
+
+# (lines marked "# ERR" should get errors from both type checkers on every target, which they only give if they see
+#  every type alias as one, including those that refer to what's defined after them, to themselves, or to type parameters,
+#  and see starred items in Coconut's tuple and callable types as unpacked TypeVarTuples, which are typing.Unpack below 3.11)
+type_alias_snip = '''
+import typing
+type Num = int | float
+def double(x: Num) -> Num = x * 2
+n: Num = double(1)
+i: int = double(1)  # ERR
+type Tree = Leaf | Node
+data Leaf(value: int)
+data Node(left: Tree, right: Tree)
+def tree_sum(t: Tree) -> int = t.value if t `isinstance` Leaf else tree_sum(t.left) + tree_sum(t.right)
+t: Tree = Node(Leaf(1), Node(Leaf(2), Leaf(3)))
+bad_tree: Tree = Leaf  # ERR
+type Bare = Leaf
+leaf: Bare = Leaf(1)
+bad_leaf: Bare = 1  # ERR
+type Nested = int | Nested[]
+nested: Nested = [1, [2, [3]]]
+bad_nested: Nested = [1, [2.5]]  # ERR
+type Pair[T] = (T; T)
+pair: Pair[int] = (1, 2)
+bad_pair: Pair[int] = (1, "a")  # ERR
+type ListOrSet[T] = list[T] | set[T]
+los: ListOrSet[int] = {1}
+bad_los: ListOrSet[int] = ["a"]  # ERR
+type OrStr[T <: int] = T | str
+os: OrStr[bool] = True
+bad_os: OrStr[str] = "a"  # ERR
+type Fn[**P] = (**P) -> int
+def f(x: int) -> int = x
+fn: Fn[int] = f
+bad_fn: Fn[str] = f  # ERR
+type Ints[*Ts] = typing.Tuple[int, *Ts]
+ints: Ints[str] = (1, "a")
+bad_ints: Ints[str] = (1, 2)  # ERR
+type IntsTuple[*Ts] = (int; *Ts)
+ints_tuple: IntsTuple[str, str] = (1, "a", "b")
+bad_ints_tuple: IntsTuple[str] = (1, 2)  # ERR
+def prepend[*Ts](x: (*Ts;)) -> (int; *Ts):
+    raise NotImplementedError
+prepended: (int; str; str) = prepend(("a", "b"))
+bad_prepended: (int; str) = prepend((1,))  # ERR
+type IntFn[*Ts] = (int, *Ts) -> str
+def repeat(n: int, s: str) -> str = s * n
+int_fn: IntFn[str] = repeat
+bad_int_fn: IntFn[int] = repeat  # ERR
+def apply_int[*Ts](func: (int, *Ts) -> str, *args: *Ts) -> str = func(1, *args)
+applied: str = apply_int(repeat, "a")
+bad_applied: str = apply_int(repeat, 2)  # ERR
+type CanAddAndSub = (+) &: (-)
+cas: CanAddAndSub = 1
+bad_cas: CanAddAndSub = "a"  # ERR
+type MaybeNum = Num?
+maybe: MaybeNum = None
+bad_maybe: MaybeNum = "a"  # ERR
+class Box:
+    type Content = int | str
+    content: Content = 1
+    bad_content: Content = 1.5  # ERR
+type Global = int | str
+def get_global() -> Global:
+    global Global
+    return 1
+bad_global: Global = 1.5  # ERR
+'''
+
+# (as in generic_data_snip, "# ERR" lines should get errors from both type checkers and "# MYPY" lines only from MyPy,
+#  which also sees a data type with a starred field after other fields as a tuple of any number of any of their types,
+#  since it rejects indexing a tuple of the other fields followed by the starred field's elements past the other fields;
+#  Pyright gives such an index the type of any of the elements unless it counts from the end)
+starred_data_snip = '''
+import typing
+data Seq[A](*items: A)
+data D(a: int, b: str = "", *rest: float)
+data G[A](a: int, *rest: A)
+data U(*items)
+data V(a, *rest)
+data T[A](x: A, *rest: T[A])
+match data M(int(x), y, *rest)
+def total(s: Seq[int]) -> int = sum(s)
+s = Seq(1, 2, 3)
+s_typed: Seq[int] = s
+s0: int = s[0]
+s_tail: typing.Tuple[int, ...] = s[1:]
+s_len: int = len(s)
+s_items: typing.Tuple[int, ...] = s.items
+s_total: int = total(s) + sum(x for x in s)
+s_tuple: typing.Tuple[int, ...] = s
+s_seq: typing.Sequence[float] = Seq(1.0)
+d = D(1, "a", 2.0, 3.0)
+d0: int = d[0]  # MYPY
+d1: str = d[1]  # MYPY
+d_tail: typing.Tuple[float, ...] = d[2:]  # MYPY
+d_last: float = d[-1]  # MYPY
+d_elems: typing.Tuple[typing.Union[int, str, float], ...] = d
+d_rest: typing.Tuple[float, ...] = d.rest
+d_a: int = d.a
+d_default: D = D(1)
+d_kwarg: D = D(1, b="x")
+d_replaced: D = d._replace(a=2)
+d_dict: typing.Dict[str, typing.Any] = d._asdict()
+g = G(1, "a", "b")
+g_typed: G[str] = g
+g_rest: typing.Tuple[str, ...] = g.rest
+g_elems: typing.List[typing.Union[int, str]] = [y for y in g]
+u = U(1, 2, 3)
+u0, u1, u2 = u
+v_rest: typing.Tuple[typing.Any, ...] = V(1, 2, 3).rest
+uv_len: int = len(V(1, 2)) + sum(u)
+t = T(1, T(2), T(3))
+t_typed: T[int] = t
+t_rest: typing.Tuple[T[int], ...] = t.rest
+m = M(1, 2, 3, 4)
+m_rest: typing.Tuple[typing.Any, ...] = m.rest
+m2: typing.Tuple[typing.Any, ...] = m[2]
+def matches(s: Seq[int], d: D, g: G[str], v: V) -> int:
+    match s:
+        case Seq(*xs):
+            matched_len: int = len(xs)
+    match d:
+        case D(a, *rest):
+            matched_a: int = a
+            matched_rest_len: int = len(rest)
+    match Seq(x, *ys) in s:
+        matched_x: int = x
+        matched_ys_len: int = len(ys)
+    match G(a, b, c) in g:
+        matched_g: int = a
+    match D(a=aa, rest=rr) in d:
+        matched_aa: int = aa
+    match V(a1, *_) in v:
+        return 1
+    return 0
+def seq_up(s: Seq[bool]) -> Seq[int] = s  # MYPY
+bad1: Seq[int] = Seq("a")  # ERR
+bad2 = D("a")  # ERR
+bad3 = D(1, "a", "b")  # ERR
+bad4: G[int] = G(1, "a")  # ERR
+bad5: str = s[0]  # ERR
+bad6: typing.Tuple[str, ...] = d.rest  # ERR
+bad7 = total(Seq("a"))  # ERR
+bad8: T[int] = T(1, T("a"))  # ERR
+def bad9(s: Seq[object]) -> Seq[int] = s  # ERR
+bad10: str = d[0]  # ERR
+bad11: typing.Tuple[str, ...] = s  # ERR
+bad12: int = m.rest  # ERR
+'''
+
+# (as in generic_data_snip, "# ERR" lines should get errors from both type checkers)
+method_typevar_snip = '''
+import typing
+class Box:
+    def get[B](self, x: B) -> B = typing.cast(B, x)
+    def block[B](self, x: B) -> typing.List[B]:
+        y: typing.List[B] = [x]
+        return y
+    @staticmethod
+    def static[S](x: S) -> S = typing.cast(S, x)
+    @classmethod
+    def clsm[C](cls, x: C) -> C = typing.cast(C, x)
+    def bounded[N <: int](self, x: N) -> N = typing.cast(N, x)
+    case def cased[U]:
+        type(self, x: U) -> U
+        case(self, x) = typing.cast(U, x)
+    def nested[O](self, x: O) -> O:
+        def inner[I](y: I) -> typing.Tuple[O, I] = typing.cast(typing.Tuple[O, I], (x, y))
+        return inner(1)[0]
+    class Inner:
+        def get[B](self, x: B) -> B = typing.cast(B, x)
+class Outer:
+    class Gen[V]:
+        def __init__(self, v: V) -> None:
+            self.v = v
+        def get(self) -> V = typing.cast(V, self.v)
+        def pair[W](self, w: W) -> typing.Tuple[V, W] = typing.cast(typing.Tuple[V, W], (self.v, w))
+    data D[V](v: V):
+        def get(self) -> V = typing.cast(V, self.v)
+        def other[W](self, w: W) -> W = typing.cast(W, w)
+    class Item:
+        pass
+    def item[T <: Item](self, x: T) -> T = x
+union C[V]:
+    data S(v: V):
+        def get_s[W](self, w: W) -> W = typing.cast(W, w)
+    data N()
+    with:
+        def get_c[W](self, w: W) -> W = typing.cast(W, w)
+def outer() -> None:
+    class Local:
+        def get[B](self, x: B) -> typing.List[B]:
+            z: typing.List[B] = [x]
+            return z
+    ok: int = Local().get(1)[0]
+    bad0: str = Local().get(1)[0]  # ERR
+b = Box()
+ok1: int = b.get(1) + b.block(1)[0] + Box.static(1) + Box.clsm(1) + b.bounded(True) + b.cased(1) + b.nested(1) + Box.Inner().get(1)
+ok2: typing.Tuple[str, int] = Outer.Gen("a").pair(1)
+ok3: int = Outer.Gen(1).get() + Outer.D(1).get() + Outer.D(1).other(1) + S(1).get_s(1) + N().get_c(1)
+ok4: Outer.Item = Outer().item(Outer.Item())
+bad1: str = b.get(1)  # ERR
+bad2: str = Outer.Gen(1).get()  # ERR
+bad3: str = Outer.D(1).other(2)  # ERR
+bad4 = b.bounded("a")  # ERR
+bad5: str = S(1).get_s(2)  # ERR
+bad6: str = b.cased(1)  # ERR
+bad7: typing.Tuple[str, str] = Outer.Gen("a").pair(1)  # ERR
+bad8 = Outer().item(1)  # ERR
+'''
+
+# (methods defined by pattern-matching functions, in data types, union variants and classes, including __new__, class methods
+#  and operators, should get no errors or warnings that their definitions with plain defs wouldn't, nor make the
+#  data types define them twice; "# ERR" lines should get errors from both type checkers, which shows that they see
+#  the types of typed case defs, "# MYPY" lines from MyPy, which sees what a pattern-matching __new__ constructs, and
+#  "# PYRIGHT" lines from Pyright, which sees what pattern-matching methods return where it can infer that)
+case_def_methods_snip = '''
+data V(*pts: int):
+    case def __new__:
+        case(cls, v `isinstance` V) = v
+        case(cls, *pts) = pts |*> makedata$(cls)
+    case def __add__:
+        case(self, V(*other_pts)) = map((+), self.pts, other_pts) |*> V
+        case(self, int() as n) = self.pts |> map$(.+n) |*> V
+    def __sub__(self, V(*other_pts)) = map((-), self.pts, other_pts) |> sum
+    case def __truediv__:
+        type(self, other: V) -> float
+        type(self, other: int) -> V
+        case(self, V(*other_pts)) = map((/), self.pts, other_pts) |> sum
+        case(self, int() as n) = self.pts |> map$(.//n) |*> V
+    @classmethod
+    case def of:
+        case(cls, int() as n) = cls(n)
+        case(cls, n, m) = cls(n, m)
+union Shape:
+    data Circle(r: int):
+        case def __new__:
+            case(cls, str() as s) = makedata(cls, len(s))
+            case(cls, r) = makedata(cls, r)
+        case def __sub__:
+            case(self, Circle(r)) = r
+            case(self, int() as n) = n
+    data Square(side: int):
+        match def __sub__(self, Square(side)) = side
+class C:
+    case def __new__:
+        type(cls, x: int) -> C
+        type(cls, x: str) -> C
+        case(cls, x) = super().__new__(cls)
+    case def __mul__:
+        type(self, other: int) -> int
+        type(self, other: str) -> str
+        case(self, int() as n) = n
+        case(self, str() as s) = s
+    def __add__(self, int() as n) = n
+    @classmethod
+    match def make(cls, int() as n) = cls(n)
+    @staticmethod
+    case def st:
+        case(int() as n) = n
+class K:
+    case def __new__:
+        type(cls, shape: Shape) -> K
+        case(cls, Circle(_)) = super().__new__(cls)
+        case(cls, Square(_)) = super().__new__(cls)
+v: V = V(1, 2)
+ok1: V = V(v) + v + 1
+ok2: float = v / v
+ok3: V = v / 2
+ok4: V = V.of(1)
+c: Circle = Circle("ab")
+ok5: int = c - 1 + (Square(2) - Square(1))
+ok6: C = C(1)
+ok7: int = C(1) * 1 + C.make(1).st(1)
+ok8: str = C(1) * "a"
+ok9: K = K(Circle(1))
+bad1: str = V(1, 2)  # MYPY
+bad2: str = v - v  # PYRIGHT
+bad3: str = v / v  # ERR
+bad4: str = v / 2  # ERR
+bad5: str = c - 1  # PYRIGHT
+bad6: str = Square(2) - Square(1)  # PYRIGHT
+bad7: str = C(1)  # ERR
+bad8: str = C(1) * 1  # ERR
+bad9: str = C(1) + 1  # PYRIGHT
+bad10 = C(1.5)  # ERR
+bad11 = v / "a"  # ERR
+bad12: str = K(Square(1))  # ERR
+bad13 = K(1)  # ERR
+'''
+
+# (case defs can be async, generators, async generators, and recursive methods, with their keywords in any order, and the
+#  return types in their type(...) signatures mean what they would on the same kind of def, so type checkers see what
+#  awaiting, iterating, or asynchronously iterating them gives; "# ERR" lines should get errors from both type checkers,
+#  including the case defs whose signatures' return types aren't what a generator or async generator returns)
+case_def_keywords_snip = '''
+from typing import AsyncIterator, Generator, Iterator, List
+
+async case def af:
+    type(x: int) -> int
+    type(x: str) -> str
+    case(int() as x) = x + 1
+    case(str() as s) = s
+case async def af_:
+    type(x: int, y: int = ...) -> int
+    case(x, y=1) = x + y
+yield case def gf:
+    type(x: int) -> Iterator[int]
+    case(x):
+        yield x
+case yield def gf_:
+    type(x: int) -> Generator[int, None, str]
+    case(x):
+        yield x
+        return "done"
+async yield case def agf:
+    type(x: int) -> AsyncIterator[int]
+    type(x: str, y: str = ...) -> AsyncIterator[str]
+    case(x, y=""):
+        yield x
+yield case def bad_gf:  # ERR
+    type(x: int) -> int
+    case(x):
+        yield x
+case yield async def bad_agf:  # ERR
+    type(x: int) -> Iterator[int]
+    case(x):
+        yield x
+class C:
+    async case def am:
+        type(self, x: int) -> int
+        case(self, x) = x
+    case yield async def agm:
+        type(self, n: int) -> AsyncIterator[int]
+        case(self, n):
+            for i in range(n):
+                yield i
+    @staticmethod
+    yield case def sgm:
+        type(n: int) -> Iterator[int]
+        case(n):
+            yield n
+    @classmethod
+    case async def cam:
+        type(cls, x: int) -> int
+        case(cls, x) = x
+    recursive case def count:
+        case(self, 0, acc=0) = acc
+        case(self, n, acc=0) = self.count(n - 1, acc + 1)
+    case recursive def typed_count:
+        type(self, n: int, acc: int = ...) -> int
+        case(self, 0, acc=0) = acc
+        case(self, n, acc=0) = self.typed_count(n - 1, acc + 1)
+    recursive match def match_count(self, int(n), acc=0) = acc if n == 0 else self.match_count(n - 1, acc + 1)
+    recursive def plain_count(self, n: int, acc: int = 0) -> int = acc if n == 0 else self.plain_count(n - 1, acc + 1)
+union Shape:
+    data Circle(r: int)
+    data Square(side: int)
+    with:
+        async case def area:
+            type(self) -> int
+            case(Circle(r)) = r * r * 3
+            case(Square(side)) = side * side
+        yield case def sides:
+            type(self) -> Iterator[int]
+            case(Circle(_)):
+                return
+            case(Square(side)):
+                yield from (side for _ in range(4))
+async def main() -> None:
+    ok1: int = await af(1)
+    ok2: str = await af("a")
+    ok3: int = await af_(1)
+    ok4: List[int] = list(gf(1))
+    ok5: Generator[int, None, str] = gf_(1)
+    ok6: List[int] = [x async for x in agf(1)]
+    ok7: List[str] = [x async for x in agf("a")]
+    ok8: int = await C().am(1) + await C.cam(1)
+    ok9: List[int] = [x async for x in C().agm(3)] + list(C.sgm(1))
+    ok10: int = C().count(10) + C().typed_count(10) + C().match_count(10) + C().plain_count(10)
+    ok11: int = await Circle(1).area()
+    ok12: List[int] = list(Square(1).sides())
+    bad1: str = await af(1)  # ERR
+    bad2: str = await af_(1)  # ERR
+    bad3: List[str] = list(gf(1))  # ERR
+    bad4: Generator[int, None, int] = gf_(1)  # ERR
+    bad5: List[int] = [x async for x in agf("a")]  # ERR
+    bad6: str = await C().am(1)  # ERR
+    bad7: List[str] = [x async for x in C().agm(3)]  # ERR
+    bad8: str = C().typed_count(10)  # ERR
+    bad9: str = await Circle(1).area()  # ERR
+    bad10 = af(1.5)  # ERR
+    bad11: int = af(1)  # ERR
+'''
+
+data_ops_snip = '''
+data vector(*pts):
+    """Immutable n-vector."""
+    def __new__(cls, *pts):
+        if len(pts) == 1 and pts[0] `isinstance` vector:
+            return pts[0]
+        return pts |*> makedata$(cls)
+    def __add__(self, vector(*other_pts)
+                if len(other_pts) == len(self.pts)) =
+        map((+), self.pts, other_pts) |*> vector
+    def __mul__(self, other):
+        match vector(*other_pts) in other:
+            assert len(other_pts) == len(self.pts)
+            return map((*), self.pts, other_pts) |> sum
+        else:
+            return self.pts |> map$(.*other) |*> vector
+    def __rmul__(self, other) = self * other
+data Point(x: int, y: int):
+    def __add__(self, other: Point) -> Point = Point(self.x + other.x, self.y + other.y)  # MYPY
+    def __mul__(self, other: Point) -> int = self.x * other.x + self.y * other.y  # MYPY
+    def __rmul__(self, other: int) -> Point = Point(other * self.x, other * self.y)  # MYPY
+data Untyped(x, y):
+    def __mul__(self, other) = self.x * other.x + self.y * other.y
+class Base:
+    def name(self) -> str = "base"
+data Scaled(x: int) from Base:
+    def __mul__(self, other: Scaled) -> int = self.x * other.x  # MYPY
+data Vec(n: int, *xs: float):
+    def __mul__(self, other: Vec) -> float = map((*), self.xs, other.xs) |> sum  # MYPY
+data Box[T](item: T):
+    def __add__(self, other: Box[T]) -> list[T] = [self.item, other.item]  # MYPY
+union Expr:
+    data Num(n: int):
+        def __add__(self, other: Expr) -> Expr = Add(self, other)  # MYPY
+    data Add(left: Expr, right: Expr)
+data Lit(n: int):
+    def (*)(self, other: Lit) -> int = self.n * other.n  # MYPY
+v: vector = vector(1, 2)
+ok1: int | vector = v * v
+ok2: vector = v + v
+ok3: vector = 2 * v
+ok4: Point = Point(1, 2) + Point(3, 4)
+ok5: int = Point(1, 2) * Point(3, 4) + Untyped(1, 2) * Untyped(3, 4)
+ok6: Point = 2 * Point(1, 2)
+ok7: int = Scaled(1) * Scaled(2)
+ok8: str = Scaled(1).name()
+ok9: float = Vec(1, 2.0) * Vec(1, 3.0)
+ok10: list[int] = Box(1) + Box(2)
+ok11: Expr = Num(1) + Num(2)
+ok12: int = Lit(1) * Lit(2)
+ok13: int = Point(1, 2).x + Box(1).item + Vec(1, 2.0).n
+match Point(x, y) in Point(1, 2):
+    ok14: int = x + y
+bad1: str = Point(1, 2) * Point(3, 4)  # ERR
+bad2: str = Point(1, 2) + Point(3, 4)  # ERR
+bad3 = Point(1, 2) + 1  # ERR
+bad4: str = Point(1, 2).x  # ERR
+bad5: str = Box(1) + Box(2)  # ERR
+bad6: str = Vec(1, 2.0) * Vec(1, 3.0)  # ERR
+bad7 = Point("a", 2)  # ERR
+'''
+
 mypy_snip_err = '''error: Incompatible types in assignment (expression has type'''
+
+# (MyPy should see the types of the names that patterns bind on Python 3.10+ targets, rather than Any: lines marked "# ERR"
+#  should get MyPy errors, including, as for Python's match statement, a name that a pattern captures with a type
+#  incompatible with what it was bound to before, which MyPy allows with --allow-redefinition; with that, no target should
+#  get any errors that aren't in the code, which some used to)
+mypy_match_bindings_snip = '''
+import typing
+
+data Point(x: int, y: int)
+
+class Box:
+    __match_args__ = ("item",)
+    def __init__(self, item: int) -> None:
+        self.item = item
+
+def describe(x: int | str) -> str:
+    match x:
+        case int(n) if n > 0:
+            bad1: str = n  # ERR
+            return str(n + 1)
+        case int(n):
+            return "non-positive"
+        case str(s):
+            return s
+
+def first_or_len(xs: int[]) -> int:
+    match xs:
+        case [a]:
+            bad2: str = a  # ERR
+            return a
+        case [a, b]:
+            return a + b
+        case _:
+            return len(xs)
+
+def shapes(p: Point | Box) -> int:
+    match p:
+        case Point(x, y):
+            bad3: str = x  # ERR
+            return x + y
+        case Box(item):
+            return item
+    return 0
+
+def either(x: int | str) -> int:
+    match x:
+        case int(n) or str(n):
+            ok: int | str = n
+            bad4: int = n  # ERR
+    return 0
+
+def in_loop(xs: typing.List[int | str]) -> int:
+    total = 0
+    for x in xs:
+        match x:
+            case int(n):
+                total += n
+            case str(n):
+                bad5: int = n  # ERR
+                total += len(n)
+    return total
+
+def statements(x: int | str, y: int | str) -> int:
+    match int(n) in x:
+        bad6: str = n  # ERR
+        return n
+    match str(n) in y:  # ERR (redefinition)
+        return len(n)
+    return 0
+
+match def double(int(n)) -> int:
+    bad7: str = n  # ERR
+    return n * 2
+
+def destructure(xs: typing.Tuple[int, str], p: Point) -> int:
+    (int(a), str(b)) = xs
+    bad8: str = a  # ERR
+    Point(x, y) = p
+    bad9: str = y  # ERR
+    return a + len(b) + x + y
+'''
+
 
 mypy_args = ["--follow-imports", "silent", "--ignore-missing-imports", "--allow-redefinition"]
 
@@ -652,6 +2137,8 @@ ignore_last_lines_with = (
     "  assert ",
     "  if x is 1:",
 )
+
+compiled_from_prefix = '    compiled from "'
 
 kernel_installation_msg = (
     "Coconut: Successfully installed Jupyter kernels: '"
@@ -832,7 +2319,7 @@ def call(
     for line in lines:
         for errstr in always_err_strs:
             assert errstr not in line, "{errstr!r} in {line!r}".format(errstr=errstr, line=line)
-        if check_errors and not any(ignore in line for ignore in ignore_error_lines_with):
+        if check_errors and not line.startswith(progress_line_starts) and not any(ignore in line for ignore in ignore_error_lines_with):
             assert "Traceback (most recent call last):" not in line, "Traceback in " + repr(line)
             assert "Exception" not in line, "Exception in " + repr(line)
             assert "Error" not in line, "Error in " + repr(line)
@@ -841,7 +2328,11 @@ def call(
 
     if assert_output_only_at_end:
         last_line = ""
-        for line in reversed(lines):
+        for i in reversed(range(len(lines))):
+            line = lines[i]
+            # (warnings issued by compiled code are followed by where in the Coconut source they came from, and its line)
+            if compiled_from_prefix in line or i > 0 and compiled_from_prefix in lines[i - 1]:
+                continue
             if not any(ignore in line for ignore in ignore_last_lines_with):
                 last_line = line
                 break
@@ -987,26 +2478,6 @@ def using_coconut(fresh_logger=True, fresh_api=False):
         logger.copy_from(saved_logger)
 
 
-def remove_pys_in(dirpath):
-    removed_pys = 0
-    for fname in os.listdir(dirpath):
-        if fname.endswith(".py"):
-            rm_path(os.path.join(dirpath, fname))
-            removed_pys += 1
-    return removed_pys
-
-
-@contextmanager
-def using_pys_in(dirpath):
-    """Remove *.py in dirpath at start and finish."""
-    remove_pys_in(dirpath)
-    try:
-        yield
-    finally:
-        removed_pys = remove_pys_in(dirpath)
-        assert removed_pys > 0, os.listdir(dirpath)
-
-
 @contextmanager
 def using_sys_path(path, prepend=False):
     """Adds a path to sys.path."""
@@ -1047,11 +2518,83 @@ def add_test_func_names(cls):
     return cls
 
 
-def spawn_cmd(cmd):
+def spawn_cmd(cmd, args=(), **kwargs):
     """Version of pexpect.spawn that prints the command being run."""
     import pexpect  # hide import since not always available
-    print("\n>", cmd)
-    return pexpect.spawn(cmd)
+    print("\n>", " ".join([cmd] + list(args)))
+    return pexpect.spawn(cmd, list(args), **kwargs)
+
+
+# starts the interpreter, but first makes importing hold_module (which the interpreter does while setting up) wait
+#  until go_file exists, and importing fail_module fail (in the module's loader, since finders are called with
+#  the global import lock held, which would hold up every other import)
+spawn_interpreter_script = '''
+import os
+import sys
+import time
+from importlib.machinery import PathFinder
+
+
+class SetupLoader(object):
+    def __init__(self, loader):
+        self.loader = loader
+
+    def create_module(self, spec):
+        return self.loader.create_module(spec)
+
+    def exec_module(self, module):
+        if module.__name__ == {hold_module!r}:
+            while not os.path.exists({go_file!r}):
+                time.sleep(0.01)
+        if module.__name__ == {fail_module!r}:
+            raise RuntimeError("importing " + module.__name__ + " failed for this test")
+        self.loader.exec_module(module)
+
+
+class SetupFinder(object):
+    def find_spec(self, name, path=None, target=None):
+        if name not in ({hold_module!r}, {fail_module!r}):
+            return None
+        spec = PathFinder.find_spec(name, path, target)
+        if spec is not None:
+            spec.loader = SetupLoader(spec.loader)
+        return spec
+
+
+sys.meta_path.insert(0, SetupFinder())
+
+from coconut.main import main
+main()
+'''
+
+
+def spawn_interpreter(temp_dir, hold_module=None, fail_module=None):
+    """Start the interpreter in a terminal (with its history in temp_dir), with importing hold_module waiting until
+    the returned go function is called and importing fail_module failing (see spawn_interpreter_script)."""
+    go_file = os.path.join(temp_dir, "go")
+    script_file = os.path.join(temp_dir, "spawn_interpreter.py")
+    with univ_open(script_file, "w") as opened:
+        opened.write(spawn_interpreter_script.format(hold_module=hold_module, fail_module=fail_module, go_file=go_file))
+    env = os.environ.copy()
+    env[home_env_var] = temp_dir
+    # (so that prompt_toolkit only shows the prompt once it's reading input from the terminal, which it doesn't
+    #  for a dumb terminal, and doesn't ask for the cursor's position, which pexpect wouldn't answer)
+    env["TERM"] = "xterm"
+    env["PROMPT_TOOLKIT_NO_CPR"] = "1"
+    p = spawn_cmd(sys.executable, [script_file], env=env, encoding="utf-8")
+
+    def go():
+        with univ_open(go_file, "w"):
+            pass
+    return p, go
+
+
+def interpreter_exit_status(p):
+    """Wait for the interpreter started by spawn_interpreter to exit, and return its exit status."""
+    import pexpect as pexpect_module  # hide import since not always available
+    pexpect(p, pexpect_module.EOF)
+    p.close()
+    return p.exitstatus
 
 
 @contextmanager
@@ -1176,9 +2719,13 @@ def run(
     convert_to_import=False,
     always_sys=False,
     manage_cache=True,
+    api_extras=False,
     **kwargs  # no comma for compat
 ):
-    """Compiles and runs tests."""
+    """Compiles and runs tests.
+
+    extras' tests of Coconut's own API take most of the time it takes to run, but don't depend on how
+    it was compiled, so they only run with api_extras, for the ways of running it that can affect them."""
     assert use_run_arg + run_directory < 2
 
     if manage_cache and "--no-cache" not in args:
@@ -1233,15 +2780,16 @@ def run(
                     comp_runner(agnostic_args, **kwargs)
                     run_src(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
 
-                if use_run_arg:
-                    _kwargs = kwargs.copy()
-                    _kwargs["assert_output"] = True
-                    _kwargs["check_errors"] = False
-                    _kwargs["stderr_first"] = True
-                    comp_extras(["--run"] + agnostic_args, **_kwargs)
-                else:
-                    comp_extras(agnostic_args, **kwargs)
-                    run_extras(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
+                with using_env_vars({"COCONUT_TEST_SKIP_API_EXTRAS": "TRUE"}) if not api_extras else noop_ctx():
+                    if use_run_arg:
+                        _kwargs = kwargs.copy()
+                        _kwargs["assert_output"] = True
+                        _kwargs["check_errors"] = False
+                        _kwargs["stderr_first"] = True
+                        comp_extras(["--run"] + agnostic_args, **_kwargs)
+                    else:
+                        comp_extras(agnostic_args, **kwargs)
+                        run_extras(convert_to_import=convert_to_import)  # **kwargs are for comp, not run
 
 
 def comp_all(args=[], agnostic_target=None, **kwargs):
@@ -1345,8 +2893,19 @@ def backport_cpython_tests():
     stdout, stderr, retcode = call_output(cmd, color=False)
     out = stdout + stderr
     print(out)
-    errors = re.findall(r"^\s*(Coconut\w*(?:Error|Exception)):", out, re.MULTILINE)
-    assert all(err == "CoconutTargetError" for err in errors), "compiling the newest Python's tests failed with " + repr(errors)
+    errors = re.findall(r"^\s*(Coconut\w*(?:Error|Exception)): (.*)$", out, re.MULTILINE)
+    # (since Coconut checks what it compiles with Python's compiler, it also reports the bugs
+    #  in older versions of CPython's compiler that make some of the tests fail to compile)
+    unexpected_errors = [
+        (err, msg) for err, msg in errors
+        if err != "CoconutTargetError" and not (
+            err == "CoconutSyntaxError" and any(
+                sys.version_info < fixed_in and err_has in msg
+                for bug_name, fixed_in, err_has in cpython_compiler_bugs
+            )
+        )
+    ]
+    assert not unexpected_errors, "compiling the newest Python's tests failed with " + repr(unexpected_errors)
     assert retcode == (1 if errors else 0), "Return code not as expected ({retcode}) with errors {errors!r}".format(retcode=retcode, errors=errors)
 
     import py_compile
@@ -1380,16 +2939,15 @@ def run_cpython_tests(modules):
 
 
 def comp_pyprover(args=[], **kwargs):
-    """Compiles evhub/pyprover."""
+    """Compiles evhub/pyprover (whose Coconut files are compiled in place, for Python 3.10+)."""
     call(["git", "clone", pyprover_git])
-    call_coconut([os.path.join(pyprover, "setup.coco"), "--force"] + args, **kwargs)
-    call_coconut([os.path.join(pyprover, "pyprover-source"), os.path.join(pyprover, "pyprover"), "--force"] + args, **kwargs)
+    call_coconut([os.path.join(pyprover, "pyprover"), "--force", "--target", "3.10", "--no-tco"] + args, **kwargs)
 
 
 def run_pyprover(**kwargs):
-    """Runs pyprover."""
+    """Runs pyprover's tests."""
     call(["pip", "install", "-e", pyprover])
-    call_python([os.path.join(pyprover, "pyprover", "tests.py")], assert_output=True, **kwargs)
+    call(["pytest", "--strict-markers", "-s", os.path.join(pyprover, "pyprover", "tests.py")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
 
 
 def comp_prelude(args=[], **kwargs):
@@ -1400,14 +2958,13 @@ def comp_prelude(args=[], **kwargs):
     # if MYPY and not WINDOWS:
     #     args.extend(["--target", "3.5", "--mypy"])
     #     kwargs["check_errors"] = False
-    call_coconut([os.path.join(prelude, "setup.coco"), "--force"] + args, **kwargs)
+    # (its other options, such as its target, are in its pyproject.toml)
     call_coconut([os.path.join(prelude, "prelude-source"), os.path.join(prelude, "prelude"), "--force"] + args, **kwargs)
 
 
 def run_prelude(**kwargs):
-    """Runs coconut-prelude."""
-    call(["make", "base-install"], cwd=prelude)
-    call(["pytest", "--strict-markers", "-s", os.path.join(prelude, "prelude")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
+    """Runs coconut-prelude's tests."""
+    call(["pytest", "--strict-markers", "-s", os.path.join(prelude, "prelude", "tests")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
 
 
 def comp_bbopt(args=[], **kwargs):
@@ -1455,8 +3012,9 @@ class TestShell(unittest.TestCase):
     def test_traceback_lines(self):
         # tracebacks from code that's run without being written to a file should still show its lines (#314)
         traceback_snip = "def f(x) =\n    1 / x\nf(0)"
+        #  along with the Coconut source that each line came from
         # (an error in -c code should also make the exit code 1, as with python -c)
-        for expected in ('File "<coconut -c>"', "return 1 / x"):
+        for expected in ('File "<coconut -c>"', "return 1 / x", 'compiled from "<coconut -c>", line 2:', "      1 / x"):
             call(
                 ["coconut", "-c", traceback_snip],
                 check_errors=False,
@@ -1464,12 +3022,23 @@ class TestShell(unittest.TestCase):
                 assert_output=expected,
                 assert_output_only_at_end=False,
             )
+        # (as should warnings issued by compiled code, though only on Python 3.8+, since below that the warnings module
+        #  says code run without a __file__ came from sys.argv[0] rather than from the filename it was compiled with)
+        if sys.version_info >= (3, 8):
+            warning_snip = "import warnings\ndef f(x) =\n    warnings.warn('careful')\n    x\nf(1)"
+            for expected in ("UserWarning: careful", 'compiled from "<coconut -c>", line 3:', "      warnings.warn('careful')"):
+                call(
+                    ["coconut", "-c", warning_snip],
+                    check_errors=False,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
         temp_dir = tempfile.mkdtemp()
         try:
             temp_file = os.path.join(temp_dir, "traceback_test.coco")
             with univ_open(temp_file, "w") as opened:
                 opened.write(traceback_snip + "\n")
-            for expected in ("traceback_test.coco>\", line ", "return 1 / x"):
+            for expected in ("traceback_test.coco>\", line ", "return 1 / x", 'traceback_test.coco", line 2:', "      1 / x"):
                 call(
                     ["coconut", temp_file, "--no-write", "--run"],
                     check_errors=False,
@@ -1478,22 +3047,161 @@ class TestShell(unittest.TestCase):
                     assert_output_only_at_end=False,
                 )
             assert "traceback_test.py" not in os.listdir(temp_dir)
+            # tracebacks from compiled files show the Coconut source too, even when compiled into another directory,
+            #  in any program that imports coconut.api
+            dest_dir = os.path.join(temp_dir, "dest")
+            call_coconut([temp_file, dest_dir, "--force"])
+            dest_file = os.path.join(dest_dir, "traceback_test.py")
+            with univ_open(dest_file, "r") as opened:
+                assert "compiled from ../traceback_test.coco by" in opened.read(1024)
+            run_dest_file = "import coconut.api, runpy; runpy.run_path(" + repr(dest_file) + ", run_name='__main__')"
+            for expected in ("traceback_test.py\", line ", "return 1 / x", 'compiled from "' + temp_file + '", line 2:', "      1 / x", 'compiled from "' + temp_file + '", line 3:', "      f(0)"):
+                call_python(
+                    ["-c", run_dest_file],
+                    check_errors=False,
+                    expect_retcode=1,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
+            # (and the same for warnings, which the warnings module formats differently below Python 3.6)
+            warning_file = os.path.join(temp_dir, "warning_test.coco")
+            with univ_open(warning_file, "w") as opened:
+                opened.write("import warnings\nwarnings.warn('careful') |> ident\n")
+            call_coconut([warning_file, dest_dir, "--force"])
+            run_warning_file = "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "warning_test.py")) + ", run_name='__main__')"
+            for expected in ("UserWarning: careful", 'compiled from "' + warning_file + '", line 2:', "      warnings.warn('careful') |> ident"):
+                call_python(
+                    ["-c", run_warning_file],
+                    check_errors=False,
+                    assert_output=expected,
+                    assert_output_only_at_end=False,
+                )
+            # (including for exceptions raised in threads, which have their own excepthook on Python 3.8+)
+            if sys.version_info >= (3, 8):
+                run_in_thread = "import coconut.api, runpy, threading; thread = threading.Thread(target=runpy.run_path, args=(" + repr(dest_file) + ",)); thread.start(); thread.join()"
+                for expected in ("Exception in thread", 'compiled from "' + temp_file + '", line 2:', "      1 / x"):
+                    call_python(
+                        ["-c", run_in_thread],
+                        check_errors=False,
+                        assert_output=expected,
+                        assert_output_only_at_end=False,
+                    )
         finally:
             shutil.rmtree(temp_dir)
 
-    # (on Python 2, Coconut's pickle is cPickle, which can't find the substitute __main__ module)
-    if not PY2:
-        def test_pickle_main(self):
-            call(["coconut", "-c", pickle_main_snip], assert_output=True)
-            # (as should code in a file run without writing it)
+    if coverage_ctracer_installed:
+        def test_coverage_plugin(self):
             temp_dir = tempfile.mkdtemp()
             try:
-                temp_file = os.path.join(temp_dir, "pickle_main_test.coco")
-                with univ_open(temp_file, "w") as opened:
-                    opened.write(pickle_main_snip)
-                call(["coconut", temp_file, "--no-write", "--run", "--quiet"], assert_output=True)
+                pkg_dir = os.path.join(temp_dir, "coverage_test_pkg")
+                os.mkdir(pkg_dir)
+                for name, code in (
+                    ("__init__.coco", ""),
+                    ("funcs.coco", coverage_snip),
+                    ("never.coco", "def never() =\n    1\n"),
+                    ("no_line_numbers.coco", "def no_line_numbers() =\n    1\n"),
+                    ("parallel.coco", "def square(x) =\n    x ** 2\n\ndef squares(xs) =\n    process_map(square, xs) |> list\n"),
+                    ("branches.coco", coverage_branches_snip),
+                ):
+                    with univ_open(os.path.join(pkg_dir, name), "w") as opened:
+                        opened.write(code)
+                with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
+                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nparallel = True\nconcurrency = multiprocessing\n")
+                with univ_open(os.path.join(temp_dir, "run_coverage_test.py"), "w") as opened:
+                    opened.write(
+                        "from coverage_test_pkg.funcs import safe_div, fact\n"
+                        + "from coverage_test_pkg.no_line_numbers import no_line_numbers\n"
+                        + "from coverage_test_pkg.parallel import squares\n"
+                        + "if __name__ == '__main__':\n"
+                        + "    assert safe_div(1, 2) == 0.5\n"
+                        + "    assert fact(3) == 6\n"
+                        + "    assert no_line_numbers() == 1\n"
+                        + "    assert squares(range(4)) == [0, 1, 4, 9]\n"
+                    )
+                call_coconut([pkg_dir, "--force"])
+                call_coconut([os.path.join(pkg_dir, "no_line_numbers.coco"), "--force", "--no-line-numbers"])
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_coverage_test.py"], cwd=temp_dir, color=False)
+                run_output = "".join(stdout + stderr)
+                assert retcode == 0, run_output
+                # (files compiled with --no-line-numbers can't be measured in terms of their Coconut source, so they're measured as
+                #  Python, with a warning saying why)
+                assert "with --no-line-numbers" in run_output and "(coconut-no-line-numbers)" in run_output, run_output
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "combine"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
+                # (lines are reported as lines of the Coconut source, the compiled files aren't reported as never having run,
+                #  Coconut source files that never ran are, lines can be excluded with comments as usual, and the lines that
+                #  process_map runs in its worker processes are counted, since it lets them exit on their own once they're done)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "report", "-m"], cwd=temp_dir, color=False)
+                report = "".join(stdout + stderr)
+                assert retcode == 0, report
+                for expected, should_appear in (
+                    ("funcs.coco ", True),
+                    ("   4, 11-15", True),
+                    ("   4, 11-15, ", False),
+                    ("never.coco ", True),
+                    ("funcs.py", False),
+                    ("__coconut__.py", False),
+                    ("no_line_numbers.py ", True),
+                    ("no_line_numbers.coco", False),
+                    ("parallel.coco ", True),
+                ):
+                    assert (expected in report) is should_appear, (expected, report)
+                parallel_rows = [line for line in report.splitlines() if "parallel.coco " in line]
+                assert len(parallel_rows) == 1 and parallel_rows[0].split()[2] == "0", report
+                # (and HTML reports highlight the Coconut source as Coconut)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "html", "-d", "htmlcov"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
+                html_files = [name for name in os.listdir(os.path.join(temp_dir, "htmlcov")) if name.endswith("funcs_coco.html")]
+                assert len(html_files) == 1, html_files
+                with univ_open(os.path.join(temp_dir, "htmlcov", html_files[0]), "r") as opened:
+                    html = opened.read()
+                assert '<span class="key">addpattern</span>' in html, html
+                # (compiled files also aren't reported when the source is given as a package, e.g. by pytest-cov's --cov with a
+                #  src layout, or with source_pkgs)
+                with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
+                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource_pkgs = coverage_test_pkg\n")
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_coverage_test.py"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "report"], cwd=temp_dir, color=False)
+                report = "".join(stdout + stderr)
+                assert retcode == 0, report
+                assert "never.coco " in report and "funcs.py" not in report, report
+                # (branch coverage counts the branches of the Coconut source, so the only partial branch here is the if that
+                #  only ever ran its body, not the code Coconut generates for pattern-matching, tail recursion elimination,
+                #  data types, or destructuring assignments)
+                with univ_open(os.path.join(temp_dir, ".coveragerc"), "w") as opened:
+                    opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nbranch = True\n")
+                with univ_open(os.path.join(temp_dir, "run_branch_coverage_test.py"), "w") as opened:
+                    opened.write(
+                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x\n"
+                        + "assert clamp(20) == 10\n"
+                        + "assert [describe(p) for p in ((0, 0), (1, 0), (1, 1))] == ['origin', 'x-axis', 'other']\n"
+                        + "assert total(3) == 6\n"
+                        + "assert Point(1, 2).y == 2\n"
+                        + "assert get_x({'x': 1}) == 1\n"
+                    )
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_branch_coverage_test.py"], cwd=temp_dir, color=False)
+                assert retcode == 0, "".join(stdout + stderr)
+                stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "report", "-m"], cwd=temp_dir, color=False)
+                report = "".join(stdout + stderr)
+                assert retcode == 0, report
+                branch_rows = [line.split() for line in report.splitlines() if "branches.coco " in line]
+                # (columns: name, statements, missed, branches, partial branches, cover, missing)
+                assert len(branch_rows) == 1 and branch_rows[0][2] == "0" and branch_rows[0][4] == "1" and branch_rows[0][6:] == ["3->5"], report
             finally:
                 shutil.rmtree(temp_dir)
+
+    def test_pickle_main(self):
+        call(["coconut", "-c", pickle_main_snip], assert_output=True)
+        # (as should code in a file run without writing it)
+        temp_dir = tempfile.mkdtemp()
+        try:
+            temp_file = os.path.join(temp_dir, "pickle_main_test.coco")
+            with univ_open(temp_file, "w") as opened:
+                opened.write(pickle_main_snip)
+            call(["coconut", temp_file, "--no-write", "--run", "--quiet"], assert_output=True)
+        finally:
+            shutil.rmtree(temp_dir)
 
     if not PY2:
         def test_target_3_snip(self):
@@ -1523,6 +3231,42 @@ class TestShell(unittest.TestCase):
                 check_errors=False,
                 check_type_errors=False,
             )
+
+        def test_mypy_match_bindings(self):
+            mypy_dir = tempfile.mkdtemp()
+            try:
+                mypy_coco = os.path.join(mypy_dir, "match_bindings_test.coco")
+                with open(mypy_coco, "w") as mypy_file:
+                    mypy_file.write(mypy_match_bindings_snip)
+                snip_lines = mypy_match_bindings_snip.splitlines()
+                expected_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR" in line)
+                redefinition_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR (redefinition)" in line)
+
+                def get_error_lines(target, *extra_mypy_args):
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", mypy_coco, "--force", "--no-cache", "--target", target, "--mypy", "--cache-dir", os.path.join(mypy_dir, ".mypy_cache")]
+                        + list(extra_mypy_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    # (errors in the compiled code that couldn't be mapped back to the source would show up as .py errors)
+                    assert not re.search(r"match_bindings_test\.py:[0-9]+:[0-9:]* error:", output), (target, extra_mypy_args, output)
+                    return set(int(ln) for ln in re.findall(r"match_bindings_test\.coco:([0-9]+): error:", output)), output
+
+                error_lines, output = get_error_lines("sys")
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+                assert re.search(r"Incompatible types in\s+capture pattern", output), output
+
+                error_lines, output = get_error_lines("sys", "--allow-redefinition")
+                assert error_lines == expected_errors - redefinition_errors, (error_lines, expected_errors - redefinition_errors, output)
+
+                # (below Python 3.10, MyPy sees the names that patterns bind as Any)
+                for target in ("universal", "3.5", "3.8"):
+                    error_lines, output = get_error_lines(target, "--allow-redefinition")
+                    assert not error_lines, (target, error_lines, output)
+            finally:
+                shutil.rmtree(mypy_dir)
 
         def test_mypy_source_lines(self):
             mypy_dir = tempfile.mkdtemp()
@@ -1555,7 +3299,7 @@ class TestShell(unittest.TestCase):
                     if pyright:
                         type_checking_args = ["--pyright"]
                         # (Pyright reports other issues with the compiled pattern-matching code, so only look at ours)
-                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error: [^\n]*match_must"
+                        error_regex = r"exhaustiveness_test\.coco:([0-9]+): error: not every (?:union variant|possible value) is handled"
                     else:
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         type_checking_args = ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")]
@@ -1579,6 +3323,50 @@ class TestShell(unittest.TestCase):
                 assert pure_error_lines == expected_pure_errors, (pure_error_lines, expected_pure_errors, pure_output)
                 pyright_error_lines, pyright_output = get_error_lines(pyright=True)
                 assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+                # the errors say what's unhandled, rather than talking about the checks Coconut generates
+                for checker_output in (output, pure_output, pyright_output):
+                    assert "(unhandled: " in checker_output and "match_must" not in checker_output and "Unhandled" not in checker_output, checker_output
+            finally:
+                shutil.rmtree(exhaustiveness_dir)
+
+        def test_case_def_exhaustiveness(self):
+            exhaustiveness_dir = tempfile.mkdtemp()
+            try:
+                exhaustiveness_coco = os.path.join(exhaustiveness_dir, "case_def_exhaustiveness_test.coco")
+
+                def check_errors(snip, target, *extra_args, **kwargs):
+                    pyright = kwargs.pop("pyright", False)
+                    with open(exhaustiveness_coco, "w") as exhaustiveness_file:
+                        exhaustiveness_file.write(snip)
+                    if pyright:
+                        type_checking_args = ["--pyright"]
+                        # (Pyright reports other issues with the compiled pattern-matching code, so only look at ours)
+                        error_regex = r"case_def_exhaustiveness_test\.coco:([0-9]+): error: not every (?:union variant|possible value) is handled"
+                    else:
+                        # (MyPy's cache can report stale errors for files of the same name in other directories)
+                        type_checking_args = ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")]
+                        error_regex = r"case_def_exhaustiveness_test\.coco:([0-9]+): error:"
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", exhaustiveness_coco, "--force", "--no-cache", "--target", target] + list(extra_args) + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(error_regex, output))
+                    # lines marked "# ERR" should get exhaustiveness errors, and lines marked "# PURE" only under --pure
+                    snip_lines = snip.splitlines()
+                    expected_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR" in line or "--pure" in extra_args and "# PURE" in line)
+                    assert error_lines == expected_errors, (target, extra_args, pyright, error_lines, expected_errors, output)
+                    # the errors say what's unhandled, rather than talking about the checks Coconut generates
+                    assert "(unhandled: " in output and "match_must" not in output and "Unhandled" not in output, output
+
+                # (keyword-only parameters in type signatures need Python 3)
+                for target in ("sys", "3.8", "3.5", "universal"):
+                    snip = case_def_exhaustiveness_snip if target == "universal" else case_def_exhaustiveness_snip + case_def_exhaustiveness_py3_snip
+                    check_errors(snip, target)
+                    check_errors(snip, target, pyright=True)
+                full_snip = case_def_exhaustiveness_snip + case_def_exhaustiveness_py3_snip
+                check_errors(full_snip, "sys", "--pure")
+                check_errors(full_snip, "sys", "--pure", pyright=True)
             finally:
                 shutil.rmtree(exhaustiveness_dir)
 
@@ -1611,13 +3399,16 @@ class TestShell(unittest.TestCase):
                     assert mypy_error_lines == expected_mypy_errors, (target_args, mypy_error_lines, expected_mypy_errors, mypy_output)
                     assert not re.search(r"addpattern_test\.py:[0-9]+: error:", mypy_output), (target_args, mypy_output)
 
-                # (Pyright reports other issues with the compiled pattern-matching code, so only look at the relevant errors)
-                pyright_output = get_output("--target", "sys", "--pyright")
-                pyright_redef_lines = set(int(ln) for ln in re.findall(
-                    r"addpattern_test\.coco:([0-9]+): error: (?:[^\n]*obscured by a declaration of the same name|Cannot assign to attribute)",
-                    pyright_output,
-                ))
-                assert not pyright_redef_lines, (pyright_redef_lines, pyright_output)
+                # (Pyright reports other issues with the compiled pattern-matching code, so only look at the relevant errors;
+                #  on the universal target, the type comments split typed function definitions over multiple lines)
+                for target_args in ([], ["--target", "sys"]):
+                    pyright_output = get_output(*(target_args + ["--pyright"]))
+                    pyright_redef_lines = set(int(ln) for ln in re.findall(
+                        r"addpattern_test\.coco:([0-9]+): error: (?:[^\n]*obscured by a declaration of the same name|Cannot assign to attribute)",
+                        pyright_output,
+                    ))
+                    assert not pyright_redef_lines, (target_args, pyright_redef_lines, pyright_output)
+                # (the universal target can't annotate the parameters of pattern-matching functions, so only check types on sys)
                 pyright_type_error_lines = set(int(ln) for ln in re.findall(
                     r"addpattern_test\.coco:([0-9]+): error: Type \"int\" is not assignable to declared type \"str\"",
                     pyright_output,
@@ -1626,6 +3417,33 @@ class TestShell(unittest.TestCase):
             finally:
                 shutil.rmtree(addpattern_dir)
 
+        def test_match_def_signatures(self):
+            signature_dir = tempfile.mkdtemp()
+            try:
+                signature_coco = os.path.join(signature_dir, "signature_test.coco")
+                with open(signature_coco, "w") as signature_file:
+                    signature_file.write(match_signature_snip)
+
+                def get_error_lines(*extra_args):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", signature_coco, "--force", "--no-cache", "--target", "sys"] + list(extra_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    assert not re.search(r"signature_test\.py:[0-9]+:[0-9:]* (?:error|warning):", output), (extra_args, output)
+                    return set(int(ln) for ln in re.findall(r"signature_test\.coco:([0-9]+): error:", output)), output
+
+                # Pyright sees the signatures that pattern-matching functions' patterns give them, so lines marked "# ERR"
+                #  should get errors (and only those lines, since the redefinitions that show it the signatures are allowed)
+                expected_errors = set(i + 1 for i, line in enumerate(match_signature_snip.splitlines()) if "# ERR" in line)
+                pyright_error_lines, pyright_output = get_error_lines("--pyright")
+                assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+                # (MyPy doesn't allow the redefinitions, so it doesn't see the signatures)
+                mypy_error_lines, mypy_output = get_error_lines("--mypy", "--cache-dir", os.path.join(signature_dir, ".mypy_cache"))
+                assert not mypy_error_lines, (mypy_error_lines, mypy_output)
+            finally:
+                shutil.rmtree(signature_dir)
+
         def test_generated_code_type_checks(self):
             generated_code_dir = tempfile.mkdtemp()
             try:
@@ -1633,16 +3451,27 @@ class TestShell(unittest.TestCase):
                 with open(generated_code_coco, "w") as generated_code_file:
                     generated_code_file.write(generated_code_snip)
 
-                def get_error_lines(*extra_args):
+                # (Pyright only reports unneeded ignore comments if configured to, so it's configured to here, with
+                #  a Coconut home of its own; Coconut's generated code has such comments of its own, which aren't
+                #  always needed, but only the one in the Coconut code below should be reported)
+                pyright_home = os.path.join(generated_code_dir, "home")
+                os.mkdir(pyright_home)
+                with open(os.path.join(pyright_home, os.path.basename(pyright_config_file)), "w") as pyright_config:
+                    json.dump(dict(extra_pyright_args, reportUnnecessaryTypeIgnoreComment="warning"), pyright_config)
+                pyright_env = dict(os.environ)
+                pyright_env[home_env_var] = pyright_home
+
+                def get_error_lines(*extra_args, **kwargs):
                     stdout, stderr, retcode = call_output(
                         ["coconut", generated_code_coco, "--force", "--no-cache"] + list(extra_args),
                         color=False,
+                        **kwargs
                     )
                     output = "".join(stdout + stderr)
-                    # (errors in the compiled code that couldn't be mapped back to the source would show up as .py errors)
+                    # (errors in the compiled code that couldn't be mapped back to the source, including in the header,
+                    #  would show up as .py errors)
                     assert not re.search(r"generated_code_test\.py:[0-9]+:[0-9:]* (?:error|warning):", output), (extra_args, output)
-                    # (Pyright only reports unneeded ignore comments if configured to, so those don't count)
-                    return set(int(ln) for ln in re.findall(r"generated_code_test\.coco:([0-9]+): (?:error|warning): (?!Unnecessary \"# pyright: ignore\")", output)), output
+                    return set(int(ln) for ln in re.findall(r"generated_code_test\.coco:([0-9]+): (?:error|warning):", output)), output
 
                 # lines marked "# ERR" should get errors (including the type: ignore that isn't needed, which
                 #  should only be reported once, even though it ends up on every line its source line compiles to)
@@ -1659,12 +3488,73 @@ class TestShell(unittest.TestCase):
                     assert mypy_error_lines == expected_errors, (target_args, mypy_error_lines, expected_errors, mypy_output)
                     assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == 1, (target_args, mypy_output)
 
-                # (Pyright only reports unneeded type: ignore comments if configured to, so the last line may or may not have an error)
-                last_line = {len(generated_code_snip.splitlines())}
-                pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright")
-                assert pyright_error_lines - last_line == expected_errors - last_line, (pyright_error_lines, expected_errors, pyright_output)
+                # (code with nothing to complain about should pass MyPy's --strict, which complains about unneeded
+                #  type: ignore comments and generic types without type arguments, including in Coconut's stubs)
+                clean_coco = os.path.join(generated_code_dir, "clean_code_test.coco")
+                with open(clean_coco, "w") as clean_file:
+                    clean_file.write("x: int = 1\nprint(x)\n")
+                for target_args in ([], ["--target", "sys"]):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", clean_coco, "--force", "--no-cache"] + target_args + [
+                            "--mypy", "--strict",
+                            "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache"),
+                        ],
+                        color=False,
+                    )
+                    clean_output = "".join(stdout + stderr)
+                    assert retcode == 0 and "error:" not in clean_output, (target_args, clean_output)
+
+                pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright", env=pyright_env)
+                assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+                assert len(re.findall(r'Unnecessary "# type: ignore" comment', pyright_output)) == 1, pyright_output
+                assert "Unnecessary \"# pyright: ignore\"" not in pyright_output, pyright_output
             finally:
                 shutil.rmtree(generated_code_dir)
+
+        def test_generated_names_always_bound(self):
+            generated_names_dir = tempfile.mkdtemp()
+            try:
+                generated_names_coco = os.path.join(generated_names_dir, "generated_names_test.coco")
+                with open(generated_names_coco, "w") as generated_names_file:
+                    generated_names_file.write(generated_names_snip)
+                # (with a Coconut home of its own, with a Pyright configuration that reports possibly unbound names)
+                pyright_home = os.path.join(generated_names_dir, "home")
+                os.mkdir(pyright_home)
+                with open(os.path.join(pyright_home, os.path.basename(pyright_config_file)), "w") as pyright_config:
+                    json.dump(dict(extra_pyright_args, reportPossiblyUnboundVariable="error"), pyright_config)
+                pyright_env = dict(os.environ)
+                pyright_env[home_env_var] = pyright_home
+                stdout, stderr, retcode = call_output(
+                    ["coconut", generated_names_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                    env=pyright_env,
+                )
+                output = "".join(stdout + stderr)
+                assert retcode == 0 and "possibly unbound" not in output and "error:" not in output, output
+            finally:
+                shutil.rmtree(generated_names_dir)
+
+        def test_builtins_typing_test_type_checks(self):
+            # every type: ignore in builtins_typing_test.coco marks an error that the stubs should give, so MyPy should
+            #  need every one of them, and neither type checker should give any other errors (Pyright isn't asked about
+            #  unneeded ones, since it doesn't check the arguments of NamedTuples' _replace)
+            typing_dir = tempfile.mkdtemp()
+            try:
+                typing_coco = os.path.join(typing_dir, "builtins_typing_test.coco")
+                shutil.copy(os.path.join(src, "cocotest", "target_sys", "builtins_typing_test.coco"), typing_coco)
+                for type_checking_args in (
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    ["--mypy", "--warn-unused-ignores", "--cache-dir", os.path.join(typing_dir, ".mypy_cache")],
+                    ["--pyright"],
+                ):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", typing_coco, "--force", "--no-cache", "--target", "sys"] + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    assert retcode == 0 and "error:" not in output, (type_checking_args, output)
+            finally:
+                shutil.rmtree(typing_dir)
 
         def test_pyright(self):
             pyright_dir = tempfile.mkdtemp()
@@ -1682,6 +3572,359 @@ class TestShell(unittest.TestCase):
                 )
             finally:
                 shutil.rmtree(pyright_dir)
+
+        def test_type_checker_messages(self):
+            messages_dir = tempfile.mkdtemp()
+            try:
+                messages_coco = os.path.join(messages_dir, "messages_test.coco")
+                with open(messages_coco, "w") as messages_file:
+                    messages_file.write(type_checker_messages_snip)
+                for type_checking_args in (
+                    ["--pyright"],
+                    # (MyPy's cache can report stale errors for files of the same name in other directories)
+                    ["--mypy", "--cache-dir", os.path.join(messages_dir, ".mypy_cache")],
+                ):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", messages_coco, "--force", "--no-cache", "--target", "sys"] + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    # type checkers' errors talk about the Coconut code, not what it compiles to
+                    #  (and MyPy shows the Coconut source line, not the compiled line)
+                    for expected in (
+                        "messages_test.coco:7: error: not every union variant is handled (unhandled: Square)",
+                        "(. + int)",
+                        "(a: int, b: str)",
+                        "partial[int]",
+                        "    a: int = (.+1)",
+                    ):
+                        assert expected in output, (type_checking_args, expected, output)
+                    assert "_coconut" not in output, (type_checking_args, output)
+            finally:
+                shutil.rmtree(messages_dir)
+
+        def test_pyright_match_funcs(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "match_funcs_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_match_funcs_snip)
+
+                def get_error_lines(*extra_args):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", pyright_coco, "--force", "--no-cache", "--pyright"] + list(extra_args),
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    return set(int(ln) for ln in re.findall(r"match_funcs_test\.coco:([0-9]+): error:", output)), output
+
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_match_funcs_snip.splitlines()) if "# ERR" in line)
+                error_lines, output = get_error_lines("--target", "sys")
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+                # (the universal target can't annotate the parameters, so Pyright can't tell what the functions
+                #  return there, but the patterns in the method still shouldn't get errors)
+                univ_error_lines, univ_output = get_error_lines()
+                assert univ_error_lines <= expected_errors, (univ_error_lines, expected_errors, univ_output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_match_comps(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "match_comps_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_match_comps_snip)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                # pattern-matching comprehensions get the types of the names their patterns bind from what they
+                #  iterate over, and the rest of a sequence that a pattern captures is a list of its items
+                error_lines = set(int(ln) for ln in re.findall(r"match_comps_test\.coco:([0-9]+): error:", output))
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_match_comps_snip.splitlines()) if "# ERR" in line)
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_match_cases(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "match_cases_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_match_cases_snip)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                # the names that each case of a match (or case def) binds get the types of what its pattern matches, and
+                #  each case gets checked as matching what the match does, whatever the cases before it matched (Pyright
+                #  used to check the cases after (a, b) as if what they matched had at most two items)
+                error_lines = set(int(ln) for ln in re.findall(r"match_cases_test\.coco:([0-9]+): error:", output))
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_match_cases_snip.splitlines()) if "# ERR" in line)
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_sections(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "sections_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_sections_snip)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", pyright_coco, "--force", "--no-cache", "--target", "sys", "--pyright"],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                # attribute and method sections (and statement lambdas passed to calls) get the types of their attributes
+                #  and methods (and parameters) from where they're used, and lambdas (and sections) in partials don't get
+                #  errors from the function's unsolved type variables
+                error_lines = set(int(ln) for ln in re.findall(r"sections_test\.coco:([0-9]+): error:", output))
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_sections_snip.splitlines()) if "# ERR" in line)
+                assert error_lines == expected_errors, (error_lines, expected_errors, output)
+                # an error in a statement lambda's body is only shown once (type checkers see the lambda, not the def)
+                error_msgs = re.findall(r"sections_test\.coco:[0-9]+: error:.*", output)
+                assert len(error_msgs) == len(set(error_msgs)), output
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_pyright_dict_literals(self):
+            pyright_dir = tempfile.mkdtemp()
+            try:
+                pyright_coco = os.path.join(pyright_dir, "dict_literals_test.coco")
+                with open(pyright_coco, "w") as pyright_file:
+                    pyright_file.write(pyright_dict_literals_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(pyright_dict_literals_snip.splitlines()) if "# ERR" in line)
+                # (dict displays compile to calls below 3.9, which Pyright would otherwise type with the literal types
+                #  of their keys and values, e.g. {"a": 1} as dict[Literal['a'], Literal[1]])
+                for target_args in ([], ["--target", "3.8"], ["--target", "sys"]):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", pyright_coco, "--force", "--no-cache", "--pyright"] + target_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(r"dict_literals_test\.coco:([0-9]+): error:", output))
+                    assert error_lines == expected_errors, (target_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(pyright_dir)
+
+        def test_class_kwargs_type_checks(self):
+            class_kwargs_dir = tempfile.mkdtemp()
+            try:
+                class_kwargs_coco = os.path.join(class_kwargs_dir, "class_kwargs_test.coco")
+                with open(class_kwargs_coco, "w") as class_kwargs_file:
+                    class_kwargs_file.write(class_kwargs_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(class_kwargs_snip.splitlines()) if "# ERR" in line)
+                # (on the universal target, keyword arguments go to the class's first base class, which type checkers
+                #  should see as just that base class: in a conditional for Pyright and an Annotated for MyPy)
+                for target_args in ([], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(class_kwargs_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", class_kwargs_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"class_kwargs_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"class_kwargs_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(class_kwargs_dir)
+
+        def test_generic_data_type_checks(self):
+            generic_data_dir = tempfile.mkdtemp()
+            try:
+                generic_data_coco = os.path.join(generic_data_dir, "generic_data_test.coco")
+                with open(generic_data_coco, "w") as generic_data_file:
+                    generic_data_file.write(generic_data_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(generic_data_snip.splitlines()) if "# ERR" in line)
+                expected_mypy_errors = expected_errors | set(i + 1 for i, line in enumerate(generic_data_snip.splitlines()) if "# MYPY" in line)
+                # (type checkers have to be shown the fields of a generic data type differently on different targets:
+                #  type parameters are native from 3.12, and for MyPy, there are no variable annotations to write a generic
+                #  NamedTuple with below 3.6, and below 3, no annotations at all, so type comments are used instead)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(generic_data_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", generic_data_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"generic_data_test\.coco:([0-9]+): error:", output))
+                        expected_error_lines = expected_mypy_errors if "--mypy" in checker_args else expected_errors
+                        assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
+                        assert not re.search(r"generic_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(generic_data_dir)
+
+        def test_type_alias_type_checks(self):
+            type_alias_dir = tempfile.mkdtemp()
+            try:
+                type_alias_coco = os.path.join(type_alias_dir, "type_alias_test.coco")
+                with open(type_alias_coco, "w") as type_alias_file:
+                    type_alias_file.write(type_alias_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(type_alias_snip.splitlines()) if "# ERR" in line)
+                # (type checkers are shown type aliases differently on different targets: they're type statements from 3.12
+                #  and are annotated with TypeAlias from 3.6, but where they can't be annotated, which is below 3.6 (including
+                #  the universal target, which is the default) and for names declared global, they're TypeAliasTypes)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.8"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(type_alias_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", type_alias_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"type_alias_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"type_alias_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(type_alias_dir)
+
+        def test_starred_data_type_checks(self):
+            starred_data_dir = tempfile.mkdtemp()
+            try:
+                starred_data_coco = os.path.join(starred_data_dir, "starred_data_test.coco")
+                with open(starred_data_coco, "w") as starred_data_file:
+                    starred_data_file.write(starred_data_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(starred_data_snip.splitlines()) if "# ERR" in line)
+                expected_mypy_errors = expected_errors | set(i + 1 for i, line in enumerate(starred_data_snip.splitlines()) if "# MYPY" in line)
+                # (a data type with a starred field is the tuple of its other fields followed by the starred field's elements,
+                #  and has to be that for type checkers too, e.g. for len, indexing, iteration, and passing it as a tuple)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(starred_data_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", starred_data_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"starred_data_test\.coco:([0-9]+): error:", output))
+                        expected_error_lines = expected_mypy_errors if "--mypy" in checker_args else expected_errors
+                        assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
+                        assert not re.search(r"starred_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(starred_data_dir)
+
+        def test_method_type_params_type_check(self):
+            method_typevar_dir = tempfile.mkdtemp()
+            try:
+                method_typevar_coco = os.path.join(method_typevar_dir, "method_typevar_test.coco")
+                with open(method_typevar_coco, "w") as method_typevar_file:
+                    method_typevar_file.write(method_typevar_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(method_typevar_snip.splitlines()) if "# ERR" in line)
+                # (the bodies of methods can use their type parameters, and those of classes in other classes' bodies, on every target)
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(method_typevar_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", method_typevar_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"method_typevar_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+                        assert not re.search(r"method_typevar_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
+            finally:
+                shutil.rmtree(method_typevar_dir)
+
+        def test_case_def_methods_type_check(self):
+            case_def_methods_dir = tempfile.mkdtemp()
+            try:
+                case_def_methods_coco = os.path.join(case_def_methods_dir, "case_def_methods_test.coco")
+                with open(case_def_methods_coco, "w") as case_def_methods_file:
+                    case_def_methods_file.write(case_def_methods_snip)
+
+                def marked_lines(marker):
+                    return set(i + 1 for i, line in enumerate(case_def_methods_snip.splitlines()) if line.endswith("# " + marker))
+                expected_errors = marked_lines("ERR")
+                expected_mypy_errors = expected_errors | marked_lines("MYPY")
+                expected_pyright_errors = expected_errors | marked_lines("PYRIGHT")
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_methods_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", case_def_methods_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        # (including Pyright's warnings, such as that __new__ and class methods should take a cls parameter)
+                        assert not re.search(r"case_def_methods_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
+                        assert not re.search(r"case_def_methods_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
+                        error_lines = set(int(ln) for ln in re.findall(r"case_def_methods_test\.coco:([0-9]+): error:", output))
+                        if "--mypy" in checker_args:
+                            assert error_lines == expected_mypy_errors, (target_args, checker_args, error_lines, expected_mypy_errors, output)
+                        elif target_args == ["--target", "sys"]:
+                            assert error_lines == expected_pyright_errors, (target_args, checker_args, error_lines, expected_pyright_errors, output)
+                        else:
+                            # (what Pyright infers pattern-matching functions to return depends on the target, since the universal target
+                            #  can't annotate their parameters, and what it infers a pattern-matching __new__ to construct varies too)
+                            assert expected_errors <= error_lines <= expected_pyright_errors | expected_mypy_errors, (target_args, checker_args, error_lines, expected_pyright_errors, output)
+            finally:
+                shutil.rmtree(case_def_methods_dir)
+
+        def test_case_def_keywords_type_check(self):
+            case_def_keywords_dir = tempfile.mkdtemp()
+            try:
+                case_def_keywords_coco = os.path.join(case_def_keywords_dir, "case_def_keywords_test.coco")
+                with open(case_def_keywords_coco, "w") as case_def_keywords_file:
+                    case_def_keywords_file.write(case_def_keywords_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(case_def_keywords_snip.splitlines()) if line.endswith("# ERR"))
+                # (async comprehensions need 3.6)
+                for target_args in (["--target", "3.6"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_keywords_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", case_def_keywords_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert not re.search(r"case_def_keywords_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
+                        assert not re.search(r"case_def_keywords_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
+                        error_lines = set(int(ln) for ln in re.findall(r"case_def_keywords_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(case_def_keywords_dir)
+
+        def test_data_ops_type_check(self):
+            data_ops_dir = tempfile.mkdtemp()
+            try:
+                data_ops_coco = os.path.join(data_ops_dir, "data_ops_test.coco")
+                with open(data_ops_coco, "w") as data_ops_file:
+                    data_ops_file.write(data_ops_snip)
+
+                def marked_lines(marker):
+                    return set(i + 1 for i, line in enumerate(data_ops_snip.splitlines()) if line.endswith("# " + marker))
+                expected_errors = marked_lines("ERR")
+                # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, which Pyright
+                #  accepts, but MyPy checks an override against every base class, including tuple, so it still reports the
+                #  typed ones that take or return something else than tuple's do)
+                expected_mypy_errors = expected_errors | marked_lines("MYPY")
+                for target_args in ([], ["--target", "3.5"], ["--target", "3.9"], ["--target", "sys"]):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(data_ops_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", data_ops_coco, "--force", "--no-cache"] + target_args + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        assert not re.search(r"data_ops_test\.coco:[0-9]+: warning:", output), (target_args, checker_args, output)
+                        assert not re.search(r"data_ops_test\.py:[0-9]+: (?:error|warning):", output), (target_args, checker_args, output)
+                        error_lines = set(int(ln) for ln in re.findall(r"data_ops_test\.coco:([0-9]+): error:", output))
+                        expected_error_lines = expected_mypy_errors if "--mypy" in checker_args else expected_errors
+                        assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
+            finally:
+                shutil.rmtree(data_ops_dir)
+
+    def test_populating_cache_warning_once(self):
+        cache_dir = tempfile.mkdtemp()
+        try:
+            for name in ("first", "second", "third"):
+                with open(os.path.join(cache_dir, name + ".coco"), "w") as coco_file:
+                    coco_file.write("x = 1 |> (.+1)\n")
+            stdout, stderr, retcode = call_output(["coconut", cache_dir, "--force", "--jobs", "0"], color=False)
+            output = "".join(stdout + stderr)
+            assert retcode == 0, output
+            # (compiling a directory with an empty cache shows the warning once, rather than once per file, or
+            #  not at all where incremental parsing, which the cache is for, isn't supported, as on Python 3.7)
+            from coconut._pyparsing import SUPPORTS_INCREMENTAL
+            assert output.count("Populating initial parsing cache") == (1 if SUPPORTS_INCREMENTAL else 0), output
+        finally:
+            shutil.rmtree(cache_dir)
 
     def test_silence_warnings(self):
         warn_dir = tempfile.mkdtemp()
@@ -1710,6 +3953,37 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(warn_dir)
 
+    def test_cached_parse_errors(self):
+        err_dir = tempfile.mkdtemp()
+        try:
+            err_coco = os.path.join(err_dir, "cached_parse_errors_test.coco")
+            with open(err_coco, "w") as err_file:
+                err_file.write('x = {\n    "a": 1\n    "b": 2,\n}\n')
+            # recompiling using the parsing cache should give the same parse error (rather than, e.g., a bare "parsing failed")
+            errors = []
+            for _ in range(3):
+                stdout, stderr, retcode = call_output(["coconut", err_coco, "--no-write"], color=False)
+                assert retcode == 1, (stdout, stderr)
+                output = "".join(stdout + stderr)
+                assert "expected ',' between the items of a dict (line 2" in output, output
+                errors.append(output[output.index("CoconutParseError:"):])
+            assert errors[0] == errors[1] == errors[2], errors
+        finally:
+            shutil.rmtree(err_dir)
+
+    def test_no_site_packages(self):
+        # compiled code should only need a Python, not any of Coconut's dependencies (other than for the
+        #  features that are documented as needing a backport), so run some with site-packages left out
+        no_site_dir = tempfile.mkdtemp()
+        try:
+            call_coconut([no_site_packages_coco, no_site_dir, "--strict", "--force"])
+            # (a copy of os.environ is a native dict, which is what Python 2's subprocess needs)
+            env = os.environ.copy()
+            env.pop("PYTHONPATH", None)
+            call([sys.executable, "-S", os.path.join(no_site_dir, "no_site_packages.py")], assert_output=True, env=env)
+        finally:
+            shutil.rmtree(no_site_dir)
+
     if sys.version_info >= (3, 5):
         def test_zipapp(self):
             zipapp_dir = tempfile.mkdtemp()
@@ -1733,8 +4007,121 @@ class TestShell(unittest.TestCase):
     def test_pipe(self):
         call('echo ' + escape(coconut_snip) + "| coconut -s", shell=True, assert_output=True)
 
+    def test_prompt_style(self):
+        # editors' interpreter integrations (like sublime-coconut's) read the prompt's style before its first input,
+        #  so it has to be the style input will use even though prompt_toolkit is only loaded then
+        from coconut.command.util import Prompt
+        unloaded_prompt = Prompt()
+        loaded_prompt = Prompt()
+        loaded_prompt.load()
+        assert unloaded_prompt.style == loaded_prompt.style
+        unloaded_prompt.set_style("none")
+        assert unloaded_prompt.style is None
+
     def test_code_interact(self):
         call(["coconut", "-s", "-c", coconut_snip, "--interact"], assert_output=True, assert_output_only_at_end=False)
+
+    # (on Python 2, the interpreter is set up before its prompt comes up)
+    if not WINDOWS and not PY2:
+        def test_interpreter_input_before_setup(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # the prompt comes up while the compiler is still being imported (in the background),
+                #  and what's typed before it has been runs once it has been
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendline("def sq(x) = x**2")
+                p.sendline("process_map(sq, range(4)) |> list |> print")
+                p.sendline("data Point(x, y)")
+                p.sendline('import pickle; print("pickled:", pickle.loads(pickle.dumps((Point(1, 2), sq, fmap))) == (Point(1, 2), sq, fmap))')
+                go()
+                pexpect(p, r"\[0, 1, 4, 9\]")
+                pexpect(p, "pickled: True")
+                p.sendline("exit()")
+                assert interpreter_exit_status(p) == 0
+            finally:
+                shutil.rmtree(temp_dir)
+
+        def test_interpreter_eof_before_setup(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # exiting doesn't wait for the interpreter to finish setting up (which here it never would)
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendeof()
+                assert interpreter_exit_status(p) == 0
+                assert "Traceback" not in p.before, p.before
+            finally:
+                shutil.rmtree(temp_dir)
+
+        def test_interpreter_interrupt_before_setup(self):
+            import signal
+            import time
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # a KeyboardInterrupt while input waits for the interpreter to finish setting up drops that input and
+                #  leaves it setting up, and the next input waits for it again (which on Python 3.9 to 3.12 it didn't
+                #  when it joined the thread setting it up, which those mark as finished when a join is interrupted)
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendline("print(6 * 7)")
+                time.sleep(1)
+                p.kill(signal.SIGINT)
+                pexpect(p, "KeyboardInterrupt")
+                pexpect(p, ">>>")
+                p.sendline("print(42 * 101)")
+                time.sleep(1)
+                go()
+                pexpect(p, "4242")
+                p.sendline("exit()")
+                assert interpreter_exit_status(p) == 0
+                assert "Traceback" not in p.before, p.before
+            finally:
+                shutil.rmtree(temp_dir)
+
+        def test_interpreter_input_before_start(self):
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # what's typed into the terminal before the interpreter starts is input at its prompt, not piped input
+                p, go = spawn_interpreter(temp_dir, hold_module="coconut.command.command")
+                p.sendline("print(42 * 101)")
+                go()
+                pexpect(p, ">>>")
+                pexpect(p, "4242")
+                p.sendline("exit()")
+                assert interpreter_exit_status(p) == 0
+            finally:
+                shutil.rmtree(temp_dir)
+
+        def test_interpreter_setup_errors(self):
+            from coconut.command.util import Prompt
+            prompt = Prompt()
+            uses_prompt_toolkit = prompt.load() and prompt.style is not None
+            temp_dir = tempfile.mkdtemp()
+            try:
+                # an error setting up the compiler is reported, and exits, once there's input
+                p, go = spawn_interpreter(temp_dir, fail_module="coconut.compiler.compiler")
+                pexpect(p, ">>>")
+                p.sendline("print(42 * 101)")
+                pexpect(p, "RuntimeError: importing coconut.compiler.compiler failed for this test")
+                pexpect(p, "Coconut exiting with error: RuntimeError")
+                assert interpreter_exit_status(p) == 1
+                # an error running the header is reported as when the prompt runs into it, completing the first input
+                #  (going on without prompt_toolkit), or else as when the first input runs into it
+                p, go = spawn_interpreter(temp_dir, fail_module="coconut.__coconut__")
+                pexpect(p, ">>>")
+                p.sendline("print(42 * 101)")
+                pexpect(p, "RuntimeError: importing coconut.__coconut__ failed for this test")
+                if uses_prompt_toolkit:
+                    pexpect(p, "switching to --style none")
+                    pexpect(p, "4242")
+                    p.sendline("exit()")
+                    assert interpreter_exit_status(p) == 0
+                else:
+                    pexpect(p, "Coconut exiting with error: RuntimeError")
+                    assert interpreter_exit_status(p) == 1
+            finally:
+                shutil.rmtree(temp_dir)
 
     if not PY2 and int(pytest.__version__.split(".")[0]) >= 7:
         def test_pytest_plugin(self):
@@ -1900,29 +4287,56 @@ class TestShell(unittest.TestCase):
                 from interactive_tutorial import make_interactive_tutorial, is_example, pyodide_packages
             finally:
                 sys.path.pop(0)
-            page = make_interactive_tutorial(tutorial_text, ["pyparsing==2.4.7", "coconut"])
+            page = make_interactive_tutorial(tutorial_text, ["coconut"])
             num_examples = len([block for block in re.findall(r"```coconut\n(.*?)```", tutorial_text, re.DOTALL) if is_example(block)])
             assert page.count('<div class="example">') == num_examples, (page.count('<div class="example">'), num_examples)
+            # it uses cPyparsing where it can, and pure-Python pyparsing 2 otherwise
+            assert "cPyparsing>=" in page and "pyparsing>=2" in page, page[-5000:]
             # Pyodide's setuptools depends on Pyodide's pyparsing, which is pyparsing 3
             assert "setuptools" not in pyodide_packages, pyodide_packages
 
     def test_ai_docs(self):
-        # (the guide mentions exception names, so don't check for errors in its text)
-        call(["coconut", "--ai-docs"], assert_output="Common pitfalls", assert_output_only_at_end=False, check_errors=False)
-        # all the code examples in the AI guide should actually work
+        # the guide says which Python is the newest whose syntax Coconut supports, which is filled in from supported_py3_vers
         with univ_open(ai_docs_file, "r") as ai_docs:
-            guide = ai_docs.read()
-        code_blocks = re.findall(r"```coconut\n(.*?)```", guide, re.DOTALL)
-        assert code_blocks, guide
+            raw_guide = ai_docs.read()
+        assert ai_docs_newest_python_marker in raw_guide, raw_guide[:1000]
+        assert not re.search(r"Python 3\.\d+ code is valid Coconut", raw_guide), raw_guide[:1000]
+        guide = get_ai_docs()
+        assert ai_docs_newest_python_marker not in guide, guide[:1000]
+        newest_python_claim = "All valid Python {}.{} code is valid Coconut".format(*newest_python)
+        assert newest_python_claim in guide, guide[:1000]
+        # every Coconut built-in and special method should at least be mentioned in the guide (other than Python's own
+        #  built-ins that Coconut backports, the py_ versions of built-ins, which the guide describes
+        #  together, and names that are for compiled code's own use)
+        unmentioned = [
+            name for name in coconut_specific_builtins + coconut_exceptions + magic_methods
+            if name not in ("breakpoint", "help")
+            and not name.startswith("py_")
+            and (name.startswith("__") or not name.startswith("_"))
+            and not re.search(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", guide)
+        ]
+        assert not unmentioned, "the AI guide (coconut/command/resources/llms.txt) doesn't mention these built-ins: " + repr(unmentioned)
+        assert "`py_map`" in guide, guide[:1000]
+        # (the guide mentions exception names, so don't check for errors in its text)
+        for expected in (newest_python_claim, "Common pitfalls"):
+            call(["coconut", "--ai-docs"], assert_output=expected, assert_output_only_at_end=False, check_errors=False)
+        # all the code examples in the AI guide should actually work
+        #  (other than, on older Pythons, those in blocks that start with a comment saying they require a newer one)
+        all_code_blocks = re.findall(r"```coconut\n(.*?)```", guide, re.DOTALL)
+        assert all_code_blocks, guide
+        code_blocks = []
+        for block in all_code_blocks:
+            requires = re.match(r"# requires Python (\d+)\.(\d+)\+\n", block)
+            if requires is None or sys.version_info >= (int(requires.group(1)), int(requires.group(2))):
+                code_blocks.append(block)
+        assert len(code_blocks) >= len(all_code_blocks) - 1, (len(code_blocks), len(all_code_blocks))
         guide_dir = tempfile.mkdtemp()
         try:
             guide_coco = os.path.join(guide_dir, "ai_guide_examples.coco")
             with univ_open(guide_coco, "w") as guide_file:
                 guide_file.write("\n".join(code_blocks) + '\nprint("<success>")\n')
-            # (run it separately, rather than with --run, since on Python 2, process_map can't
-            #  pickle functions defined in code that Coconut runs itself)
-            call_coconut([guide_coco, "--target", "sys", "--force"], check_errors=False)
-            call_python([os.path.join(guide_dir, "ai_guide_examples.py")], assert_output=True, check_errors=False)
+            # (the examples redefine some functions, so the compiler's warnings about that come after the output)
+            call_coconut([guide_coco, "--target", "sys", "--force", "--run"], assert_output=True, assert_output_only_at_end=False, check_errors=False)
             # compiled files should point back to their source and the guide
             with univ_open(os.path.join(guide_dir, "ai_guide_examples.py"), "r") as compiled_file:
                 compiled_header = compiled_file.read(1024)
@@ -1930,6 +4344,57 @@ class TestShell(unittest.TestCase):
             assert "coconut --ai-docs" in compiled_header, compiled_header
         finally:
             shutil.rmtree(guide_dir)
+
+    def test_docs_usage(self):
+        # DOCS.md's usage section should describe exactly the options that coconut --help shows
+        docs_file = os.path.join(repo_root, "DOCS.md")
+        if not os.path.exists(docs_file):
+            raise unittest.SkipTest("not running from a source checkout")
+        from coconut.command.cli import arguments
+        with univ_open(docs_file, "r") as docs_f:
+            docs = docs_f.read()
+
+        def code_block_after(heading):
+            return docs[docs.index(heading):].split("```", 2)[1]
+
+        # (the help names the package that's installed, such as coconut-develop, where DOCS.md names coconut)
+        from coconut.constants import package_name
+
+        def help_text(action):
+            return " ".join((action.help % {"default": action.default, "prog": arguments.prog}).replace(package_name + "[", "coconut[").split())
+
+        # (hidden options, like the deprecated names of options, aren't described)
+        import argparse
+        options = [action for action in arguments._actions if action.option_strings and action.help != argparse.SUPPRESS]
+        usage_options = re.findall(r"\[(--?[\w-]+)", code_block_after("\n#### Usage\n"))
+
+        def described(heading, pattern):
+            descriptions = {}
+            current = None
+            for line in code_block_after(heading).splitlines():
+                match = re.match(pattern, line)
+                if match:
+                    current = match.group(1)
+                    descriptions[current] = [match.group(2) or ""]
+                elif current is not None and line.strip():
+                    descriptions[current].append(line)
+            return {name: " ".join(" ".join(lines).split()) for name, lines in descriptions.items()}
+
+        docs_options = described("\n##### Optional Arguments\n", r"^(-[\w-]+)(?:,? [^ ].*?)?(?: {2,}(.*))?$")
+        # (--trace and --profile only exist in coconut-develop, where the rest of this checks them, so in a release they're
+        #  only checked to be documented as such)
+        from coconut.root import DEVELOP
+        if not DEVELOP:
+            for develop_only in ("--trace", "--profile"):
+                assert docs_options.pop(develop_only).endswith("(only available in coconut-develop)"), develop_only
+                usage_options.remove(develop_only)
+        assert usage_options == [action.option_strings[0] for action in options], usage_options
+        assert sorted(docs_options) == sorted(action.option_strings[0] for action in options), docs_options
+        for action in options:
+            assert docs_options[action.option_strings[0]] == help_text(action), (action.option_strings, docs_options[action.option_strings[0]], help_text(action))
+        docs_positionals = described("\n##### Positional Arguments\n", r"^(\w+) {2,}(.*)$")
+        positionals = [action for action in arguments._actions if not action.option_strings]
+        assert docs_positionals == {action.dest: help_text(action) for action in positionals}, docs_positionals
 
     def test_no_write_package(self):
         pkg_dir = tempfile.mkdtemp()
@@ -1942,6 +4407,355 @@ class TestShell(unittest.TestCase):
             assert not os.path.exists(os.path.join(pkg_dir, "pkg", "mod.py"))
         finally:
             shutil.rmtree(pkg_dir)
+
+    if not WINDOWS:
+        def test_watch(self):
+            import signal
+            import subprocess
+            import time
+            # (generous, since just starting the compiler can take a while on PyPy)
+            timeout = 300  # seconds
+            poll_interval = .1  # seconds
+
+            watch_dir = tempfile.mkdtemp()
+            src_dir = os.path.join(watch_dir, "src")
+            dest_dir = os.path.join(watch_dir, "dest")
+            main_coco = os.path.join(src_dir, "watched.coco")
+            main_py = os.path.join(dest_dir, "watched.py")
+            sub_py = os.path.join(dest_dir, "sub", "watched_sub.py")
+            new_coco = os.path.join(src_dir, "sub", "watched_new.coco")
+            new_py = os.path.join(dest_dir, "sub", "watched_new.py")
+            log_path = os.path.join(watch_dir, "watch.log")
+
+            def write(path, version):
+                with univ_open(path, "w") as opened:
+                    opened.write('print("' + version + '" |> .upper())\n')
+
+            def compiled(path, version):
+                if not os.path.isfile(path):
+                    return False
+                with univ_open(path, "r") as opened:
+                    return version in opened.read()
+
+            def read_log():
+                with univ_open(log_path, "r") as opened:
+                    return opened.read()
+
+            def wait_for(desc, condition):
+                stop_time = time.time() + timeout
+                while not condition():
+                    if proc.poll() is not None:
+                        raise AssertionError("coconut --watch exited with " + str(proc.returncode) + " while waiting for " + desc + ":\n" + read_log())
+                    if time.time() > stop_time:
+                        raise AssertionError("timed out waiting for " + desc + ":\n" + read_log())
+                    time.sleep(poll_interval)
+
+            proc = None
+            log_file = None
+            try:
+                os.makedirs(os.path.join(src_dir, "sub"))
+                write(main_coco, "first")
+                write(os.path.join(src_dir, "sub", "watched_sub.coco"), "sub")
+                cmd = get_coconut_cmd([src_dir, dest_dir, "--watch"])
+                print("\n>", " ".join(cmd))
+                log_file = open(log_path, "w")
+                # (in a session of its own so that it and everything it starts can all be killed if anything goes wrong)
+                new_session_kwargs = dict(preexec_fn=os.setsid) if PY2 else dict(start_new_session=True)
+                with using_env_vars({"COCONUT_USE_COLOR": "FALSE"}):
+                    proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, **new_session_kwargs)
+
+                wait_for("the initial compile", lambda: "Watching" in read_log() and compiled(main_py, "first") and compiled(sub_py, "sub"))
+
+                write(main_coco, "second")
+                wait_for("an edited file to be recompiled", lambda: compiled(main_py, "second"))
+
+                # (as editors that save by writing a temporary file and renaming it to the file's name do)
+                write(main_coco + ".tmp", "third")
+                os.rename(main_coco + ".tmp", main_coco)
+                wait_for("a file saved by renaming to be recompiled", lambda: compiled(main_py, "third"))
+
+                write(new_coco, "new")
+                wait_for("a new file to be compiled", lambda: compiled(new_py, "new"))
+
+                # (as Ctrl-C does)
+                proc.send_signal(signal.SIGINT)
+                stop_time = time.time() + timeout
+                while proc.poll() is None:
+                    assert time.time() < stop_time, "coconut --watch didn't stop on SIGINT:\n" + read_log()
+                    time.sleep(poll_interval)
+                watch_log = read_log()
+                assert proc.returncode == 0, "coconut --watch exited with " + str(proc.returncode) + ":\n" + watch_log
+                assert "stopping watcher" in watch_log, watch_log
+                assert "Traceback" not in watch_log, watch_log
+
+                call_python([main_py], assert_output="THIRD", convert_to_import=False)
+                call_python([new_py], assert_output="NEW", convert_to_import=False)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                if log_file is not None:
+                    log_file.close()
+                shutil.rmtree(watch_dir)
+
+    def test_type_checker_arg_conflicts(self):
+        src_dir = tempfile.mkdtemp()
+        try:
+            src = os.path.join(src_dir, "conflict.coco")
+            with univ_open(src, "w") as src_file:
+                src_file.write("x = 1\n")
+            # (a bare --mypy, which takes the rest of the arguments, is checked as well as one with MyPy arguments)
+            for type_checker_args, flag in ((["--pyright"], "--pyright"), (["--mypy"], "--mypy"), (["--mypy", "--strict"], "--mypy")):
+                call_coconut(
+                    [src, "--no-write"] + type_checker_args,
+                    assert_output="cannot compile with --no-write when using " + flag,
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    check_type_errors=False,
+                    expect_retcode=1,
+                )
+        finally:
+            shutil.rmtree(src_dir)
+
+    def test_separately_compiled_code(self):
+        # a library and the code using it are compiled separately, with different options, so that each has its own
+        #  copy of Coconut's built-ins, as happens when they're compiled by different versions of Coconut
+        base_dir = tempfile.mkdtemp()
+        try:
+            lib_out, app_out = os.path.join(base_dir, "lib_out"), os.path.join(base_dir, "app_out")
+            sources = {
+                ("lib_src", "sepcomplib", "__init__.coco"): '"""A library that is compiled separately from the code that uses it."""\n',
+                ("lib_src", "sepcomplib", "results.coco"): (
+                    "built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\n"
+                    "def ok(x) = Expected(x)\n"
+                    "def failed() = safe_call(int, 'not a number')\n"
+                    "def table() = frozendict(a=1)\n"
+                    "def bag() = multiset((1, 1, 2))\n"
+                    "def fail_to_match():\n"
+                    "    match {'k': x} = {}\n"
+                    "    return x\n"
+                    "def only_one([x]) = x\n"
+                    "def describe(x):\n"
+                    "    match Expected(result, None) in x:\n"
+                    "        return ('result', result)\n"
+                    "    match Expected(error=err) in x:\n"
+                    "        return ('error', type(err).__name__)\n"
+                    "    return 'not an Expected'\n"
+                    "def kinds(x) = (isinstance(x, Expected), isinstance(x, frozendict), isinstance(x, multiset))\n"
+                    "def same(x, y) = x == y and y == x and not x != y and hash(x) == hash(y)\n"
+                    "def misuse_addpattern() = addpattern(abs)\n"
+                    "def catches_match_error(f, *args):\n"
+                    "    try:\n"
+                    "        f(*args)\n"
+                    "    except MatchError:\n"
+                    "        return True\n"
+                    "    return False\n"
+                ),
+                ("lib_src", "sepcomplib", "more.coco"): "built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\n",
+                ("app_src", "sepcompapp", "__init__.coco"): '"""Code that uses a library that was compiled separately."""\n',
+                ("app_src", "sepcompapp", "later.coco"): "built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\n",
+                ("app_src", "sepcompapp", "checks.coco"): (
+                    "import pickle\n"
+                    "import warnings\n"
+                    "import sepcomplib.results as lib\n"
+                    # modules of each package that are imported after the other package's header was loaded
+                    "import sepcompapp.later as later\n"
+                    "import sepcomplib.more as more\n"
+                    "\n"
+                    "def fail_to_match_here():\n"
+                    "    match {'k': x} = {}\n"
+                    "    return x\n"
+                    "class MyExpected(Expected):\n"
+                    "    __slots__ = ()\n"
+                    "\n"
+                    "def run_checks():\n"
+                    # each package has its own built-ins (so this test tests something), and only one copy of them
+                    "    assert later.built_ins == (Expected, multiset, MatchError, map, CoconutWarning)\n"
+                    "    assert lib.built_ins == more.built_ins\n"
+                    "    assert lib.built_ins[0] is not Expected and lib.built_ins[1] is not multiset and lib.built_ins[3] is not map\n"
+                    # MatchError is the same class everywhere
+                    "    assert lib.built_ins[2] is MatchError\n"
+                    # (and it's still from the header that made it, which this package's was, since it was loaded first)
+                    "    assert MatchError.__module__ == 'sepcompapp.__coconut__', MatchError.__module__\n"
+                    "    assert lib.catches_match_error(fail_to_match_here)\n"
+                    "    for raises, args in ((lib.fail_to_match, ()), (lib.only_one, ((1, 2),))):\n"
+                    "        try:\n"
+                    "            raises(*args)\n"
+                    "        except MatchError as err:\n"
+                    "            assert type(pickle.loads(pickle.dumps(err))) is MatchError\n"
+                    "        else:\n"
+                    "            assert False\n"
+                    # so is CoconutWarning
+                    "    assert lib.built_ins[4] is CoconutWarning\n"
+                    "    with warnings.catch_warnings():\n"
+                    "        warnings.simplefilter('error', CoconutWarning)\n"
+                    "        try:\n"
+                    "            lib.misuse_addpattern()\n"
+                    "        except CoconutWarning:\n"
+                    "            pass\n"
+                    "        else:\n"
+                    "            assert False\n"
+                    # an Expected from either is an Expected to both
+                    "    ok = lib.ok(1)\n"
+                    "    assert type(ok) is lib.built_ins[0]\n"
+                    "    assert isinstance(ok, Expected) and issubclass(type(ok), Expected) and lib.kinds(Expected(1)) == (True, False, False)\n"
+                    "    assert ok == Expected(1) and Expected(1) == ok and not ok != Expected(1) and hash(ok) == hash(Expected(1))\n"
+                    "    assert lib.same(ok, Expected(1)) and not lib.same(ok, Expected(2)) and ok != Expected(2) and Expected(2) != ok\n"
+                    "    assert {ok: 'found'}[Expected(1)] == 'found' and Expected(1) in {ok}\n"
+                    "    match Expected(result, None) in ok:\n"
+                    "        assert result == 1\n"
+                    "    else:\n"
+                    "        assert False, ok\n"
+                    "    assert lib.describe(Expected(2)) == ('result', 2)\n"
+                    "    assert lib.describe(Expected(error=KeyError())) == ('error', 'KeyError')\n"
+                    "    assert lib.describe(safe_call(int, 'x')) == ('error', 'ValueError')\n"
+                    "    failed = lib.failed()\n"
+                    "    assert isinstance(failed, Expected) and not failed and failed != Expected(None)\n"
+                    "    match Expected(error=err) in failed:\n"
+                    "        assert isinstance(err, ValueError)\n"
+                    "    else:\n"
+                    "        assert False, failed\n"
+                    "    assert Expected(ok).join() is ok and Expected(error=ValueError()).or_else(_ -> ok) is ok\n"
+                    "    assert Expected(0).and_then(_ -> ok) is ok and (ok |> fmap$(.+1)) == Expected(2)\n"
+                    # but not everything is an Expected, and subclasses are still their own types
+                    "    assert not isinstance((1, None), Expected) and not isinstance(lib.table(), Expected)\n"
+                    "    assert lib.kinds((1, None)) == (False, False, False) and lib.describe((1, None)) == 'not an Expected'\n"
+                    "    assert ok != (1, None) and (1, None) != ok\n"
+                    "    mine = MyExpected(1)\n"
+                    "    assert lib.kinds(mine) == (True, False, False) and lib.describe(mine) == ('result', 1)\n"
+                    "    assert not isinstance(ok, MyExpected) and not isinstance(Expected(1), MyExpected)\n"
+                    "    assert mine != ok and ok != mine and mine != Expected(1) and Expected(1) != mine and mine == MyExpected(1)\n"
+                    # frozendict and multiset
+                    "    table = lib.table()\n"
+                    "    assert isinstance(table, frozendict) and lib.kinds(frozendict(a=1)) == (False, True, False)\n"
+                    "    assert table == frozendict(a=1) and frozendict(a=1) == table and lib.same(table, frozendict(a=1))\n"
+                    "    assert table != frozendict(a=2) and frozendict(a=2) != table and not lib.same(table, frozendict(a=2))\n"
+                    "    assert {table: 'found'}[frozendict(a=1)] == 'found' and frozendict(table) == table and (table | {'b': 2}) == frozendict(a=1, b=2)\n"
+                    "    assert not isinstance({'a': 1}, frozendict) and lib.kinds({'a': 1}) == (False, False, False)\n"
+                    "    bag = lib.bag()\n"
+                    "    assert isinstance(bag, multiset) and lib.kinds(multiset()) == (False, False, True)\n"
+                    "    assert bag == multiset((1, 1, 2)) and multiset((1, 1, 2)) == bag and bag + multiset((3,)) == multiset((1, 1, 2, 3))\n"
+                    "    assert not isinstance(set(), multiset) and lib.kinds({1: 2}) == (False, False, False)\n"
+                    # every object is still an object of the class that made it, which is what it's pickled as
+                    "    for obj in (ok, failed, table, bag, Expected(1), frozendict(a=1), multiset((1,)), mine):\n"
+                    "        unpickled = pickle.loads(pickle.dumps(obj))\n"
+                    "        assert type(unpickled) is type(obj), (obj, unpickled)\n"
+                    "        assert obj is failed or unpickled == obj, (obj, unpickled)\n"
+                    "    print('<success>')\n"
+                ),
+            }
+            for rel_path, contents in sources.items():
+                if not os.path.isdir(os.path.join(base_dir, *rel_path[:-1])):
+                    os.makedirs(os.path.join(base_dir, *rel_path[:-1]))
+                with univ_open(os.path.join(base_dir, *rel_path), "w") as source_file:
+                    source_file.write(contents)
+            call_coconut([os.path.join(base_dir, "lib_src", "sepcomplib"), os.path.join(lib_out, "sepcomplib"), "--target", "sys", "--no-cache"])
+            call_coconut([os.path.join(base_dir, "app_src", "sepcompapp"), os.path.join(app_out, "sepcompapp"), "--no-cache"])
+            for pkg_dir in (os.path.join(lib_out, "sepcomplib"), os.path.join(app_out, "sepcompapp")):
+                assert os.path.isfile(os.path.join(pkg_dir, "__coconut__.py")), os.listdir(pkg_dir)
+            # a package compiled with the same options as the library, which shares its __coconut__.py, and a copy
+            #  of it as if compiled by another version of Coconut, which doesn't
+            twin_src = os.path.join(base_dir, "twin_src", "sepcomptwin")
+            os.makedirs(twin_src)
+            with univ_open(os.path.join(twin_src, "__init__.coco"), "w") as twin_file:
+                twin_file.write("built_ins = (Expected, multiset, MatchError, map, CoconutWarning)\ndef ok(x) = Expected(x)\n")
+            call_coconut([twin_src, os.path.join(lib_out, "sepcomptwin"), "--target", "sys", "--no-cache"])
+            other_dir = os.path.join(lib_out, "sepcompother")
+            shutil.copytree(os.path.join(lib_out, "sepcomptwin"), other_dir)
+            for file_name in os.listdir(other_dir):
+                if file_name.endswith(".py"):
+                    with univ_open(os.path.join(other_dir, file_name), "r") as py_file:
+                        compiled = py_file.read()
+                    with univ_open(os.path.join(other_dir, file_name), "w") as py_file:
+                        py_file.write(re.sub(r"(_coconut_header_info = \()(['\"])[^'\"\n]*\2", r"\1\g<2>0.0.0\2", compiled))
+
+            # the two packages used together from Python
+            run_checks = os.path.join(base_dir, "run_checks.py")
+            with univ_open(run_checks, "w") as run_checks_file:
+                run_checks_file.write(
+                    "import sys\n"
+                    "sys.path[:0] = [" + repr(lib_out) + ", " + repr(app_out) + "]\n"
+                    "import sepcompapp.checks\n"
+                    "sepcompapp.checks.run_checks()\n"
+                    "import sepcomplib.results as lib, sepcomptwin as twin, sepcompother as other\n"
+                    "assert twin.built_ins == lib.built_ins, (twin.built_ins, lib.built_ins)\n"
+                    "assert other.built_ins[0] is not lib.built_ins[0] and other.built_ins[3] is not lib.built_ins[3]\n"
+                    "assert other.built_ins[2] is lib.built_ins[2] and other.built_ins[4] is lib.built_ins[4]\n"
+                    "assert other.ok(1) == twin.ok(1) and isinstance(other.ok(1), lib.built_ins[0])\n"
+                )
+            call_python([run_checks], assert_output=True)
+
+            # the library used from a file compiled in standalone mode and from the interpreter,
+            #  each of which has a copy of the built-ins that isn't a __coconut__ module
+            # (headers from Coconut 3.3.1 and older look for the MatchError to use in sys.modules, like old_style_header does,
+            #  so they also have to find the one that's shared when the first copy of the header wasn't a __coconut__ module)
+            with univ_open(os.path.join(base_dir, "old_style_header.py"), "w") as old_style_file:
+                old_style_file.write(
+                    "import sys\n"
+                    "_cached = sys.modules.get('_coconut_cached__coconut__', sys.modules.get('__coconut__'))\n"
+                    "MatchError = None if _cached is None else getattr(_cached, 'MatchError', None)\n"
+                )
+            uses_lib = (
+                "import sys\n"
+                "sys.path[:0] = [" + repr(lib_out) + ", " + repr(base_dir) + "]\n"
+                "import old_style_header\n"
+                "assert old_style_header.MatchError is MatchError\n"
+                "import sepcomplib.results as lib\n"
+                "assert lib.built_ins[0] is not Expected and lib.built_ins[2] is MatchError and lib.built_ins[4] is CoconutWarning\n"
+                "def fail_to_match_here():\n"
+                "    match {'k': x} = {}\n"
+                "    return x\n"
+                "assert lib.catches_match_error(fail_to_match_here)\n"
+                "try:\n"
+                "    lib.only_one((1, 2))\n"
+                "except MatchError:\n"
+                "    pass\n"
+                "else:\n"
+                "    assert False\n"
+                "ok = lib.ok(1)\n"
+                "assert isinstance(ok, Expected) and lib.kinds(Expected(1)) == (True, False, False)\n"
+                "assert ok == Expected(1) and Expected(1) == ok and hash(ok) == hash(Expected(1)) and lib.same(ok, Expected(1))\n"
+                "match Expected(result, None) in ok:\n"
+                "    assert result == 1\n"
+                "else:\n"
+                "    assert False, ok\n"
+                "assert lib.describe(Expected(error=KeyError())) == ('error', 'KeyError')\n"
+                "assert isinstance(lib.table(), frozendict) and lib.same(lib.table(), frozendict(a=1)) and lib.kinds(multiset()) == (False, False, True)\n"
+                "print('<success>')\n"
+            )
+            uses_lib_file = os.path.join(base_dir, "uses_lib.coco")
+            with univ_open(uses_lib_file, "w") as uses_lib_source:
+                uses_lib_source.write(uses_lib)
+            call_coconut([uses_lib_file, "--standalone", "--no-cache", "--run"], assert_output=True)
+            # (not call_coconut, which adds --jobs on PyPy, which -c doesn't take)
+            call_python(["-m", "coconut", "-c", uses_lib], assert_output=True)
+
+            # the MatchError of a newer version of Coconut isn't changed by an older one, but an older one is updated
+            version_check = os.path.join(base_dir, "version_check.py")
+            with univ_open(version_check, "w") as version_check_file:
+                version_check_file.write(
+                    "import sys\n"
+                    "version = int(sys.argv[1])\n"
+                    "class MatchError(Exception):\n"
+                    "    _coconut_shared_version = version\n"
+                    "    @property\n"
+                    "    def message(self):\n"
+                    "        return 'from version ' + str(version)\n"
+                    "MatchError.__module__ = 'otherpkg.__coconut__'\n"
+                    "sys._coconut_MatchError = MatchError\n"
+                    "sys.path.insert(0, " + repr(lib_out) + ")\n"
+                    "import sepcomplib.results as lib\n"
+                    "assert lib.built_ins[2] is MatchError and MatchError.__module__ == 'otherpkg.__coconut__'\n"
+                    "if version > 1:\n"
+                    "    assert MatchError._coconut_shared_version == version and MatchError().message == 'from version ' + str(version)\n"
+                    "else:\n"
+                    "    assert MatchError._coconut_shared_version == 1 and MatchError(1, 2).message == 'pattern-matching failed for 1 in 2'\n"
+                    "print('<success>')\n"
+                )
+            for version in ("0", "1000"):
+                call_python([version_check, version], assert_output=True)
+        finally:
+            shutil.rmtree(base_dir)
 
     def test_module_arg(self):
         module_dir = tempfile.mkdtemp()
@@ -2007,26 +4821,365 @@ class TestShell(unittest.TestCase):
         finally:
             shutil.rmtree(cache_dir)
 
-    def test_no_infer_variance(self):
-        # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --no-infer-variance
+    def test_parse_error_with_cache(self):
+        # compiling a file with a parse error in its first statement a second time (loading the parsing cache that
+        #  the first compile saved) should report the error in the same place (the line in the statement that fails)
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "cached_parse_error.coco")
+            with univ_open(src_file, "w") as f:
+                f.write("value = (\n    if should_use_a() a\n    else if should_use_b() then b\n    else fallback\n)\n")
+            for _ in range(2):
+                call_coconut([src_file, "--no-write"], assert_output="(line 2 in 'cached_parse_error.coco')", assert_output_only_at_end=False, check_errors=False, expect_retcode=1)
+        finally:
+            shutil.rmtree(cache_dir)
+
+    def test_tail_calls_with_cache(self):
+        # a tail call in a conditional expression should be optimized when compiling with the parsing cache too
+        #  (where parsing the call as a return statement could reuse the failed parse of the whole statement)
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "cached_tail_calls.coco")
+            with univ_open(src_file, "w") as f:
+                f.write("def count_down(n) = count_down(n - 1) if n else n\nassert count_down(10000) == 0\n")
+            for _ in range(2):
+                call_coconut([src_file, "--run", "--no-write"])
+        finally:
+            shutil.rmtree(cache_dir)
+
+    def test_cache_deterministic_output(self):
+        # compiling with the parsing cache, both the first time (which fills it) and the second time (which uses it),
+        #  should give exactly what compiling without it does, though what the cache has in it changes how many times
+        #  parsing handles the code that makes temporary variables (like the pattern-matching in the comprehension),
+        #  including where they're part of a longer name (as with ?? on Python 3.8+) or in a string of code that's
+        #  exec'd (as with copyclosure)
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "deterministic_cache.coco")
+            dest_file = os.path.join(cache_dir, "deterministic_cache.py")
+            with univ_open(src_file, "w") as f:
+                f.write(
+                    "data Box(x)\n\n"
+                    + "def unbox(b) = b.x if b matches Box(_) else None\n\n"
+                    + "def make_counter(step):\n"
+                    + "    recursive copyclosure def count(n, acc=0) = acc if n <= 0 else count(n - 1, acc + step)\n"
+                    + "    return count\n\n"
+                    + "strs = [v for v in [1, 'a', 2, 'b'] if v matches str()]\n"
+                    + "is_int = 1 matches int()\n"
+                    + "assert strs == ['a', 'b'] and is_int\n"
+                    + "assert unbox(Box(3)) == 3\n"
+                    + "assert make_counter(2)(10) == 20\n"
+                    + "assert (Box(None).x ?? unbox(Box(4))) == 4\n"
+                )
+            outputs = []
+            for extra_args in (["--no-cache"], [], []):
+                stdout, stderr, retcode = call_output(["coconut", src_file, dest_file, "--force", "--target", "sys"] + extra_args, color=False)
+                assert retcode == 0, (stdout, stderr)
+                with univ_open(dest_file, "r") as f:
+                    outputs.append(f.read())
+            assert outputs[0] == outputs[1] == outputs[2], outputs
+            # (the string of code that copyclosure execs has to use the same name for count as the code around it)
+            assert len(set(re.findall(r"_coconut_recursive_func_\d+", outputs[0]))) == 1, outputs[0]
+            call_python([dest_file])
+        finally:
+            shutil.rmtree(cache_dir)
+
+    def test_cache_skipped_failures(self):
+        # recompiling with the parsing cache (with --force) reuses the failures of parses from the compiles before it,
+        #  skipping the attempts at parsing that fail, so what's compiled mustn't depend on what was done in those
+        #  attempts: the statement lambdas in comprehensions (whose code is made while parsing the comprehension, and
+        #  which, when the for target is a pattern, the comprehension is first parsed without, finding a name that
+        #  isn't one of its variables), a statement lambda in another one in a comprehension (whose code depends on
+        #  whether the code of the inner one was made before the outer one is handled), and the tail call in a function
+        #  after a method of the same name with the same return statement, which doesn't call the method itself (and
+        #  so isn't a tail call in it); the same goes for recompiling an edited version of the file
+        cache_dir = tempfile.mkdtemp()
+        try:
+            src_file = os.path.join(cache_dir, "cache_skipped_failures.coco")
+            dest_file = os.path.join(cache_dir, "cache_skipped_failures.py")
+            before_edit = (
+                "data TestPair(x, y)\n"
+                + "test_pairs = [TestPair(1, 2), TestPair(3, 4)]\n\n"
+                + "def count_down(n, acc=[]):\n"
+                + "    if not n:\n"
+                + "        return acc\n"
+                + "    acc.append(n)\n"
+                + "    return count_down(n - 1)\n\n"
+                + "class Counter:\n"
+                + "    def count_down(n, acc=count_down(0)):\n"
+                + "        if not n:\n"
+                + "            return acc\n"
+                + "        acc.append(n)\n"
+                + "        return count_down(n - 1)\n\n"
+                + "def firsts() = [(def -> fst)() for TestPair(fst, snd) in test_pairs]\n\n"
+                + "nested = list((def => (def => x)())() for x in range(2))\n\n"
+                + "assert firsts() == [1, 3]\n"
+                + "assert len(count_down(10000)) == 10000\n"
+                + "assert nested == [0, 1]\n"
+            )
+            after_edit = before_edit.replace("\nclass Counter:\n", "\nedited = True\n\nclass Counter:\n")
+
+            def compile_source(source, *extra_args):
+                with univ_open(src_file, "w") as f:
+                    f.write(source)
+                stdout, stderr, retcode = call_output(["coconut", src_file, dest_file, "--force", "--target", "sys"] + list(extra_args), color=False)
+                assert retcode == 0, (stdout, stderr)
+                with univ_open(dest_file, "r") as f:
+                    return f.read()
+
+            expected_before_edit = compile_source(before_edit, "--no-cache")
+            # (the compiled code mustn't have the name of the data type, which isn't one of the comprehension's
+            #  variables, as a variable that the statement lambda closes over)
+            assert "lambda: TestPair" not in expected_before_edit, expected_before_edit
+            call_python([dest_file])
+            expected_after_edit = compile_source(after_edit, "--no-cache")
+            assert compile_source(before_edit) == expected_before_edit
+            assert compile_source(before_edit) == expected_before_edit
+            assert compile_source(after_edit) == expected_after_edit
+            call_python([dest_file])
+            assert compile_source(before_edit) == expected_before_edit
+        finally:
+            shutil.rmtree(cache_dir)
+
+    def test_use_mypy_types(self):
+        # type parameters compile to TypeVars with infer_variance=True below 3.12, except with --use-mypy-types
+        #  (or its deprecated name, --no-infer-variance, or the same in a file directive or the project configuration)
         variance_dir = tempfile.mkdtemp()
         try:
             src_file = os.path.join(variance_dir, "variance.coco")
             dest_file = os.path.join(variance_dir, "variance.py")
             with univ_open(src_file, "w") as f:
                 f.write("class Box[T]:\n    def get(self, x: T) -> T = x\nassert Box().get(1) == 1\n")
-            for extra_args, expect_infer in (([], True), (["--no-infer-variance"], False)):
-                call_coconut([src_file, "--target", "3.8", "--force"] + extra_args)
+            src_code = "class Box[T]:\n    def get(self, x: T) -> T = x\nassert Box().get(1) == 1\n"
+            config_file = os.path.join(variance_dir, "pyproject.toml")
+            for extra_args, directive, config, expect_infer in (
+                ([], "", "", True),
+                (["--use-mypy-types"], "", "", False),
+                (["--no-infer-variance"], "", "", False),
+                ([], "# coconut: --use-mypy-types\n", "", False),
+                ([], "# coconut: --no-infer-variance\n", "", False),
+                ([], "", "use-mypy-types = true\n", False),
+                ([], "", "no-infer-variance = true\n", False),
+            ):
+                with univ_open(src_file, "w") as f:
+                    f.write(directive + src_code)
+                with univ_open(config_file, "w") as f:
+                    f.write("[tool.coconut]\n" + config)
+                deprecated = "no-infer-variance" in str(extra_args) + directive + config
+                call_coconut(
+                    [src_file, "--target", "3.8", "--force"] + extra_args,
+                    assert_output="deprecated" if deprecated else False,
+                    assert_output_only_at_end=False,
+                )
                 with univ_open(dest_file, "r") as f:
                     compiled = f.read()
-                assert ('TypeVar("_coconut_typevar_T_0", infer_variance=True)' in compiled) is expect_infer, (extra_args, compiled)
+                assert ('TypeVar("_coconut_typevar_T_0", infer_variance=True)' in compiled) is expect_infer, (extra_args, directive, config, compiled)
                 if sys.version_info >= (3, 8):
                     call_python([dest_file])
         finally:
             shutil.rmtree(variance_dir)
 
+    # (Python 3.4 needs asyncio.coroutine when the header loads, and other implementations may import these modules on their own)
+    if (CPYTHON or PYPY) and (PY35 or PY2):
+        def test_lazy_header_imports(self):
+            # compiled code shouldn't spend time importing modules like asyncio and multiprocessing when it starts up unless it uses them
+            lazy_dir = tempfile.mkdtemp()
+            try:
+                src_file = os.path.join(lazy_dir, "lazy_imports.coco")
+                dest_file = os.path.join(lazy_dir, "lazy_imports.py")
+                with univ_open(src_file, "w") as f:
+                    f.write(
+                        "import sys\n"
+                        "assert 'asyncio' not in sys.modules, 'asyncio was imported on startup'\n"
+                        "assert 'multiprocessing' not in sys.modules, 'multiprocessing was imported on startup'\n"
+                        "assert thread_map((.+1), range(3)) |> list == [1, 2, 3]\n"
+                        "assert 'multiprocessing' in sys.modules\n"
+                        "print('<success>')\n"
+                    )
+                call_coconut([src_file, "--force"])
+                # -S keeps site from importing anything else
+                call_python(["-S", dest_file], assert_output=True)
+            finally:
+                shutil.rmtree(lazy_dir)
+
+    if PY37:
+        def test_run_file_bytecode_cache(self):
+            # running a compiled file caches its bytecode, but never runs stale bytecode, even after rewriting the file within the same second
+            cache_dir = tempfile.mkdtemp()
+            try:
+                py_file = os.path.join(cache_dir, "cached.py")
+                for i in range(3):
+                    with univ_open(py_file, "w") as f:
+                        # (the same size every time)
+                        f.write("import sys\nresult = (" + str(i) + ", __name__, sys.modules['__main__'].__dict__ is globals())\n")
+                    assert run_file(py_file)["result"] == (i, "__main__", True)
+                if not sys.dont_write_bytecode:
+                    assert os.listdir(os.path.join(cache_dir, "__pycache__"))
+            finally:
+                shutil.rmtree(cache_dir)
+
+        def test_header_bytecode_cache(self):
+            # the interpreter caches the bytecode of the header it runs code under, but never runs stale or broken bytecode
+            from coconut.util import compile_cached
+            from coconut.compiler import Compiler
+            cache_dir = tempfile.mkdtemp()
+            try:
+                cache_path = os.path.join(cache_dir, "__pycache__", "header.pyc")
+                for i in range(3):
+                    # (the same size every time, and both compiled and then loaded from the cache)
+                    for _ in range(2):
+                        code_vars = {}
+                        exec(compile_cached("result = " + str(i) + "\n", "<string>", cache_path), code_vars)
+                        assert code_vars["result"] == i
+                header = Compiler().getheader("code")
+                uncached_code = compile_cached(header, "<string>", None)
+                assert compile_cached(header, "<string>", cache_path) == uncached_code
+                assert compile_cached(header, "<string>", cache_path) == uncached_code
+                if not sys.dont_write_bytecode:
+                    with open(cache_path, "rb") as cache_file:
+                        cached = cache_file.read()
+                    with open(cache_path, "wb") as cache_file:
+                        cache_file.write(cached[:16] + b"\xff")
+                    assert compile_cached(header, "<string>", cache_path) == uncached_code
+            finally:
+                shutil.rmtree(cache_dir)
+
+    def test_format(self):
+        format_dir = tempfile.mkdtemp()
+        dest_dir = tempfile.mkdtemp()
+        try:
+            messy_file = os.path.join(format_dir, "messy.coco")
+            clean_file = os.path.join(format_dir, "clean.coco")
+            messy = "def f( x ) = x+1\r\nclass A:\r\n\r\n    y=[1,2]\r\n"
+            clean = "def f(x) = x + 1\n\n\nclass A:\n    y = [1, 2]\n"
+            with univ_open(messy_file, "w", newline="") as f:
+                f.write(messy)
+            with univ_open(clean_file, "w", newline="") as f:
+                f.write(clean)
+            # --format-check shows what --format would change, and still compiles
+            call_coconut(
+                [format_dir, "--format-check", "--force"],
+                assert_output="-def f( x ) = x+1",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+            with univ_open(messy_file, "r", newline="") as f:
+                assert f.read() == messy
+            assert os.path.exists(os.path.join(format_dir, "messy.py"))
+            # python -m coconut.formatter takes any number of files (as the pre-commit hooks pass them)
+            call_python(
+                ["-m", "coconut.formatter", "--check", clean_file, messy_file],
+                assert_output="-def f( x ) = x+1",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+            with univ_open(messy_file, "r", newline="") as f:
+                assert f.read() == messy
+            call_python(["-m", "coconut.formatter", clean_file])
+            # (with --no-write, more sources are given with --and)
+            call_coconut(
+                [clean_file, "--no-write", "--format-check", "--and", messy_file],
+                assert_output="-def f( x ) = x+1",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+            # --format formats, and then compiles
+            call_coconut([format_dir, dest_dir, "--format", "--force"])
+            # (the file's line endings are kept)
+            with univ_open(messy_file, "r", newline="") as f:
+                assert f.read() == clean.replace("\n", "\r\n")
+            with univ_open(clean_file, "r", newline="") as f:
+                assert f.read() == clean
+            assert os.path.exists(os.path.join(dest_dir, "messy.py"))
+            call_coconut([format_dir, "--format-check", "--no-write"])
+            call_python(["-m", "coconut.formatter", "--check", messy_file, clean_file, format_dir])
+            # files that don't compile can't be formatted
+            broken_file = os.path.join(format_dir, "broken.coco")
+            with univ_open(broken_file, "w") as f:
+                f.write("def f( x ) =\n")
+            call_python(
+                ["-m", "coconut.formatter", broken_file, messy_file],
+                assert_output="Couldn't format",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+
+            # python -m coconut.formatter - formats standard input to standard output (for editors)
+            import subprocess
+
+            def format_stdin(code, args=[]):
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "coconut.formatter"] + args + ["-"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=format_dir,
+                )
+                stdout, stderr = proc.communicate(code.encode("utf-8"))
+                return proc.returncode, stdout.decode("utf-8"), stderr.decode("utf-8")
+
+            retcode, stdout, stderr = format_stdin(messy)
+            assert retcode == 0, stderr
+            assert stdout == clean.replace("\n", "\r\n"), stdout
+            # (with nothing but the formatted code on standard output, even if formatting fails)
+            retcode, stdout, stderr = format_stdin("def f( x ) =\n")
+            assert retcode == 1 and not stdout and "CoconutParseError" in stderr, (retcode, stdout, stderr)
+            retcode, stdout, stderr = format_stdin(messy, ["--check"])
+            assert retcode == 1 and "-def f( x ) = x+1" in stdout, (retcode, stdout, stderr)
+            retcode, stdout, stderr = format_stdin(clean, ["--check"])
+            assert retcode == 0 and not stdout, (retcode, stdout, stderr)
+        finally:
+            shutil.rmtree(format_dir)
+            shutil.rmtree(dest_dir)
+
+    def test_format_line_length(self):
+        format_dir = tempfile.mkdtemp()
+        try:
+            long_file = os.path.join(format_dir, "long.coco")
+            long_code = "result = some_function(argument_number_one, argument_number_two, argument_number_three, x)\n"
+            split_code = "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, x\n)\n"
+
+            def format_long_file_with(cmd, expected, **kwargs):
+                with univ_open(long_file, "w") as f:
+                    f.write(long_code)
+                cmd(kwargs.pop("args", []) + [long_file] + kwargs.pop("more_args", []), **kwargs)
+                with univ_open(long_file, "r") as f:
+                    assert f.read() == expected
+
+            # lines are split when they're longer than 120 characters by default, or than --line-length
+            format_long_file_with(call_python, long_code, args=["-m", "coconut.formatter"])
+            format_long_file_with(call_python, split_code, args=["-m", "coconut.formatter", "--line-length", "88"])
+            format_long_file_with(call_coconut, split_code, more_args=["--no-write", "--format", "--line-length=88"])
+            call_python(
+                ["-m", "coconut.formatter", "--line-length", "0", long_file],
+                assert_output="expected a positive integer",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=2,
+            )
+            # or than the line-length in the project's [tool.coconut] configuration (unless --line-length says otherwise)
+            with univ_open(os.path.join(format_dir, "pyproject.toml"), "w") as config_file:
+                config_file.write("[tool.coconut]\nline-length = 88\n")
+            format_long_file_with(call_python, split_code, args=["-m", "coconut.formatter"])
+            format_long_file_with(call_coconut, split_code, more_args=["--no-write", "--format"])
+            format_long_file_with(call_coconut, long_code, more_args=["--no-write", "--format", "--line-length", "200"])
+            # (which doesn't matter when compiling without --format)
+            call_coconut([long_file, "--no-write"])
+            call_coconut(
+                [long_file, "--no-write", "--line-length", "88"],
+                assert_output="extraneous --line-length",
+                assert_output_only_at_end=False,
+                check_errors=False,
+            )
+        finally:
+            shutil.rmtree(format_dir)
+
     def test_project_config(self):
-        from coconut.project_config import parse_table, _fallback_parse_table, find_project_config
+        from coconut.project_config import parse_table, _fallback_parse_table, find_project_config, load_project_config
         toml_text = (
             '[project]\nname = "pkg"\n\n'
             '[tool.coconut]  # comment\ntarget = "3.10"\npure = true\nno-tco = false\n\n'
@@ -2054,6 +5207,21 @@ class TestShell(unittest.TestCase):
                 check_errors=False,
                 expect_retcode=1,
             )
+            # line-length has to be a positive integer
+            line_length_config = os.path.join(proj_dir, "line_length.toml")
+            with univ_open(line_length_config, "w") as config_file:
+                config_file.write('[tool.coconut]\nline-length = 100\n')
+            assert load_project_config(line_length_config) == {"line_length": 100}
+            bad_line_length_config = os.path.join(proj_dir, "bad_line_length.toml")
+            with univ_open(bad_line_length_config, "w") as config_file:
+                config_file.write('[tool.coconut]\nline-length = "100"\n')
+            from coconut.exceptions import CoconutException
+            try:
+                load_project_config(bad_line_length_config)
+            except CoconutException as err:
+                assert "must be a positive integer" in str(err), err
+            else:
+                assert False, "expected an invalid line-length to be an error"
             # a pyproject.toml without a [tool.coconut] table means no configuration
             with univ_open(os.path.join(proj_dir, "pyproject.toml"), "w") as config_file:
                 config_file.write('[project]\nname = "pkg"\n')
@@ -2082,6 +5250,19 @@ class TestShell(unittest.TestCase):
     def test_api(self):
         call_python(["-c", 'from coconut.api import parse; exec(parse("' + coconut_snip + '"))'], assert_output=True)
 
+    def test_get_ref_is_lazy(self):
+        # every reference is looked up with get_ref, so it mustn't do work like repr of what's stored
+        #  (which, for a function, includes the whole source and its scopes) just in case of an error
+        from coconut.compiler import Compiler
+
+        class NoRepr(object):
+            def __repr__(self):
+                raise AssertionError("get_ref shouldn't repr the data of a reference of the right type")
+
+        comp = Compiler()
+        index = comp.add_ref("func", NoRepr())
+        assert isinstance(comp.get_ref("func", index), NoRepr)
+
     def test_import_hook(self):
         with using_sys_path(src):
             with using_paths(runnable_compiled_loc, importable_compiled_loc):
@@ -2093,11 +5274,130 @@ class TestShell(unittest.TestCase):
         assert runnable.success == "<success>"
 
     def test_find_packages(self):
-        with using_pys_in(agnostic_dir):
+        # (a small tree of packages rather than the test suite, which the other tests already compile)
+        proj_dir = tempfile.mkdtemp()
+        try:
+            files = {
+                os.path.join("pkg", "__init__.coco"): "from .mod import double\n",
+                os.path.join("pkg", "mod.coco"): "def double(x) = x |> (.*2)\n",
+                os.path.join("pkg", "sub", "__init__.coco"): "match def first([x] + _) = x\n",
+                os.path.join("pkg", "not_sub", "mod.coco"): "x = 1\n",
+                os.path.join("not_pkg", "inner_pkg", "__init__.coco"): "x = 1\n",
+                os.path.join("py_pkg", "__init__.py"): "x = 1\n",
+            }
+            for path, contents in files.items():
+                file_dir = os.path.join(proj_dir, os.path.dirname(path))
+                if not os.path.isdir(file_dir):
+                    os.makedirs(file_dir)
+                with univ_open(os.path.join(proj_dir, path), "w") as code_file:
+                    code_file.write(contents)
+            compiled = [os.path.join("pkg", "__init__.py"), os.path.join("pkg", "mod.py"), os.path.join("pkg", "sub", "__init__.py")]
+
             with using_coconut():
                 from coconut.api import find_packages, find_and_compile_packages
-                assert find_packages(cocotest_dir) == ["agnostic"]
-                assert find_and_compile_packages(cocotest_dir) == ["agnostic"]
+                assert find_packages(proj_dir) == ["pkg", "pkg.sub"], find_packages(proj_dir)
+                assert find_packages(proj_dir, exclude=["pkg.sub"]) == ["pkg"]
+                assert not any(os.path.exists(os.path.join(proj_dir, path)) for path in compiled)
+                assert find_and_compile_packages(proj_dir) == ["pkg", "pkg.sub"]
+            assert all(os.path.isfile(os.path.join(proj_dir, path)) for path in compiled)
+            assert not os.path.exists(os.path.join(proj_dir, "not_pkg", "inner_pkg", "__init__.py"))
+
+            call_python(["-c", "import pkg, pkg.sub; assert pkg.double(2) == 4 and pkg.sub.first([1, 2]) == 1"], cwd=proj_dir)
+        finally:
+            shutil.rmtree(proj_dir)
+
+    def test_build_meta(self):
+        proj_dir = tempfile.mkdtemp()
+        try:
+            pkg_dir = os.path.join(proj_dir, "src", "bm_pkg")
+            os.makedirs(pkg_dir)
+            os.mkdir(os.path.join(proj_dir, ".hidden_pkg"))
+            files = {
+                "pyproject.toml": (
+                    '[build-system]\nrequires = ["setuptools>=61", "coconut"]\nbuild-backend = "coconut.build_meta"\n\n'
+                    + '[project]\nname = "bm-pkg"\nversion = "0.1.0"\n\n'
+                    + '[tool.coconut]\nstrict = true\n'
+                ),
+                os.path.join(".hidden_pkg", "__init__.coco"): "x = 1\n",
+                os.path.join("src", "bm_mod.coco"): 'def helper() = "helper"\n',
+                os.path.join("src", "bm_pkg", "__init__.coco"): "from bm_pkg.core import double, first\n__all__ = ['double', 'first']\n",
+                os.path.join("src", "bm_pkg", "core.coco"): "def double(x) = x |> (.*2)\nmatch def first([x] + _) = x\n",
+            }
+            for path, contents in files.items():
+                with univ_open(os.path.join(proj_dir, path), "w") as code_file:
+                    code_file.write(contents)
+
+            with using_coconut():
+                from coconut.build_meta import coconut_sources
+                assert coconut_sources(proj_dir) == [
+                    os.path.join(proj_dir, "src", "bm_mod.coco"),
+                    os.path.join(proj_dir, "src", "bm_pkg"),
+                ], coconut_sources(proj_dir)
+
+            try:
+                import setuptools.build_meta  # NOQA
+            except ImportError:
+                return
+
+            out_dir = os.path.join(proj_dir, "dist")
+            os.mkdir(out_dir)
+
+            def build_cmd(hook, backend="coconut.build_meta"):
+                return [sys.executable, "-c", "import " + backend + " as b, sys; print('built ' + b." + hook + "(sys.argv[1]))", out_dir]
+
+            def build(hook):
+                call(build_cmd(hook), cwd=proj_dir, check_errors=False, stderr_first=True, assert_output="built ")
+
+            build("build_sdist")
+            compiled_files = ("bm_mod.py", os.path.join("bm_pkg", "__init__.py"), os.path.join("bm_pkg", "core.py"), os.path.join("bm_pkg", "__coconut__.py"))
+            for compiled in compiled_files:
+                compiled_path = os.path.join(proj_dir, "src", compiled)
+                assert os.path.isfile(compiled_path), compiled_path
+            # compiled with the project's configuration
+            with univ_open(os.path.join(pkg_dir, "core.py"), "r") as core_file:
+                assert re.search(r"_coconut_header_info = \(.*, True\)", core_file.read())
+            assert not os.path.exists(os.path.join(proj_dir, ".hidden_pkg", "__init__.py"))
+
+            # what the sdist and wheel contain depends on setuptools reading the project's metadata from pyproject.toml,
+            #  which needs setuptools 61 (as the project's build-system requires say), which Python 2 doesn't have
+            import setuptools
+            if ver_str_to_tuple(setuptools.__version__) < (61,):
+                return
+
+            import tarfile
+            sdist_name, = [name for name in os.listdir(out_dir) if name.endswith(".tar.gz")]
+            with tarfile.open(os.path.join(out_dir, sdist_name)) as sdist:
+                sdist_files = sdist.getnames()
+            for compiled in compiled_files:
+                assert any(name.endswith("/src/" + compiled.replace(os.sep, "/")) for name in sdist_files), (compiled, sdist_files)
+
+            # setuptools may not be able to build wheels here at all (e.g. without the wheel package), so only check
+            #  ours if it can build one of a Python project
+            plain_dir = os.path.join(proj_dir, "plain")
+            os.makedirs(os.path.join(plain_dir, "plain_pkg"))
+            with univ_open(os.path.join(plain_dir, "pyproject.toml"), "w") as plain_config:
+                plain_config.write('[project]\nname = "plain-pkg"\nversion = "0.1.0"\n')
+            with univ_open(os.path.join(plain_dir, os.path.join("plain_pkg", "__init__.py")), "w") as plain_init:
+                plain_init.write("x = 1\n")
+            plain_stdout, plain_stderr, plain_retcode = call_output(build_cmd("build_wheel", backend="setuptools.build_meta"), cwd=plain_dir)
+            if plain_retcode != 0:
+                return
+
+            build("build_wheel")
+            import zipfile
+            wheel_name, = [name for name in os.listdir(out_dir) if name.startswith("bm_pkg-") and name.endswith(".whl")]
+            install_dir = os.path.join(proj_dir, "installed")
+            with zipfile.ZipFile(os.path.join(out_dir, wheel_name)) as wheel:
+                assert set(compiled.replace(os.sep, "/") for compiled in compiled_files) <= set(wheel.namelist()), wheel.namelist()
+                wheel.extractall(install_dir)
+            # the installed package runs without Coconut
+            call_python(
+                ["-c", "import bm_pkg, bm_mod, sys; assert 'coconut' not in sys.modules; assert bm_pkg.double(3) == 6; assert bm_pkg.first([5, 6]) == 5; assert bm_mod.helper() == 'helper'; print('<success>')"],
+                cwd=install_dir,
+                assert_output=True,
+            )
+        finally:
+            shutil.rmtree(proj_dir)
 
     def test_runnable(self):
         run_runnable()
@@ -2159,6 +5459,15 @@ class TestShell(unittest.TestCase):
                         pexpect(p, "ABC")
                     p.sendline('execx("10 |> print")')
                     pexpect(p, ["subprocess mode", "IndexError"])
+                    if PY36:
+                        # setting $COCONUT_XONSH_EXEC compiles code that xonsh runs in exec mode too (#907)
+                        p.sendline("$COCONUT_XONSH_EXEC = True")
+                        pexpect(p, "$")
+                        # (the output doesn't appear in the echoed input)
+                        p.sendline('execx("5 |> (.*2) |> print")')
+                        pexpect(p, "10")
+                        p.sendline("$COCONUT_XONSH_EXEC = False")
+                        pexpect(p, "$")
                 p.sendline("xontrib unload coconut")
                 pexpect(p, "$")
                 if (not PYPY or PY39) and PY36:
@@ -2167,6 +5476,44 @@ class TestShell(unittest.TestCase):
                 p.sendeof()
                 if p.isalive():
                     p.terminate()
+
+                if (not PYPY or PY39) and PY36:
+                    # with $COCONUT_XONSH_EXEC, .xsh scripts can use Coconut too (#907)
+                    #  (set in the environment, since older xonshes don't run rc files for scripts)
+                    temp_dir = tempfile.mkdtemp()
+                    try:
+                        rc_file = os.path.join(temp_dir, "rc.xsh")
+                        with univ_open(rc_file, "w") as opened:
+                            opened.write("xontrib load coconut\n")
+                        script_file = os.path.join(temp_dir, "script.xsh")
+                        with univ_open(script_file, "w") as opened:
+                            opened.write(xonsh_script_snip)
+                        with using_env_vars({"COCONUT_XONSH_EXEC": "True"}):
+                            call(["xonsh", "--rc", rc_file, "--", script_file], assert_output="2\n0\n2\ndone\n[2, 4]\n7\n")
+
+                        # (use a fresh cache, so that xonsh's caches from earlier runs don't matter)
+                        with using_env_vars({"XONSH_DATA_DIR": os.path.join(temp_dir, "data")}):
+                            # a script that xonsh ran (and cached) without Coconut compiling it
+                            #  has to be compiled again once $COCONUT_XONSH_EXEC is set (#920)
+                            stale_file = os.path.join(temp_dir, "stale.xsh")
+                            with univ_open(stale_file, "w") as opened:
+                                opened.write("3 |> print\n")
+                            with using_env_vars({"COCONUT_XONSH_EXEC": "False"}):
+                                call(["xonsh", "--rc", rc_file, "--", stale_file], ignore_output=True, check_errors=False, expect_retcode=None)
+                            with using_env_vars({"COCONUT_XONSH_EXEC": "True"}):
+                                call(["xonsh", "--rc", rc_file, "--", stale_file], assert_output="3\n")
+
+                            # rc files run after the one that loads Coconut and sets $COCONUT_XONSH_EXEC can use Coconut (#920)
+                            #  (-i, since older xonshes don't run rc files for -c commands otherwise)
+                            exec_rc_file = os.path.join(temp_dir, "exec_rc.xsh")
+                            with univ_open(exec_rc_file, "w") as opened:
+                                opened.write("xontrib load coconut\n$COCONUT_XONSH_EXEC = True\n")
+                            coconut_rc_file = os.path.join(temp_dir, "coconut_rc.xsh")
+                            with univ_open(coconut_rc_file, "w") as opened:
+                                opened.write("def triple(x) = x * 3\n2 |> triple |> print\n")
+                            call(["xonsh", "-i", "--rc", exec_rc_file, coconut_rc_file, "-c", "echo done"], assert_output="6\ndone\n")
+                    finally:
+                        shutil.rmtree(temp_dir)
 
     if IPY and (not WINDOWS or PY35):
         def test_ipython_extension(self):
@@ -2293,7 +5640,7 @@ class TestCompilation(unittest.TestCase):
             run_runnable(["-n", "--target", "psf"])
 
     def test_normal(self):
-        run()
+        run(api_extras=True)
 
     # (Pyright can't parse some of the newest Python's syntax, e.g. Python 3.15's unpacking in comprehensions)
     if PYRIGHT and sys.version_info[:2] < newest_python:
@@ -2317,14 +5664,12 @@ class TestCompilation(unittest.TestCase):
     def test_package(self):
         run(["--package"])
 
-    # TODO: re-allow these once we figure out what's causing the strange unreproducible errors with them on py3.12
-    if not PY312:
-        def test_standalone(self):
-            run(["--standalone"])
+    def test_standalone(self):
+        run(["--standalone"])
 
-        if PY35:
-            def test_no_wrap(self):
-                run(["--no-wrap"])
+    if PY35:
+        def test_no_wrap(self):
+            run(["--no-wrap"])
 
     if TEST_ALL:
         if CPYTHON:
@@ -2333,7 +5678,7 @@ class TestCompilation(unittest.TestCase):
                     adaptive_any_of_env_var: "True",
                     reverse_any_of_env_var: "True",
                 }):
-                    run()
+                    run(api_extras=True)  # (these change how Coconut parses)
 
         def test_strict_keep_lines(self):
             run(["--strict", "--keep-lines"])
@@ -2342,7 +5687,7 @@ class TestCompilation(unittest.TestCase):
             run(["--and"])  # src and dest built by comp
 
         def test_run_arg(self):
-            run(use_run_arg=True)
+            run(use_run_arg=True, api_extras=True)  # (extras then runs in the same process as the command)
 
         def test_run_dir(self):
             run(run_directory=True)
@@ -2377,11 +5722,11 @@ if TEST_ALL:
                     if MYPY and PY38:
                         run_prelude()
 
-        # def test_pyprover(self):
-        #     with using_paths(pyprover):
-        #         comp_pyprover()
-        #         if PY38:
-        #             run_pyprover()
+        if CPYTHON and PY310:  # (pyprover needs Python 3.10+)
+            def test_pyprover(self):
+                with using_paths(pyprover):
+                    comp_pyprover(["--strict"])
+                    run_pyprover()
 
         if PY312:  # reduce test load
 

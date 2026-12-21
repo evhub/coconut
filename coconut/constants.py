@@ -70,6 +70,8 @@ else:
 version_tuple = tuple(VERSION.split("."))
 
 WINDOWS = os.name == "nt"
+# (WebAssembly, e.g. Pyodide in the browser, where C extensions can't be installed and there are no processes or threads)
+WASM = sys.platform in ("emscripten", "wasi")
 PYPY = platform.python_implementation() == "PyPy"
 CPYTHON = platform.python_implementation() == "CPython"
 PY26 = sys.version_info < (2, 7)
@@ -159,7 +161,12 @@ use_line_by_line_parser = False
 
 # 0 for always disabled; float("inf") for always enabled
 #  (this determines when compiler.util.enable_incremental_parsing() is used)
-disable_incremental_for_len = 20480
+# incremental parsing makes the first parse about twice as slow (it doesn't memoize successes) and takes several times
+#  the memory (for the cache of every failure), which for a large file outweighs what it saves later: recompiling after
+#  an edit takes 57-74% of the time of a plain compile at every size, but up to 40 KB the first compile takes about
+#  twice as long (3.6s rather than 1.9s for a 28 KB file, and 5.3s rather than 2.6s for a 41 KB one) with 3-4x the
+#  memory (242 MB rather than 76 MB at 41 KB), while from 60 KB the first compile takes 15s with about 600 MB
+disable_incremental_for_len = 40960
 
 # note that _parseIncremental produces much smaller caches
 use_incremental_if_available = False
@@ -174,6 +181,7 @@ incremental_use_hybrid = True
 # this is what gets used in compiler.util.enable_incremental_parsing()
 incremental_mode_cache_size = None
 incremental_cache_limit = 2097152  # clear cache when it gets this large
+incremental_texts_limit = 8  # how many whole files incremental parsing keeps the cache items of (see forget_old_incremental_texts)
 incremental_mode_cache_successes = False  # if False, also disables hybrid mode
 require_cache_clear_frac = 0.3125  # require that at least this much of the cache must be cleared on each cache clear
 
@@ -226,6 +234,11 @@ non_syntactic_newline = "\f"  # must be a single character
 
 lazy_get_func = "_coconut_lazy_get"
 
+# type checkers see anonymous namedtuples as instances of generic NamedTuple classes named with this prefix and their
+#  field names (see anon_namedtuple_type_name), using type variables named with the other prefix and their index
+anon_namedtuple_type_prefix = "_coconut_anon_namedtuple"
+anon_namedtuple_typevar_prefix = "_coconut_anon_T"
+
 # how many times to try to terminate child processes on exit (they can get respawned),
 #  and how long to wait for them to exit each time before killing them
 kill_children_max_rounds = 5
@@ -256,6 +269,9 @@ supported_py3_vers = (
     (3, 14),
     (3, 15),
 )
+
+# the newest version of Python whose syntax Coconut supports (all valid code for that version is valid Coconut)
+newest_py3_ver_str = ".".join(str(num) for num in supported_py3_vers[-1])
 
 # must be in ascending order and kept up-to-date with https://devguide.python.org/versions
 py_vers_with_eols = (
@@ -302,6 +318,9 @@ template_ext = ".py_template"
 
 default_encoding = "utf-8"
 
+# ignored at the start of Coconut code, as in Python
+byte_order_mark = "\ufeff"
+
 hash_prefix = "# __coconut_hash__ = "
 hash_sep = "\x00"
 
@@ -312,14 +331,45 @@ none_coalesce_var = reserved_prefix + "_x"
 func_var = reserved_prefix + "_func"
 format_var = reserved_prefix + "_format"
 is_data_var = reserved_prefix + "_is_data"
-case_data_base_prefix = reserved_prefix + "_case_data_"
+starred_data_var = reserved_prefix + "_data_starred"
+# (the base class of a union, which type checkers see as the Union of its variants, has this before its name)
+union_base_prefix = reserved_prefix + "_union_"
 data_fields_prefix = reserved_prefix + "_data_fields_"
 custom_op_var = reserved_prefix + "_op"
 data_defaults_var = reserved_prefix + "_data_defaults"
 
+# the groups of methods of the tuple of its fields that a data type that defines some of them should define all of, since
+#  the rest still use its fields (see Compiler.warn_inconsistent_data_methods), plus the sequence methods that go with them
+#  but that it doesn't need to define, since by default they go through them (reversed() through __len__ and __getitem__,
+#  and $[...] through __getitem__), and the operators that define the comparisons in operator function definitions
+data_seq_methods = ("__iter__", "__getitem__", "__len__")
+# (the sequence methods that tuple has its own versions of, rather than going through its others, as a Sequence does)
+data_seq_search_methods = ("__contains__", "count", "index")
+data_optional_seq_methods = ("__reversed__", "__iter_getitem__")
+data_cmp_methods = ("__lt__", "__le__", "__gt__", "__ge__")
+data_cmp_ops = {
+    "__eq__": "==",
+    "__lt__": "<",
+    "__le__": "<=",
+    "__gt__": ">",
+    "__ge__": ">=",
+}
+# the operators of tuple that data types replace with ones that return NotImplemented (type checkers see a data type whose
+#  body defines any of them as getting them first from _coconut.data_ops; see Compiler.make_datadef)
+data_tuple_ops = ("__add__", "__mul__", "__rmul__")
+
+# the methods other than class methods that take their class as their first argument
+implicit_cls_methods = ("__new__", "__init_subclass__", "__class_getitem__")
+
 # prefer Matcher.get_temp_var to proliferating more vars here
 match_first_arg_var = reserved_prefix + "_match_first_arg"
+# (what the first parameter of a pattern-matching method that takes its class first is called, since type checkers require
+#  a name like it there; Python mangles it, so that, as with match_first_arg_var, nothing can pass it by keyword or refer to
+#  it by accident; see Compiler.match_func_first_arg)
+match_cls_arg_var = "__cls"
 match_to_args_var = reserved_prefix + "_match_args"
+# (the length of match_to_args_var, which pattern-matching functions that check it get once; see match_args_len_code)
+match_to_args_len_var = match_to_args_var + "_len"
 match_to_kwargs_var = reserved_prefix + "_match_kwargs"
 function_match_error_var = reserved_prefix + "_FunctionMatchError"
 match_set_name_var = reserved_prefix + "_match_set_name"
@@ -365,6 +415,59 @@ reserved_compiler_symbols = delimiter_symbols + (
 )
 
 tabideal = 4  # spaces to indent code for displaying
+
+# built-ins that are often piped into by mistake as calls with all but their last argument (as in xs |> map(f), rather
+#  than xs |> map$(f), which raises a TypeError), with how many positional arguments a call of each one needs; piping
+#  into a call of one with fewer than that is warned about (unless the name is assigned or imported in the file)
+pipe_into_call_builtin_min_args = {
+    # (these all take a function or size first and then what to work on)
+    "map": 2,
+    "filter": 2,
+    "starmap": 2,
+    "reduce": 2,
+    "takewhile": 2,
+    "dropwhile": 2,
+    "scan": 2,
+    "fmap": 2,
+    "groupsof": 2,
+    "windowsof": 2,
+    "collectby": 2,
+    "mapreduce": 2,
+    "process_map": 2,
+    "thread_map": 2,
+    # (and these don't return functions, so piping into a call of one with nothing to work on, like xs |> list(),
+    #  is never what's meant)
+    "sorted": 1,
+    "list": 1,
+    "tuple": 1,
+    "set": 1,
+    "frozenset": 1,
+    "sum": 1,
+    "len": 1,
+    "min": 1,
+    "max": 1,
+    "any": 1,
+    "all": 1,
+    "enumerate": 1,
+    "reversed": 1,
+    "flatten": 1,
+    "reiterable": 1,
+    "consume": 1,
+    "print": 1,
+    "str": 1,
+    "repr": 1,
+    "bytes": 1,
+    "int": 1,
+    "float": 1,
+    "bool": 1,
+    "dict": 1,
+    "abs": 1,
+    "round": 1,
+    "next": 1,
+    "iter": 1,
+    "zip": 1,
+    "range": 1,
+}
 justify_len = 79  # ideal line length
 
 taberrfmt = 2  # spaces to indent exceptions
@@ -374,6 +477,12 @@ default_max_err_msg_lines = 10
 # for pattern-matching
 default_matcher_style = "python warn"
 wildcard = "_"
+# what wildcards in patterns become in the assignment targets that type checkers see for them
+match_wildcard_target = "_coconut_wildcard"
+
+# how far back to look for the name before a call's ( or a keyword argument's =, and for the ( of the call that an argument is in
+max_name_lookbehind = 200
+max_call_arg_lookbehind = 10000
 
 in_place_op_funcs = {
     "|?>=": "_coconut_none_pipe",
@@ -426,6 +535,32 @@ update_op_funcs = {
 }
 update_op_funcs.update(in_place_op_funcs)
 
+# for type checking update sections, maps each operator to the expression that type checkers see as the new value
+#  given the old value and the update's value (other operators only get their path checked)
+update_check_formats = {
+    "=": "{value}",
+    "+=": "({old}) + ({value})",
+    "-=": "({old}) - ({value})",
+    "*=": "({old}) * ({value})",
+    "/=": "({old}) / ({value})",
+    "//=": "({old}) // ({value})",
+    "%=": "({old}) % ({value})",
+    "**=": "({old}) ** ({value})",
+    "@=": "({old}) @ ({value})",
+    "&=": "({old}) & ({value})",
+    "|=": "({old}) | ({value})",
+    "^=": "({old}) ^ ({value})",
+    "<<=": "({old}) << ({value})",
+    ">>=": "({old}) >> ({value})",
+    "??=": "({old} if {old} is not None else {value})",
+    "|>=": "({value})({old})",
+    "|*>=": "({value})(*{old})",
+    "|**>=": "({value})(**{old})",
+    "<|=": "({old})({value})",
+    "<*|=": "({old})(*{value})",
+    "<**|=": "({old})(**{value})",
+}
+
 # the flags allowed in a "# coconut: <flags>" directive at the top of a file, mapped to
 #  the compiler attribute and value that they set while compiling that file
 file_directive_flags = {
@@ -433,7 +568,12 @@ file_directive_flags = {
     "--pure": ("pure", True),
     "--no-tco": ("no_tco", True),
     "--no-wrap-types": ("no_wrap", True),
-    "--no-infer-variance": ("infer_variance", False),
+    "--use-mypy-types": ("use_mypy_types", True),
+}
+
+# deprecated flags still allowed in "# coconut: <flags>" directives, mapped to the flags that replace them
+deprecated_file_directive_flags = {
+    "--no-infer-variance": "--use-mypy-types",
 }
 
 op_func_protocols = {
@@ -510,9 +650,66 @@ reserved_vars = (
     "operator",
     "type",
     "copyclosure",
+    "recursive",
     "lazy",
+    "matches",
+    "union",
     "\u03bb",  # lambda
 )
+
+# constants from other languages, and the Python constants to use instead
+other_language_constants = {
+    "true": "True",
+    "TRUE": "True",
+    "false": "False",
+    "FALSE": "False",
+    "null": "None",
+    "NULL": "None",
+    "nullptr": "None",
+    "nil": "None",
+    "none": "None",
+    "undefined": "None",
+}
+
+# deprecated Coconut built-ins (which --strict disables) and what to use instead
+# methods that change their object in place and return None, with what returns a changed copy instead
+in_place_method_alternatives = {
+    "sort": "sorted",
+    "reverse": "reversed",
+}
+
+deprecated_builtin_replacements = {
+    "of": "call",
+    "parallel_map": "process_map",
+    "concurrent_map": "thread_map",
+    "recursive_iterator": "recursive_generator",
+    "prepattern": "addpattern",
+    "datamaker": "makedata",
+}
+# those that are just other names for their replacements
+deprecated_builtin_aliases = ("of", "parallel_map", "concurrent_map", "recursive_iterator")
+
+# the forms of typing (and collections.abc) that Coconut has its own type annotation syntax for, which --strict
+#  disallows in type annotations, by where they come from (Concatenate has its own syntax only inside a Callable)
+coconut_type_syntax_forms = {
+    "typing.Callable": "Callable",
+    "typing_extensions.Callable": "Callable",
+    "collections.abc.Callable": "Callable",
+    "typing.Optional": "Optional",
+    "typing_extensions.Optional": "Optional",
+    "typing.Union": "Union",
+    "typing_extensions.Union": "Union",
+    "typing.Tuple": "Tuple",
+    "typing_extensions.Tuple": "Tuple",
+    "typing.Sequence": "Sequence",
+    "typing_extensions.Sequence": "Sequence",
+    "collections.abc.Sequence": "Sequence",
+    "typing.Iterable": "Iterable",
+    "typing_extensions.Iterable": "Iterable",
+    "collections.abc.Iterable": "Iterable",
+    "typing.Concatenate": "Concatenate",
+    "typing_extensions.Concatenate": "Concatenate",
+}
 
 # names that trigger __class__ to be bound to local vars
 super_names = (
@@ -532,7 +729,167 @@ untcoable_funcs = (
     r"sys\.[a-zA-Z0-9_.]+",
     r"traceback\.[a-zA-Z0-9_.]+",
     r"typing\.[a-zA-Z0-9_.]+",
+    # x matches <pattern> just calls a match function, which doesn't need tco
+    r"_coconut_matches(_builder)?_[0-9]+",
 )
+
+# calls of these built-ins with a generator expression use it up before they return, so the generator expression
+#  can't go on to use its function's variables after tail recursion elimination has given them new values
+gen_expr_consuming_builtins = (
+    "all",
+    "any",
+    "dict",
+    "frozenset",
+    "list",
+    "max",
+    "min",
+    "next",
+    "reduce",
+    "set",
+    "sorted",
+    "sum",
+    "tuple",
+)
+
+# tail calls to these built-ins aren't tail call optimized, since they never return a tail call themselves, so it would
+#  only slow them down (calls of what they return, as in 'return getattr(self, name)(node)', still are)
+tco_unneeded_builtins = (
+    "abs",
+    "all",
+    "any",
+    "bool",
+    "bytes",
+    "chr",
+    "dict",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "hash",
+    "id",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "ord",
+    "pow",
+    "print",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "sorted",
+    "str",
+    "sum",
+    "tuple",
+    "type",
+    "zip",
+    # Coconut built-ins
+    "all_equal",
+    "call",
+    "cartesian_product",
+    "collectby",
+    "const",
+    "consume",
+    "count",
+    "cycle",
+    "dropwhile",
+    "flatten",
+    "flip",
+    "fmap",
+    "groupsof",
+    "ident",
+    "lift",
+    "makedata",
+    "derive_data_methods",
+    "mapreduce",
+    "multi_enumerate",
+    "multiset",
+    "reduce",
+    "reiterable",
+    "scan",
+    "starmap",
+    "takewhile",
+    "tee",
+    "windowsof",
+)
+
+# nor are tail calls to these header functions and classes, which can't return a tail call either: everything in the
+#  _coconut namespace, like the set that s{...} compiles to on some targets, and what Coconut's own syntax compiles to
+#  calls of, like partials (f$(x)), operator sections ((.+1)), compositions (f ..> g), and implicit calls (f x), but not
+#  statement lambdas (_coconut_lambda_N), which are the user's own functions
+tco_unneeded_header_funcs = (
+    r"_coconut\.[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*",
+    "_coconut_arr_concat_op",
+    "_coconut_attritemgetter",
+    "_coconut_back_compose",
+    "_coconut_back_dubstar_compose",
+    "_coconut_back_dubstar_pipe",
+    "_coconut_back_none_compose",
+    "_coconut_back_none_dubstar_compose",
+    "_coconut_back_none_dubstar_pipe",
+    "_coconut_back_none_pipe",
+    "_coconut_back_none_star_compose",
+    "_coconut_back_none_star_pipe",
+    "_coconut_back_pipe",
+    "_coconut_back_star_compose",
+    "_coconut_back_star_pipe",
+    "_coconut_base_compose",
+    "_coconut_bool_and",
+    "_coconut_bool_or",
+    "_coconut_builtin_partial",
+    "_coconut_call_or_coefficient",
+    "_coconut_chain_op",
+    "_coconut_comma_op",
+    "_coconut_complex_partial",
+    "_coconut_dict_merge",
+    "_coconut_dubstar_pipe",
+    "_coconut_eager_thunk",
+    "_coconut_flatten",
+    "_coconut_forward_compose",
+    "_coconut_forward_dubstar_compose",
+    "_coconut_forward_none_compose",
+    "_coconut_forward_none_dubstar_compose",
+    "_coconut_forward_none_star_compose",
+    "_coconut_forward_star_compose",
+    "_coconut_frozendict",
+    "_coconut_if_op",
+    "_coconut_implicit_lambda",
+    "_coconut_in",
+    "_coconut_iter_getitem",
+    "_coconut_lambda_partial",
+    "_coconut_left_section",
+    "_coconut_map",
+    "_coconut_matmul",
+    "_coconut_minus",
+    "_coconut_mk_anon_namedtuple",
+    "_coconut_mk_dict",
+    "_coconut_multiset",
+    "_coconut_none_coalesce",
+    "_coconut_none_dubstar_pipe",
+    "_coconut_none_pipe",
+    "_coconut_none_star_pipe",
+    "_coconut_not_in",
+    "_coconut_partial",
+    "_coconut_pipe",
+    "_coconut_py_str",
+    "_coconut_reiterable",
+    "_coconut_star_pipe",
+    "_coconut_type",
+    "_coconut_update",
+    "_coconut_updater",
+)
+
+tco_unneeded_funcs = tco_unneeded_builtins + tco_unneeded_header_funcs
 
 new_to_old_stdlib = {
     # new_name: (old_name, before_version_info)
@@ -707,6 +1064,15 @@ python_builtins = (
     '__spec__',
 )
 
+# module globals that are set without being assigned in the module (in packages, in the case of __path__),
+#  which it can also assign without shadowing anything
+python_module_globals = (
+    "__doc__",
+    "__builtins__",
+    "__cached__",
+    "__path__",
+)
+
 python_exceptions = (
     'ArithmeticError', 'AssertionError', 'AttributeError', 'BaseException', 'BaseExceptionGroup', 'BlockingIOError', 'BrokenPipeError', 'BufferError', 'BytesWarning', 'ChildProcessError', 'ConnectionAbortedError', 'ConnectionError', 'ConnectionRefusedError', 'ConnectionResetError', 'DeprecationWarning', 'EOFError', 'EncodingWarning', 'EnvironmentError', 'Exception', 'ExceptionGroup', 'FileExistsError', 'FileNotFoundError', 'FloatingPointError', 'FutureWarning', 'GeneratorExit', 'IOError', 'ImportError', 'ImportWarning', 'IndentationError', 'IndexError', 'InterruptedError', 'IsADirectoryError', 'KeyError', 'KeyboardInterrupt', 'LookupError', 'MemoryError', 'ModuleNotFoundError', 'NameError', 'NotADirectoryError', 'NotImplemented', 'NotImplementedError', 'OSError', 'OverflowError', 'PendingDeprecationWarning', 'PermissionError', 'ProcessLookupError', 'PythonFinalizationError', 'RecursionError', 'ReferenceError', 'ResourceWarning', 'RuntimeError', 'RuntimeWarning', 'StopAsyncIteration', 'StopIteration', 'SyntaxError', 'SyntaxWarning', 'SystemError', 'SystemExit', 'TabError', 'TimeoutError', 'TypeError', 'UnboundLocalError', 'UnicodeDecodeError', 'UnicodeEncodeError', 'UnicodeError', 'UnicodeTranslateError', 'UnicodeWarning', 'UserWarning', 'ValueError', 'Warning', 'WindowsError', 'ZeroDivisionError'
 )
@@ -769,6 +1135,7 @@ installed_stub_dir = os.path.join(coconut_home, ".coconut_stubs")
 pyright_config_file = os.path.join(coconut_home, ".coconut_pyrightconfig.json")
 
 watch_interval = .1  # seconds
+thread_join_interval = .1  # seconds
 
 info_tabulation = 18  # offset for tabulated info messages
 
@@ -835,7 +1202,11 @@ oserror_retcode = 127
 kilobyte = 1024
 min_stack_size_kbs = 160
 
-base_default_jobs = "sys" if not PY26 else 0
+# (WebAssembly platforms, e.g. Pyodide, have no processes)
+base_default_jobs = "sys" if not PY26 and not WASM else 0
+
+# the formatter splits lines that are this many characters or longer, unless set with --line-length or [tool.coconut]
+default_format_line_length = 120
 
 high_proc_prio = True
 
@@ -852,6 +1223,10 @@ command_resources_dir = os.path.join(base_dir, "command", "resources")
 coconut_pth_file = os.path.join(command_resources_dir, "zcoconut.pth")
 
 interpreter_compiler_var = "__coconut_compiler__"
+# the names the bytecode of the headers that the interpreter runs its code under and that coconut.__coconut__ runs
+#  are cached under (in coconut/__pycache__; see coconut.util.compile_string_cached)
+interpreter_header_cache_name = "_coconut_interpreter_header.py"
+coconut_module_header_cache_name = "_coconut_module_header.py"
 
 jupyter_console_commands = ("console", "qtconsole")
 
@@ -886,6 +1261,7 @@ coconut_specific_builtins = (
     "tee",
     "count",
     "makedata",
+    "derive_data_methods",
     "consume",
     "process_map",
     "thread_map",
@@ -913,6 +1289,7 @@ coconut_specific_builtins = (
     "multi_enumerate",
     "cartesian_product",
     "multiset",
+    "frozendict",
     "cycle",
     "iterate",
     "unfold",
@@ -963,6 +1340,7 @@ highlight_builtins = coconut_specific_builtins + interp_only_builtins + python_b
 highlight_exceptions = coconut_exceptions + python_exceptions
 all_builtins = frozenset(
     python_builtins
+    + python_module_globals
     + python_exceptions
     + coconut_specific_builtins
     + coconut_exceptions
@@ -999,7 +1377,7 @@ python_op_magic_methods = {
     },
 }
 
-# in-place mutating methods of built-in types that --pure disallows calling as statements
+# in-place mutating methods of built-in types that --pure warns about calling as statements
 pure_mutating_methods = (
     "append",
     "extend",
@@ -1050,7 +1428,7 @@ unshadow_checked_builtins = frozenset((
     "copyright",
     "credits",
     "license",
-))
+) + python_module_globals)
 
 magic_methods = (
     "__fmap__",
@@ -1120,7 +1498,7 @@ all_reqs = {
     "main": (
         ("argparse", "py<27"),
         ("psutil", "py>=27;py<3"),
-        ("psutil", "py3"),
+        ("psutil", "py3;notwasm"),
         ("futures", "py<3"),
         ("backports.functools-lru-cache", "py<3"),
         ("prompt_toolkit", "py<3"),
@@ -1179,13 +1557,19 @@ all_reqs = {
     "jupytext": (
         ("jupytext", "py3"),
     ),
+    # (every requirement here has to be installable on every Python its marker allows, since otherwise
+    #  pip silently installs an old version of Coconut whose requirements it can install instead)
     "mypy": (
-        "mypy[python2]",
+        ("mypy[python2]", "py>=310"),
+        # (no version of MyPy runs on Python < 3.7)
+        ("mypy[python2]", "py==39"),
+        ("mypy[python2]", "py==38"),
+        ("mypy[python2]", "py==37"),
         "types-backports",
         ("typing", "py<35"),
     ),
     "pyright": (
-        "pyright",
+        ("pyright", "py37"),
         "types-backports",
         ("typing", "py<35"),
     ),
@@ -1224,36 +1608,43 @@ all_reqs = {
         ("pandas", "py36"),
         ("xarray", "py310"),
     ),
+    "numpy_tests": (
+        # arrays from a library that only implements the Python array API standard
+        ("array-api-strict", "py310"),
+    ),
     "tests": (
         ("pytest", "py<36"),
         ("pytest", "py>=36;py<38"),
         ("pytest", "py>=38"),
         "pexpect",
         "pytest_remotedata",  # fixes a pytest error
+        ("coverage", "py>=311"),
     ),
 }
 
 # min versions are inclusive
 unpinned_min_versions = {
-    "cPyparsing": (2, 4, 7, 2, 4, 4),
+    "cPyparsing": (2, 4, 7, 2, 5, 2),
     ("pre-commit", "py3"): (4,),
-    ("psutil", "py3"): (7,),
+    ("psutil", "py3;notwasm"): (7,),
     "jupyter": (1, 1),
     "types-backports": (0, 1),
     ("futures", "py<3"): (3, 4),
     ("argparse", "py<27"): (1, 4),
     "pexpect": (4,),
+    ("coverage", "py>=311"): (7, 18),
     ("trollius", "py<3;cpy"): (2, 2),
     "requests": (2, 32),
     ("xarray", "py310"): (2025,),
+    ("array-api-strict", "py310"): (2, 6),
     ("dataclasses", "py==36"): (0, 8),
-    ("aenum", "py<34"): (3, 1, 17),
-    "pydata-sphinx-theme": (0, 24),
+    ("aenum", "py<34"): (3, 1, 18),
+    "pydata-sphinx-theme": (0, 25),
     "myst-parser": (5,),
     "sphinxcontrib_applehelp": (2,),
     "sphinxcontrib_htmlhelp": (2,),
-    "pyright": (1, 1),
-    ("pyflakes", "py>=39"): (3, 2),
+    ("pyright", "py37"): (1, 1),
+    ("pyflakes", "py>=39"): (3, 4),
     ("jupyter-console", "py>=37"): (6, 6),
     ("typing", "py<35"): (3, 10),
     ("ipykernel", "py>=310"): (7,),
@@ -1267,11 +1658,15 @@ unpinned_min_versions = {
     "py-spy": (0, 4),
     # whenever this is upgraded, it means we also need to add the new stuff to new_to_old_stdlib
     ("typing_extensions", "py>=39"): (4, 16),
-    # if this breaks, instead of making it version-specific, just change the MYPY flag above
-    "mypy[python2]": (2, 4),
+    # (Coconut's own MyPy tests only run where the MYPY flag above is set, which is only on Python 3.10+)
+    ("mypy[python2]", "py>=310"): (2, 5),
 }
 
 pinned_min_versions = {
+    # don't upgrade these; they're the last versions of MyPy that support these versions of Python
+    ("mypy[python2]", "py==39"): (1, 19),
+    ("mypy[python2]", "py==38"): (1, 14),
+    ("mypy[python2]", "py==37"): (1, 4),
     # don't upgrade this; it breaks myst-parser
     "sphinx": (8,),
     # don't upgrade this; some extensions implicitly require numpy<2
@@ -1500,7 +1895,9 @@ coconut_kernel_kwargs = dict(target="sys", line_numbers=True, keep_lines=True)  
 
 icoconut_dir = os.path.join(base_dir, "icoconut")
 
-ai_docs_file = os.path.join(base_dir, "llms.txt")
+ai_docs_file = os.path.join(command_resources_dir, "llms.txt")
+# what the AI guide has in place of newest_py3_ver_str, which coconut.util.get_ai_docs fills in
+ai_docs_newest_python_marker = "{newest_python}"
 
 # python -m <module> puts the current directory first on sys.path, so a module or package in it with the
 #  same name as the one being run (or as anything that one imports) would be imported instead; this code
@@ -1541,7 +1938,10 @@ all_keywords = keyword_vars + const_vars + reserved_vars
 
 conda_build_env_var = "CONDA_BUILD"
 
+# xonsh modes that Coconut always compiles (interactive commands)
 enabled_xonsh_modes = ("single",)
+# setting this (e.g. $COCONUT_XONSH_EXEC = True) also compiles code xonsh runs in exec mode (.xsh files, execx, ...)
+xonsh_exec_env_var = "COCONUT_XONSH_EXEC"
 
 # 1 is safe, 2 seems to work okay, and 3 breaks stuff like '"""\n(\n)\n"""'
 num_assemble_logical_lines_tries = 1

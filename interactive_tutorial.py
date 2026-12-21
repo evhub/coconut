@@ -33,12 +33,14 @@ from pygments.util import ClassNotFound
 # CONSTANTS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-pyodide_version = "0.27.7"
+# (a Pyodide that cPyparsing has a WebAssembly wheel for, so that Coconut can use it; see DOCS.md's "In the Browser")
+pyodide_version = "314.0.8"
 pyodide_url = "https://cdn.jsdelivr.net/pyodide/v" + pyodide_version + "/full/"
 codemirror_url = "https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/"
 
 # packages that come with Pyodide that we need (note that we can't load any that depend on pyparsing,
-#  such as setuptools, since Pyodide's pyparsing is pyparsing 3, which Coconut doesn't support)
+#  such as setuptools, since Pyodide's pyparsing is pyparsing 3, and Coconut needs pyparsing 2
+#  wherever cPyparsing can't be installed)
 pyodide_packages = ["micropip"]
 
 # code blocks in the tutorial that aren't complete examples (e.g. ones showing syntax or a single method)
@@ -51,10 +53,25 @@ lexer_names = {
     "toml": "toml",
 }
 
+# Python code run in Pyodide to install Coconut: first its parser, cPyparsing (which is faster than pure Python, and,
+#  having its own name, doesn't conflict with Pyodide's pyparsing) if there's a wheel of it for this Pyodide, and
+#  otherwise pure-Python pyparsing 2, then Coconut itself, without its requirements (which would install pyparsing 2)
+install_code_template = r'''
+import os
+import micropip
+
+try:
+    await micropip.install({cpyparsing_req})
+    import cPyparsing
+except Exception:
+    await micropip.install({pyparsing_req})
+    os.environ["COCONUT_PURE_PYTHON"] = "TRUE"
+await micropip.install({wheels}, deps=False)
+'''
+
 # Python code run in Pyodide to set up Coconut and run examples like the Coconut interpreter would
 runner_code = r'''
-import os, sys, io
-os.environ["COCONUT_PURE_PYTHON"] = "TRUE"
+import sys, io
 
 from coconut.terminal import logger
 from coconut.compiler import Compiler
@@ -174,6 +191,8 @@ main h2 {{ border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-t
 code {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: var(--code-bg); padding: 1px 4px; border-radius: 4px; }}
 pre {{ background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }}
 pre code {{ background: none; padding: 0; }}
+/* (show code exactly as it's typed, without the programming ligatures of fonts like Cascadia Code, which would draw e.g. |> as a triangle) */
+code, pre, textarea, .CodeMirror {{ font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }}
 .example {{ border: 1px solid var(--border); border-radius: 8px; margin: 16px 0; overflow: hidden; background: var(--code-bg); }}
 .example .CodeMirror {{ height: auto; background: var(--code-bg); color: var(--fg); font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
 .example .CodeMirror-gutters {{ background: var(--code-bg); border-right: none; }}
@@ -249,7 +268,7 @@ function getRuntime() {{
       const py = await loadPyodide({{ indexURL: CONFIG.pyodideUrl }});
       setStatus("Loading Coconut...");
       await py.loadPackage(CONFIG.pyodidePackages);
-      await py.runPythonAsync(`import micropip\nawait micropip.install(${{JSON.stringify(CONFIG.wheels)}}, deps=False)`);
+      await py.runPythonAsync(CONFIG.installCode);
       setStatus("Starting Coconut...");
       py.runPython(CONFIG.runnerCode);
       setStatus("Coconut " + py.runPython("import coconut.root; coconut.root.VERSION_STR") + " is running in your browser.");
@@ -349,12 +368,23 @@ def rewrite_link(href, docs_base):
 
 
 def coconut_wheels(version_str, develop):
-    """The packages to install from PyPI to get the Coconut version these docs are for."""
+    """The packages to install from PyPI (without their requirements) to get the Coconut version these docs are for."""
     if develop:
         coconut_req = "coconut-develop"
     else:
         coconut_req = "coconut==" + version_str
-    return ["pyparsing==2.4.7", coconut_req]
+    return [coconut_req]
+
+
+def get_install_code(wheels):
+    """The Python code that installs the given Coconut wheels into Pyodide, along with the parser they need."""
+    # (imported here since it's expensive and so that the rest of this module works without Coconut installed)
+    from coconut.requirements import get_req_str
+    return install_code_template.format(
+        cpyparsing_req=json.dumps(get_req_str("cPyparsing")),
+        pyparsing_req=json.dumps(get_req_str("pyparsing")),
+        wheels=json.dumps(wheels),
+    )
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -363,7 +393,8 @@ def coconut_wheels(version_str, develop):
 
 
 def make_interactive_tutorial(tutorial, wheels, docs_base="", pyodide_url=pyodide_url, codemirror_url=codemirror_url):
-    """Turn the Markdown source of the tutorial into the HTML of the interactive tutorial."""
+    """Turn the Markdown source of the tutorial into the HTML of the interactive tutorial, whose examples
+    run with the given Coconut wheels (installed from PyPI without their requirements)."""
     # (imported here so that the rest of this module, e.g. is_example, works without markdown_it installed)
     from markdown_it import MarkdownIt
     md = MarkdownIt("commonmark", {"html": True})
@@ -421,7 +452,7 @@ def make_interactive_tutorial(tutorial, wheels, docs_base="", pyodide_url=pyodid
     config = {
         "pyodideUrl": pyodide_url,
         "pyodidePackages": pyodide_packages,
-        "wheels": wheels,
+        "installCode": get_install_code(wheels),
         "runnerCode": runner_code,
     }
     return page_template.format(

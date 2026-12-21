@@ -23,7 +23,6 @@ import sys
 import os.path
 import codecs
 from functools import partial
-from setuptools import PackageFinder
 try:
     from encodings import utf_8
 except ImportError:
@@ -32,16 +31,13 @@ except ImportError:
 from coconut.root import _coconut_exec
 from coconut.util import override
 from coconut.integrations import embed
+from coconut.tracebacks import use_coconut_tracebacks  # NOQA
 from coconut.terminal import logger
 from coconut.exceptions import CoconutException
-from coconut.compiler.util import (
-    enable_incremental_parsing,
-    disable_incremental_parsing,
-)
 from coconut.command.command import Command
 from coconut.command.cli import cli_version
 from coconut.command.util import proc_run_args
-from coconut.compiler import Compiler
+# (the compiler is only imported once it's needed, so that running compiled code doesn't have to import it)
 from coconut.constants import (
     PY34,
     version_tag,
@@ -130,6 +126,7 @@ def collect_warnings():
 
 def use_incremental_parsing(on=True):
     """Turn incremental parsing mode on or off. Returns whether incremental parsing mode is now enabled."""
+    from coconut.compiler.util import enable_incremental_parsing, disable_incremental_parsing
     if on:
         return enable_incremental_parsing(reason="coconut.api.use_incremental_parsing call")
     else:
@@ -166,6 +163,14 @@ def parse(code="", mode="sys", state=False, keep_internal_state=None):
             extra="valid modes are " + ", ".join(PARSERS),
         )
     return PARSERS[mode](command.comp)(code, keep_state=keep_internal_state)
+
+
+def format_code(code, line_length=None, line_ranges=None):
+    """Format Coconut code (as with coconut --format), splitting lines that are line_length (default 120) characters
+    or longer where possible, and raising CoconutSyntaxError if it doesn't compile. If line_ranges is given, as
+    (first, last) pairs of line numbers (counting from 1), only the statements on those lines are formatted."""
+    from coconut.formatter import format_code as _format_code
+    return _format_code(code, line_length=line_length, line_ranges=line_ranges)
 
 
 def coconut_base_exec(exec_func, mode, expression, globals=None, locals=None, state=False, **kwargs):
@@ -209,6 +214,14 @@ def use_coconut_breakpoint(on=True):
 
 
 use_coconut_breakpoint()
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# TRACEBACKS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# (use_coconut_tracebacks, from coconut.tracebacks, makes tracebacks show where in the Coconut source each frame of compiled code came from)
+use_coconut_tracebacks()
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -343,6 +356,7 @@ if utf_8 is not None:
         def compile_coconut(cls, source):
             """Compile the given Coconut source text."""
             if cls.coconut_compiler is None:
+                from coconut.compiler import Compiler
                 cls.coconut_compiler = Compiler(**coconut_kernel_kwargs)
             return cls.coconut_compiler.parse_sys(source)
 
@@ -385,33 +399,49 @@ codecs.register(get_coconut_encoding)
 # SETUPTOOLS:
 # -----------------------------------------------------------------------------------------------------------------------
 
-class CoconutPackageFinder(PackageFinder, object):
-    _coconut_compile = None
-
-    @override
-    @classmethod
-    def _looks_like_package(cls, path, _package_name=None):
-        is_coconut_package = any(
-            os.path.isfile(os.path.join(path, "__init__" + ext))
-            for ext in code_exts
-        )
-        if is_coconut_package and cls._coconut_compile is not None:
-            cls._coconut_compile(path)
-        return is_coconut_package
+_package_finders = {}
 
 
-find_packages = CoconutPackageFinder.find
+def _get_package_finder(compile_packages=False):
+    """Get Coconut's subclass of setuptools.PackageFinder that finds Coconut packages (and compiles them if compile_packages).
+    The classes are only made the first time they're needed, so that importing coconut.api doesn't have to import setuptools (which is slow)."""
+    if not _package_finders:
+        from setuptools import PackageFinder
+
+        class CoconutPackageFinder(PackageFinder, object):
+            _coconut_compile = None
+
+            @override
+            @classmethod
+            def _looks_like_package(cls, path, _package_name=None):
+                is_coconut_package = any(
+                    os.path.isfile(os.path.join(path, "__init__" + ext))
+                    for ext in code_exts
+                )
+                if is_coconut_package and cls._coconut_compile is not None:
+                    cls._coconut_compile(path)
+                return is_coconut_package
+
+        class CoconutPackageCompiler(CoconutPackageFinder):
+            _coconut_command = None
+
+            @classmethod
+            def _coconut_compile(cls, path):
+                """Run the Coconut compiler with the given args."""
+                if cls._coconut_command is None:
+                    cls._coconut_command = Command()
+                return cls._coconut_command.cmd_sys([path], interact=False)
+
+        _package_finders[False] = CoconutPackageFinder
+        _package_finders[True] = CoconutPackageCompiler
+    return _package_finders[compile_packages]
 
 
-class CoconutPackageCompiler(CoconutPackageFinder):
-    _coconut_command = None
-
-    @classmethod
-    def _coconut_compile(cls, path):
-        """Run the Coconut compiler with the given args."""
-        if cls._coconut_command is None:
-            cls._coconut_command = Command()
-        return cls._coconut_command.cmd_sys([path], interact=False)
+def find_packages(where=".", exclude=(), include=("*",)):
+    """Like setuptools.find_packages, but finds Coconut packages rather than Python packages."""
+    return _get_package_finder().find(where, exclude, include)
 
 
-find_and_compile_packages = CoconutPackageCompiler.find
+def find_and_compile_packages(where=".", exclude=(), include=("*",)):
+    """Like find_packages, but also compiles the Coconut packages it finds in-place."""
+    return _get_package_finder(compile_packages=True).find(where, exclude, include)

@@ -23,7 +23,7 @@ import sys as _coconut_sys
 # VERSION:
 # -----------------------------------------------------------------------------------------------------------------------
 
-VERSION = "3.3.1"
+VERSION = "3.4.0"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
 DEVELOP = False
@@ -115,6 +115,9 @@ class _coconut_partial(_coconut_functools.partial):
         return _coconut.types.MethodType(self, obj, objtype)
     def __repr__(self):
         return "functools.partial({0})".format(", ".join([_coconut.repr(self.func)] + [_coconut.repr(a) for a in self.args] + ["{0}={1}".format(k, _coconut.repr(v)) for k, v in self.keywords.items()]))
+    def __ne__(self, other):
+        eq = self == other
+        return _coconut.NotImplemented if eq is _coconut.NotImplemented else not eq
 class object(object):
     __slots__ = ()
     def __ne__(self, other):
@@ -126,6 +129,8 @@ class object(object):
             if not _coconut.isinstance(got, _coconut.bool):
                 raise _coconut.TypeError("__bool__ should return bool, returned " + _coconut_type(got).__name__)
             return got
+        if _coconut.hasattr(_coconut_type(self), "__len__"):
+            return _coconut.len(self) != 0
         return True
 class int(_coconut_py_int):
     __slots__ = ()
@@ -164,7 +169,7 @@ class bytes(_coconut_py_bytes):
             elif _coconut.isinstance(args[0], _coconut.bytes):
                 return _coconut_py_bytes(args[0])
             else:
-                return b"".join(_coconut.chr(x) for x in args[0])
+                return _coconut_py_bytes(_coconut.bytearray(args[0]))
         else:
             return args[0].encode(*args[1:])
 class range(object):
@@ -184,30 +189,9 @@ class range(object):
         return elem in self._xrange
     def __getitem__(self, index):
         if _coconut.isinstance(index, _coconut.slice):
-            args = _coconut.slice(*self._args)
-            start, stop, step = (args.start if args.start is not None else 0), args.stop, (args.step if args.step is not None else 1)
-            if index.start is None:
-                new_start = start if index.step is None or index.step >= 0 else stop - step
-            elif index.start >= 0:
-                new_start = start + step * index.start
-                if (step >= 0 and new_start >= stop) or (step < 0 and new_start <= stop):
-                    new_start = stop
-            else:
-                new_start = stop + step * index.start
-                if (step >= 0 and new_start <= start) or (step < 0 and new_start >= start):
-                    new_start = start
-            if index.stop is None:
-                new_stop = stop if index.step is None or index.step >= 0 else start - step
-            elif index.stop >= 0:
-                new_stop = start + step * index.stop
-                if (step >= 0 and new_stop >= stop) or (step < 0 and new_stop <= stop):
-                    new_stop = stop
-            else:
-                new_stop = stop + step * index.stop
-                if (step >= 0 and new_stop <= start) or (step < 0 and new_stop >= start):
-                    new_stop = start
-            new_step = step if index.step is None else step * index.step
-            return self.__class__(new_start, new_stop, new_step)
+            start, stop, step = self._args
+            index_start, index_stop, index_step = index.indices(_coconut.len(self._xrange))
+            return self.__class__(start + step * index_start, start + step * index_stop, step * index_step)
         else:
             return self._xrange[index]
     def count(self, elem):
@@ -223,6 +207,15 @@ class range(object):
     @property
     def _args(self):
         return self._xrange.__reduce__()[1]
+    @property
+    def start(self):
+        return self._args[0]
+    @property
+    def stop(self):
+        return self._args[1]
+    @property
+    def step(self):
+        return self._args[2]
     def __reduce_ex__(self, protocol):
         return (self.__class__, self._xrange.__reduce_ex__(protocol)[1])
     def __reduce__(self):
@@ -278,6 +271,12 @@ def _coconut_exec(obj, globals=None, locals=None):
         locals = _coconut_sys._getframe(1).f_locals if globals is None else globals
     if globals is None:
         globals = _coconut_sys._getframe(1).f_globals
+    if _coconut.isinstance(obj, _coconut_py_unicode) and "coding" in obj:
+        lines = obj.split("\n", 2)
+        for i in (0, 1):
+            if i < _coconut.len(lines) and "coding" in lines[i] and lines[i].lstrip().startswith("#"):
+                lines[i] = "#"  # Python 2 doesn't allow encoding declarations in unicode source, which Python 3 ignores
+        obj = "\n".join(lines)
     exec(obj, globals, locals)
 import operator as _coconut_operator
 class _coconut_attrgetter(object):
@@ -351,13 +350,20 @@ def max(*args, **kwargs):
         return _coconut_py_max(*args, **kwargs)
 '''
 
+# (like the built-in dict's on Python 3.9+, copy and | give a dict, not a subclass, and | only takes dicts)
 _finish_dict_def = '''
+    def copy(self):
+        return _coconut_backport_dict(self)
     def __or__(self, other):
-        out = self.copy()
+        if not _coconut.isinstance(other, _coconut_py_dict):
+            return _coconut.NotImplemented
+        out = _coconut_backport_dict(self)
         out.update(other)
         return out
     def __ror__(self, other):
-        out = self.__class__(other)
+        if not _coconut.isinstance(other, _coconut_py_dict):
+            return _coconut.NotImplemented
+        out = _coconut_backport_dict(other)
         out.update(self)
         return out
     def __ior__(self, other):
@@ -368,7 +374,7 @@ class _coconut_dict_meta(type):
         return _coconut.isinstance(inst, _coconut_py_dict)
     def __subclasscheck__(cls, subcls):
         return _coconut.issubclass(subcls, _coconut_py_dict)
-dict = _coconut_dict_meta(py_str("dict"), _coconut_dict_base.__bases__, _coconut_dict_base.__dict__.copy())
+dict = _coconut_backport_dict = _coconut_dict_meta(py_str("dict"), _coconut_dict_base.__bases__, _coconut_dict_base.__dict__.copy())
 '''
 
 _below_py37_extras = '''from collections import OrderedDict as _coconut_OrderedDict
@@ -419,6 +425,37 @@ except ImportError:
     class you_need_to_install_exceptiongroup(object):
         __slots__ = ()
     ExceptionGroup = BaseExceptionGroup = you_need_to_install_exceptiongroup()
+'''
+
+# CPython 3.13.0-3.14.7 register operator.methodcaller's tp_clear with the wrong C signature, which is a fatal
+#  error on WebAssembly (e.g. in Pyodide) when the garbage collector clears one in a reference cycle, so there
+#  (.method(args)) uses this instead (which only replaces the built-in one, not another pure-Python one)
+_wasm_methodcaller_extras = '''if _coconut_sys.platform in ("emscripten", "wasi") and (3, 13) <= _coconut_sys.version_info < (3, 14, 8):
+    import operator as _coconut_operator
+    if _coconut_getattr(_coconut_operator.methodcaller.__call__, "__code__", None) is None:
+        class _coconut_methodcaller(object):
+            __slots__ = ("_name", "_args", "_kwargs")
+            __doc__ = _coconut_operator.methodcaller.__doc__
+            def __init__(*args, **kwargs):
+                if _coconut.len(args) < 2:
+                    raise _coconut.TypeError("methodcaller needs at least one argument, the method name")
+                self = args[0]
+                if not _coconut.isinstance(args[1], _coconut.str):
+                    raise _coconut.TypeError("method name must be a string")
+                self._name = args[1]
+                self._args = args[2:]
+                self._kwargs = kwargs
+            def __call__(self, obj):
+                return _coconut.getattr(obj, self._name)(*self._args, **self._kwargs)
+            def __repr__(self):
+                return "operator.methodcaller(" + ", ".join([_coconut.repr(self._name)] + [_coconut.repr(arg) for arg in self._args] + [k + "=" + _coconut.repr(v) for k, v in self._kwargs.items()]) + ")"
+            def __reduce__(self):
+                if not self._kwargs:
+                    return (self.__class__, (self._name,) + self._args)
+                return (_coconut_functools.partial(self.__class__, self._name, **self._kwargs), self._args)
+        _coconut_methodcaller.__module__ = "operator"
+        _coconut_methodcaller.__name__ = _coconut_methodcaller.__qualname__ = "methodcaller"
+        _coconut_operator.methodcaller = _coconut_methodcaller
 '''
 
 # exception classes added since Python 2, as aliases of their base classes on Pythons that don't have them,
@@ -519,6 +556,9 @@ dict.items = _coconut_OrderedDict.viewitems
         header += r'''if _coconut_sys.version_info < (3, 11):
 ''' + _indent(_py3_before_py311_extras)
 
+    if (3,) <= version_info < (3, 15):
+        header += _wasm_methodcaller_extras
+
     header += _new_exceptions_header(version_info)
 
     return header
@@ -555,4 +595,12 @@ _coconut.types = _types
 import inspect as _inspect
 _coconut.inspect = _inspect
 
-exec(_get_root_header())
+# only the parts of the root header for the running Python are needed here
+#  (on Python 2 and 3.0-3.6, those are just the corresponding halves of the universal header)
+exec(_get_root_header(
+    "311" if _coconut_sys.version_info >= (3, 11)
+    else "39" if _coconut_sys.version_info >= (3, 9)
+    else "37" if _coconut_sys.version_info >= (3, 7)
+    else "3" if not PY2
+    else "2"
+))

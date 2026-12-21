@@ -159,8 +159,10 @@ class Analyzer(object):
 
     text: the current document text; good: the last successfully compiled CompiledDocument (or None)."""
 
-    def __init__(self, path, text, good=None, workspace_roots=(), overlay=None):
+    def __init__(self, path, text, good=None, workspace_roots=(), overlay=None, python=None):
         self.path = path
+        # (the python setting: the interpreter or environment whose packages the code uses, if not found automatically)
+        self.python = python
         self.text = text
         self.lines = text.splitlines()
         if text.endswith("\n") or not self.lines:
@@ -191,9 +193,32 @@ class Analyzer(object):
                 added.append(self.overlay.mirror_root(self.overlay.root_for(self.path, self.workspace_roots)))
             try:
                 self._project = jedi.Project(root, added_sys_path=added, smart_sys_path=True, load_unsafe_extensions=False)
+                env_paths = self.environment_paths()
+                if env_paths:
+                    sys_path = [p for p in self._project.get_environment().get_sys_path() if p]
+                    self._project = jedi.Project(
+                        root, sys_path=env_paths + sys_path, added_sys_path=added, smart_sys_path=True, load_unsafe_extensions=False,
+                    )
             except Exception:
                 self._project = None
         return self._project
+
+    def environment_paths(self):
+        """The directories of the packages in the project's environment, if it isn't the language server's own (as
+        when Coconut is installed as a tool), to go before the language server's own; [] if there's no such environment."""
+        from coconut.lsp.environment import find_environment, site_packages
+        env = find_environment(self.path, self.workspace_roots, self.python)
+        if env is None:
+            return []
+        paths = site_packages(env)
+        if paths:
+            # (Coconut's stub packages go first, so that compiled code's imports from Coconut's header, which
+            #  this version of Coconut wrote, find this version's header rather than one installed in the environment)
+            from coconut.lsp.typecheck import coconut_stubs_dir
+            stubs_dir = coconut_stubs_dir()
+            if stubs_dir is not None:
+                paths.insert(0, stubs_dir)
+        return paths
 
     def script(self, code):
         return jedi.Script(jedi_friendly(code), path=self.compiled_path, project=self.project())
@@ -497,7 +522,7 @@ class Analyzer(object):
                 if re.match(r"^\s*(case|type)\s*\(", following):
                     shown.append(following.rstrip())
         else:
-            pattern = re.compile(r"^\s*(?:(?:async|match|addpattern|case|copyclosure|yield)\s+)*def\s+" + re.escape(name) + r"\b")
+            pattern = re.compile(r"^\s*(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)\s+)*def\s+(?:final\s+)?" + re.escape(name) + r"\b")
             shown = [ln.rstrip() for ln in lines if pattern.match(ln)]
         if not shown:
             return None
@@ -560,7 +585,7 @@ class Analyzer(object):
                     item["documentation"] = {"kind": "markdown", "value": docs.format_entry(entry, include_example=False, max_chars=600)}
                 items.append(item)
         if "." not in expr and not import_m:
-            for kw in docs.COCONUT_KEYWORDS + ("match def", "case def", "addpattern def", "copyclosure def"):
+            for kw in docs.COCONUT_KEYWORDS + ("match def", "case def", "addpattern def", "copyclosure def", "recursive def"):
                 if kw.startswith(prefix) and kw not in seen:
                     seen.add(kw)
                     item = {"label": kw, "kind": KIND_KEYWORD, "sortText": "b" + kw}

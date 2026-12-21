@@ -142,6 +142,7 @@ coconut-issue/
 index.rst
 /coconut/icoconut/coconut/
 __coconut_cache__/
+node_modules/
 
 # Profiling
 vprof.json

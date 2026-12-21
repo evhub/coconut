@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Coconut installation requirements.
 """
@@ -25,6 +25,7 @@ import traceback
 from coconut.integrations import embed
 from coconut.constants import (
     CPYTHON,
+    WASM,
     PY34,
     NUMPY,
     IPY,
@@ -38,6 +39,7 @@ from coconut.constants import (
     min_versions,
     max_versions,
     pinned_min_versions,
+    supported_py3_vers,
     requests_sleep_times,
     embed_on_internal_exc,
 )
@@ -73,6 +75,11 @@ def get_base_req(req, include_extras=True):
     if not include_extras:
         req = req.split("[", 1)[0]
     return req
+
+
+# C extensions can't be installed on WebAssembly (e.g. with Pyodide's micropip in the browser), which is CPython
+not_wasm_check_str = "sys_platform!='emscripten' and sys_platform!='wasi'"
+wasm_check_str = "sys_platform=='emscripten' or sys_platform=='wasi'"
 
 
 def process_mark(mark):
@@ -117,6 +124,9 @@ def process_mark(mark):
     elif mark == "windows":
         check_str = "os_name=='nt'"
         holds_now = WINDOWS
+    elif mark == "notwasm":
+        check_str = not_wasm_check_str
+        holds_now = not WASM
     elif mark.startswith("mark"):
         check_str = None
         holds_now = True
@@ -254,7 +264,8 @@ extras.update({
     "docs": unique_wrt(get_reqs("docs"), requirements),
     "tests": uniqueify_all(
         get_reqs("tests"),
-        extras["numpy"] if NUMPY else [],
+        extras["watch"],
+        extras["numpy"] + get_reqs("numpy_tests") if NUMPY else [],
         extras["jupyter"] if IPY else [],
         extras["mypy"] if MYPY else [],
         extras["pyright"] if PYRIGHT else [],
@@ -280,11 +291,11 @@ if PURE_PYTHON:
     requirements += get_reqs("purepython")
 elif supports_env_markers:
     # modern method
-    extras[":platform_python_implementation=='CPython'"] = get_reqs("cpython")
-    extras[":platform_python_implementation!='CPython'"] = get_reqs("purepython")
+    extras[":platform_python_implementation=='CPython' and " + not_wasm_check_str] = get_reqs("cpython")
+    extras[":platform_python_implementation!='CPython' or " + wasm_check_str] = get_reqs("purepython")
 else:
     # old method
-    if CPYTHON:
+    if CPYTHON and not WASM:
         requirements += get_reqs("cpython")
     else:
         requirements += get_reqs("purepython")
@@ -430,5 +441,92 @@ def print_update_section(header, updates):
     print()
 
 
+# (the Python versions that CI tests, which every requirement that users can install has to support)
+installable_py_vers = ((2, 7),) + tuple(ver for ver in supported_py3_vers if ver >= (3, 7))
+
+# (extras that only Coconut's developers install, on a recent Python)
+developer_only_extras = ("docs", "tests", "dev")
+
+
+def user_req_strs():
+    """Get (requirement string, where it's from) for every requirement that users can install."""
+    for req_str in requirements:
+        yield req_str, "base"
+    for extra, req_strs in extras.items():
+        if extra.startswith(":"):
+            for req_str in req_strs:
+                yield req_str + ";" + extra[1:], "base"
+        elif extra not in developer_only_extras:
+            for req_str in req_strs:
+                yield req_str, extra
+
+
+def uninstallable_py_vers(req_str):
+    """Get the Python versions that the given requirement's environment marker applies to, but that no
+    stable release of it allowed by its version specifier supports, according to PyPI."""
+    from packaging.requirements import Requirement  # expensive
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version, InvalidVersion
+
+    req = Requirement(req_str)
+    release_requires_pythons = []
+    for ver_str, release_files in pypi_releases(req.name).items():
+        try:
+            ver = Version(ver_str)
+        except InvalidVersion:
+            continue
+        release_files = [f for f in release_files if not f.get("yanked")]
+        if release_files and not ver.is_prerelease and req.specifier.contains(ver):
+            release_requires_pythons.append(set(f.get("requires_python") or "" for f in release_files))
+
+    def supports(requires_pythons, py_ver_str):
+        for requires_python in requires_pythons:
+            try:
+                if not requires_python or SpecifierSet(requires_python).contains(py_ver_str):
+                    return True
+            except Exception:
+                return True
+        return False
+
+    bad_py_vers = []
+    for py_ver in installable_py_vers:
+        py_ver_str = ver_tuple_to_str(py_ver)
+        env = {
+            "python_version": py_ver_str,
+            "python_full_version": py_ver_str + ".0",
+            "platform_python_implementation": "CPython",
+            "implementation_name": "cpython",
+            "os_name": "posix",
+            "sys_platform": "linux",
+            "platform_system": "Linux",
+            "extra": "",
+        }
+        if req.marker is not None and not req.marker.evaluate(env):
+            continue
+        if not any(supports(requires_pythons, py_ver_str) for requires_pythons in release_requires_pythons):
+            bad_py_vers.append(py_ver_str)
+    return bad_py_vers
+
+
+def print_uninstallable_reqs():
+    """Print the requirements that users can't install on some Python their environment marker allows, on which
+    pip would silently install an old version of Coconut (whose requirements it can install) instead."""
+    where_from = {}
+    for req_str, extra in user_req_strs():
+        where_from.setdefault(req_str, []).append(extra)
+    problems = []
+    for req_str in sorted(where_from):
+        bad_py_vers = uninstallable_py_vers(req_str)
+        if bad_py_vers:
+            problems.append(
+                req_str + " (in " + ", ".join(sorted(set(where_from[req_str]))) + "): no release supports Python " + ", ".join(bad_py_vers),
+            )
+    print_update_section(
+        "Not installable on every Python their environment markers allow (pip would silently install an old version of Coconut there instead; give these version-specific minimums in coconut/constants.py):",
+        problems,
+    )
+
+
 if __name__ == "__main__":
+    print_uninstallable_reqs()
     print_new_versions()

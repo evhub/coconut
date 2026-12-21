@@ -235,6 +235,10 @@ else:
             + " (run '{python} -m pip install --upgrade cPyparsing' to fix)".format(python=sys.executable)
         )
 
+# (cPyparsing 2.4.7.2.5.1 and later also cache each failure that incremental parsing reuses from another string for
+#  the string being parsed, so the cache items of the other string don't need to be moved to it before forgetting it)
+INCREMENTAL_CACHES_REUSED_FAILURES = SUPPORTS_INCREMENTAL and CPYPARSING and cur_ver >= (2, 4, 7, 2, 5, 1)
+
 
 # -----------------------------------------------------------------------------------------------------------------------
 # SETUP:
@@ -255,7 +259,9 @@ SUPPORTS_ADAPTIVE = (
     and hasattr(MatchFirst, "setAdaptiveMode")
 )
 
-USE_CACHE = SUPPORTS_INCREMENTAL and use_pyparsing_cache_file
+# (without the computation graph, parse results hold indices into the compile's own references, so they can't be
+#  reused by a later compile, from the cache file or in incremental parsing mode)
+USE_CACHE = SUPPORTS_INCREMENTAL and use_pyparsing_cache_file and USE_COMPUTATION_GRAPH
 USE_LINE_BY_LINE = USE_COMPUTATION_GRAPH and use_line_by_line_parser
 
 if MODERN_PYPARSING:
@@ -380,7 +386,7 @@ def collect_timing_info():
                 attr = getattr(obj, attr_name)
                 if (
                     callable(attr)
-                    and not isinstance(attr, ParserElement)
+                    and not isinstance(attr, (type, ParserElement))  # classes like _literalStringClass must stay classes
                     and not getattr(attr, "_timed", False)
                     and attr_name not in (
                         "__getattribute__",
@@ -397,8 +403,6 @@ def collect_timing_info():
                         "__hash__",
                         "__eq__",
                         "_trim_traceback",
-                        "_ErrorStop",
-                        "_UnboundedCache",
                         "enablePackrat",
                         "enableIncremental",
                         "inlineLiteralsUsing",
@@ -499,8 +503,8 @@ def find_best_ordering(obj, num_perms_to_eval=None):
             sorted(stats_zip, key=lambda u_t_e: (u_t_e[1], -u_t_e[0])),
         ]
         if num_perms_to_eval:
-            max_usage = max(obj.expr_usage_stats)
-            max_time = max(obj.expr_timing_aves)
+            max_usage = max(obj.expr_usage_stats) or 1  # (or 1 to avoid dividing by zero when nothing was used)
+            max_time = max(obj.expr_timing_aves) or 1
             for i in range(1, num_perms_to_eval):
                 a = i / num_perms_to_eval
                 perms_to_eval.append(sorted(

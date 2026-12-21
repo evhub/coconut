@@ -28,13 +28,22 @@ import json
 import subprocess
 import sys
 
-from coconut.constants import pyright_config_file, extra_pyright_args
+from coconut.constants import (
+    pyright_config_file,
+    extra_pyright_args,
+    installed_stub_dir,
+    base_stub_dir,
+    stub_dir_names,
+)
 from coconut.util import python_module_argv
+from coconut.typecheck_messages import clean_message, mentions_internals, unused_ignore_comment_regex
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_WARNING, SEVERITY_INFORMATION, make_range
+from coconut.lsp.environment import find_environment, environment_python
 from coconut.lsp.sourcemap import CompiledDocument
 
 MYPY_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?:(?P<col>\d+):)? (?P<sev>error|note|warning): (?P<msg>.*?)(?:  \[(?P<code>[\w-]+)\])?$")
 _running = set()
+_stubs_dir = []
 
 
 def kill_running():
@@ -94,6 +103,17 @@ def find_config(root):
     return None
 
 
+def sets_python_executable(config):
+    """Whether the given mypy configuration file sets python_executable."""
+    if not config:
+        return False
+    try:
+        with open(config, encoding="utf-8") as f:
+            return "python_executable" in f.read()
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def write_compiled(doc_path, source, compiled, overlay, roots):
     """Write the compiled document into the workspace mirror; returns (project root, mirror root, compiled path)."""
     root = overlay.root_for(doc_path, roots)
@@ -126,6 +146,32 @@ def run_checker(name, args, cwd, timeout, env=None):
     return out, err, proc.returncode
 
 
+def stubs_installed():
+    """Whether installed_stub_dir has Coconut's type stubs for this version of Coconut."""
+    return all(
+        os.path.realpath(os.path.join(installed_stub_dir, stub_name)) == os.path.realpath(os.path.join(base_stub_dir, stub_name))
+        for stub_name in stub_dir_names
+    )
+
+
+def coconut_stubs_dir():
+    """Get the directory with Coconut's type stubs (the __coconut__ stub package that compiled code's header imports from,
+    which type checkers can't find in editable installs), installing them there as coconut --pyright and --mypy do
+    if they aren't there yet; None if they couldn't be installed."""
+    if not _stubs_dir:
+        stubs_dir = None
+        try:
+            if not stubs_installed():
+                # hide imports to avoid circular dependencies
+                from coconut.command.util import install_stubs
+                install_stubs()
+            stubs_dir = installed_stub_dir
+        except Exception as err:
+            sys.stderr.write("couldn't install Coconut's type stubs in {d}: {e}\n".format(d=installed_stub_dir, e=err))
+        _stubs_dir.append(stubs_dir)
+    return _stubs_dir[0]
+
+
 def pyright_config(extra_paths):
     """Get the settings that coconut --pyright uses (from pyright_config_file), plus the given extraPaths."""
     config = dict(extra_pyright_args)
@@ -137,16 +183,27 @@ def pyright_config(extra_paths):
             pass
     config_dir = os.path.dirname(pyright_config_file)
     config["extraPaths"] = list(extra_paths) + [os.path.join(config_dir, path) for path in config.get("extraPaths", [])]
+    stubs_dir = coconut_stubs_dir()
+    if stubs_dir is not None and os.path.normcase(os.path.abspath(stubs_dir)) not in [os.path.normcase(os.path.abspath(path)) for path in config["extraPaths"]]:
+        config["extraPaths"].append(stubs_dir)
     return config
 
 
-def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300):
-    """Type-check compiled code with Pyright; returns a list of LSP diagnostics for the Coconut source."""
+def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=None):
+    """Type-check compiled code with Pyright; returns a list of LSP diagnostics for the Coconut source.
+
+    python is the interpreter or environment whose packages the code uses, if not found automatically."""
     root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
     # (the mirror has compiled versions of the Coconut modules the document imports)
     config_path = os.path.join(mirror_root, "pyrightconfig.json")
+    config = pyright_config([mirror_root, root])
+    env = find_environment(doc_path, roots, python)
+    if env is not None and "venv" not in config:
+        # (Pyright finds the packages in the project's environment, as site_packages does, without running anything
+        #  there, and still assumes the version of Python that the code was compiled for, from --pythonpath below)
+        config["venvPath"], config["venv"] = os.path.split(env)
     with open(config_path, "w", encoding="utf-8") as f:
-        json.dump(pyright_config([mirror_root, root]), f)
+        json.dump(config, f)
     result = run_checker(
         "pyright",
         # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
@@ -166,16 +223,47 @@ def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300):
     return parse_pyright_output(data, target, source, compiled)
 
 
+def unneeded_ignore_reports_to_skip(doc, reports):
+    """Get the type checkers' reports of unneeded type: ignore and pyright: ignore comments that aren't worth showing.
+
+    Coconut puts the comments on a line of Coconut code on every line that that line compiles to, so such a
+    comment is only unneeded if every one of those copies is, in which case it's shown once. Coconut's generated
+    code also has such comments of its own, which aren't always needed, so reports of comments that aren't on
+    the line of Coconut code aren't shown. Takes (compiled line index, message, report) triples."""
+    skip = set()
+    reports_for_group = {}
+    for cline, message, report in reports:
+        comment_regex = unused_ignore_comment_regex(message)
+        sline = doc.line_map[cline] if 0 <= cline < len(doc.line_map) else None
+        if sline is None or not comment_regex.search(doc.source_line(sline)):
+            skip.add(id(report))
+            continue
+        reports_for_group.setdefault((sline, comment_regex.pattern), (comment_regex, []))[1].append(report)
+    for (sline, _), (comment_regex, group_reports) in reports_for_group.items():
+        num_comments = sum(1 for ci in doc.src_to_compiled.get(sline, []) if comment_regex.search(doc.compiled_lines[ci]))
+        skip.update(id(report) for report in group_reports[1:])
+        if len(group_reports) < num_comments:
+            skip.add(id(group_reports[0]))
+    return skip
+
+
 def parse_pyright_output(data, target, source, compiled):
     doc = CompiledDocument(source, compiled)
     target_norm = _canonical(target)
     diagnostics = []
     seen = set()
-    for pyright_diag in data.get("generalDiagnostics", []):
-        if _canonical(pyright_diag.get("file", "")) != target_norm:
+    pyright_diags = [pyright_diag for pyright_diag in data.get("generalDiagnostics", []) if _canonical(pyright_diag.get("file", "")) == target_norm]
+    skip = unneeded_ignore_reports_to_skip(doc, [
+        (pyright_diag.get("range", {}).get("start", {}).get("line", 0), pyright_diag.get("message", ""), pyright_diag)
+        for pyright_diag in pyright_diags
+        if unused_ignore_comment_regex(pyright_diag.get("message", "")) is not None
+    ])
+    for pyright_diag in pyright_diags:
+        if id(pyright_diag) in skip:
             continue
-        message = pyright_diag.get("message", "")
-        if "_coconut" in message or "__coconut__" in message:
+        # (messages about Coconut's internals that can't be put in terms of the Coconut code are left out)
+        message = clean_message(pyright_diag.get("message", ""))
+        if mentions_internals(message):
             continue
         start = pyright_diag.get("range", {}).get("start", {})
         mapped = doc.compiled_to_source(start.get("line", 0), start.get("character"))
@@ -199,8 +287,10 @@ def parse_pyright_output(data, target, source, compiled):
     return diagnostics
 
 
-def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args=()):
-    """Type-check compiled code with mypy; returns a list of LSP diagnostics for the Coconut source."""
+def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args=(), python=None):
+    """Type-check compiled code with mypy; returns a list of LSP diagnostics for the Coconut source.
+
+    python is the interpreter or environment whose packages the code uses, if not found automatically."""
     root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
     # (not with -m, since the mirror, which has copies of the workspace's files, is the working directory)
     args = python_module_argv(sys.executable, "mypy") + [
@@ -213,9 +303,17 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
     config = find_config(root)
     if config:
         args += ["--config-file", config]
+    env = find_environment(doc_path, roots, python)
+    env_python = environment_python(env) if env is not None else None
+    if env_python is not None and not sets_python_executable(config):
+        # (mypy finds the packages in the project's environment by running its interpreter, which is no more
+        #  trusting of the project than mypy already is, since mypy runs any plugins its configuration names)
+        args += ["--python-executable", env_python]
     args += list(extra_args) + [target]
     env = dict(os.environ)
-    env["MYPYPATH"] = mirror_root + (os.pathsep + root)
+    # (Coconut's stubs go first, as with coconut --mypy, so that a compiled __coconut__.py in the workspace
+    #  doesn't stand in for the __coconut__ stub package that the compiled code's header imports from)
+    env["MYPYPATH"] = os.pathsep.join(path for path in (coconut_stubs_dir(), mirror_root, root) if path is not None)
     result = run_checker("mypy", args, cwd=mirror_root, timeout=timeout, env=env)
     if result is None:
         return []
@@ -243,6 +341,7 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
     target_norm = _canonical(target)
     diagnostics = []
     seen = set()
+    matches = []
     for line in output.splitlines():
         m = MYPY_LINE_RE.match(line.strip())
         if not m:
@@ -250,10 +349,18 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
         path = m.group("path")
         if cwd is not None and not os.path.isabs(path):
             path = os.path.join(cwd, path)
-        if _canonical(path) != target_norm:
+        if _canonical(path) == target_norm:
+            matches.append(m)
+    skip = unneeded_ignore_reports_to_skip(doc, [
+        (int(m.group("line")) - 1, m.group("msg"), m)
+        for m in matches
+        if unused_ignore_comment_regex(m.group("msg")) is not None
+    ])
+    for m in matches:
+        if id(m) in skip:
             continue
-        message = m.group("msg")
-        if "_coconut" in message or "__coconut__" in message:
+        message = clean_message(m.group("msg"))
+        if mentions_internals(message):
             continue
         cline = int(m.group("line")) - 1
         col = int(m.group("col")) - 1 if m.group("col") else None

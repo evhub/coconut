@@ -53,6 +53,13 @@ a:hover { text-decoration: underline; }
 
 code, kbd, pre, textarea { font-family: var(--mono); font-size: 0.88em; }
 
+/* show code exactly as it's typed, without the programming ligatures of some monospace fonts (e.g. Cascadia Code),
+   which would draw operators like |> and -> as single symbols that aren't valid Coconut */
+code, kbd, pre, textarea, .CodeMirror {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
 code {
   padding: 0.1em 0.35em;
   border-radius: 4px;
@@ -240,19 +247,79 @@ pre.output {
   min-height: 24rem;
 }
 
+/* the editor is a textarea over a copy of its code that scripts/highlight.js highlights: the textarea's own text is
+   transparent, leaving its caret and selection over the highlighted copy, so both must lay out text identically */
+
+.editor {
+  position: relative;
+  min-width: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+}
+
+#editor, .editor-highlight {
+  margin: 0;
+  border: none;
+  padding: 1rem;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  font-weight: normal;
+  line-height: 1.5;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: left;
+  text-indent: 0;
+  text-transform: none;
+  tab-size: 4;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
 #editor {
+  position: relative;
+  display: block;
   width: 100%;
   min-height: 24rem;
   resize: vertical;
-  border: none;
-  border-right: 1px solid var(--border);
-  padding: 1rem;
-  font-size: 0.9rem;
-  line-height: 1.5;
+  overflow: auto;
   color: var(--text);
-  background: var(--bg);
-  tab-size: 4;
+  background: transparent;
   outline: none;
+}
+
+.editor-highlight {
+  display: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text);
+  background: none;
+}
+
+.editor-highlight code {
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  font: inherit;
+  white-space: inherit;
+}
+
+/* (until site.js has highlighted the code, the textarea shows its own text) */
+.editor.highlighted .editor-highlight { display: block; }
+
+.editor.highlighted #editor {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text);
+}
+
+.editor.highlighted #editor::selection { background: rgba(14, 107, 184, 0.25); }
+
+@media (prefers-color-scheme: dark) {
+  .editor.highlighted #editor::selection { background: rgba(88, 166, 255, 0.3); }
 }
 
 .playground-output {
@@ -380,12 +447,15 @@ pre.output {
   body { font-size: 16px; }
   .hero-body { flex-direction: column; text-align: center; gap: 1.5rem; }
   .hero-buttons, .install { justify-content: center; }
+  /* (two rows of two rather than three and one) */
+  .hero-buttons { display: grid; grid-template-columns: 1fr 1fr; max-width: 22rem; margin-left: auto; margin-right: auto; }
+  .hero-buttons .btn { text-align: center; }
   .logo { width: 120px; }
   .hero h1 { font-size: 2.6rem; }
   .tagline { font-size: 1.2rem; }
   .top-nav { justify-content: center; }
   .playground-panes, .two-col { grid-template-columns: 1fr; }
-  #editor { border-right: none; border-bottom: 1px solid var(--border); }
+  .editor { border-right: none; border-bottom: 1px solid var(--border); }
   .features { grid-template-columns: 1fr; }
   .feature-footer { flex-direction: column; align-items: stretch; }
 }

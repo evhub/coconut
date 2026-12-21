@@ -27,8 +27,9 @@ jobs:
           - 'pypy-3.11'
       fail-fast: false
     name: Python ${{ matrix.python-version }}
-    # a normal run takes about an hour, so anything much longer means something is hanging
-    timeout-minutes: 150
+    # a normal run takes from 45 minutes (CPython 3.10) to over 2 hours (PyPy 3.11), so anything much longer
+    #  means something is hanging
+    timeout-minutes: 210
     env:
       # make sure the log shows exactly where things got to if a job does hang
       PYTHONUNBUFFERED: "1"
@@ -50,6 +51,49 @@ jobs:
           user: __token__
           password: ${{ secrets.PYPI_API_TOKEN }}
         continue-on-error: true
+  free-threaded:
+    # runs the tests on free-threaded Python, with the GIL disabled
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version:
+          - '3.14t'
+          - '3.15t'
+      fail-fast: false
+    name: Python ${{ matrix.python-version }} (free-threaded)
+    timeout-minutes: 120
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -e .[tests]
+      # (checks that importing the compiler, and so cPyparsing, doesn't re-enable the GIL)
+      - run: python -c "import sys, coconut.api; assert not sys._is_gil_enabled(), 'the GIL is enabled'"
+      - run: make test-univ
+  pyodide:
+    # compiles the tests with CPython, then tries out the compiler and runs the compiled tests in Pyodide (Python in the browser) on Node
+    runs-on: ubuntu-latest
+    name: Pyodide (browser)
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      # (this has to be the Python version of the Pyodide that make test-pyodide uses)
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: make install
+      - run: make test-pyodide
   graalpy:
     # compiles the tests with CPython and runs the compiled tests on GraalPy
     runs-on: ubuntu-latest
@@ -72,4 +116,10 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: make install
-      - run: make test-graalpy
+      # (running the tests normally takes about a minute, so if they're still running after ten, GraalPy prints
+      #  where every thread is and exits, rather than leaving the job to time out with no information)
+      - name: Run make test-graalpy
+        run: |
+          mkdir -p "$RUNNER_TEMP/graalpy_site"
+          printf '%s\n' 'import sys' 'if sys.implementation.name == "graalpy":' '    import faulthandler' '    faulthandler.dump_traceback_later(600, exit=True)' > "$RUNNER_TEMP/graalpy_site/sitecustomize.py"
+          PYTHONPATH="$RUNNER_TEMP/graalpy_site" make test-graalpy

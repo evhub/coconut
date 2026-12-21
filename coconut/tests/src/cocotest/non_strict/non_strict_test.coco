@@ -91,7 +91,7 @@ def non_strict_test() -> bool:
     assert f"{f"{f"infinite"}"}" + " " + f"{f"nesting!!!"}" == "infinite nesting!!!"
     assert range(100) |> parallel_map$(.**2) |> list |> .$[-1] == 9801
     @recursive_iterator
-    def fib() = (1, 1) :: map((+), fib(), fib()$[1:])  # pyright: ignore[reportArgumentType]
+    def fib() = (1, 1) :: map((+), fib(), fib()$[1:])
     assert fib()$[:5] |> list == [1, 1, 2, 3, 5]
     addpattern def args_or_kwargs(*args) = args  # type: ignore  # (deprecated, since there's no args_or_kwargs yet)
     addpattern def args_or_kwargs(**kwargs) = kwargs
@@ -115,6 +115,50 @@ def non_strict_test() -> bool:
     assert value == "aaa"
     assert """ """\
         == " "
+    # until Coconut v4 (which will follow Python 3.16's lower precedence), ?? binds tighter than comparisons, pipes, not, and, and or
+    assert 1 ?? 2 == 1
+    assert (None ?? False is False) is True
+    assert (not None ?? True) is False
+    assert None ?? [1] |> len == 1
+    # deprecated, since f{k: v} is a frozendict, but f{} is still an empty frozenset for now
+    assert f{} == frozenset() and type(f{}) is frozenset
+    match f{} in frozenset((1,)):
+        pass
+    else:
+        assert False
+    # deprecated until Coconut v4, which only allows 'case <pattern> = <result>' and a final 'case _ = <result>' in match expressions
+    old_match_expr = match [1, 2]:
+        case []: "empty"
+        case [x] + rest if len(rest) > 5: "long"
+        case [x] + rest:
+            rest_len = len(rest)
+            f"{x} then {rest_len} more"
+    assert old_match_expr == "1 then 1 more"
+    def old_match_expr_kind(x) = match x:
+        case int(): "int"
+        case str() = "str"  # (the two forms can be mixed)
+        else: "other"
+    assert old_match_expr_kind(1) == "int" and old_match_expr_kind("a") == "str" and old_match_expr_kind(None) == "other"
+    def old_match_expr_block(x) =
+        y = x * 2
+        match y:
+            case 0 = "zero"
+            else:
+                neg = y < 0
+                "negative" if neg else "positive"
+    assert old_match_expr_block(0) == "zero" and old_match_expr_block(-1) == "negative" and old_match_expr_block(1) == "positive"
+    # (a default in a case def's type(...) signature, which only type checkers see, warns, and doesn't change what the
+    #  code does: the function still has no default)
+    case def type_sig_default:
+        type(n: int, typ: object = int) -> object
+        case(n, typ) = (n, typ)
+    assert type_sig_default(1, str) == (1, str)
+    try:
+        type_sig_default(1)
+    except MatchError:
+        pass
+    else:
+        assert False
     return True
 
 if __name__ == "__main__":

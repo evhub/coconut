@@ -68,6 +68,7 @@ _Tfunc = _t.TypeVar("_Tfunc", bound=_Callable)
 _Ufunc = _t.TypeVar("_Ufunc", bound=_Callable)
 _Tfunc_co = _t.TypeVar("_Tfunc_co", bound=_Callable, covariant=True)
 _Tfunc_contra = _t.TypeVar("_Tfunc_contra", bound=_Callable, contravariant=True)
+_Tclass = _t.TypeVar("_Tclass", bound=type)
 _Titer = _t.TypeVar("_Titer", bound=_Iterable)
 _T_iter_func = _t.TypeVar("_T_iter_func", bound=_t.Callable[..., _Iterable])
 _Texc = _t.TypeVar("_Texc", bound=BaseException)
@@ -118,6 +119,7 @@ from typing_extensions import Self as _Self
 from typing_extensions import deprecated as _deprecated
 from typing_extensions import TypeGuard as _TypeGuard
 from typing_extensions import TypeIs as _TypeIs
+from typing_extensions import TypeVarTuple as _TypeVarTuple, Unpack as _Unpack
 
 import _coconut as __coconut  # we mock _coconut as a package since mypy doesn't handle namespace classes very well
 _coconut = __coconut
@@ -228,9 +230,9 @@ _coconut_sentinel: _t.Any = ...
 
 
 @_t.overload
-def _coconut_lazy_module(name: str) -> _coconut.types.ModuleType: ...
+def _coconut_lazy_module(name: str, *, importer_globals: _t.Optional[_t.Dict[str, _t.Any]] = None) -> _coconut.types.ModuleType: ...
 @_t.overload
-def _coconut_lazy_module(name: str, *, attr: str) -> _t.Any: ...
+def _coconut_lazy_module(name: str, *, attr: str, importer_globals: _t.Optional[_t.Dict[str, _t.Any]] = None) -> _t.Any: ...
 
 
 def _coconut_lazy_get(obj: _T) -> _T: ...
@@ -259,6 +261,10 @@ def _coconut_tco(func: _Tfunc) -> _Tfunc:
     return func
 
 
+def _coconut_tail_call_of(func: _T) -> _T:
+    return func
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # ITERATOR BUILT-INS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -277,7 +283,11 @@ class reiterable(_coconut_has_iter[_Tco]):
     """Allow an iterator to be iterated over multiple times with the same results.
 
     Note that, if the given iterable is already reiterable (a Sequence, Mapping,
-    Set, reiterable, or iterate/unfold object), reiterable just returns it unchanged."""
+    Set, reiterable, or iterate/unfold object), reiterable just returns it unchanged.
+
+    reiterable objects are thread-safe: they can be iterated over and indexed into
+    from multiple threads at once, and the underlying iterator is only ever advanced
+    by one thread at a time."""
     @_t.overload
     def __new__(cls, iterable: _Treiterable) -> _Treiterable: ...  # type: ignore[misc]
     @_t.overload
@@ -303,32 +313,32 @@ _coconut_reiterable = reiterable
 class _coconut_map_using_processes(_t.Protocol):
     """The type of map.using_processes, which is process_map."""
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1], _T], iter1: _t.Iterable[_T1], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1], _T], iter1: _t.Iterable[_T1], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[..., _T], iter1: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[..., _T], iter1: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
 
 class _coconut_map_using_threads(_t.Protocol):
     """The type of map.using_threads, which is thread_map."""
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1], _T], iter1: _t.Iterable[_T1], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1], _T], iter1: _t.Iterable[_T1], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[..., _T], iter1: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[..., _T], iter1: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
 
 
 class map(_builtins.map[_T]):
-    """Coconut's enhanced map. Supports len, indexing, slicing, reversed, fmap, repr,
+    """Coconut's enhanced map. Supports len, indexing, slicing, reversed, in, .count(), .index(), fmap, repr,
     multiple iteration (when the underlying iterables can be iterated over multiple times),
     the strict=True keyword argument, the func/iters attributes, and the
     using_processes/using_threads attributes (which are process_map/thread_map)."""
@@ -365,6 +375,13 @@ class map(_builtins.map[_T]):
     def __reversed__(self) -> _Self: ...
     def __len__(self) -> int: ...
     def __copy__(self) -> _Self: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
     def __fmap__(self, func: _t.Callable[[_T], _U]) -> map[_U]: ...
 _coconut_map = map
 
@@ -376,16 +393,17 @@ class _coconut_base_parallel_map(map[_T]):
     strict: bool
     stream: bool
     ordered: bool
+    timeout: _t.Optional[float]
     @_t.overload
-    def __new__(cls, function: _t.Callable[[_T1], _T], iter1: _t.Iterable[_T1], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> _Self: ...
+    def __new__(cls, function: _t.Callable[[_T1], _T], iter1: _t.Iterable[_T1], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> _Self: ...
     @_t.overload
-    def __new__(cls, function: _t.Callable[[_T1, _T2], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> _Self: ...
+    def __new__(cls, function: _t.Callable[[_T1, _T2], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> _Self: ...
     @_t.overload
-    def __new__(cls, function: _t.Callable[[_T1, _T2, _T3], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> _Self: ...
+    def __new__(cls, function: _t.Callable[[_T1, _T2, _T3], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> _Self: ...
     @_t.overload
-    def __new__(cls, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> _Self: ...
+    def __new__(cls, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> _Self: ...
     @_t.overload
-    def __new__(cls, function: _t.Callable[..., _T], iter1: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True) -> _Self: ...
+    def __new__(cls, function: _t.Callable[..., _T], iter1: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], chunksize: int = 1, strict: bool = False, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> _Self: ...
     @classmethod
     def multiple_sequential_calls(cls, max_workers: _t.Optional[int] = None) -> _t.ContextManager[None]:
         """Context manager that causes nested calls to use the same pool."""
@@ -395,6 +413,13 @@ class _coconut_base_parallel_map(map[_T]):
         ...
     def to_stream(self) -> _t.Iterator[_T]:
         """Stream the map operation, yielding results one at a time."""
+        ...
+    def __next__(self) -> _T:
+        """Take the next result from a separate iteration over the map, which has the same order and options as any other.
+
+        Without stream=True, the first call runs the whole map (which is only ever run once). With stream=True, the first call
+        inside of a multiple_sequential_calls block starts a stream, each call gives that stream's next result as soon as it
+        is available (whichever finishes first if ordered=False), and the stream ends with the block."""
         ...
 
 class process_map(_coconut_base_parallel_map[_T]):
@@ -418,7 +443,7 @@ concurrent_map = thread_map
 
 
 class zip(_builtins.zip[_Tco]):
-    """Coconut's enhanced zip. Supports len, indexing, slicing, reversed, fmap, repr,
+    """Coconut's enhanced zip. Supports len, indexing, slicing, reversed, in, .count(), .index(), fmap, repr,
     multiple iteration (when the underlying iterables can be iterated over multiple times),
     strict=True on all Python versions, and the iters attribute."""
     iters: _t.Tuple[_t.Iterable[_t.Any], ...]
@@ -445,6 +470,13 @@ class zip(_builtins.zip[_Tco]):
     def __reversed__(self) -> _Self: ...
     def __len__(self) -> int: ...
     def __copy__(self) -> _Self: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> map[_U]: ...
 _coconut_zip = zip
 
@@ -477,12 +509,16 @@ _coconut_zip_longest = zip_longest
 
 
 class filter(_builtins.filter[_T]):
-    """Coconut's enhanced filter. Supports reversed, fmap, repr, multiple iteration
+    """Coconut's enhanced filter. Supports reversed, in, .count(), .index(), fmap, repr, multiple iteration
     (when the underlying iterable can be iterated over multiple times), and the func/iter attributes."""
     func: _t.Optional[_t.Callable[[_t.Any], _t.Any]]
     iter: _t.Iterable[_t.Any]
     @_t.overload
     def __new__(cls, function: None, iterable: _t.Iterable[_t.Optional[_T]]) -> filter[_T]: ...
+    # (operator sections, e.g. (. > 0) and (0 < .), are never type guards, but their generic __call__ overloads
+    #  could match the TypeGuard overloads, which made pyright give e.g. xs |> filter$(. > 0) elements of type Any)
+    @_t.overload
+    def __new__(cls, function: _t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]], iterable: _t.Iterable[_T]) -> filter[_T]: ...
     @_t.overload
     def __new__(cls, function: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> filter[_T]: ...
     @_t.overload
@@ -492,12 +528,19 @@ class filter(_builtins.filter[_T]):
     def __iter__(self) -> _t.Iterator[_T]: ...  # type: ignore[override]
     def __reversed__(self) -> filter[_T]: ...
     def __copy__(self) -> filter[_T]: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
     def __fmap__(self, func: _t.Callable[[_T], _U]) -> map[_U]: ...
 _coconut_filter = filter
 
 
 class enumerate(_builtins.enumerate[_T]):
-    """Coconut's enhanced enumerate. Supports len, indexing, slicing, fmap, repr,
+    """Coconut's enhanced enumerate. Supports len, indexing, slicing, in, .count(), .index(), fmap, repr,
     multiple iteration (when the underlying iterable can be iterated over multiple times),
     and the iter/start attributes."""
     iter: _t.Iterable[_T]
@@ -510,6 +553,13 @@ class enumerate(_builtins.enumerate[_T]):
     def __getitem__(self, index: slice) -> enumerate[_T]: ...
     def __len__(self) -> int: ...
     def __copy__(self) -> enumerate[_T]: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
     def __fmap__(self, func: _t.Callable[[_t.Tuple[int, _T]], _U]) -> map[_U]: ...
 _coconut_enumerate = enumerate
 
@@ -519,8 +569,8 @@ class reversed(_coconut_has_iter[_Tco]):
     fmap, repr, multiple iteration (when the underlying iterable can be iterated over
     multiple times), and the iter attribute.
 
-    Note that a Coconut reversed object is not itself an iterator; use iter() to get one.
-    Additionally, reversed(range(...)) returns a range, and reversing anything other than a
+    As with Python's reversed, next() takes items from it one at a time (from a separate
+    iterator, so that iterating over it still gives every item). Additionally, reversed(range(...)) returns a range, and reversing anything other than a
     list or a tuple that defines __reversed__ just calls its __reversed__ method (e.g. reversing
     a Coconut map gives back a map). Sequences are always typed as producing a reversed object."""
     @_t.overload
@@ -537,6 +587,7 @@ class reversed(_coconut_has_iter[_Tco]):
     def __len__(self) -> int: ...
     def __contains__(self, elem: object) -> bool: ...
     def __copy__(self) -> reversed[_Tco]: ...
+    def __next__(self) -> _Tco: ...
     def count(self, elem: object) -> int:
         """Count the number of times elem appears in the reversed iterable."""
         ...
@@ -550,33 +601,34 @@ _coconut_reversed = reversed
 class _coconut_starmap_using_processes(_t.Protocol):
     """starmap.using_processes(function, iterable, **kwargs) is starmap(function, iterable, map_using=process_map$(**kwargs))."""
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1], _T], iterable: _t.Iterable[_t.Tuple[_T1]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1], _T], iterable: _t.Iterable[_t.Tuple[_T1]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3, _T4]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3, _T4]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[..., _T], iterable: _t.Iterable[_t.Iterable[_t.Any]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> process_map[_T]: ...
+    def __call__(self, function: _t.Callable[..., _T], iterable: _t.Iterable[_t.Iterable[_t.Any]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> process_map[_T]: ...
 
 class _coconut_starmap_using_threads(_t.Protocol):
     """starmap.using_threads(function, iterable, **kwargs) is starmap(function, iterable, map_using=thread_map$(**kwargs))."""
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1], _T], iterable: _t.Iterable[_t.Tuple[_T1]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1], _T], iterable: _t.Iterable[_t.Tuple[_T1]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3, _T4]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[[_T1, _T2, _T3, _T4], _T], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3, _T4]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
     @_t.overload
-    def __call__(self, function: _t.Callable[..., _T], iterable: _t.Iterable[_t.Iterable[_t.Any]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True) -> thread_map[_T]: ...
+    def __call__(self, function: _t.Callable[..., _T], iterable: _t.Iterable[_t.Iterable[_t.Any]], *, chunksize: int = 1, stream: bool = False, ordered: bool = True, timeout: _t.Optional[float] = None) -> thread_map[_T]: ...
 
 
 class starmap(_itertools.starmap[_Tco]):
     """Coconut's enhanced version of itertools.starmap. Supports len, indexing, slicing,
-    reversed, fmap, repr, keyword arguments, and the func/iter attributes.
+    reversed, in, .count(), .index(), fmap, repr, multiple iteration (when the underlying
+    iterable can be iterated over multiple times), keyword arguments, and the func/iter attributes.
 
     If map_using is passed, instead returns map_using(args => function(*args), iterable)
     (e.g. map_using=process_map), using a function that can be pickled if function can be.
@@ -614,17 +666,45 @@ class starmap(_itertools.starmap[_Tco]):
     def __reversed__(self) -> _Self: ...
     def __len__(self) -> int: ...
     def __copy__(self) -> _Self: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> starmap[_U]: ...
 _coconut_starmap = starmap
 
 
-class takewhile(_itertools.takewhile[_T]):
-    """Coconut's version of itertools.takewhile, which additionally supports keyword arguments."""
+class _coconut_base_while(_coconut_has_iter[_T]):
+    """Base class for Coconut's takewhile and dropwhile."""
+    func: _t.Callable[[_T], object]
+    def __copy__(self) -> _Self: ...
+    def __hash__(self) -> int: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def __next__(self) -> _T:
+        """Take the next item from a separate iterator over the object, which doesn't change what iterating over it gives."""
+        ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
+
+
+class takewhile(_coconut_base_while[_T]):
+    """Coconut's enhanced version of itertools.takewhile. Supports in, .count(), .index(), fmap,
+    repr, pickling, multiple iteration (when the underlying iterable can be iterated over
+    multiple times), keyword arguments, and the func/iter attributes."""
     def __new__(cls, predicate: _t.Callable[[_T], object], iterable: _t.Iterable[_T]) -> takewhile[_T]: ...
 
 
-class dropwhile(_itertools.dropwhile[_T]):
-    """Coconut's version of itertools.dropwhile, which additionally supports keyword arguments."""
+class dropwhile(_coconut_base_while[_T]):
+    """Coconut's enhanced version of itertools.dropwhile. Supports in, .count(), .index(), fmap,
+    repr, pickling, multiple iteration (when the underlying iterable can be iterated over
+    multiple times), keyword arguments, and the func/iter attributes."""
     def __new__(cls, predicate: _t.Callable[[_T], object], iterable: _t.Iterable[_T]) -> dropwhile[_T]: ...
 
 
@@ -661,6 +741,13 @@ class scan(_coconut_has_iter[_Tco]):
     def __new__(cls, function: _t.Callable[[_Tco, _T], _Tco], iterable: _t.Iterable[_T], initial: _Tco) -> scan[_Tco]: ...
     def __len__(self) -> int: ...
     def __copy__(self) -> scan[_Tco]: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
 _coconut_scan = scan
 
 
@@ -723,10 +810,12 @@ _coconut_cycle = cycle
 
 
 class _coconut_lazy_slice(_t.Iterable[_Tco]):
-    """A lazy slice of an iterate or unfold object, which can be iterated over multiple times.
+    """A lazy slice of a reiterable, which can be iterated over multiple times.
 
     Gives the elements of iter at indices start, start + step, start + 2*step, ...,
-    either exactly length of them or, if length is None, those before index stop (if not None)."""
+    either exactly length of them or, if length is None, those before index stop (if not None).
+    If length is None, step must be positive, and if start or stop is negative, then the slice is
+    computed anew from a new iterator over iter each time it's iterated over."""
     iter: _t.Iterable[_Tco]
     start: int
     stop: _t.Optional[int]
@@ -742,25 +831,41 @@ class _coconut_lazy_slice(_t.Iterable[_Tco]):
     def __copy__(self) -> _coconut_lazy_slice[_Tco]: ...
     def __hash__(self) -> int: ...
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> map[_U]: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the slice."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the slice."""
+        ...
 
 
 class iterate(_t.Iterable[_T]):
-    """iterate(func, x) returns the infinite iterator x, func(x), func(func(x)), ...
+    """iterate(func, seed) returns the infinite iterator seed, func(seed), func(func(seed)), ...
+    (starting from None if no seed is passed).
 
     If times is passed, only the first times elements are produced (so func is called times - 1 times),
     which additionally enables len, reversed, and negative indices.
 
-    Iterating over an iterate object again starts over from x, so func should be pure.
-    Indexing and slicing are efficient: iterate(func, x)$[n] just applies func n times."""
+    Iterating over an iterate object again starts over from seed, so func should be pure.
+    Indexing and slicing are efficient: iterate(func, seed)$[n] just applies func n times."""
     func: _t.Callable[[_T], _T]
-    x: _T
+    seed: _T
     times: _t.Optional[int]
+    @_t.overload
     def __new__(
         cls,
         func: _t.Callable[[_T], _T],
-        x: _T,
+        seed: _T,
         times: _t.Optional[_SupportsIndex] = None,
     ) -> iterate[_T]: ...
+    @_t.overload
+    def __new__(
+        cls,
+        func: _t.Callable[[_t.Optional[_T]], _T],
+        seed: None = None,
+        times: _t.Optional[_SupportsIndex] = None,
+    ) -> iterate[_t.Optional[_T]]: ...
     def __iter__(self) -> _t.Iterator[_T]: ...
     def __len__(self) -> int: ...
     @_t.overload
@@ -770,6 +875,9 @@ class iterate(_t.Iterable[_T]):
     def __reversed__(self) -> _coconut_lazy_slice[_T]: ...
     def __copy__(self) -> iterate[_T]: ...
     def __hash__(self) -> int: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterate (requires times to be passed)."""
+        ...
     def index(self, elem: object) -> int:
         """Find the index of the first occurrence of elem in the iterate (if times isn't passed, never returns when elem never appears)."""
         ...
@@ -805,35 +913,50 @@ class unfold(_t.Iterable[_Tco]):
     def __iter_getitem__(self, index: slice) -> _t.Iterable[_Tco]: ...
     def __copy__(self) -> unfold[_Tco]: ...
     def __hash__(self) -> int: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the unfold (never returns if the unfold is infinite)."""
+        ...
     def index(self, elem: object) -> int:
-        """Find the index of the first occurrence of elem in the unfold."""
+        """Find the index of the first occurrence of elem in the unfold (never returns if the unfold is infinite and elem never appears)."""
         ...
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> map[_U]: ...
 
 
 class groupsof(_coconut_has_iter[_t.Tuple[_Tco, ...]]):
-    """groupsof(n, iterable) splits iterable into groups of size n.
+    """groupsof(size, iterable) splits iterable into groups (tuples) of the given size.
 
-    If the length of the iterable is not divisible by n, the last group will be of size < n.
-    """
-    group_size: int
+    If the length of the iterable is not divisible by size, the last group will be shorter.
+    If that is not the desired behavior, fillvalue can be passed and will be used to pad the last group."""
+    size: int
     fillvalue: _t.Any
     @_t.overload
     def __new__(
         cls,
-        n: _SupportsIndex,
+        size: _SupportsIndex,
         iterable: _t.Iterable[_Tco],
     ) -> groupsof[_Tco]: ...
     @_t.overload
     def __new__(
         cls,
-        n: _SupportsIndex,
+        size: _SupportsIndex,
         iterable: _t.Iterable[_T],
         fillvalue: _S,
     ) -> groupsof[_t.Union[_T, _S]]: ...
     def __hash__(self) -> int: ...
     def __copy__(self) -> groupsof[_Tco]: ...
     def __len__(self) -> int: ...
+    @_t.overload
+    def __getitem__(self, index: _SupportsIndex) -> _t.Tuple[_Tco, ...]: ...
+    @_t.overload
+    def __getitem__(self, index: slice) -> _coconut_lazy_slice[_t.Tuple[_Tco, ...]]: ...
+    def __reversed__(self) -> _t.Iterable[_t.Tuple[_Tco, ...]]: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
 _coconut_groupsof = groupsof
 
 
@@ -865,6 +988,18 @@ class windowsof(_coconut_has_iter[_t.Tuple[_Tco, ...]]):
     def __hash__(self) -> int: ...
     def __copy__(self) -> windowsof[_Tco]: ...
     def __len__(self) -> int: ...
+    @_t.overload
+    def __getitem__(self, index: _SupportsIndex) -> _t.Tuple[_Tco, ...]: ...
+    @_t.overload
+    def __getitem__(self, index: slice) -> _coconut_lazy_slice[_t.Tuple[_Tco, ...]]: ...
+    def __reversed__(self) -> _t.Iterable[_t.Tuple[_Tco, ...]]: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
 _coconut_windowsof = windowsof
 
 
@@ -902,7 +1037,6 @@ class flatten(_coconut_has_iter[_Tco]):
     def __reversed__(self) -> _t.Iterable[_Tco]: ...
     def __hash__(self) -> int: ...
     def __copy__(self) -> flatten[_Tco]: ...
-    # in, .count(), and .index() are only supported when levels=1
     def __contains__(self, elem: object) -> bool: ...
     def count(self, elem: object) -> int:
         """Count the number of times elem appears in the flattened iterable."""
@@ -915,8 +1049,9 @@ _coconut_flatten = flatten
 
 
 class cartesian_product(_t.Iterable[_Tco]):
-    """Coconut's enhanced version of itertools.product. Supports len, in, .count(), fmap,
-    repr, and the iters/repeat attributes.
+    """Coconut's enhanced version of itertools.product. Supports len, indexing, slicing,
+    reversed, in, .count(), .index(), fmap, repr, multiple iteration (when the underlying
+    iterables can be iterated over multiple times), and the iters/repeat attributes.
 
     Additionally supports Cartesian products of numpy arrays (in which case a numpy
     array is returned instead)."""
@@ -936,10 +1071,18 @@ class cartesian_product(_t.Iterable[_Tco]):
     def __new__(cls, *iterables: _t.Iterable[_T1], repeat: _SupportsIndex = 1) -> cartesian_product[_t.Tuple[_T1, ...]]: ...
     def __iter__(self) -> _t.Iterator[_Tco]: ...
     def __len__(self) -> int: ...
+    @_t.overload
+    def __getitem__(self, index: _SupportsIndex) -> _Tco: ...
+    @_t.overload
+    def __getitem__(self, index: slice) -> _coconut_lazy_slice[_Tco]: ...
+    def __reversed__(self) -> _t.Iterable[_Tco]: ...
     def __contains__(self, elem: object) -> bool: ...
     def __copy__(self) -> cartesian_product[_Tco]: ...
     def count(self, elem: object) -> int:
         """Count the number of times elem appears in the product."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the product."""
         ...
     @property
     def all_iters(self) -> _t.Iterator[_t.Iterable[_t.Any]]: ...
@@ -957,17 +1100,26 @@ class multi_enumerate(_coconut_has_iter[_t.Tuple[_t.Tuple[int, ...], _t.Any]]):
         for x in it:
             yield it.multi_index, x
 
-    Also supports len for numpy arrays.
+    Also supports len for numpy arrays and other arrays (those with __array_namespace__).
     """
     def __new__(cls, iterable: _t.Iterable[_t.Any]) -> multi_enumerate: ...
     @property
     def is_numpy(self) -> bool: ...
+    @property
+    def is_array(self) -> bool: ...
     @_t.overload
     def __getitem__(self, index: _SupportsIndex) -> _t.Tuple[_t.Tuple[int, ...], _t.Any]: ...
     @_t.overload
     def __getitem__(self, index: slice) -> _t.Iterable[_t.Tuple[_t.Tuple[int, ...], _t.Any]]: ...
     def __len__(self) -> int: ...
     def __copy__(self) -> multi_enumerate: ...
+    def __contains__(self, elem: object) -> bool: ...
+    def count(self, elem: object) -> int:
+        """Count the number of times elem appears in the iterable (without using it up)."""
+        ...
+    def index(self, elem: object) -> int:
+        """Find the index of the first occurrence of elem in the iterable (without using it up)."""
+        ...
 
 
 def consume(
@@ -1062,12 +1214,15 @@ class Expected(_t.Tuple[_t.Optional[_Tco], _t.Optional[BaseException]], _t.Gener
     _coconut_is_data: bool
     __match_args__ = ("result", "error")
     _coconut_data_defaults: _t.Mapping[int, None] = ...
+    # (with Expected's own type variable, so that Expected[int](...), and subclasses of Expected[int], check the result
+    #  they're given; MyPy before 2.5 also wrongly rejects a __new__ of a generic tuple class that returns the class with
+    #  a type variable of the __new__'s own)
     @_t.overload
-    def __new__(  # type: ignore[misc]
+    def __new__(
         cls,
-        result: _T,
+        result: _Tco,
         error: None = None,
-    ) -> Expected[_T]: ...
+    ) -> Expected[_Tco]: ...
     @_t.overload
     def __new__(
         cls,
@@ -1242,6 +1397,20 @@ memoize: _coconut_memoize_func
 def _coconut_call_set_names(cls: object) -> None: ...
 
 
+class _coconut_async_yield_from(_t.Generic[_T]):
+    """Delegates from an async generator to an async iterable, for yield from in async generators (PEP 828)."""
+    result: _t.Any
+    def __init__(self, aiterable: _t.AsyncIterable[_T]) -> None: ...
+    async def send(self, value: _t.Any) -> _t.Tuple[bool, _T]: ...
+    async def throw(self, err: BaseException) -> _t.Tuple[bool, _T]: ...
+# returning from an async generator below Python 3.16 yields this and then returns,
+#  so type checkers should treat it as never yielding anything
+def _coconut_async_gen_return(value: object) -> _t.NoReturn: ...
+def _coconut_returning_async_gen(async_gen_func: _T) -> _T: ...
+class _coconut_gen_return(StopIteration): ...
+def _coconut_returning_gen(gen_func: _T) -> _T: ...
+
+
 class _coconut_base_pattern_func:
     FunctionMatchError: _t.Type[MatchError]
     patterns: _t.List[_Callable]
@@ -1288,8 +1457,11 @@ def addpattern(
     """
     ...
 
-# what addpattern def uses: the combined function keeps base_func's signature
-#  (all pattern-matching functions share the same signature) and returns what either function returns
+# what addpattern def uses: the combined function keeps base_func's signature (rather than going through addpattern's
+#  overloads, which would make it take one argument), which MyPy requires when the two are definitions of the same name,
+#  and returns what either function returns (when base_func might have a signature from its patterns, which only covers
+#  base_func's patterns, the compiler passes it through _coconut_mark_as_match first, so that the combined function takes
+#  anything; see Compiler.match_func_signature)
 def _coconut_addpattern(
     base_func: _t.Callable[_P, _T],
     *,
@@ -1306,8 +1478,22 @@ def prepattern(
     ...
 
 
-def _coconut_mark_as_match(func: _Tfunc) -> _Tfunc:
+# (pattern-matching functions take anything, and MyPy doesn't let methods be called on instances when their
+#  first parameter is optional, as it is in pattern-matching functions, so they're typed by just what they return)
+def _coconut_mark_as_match(func: _t.Callable[..., _T]) -> _t.Callable[..., _T]:
     return func
+
+# (a pattern-matching __new__ calls its first parameter __cls and doesn't annotate it, and since nothing binds that parameter,
+#  MyPy doesn't mind that it's optional, so a pattern-matching __new__ is seen as it's defined, which lets type checkers see
+#  what it constructs; see Compiler.match_func_first_arg)
+def _coconut_mark_new_as_match(func: _Tfunc) -> _Tfunc:
+    return func
+
+
+# (pattern-matching functions that aren't methods are redefined for type checkers as functions with the signature that
+#  their patterns give them, decorated with _coconut_match_signature(<the function>) to return what the function returns;
+#  see Compiler.match_func_signature)
+def _coconut_match_signature(func: _t.Callable[..., _T], /) -> _t.Callable[[_t.Callable[_P, _t.Any]], _t.Callable[_P, _T]]: ...
 
 
 class _coconut_lazy_annotations(_t.Dict[_t.Text, _t.Any]):
@@ -1346,27 +1532,358 @@ def _coconut_type_alias(
 ) -> _t.Any: ...
 
 
+# Coconut's operator functions that right and left operator sections (e.g. (.+1) and (1+.)) get precise types for
+_OpF = _t.TypeVar(
+    "_OpF",
+    bound=_t.Union[
+        __coconut.operator._coconut_add_func,
+        __coconut.operator._coconut_mul_func,
+        __coconut.operator._coconut_mod_func,
+        __coconut.operator._coconut_truediv_func,
+        __coconut.operator._coconut_floordiv_func,
+        __coconut.operator._coconut_pow_func,
+        __coconut.operator._coconut_matmul_func,
+        __coconut.operator._coconut_and_func,
+        __coconut.operator._coconut_or_func,
+        __coconut.operator._coconut_xor_func,
+        __coconut.operator._coconut_lshift_func,
+        __coconut.operator._coconut_rshift_func,
+        __coconut.operator._coconut_lt_func,
+        __coconut.operator._coconut_le_func,
+        __coconut.operator._coconut_gt_func,
+        __coconut.operator._coconut_ge_func,
+        __coconut.operator._coconut_eq_func,
+        __coconut.operator._coconut_ne_func,
+        _coconut_minus_func,
+    ],
+)
+_OpB_co = _t.TypeVar("_OpB_co", covariant=True)
+
+
+# the exponents of power sections (e.g. (.**2)) that make an int's power an int (or, if negative, a float), as for
+#  int.__pow__ in typeshed (since a section's operand type loses its literal type, e.g. (.**2) would be (.**int))
+_coconut_positive_int_literal = _t.Literal[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+_coconut_negative_int_literal = _t.Literal[-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17, -18, -19, -20]
+class _coconut_positive_int(int):
+    """The type of the operand of a power section with a positive literal integer exponent, e.g. (.**2)."""
+class _coconut_negative_int(int):
+    """The type of the operand of a power section with a negative literal integer exponent, e.g. (.**-1)."""
+
+
 class _coconut_complex_partial(_t.Generic[_T]):
     func: _t.Callable[..., _T] = ...
     args: _Tuple = ...
     required_nargs: int = ...
     keywords: _t.Dict[_t.Text, _t.Any] = ...
-    def __init__(
-        self,
+    # a right operator section (e.g. (.+1)) of one of Coconut's operator functions compiles to
+    #  _coconut_complex_partial(<operator function>, {1: <operand>}, 2, ())
+    @_t.overload
+    def __new__(
+        cls,
+        _coconut_func: __coconut.operator._coconut_pow_func,
+        _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_positive_int_literal],
+        _coconut_arglen: _t.Literal[2],
+        _coconut_pos_kwargs: _t.Tuple[()],
+        ) -> _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_positive_int]: ...
+    @_t.overload
+    def __new__(
+        cls,
+        _coconut_func: __coconut.operator._coconut_pow_func,
+        _coconut_argdict: _t.Dict[_t.Literal[1], _coconut_negative_int_literal],
+        _coconut_arglen: _t.Literal[2],
+        _coconut_pos_kwargs: _t.Tuple[()],
+        ) -> _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_negative_int]: ...
+    @_t.overload
+    def __new__(
+        cls,
+        _coconut_func: _OpF,
+        _coconut_argdict: _t.Dict[_t.Literal[1], _U],
+        _coconut_arglen: _t.Literal[2],
+        _coconut_pos_kwargs: _t.Tuple[()],
+        ) -> _coconut_operator_section[_OpF, _U]: ...
+    @_t.overload
+    def __new__(
+        cls,
         _coconut_func: _t.Callable[..., _T],
         _coconut_argdict: _t.Dict[int, _t.Any],
         _coconut_arglen: int,
         _coconut_pos_kwargs: _t.Sequence[_t.Text],
         *args: _t.Any,
         **kwargs: _t.Any,
-        ) -> None: ...
+        ) -> _coconut_complex_partial[_T]: ...
     def __call__(self, *args: _t.Any, **kwargs: _t.Any) -> _T: ...
     __name__: str | None = ...
+
+
+class _coconut_operator_section(_coconut_complex_partial[_t.Any], _t.Generic[_OpF, _OpB_co]):
+    """A right operator section (e.g. (.+1)) of one of Coconut's operator functions, typed the same as
+    calling the operator function with the section's argument first and its operand second."""
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_add_func, _U], a: __coconut.operator._SupportsAdd[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_add_func, __coconut.operator._SupportsRAdd[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mul_func, _U], a: __coconut.operator._SupportsMul[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mul_func, __coconut.operator._SupportsRMul[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mod_func, _U], a: __coconut.operator._SupportsMod[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_mod_func, __coconut.operator._SupportsRMod[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_truediv_func, _U], a: __coconut.operator._SupportsTruediv[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_truediv_func, __coconut.operator._SupportsRTruediv[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_floordiv_func, _U], a: __coconut.operator._SupportsFloordiv[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_floordiv_func, __coconut.operator._SupportsRFloordiv[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_positive_int], a: int, /) -> int: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _coconut_negative_int], a: int, /) -> float: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, _U], a: __coconut.operator._SupportsPow[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_pow_func, __coconut.operator._SupportsRPow[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_matmul_func, _U], a: __coconut.operator._SupportsMatmul[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_matmul_func, __coconut.operator._SupportsRMatmul[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_and_func, _U], a: __coconut.operator._SupportsAnd[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_and_func, __coconut.operator._SupportsRAnd[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_or_func, _U], a: __coconut.operator._SupportsOr[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_or_func, __coconut.operator._SupportsROr[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_xor_func, _U], a: __coconut.operator._SupportsXor[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_xor_func, __coconut.operator._SupportsRXor[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lshift_func, _U], a: __coconut.operator._SupportsLshift[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lshift_func, __coconut.operator._SupportsRLshift[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_rshift_func, _U], a: __coconut.operator._SupportsRshift[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_rshift_func, __coconut.operator._SupportsRRshift[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lt_func, _U], a: __coconut.operator._SupportsLt[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_lt_func, __coconut.operator._SupportsGt[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_le_func, _U], a: __coconut.operator._SupportsLe[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_le_func, __coconut.operator._SupportsGe[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_gt_func, _U], a: __coconut.operator._SupportsGt[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_gt_func, __coconut.operator._SupportsLt[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_ge_func, _U], a: __coconut.operator._SupportsGe[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_ge_func, __coconut.operator._SupportsLe[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_eq_func, _U], a: __coconut.operator._SupportsEq[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[__coconut.operator._coconut_ne_func, _U], a: __coconut.operator._SupportsNe[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[_coconut_minus_func, _U], a: __coconut.operator._SupportsSub[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_operator_section[_coconut_minus_func, __coconut.operator._SupportsRSub[_T, _V]], a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self, a: _t.Any, /) -> _t.Any: ...
+
+
+class _coconut_left_section(_coconut.functools.partial[_t.Any], _t.Generic[_OpF, _OpB_co]):
+    """A left operator section (e.g. (1+.)) of one of Coconut's operator functions, typed the same as calling the
+    operator function with the section's operand first and its argument second. (At runtime, it's functools.partial,
+    as are the left sections of other functions, which type checkers already check as partials.)"""
+    def __new__(cls, func: _OpF, operand: _OpB_co, /) -> _coconut_left_section[_OpF, _OpB_co]: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_add_func, __coconut.operator._SupportsAdd[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_add_func, _U], b: __coconut.operator._SupportsRAdd[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[_coconut_minus_func, __coconut.operator._SupportsSub[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[_coconut_minus_func, _U], b: __coconut.operator._SupportsRSub[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mul_func, __coconut.operator._SupportsMul[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mul_func, _U], b: __coconut.operator._SupportsRMul[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mod_func, __coconut.operator._SupportsMod[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_mod_func, _U], b: __coconut.operator._SupportsRMod[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_truediv_func, __coconut.operator._SupportsTruediv[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_truediv_func, _U], b: __coconut.operator._SupportsRTruediv[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_floordiv_func, __coconut.operator._SupportsFloordiv[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_floordiv_func, _U], b: __coconut.operator._SupportsRFloordiv[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_pow_func, __coconut.operator._SupportsPow[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_pow_func, _U], b: __coconut.operator._SupportsRPow[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_matmul_func, __coconut.operator._SupportsMatmul[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_matmul_func, _U], b: __coconut.operator._SupportsRMatmul[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_and_func, __coconut.operator._SupportsAnd[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_and_func, _U], b: __coconut.operator._SupportsRAnd[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_or_func, __coconut.operator._SupportsOr[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_or_func, _U], b: __coconut.operator._SupportsROr[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_xor_func, __coconut.operator._SupportsXor[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_xor_func, _U], b: __coconut.operator._SupportsRXor[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lshift_func, __coconut.operator._SupportsLshift[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lshift_func, _U], b: __coconut.operator._SupportsRLshift[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_rshift_func, __coconut.operator._SupportsRshift[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_rshift_func, _U], b: __coconut.operator._SupportsRRshift[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lt_func, __coconut.operator._SupportsLt[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_lt_func, _U], b: __coconut.operator._SupportsGt[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_le_func, __coconut.operator._SupportsLe[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_le_func, _U], b: __coconut.operator._SupportsGe[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_gt_func, __coconut.operator._SupportsGt[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_gt_func, _U], b: __coconut.operator._SupportsLt[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_ge_func, __coconut.operator._SupportsGe[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_ge_func, _U], b: __coconut.operator._SupportsLe[_U, _V], /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_eq_func, __coconut.operator._SupportsEq[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_left_section[__coconut.operator._coconut_ne_func, __coconut.operator._SupportsNe[_T, _V]], b: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self, b: _t.Any, /) -> _t.Any: ...
 
 
 _coconut_partial = _coconut.functools.partial
 
 
+def _coconut_lambda_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
+    """The functools.partial used for a partial with a lambda in its arguments (e.g. map$(x => x + 1)), whose arguments
+    type checkers don't check against func's parameters, since that would give the lambda's parameters func's type
+    variables, which nothing has solved yet (making e.g. x + 1 an error)."""
+    ...
+
+
+# the types of partials of map, filter, starmap, and scan given just their function (e.g. map$(.+1)), which hold the type of
+#  that function and check it against the iterables each call gives, as map(func, *iterables) etc. do (type checkers'
+#  own support for functools.partial doesn't work for overloaded functions like map given overloaded or generic
+#  functions like str or (.+1), with which pyright made e.g. map$(.+1)([1]) an error)
+class _coconut_partial_of_func(_t.Generic[_Tco]):
+    func: _t.Callable[..., _t.Any]
+    args: _t.Tuple[_t.Any, ...]
+    keywords: _t.Dict[str, _t.Any]
+
+class _coconut_map_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1], _T]], iter1: _t.Iterable[_T1], /, *, strict: bool = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2, _T3], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2, _T3, _T4], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[[_T1, _T2, _T3, _T4, _T5], _T]], iter1: _t.Iterable[_T1], iter2: _t.Iterable[_T2], iter3: _t.Iterable[_T3], iter4: _t.Iterable[_T4], iter5: _t.Iterable[_T5], /, *, strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[..., _T]], iter1: _t.Iterable[_t.Any], iter2: _t.Iterable[_t.Any], iter3: _t.Iterable[_t.Any], iter4: _t.Iterable[_t.Any], iter5: _t.Iterable[_t.Any], iter6: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], strict: _t.Literal[False] = False) -> map[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_map_partial[_t.Callable[..., _T]], iter1: _t.Iterable[_t.Any], iter2: _t.Iterable[_t.Any], /, *iterables: _t.Iterable[_t.Any], strict: bool) -> _t.Union[map[_T], starmap[_T]]: ...
+
+class _coconut_filter_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[None], iterable: _t.Iterable[_t.Optional[_T]], /) -> filter[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeIs[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
+    # (what's filtered keeps the type of what's in the iterable, rather than getting the type of func's parameter, as it
+    #  would if this checked one against the other, since self is matched first, which would make e.g. filter$(bool)
+    #  and filter$(nonempty) for a def nonempty(x: Sized) filters of object and Sized)
+    @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_t.Any], object]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+
+class _coconut_starmap_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1], _T]], iterable: _t.Iterable[_t.Tuple[_T1]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1, _T2], _T]], iterable: _t.Iterable[_t.Tuple[_T1, _T2]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1, _T2, _T3], _T]], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[[_T1, _T2, _T3, _T4], _T]], iterable: _t.Iterable[_t.Tuple[_T1, _T2, _T3, _T4]], /) -> starmap[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_starmap_partial[_t.Callable[..., _T]], iterable: _t.Iterable[_t.Iterable[_t.Any]], /) -> starmap[_T]: ...
+
+class _coconut_scan_partial(_coconut_partial_of_func[_Tco]):
+    @_t.overload
+    def __call__(self: _coconut_scan_partial[_t.Callable[[_T, _T], _T]], iterable: _t.Iterable[_T], /) -> scan[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_scan_partial[_t.Callable[[_T, _S], _T]], iterable: _t.Iterable[_S], initial: _T, /) -> scan[_T]: ...
+
+# (the _coconut_ prefix on these parameters keeps user code from passing them by keyword, rather than /, since jedi before
+#  0.18, which the language server uses below Python 3.9, parses stubs as Python 3.7, without /, so it reads a one-line
+#  module-level def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[map[_t.Any]], _coconut_function: _T) -> _coconut_map_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[filter[_t.Any]], _coconut_function: _T) -> _coconut_filter_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[starmap[_t.Any]], _coconut_function: _T) -> _coconut_starmap_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Type[scan[_t.Any]], _coconut_function: _T) -> _coconut_scan_partial[_T]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def _coconut_builtin_partial(_coconut_func: _t.Callable[..., _T], *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
+    """The functools.partial used for a partial of map, filter, starmap, or scan (e.g. map$(.+1)), whose type is one of the
+    _coconut_*_partial types above when it's given just its function (and is otherwise a functools.partial whose
+    arguments type checkers don't check against func's parameters)."""
+    ...
+
+
+class _coconut_SupportsIterGetitemIndex(_t.Protocol[_Tco]):
+    """Anything with an __iter_getitem__ method that takes an index (whatever it returns is what $[] gives back)."""
+    def __iter_getitem__(self, index: int, /) -> _Tco: ...
+
+class _coconut_SupportsIterGetitemSlice(_t.Protocol[_Tco]):
+    """Anything with an __iter_getitem__ method that takes a slice (whatever it returns is what $[] gives back)."""
+    def __iter_getitem__(self, index: slice, /) -> _Tco: ...
+
+@_t.overload
+def _coconut_iter_getitem(
+    iterable: _coconut_SupportsIterGetitemIndex[_T],
+    index: int,
+    ) -> _T: ...
+@_t.overload
+def _coconut_iter_getitem(
+    iterable: _coconut_SupportsIterGetitemSlice[_T],
+    index: slice,
+    ) -> _T: ...
 @_t.overload
 def _coconut_iter_getitem(
     iterable: _t.Iterable[_T],
@@ -1395,8 +1912,28 @@ def _coconut_attritemgetter(
 # update sections, (.<path> <op> <value>), where each update is (path, op, value)
 #  and each step of a path is either an attribute name or a one-element list of an index
 _coconut_update_t = _t.Tuple[_t.Tuple[_t.Any, ...], _t.Text, _t.Any]
-def _coconut_update(obj: _T, *updates: _coconut_update_t) -> _T:
+_coconut_update_ts = _TypeVarTuple("_coconut_update_ts")
+# _coconut_check is a lambda that only type checkers see, which checks that each update's path exists on obj and that its
+#  new value has the type of what it replaces (as _coconut_update's result has the type of obj), given obj and each update
+#  (see Compiler.update_check_lambda), by passing the new value to _coconut_update_target(<old value>)
+def _coconut_update(
+    obj: _T,
+    *updates: _Unpack[_coconut_update_ts],
+    _coconut_check: _t.Optional[_t.Callable[[_T, _Unpack[_coconut_update_ts]], object]] = None,
+) -> _T:
     """Return a copy of obj with each update applied in turn, without mutating obj."""
+    ...
+# implicit lambdas, (=> <body>), compile to _coconut_implicit_lambda(lambda _=None: <body>), which type checkers see as
+#  taking any arguments, rather than giving its parameter a type from where it's used (which MyPy can't do for a lambda
+#  with an optional parameter where a required one is expected, as for map); except when the body uses _, where type
+#  checkers instead see a lambda that takes exactly one argument (see implicit_lambdef_handle in the compiler)
+def _coconut_implicit_lambda(func: _t.Callable[..., _T], /) -> _t.Callable[..., _T]: ...
+
+
+class _coconut_update_target_t(_t.Generic[_V]):
+    def __call__(self, new: _V, /) -> None: ...
+def _coconut_update_target(old: _V, /) -> _coconut_update_target_t[_V]:
+    """Get a function that only type checkers see, which takes a value of the type of what an update replaces."""
     ...
 class _coconut_updater:
     """Update section (.<path> <op> <value>). Calling it on an object returns an updated copy without mutating the original."""
@@ -1406,9 +1943,31 @@ class _coconut_updater:
 
 
 # function composition (f ..> g, g <.. f, etc.) compiles directly to _coconut_base_compose,
-#  where each func_info is (func, number of stars, whether none-aware); the single-argument
-#  overloads come first since matching an overloaded function against a ParamSpec can pick
-#  an overload with required keyword-only arguments
+#  where each func_info is (func, number of stars, whether none-aware); the ParamSpec overloads
+#  come first so that type checkers don't give the parameters of a lambda as the first function
+#  the type of an unsolved type variable, and the single-argument overloads after them still
+#  cover overloaded functions that MyPy can't match against a ParamSpec
+@_t.overload
+def _coconut_base_compose(
+    func: _t.Callable[_P, _T],
+    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
+    /,
+) -> _t.Callable[_P, _U]: ...
+@_t.overload
+def _coconut_base_compose(
+    func: _t.Callable[_P, _T],
+    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
+    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
+    /,
+) -> _t.Callable[_P, _V]: ...
+@_t.overload
+def _coconut_base_compose(
+    func: _t.Callable[_P, _T],
+    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
+    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
+    func_info3: _t.Tuple[_t.Callable[[_V], _W], _t.Literal[0], _t.Literal[False]],
+    /,
+) -> _t.Callable[_P, _W]: ...
 @_t.overload
 def _coconut_base_compose(  # type: ignore[overload-overlap]
     func: _t.Callable[[_S], _T],
@@ -1432,27 +1991,6 @@ def _coconut_base_compose(  # type: ignore[overload-overlap]
 ) -> _t.Callable[[_S], _W]: ...
 @_t.overload
 def _coconut_base_compose(
-    func: _t.Callable[_P, _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[_P, _U]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[_P, _V]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    func_info3: _t.Tuple[_t.Callable[[_V], _W], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[_P, _W]: ...
-@_t.overload
-def _coconut_base_compose(
     func: _t.Callable[_P, _t.Optional[_T]],
     func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[True]],
     /,
@@ -1465,14 +2003,14 @@ def _coconut_base_compose(
 ) -> _t.Callable[_P, _U]: ...
 @_t.overload
 def _coconut_base_compose(
-    func: _t.Callable[[_S], _t.Any],
-    *func_infos: _t.Tuple[_Callable, int, bool],
-) -> _t.Callable[[_S], _t.Any]: ...
-@_t.overload
-def _coconut_base_compose(
     func: _t.Callable[_P, _t.Any],
     *func_infos: _t.Tuple[_Callable, int, bool],
 ) -> _t.Callable[_P, _t.Any]: ...
+@_t.overload
+def _coconut_base_compose(
+    func: _t.Callable[[_S], _t.Any],
+    *func_infos: _t.Tuple[_Callable, int, bool],
+) -> _t.Callable[[_S], _t.Any]: ...
 
 
 def and_then(
@@ -2019,16 +2557,22 @@ def _coconut_none_coalesce(a: _t.Optional[_T], b: _U) -> _t.Union[_T, _U]:
     ...
 
 
-@_t.overload
-def _coconut_minus(a: _T) -> _T: ...
-@_t.overload
-def _coconut_minus(a: int, b: float) -> float: ...
-@_t.overload
-def _coconut_minus(a: float, b: int) -> float: ...
-@_t.overload
-def _coconut_minus(a: _T, _b: _T) -> _T:
-    """Minus operator (-). Effectively equivalent to (a, b=None) -> a - b if b is not None else -a."""
-    ...
+# (an instance of its own class so that the right operator sections of it, e.g. (.-1), can get the same types)
+class _coconut_minus_func:
+    # (the binary overloads come first so that passing (-) where a function of two arguments is expected uses them)
+    @_t.overload
+    def __call__(self, a: __coconut.operator._SupportsSub[_Tcontra, _Tco], b: _Tcontra, /) -> _Tco: ...
+    @_t.overload
+    def __call__(self, a: _Tcontra, b: __coconut.operator._SupportsRSub[_Tcontra, _Tco], /) -> _Tco: ...
+    @_t.overload
+    def __call__(self, a: _t.Any, b: _t.Any, /) -> _t.Any: ...
+    @_t.overload
+    def __call__(self, a: __coconut.operator._SupportsNeg[_Tco], /) -> _Tco: ...
+    @_t.overload
+    def __call__(self, a: _t.Any, /) -> _t.Any:
+        """Minus operator (-). Effectively equivalent to (a, b=None) => a - b if b is not None else -a."""
+        ...
+_coconut_minus: _coconut_minus_func
 
 
 @_t.overload
@@ -2042,6 +2586,13 @@ def _coconut_comma_op(*args: _T) -> _t.Tuple[_T, ...]: ...
 @_t.overload
 def _coconut_comma_op(*args: _t.Any) -> _Tuple:
     """Comma operator (,). Equivalent to (*args) -> args."""
+    ...
+
+
+def _coconut_chain_op(*iterables: _t.Iterable[_T]) -> flatten[_T]:
+    """Iterator chaining operator (::). Equivalent to (*iterables) => flatten(iterables).
+
+    Unlike a :: b, (::)(a, b) evaluates its arguments when it's called, rather than lazily."""
     ...
 
 
@@ -2068,6 +2619,19 @@ def makedata(data_type: _t.Type[_T], *args: _t.Any, fallback_to_init: bool = Fal
 @_deprecated("use makedata instead")
 def datamaker(data_type: _t.Type[_T]) -> _t.Callable[..., _T]:
     """DEPRECATED: use makedata instead."""
+    ...
+
+
+def derive_data_methods(cls: _T) -> _T:
+    """Class decorator for data types that derives the comparison and sequence methods that a data type doesn't define
+    from the ones that it does (comparisons as functools.total_ordering does, and __iter__ from __getitem__ and __len__).
+
+    Type checkers don't see the derived methods, but see data types as the tuples of their fields, which have all of them."""
+    ...
+
+
+def _coconut_data_reduce(self: _t.Any) -> _t.Tuple[_t.Any, ...]:
+    """Pickle and copy an object of a Coconut data type by its fields, as makedata does."""
     ...
 
 
@@ -2107,6 +2671,53 @@ class multiset(_collections.Counter[_T]):
 _coconut_multiset = multiset
 
 
+# (the same as typeshed's frozendict except for its constructor, and used on all Python versions so that code type checks
+#  the same way on all of them, since Pyright checks calls to typeshed's frozendict against its __init__, which takes no arguments)
+class frozendict(_t.Mapping[_K, _V]):
+    """frozendict(mapping=(), /, **kwargs) is an immutable, hashable mapping (backported from Python 3.15).
+    Like dict, it keeps insertion order, but equality and hashing don't depend on it."""
+    @_t.overload
+    def __init__(self) -> None: ...
+    @_t.overload
+    def __init__(self: frozendict[str, _V], **kwargs: _V) -> None: ...
+    @_t.overload
+    def __init__(self, map: _t.Mapping[_K, _V], /) -> None: ...
+    @_t.overload
+    def __init__(self: frozendict[str, _V], map: _t.Mapping[str, _V], /, **kwargs: _V) -> None: ...
+    @_t.overload
+    def __init__(self, iterable: _t.Iterable[_t.Tuple[_K, _V]], /) -> None: ...
+    @_t.overload
+    def __init__(self: frozendict[str, _V], iterable: _t.Iterable[_t.Tuple[str, _V]], /, **kwargs: _V) -> None: ...
+    def copy(self) -> frozendict[_K, _V]: ...
+    @_t.overload
+    @classmethod
+    def fromkeys(cls, iterable: _t.Iterable[_T], value: None = None, /) -> frozendict[_T, _t.Optional[_t.Any]]: ...
+    @_t.overload
+    @classmethod
+    def fromkeys(cls, iterable: _t.Iterable[_T], value: _S, /) -> frozendict[_T, _S]: ...
+    @_t.overload  # type: ignore[override, unused-ignore]
+    def get(self, key: _K, default: None = None, /) -> _t.Optional[_V]: ...
+    @_t.overload
+    def get(self, key: _K, default: _V, /) -> _V: ...
+    @_t.overload
+    def get(self, key: _K, default: _T, /) -> _t.Union[_V, _T]: ...
+    def keys(self) -> _t.KeysView[_K]: ...
+    def values(self) -> _t.ValuesView[_V]: ...
+    def items(self) -> _t.ItemsView[_K, _V]: ...
+    def __len__(self) -> int: ...
+    def __getitem__(self, key: _K, /) -> _V: ...
+    def __reversed__(self) -> _t.Iterator[_K]: ...
+    def __iter__(self) -> _t.Iterator[_K]: ...
+    def __hash__(self) -> int: ...
+    def __class_getitem__(cls, item: _t.Any, /) -> _t.Any: ...
+    def __or__(self, value: _t.Mapping[_T1, _T2], /) -> frozendict[_t.Union[_K, _T1], _t.Union[_V, _T2]]: ...
+    @_t.overload
+    def __ror__(self, value: _t.Dict[_T1, _T2], /) -> _t.Dict[_t.Union[_K, _T1], _t.Union[_V, _T2]]: ...
+    @_t.overload
+    def __ror__(self, value: frozendict[_T1, _T2], /) -> frozendict[_t.Union[_K, _T1], _t.Union[_V, _T2]]: ...
+_coconut_frozendict = frozendict
+
+
 class _coconut_SupportsFmap(_t.Protocol[_Tfunc_contra, _Tco]):
     """Anything with an __fmap__ method."""
     def __fmap__(self, func: _Tfunc_contra) -> _Tco: ...
@@ -2128,6 +2739,12 @@ def fmap(func: _t.Callable[[_t.Tuple[int, _T]], _U], obj: enumerate[_T]) -> map[
 def fmap(func: _t.Callable[[_T], _U], obj: _t.Union[map[_T], zip[_T], filter[_T], _coconut_has_iter[_T], _count[_T], iterate[_T], unfold[_T], _coconut_lazy_slice[_T], cartesian_product[_T]]) -> map[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _coconut_SupportsFmap[_t.Callable[[_T], _U], _V]) -> _V: ...
+# (Pyright matches an overloaded func, such as a class like str, only after obj, so where the result has to be of a given
+#  type, it hasn't solved the type parameters of a generic __fmap__ yet when it needs them for the overload above, and
+#  uses this one instead, which hands func to __fmap__ as it is; it only takes classes, since MyPy gives a call that more
+#  than one overload matches a type with Any in it when an argument is a lambda, whose type has Any in it on its own)
+@_t.overload
+def fmap(func: _Tclass, obj: _coconut_SupportsFmap[_Tclass, _V]) -> _V: ...
 @_t.overload
 def fmap(func: _t.Callable[[_t.Any], _t.Any], obj: _Tdata) -> _Tdata: ...
 @_t.overload
@@ -2139,6 +2756,10 @@ def fmap(func: _t.Callable[[int], int], obj: bytearray) -> bytearray: ...
 def fmap(func: _t.Callable[[int], int], obj: bytes) -> bytes: ...
 @_t.overload
 def fmap(func: _t.Callable[[int], _U], obj: range) -> map[_U]: ...
+@_t.overload
+def fmap(func: _t.Callable[[_t.Tuple[_K, _V]], _t.Tuple[_K2, _V2]], obj: frozendict[_K, _V], *, starmap_over_mappings: _t.Literal[False] = False) -> frozendict[_K2, _V2]: ...
+@_t.overload
+def fmap(func: _t.Callable[[_K, _V], _t.Tuple[_K2, _V2]], obj: frozendict[_K, _V], *, starmap_over_mappings: _t.Literal[True]) -> frozendict[_K2, _V2]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_t.Tuple[_K, _V]], _t.Tuple[_K2, _V2]], obj: _t.Dict[_K, _V], *, starmap_over_mappings: _t.Literal[False] = False) -> _t.Dict[_K2, _V2]: ...
 @_t.overload
@@ -2178,13 +2799,25 @@ def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterable[_T], *, fallback_to_init:
 _coconut_fmap = fmap
 
 
-def _coconut_handle_cls_kwargs(**kwargs: _t.Any) -> _t.Callable[[_T], _T]: ...
+# (_coconut_handle_cls_kwargs[first_base, keyword_args] is only used as the first base class of a class
+#  with keyword arguments, compiled for Python 2 and MyPy, which allows Annotated base classes)
+from typing_extensions import Annotated as _Annotated
+_coconut_handle_cls_kwargs = _Annotated
 
 
 def _coconut_handle_cls_stargs(*args: _t.Any) -> _t.Any: ...
 
 
 _coconut_self_match_types: _t.Tuple[_t.Type[_t.Any], ...] = (bool, bytearray, bytes, dict, float, frozenset, int, py_int, list, set, str, py_str, tuple)
+
+
+# (what data patterns read the fields of data types through at runtime, which type checkers don't see them use)
+def _coconut_tuple_getitem(self: _t.Tuple[_t.Any, ...], index: _t.Any, /) -> _t.Any: ...
+def _coconut_tuple_len(self: _t.Tuple[_t.Any, ...], /) -> int: ...
+_coconut_all_fields: slice
+
+
+def _coconut_self_match(cls: _t.Any, item: _t.Any) -> bool: ...
 
 
 @_t.overload
@@ -2195,14 +2828,36 @@ def _coconut_dict_merge(*dicts: _t.Mapping[_T, _t.Any], for_func: bool = False) 
 def _coconut_dict_merge(*dicts: _t.Mapping[_t.Any, _t.Any], for_func: bool = False) -> _t.Dict[_t.Any, _t.Any]: ...
 
 
+class _coconut_flipped(_t.Generic[_Tfunc_co]):
+    """The type of flip(func) (not a real class): func with its positional arguments reversed.
+
+    Since how many arguments get reversed depends on how many are passed (for functions with default arguments),
+    this has an overload for each number of positional arguments (up to five), first without and then with keyword
+    arguments (which are passed through as they are, and so aren't type-checked here)."""
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[[_T], _V]], _a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[[_T, _U], _V]], _b: _U, _a: _T, /) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[[_T, _U, _V], _W]], _c: _V, _b: _U, _a: _T, /) -> _W: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[[_T, _U, _V, _W], _X]], _d: _W, _c: _V, _b: _U, _a: _T, /) -> _X: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[[_T, _U, _V, _W, _X], _Y]], _e: _X, _d: _W, _c: _V, _b: _U, _a: _T, /) -> _Y: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[_t.Concatenate[_T, _P], _V]], _a: _T, /, **kwargs: _t.Any) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[_t.Concatenate[_T, _U, _P], _V]], _b: _U, _a: _T, /, **kwargs: _t.Any) -> _V: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[_t.Concatenate[_T, _U, _V, _P], _W]], _c: _V, _b: _U, _a: _T, /, **kwargs: _t.Any) -> _W: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[_t.Concatenate[_T, _U, _V, _W, _P], _X]], _d: _W, _c: _V, _b: _U, _a: _T, /, **kwargs: _t.Any) -> _X: ...
+    @_t.overload
+    def __call__(self: _coconut_flipped[_t.Callable[_t.Concatenate[_T, _U, _V, _W, _X, _P], _Y]], _e: _X, _d: _W, _c: _V, _b: _U, _a: _T, /, **kwargs: _t.Any) -> _Y: ...
+
+
 @_t.overload
-def flip(func: _t.Callable[[_T], _V], nargs: None = None) -> _t.Callable[[_T], _V]: ...
-@_t.overload
-def flip(func: _t.Callable[[_T, _U], _V], nargs: None = None) -> _t.Callable[[_U, _T], _V]: ...
-@_t.overload
-def flip(func: _t.Callable[[_T, _U, _V], _W], nargs: None = None) -> _t.Callable[[_V, _U, _T], _W]: ...
-@_t.overload
-def flip(func: _t.Callable[[_T, _U, _V, _W], _X], nargs: None = None) -> _t.Callable[[_W, _V, _U, _T], _X]: ...
+def flip(func: _Tfunc, nargs: None = None) -> _coconut_flipped[_Tfunc]: ...
 @_t.overload
 def flip(func: _t.Callable[_P, _T], nargs: _t.Literal[0, 1]) -> _t.Callable[_P, _T]: ...
 @_t.overload
@@ -2216,7 +2871,9 @@ def flip(func: _t.Callable[..., _T], nargs: _t.Optional[_SupportsIndex] = None) 
     ...
 
 
-def ident(x: _T, *, side_effect: _t.Optional[_t.Callable[[_T], _t.Any]] = None) -> _T:
+# (side_effect isn't Callable[[_T], Any], since then a partial like ident$(side_effect=print) would have
+#  type checkers solve _T as what print takes, object, rather than staying generic)
+def ident(x: _T, *, side_effect: _t.Optional[_t.Callable[[_t.Any], _t.Any]] = None) -> _T:
     """The identity function. Generally equivalent to x -> x. Useful in point-free programming.
     Accepts one keyword-only argument, side_effect, which specifies a function to call on the argument before it is returned."""
     ...
@@ -2255,6 +2912,10 @@ class lift(_t.Generic[_Tfunc_co]):
     @_t.overload
     def __new__(cls, func: _t.Callable[[_T, _U, _V], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
     @_t.overload
+    def __new__(cls, func: _t.Callable[[_T, _U, _V, _X], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], _j: _t.Callable[_P, _X], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _t.Callable[[_T, _U, _V, _X, _Y], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], _j: _t.Callable[_P, _X], _k: _t.Callable[_P, _Y], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
+    @_t.overload
     def __new__(cls, func: _t.Callable[..., _W], *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _W]: ...  # type: ignore[misc]
     @_t.overload
     def __call__(self: lift[_t.Callable[[_T], _W]], _g: _t.Callable[_P, _T], /) -> _t.Callable[_P, _W]: ...
@@ -2262,6 +2923,10 @@ class lift(_t.Generic[_Tfunc_co]):
     def __call__(self: lift[_t.Callable[[_T, _U], _W]], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], /) -> _t.Callable[_P, _W]: ...
     @_t.overload
     def __call__(self: lift[_t.Callable[[_T, _U, _V], _W]], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], /) -> _t.Callable[_P, _W]: ...
+    @_t.overload
+    def __call__(self: lift[_t.Callable[[_T, _U, _V, _X], _W]], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], _j: _t.Callable[_P, _X], /) -> _t.Callable[_P, _W]: ...
+    @_t.overload
+    def __call__(self: lift[_t.Callable[[_T, _U, _V, _X, _Y], _W]], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], _j: _t.Callable[_P, _X], _k: _t.Callable[_P, _Y], /) -> _t.Callable[_P, _W]: ...
     @_t.overload
     def __call__(self, *func_args: _Callable, **func_kwargs: _Callable) -> _Callable: ...
 _coconut_lift = lift
@@ -2289,6 +2954,10 @@ class lift_apart(lift[_Tfunc_co]):
     @_t.overload
     def __new__(cls, func: _t.Callable[[_T, _U, _V], _W], _g: _t.Callable[[_X], _T], _h: _t.Callable[[_Y], _U], _i: _t.Callable[[_Z], _V], /) -> _t.Callable[[_X, _Y, _Z], _W]: ...  # type: ignore[misc]
     @_t.overload
+    def __new__(cls, func: _t.Callable[[_T1, _T2, _T3, _T4], _W], _g: _t.Callable[[_U], _T1], _h: _t.Callable[[_V], _T2], _i: _t.Callable[[_X], _T3], _j: _t.Callable[[_Y], _T4], /) -> _t.Callable[[_U, _V, _X, _Y], _W]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _t.Callable[[_T1, _T2, _T3, _T4, _T5], _W], _g: _t.Callable[[_U], _T1], _h: _t.Callable[[_V], _T2], _i: _t.Callable[[_X], _T3], _j: _t.Callable[[_Y], _T4], _k: _t.Callable[[_Z], _T5], /) -> _t.Callable[[_U, _V, _X, _Y, _Z], _W]: ...  # type: ignore[misc]
+    @_t.overload
     def __new__(cls, func: _t.Callable[..., _W], *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _W]: ...  # type: ignore[misc]
     @_t.overload  # type: ignore[override]
     def __call__(self: lift_apart[_t.Callable[[_T], _W]], _g: _t.Callable[[_X], _T], /) -> _t.Callable[[_X], _W]: ...
@@ -2296,6 +2965,10 @@ class lift_apart(lift[_Tfunc_co]):
     def __call__(self: lift_apart[_t.Callable[[_T, _U], _W]], _g: _t.Callable[[_X], _T], _h: _t.Callable[[_Y], _U], /) -> _t.Callable[[_X, _Y], _W]: ...
     @_t.overload
     def __call__(self: lift_apart[_t.Callable[[_T, _U, _V], _W]], _g: _t.Callable[[_X], _T], _h: _t.Callable[[_Y], _U], _i: _t.Callable[[_Z], _V], /) -> _t.Callable[[_X, _Y, _Z], _W]: ...
+    @_t.overload
+    def __call__(self: lift_apart[_t.Callable[[_T1, _T2, _T3, _T4], _W]], _g: _t.Callable[[_U], _T1], _h: _t.Callable[[_V], _T2], _i: _t.Callable[[_X], _T3], _j: _t.Callable[[_Y], _T4], /) -> _t.Callable[[_U, _V, _X, _Y], _W]: ...
+    @_t.overload
+    def __call__(self: lift_apart[_t.Callable[[_T1, _T2, _T3, _T4, _T5], _W]], _g: _t.Callable[[_U], _T1], _h: _t.Callable[[_V], _T2], _i: _t.Callable[[_X], _T3], _j: _t.Callable[[_Y], _T4], _k: _t.Callable[[_Z], _T5], /) -> _t.Callable[[_U, _V, _X, _Y, _Z], _W]: ...
     @_t.overload
     def __call__(self, *func_args: _Callable, **func_kwargs: _Callable) -> _Callable: ...  # pyright: ignore[reportIncompatibleMethodOverride]
 
@@ -2400,6 +3073,7 @@ class _coconut_parallel_collectby_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.DefaultDict[_U, _t.List[_T]]: ...
     @_t.overload
     def __call__(
@@ -2412,6 +3086,7 @@ class _coconut_parallel_collectby_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.DefaultDict[_U, _t.List[_W]]: ...
     @_t.overload
     def __call__(
@@ -2424,6 +3099,7 @@ class _coconut_parallel_collectby_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.Dict[_U, _T]: ...
     @_t.overload
     def __call__(
@@ -2436,6 +3112,7 @@ class _coconut_parallel_collectby_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.Dict[_U, _W]: ...
     @_t.overload
     def __call__(
@@ -2449,6 +3126,7 @@ class _coconut_parallel_collectby_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.Dict[_U, _X]: ...
     @_t.overload
     def __call__(
@@ -2462,6 +3140,7 @@ class _coconut_parallel_collectby_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.Dict[_U, _X]: ...
     @_t.overload
     def __call__(
@@ -2476,6 +3155,7 @@ class _coconut_parallel_collectby_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _V: ...
 
 class _coconut_collectby_type(_coconut_collectby_func, _t.Protocol):
@@ -2547,6 +3227,7 @@ class _coconut_parallel_mapreduce_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.DefaultDict[_U, _t.List[_W]]: ...
     @_t.overload
     def __call__(
@@ -2558,6 +3239,7 @@ class _coconut_parallel_mapreduce_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.Dict[_U, _W]: ...
     @_t.overload
     def __call__(
@@ -2570,6 +3252,7 @@ class _coconut_parallel_mapreduce_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _t.Dict[_U, _X]: ...
     @_t.overload
     def __call__(
@@ -2583,6 +3266,7 @@ class _coconut_parallel_mapreduce_func(_t.Protocol):
         ordered: bool = False,
         chunksize: int = 1,
         max_workers: _t.Optional[int] = None,
+        timeout: _t.Optional[float] = None,
     ) -> _V: ...
 
 class _coconut_mapreduce_type(_coconut_mapreduce_func, _t.Protocol):
@@ -2647,6 +3331,22 @@ def async_map(
     ...
 
 
+# (dict literals compile to _coconut_mk_dict(((k, v), ...)) and dict comprehensions to
+#  _coconut_mk_dict(_coconut.iter(((k, v) for ...))) when compiling for Python 3.8 or earlier, which this types
+#  as type checkers type dict displays, e.g. {"a": 1} as dict[str, int], rather than as the dict(...) call that
+#  it is at runtime, which Pyright types as dict[Literal['a'], Literal[1]]; asynchronous dict comprehensions
+#  compile to _coconut_mk_dict({k: v async for ...}) there instead)
+@_t.overload
+def _coconut_mk_dict(items: _t.Dict[_T, _U], /) -> _t.Dict[_T, _U]: ...
+@_t.overload
+def _coconut_mk_dict(items: _t.Tuple[_t.Tuple[_T, _U], ...], /) -> _t.Dict[_T, _U]: ...
+@_t.overload
+def _coconut_mk_dict(items: _t.Iterable[_t.Tuple[_T, _U]], /) -> _t.Dict[_T, _U]: ...
+
+# the compiler passes the class that type checkers should see an anonymous namedtuple as (a generic NamedTuple class
+#  with its fields; see anon_namedtuple_types_code in the compiler) as _coconut_type, which gets its type parameters
+#  from the types of the values of the fields
+_coconut_anon_namedtuple_ts = _TypeVarTuple("_coconut_anon_namedtuple_ts")
 @_t.overload
 def _coconut_mk_anon_namedtuple(
     fields: _t.Tuple[_t.Text],
@@ -2687,6 +3387,14 @@ def _coconut_mk_anon_namedtuple(
     fields: _t.Tuple[_t.Text, ...],
     types: _t.Optional[_t.Tuple[_t.Any, ...]] = None,
 ) -> _t.Callable[..., _t.Tuple[_t.Any, ...]]: ...
+@_t.overload
+def _coconut_mk_anon_namedtuple(
+    fields: _t.Tuple[_t.Text, ...],
+    types: _t.Optional[_t.Tuple[_t.Any, ...]] = None,
+    *,
+    of_args: _t.Tuple[_Unpack[_coconut_anon_namedtuple_ts]],
+    _coconut_type: _t.Optional[_t.Callable[[_Unpack[_coconut_anon_namedtuple_ts]], _T]],
+) -> _T: ...
 @_t.overload
 def _coconut_mk_anon_namedtuple(
     fields: _t.Tuple[_t.Text, ...],

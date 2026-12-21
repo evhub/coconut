@@ -3,7 +3,7 @@
 # -----------------------------------------------------------------------------------------------------------------------
 
 """
-Author: Evan Hubinger
+Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: MyPy stub file for __coconut__._coconut.
 """
@@ -27,6 +27,7 @@ import warnings as _warnings
 import contextlib as _contextlib
 import traceback as _traceback
 import weakref as _weakref
+import time as _time
 import multiprocessing as _multiprocessing
 import pickle as _pickle
 import inspect as _inspect
@@ -70,7 +71,7 @@ class _async_generator:
 if sys.version_info >= (3, 14):
     import tstr as _tstr  # type: ignore[import, unused-ignore]
 else:
-    _tstr = ...  # type: ignore
+    _tstr = ...
 
 try:
     import numpy as _numpy  # type: ignore[import, unused-ignore]
@@ -91,13 +92,14 @@ copy = _copy
 functools = _functools
 types = _types
 itertools = _itertools
-operator = _operator
+from _coconut import operator as operator
 threading = _threading
 os = _os
 warnings = _warnings
 contextlib = _contextlib
 traceback = _traceback
 weakref = _weakref
+time = _time
 multiprocessing = _multiprocessing
 inspect = _inspect
 
@@ -106,6 +108,8 @@ multiprocessing_dummy = _multiprocessing_dummy
 copyreg = _copyreg
 asyncio = _asyncio
 asyncio_Return = StopIteration
+def asyncio_From(awaitable: _t.Any) -> _t.Any: ...
+def asyncio_coroutine(func: _t.Callable[..., _t.Any]) -> _t.Callable[..., _t.Any]: ...
 async_generator = _async_generator
 tstr = _tstr
 pickle = _pickle
@@ -119,6 +123,34 @@ abc.Sequence.register(collections.deque)
 
 numpy = _numpy
 npt = _npt  # Fake, like typing
+
+# only used in type comments in compiled code (which are never evaluated), so these don't exist at runtime
+from typing_extensions import TypeGuard as TypeGuard
+from typing_extensions import Self as _Self
+# (likewise only used in code that only type checkers see, namely the type aliases that type statements define
+#  where they can't be annotated with TypeAlias; typeshed only has typing.TypeAliasType on Python 3.12+)
+from typing_extensions import TypeAliasType as TypeAliasType
+class data_fields:
+    """What the classes that type checkers see the fields of generic data types as coming from have in addition
+    to those fields, namely everything else that a NamedTuple has.
+
+    Only used in code that only type checkers see, so it doesn't exist at runtime."""
+    _fields: _t.ClassVar[_t.Tuple[str, ...]]
+    _field_defaults: _t.ClassVar[_t.Dict[str, _t.Any]]
+    @classmethod
+    def _make(cls, iterable: _t.Iterable[_t.Any]) -> _Self: ...
+    def _asdict(self) -> _t.Dict[str, _t.Any]: ...
+    def _replace(self, **kwargs: _t.Any) -> _Self: ...
+    def __replace__(self, **kwargs: _t.Any) -> _Self: ...
+class data_ops:
+    """The base class that type checkers see before tuple in a data type whose body defines any of these operators: data
+    types replace tuple's with ones that return NotImplemented, so their own can take and return anything. Pyright checks an
+    override only against the first version of the method in each base class, so it accepts them; MyPy checks tuple's too.
+
+    Only used in code that only type checkers see, so it doesn't exist at runtime."""
+    def __add__(self, *args: _t.Any, **kwargs: _t.Any) -> _t.Any: ...
+    def __mul__(self, *args: _t.Any, **kwargs: _t.Any) -> _t.Any: ...
+    def __rmul__(self, *args: _t.Any, **kwargs: _t.Any) -> _t.Any: ...
 zip_longest = _zip_longest
 
 numpy_modules: _t.Any = ...
@@ -130,29 +162,71 @@ tee_type: _t.Any = ...
 reiterables: _t.Any = ...
 fmappables: _t.Any = ...
 str_like_types: _t.Tuple[_t.Type[_t.Any], ...] = ...
-class case_data:
-    """Base class of the base classes of all case data types."""
-class case_data_variant:
-    """Base class of all case data variants."""
+class union_base:
+    """Base class of the base classes of all unions."""
+class union_variant:
+    """Base class of all union variants."""
+_T_union = _t.TypeVar("_T_union", bound=_t.Type[union_base])
+def union_named(name: str) -> _t.Callable[[_T_union], _T_union]:
+    """Decorator that gives the base class of a decorated union its name before its decorators see it."""
+# (the __hash__ of a union variant that has an __eq__ of its own but gets its __hash__ from the with: block
+#  of its union, which type checkers see as having the type of that __hash__, whatever its return type)
+union_hash: _t.Any = ...
+# (the __contains__, count, and index of data types, which go through their __iter__, and their _make, _replace, _asdict, and __repr__,
+#  and the properties of their fields where namedtuple's go through __getitem__ or __len__ (namedtuple_fields_use_overrides,
+#  as below Python 3.8, on PyPy, and on GraalPy), which get their fields without going through their sequence methods)
+data_fields_make: _t.Any = ...
+data_fields_replace: _t.Any = ...
+data_fields_asdict: _t.Any = ...
+data_fields_repr: _t.Any = ...
+namedtuple_fields_use_overrides: bool = ...
+data_field_getters: _t.Any = ...
 
 # type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
 #  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops
 def match_must_be_total(unhandled: _t.NoReturn) -> None:
     """Rejects anything left unhandled by a match that must be total."""
 class ExhaustiveMatch:
-    """What case_data_leftover returns when no case data variants are left unhandled."""
-_T_variant = _t.TypeVar("_T_variant", bound=case_data_variant)
-class UnhandledCaseDataVariants(_t.Generic[_T_variant]):
-    """What case_data_leftover returns when the given case data variants are left unhandled."""
+    """What union_leftover returns when no union variants are left unhandled."""
+_T_variant = _t.TypeVar("_T_variant", bound=union_variant)
+class UnhandledUnionVariants(_t.Generic[_T_variant]):
+    """What union_leftover returns when the given union variants are left unhandled."""
 # (an empty leftover has to come first, since otherwise some type checkers would match it to the next overload)
 @_t.overload
-def case_data_leftover(unhandled: _t.NoReturn) -> ExhaustiveMatch: ...  # type: ignore[overload-overlap]
+def union_leftover(unhandled: _t.NoReturn) -> ExhaustiveMatch: ...  # type: ignore[overload-overlap]
 @_t.overload
-def case_data_leftover(unhandled: _T_variant) -> UnhandledCaseDataVariants[_T_variant]: ...  # type: ignore[overload-overlap]
+def union_leftover(unhandled: _T_variant) -> UnhandledUnionVariants[_T_variant]: ...  # type: ignore[overload-overlap]
 @_t.overload
-def case_data_leftover(unhandled: object) -> ExhaustiveMatch: ...
-def match_must_handle_case_data(leftover: ExhaustiveMatch) -> None:
-    """Rejects any case data variants left unhandled by a match."""
+def union_leftover(unhandled: object) -> ExhaustiveMatch: ...
+def match_must_handle_union(leftover: ExhaustiveMatch) -> None:
+    """Rejects any union variants left unhandled by a match."""
+def match_already_handled() -> _t.NoReturn:
+    """Marks where no case matched something that a case handles as unreachable."""
+class _DataType(_t.Protocol):
+    """What data types look like to type checkers."""
+    _coconut_is_data: bool
+class _StarredDataType(_t.Protocol):
+    """What data types with a starred field look like to type checkers."""
+    _coconut_data_starred: bool
+_T_data = _t.TypeVar("_T_data", bound=_t.Type[_DataType])
+_T_cls = _t.TypeVar("_T_cls", bound=type)
+_P_cls = _t.ParamSpec("_P_cls")
+# match_class(cls, cls) gives the class to match against in the code that only type checkers see, which
+#  is Any when Python's class patterns would match differently than Coconut's or wouldn't work at all:
+#  for data types with a starred field (whose positional patterns match their elements instead), for
+#  unions of classes (which the ParamSpec rejects, since it can only match one signature), and for other
+#  subclasses of tuple than data types (since some type checkers, e.g. MyPy, see a list of several data
+#  types as a list of plain tuple types, which Python's class patterns match as themselves)
+@_t.overload
+def match_class(cls: _t.Type[_StarredDataType], cls_again: object) -> _t.Any: ...
+@_t.overload
+def match_class(cls: _T_data, cls_again: _t.Callable[_P_cls, object]) -> _T_data: ...
+@_t.overload
+def match_class(cls: _t.Type[_t.Tuple[_t.Any, ...]], cls_again: object) -> _t.Any: ...
+@_t.overload
+def match_class(cls: _T_cls, cls_again: _t.Callable[_P_cls, object]) -> _T_cls: ...
+@_t.overload
+def match_class(cls: object, cls_again: object) -> _t.Any: ...
 @_t.overload
 def match_unhandled(unhandled: _t.NoReturn) -> _t.NoReturn: ...
 @_t.overload
@@ -161,6 +235,7 @@ def match_unhandled(unhandled: object) -> None: ...
 Ellipsis = _builtins.Ellipsis
 NotImplemented = _builtins.NotImplemented
 NotImplementedError = _builtins.NotImplementedError
+BaseException = _builtins.BaseException
 Exception = _builtins.Exception
 AttributeError = _builtins.AttributeError
 ImportError = _builtins.ImportError
@@ -170,7 +245,10 @@ NameError = _builtins.NameError
 TypeError = _builtins.TypeError
 ValueError = _builtins.ValueError
 StopIteration = _builtins.StopIteration
+StopAsyncIteration = _builtins.StopAsyncIteration
+GeneratorExit = _builtins.GeneratorExit
 RuntimeError = _builtins.RuntimeError
+TimeoutError = _builtins.TimeoutError
 callable = _builtins.callable
 chr = _builtins.chr
 classmethod = _builtins.classmethod
@@ -191,15 +269,17 @@ hasattr = _builtins.hasattr
 hash = _builtins.hash
 id = _builtins.id
 int = _builtins.int
-# re-exported (rather than assigned) so that type checkers narrow types after _coconut.isinstance checks,
-#  which pattern-matching relies on (e.g. for indexing into one data type out of a Union of them)
+# re-exported (rather than assigned) so that type checkers narrow types after _coconut.isinstance checks, which
+#  pattern-matching relies on (e.g. for indexing into one data type out of a Union of them), and after _coconut.len
+#  checks, which it relies on for indexing into tuples (e.g. into a tuple[int, ...] after checking that it has two items)
 if sys.version_info >= (3,):
     from builtins import isinstance as isinstance
+    from builtins import len as len
 else:
     from __builtin__ import isinstance as isinstance
+    from __builtin__ import len as len
 issubclass = _builtins.issubclass
 iter = _builtins.iter
-len: _t.Callable[..., int] = ...  # pattern-matching needs an untyped _coconut.len to avoid type errors
 list = _builtins.list
 locals = _builtins.locals
 globals = _builtins.globals
@@ -216,12 +296,13 @@ reversed = _builtins.reversed
 set = _builtins.set
 setattr = _builtins.setattr
 slice = _builtins.slice
+sorted = _builtins.sorted
 str = _builtins.str
 sum = _builtins.sum
 super = _builtins.super
-tuple = _builtins.tuple
+# (MyPy's --disallow-any-generics, which --strict turns on, sees an alias of tuple as a tuple without type arguments)
+tuple = _builtins.tuple  # type: ignore[type-arg, unused-ignore]
 zip = _builtins.zip
 vars = _builtins.vars
 repr = _builtins.repr
-if sys.version_info >= (3,):
-    bytearray = _builtins.bytearray
+bytearray = _builtins.bytearray

@@ -1,4 +1,6 @@
 import asyncio
+import platform
+import typing
 
 
 annotated_global = 10
@@ -8,6 +10,217 @@ def get_annotated_global() -> int:
     (annotated_global): int
     return annotated_global  # pyright: ignore[reportUnboundVariable]
 
+
+# PEP 828: yield from and returning values in async generators (backported below Python 3.16)
+# (typing.List rather than list[str], which --no-wrap evaluates, and Python 3.8 can't)
+pep828_log: typing.List[str] = []
+
+async def pep828_ints(xs):
+    for x in xs:
+        yield x
+
+async def pep828_inner():
+    sent = yield 1
+    assert sent is None
+    sent = yield 2
+    assert sent == "sent"
+    return "inner"
+
+async def pep828_outer():
+    result = yield from pep828_inner()
+    yield result
+    yield from pep828_ints([3, 4])
+    return "outer " + result
+
+async def pep828_catcher():
+    try:
+        yield 1
+    except ValueError as err:
+        return "caught " + str(err)
+    finally:
+        pep828_log.append("catcher finally")
+
+async def pep828_closer():
+    try:
+        yield 1
+        yield 2
+    finally:
+        pep828_log.append("closer closed")
+
+async def pep828_delegate_to(agen):
+    got = yield from agen
+    pep828_log.append("delegated")
+    return got
+
+async def pep828_finally_yields():
+    try:
+        return 10
+    finally:
+        yield "finally"
+
+async def pep828_expr_yield_from():
+    x = [(yield from pep828_ints([1])), (yield from pep828_delegate_to(pep828_catcher()))]
+    if x[1] is None: return x
+    else: return None
+
+match async def pep828_match([x, y]):
+    yield from pep828_ints([x])
+    return y
+
+async def pep828_collect(agen):
+    items = []
+    while True:
+        try:
+            items.append(await agen.__anext__())
+        except StopAsyncIteration as err:
+            return items, getattr(err, "value", None)
+
+async def pep828_test():
+    agen = pep828_outer()
+    assert await agen.__anext__() == 1
+    assert await agen.__anext__() == 2
+    assert await agen.asend("sent") == "inner"
+    assert await pep828_collect(agen) == ([3, 4], "outer inner")
+    # once a returning async generator is done, it's just done
+    assert await pep828_collect(agen) == ([], None)
+
+    agen = pep828_delegate_to(pep828_catcher())
+    assert await agen.__anext__() == 1
+    try:
+        await agen.athrow(ValueError("boom"))
+    except StopAsyncIteration as err:
+        assert getattr(err, "value", None) == "caught boom"
+    else:
+        assert False
+    assert pep828_log == ["catcher finally", "delegated"]
+
+    agen = pep828_delegate_to(pep828_closer())
+    assert await agen.__anext__() == 1
+    await agen.aclose()
+    assert pep828_log == ["catcher finally", "delegated", "closer closed"]
+
+    assert await pep828_collect(pep828_finally_yields()) == (["finally"], 10)
+    assert await pep828_collect(pep828_expr_yield_from()) == ([1, 1], [None, None])
+    assert await pep828_collect(pep828_match([1, 2])) == ([1], 2)
+    assert [x async for x in pep828_delegate_to(pep828_ints(range(3)))] == [0, 1, 2]
+    stmt_lambda = async def (xs) -> yield from pep828_ints(xs); return len(xs)
+    assert await pep828_collect(stmt_lambda([5, 6])) == ([5, 6], 2)
+    return True
+
+
+# async generator functions only match their arguments once they're first advanced, which is when addpattern moves on to the next pattern
+agen_pats_log: typing.List[str] = []
+
+async match def agen_pats(0):
+    got = yield "zero"
+    yield ("got", got)
+async addpattern def agen_pats(1):
+    try:
+        yield "one"
+    except ValueError:
+        yield "caught"
+    finally:
+        agen_pats_log.append("closed")
+async addpattern def agen_pats(2):
+    yield "two"
+    return "returned"
+async addpattern def agen_pats(int() as x):
+    for i in range(x):
+        await asyncio.sleep(0)
+        yield i
+
+async def agen_pats_test():
+    assert [x async for x in agen_pats(0)] == ["zero", ("got", None)]
+    assert [x async for x in agen_pats(1)] == ["one"]
+    assert await pep828_collect(agen_pats(2)) == (["two"], "returned")
+    assert [x async for x in agen_pats(4)] == [0, 1, 2, 3]
+    try:
+        async for _ in agen_pats("4"):
+            pass
+    except MatchError:
+        pass
+    else:
+        assert False
+    agen = agen_pats(0)
+    assert await agen.asend(None) == "zero"
+    assert await agen.asend(5) == ("got", 5)
+    agen = agen_pats(1)
+    assert await agen.__anext__() == "one"
+    assert await agen.athrow(ValueError()) == "caught"
+    await agen.aclose()
+    assert agen_pats_log == ["closed", "closed"], agen_pats_log
+    return True
+
+
+data MatchCompPoint(x, y)
+
+async def match_comp_points():
+    yield MatchCompPoint(1, 2)
+    yield MatchCompPoint(3, 4)
+
+async def match_comp_pairs():
+    yield (1, [2, 3])
+    yield (4, [5])
+
+async def match_comp_dicts():
+    yield (0, [{"a": 1}])
+    yield (1, [{"b": 2}])
+
+async def async_match_comp_test():
+    # pattern-matching for clauses can be async in all kinds of comprehensions
+    assert [x async for MatchCompPoint(x, _) in match_comp_points()] == [1, 3]
+    assert [x + y async match for MatchCompPoint(x, y) in match_comp_points()] == [3, 7]
+    assert [y match async for MatchCompPoint(_, y) in match_comp_points()] == [2, 4]
+    assert {y async for MatchCompPoint(_, y) in match_comp_points()} == {2, 4}
+    assert {x: y async for MatchCompPoint(x, y) in match_comp_points()} == {1: 2, 3: 4}
+    assert [x async for x in (p.x async for p in match_comp_points())] == [1, 3]
+    # (GraalPy 25.1 raises "RuntimeError: Task got bad yield" when the generator expression below is iterated over; it compiles
+    #  to an async generator expression with a second, plain for clause, which other Pythons run fine)
+    if platform.python_implementation() != "GraalVM":
+        gen = (p.x async for MatchCompPoint(_, _) as p in match_comp_points())
+        assert [x async for x in gen] == [1, 3]
+    assert [(a, b) async for (a, [b] + _) in match_comp_pairs()] == [(1, 2), (4, 5)]
+    assert [(a, b) async for (a, [b] + _) in match_comp_pairs() if a > 1] == [(4, 5)]
+    assert [(a, b) async for (a, [_] + bs) in match_comp_pairs() for b in bs] == [(1, 3)]
+    assert [
+        (x, a)
+        async for MatchCompPoint(x, _) in match_comp_points()
+        async for (a, [_] + _) in match_comp_pairs()
+    ] == [(1, 1), (1, 4), (3, 1), (3, 4)]
+    assert [(x, a) for (x, [_]) in [(0, [0])] async for (a, [_] + _) in match_comp_pairs()] == [(0, 1), (0, 4)]
+    try:
+        [x async for MatchCompPoint(x, 2) in match_comp_points()]
+    except MatchError as err:
+        assert err.value == MatchCompPoint(3, 4)
+    else:
+        assert False
+    class HasMatchComp:
+        async def meth(self) = [x async for MatchCompPoint(x, _) in match_comp_points()]
+    assert await HasMatchComp().meth() == [1, 3]
+
+    # async dict comprehensions
+    async def aident(x) = x
+    assert {a: bs async for a, bs in match_comp_pairs()} == {1: [2, 3], 4: [5]}
+    assert {a: bs async for a, bs in match_comp_pairs()} | {6: []} == {1: [2, 3], 4: [5], 6: []}
+    assert {k: await aident(k) for k in range(3)} == {0: 0, 1: 1, 2: 2}
+    assert {k: k for k in range(3) if await aident(k)} == {1: 1, 2: 2}
+    assert {await aident(k): k for k in range(2)} == {0: 0, 1: 1}
+    assert {**d async for (_, [d]) in match_comp_dicts()} == {"a": 1, "b": 2}
+    assert {**d async for (_, [dict(d)]) in match_comp_dicts()} == {"a": 1, "b": 2}
+    assert [*xs async for (_, [_] + xs) in match_comp_pairs()] == [3]
+
+    # async statement lambdas in comprehensions
+    assert [await f() for f in [async def => y for y in range(2)]] == [0, 1]
+    assert [await f() async for (y, _) in match_comp_pairs() for f in [async def => await aident(y)]] == [1, 4]
+    return True
+
+
+async def methodcaller_await_test():
+    async def comma() -> str = ","
+    # (a lambda can't contain await, so type checkers don't see this section as one)
+    assert ["a,b"] |> map$(.split(await comma())) |> list == [["a", "b"]]
+    assert ["a,b"] |> map$(.split(f"{await comma()}")) |> list == [["a", "b"]]
+    return True
 
 def py36_test() -> bool:
     """Performs Python-3.6-specific tests."""
@@ -83,7 +296,34 @@ def py36_test() -> bool:
             |> await
         ) == {0: 12, 2: 13}
     loop.run_until_complete(atest())
+    assert loop.run_until_complete(pep828_test())
+    assert loop.run_until_complete(agen_pats_test())
+    assert loop.run_until_complete(async_match_comp_test())
+    assert loop.run_until_complete(methodcaller_await_test())
 
     loop.close()
     assert get_annotated_global() == 10
+
+    # keyword arguments after ** stay in order, as do the side effects of evaluating them
+    def kwd_names(*args, **kwargs) = list(kwargs)
+    assert kwd_names(**{"a": 1}, b=2) == ["a", "b"]
+    assert kwd_names(b=2, **{"a": 1}) == ["b", "a"]
+    assert kwd_names(*(1,), 2, **{"a": 1}, b=2, **{"c": 3}, d=4) == ["a", "b", "c", "d"]
+    assert kwd_names$(**{"a": 1}, b=2)() == ["a", "b"]
+    assert 1 |> kwd_names$(**{"a": 1}, b=2) == ["a", "b"]
+    class KwdNames:
+        def kwd_names(self, **kwargs) = list(kwargs)
+    assert KwdNames() |> .kwd_names(**{"a": 1}, b=2) == ["a", "b"]
+    evaluated = []
+    def log_eval(x):
+        evaluated.append(x)
+        return x
+    kwd_names(**log_eval({"a": 1}), b=log_eval(2))
+    assert evaluated == [{"a": 1}, 2]
+    class KwdNamesBase:
+        def __init_subclass__(cls, **kwargs):
+            cls.subclass_kwd_names = list(kwargs)
+    class KwdNamesSub(KwdNamesBase, **{"a": 1}, b=2):
+        pass
+    assert KwdNamesSub.subclass_kwd_names == ["a", "b"]  # type: ignore
     return True

@@ -22,12 +22,13 @@ from coconut.root import *  # NOQA
 import os
 import re
 import sys
+import difflib
 import threading
 import time
 import traceback
 
 from coconut.lsp import docs
-from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, first_error_line, make_range, project_settings, repair_source
+from coconut.lsp.compiler import DEFAULT_SETTINGS, SEVERITY_ERROR, coconut_install_info, first_error_line, make_range, project_settings, repair_source
 from coconut.lsp.intel import Analyzer, jedi_available
 from coconut.lsp.protocol import (
     INVALID_PARAMS,
@@ -50,6 +51,7 @@ ASTRAL_RE = re.compile(u"[\U00010000-\U0010FFFF]")
 CHANGE_DEBOUNCE = 0.35
 MAX_REPAIRS = 3
 FIRST_COMPILE_WAIT = 5.0
+FORMAT_TIMEOUT = 120.0
 REPAIR_TIME_BUDGET = 4.0
 MESSAGE_ERROR = 1
 MESSAGE_WARNING = 2
@@ -102,6 +104,7 @@ class CoconutLanguageServer(object):
         self.docs = {}
         self.cond = threading.Condition()
         self.settings = dict(DEFAULT_SETTINGS)
+        self.python = None
         if default_settings:
             self.settings.update(default_settings)
         # settings set on the command line or by the editor, which take precedence over the project configuration
@@ -150,6 +153,9 @@ class CoconutLanguageServer(object):
             "textDocument/prepareRename": self.on_prepare_rename,
             "textDocument/rename": self.on_rename,
             "textDocument/codeAction": self.on_code_action,
+            "textDocument/formatting": self.on_formatting,
+            "textDocument/rangeFormatting": self.on_range_formatting,
+            "textDocument/rangesFormatting": self.on_ranges_formatting,
             "coconut/compiled": self.on_compiled,
             "coconut/info": self.on_info,
         }
@@ -239,7 +245,9 @@ class CoconutLanguageServer(object):
                 "documentSymbolProvider": True,
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
-                "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "source.fixAll"]},
+                "documentFormattingProvider": True,
+                "documentRangeFormattingProvider": {"rangesSupport": True},
                 "workspace": {"workspaceFolders": {"supported": True, "changeNotifications": True}},
             },
             "serverInfo": {"name": "coconut-lsp", "version": VERSION_STR},
@@ -275,6 +283,13 @@ class CoconutLanguageServer(object):
                 pass
         changed = new != self.settings
         self.settings = new
+        # (the interpreter or environment whose packages the code uses, if not found automatically; it isn't a
+        #  compiler setting, so it's kept separately, and it can't be set by a project's configuration)
+        if "python" in flat and (isinstance(flat["python"], str) or flat["python"] is None):
+            python = flat["python"] or None
+            if python != self.python:
+                self.python = python
+                changed = True
         return changed
 
     def on_did_change_configuration(self, params):
@@ -357,7 +372,13 @@ class CoconutLanguageServer(object):
         try:
             self.info = self.compiler.call("info", timeout=60)
         except Exception as err:
-            self.info = {"coconut_version": None, "coconut_error": str(err), "python_executable": sys.executable}
+            # (the worker runs with this interpreter, so where Coconut is installed is the same here)
+            self.info = dict(
+                coconut_install_info(),
+                coconut_version=None,
+                coconut_error="{t}: {e}".format(t=type(err).__name__, e=err),
+                python_executable=sys.executable,
+            )
         # clients may only listen for notifications once initialization is complete
         self.initialized_event.wait(30)
         self.send_status()
@@ -507,7 +528,7 @@ class CoconutLanguageServer(object):
             diagnostics = []
             for checker, run in checkers:
                 try:
-                    diagnostics += run(doc.path, source, compiled, self.overlay, self.roots)
+                    diagnostics += run(doc.path, source, compiled, self.overlay, self.roots, python=self.python)
                 except Exception:
                     log(checker, "failed:", traceback.format_exc())
             with self.cond:
@@ -563,7 +584,7 @@ class CoconutLanguageServer(object):
             doc.compiled_event.wait(FIRST_COMPILE_WAIT)
         with self.cond:
             text, good = doc.text, doc.good
-        return Analyzer(doc.path, text, good, self.roots, self.overlay)
+        return Analyzer(doc.path, text, good, self.roots, self.overlay, python=self.python)
 
     def position(self, params):
         """The request's position as (line, code point index)."""
@@ -787,8 +808,17 @@ class CoconutLanguageServer(object):
     def on_code_action(self, params):
         doc = self.get_doc(params)
         lines = doc.text.splitlines()
+        context = params.get("context") or {}
+        only = context.get("only")
         actions = []
-        for diag in (params.get("context") or {}).get("diagnostics", []):
+        # (all the replacements that the compiler suggests, e.g. on save with VS Code's "source.fixAll")
+        if only is None or any(kind in ("source", "source.fixAll") for kind in only):
+            action = self.fix_all_action(doc, explicit=only is not None)
+            if action is not None:
+                actions.append(action)
+        if only is not None and "quickfix" not in only:
+            return actions
+        for diag in context.get("diagnostics", []):
             line = diag["range"]["start"]["line"]
             text = lines[line] if 0 <= line < len(lines) else ""
             message = diag.get("message", "")
@@ -797,6 +827,34 @@ class CoconutLanguageServer(object):
                 action = remove_import_action(doc.uri, lines, line, (unused.group(1) or unused.group(2)), diag)
                 if action is not None:
                     actions.append(action)
+            unused_operator = re.search(r"unused import of custom operator '(\S+)'", message)
+            if unused_operator and operator_import_line_regex.match(text):
+                actions.append({
+                    "title": "Remove unused import of operator '{op}'".format(op=unused_operator.group(1)),
+                    "kind": "quickfix",
+                    "diagnostics": [diag],
+                    "isPreferred": True,
+                    "edit": {"changes": {doc.uri: [{"range": make_range(line, 0, line + 1, 0), "newText": ""}]}},
+                })
+            if message.startswith("unnecessary from __future__ import") and future_import_line_regex.match(text):
+                actions.append({
+                    "title": "Remove unnecessary from __future__ import",
+                    "kind": "quickfix",
+                    "diagnostics": [diag],
+                    "isPreferred": True,
+                    "edit": {"changes": {doc.uri: [{"range": make_range(line, 0, line + 1, 0), "newText": ""}]}},
+                })
+            # (the replacement that the compiler suggests)
+            fix = (diag.get("data") or {}).get("fix")
+            if fix:
+                actions.append({
+                    "title": fix["title"],
+                    "kind": "quickfix",
+                    "diagnostics": [diag],
+                    "isPreferred": True,
+                    # (positions from the client are re-encoded with the response)
+                    "edit": {"changes": {doc.uri: [{"range": self.decode_range(fix["range"], lines), "newText": fix["newText"]}]}},
+                })
             if (diag.get("data") or {}).get("noqa") or "NOQA" in message:
                 if "NOQA" not in text:
                     end = len(text)
@@ -807,6 +865,75 @@ class CoconutLanguageServer(object):
                         "edit": {"changes": {doc.uri: [{"range": make_range(line, end, line, end), "newText": "  # NOQA"}]}},
                     })
         return actions
+
+    def fix_all_action(self, doc, explicit=False):
+        """An action that makes all the replacements that the compiler suggests in doc (if there are any, or, unless
+        explicitly asked for, if there are at least two), leaving out any that overlap."""
+        with self.cond:
+            fixes = [(diag.get("data") or {}).get("fix") for diag in doc.diagnostics]
+        fixes = sorted(
+            (fix for fix in fixes if fix),
+            key=lambda fix: (fix["range"]["start"]["line"], fix["range"]["start"]["character"]),
+        )
+        edits = []
+        last_end = None
+        for fix in fixes:
+            start, end = fix["range"]["start"], fix["range"]["end"]
+            if last_end is not None and (start["line"], start["character"]) < last_end:
+                continue
+            edits.append({"range": fix["range"], "newText": fix["newText"]})
+            last_end = (end["line"], end["character"])
+        if not edits or not explicit and len(edits) < 2:
+            return None
+        return {
+            "title": "Make all the changes Coconut suggests",
+            "kind": "source.fixAll",
+            "edit": {"changes": {doc.uri: edits}},
+        }
+
+    def decode_range(self, rng, lines):
+        """Convert a range from the client in UTF-16 columns (LSP's default) to code point columns."""
+        if self.utf32:
+            return rng
+
+        def decode(pos):
+            line = pos["line"]
+            if 0 <= line < len(lines) and ASTRAL_RE.search(lines[line]):
+                return {"line": line, "character": utf16_to_index(lines[line], pos["character"])}
+            return dict(pos)
+
+        return {"start": decode(rng["start"]), "end": decode(rng["end"])}
+
+    def on_formatting(self, params):
+        """Format the whole document with Coconut's formatter (coconut --format)."""
+        return self.format_edits(params)
+
+    def on_range_formatting(self, params):
+        """Format the statements in a range of the document (e.g. VS Code's Format Selection)."""
+        return self.format_edits(params, [range_lines(params["range"])])
+
+    def on_ranges_formatting(self, params):
+        """Format the statements in several ranges of the document (e.g. the lines changed since the last save)."""
+        return self.format_edits(params, [range_lines(rng) for rng in params["ranges"]])
+
+    def format_edits(self, params, line_ranges=None):
+        """Format the document (or only the statements on line_ranges, (first, last) pairs of line numbers counting
+        from 1), and get the edits that do it."""
+        doc = self.get_doc(params)
+        with self.cond:
+            text = doc.text
+        request = {"code": text, "path": doc.path}
+        if line_ranges is not None:
+            request["line_ranges"] = line_ranges
+        try:
+            result = self.compiler.call("format", request, timeout=FORMAT_TIMEOUT)
+        except CompileTimeout:
+            raise ResponseError(REQUEST_FAILED, "Coconut: formatting took too long")
+        if "error" in result:
+            raise ResponseError(REQUEST_FAILED, "Coconut: can't format this file: " + result["error"])
+        for warning in result.get("warnings", ()):
+            log("formatting warning:", warning)
+        return line_edits(text, result["formatted"])
 
     # ------------------------------------------------------------------ custom requests
 
@@ -832,7 +959,7 @@ class CoconutLanguageServer(object):
         info = dict(self.info or {})
         info["jedi"] = jedi_available()
         info["server_version"] = VERSION_STR
-        info["settings"] = self.settings
+        info["settings"] = dict(self.settings, python=self.python)
         return info
 
 
@@ -851,6 +978,41 @@ def apply_edit(text, rng, new_text):
     return text[:start] + new_text + text[end:]
 
 
+def range_lines(rng):
+    """The (first, last) line numbers (counting from 1) of the lines an LSP range is on (not counting the line a range
+    that ends at the start of a line ends on, as when whole lines are selected)."""
+    first, last = rng["start"]["line"], rng["end"]["line"]
+    if last > first and rng["end"]["character"] == 0:
+        last -= 1
+    return [first + 1, max(first, last) + 1]
+
+
+def line_units(text):
+    """Split text into its lines, each with the newline at its end (if it has one)."""
+    return re.findall(r"[^\n]*\n|[^\n]+\Z", text)
+
+
+def line_edits(old, new):
+    """Get the LSP edits that turn old text into new, replacing only the lines that change (so that editors leave
+    the cursor, bookmarks, and folded regions in the rest as they are)."""
+    if old == new:
+        return []
+    old_lines, new_lines = line_units(old), line_units(new)
+
+    def position(i):
+        if i < len(old_lines) or not old_lines or old_lines[-1].endswith("\n"):
+            return i, 0
+        # (the end of a last line without a newline at its end)
+        return i - 1, len(old_lines[-1])
+
+    edits = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
+        if tag != "equal":
+            (start_line, start_col), (end_line, end_col) = position(i1), position(i2)
+            edits.append({"range": make_range(start_line, start_col, end_line, end_col), "newText": "".join(new_lines[j1:j2])})
+    return edits
+
+
 def utf16_to_index(line, char):
     idx = 0
     units = 0
@@ -860,6 +1022,14 @@ def utf16_to_index(line, char):
         units += 2 if ord(ch) > 0xFFFF else 1
         idx += 1
     return idx
+
+
+# a whole line of just a from __future__ import (and maybe a comment)
+future_import_line_regex = re.compile(r"\s*from\s+__future__\s+import\s+(?:\w+(?:\s*,\s*\w+)*|\(\s*\w+(?:\s*,\s*\w+)*\s*,?\s*\))\s*(?:#.*)?$")
+
+
+# a whole line of just the import of a custom operator (and maybe a comment)
+operator_import_line_regex = re.compile(r"from\s+[\w.]+\s+import\s+:?operator\s+\S+\s*(?:#.*)?$")
 
 
 def remove_import_action(uri, lines, line, name, diag):
