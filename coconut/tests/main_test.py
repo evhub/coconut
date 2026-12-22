@@ -886,6 +886,261 @@ def any_or_shape_missing(shape: Shape | Any) -> None:
             pass
 """
 
+# (matches on classes from another file, where Coconut can't tell what each class is, or whether any of them overlap)
+imported_exhaustiveness_defs_snip = """
+from typing import NamedTuple, Optional, Protocol, runtime_checkable
+from dataclasses import dataclass
+from enum import Enum
+
+union Either[A, B]:
+    data Left(l: A)
+    data Right(r: B)
+
+union Tree:
+    data Leaf(value: int)
+    data Node(left: Tree, right: Tree)
+
+union Expr:
+    data Num(n: int | str)
+    union Op:
+        data Add(l: Expr, r: Expr)
+        data Neg(e: Expr)
+    class Hole
+
+union Lst[A]:
+    data Nil()
+    data Cons(head: A, tail: Lst[A])
+
+data Starred(x: int | None, *rest: int)
+data Defaults(x: int | None, y: int = 0)
+data Untyped(x, y)
+class SubUntyped(Untyped)
+
+class Animal:
+    __match_args__ = ("name",)
+    def __init__(self, name: str | None, age: int):
+        self.name = name
+        self.age = age
+class Dog(Animal):
+    breed: str | None = None
+class Cat(Animal)
+animals = (Dog, Cat)
+
+@runtime_checkable
+class Named(Protocol):
+    @property
+    def name(self) -> str | None:
+        raise NotImplementedError
+
+Pair = NamedTuple("Pair", [("a", Optional[int]), ("b", Optional[int])])
+
+@dataclass
+class Point:
+    x: int | None
+    y: int | None
+
+class Subint(int)
+
+class Color(Enum):
+    RED = 1
+    BLUE = 2
+"""
+
+imported_exhaustiveness_snip = """
+from typing import Any
+
+from .defs import Either, Left, Right, Tree, Leaf, Node, Expr, Num, Op, Add, Neg, Hole, Lst, Nil, Cons
+from .defs import Leaf as L, Node as N
+from .defs import Starred, Defaults, Untyped, SubUntyped, Animal, Dog, Cat, animals, Named, Pair, Point, Subint, Color
+from . import defs
+
+# (returning from every case needs no return after them only if type checkers can tell that some case always matches)
+def either_complete(e: Either[int, (int; str)]) -> int:
+    match e:
+        case Left(n):
+            return n
+        case Right((x, y)):
+            return x
+
+def either_missing(e: Either[int, (int; str)]) -> None:
+    match e:  # ERR
+        case Right((x, y)):
+            pass
+
+def either_missing_nested(e: Either[int, (int; str)]) -> None:
+    match e:  # PURE
+        case Left(n):
+            pass
+        case Right((x, "")):
+            pass
+
+def tree_complete(t: Tree) -> int:
+    match t:
+        case L(int(n)):
+            return n
+        case N(L(_), _) | defs.Node(_, defs.Leaf(_)):
+            return 1
+        case Node(Node(_, _), Node(_, _)):
+            return 2
+
+def tree_missing(t: Tree) -> None:
+    match t:  # ERR
+        case L(_):
+            pass
+        case N(L(_), _):
+            pass
+
+def tree_named_complete(t: Tree) -> int = match t:
+    case Leaf(value=int(n)) = n
+    case Node(left=Leaf(n)) = n
+    case Node(Leaf(n), right=Leaf(_)) = n
+    case Node(left=Node(_, _)) = 0
+
+def tree_named_missing(t: Tree) -> int = match t:  # ERR
+    case Leaf(value=n) = n
+    case Node(left=Leaf(_), right=Node(_, _)) = 1
+    case Node(left=Node(_, _)) = 2
+
+def expr_complete(e: Expr) -> int = match e:
+    case Num(int(_)) | Num(str(_)) = 1
+    case Add(Num(_), _) = 2
+    case Add(Op(), _) = 3
+    case Neg(Num(_) | Op() | Hole()) = 4
+    case Add(Hole(), _) = 5
+    case Hole() = 6
+
+def expr_missing(e: Expr) -> int = match e:  # ERR
+    case Num(int(_)) | Num(str(_)) = 1
+    case Add(Num(_), _) = 2
+    case Add(Op(), _) = 3
+    case Neg(Num(_) | Op()) = 4
+    case Add(Hole(), _) = 5
+    case Hole() = 6
+
+case def zip_lengths_complete[A, B]:
+    type(xs: Lst[A], ys: Lst[B]) -> int
+    case(Cons(_, xs), Cons(_, ys)) = 1 + zip_lengths_complete(xs, ys)
+    case(Nil(), _) = 0
+    case(_, Nil()) = 0
+
+case def zip_lengths_missing[A, B]:  # ERR
+    type(xs: Lst[A], ys: Lst[B]) -> int
+    case(Cons(_, xs), Cons(_, ys)) = 1 + zip_lengths_missing(xs, ys)
+    case(Nil(), _) = 0
+
+def lists_complete(xs: Lst[Either[int, str] | None]) -> int = match xs:
+    case Nil() = 0
+    case Cons(None, _) = 1
+    case Cons(Left(int(_)) | Right(_), Nil()) = 2
+    case Cons(Left(_), _) = 3
+    case Cons(Right(_), Cons(None | Left(_) | Right(_), rest)) = lists_complete(rest)
+
+# (what one class's patterns don't handle can be handled by another's)
+def base_after_complete(a: Animal, b: Dog | Cat) -> int:
+    match a:
+        case Dog(name="x"):
+            return 1
+        case Cat(age=5):
+            return 2
+        case Named(name="z"):
+            return 3
+        case Animal(name=str(_)):
+            return 4
+        case Animal():
+            return 5
+
+def both_partial_complete(a: Dog | Cat) -> int:
+    match a:
+        case Animal(name=str(_)):
+            return 1
+        case Dog():
+            return 2
+        case Cat(name=None):
+            return 3
+        case Cat():
+            return 4
+
+case def two_args_complete:
+    type(a: Dog | Cat, n: int | None) -> int
+    case(Dog(), int(_)) = 1
+    case(Animal(), None) = 2
+    case(Cat(), int(_)) = 3
+
+case def two_args_base_complete:
+    type(a: Dog | Cat, n: int) -> int
+    case(Dog(), 5) = 1
+    case(Animal(), _) = 2
+
+case def literals_complete:
+    type(n: int, c: Color, x: int) -> int
+    case(0, _, 5) = 1
+    case(_, Color.RED, 5) = 2
+    case(_, Color(value=5), _) = 3
+    case(_, Color.BLUE | Color.RED, _) = 4
+
+case def two_args_missing:  # PURE
+    type(a: Dog | Cat, n: int) -> int
+    case(Dog(), 5) = 1
+    case(Cat(), _) = 2
+
+# (type checkers can't tell what the patterns of these match, so nothing that's left over counts)
+def starred(x: Starred) -> None:
+    match x:
+        case Starred(5, *_):
+            pass
+        case Starred(None, 1, 2):
+            pass
+
+def untyped(x: Untyped, y) -> None:
+    match x:
+        case Untyped(5, 6):
+            pass
+        case SubUntyped(int(_), _):
+            pass
+    match y:
+        case SubUntyped(int(_), _):
+            pass
+        case Untyped((_, _), str(_)):
+            pass
+
+def classes(x: Animal | Pair | Point | Subint) -> None:
+    match x:
+        case Animal("x", age=int(_)):
+            pass
+        case Animal(str(_), nonexistent=5) | Pair(5, None) | Pair(a=None):
+            pass
+        case Point(5, None) | Point(x=None) | Subint(5):
+            pass
+
+def tuple_of_classes(x: Dog | Cat) -> None:
+    match x:
+        case animals("x"):
+            pass
+        case Dog(name=5):
+            pass
+        case animals(age=5):
+            pass
+
+def class_missing(x: Animal | Pair) -> None:
+    match x:  # PURE
+        case Animal("x"):
+            pass
+
+def defaults_complete(d: Defaults) -> int:
+    match d:
+        case Defaults(None) | Defaults(None, 5):
+            return 0
+        case Defaults(int(n), int(_)):
+            return n
+        case Defaults(None, int(_)):
+            return 1
+
+def defaults_missing(d: Defaults) -> None:
+    match d:  # PURE
+        case Defaults(int(n), _):
+            pass
+"""
+
 # (calls that pass or omit optional arguments are checked separately, against the cases that take what they pass)
 case_def_exhaustiveness_snip = """
 union Shape:
@@ -3528,6 +3783,49 @@ class TestShell(unittest.TestCase):
                 # the errors say what's unhandled, rather than talking about the checks Coconut generates
                 for checker_output in (output, pure_output, pyright_output, pyright_pure_output):
                     assert "(unhandled: " in checker_output and "match_must" not in checker_output and "Unhandled" not in checker_output, checker_output
+            finally:
+                shutil.rmtree(exhaustiveness_dir)
+
+        def test_imported_exhaustiveness(self):
+            exhaustiveness_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(exhaustiveness_dir, "src")
+                os.mkdir(src_dir)
+                for name, snip in (
+                    ("__init__", ""),
+                    ("defs", imported_exhaustiveness_defs_snip),
+                    ("exhaustiveness_test", imported_exhaustiveness_snip),
+                ):
+                    with open(os.path.join(src_dir, name + ".coco"), "w") as snip_file:
+                        snip_file.write(snip)
+                snip_lines = imported_exhaustiveness_snip.splitlines()
+
+                def check_errors(target, *extra_args):
+                    for i, type_checking_args in enumerate((
+                        # (MyPy's cache can report stale errors for files of the same name in other directories)
+                        ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")],
+                        ["--pyright"],
+                    )):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", src_dir, os.path.join(exhaustiveness_dir, "dest_" + str(i)), "--force", "--no-cache", "--target", target]
+                            + list(extra_args) + type_checking_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        # lines marked "# ERR" should get exhaustiveness errors, and lines marked "# PURE" only under --pure, and
+                        #  nothing should get any other errors, such as for returning from every case but not after them
+                        error_lines = set(re.findall(r"(\w+)\.coco:([0-9]+): error: (not every (?:union variant|possible value) is handled)?", output))
+                        expected_errors = set(
+                            ("exhaustiveness_test", str(i + 1), "not every " + ("possible value" if "--pure" in extra_args else "union variant") + " is handled")
+                            for i, line in enumerate(snip_lines) if "# ERR" in line or "--pure" in extra_args and "# PURE" in line
+                        )
+                        assert error_lines == expected_errors, (target, extra_args, type_checking_args[0], error_lines ^ expected_errors, output)
+                        # the errors say what's unhandled, rather than talking about the checks Coconut generates
+                        assert "(unhandled: " in output and "match_must" not in output and "Unhandled" not in output, output
+
+                for target in ("sys", "3.8", "universal"):
+                    check_errors(target)
+                check_errors("sys", "--pure")
             finally:
                 shutil.rmtree(exhaustiveness_dir)
 
