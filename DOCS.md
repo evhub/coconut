@@ -5084,7 +5084,7 @@ For a [`union`](#union), put `@derive_data_methods` before each of its `data` va
 
 `derive_data_methods` only works on `data` types: for other classes, use `functools.total_ordering` for comparisons, or inherit from [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence) for sequence methods.
 
-Type checkers don't see the methods that `derive_data_methods` derives; since they see a `data` type as the tuple of its fields, they see `tuple`'s versions of them instead.
+Type checkers don't see the methods that `derive_data_methods` derives; since they see a `data` type as the tuple of its fields, they see `tuple`'s versions of them instead. This includes a `data` type that defines its own `__iter__`: type checkers use it for loops, comprehensions, and `iter`, but take the element type of `list(x)` and other functions of iterables from the fields (and report an `__iter__` that gives anything other than the types of the fields as an error).
 
 ##### Example
 
