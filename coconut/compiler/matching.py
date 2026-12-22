@@ -130,10 +130,21 @@ def is_simple_name(item):
     return simple_name_regex.match(item) is not None
 
 
+def is_tuple_or_list_check(item):
+    """Check whether item is a tuple or a list, which is quick (and quicker than checking for both at once)."""
+    return "_coconut.isinstance(" + item + ", _coconut.tuple) or _coconut.isinstance(" + item + ", _coconut.list)"
+
+
 def is_sequence_check(item):
     """Check whether item is a collections.abc.Sequence, quickly for tuples and lists (and their subclasses,
     which are always Sequences), since checking against the ABC itself is slow."""
-    return "(_coconut.isinstance(" + item + ", (_coconut.tuple, _coconut.list)) or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
+    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
+
+
+def is_iterable_check(item):
+    """Check whether item is a collections.abc.Iterable, quickly for tuples and lists, as for is_sequence_check (which type
+    checkers don't see, since they'd see anything that they don't know isn't a tuple or a list as one afterwards)."""
+    return "(not TYPE_CHECKING and (" + is_tuple_or_list_check(item) + ") or _coconut.isinstance(" + item + ", _coconut.abc.Iterable))"
 
 
 def len_check(min_len, max_len, item_len):
@@ -628,7 +639,7 @@ class Matcher(object):
         "child_group_matches",
         "guards",
         "parent_names",
-        "old_rule_flags",
+        "old_rule_conds",
         "hidden_from_type_checkers",
         "never_succeeds",
         "ends_outer_search",
@@ -716,7 +727,7 @@ class Matcher(object):
         # (for each child group, the defs that this matcher only has for the sake of it, and a list of make_child_match for
         #  everything that it matches, for matching that again inside of another child group; see match_in_children)
         self.child_group_matches = []
-        self.old_rule_flags = []
+        self.old_rule_conds = []
         self.hidden_from_type_checkers = False
         # (set for a child matcher that only ever raises an error, so it doesn't count when working out what names
         #  its siblings always bind)
@@ -982,13 +993,14 @@ class Matcher(object):
         """Adds cond as a guard."""
         self.guards.append(cond)
 
-    def add_old_rule_check(self, cond):
-        """Record that the checks just added only pass under Coconut's old,
-        deprecated sequence matching rules (not Python's PEP 634 rules) when cond is true.
-        If the overall match then succeeds, a deprecation warning is issued at runtime."""
-        flag_var = self.get_temp_var()
-        self.add_pure_def(flag_var + " = " + cond)
-        self.old_rule_flags.append(flag_var)
+    def add_old_rule_check(self, item, allow_non_sequences=False):
+        """Record that the checks just added only pass under Coconut's old, deprecated sequence matching rules (not Python's
+        PEP 634 rules) when item is a string or, if allow_non_sequences, isn't a sequence. If the overall match then succeeds,
+        a deprecation warning is issued at runtime."""
+        old_rule_cond = "_coconut.isinstance(" + item + ", _coconut.str_like_types)"
+        if allow_non_sequences:
+            old_rule_cond = "(not _coconut.isinstance(" + item + ", _coconut.abc.Sequence) or " + old_rule_cond + ")"
+        self.old_rule_conds.append("not (" + is_tuple_or_list_check(item) + ") and " + old_rule_cond)
 
     def iter_children(self):
         """Iterate over all child matchers."""
@@ -1032,7 +1044,7 @@ class Matcher(object):
 
     def uses_old_rules(self):
         """Whether this matcher or any of its children might match using Coconut's old sequence matching rules."""
-        return bool(self.old_rule_flags) or any(child.uses_old_rules() for child in self.iter_children())
+        return bool(self.old_rule_conds) or any(child.uses_old_rules() for child in self.iter_children())
 
     def old_rules_warning(self):
         """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
@@ -1393,10 +1405,10 @@ if {assign_to} is _coconut_sentinel:
         """Check that item is iterable, before matching what it iterates over (which might consume it)."""
         self.runs_other_code = True
         fact_item = self.resolve_fact_item(item)
-        check = "_coconut.isinstance(" + item + ", _coconut.abc.Iterable)"
+        check = is_iterable_check(item)
         self.add_fact_check(
             check,
-            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr="_coconut.isinstance(" + fact_item + ", _coconut.abc.Iterable)"),
+            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr=is_iterable_check(fact_item)),
         )
 
     def match_all_in(self, matches, item):
@@ -2158,7 +2170,7 @@ if {assign_to} is _coconut_sentinel:
             None if fact_item is None else CaseFact(key=("seq", fact_item), def_expr=is_sequence_check(fact_item)),
         )
         # TODO: in Coconut v4, switch to PEP 634 rules and don't match strings here
-        self.add_old_rule_check("_coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check(item)
 
         # extract groups
         seq_type, seq_groups = self.proc_sequence_match(tokens)
@@ -2192,7 +2204,7 @@ if {assign_to} is _coconut_sentinel:
         # abc check
         self.add_iterable_check(item)
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
-        self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check(item, allow_non_sequences=True)
 
         # match sequence
         temp_item_var = self.get_temp_var()
@@ -2207,7 +2219,7 @@ if {assign_to} is _coconut_sentinel:
         # abc check
         self.add_iterable_check(item)
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
-        self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check(item, allow_non_sequences=True)
 
         self.handle_star_sequence(tokens, item)
 
@@ -3257,12 +3269,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         if this matcher succeeds using Coconut's old sequence matching rules. Otherwise, this matcher
         is the top-level matcher and will issue a deprecation warning if it succeeds using those rules."""
         out = []
-        old_rule_flags = self.old_rule_flags[:]
-
-        # initialize our own old rules flags (they're only checked after they're set, but they're
-        #  set deep inside the checks, which type checkers might not see, e.g. due to TYPE_CHECKING guards)
-        for flag_var in self.old_rule_flags:
-            out.append(flag_var + " = False\n")
+        old_rule_conds = self.old_rule_conds[:]
 
         # remember what the names that might get assigned before this fails were
         old_vars = []
@@ -3316,7 +3323,7 @@ if not TYPE_CHECKING:
             # handle parameterized child groups
             if isinstance(children[0], str):
                 parameterization, child = children
-                child_flag = self.init_child_old_rules_flag(child, out, old_rule_flags)
+                child_flag = self.init_child_old_rules_flag(child, out, old_rule_conds)
                 out.append(
                     handle_indentation(
                         """
@@ -3340,7 +3347,7 @@ if {check_var}:
 
             # handle normal child groups
             else:
-                child_flags = [self.init_child_old_rules_flag(child, out, old_rule_flags) for child in children]
+                child_flags = [self.init_child_old_rules_flag(child, out, old_rule_conds) for child in children]
                 child_outs = [child.out(child_flag) for child, child_flag in zip(children, child_flags)]
                 hidden_child_outs.extend(
                     child_out for child, child_out in zip(children, child_outs) if child.hidden_from_type_checkers
@@ -3420,30 +3427,10 @@ if {check_var} and not ({guards}):
                 )
             )
 
-        # handle use of old sequence matching rules
-        if old_rule_flags:
-            out.append(
-                handle_indentation(
-                    """
-if {check_var} and ({old_rule_flags}):
-    {on_old_rules}
-                    """,
-                    add_newline=True,
-                ).format(
-                    check_var=self.check_var,
-                    old_rule_flags=" or ".join(old_rule_flags),
-                    on_old_rules=(
-                        self.old_rules_warning() if old_rules_flag is None
-                        else old_rules_flag + " = True"
-                    ),
-                )
-            )
-
         # the code after the checks (that of the children, the shadow, and the guards) only runs when they all pass, which
         #  type checkers can't tell, so the temporary variables that the checks define and it reads get declared first
         #  (unless type checkers always see them defined, since the checks around them always pass for type checkers,
-        #  they're declared with a type comment where they're defined, which only their first definition can have,
-        #  or they're old rules flags, which always start out defined)
+        #  or they're declared with a type comment where they're defined, which only their first definition can have)
         #  (and those that only the code of children hidden from type checkers reads don't need to be)
         after_checks = "".join(out[after_checks_ind:])
         for hidden_child_out in hidden_child_outs:
@@ -3457,10 +3444,28 @@ if {check_var} and ({old_rule_flags}):
                 temp_var = assigned_name_match.group(1)
                 if (
                     temp_var in self.comp.temp_var_bases
-                    and temp_var not in self.old_rule_flags
                     and re.search(r"\b" + temp_var + r"\b", after_checks)
                 ):
                     self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel")
+
+        # handle use of old sequence matching rules (which type checkers don't need to see)
+        if old_rule_conds:
+            out.append(
+                handle_indentation(
+                    """
+if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
+    {on_old_rules}
+                    """,
+                    add_newline=True,
+                ).format(
+                    check_var=self.check_var,
+                    old_rule_conds=" or ".join(old_rule_conds),
+                    on_old_rules=(
+                        self.old_rules_warning() if old_rules_flag is None
+                        else old_rules_flag + " = True"
+                    ),
+                )
+            )
 
         if not self.is_child:
             type_checking_lines = self.type_checking_setup + self.all_type_checking_decls()
@@ -3496,14 +3501,14 @@ if {check_var} and ({old_rule_flags}):
             names.update(child.names_assigned_by_checks())
         return names
 
-    def init_child_old_rules_flag(self, child, out, old_rule_flags):
+    def init_child_old_rules_flag(self, child, out, old_rule_conds):
         """If child might use old sequence matching rules, get a flag for it to set,
-        initialize that flag, and register it in old_rule_flags."""
+        initialize that flag, and register it in old_rule_conds."""
         if not child.uses_old_rules():
             return None
         child_flag = self.get_temp_var()
         out.append(child_flag + " = False\n")
-        old_rule_flags.append(child_flag)
+        old_rule_conds.append(child_flag)
         return child_flag
 
     def guards_for_type_checkers(self, loc=None):
