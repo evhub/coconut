@@ -9708,7 +9708,9 @@ __slots__ = ()
             for op_name in data_tuple_ops
         ] + [
             ("__ne__", "__ne__ = _coconut.object.__ne__"),
-            ("__eq__", "def __eq__(self, other):\n    return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)"),
+            # (tuple's __eq__ returns NotImplemented for anything that isn't a tuple, so that the other object's __eq__ gets
+            #  to decide, as it does for namedtuples and dataclasses, e.g. for unittest.mock.ANY and pytest.approx)
+            ("__eq__", "def __eq__(self, other):\n    return (self.__class__ is other.__class__ or not _coconut.isinstance(other, _coconut.tuple)) and _coconut.tuple.__eq__(self, other)"),
             ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
         ]:
             if not self.data_body_overrides(body_code, shared_code, method_name):

@@ -2034,6 +2034,15 @@ def data_protocols_test() -> bool:
         assert_raises(-> copy_replace(obj, not_a_field=1), TypeError)
     if sys.version_info >= (3, 13):
         assert copy.replace(SeenPath("a"), points=(SeenPoint(1),)) == SeenPath("a", SeenPoint(1))
+    # objects that decide for themselves what they're equal to, like unittest.mock.ANY and pytest.approx
+    equals_anything = EqualsAnything()
+    for other in (SeenPoint(1), SeenPath("a"), SeenUntyped(1), SeenCircle(), UInterval(1, 3), (+)$(1), (. + 1), (.x = 1), ident ..> ident, map(ident, [1])):
+        assert other == equals_anything and equals_anything == other and not (other != equals_anything)
+        assert [other] == [equals_anything]
+        assert other != 1 and not (other == 1) and other != None
+    # (which other tuples don't get to, even though they'd be equal to the tuple of the data type's fields)
+    assert SeenUntyped(1, 2) != (1, 2) and (1, 2) != SeenUntyped(1, 2) and not (SeenUntyped(1, 2) == (1, 2))
+    assert SeenCircle(1.0) != SeenSquare(1.0) and UPlainPair(1, 2) != SeenUntyped(1, 2)
     return True
 
 def tco_test() -> bool:

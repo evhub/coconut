@@ -419,7 +419,7 @@ class _coconut_baseclass{object}:
         if self is other:
             return True
         if self.__class__ is not other.__class__:
-            return False
+            return _coconut.NotImplemented
         try:
             parts = self._coconut_parts()
             return parts is not None and _coconut_parts_eq(parts, other._coconut_parts())
