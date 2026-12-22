@@ -1463,7 +1463,8 @@ if {assign_to} is _coconut_sentinel:
 
         with self.down_a_level() if include_setup else noop_ctx():
 
-            self.match_in_args_kwargs(pos_only_match_args, match_args, args, kwargs, allow_star_args=star_arg is not None)
+            kwd_only_names = [name for match, _ in kwd_only_match_args for name in get_match_names(match)]
+            self.match_in_args_kwargs(pos_only_match_args, match_args, args, kwargs, allow_star_args=star_arg is not None, kwd_only_names=kwd_only_names)
 
             if star_arg is not None:
                 self.match(star_arg, args + "[" + str(len(pos_only_match_args) + len(match_args)) + ":]")
@@ -1483,18 +1484,19 @@ if {assign_to} is _coconut_sentinel:
         if include_setup and self.args_len_used:
             self.add_def(match_args_len_code(args))
 
-    def match_in_args_kwargs(self, pos_only_match_args, match_args, args, kwargs, allow_star_args=False):
+    def match_in_args_kwargs(self, pos_only_match_args, match_args, args, kwargs, allow_star_args=False, kwd_only_names=()):
         """Matches against args or kwargs."""
         def args_len():
             """Get the length of args (which the function gets once; see match_args_len_code)."""
             self.args_len_used = True
             return match_to_args_len_var
 
-        # the names that each argument can be passed by (only the first of any arguments with the same name can be passed by it)
+        # the names that each argument can be passed by (only the first of any arguments with the same name can be passed by it,
+        #  or, since it can't be passed any other way, a keyword-only one)
         all_names = []
         for i, arg in enumerate(pos_only_match_args + match_args):
             names = [] if i < len(pos_only_match_args) else get_match_names(arg[0] if isinstance(arg, tuple) else arg)
-            all_names.append([name for name in names if not any(name in earlier_names for earlier_names in all_names)])
+            all_names.append([name for name in names if not any(name in other_names for other_names in all_names + [kwd_only_names])])
         # how many arguments have to be passed positionally
         req_len = 0
         for i, arg in enumerate(pos_only_match_args + match_args):
@@ -1589,10 +1591,14 @@ if {assign_to} is _coconut_sentinel:
 
     def match_in_kwargs(self, match_args, kwargs):
         """Matches against kwargs."""
+        used_names = set()
         for match, default in match_args:
             names = get_match_names(match)
             if not names:
                 raise CoconutDeferredSyntaxError("keyword-only pattern-matching function arguments must be named", self.loc)
+            if used_names.issuperset(names):
+                raise CoconutDeferredSyntaxError("duplicate keyword-only pattern-matching function argument '" + names[0] + "'", self.loc)
+            used_names.update(names)
             self.kwargs_may_change = True
             tempvar = self.get_temp_var()
             self.add_pure_def(
