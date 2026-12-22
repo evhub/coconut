@@ -52,7 +52,6 @@ from coconut._pyparsing import (
     ParserElement,
     FollowedBy,
     col as getcol,
-    lineno,
     nums,
     _trim_arity,
     all_parse_elements,
@@ -255,6 +254,7 @@ from coconut.compiler.parse_errors import (
     elvis_message,
 )
 from coconut.compiler.util import (
+    lineno,
     defined_before_use,
     isolated_packrat_cache,
     get_pyparsing_cache,
@@ -1593,20 +1593,19 @@ class Compiler(Grammar, CompilerSettings):
         self.skips = skips
 
     def adjust(self, ln, skips=None):
-        """Converts a parsing line number into an original line number."""
+        """Converts a parsing line number into an original line number (skips has to be sorted without duplicates)."""
         if skips is None:
             skips = self.skips
-        adj_ln = ln
-        need_unskipped = 0
-        for i in skips:
-            if i <= ln:
-                need_unskipped += 1
-            elif adj_ln + need_unskipped < i:
-                break
+        # find how many skips come before the ln-th line that isn't skipped with a binary search, since skips[i] - i is
+        #  one more than how many lines before skips[i] aren't skipped
+        low, high = 0, len(skips)
+        while low < high:
+            mid = (low + high) // 2
+            if skips[mid] - mid <= ln:
+                low = mid + 1
             else:
-                need_unskipped -= i - adj_ln - 1
-                adj_ln = i
-        return adj_ln + need_unskipped
+                high = mid
+        return ln + low
 
     def reformat_post_deferred_code_proc(self, snip):
         """Do post-processing that comes after deferred_code_proc."""
@@ -2542,7 +2541,9 @@ class Compiler(Grammar, CompilerSettings):
         """Acquire the lock and reset the parser."""
         filename = None if codepath is None else os.path.basename(codepath)
         with self.lock:
-            Compiler.current_compiler = self
+            # (changing an attribute of a class makes CPython start over caching its attribute lookups)
+            if Compiler.current_compiler is not self:
+                Compiler.current_compiler = self
             self.reset(keep_state, filename)
             # parsing with cPyparsing creates very little cyclic garbage but a huge number of
             #  objects, so the cyclic garbage collector is pure overhead there (but parsing with
@@ -2656,7 +2657,12 @@ class Compiler(Grammar, CompilerSettings):
                     depth -= 1
                 elif depth == 0 and c == "\n":
                     break
-            before = original[:str_match.start()].rstrip()
+            # (only looking at the line that what's before it ends on, since looking through everything before each string
+            #  takes a long time in a long file)
+            before_end = str_match.start()
+            while before_end > 0 and original[before_end - 1].isspace():
+                before_end -= 1
+            before = original[original.rfind("\n", 0, before_end) + 1:before_end]
             if (
                 open_bracket is not None and original[open_bracket] == "["
                 or before.endswith("->")
@@ -3482,7 +3488,12 @@ class Compiler(Grammar, CompilerSettings):
                         out += [self.wrap_comment(hold["comment"]), c]
                         hold = None
                     else:
-                        hold["comment"] += c
+                        # (going one character at a time takes a long time, so skip to the end of the comment)
+                        comment_end = inputstring.find("\n", i)
+                        if comment_end == -1:
+                            comment_end = len(inputstring)
+                        hold["comment"] += inputstring[i:comment_end]
+                        i = comment_end - 1
 
                 else:
                     if hold["type"] == "string":
@@ -3497,7 +3508,8 @@ class Compiler(Grammar, CompilerSettings):
                     # if we're inside an f string expr
                     if hold.get("in_expr", False):
                         internal_assert(is_f, "in_expr should only be for f string holds, not", hold)
-                        remaining_text = inputstring[i:]
+                        # (only getting the rest of the text, which takes a long time in a long file, if it might be parsed)
+                        remaining_text = inputstring[i:] if c in str_chars or c in "}:!" or c.isspace() else None
                         if c == "#":
                             # comments are allowed in f string exprs (PEP 701), and quotes in them don't start strings
                             comment_end = inputstring.find("\n", i)
@@ -3505,6 +3517,8 @@ class Compiler(Grammar, CompilerSettings):
                                 comment_end = len(inputstring)
                             hold["exprs"][-1] += inputstring[i:comment_end]
                             i = comment_end - 1
+                            str_start = None
+                        elif remaining_text is None:
                             str_start = None
                         else:
                             str_start, str_stop = self.cached_parse_where("str_proc", self.string_start, remaining_text, cache_prefixes=True)
@@ -3522,7 +3536,7 @@ class Compiler(Grammar, CompilerSettings):
                             hold["exprs"][-1] += c
                         elif hold["paren_level"] > 0:
                             raise self.make_err(CoconutSyntaxError, "imbalanced parentheses in format string expression", inputstring, i, reformat=False)
-                        elif self.cached_does_parse("str_proc", self.end_f_str_expr, remaining_text, cache_prefixes=True):
+                        elif remaining_text is not None and self.cached_does_parse("str_proc", self.end_f_str_expr, remaining_text, cache_prefixes=True):
                             hold["in_expr"] = False
                             hold["str_parts"].append(c)
                         else:
@@ -3572,6 +3586,11 @@ class Compiler(Grammar, CompilerSettings):
                     elif c == hold["start"][0]:
                         hold["stop"] = c
                     else:
+                        if c != "\\" and c != "\n":
+                            # (going one character at a time takes a long time, so skip past what's just part of the string)
+                            contents_end = self.str_contents_regex.match(inputstring, i + 1).end()
+                            c = inputstring[i:contents_end]
+                            i = contents_end - 1
                         self.str_hold_contents(hold, append=c)
 
                     if rerun:
@@ -3662,6 +3681,11 @@ class Compiler(Grammar, CompilerSettings):
             elif c in str_chars:
                 found = c
             else:
+                if i < len(inputstring):
+                    # (going one character at a time takes a long time, so skip to where a string or comment might start)
+                    code_end = self.code_before_str_regex.match(inputstring, i + 1).end()
+                    c = inputstring[i:code_end]
+                    i = code_end - 1
                 out.append(c)
             i += 1
 
@@ -3682,6 +3706,10 @@ class Compiler(Grammar, CompilerSettings):
 
     def passthrough_proc(self, inputstring, **kwargs):
         """Process python passthroughs."""
+        # passthroughs are rare, so short-circuit if we know there are none
+        if "\\" not in inputstring:
+            return inputstring + "\n"
+
         out = []
         found = None  # store of characters that might be the start of a passthrough
         hold = None  # the contents of the passthrough so far
@@ -3759,6 +3787,7 @@ class Compiler(Grammar, CompilerSettings):
         # (every replacement keeps all the whitespace around the operator, so that the code, when it's shown with the
         #  operators' names turned back into the operators, as in an error message, is the code as it was written)
         self.operator_repl_table.append((
+            op,
             compile_regex(r"\((\s*)" + re.escape(op) + r"(\s*)\)"),
             "in parens",
             op_name,
@@ -3767,11 +3796,13 @@ class Compiler(Grammar, CompilerSettings):
         # in-place version (x <op>= y), unless <op>= is already an operator (e.g. for !, since != is)
         if not self.existing_operator_regex.match(op + "="):
             self.operator_repl_table.append((
+                op,
                 compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"=(?!=)"),
                 ("in-place", op_name + "_U" + hex(ord("="))[2:]),
                 "`" + op_name + "`=",
             ))
         self.operator_repl_table.append((
+            op,
             compile_regex(r"(^|\s|(?<!\\)\b|" + any_delimiter + r")" + re.escape(op) + r"(?=\s|\b|$|" + any_delimiter + r")"),
             "prepend group 1",
             "`" + op_name + "`",
@@ -3780,7 +3811,9 @@ class Compiler(Grammar, CompilerSettings):
 
     def replace_operators(self, code):
         """Replace the uses of declared custom operators in the given code with their names."""
-        for repl, repl_type, repl_to in self.operator_repl_table:
+        for op, repl, repl_type, repl_to in self.operator_repl_table:
+            if op not in code:  # (which is a lot faster to check than looking for repl)
+                continue
             if repl_type == "in parens":
                 def sub_func(match):
                     return "(" + match.group(1) + repl_to + match.group(2) + ")"

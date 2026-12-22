@@ -25,7 +25,6 @@ from collections import OrderedDict
 
 from coconut._pyparsing import (
     ParseResults,
-    lineno,
 )
 from coconut.terminal import (
     internal_assert,
@@ -61,6 +60,7 @@ from coconut.util import (
 )
 from coconut.compiler.grammar import split_args_list
 from coconut.compiler.util import (
+    lineno,
     paren_join,
     handle_indentation,
     add_int_and_strs,

@@ -71,6 +71,7 @@ from coconut.constants import (
     non_syntactic_newline,
     openindent,
     closeindent,
+    str_chars,
     strwrapper,
     unwrapper,
     lnwrapper,
@@ -4251,6 +4252,10 @@ class Grammar(object):
         )
 
         start_f_str_regex = lazy_compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
+        # (what in a string can't end it, escape anything, or start an f-string's expression, and what in the code outside
+        #  of strings and comments can't start one)
+        str_contents_regex = lazy_compile_regex(r"[^{\\\n" + str_chars + r"]*")
+        code_before_str_regex = lazy_compile_regex(r"[^#" + str_chars + r"]*")
         start_f_str_regex_len = 5
         yield_start_regex = lazy_compile_regex(r"\s*yield\b")
         simple_name_regex = lazy_compile_regex(r"[^\W\d]\w*$", re.U)
