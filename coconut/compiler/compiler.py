@@ -199,6 +199,7 @@ from coconut.compiler.matching import (
     type_checking_declarations,
     match_funcdef_setup_code,
     match_args_len_code,
+    case_kwargs_code,
     get_match_names,
     get_match_class,
 )
@@ -10641,8 +10642,6 @@ raise {raise_from_var}
         all_type_sigs = []
         # the parameters of each case (None for cases that handle nothing), for the exhaustiveness checks
         case_params = []
-        # (the last case can have the keyword arguments themselves, since no other case needs them afterwards)
-        last_match_case_ind = max([i for i, case_toks in enumerate(cases) if "match" in case_toks] or [None])
         args_len_used = False
         all_matches = [case_toks[1] for case_toks in cases if "match" in case_toks]
         # (the matchers of all the cases come first, so that they can share what they check; see case_prefilters)
@@ -10660,6 +10659,8 @@ raise {raise_from_var}
             ordered(matchers),
             case_prefilters([matchers[case_ind] for case_ind in ordered(matchers)], lambda: self.get_temp_var("case_fact")),
         ))
+        kwargs_store_code, kwargs_code = case_kwargs_code([matchers[case_ind] for case_ind in ordered(matchers)])
+        kwargs_code = dict(zip(ordered(matchers), kwargs_code))
         # (the later cases set the arguments back to a copy of them that only type checkers see before matching them, for the
         #  same reason as the later cases of a match do; see match_subject_reset)
         args_orig_var = None
@@ -10692,8 +10693,7 @@ if not {check_var}:
                     before_body.format(
                         check_var=check_var,
                         match_code=self.prefiltered_match_code(
-                            match_to_kwargs_var + " = " + matcher.case_kwargs_expr(is_last_case=case_ind == last_match_case_ind) + "\n"
-                            + match_outs[case_ind],
+                            kwargs_code[case_ind] + match_outs[case_ind],
                             prefilters[case_ind],
                         ),
                     ),
@@ -10773,8 +10773,7 @@ def {name}({match_func_paramdef}):
     {docstring}
     {check_var} = False{check_var_type}
     {setup_code}
-    {args_orig_code}{args_len_code}{match_to_kwargs_var}_store = {match_to_kwargs_var}
-    {all_case_code}
+    {args_orig_code}{args_len_code}{kwargs_store_code}{all_case_code}
     {error}
         """).split("{all_case_code}")
         before_cases = self.mark_lines_with_ln(
@@ -10796,7 +10795,7 @@ if TYPE_CHECKING:
     {args_orig_var} = {match_to_args_var}
                 """, add_newline=True).format(args_orig_var=args_orig_var, match_to_args_var=match_to_args_var),
                 args_len_code=match_args_len_code() + "\n" if args_len_used else "",
-                match_to_kwargs_var=match_to_kwargs_var,
+                kwargs_store_code=kwargs_store_code,
             ),
             case_def_ln,
         )
@@ -12486,9 +12485,7 @@ __annotations__["{name}"] = {annotation}
             matchers[0].type_checking_setup.append(orig_var + " = " + match_var)
             for matching in matchers[1:]:
                 matching.type_checking_setup.append(reset_match_var)
-        # (a single case has nothing to share)
-        # (what a case of a match does before its checks is quick, so it's only worth checking what cases share first)
-        prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"), only_shared=True)
+        prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
         match_outs = [matching.out() for matching in matchers]
         out = ""

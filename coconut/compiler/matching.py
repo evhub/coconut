@@ -296,6 +296,30 @@ if TYPE_CHECKING:
     )
 
 
+def case_kwargs_code(matchers):
+    """Get code to put before each of the given matchers of the cases of a case def, in order, and the setup code that it
+    needs before all of them, so that each case sees all the keyword arguments, even if an earlier one took some of them out
+    of match_to_kwargs_var or bound a pattern to it. Returns (setup code, code for each case)."""
+    kwargs_store = match_to_kwargs_var + "_store"
+    case_code = []
+    changed = False
+    for matcher in matchers[:-1]:
+        if matcher.kwargs_bound:
+            kwargs_expr = kwargs_store + ".copy()"
+        elif matcher.kwargs_may_change:
+            # (there's nothing to take out of them if there aren't any, as there usually aren't)
+            kwargs_expr = kwargs_store + ".copy() if " + kwargs_store + " else " + kwargs_store
+        else:
+            kwargs_expr = kwargs_store if changed else None
+        case_code.append("" if kwargs_expr is None else match_to_kwargs_var + " = " + kwargs_expr + "\n")
+        changed = changed or matcher.kwargs_bound or matcher.kwargs_may_change
+    # (no case after the last one needs them, so it can change them)
+    if changed:
+        return kwargs_store + " = " + match_to_kwargs_var + "\n", case_code + [match_to_kwargs_var + " = " + kwargs_store + "\n"]
+    else:
+        return "", case_code + [""]
+
+
 def match_args_len_code(args=match_to_args_var):
     """Get the code that gets the length of the arguments of a pattern-matching function once,
     for the function's patterns to check (after match_funcdef_setup_code, which can change args)."""
@@ -328,36 +352,32 @@ class CaseFact(object):
     """Something about what a case of a match (or of a case def) is matched against that the case checks before anything
     else (and so before any of its own code that could change it): key identifies it across cases, def_expr computes it
     (before the case, which it can then be shared with later cases through), use_fmt is the check of the case (or
-    something that it implies) in terms of it (as {fact}), inline_expr is that check without it (or None if checking it
-    before the case isn't worth it when no other case shares it, since checking it again in the case is slow), implies
-    is the key of a fact that this one implies, if the case checks that just before, stable is whether it can't change
-    between cases (see Matcher.may_change_facts), and unknown is what it's shared as if it can't be computed, which
-    use_fmt never accepts."""
-    __slots__ = ("key", "def_expr", "use_fmt", "inline_expr", "implies", "stable", "unknown")
+    something that it implies) in terms of it (as {fact}), implies is the key of a fact that this one implies, if the case
+    checks that just before, stable is whether it can't change between cases (see Matcher.may_change_facts), and unknown is
+    what it's shared as if it can't be computed, which use_fmt never accepts."""
+    __slots__ = ("key", "def_expr", "use_fmt", "implies", "stable", "unknown")
 
-    def __init__(self, key, def_expr, use_fmt="{fact}", inline_expr=True, implies=None, stable=False, unknown="False"):
+    def __init__(self, key, def_expr, use_fmt="{fact}", implies=None, stable=False, unknown="False"):
         self.key = key
         self.def_expr = def_expr
         self.use_fmt = use_fmt
-        self.inline_expr = def_expr if inline_expr is True else inline_expr
         self.implies = implies
         self.stable = stable
         self.unknown = unknown
 
 
-def case_prefilters(matchers, get_fact_var, only_shared=False):
+def case_prefilters(matchers, get_fact_var):
     """Get what each of the given matchers, one for each case of a match (or of a case def) in order, checks first, as a
     (code defining the facts that it shares with later cases, condition) pair, or (None, None) for nothing, to check before
-    running the case at all (see Matcher.leading_facts), so that a case that won't match is skipped as soon as possible,
-    and what several cases check is only checked once. Only runtime code uses these (type checkers see no difference: the
-    facts are only defined if not TYPE_CHECKING, and the condition is only checked if not TYPE_CHECKING, as in
-    'if TYPE_CHECKING or <condition>:'), so moving checks into them doesn't stop type checkers from narrowing anything.
+    running the case at all (see Matcher.leading_facts), so that what several cases check is only checked once when it means
+    that they don't match. Only runtime code uses these (type checkers see no difference: the facts are only defined if not
+    TYPE_CHECKING, and the condition is only checked if not TYPE_CHECKING, as in 'if TYPE_CHECKING or <condition>:'), so
+    moving checks into them doesn't stop type checkers from narrowing anything.
 
-    Since a case that matches still checks everything itself, only what's worth checking first is used: a fact is only
-    shared if at least three cases check it (and, if only_shared, the first of them just checks it itself), and only
-    checks of what's being matched (rather than of how many arguments a function got, which are only there to make it
-    safe to check its arguments) are worth checking first, if they're shared, or if only_shared is false, which it
-    should be when what a case does before its checks is slow."""
+    Since a case that matches still checks everything itself, and what it does before its checks is quick, a fact is only
+    worth checking first if at least three cases check it (and the first of them just checks it itself), and only if it's
+    about what's being matched (rather than about how many arguments a function got, which is only checked before the facts
+    about its arguments to make them safe to check)."""
     # facts that aren't stable can only be shared between cases from one case that may change them to the next, and
     #  a fact can only be computed once what a case checks before it holds (as the argument of a function that it's
     #  about only exists once the function's arguments have been checked), so it's shared as unknown otherwise, and only
@@ -383,40 +403,32 @@ def case_prefilters(matchers, get_fact_var, only_shared=False):
     prefilters = []
     fact_vars = {}
     for i in range(len(matchers)):
-        # (conds is of (fact, use key or None to check it inline) pairs)
-        conds = []
+        defs = []
+        cond = None
+        # (what makes it safe to compute the next fact)
+        earlier_cond = None
         for j, fact in enumerate(all_leading_facts[i]):
             fact_key = use_key(fact, i, j)
             fact_users = users[fact_key]
-            if len(fact_users) >= 3 and not (only_shared and i == fact_users[0]):
-                conds.append((fact, fact_key))
-            elif not only_shared and fact.inline_expr is not None and len(matchers) > 1:
-                conds.append((fact, None))
-            else:
+            if len(fact_users) < 3 or i == fact_users[0]:
                 # (what comes after it might not be safe to check without it)
                 break
-        while conds and conds[-1][0].key[0] == "arity":
-            conds.pop()
-        if not conds or only_shared and all(fact_key is None for _, fact_key in conds):
-            prefilters.append((None, None))
-            continue
-        defs = []
-        cond_strs = []
-        for fact, fact_key in conds:
-            if fact_key is None:
-                cond_strs.append("(" + fact.inline_expr + ")")
-            else:
-                fact_var = fact_vars.get(fact_key)
-                if fact_var is None:
-                    fact_var = fact_vars[fact_key] = get_fact_var()
-                    fact_def = fact.def_expr
-                    if cond_strs:
-                        fact_def = "(" + fact_def + ") if " + " and ".join(cond_strs) + " else " + fact.unknown
-                    defs.append(fact_var + " = " + fact_def + "\n")
-                cond_strs.append(fact.use_fmt.format(fact=fact_var))
-        prefilters.append((
+            if fact.key[0] == "arity":
+                earlier_cond = fact.def_expr
+                continue
+            fact_var = fact_vars.get(fact_key)
+            if fact_var is None:
+                fact_var = fact_vars[fact_key] = get_fact_var()
+                defs.append(
+                    fact_var + " = "
+                    + (fact.def_expr if earlier_cond is None else "(" + fact.def_expr + ") if " + earlier_cond + " else " + fact.unknown)
+                    + "\n"
+                )
+            # (which implies all of the ones before it, since it's shared as unknown if they don't hold)
+            cond = earlier_cond = fact.use_fmt.format(fact=fact_var)
+        prefilters.append((None, None) if cond is None else (
             "if not TYPE_CHECKING:\n" + openindent + "".join(defs) + closeindent if defs else "",
-            " and ".join(cond_strs),
+            cond,
         ))
     return prefilters
 
@@ -751,7 +763,7 @@ class Matcher(object):
         # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
         #  to define with match_args_len_code, and whether they can change match_to_kwargs_var, by taking keyword arguments out
         #  of it or by binding a pattern to it, which a case def then has to copy for them so that its other cases still see
-        #  all the keyword arguments; see case_kwargs_expr)
+        #  all the keyword arguments; see case_kwargs_code)
         self.args_len_used = False
         self.kwargs_may_change = False
         self.kwargs_bound = False
@@ -1384,7 +1396,7 @@ if {assign_to} is _coconut_sentinel:
         check = "_coconut.isinstance(" + item + ", _coconut.abc.Iterable)"
         self.add_fact_check(
             check,
-            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr="_coconut.isinstance(" + fact_item + ", _coconut.abc.Iterable)", inline_expr=None),
+            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr="_coconut.isinstance(" + fact_item + ", _coconut.abc.Iterable)"),
         )
 
     def match_all_in(self, matches, item):
@@ -1398,21 +1410,6 @@ if {assign_to} is _coconut_sentinel:
         if check is not None:
             self.add_check(check)
         return check
-
-    def case_kwargs_expr(self, is_last_case):
-        """Get what a case def should set match_to_kwargs_var to for this matcher from the keyword arguments that it was
-        called with, which it keeps in match_to_kwargs_var + "_store"."""
-        kwargs_store = match_to_kwargs_var + "_store"
-        # (no case after the last one needs them)
-        if is_last_case:
-            return kwargs_store
-        elif self.kwargs_bound:
-            return kwargs_store + ".copy()"
-        elif self.kwargs_may_change:
-            # (there's nothing to take out of them if there aren't any, as there usually aren't)
-            return kwargs_store + ".copy() if " + kwargs_store + " else " + kwargs_store
-        else:
-            return kwargs_store
 
     def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var):
         """Match pattern-matching function tokens."""
@@ -1551,7 +1548,7 @@ if {assign_to} is _coconut_sentinel:
             check = args_len() + (" >= " if allow_star_args else " == ") + str(num_args) + " and not " + kwargs + " or " + check
         if check is not None:
             # (the case fact is only the length, since that's all that makes it safe to check the arguments in args)
-            self.add_fact_check(check, CaseFact(key=("arity", check_len), def_expr="(" + check_len + ")", stable=True) if check_len is not None else None)
+            self.add_fact_check(check, CaseFact(key=("arity", check_len), def_expr=check_len, stable=True) if check_len is not None else None)
 
     def match_with_default(self, match, item, default):
         """Match a function argument with a default value, where item is _coconut_sentinel if it wasn't passed."""
@@ -1747,7 +1744,6 @@ if {assign_to} is _coconut_sentinel:
                     key=("seq_len", seq_fact_item),
                     def_expr="_coconut.len(" + seq_fact_item + ") if " + is_sequence_check(seq_fact_item) + " else -1",
                     use_fmt=("0 <= " if not min_len and max_len else "") + len_check(min_len, max_len, "{fact}"),
-                    inline_expr=is_sequence_check(seq_fact_item) + " and " + len_check(min_len, max_len, "_coconut.len(" + seq_fact_item + ")"),
                     implies=("seq", seq_fact_item),
                     unknown="-1",
                 )
