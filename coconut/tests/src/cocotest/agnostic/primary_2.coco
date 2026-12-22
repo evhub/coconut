@@ -343,6 +343,58 @@ class MatchDefaultsInClass:
         match def loop_method(self, y=[in_loop]) = y
     late_name = "later"
 
+def data_base_ops_test() -> bool:
+    """Test the +, *, and reversed * that data types get from their base classes, rather than from tuple."""
+    class Ops:
+        def __add__(self, other) = ("add", getattr(self, "x"), other)
+        def __mul__(self, other) = ("mul", getattr(self, "x"), other)
+    class RMul:
+        def __rmul__(self, other) = ("rmul", other)
+    def raises(func) -> bool:
+        try:
+            func()
+        except TypeError:
+            return True
+        return False
+    data OpsData(x) from Ops, RMul
+    ops_data: Any = OpsData  # (type checkers don't let a data type inherit from another one)
+    data OwnAdd(x) from ops_data:
+        def __add__(self, other) = ("own", other)
+    match data MatchOps(int() as x) from Ops
+    union OpsUnion from Ops:
+        data OpsVariant(x)
+        match data MatchVariant(int() as x)
+        data OwnBaseVariant(x) from RMul
+    union NoOpsUnion:
+        data WithOps(x) from Ops
+        data NoOps(x)
+    class SubOps(OpsData):
+        __slots__ = ()
+        def __add__(self, other) = ("sub", super().__add__(other))
+    for op_data in (OpsData(1), MatchOps(1), OpsVariant(1), MatchVariant(1), OwnBaseVariant(1), WithOps(1)):
+        assert op_data + (2,) == ("add", 1, (2,))
+        assert op_data * 2 == ("mul", 1, 2)
+    assert 2 * OpsData(1) == ("rmul", 2) == 2 * OwnBaseVariant(1)
+    assert OwnAdd(1) + 3 == ("own", 3) and OwnAdd(1) * 3 == ("mul", 1, 3)
+    assert SubOps(1) + 2 == ("sub", ("add", 1, 2)) and 2 * SubOps(1) == ("rmul", 2)
+    # (tuple's are still never used)
+    no_ops: Any = NoOps(1)
+    match_ops: Any = MatchOps(1)
+    assert raises(-> no_ops + (2,)) and raises(-> no_ops * 2) and raises(-> 2 * match_ops)
+    # (the generated __hash__ of a variant finds the one of its union even when a subclass calls it with super())
+    union HashUnion:
+        data HashVariant(x):
+            def __eq__(self, other) = isinstance(other, HashVariant)
+        with:
+            def __hash__(self) = 7
+    class SubHash(HashVariant):
+        __slots__ = ()
+        def __eq__(self, other) = super().__eq__(other)
+        def __hash__(self) = super().__hash__() + 1
+    assert hash(HashVariant(1)) == 7 and hash(SubHash(1)) == 8
+    return True
+
+
 def match_default_names_test(late_name=1) -> bool:
     """Test the names in the defaults of the arguments of pattern-matching functions."""
     match def f(int(x), y=[late_name, x]) = y
@@ -3919,5 +3971,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert lazy_parts_test()
     assert colliding_names_test()
     assert match_default_names_test()
+    assert data_base_ops_test()
 
     return True

@@ -284,6 +284,11 @@ from coconut.compiler.util import (
     is_lambda_expr,
     split_display,
     split_tail_expr,
+    find_at_top_level,
+    f_str_lambda_regex,
+    make_old_f_str_expr,
+    is_old_f_str_text,
+    get_old_f_str_quotes,
     split_none_aware_lambda,
     stored_lambda_regex,
     is_bool_expr,
@@ -2085,12 +2090,23 @@ class Compiler(Grammar, CompilerSettings):
 
     def wrap_compiled_f_str(self, strchar, string_parts, exprs, origin):
         """Wrap the text of a format string that is compiled to one, given and keeping track of its expressions as compiled
-        by inner_parse_eval but before post-processing, where origin is the reference to it in the source."""
-        compiled_exprs = []
-        for expr in exprs:
-            compiled_expr = self.inner_post(expr)
-            # (a replacement field starting with {{ would be an escaped brace)
-            compiled_exprs.append(" " + compiled_expr if compiled_expr.startswith("{") else compiled_expr)
+        by inner_parse_eval but before post-processing, where origin is the reference to it in the source. Returns None if
+        the target is below 3.12, where not everything can go in a format string, and what's in it can't."""
+        compiled_exprs = [self.inner_post(expr) for expr in exprs]
+        if self.target_info < (3, 12):
+            compiled_exprs = [make_old_f_str_expr(expr, self.target_info) for expr in compiled_exprs]
+            if None in compiled_exprs or not is_old_f_str_text(string_parts):
+                return None
+            strchar = get_old_f_str_quotes(strchar, string_parts, compiled_exprs)
+            if strchar is None:
+                return None
+        else:
+            compiled_exprs = [
+                "(" + compiled_expr + ")" if "lambda" in compiled_expr and find_at_top_level(f_str_lambda_regex, expr) else compiled_expr
+                for expr, compiled_expr in zip(exprs, compiled_exprs)
+            ]
+        # (a replacement field starting with {{ would be an escaped brace)
+        compiled_exprs = [" " + expr if expr.startswith("{") else expr for expr in compiled_exprs]
         wrapped = self.wrap_str(interleaved_join(string_parts, compiled_exprs), strchar)
         index = wrapped[len(strwrapper):-len(unwrapper)]
         self.f_str_exprs[index] = exprs
@@ -8565,6 +8581,9 @@ if TYPE_CHECKING:
         else:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
         defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
+        if self.data_defines_ops(self.data_body_code(stmts)):
+            ops_base_def, namedtuple_call = self.make_data_ops_base(name, fields, {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}, namedtuple_call)
+            defaults_def += ops_base_def
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
 
     def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
@@ -9245,6 +9264,9 @@ if not TYPE_CHECKING:
                 """,
                 add_newline=True,
             )
+        if self.data_defines_ops(body_code):
+            ops_base_def, namedtuple_call = self.make_data_ops_base(name, fields, {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}, namedtuple_call)
+            defaults_def += ops_base_def
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def, variant_of=variant_of, field_types=field_types)
 
     def union_leaf_variant_names(self, info):
@@ -9697,7 +9719,7 @@ if not TYPE_CHECKING:
         #  override against the first version of the method in each base class, but not MyPy, which checks every class in
         #  the MRO, including tuple (the ones a data type doesn't define return NotImplemented, see assemble_data, which type
         #  checkers see as they are, so data types that define none of them compile as they did)
-        data_ops = any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
+        data_ops = self.data_defines_ops(body_code)
 
         fields_def = ""
         if types and generic_args or starred_arg is not None:
@@ -9706,10 +9728,10 @@ if not TYPE_CHECKING:
             #  its field types), such that e.g. Box[int]().x is an int, and when there's a starred field, since the data
             #  type is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is
             fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, paramdefs, generic_args, data_ln, starred_arg, starred_typedef, new_return_type, data_ops)
-        elif data_ops:
-            fields_def, namedtuple_call = self.make_data_ops_base(name, namedtuple_args, types)
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
+            if data_ops:
+                fields_def, namedtuple_call = self.make_data_ops_base(name, namedtuple_args, types, namedtuple_call)
 
         return self.assemble_data(
             original,
@@ -9930,16 +9952,16 @@ if not TYPE_CHECKING:
             ])
         return fields_def, base
 
-    def make_data_ops_base(self, name, namedtuple_args, types):
-        """Define the base class of a data type whose fields can be a NamedTuple that type checkers see as getting its operators
-        from _coconut.data_ops first (see make_datadef), which at runtime is just that NamedTuple.
+    def make_data_ops_base(self, name, namedtuple_args, types, namedtuple_call):
+        """Define the base class of a data type whose fields can be a NamedTuple (made by the given call) that type checkers see
+        as getting its operators from _coconut.data_ops first (see make_datadef), which at runtime is just that NamedTuple.
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
         fields_def = "".join([
             "if TYPE_CHECKING:\n",
             openindent,
-            "class ", base_name, "(_coconut.data_ops, ", self.make_namedtuple_call(name, namedtuple_args, types), "):\n",
+            "class ", base_name, "(_coconut.data_ops, ", namedtuple_call, "):\n",
             openindent, "pass\n", closeindent,
             closeindent,
             "else:\n",
@@ -10177,6 +10199,16 @@ if not TYPE_CHECKING:
             and defined_before_use(shared_code, name, ignore_uses=True)
             and not compile_regex(r"(?<![\w.])" + re.escape(name) + r"(?!\w)").search(body_code)
         )
+
+    def data_has_bases(self, inherit):
+        """Determine whether a data type that inherits from the given base classes has any that could define methods that its
+        tuple methods would hide, where all union variants inherit from _coconut.union_variant (see make_union)."""
+        return inherit is not None and inherit != "_coconut.union_variant"
+
+    def data_defines_ops(self, body_code):
+        """Determine whether type checkers have to see a data type with the given body as getting its operators from
+        _coconut.data_ops first (see make_datadef)."""
+        return any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
 
     def data_body_overrides(self, body_code, shared_code, name):
         """Determine whether a data type leaves out the given generated method because its body (body_code)
@@ -10574,12 +10606,15 @@ __slots__ = ()
                 "__match_args__ = " + tuple_str_of(match_args, add_quotes=True)
             ),
         )
+        has_bases = self.data_has_bases(inherit)
         # (methods that the body defines itself, with a def of either kind or a case def, are skipped, since type checkers
         #  don't allow redefining them, unless the body uses the default one first, as in addpattern def __add__;
         #  for a union variant, so are the ones that its union's with: block defines and its body doesn't
         #  refer to, since they would otherwise hide the shared ones, which the variant inherits)
         for method_name, method_def in [
-            (op_name, "def " + op_name + "(self, other): return _coconut.NotImplemented")
+            # (tuple's would otherwise hide the ones that the data type's other base classes define, since it comes first;
+            #  without the type comment, type checkers would give these the types of tuple's)
+            (op_name, op_name + " = _coconut.data_" + op_name.strip("_") + self.wrap_comment(" type: _coconut.typing.Any") if has_bases else "def " + op_name + "(self, other): return _coconut.NotImplemented")
             for op_name in data_tuple_ops
         ] + [
             ("__ne__", "__ne__ = _coconut.object.__ne__"),
@@ -13827,9 +13862,11 @@ __annotations__["{name}"] = {annotation}
         """Escape the given text such that it shows up as-is in the literal part of an f-string."""
         text = text.replace("{", "{{").replace("}", "}}")
         # (raw strings can't escape anything, but in them backslashes already show up as-is)
-        if not raw:
-            text = text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace(strchar[0], "\\" + strchar[0])
-        return text
+        return text if raw else self.unraw_text(text, strchar)
+
+    def unraw_text(self, text, strchar):
+        """Get the text of a raw string as that of one that isn't, or escape the given text such that it shows up as-is."""
+        return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace(strchar[0], "\\" + strchar[0])
 
     def compile_xonsh_substitutions(self, original, loc, code):
         """Compile the Coconut code in the @(...) Python substitutions in raw xonsh code.
@@ -13901,7 +13938,7 @@ __annotations__["{name}"] = {annotation}
         internal_assert(string.startswith(strwrapper) and string.endswith(unwrapper), "invalid f string item", string)
         string = string[1:-1]
 
-        # an f-string that refers to a normal string has already been compiled (to the literal syntax, on 3.12+),
+        # an f-string that refers to a normal string has already been compiled (to the literal syntax, on 3.6+),
         #  as when tail call optimization parses the arguments of a compiled return statement again
         reftype, ref_data = self.get_ref(None, string)
         if reftype == "str":
@@ -13910,6 +13947,7 @@ __annotations__["{name}"] = {annotation}
         # get f string parts
         internal_assert(reftype == "f_str", "wanted f_str reference; got " + str(reftype) + " reference", ref_data)
         strchar, string_parts, exprs = ref_data
+        string_parts, exprs = list(string_parts), list(exprs)
 
         # warn if there are no exprs
         if not exprs:
@@ -13921,6 +13959,10 @@ __annotations__["{name}"] = {annotation}
             shown_expr = strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr
             eq_specifier = self.f_str_eq_specifier_regex.search(shown_expr)
             if eq_specifier is not None:
+                # (a raw string can't have the expression in it if that has the same quotes)
+                if raw and (strchar[0] in shown_expr or "\n" in shown_expr):
+                    raw = False
+                    string_parts = [self.unraw_text(part, strchar) for part in string_parts]
                 before = string_parts[i]
                 string_parts[i] = assert_remove_suffix(before, "{") + self.f_str_literal_text(shown_expr, strchar, raw) + "{"
                 exprs[i] = shown_expr[:eq_specifier.start()]
@@ -13958,22 +14000,19 @@ __annotations__["{name}"] = {annotation}
 
         else:
             # reconstitute string
-            #  (though f strings are supported on 3.6+, nested strings with the same strchars are only
-            #   supported on 3.12+, so we should only use the literal syntax there)
-            if self.target_info >= (3, 12):
-                return "f" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
+            if self.target_info >= (3, 6):
+                wrapped = self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
+                if wrapped is not None:
+                    return "f" + ("r" if raw else "") + wrapped
 
-            else:
-                names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
-                new_text = interleaved_join(string_parts, names)
-
-                # generate format call
-                wrapped = self.wrap_str(new_text, strchar)
-                self.string_origins[wrapped[1:-1]] = string
-                return ("r" if raw else "") + wrapped + ".format(" + ", ".join(
-                    name + "=(" + self.wrap_passthrough_expr(expr) + ")"
-                    for name, expr in zip(names, parsed_exprs)
-                ) + ")"
+            # generate format call
+            names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
+            wrapped = self.wrap_str(interleaved_join(string_parts, names), strchar)
+            self.string_origins[wrapped[1:-1]] = string
+            return ("r" if raw else "") + wrapped + ".format(" + ", ".join(
+                name + "=(" + self.wrap_passthrough_expr(expr) + ")"
+                for name, expr in zip(names, parsed_exprs)
+            ) + ")"
 
     def backport_t_string(self, original, loc, string_parts, exprs, compiled_exprs, strchar, raw):
         """Compile a t-string to a call of the tstr backport's Template.
@@ -14514,10 +14553,12 @@ async with {iter_item} as {temp_var}:
                     endpoint=strings_match.end() if strings_match else None,
                     noqa_able=True,
                 )
-            if any(s.endswith(")") for s in tokens):  # has .format() calls
+            has_f_str = any(s.startswith("f") for s in tokens)
+            # (before Python 3.9, what's in any of several f-strings is on the line that the first one is on)
+            if any(s.endswith(")") for s in tokens) or has_f_str and self.target_info < (3, 9):  # has .format() calls
                 # parens are necessary for string_atom_handle
                 return "(" + " + ".join(tokens) + ")"
-            elif any(s.startswith(("f", "rf")) for s in tokens):  # has f-strings
+            elif has_f_str:
                 return " ".join(tokens)
             else:
                 return self.eval_now(" ".join(tokens))

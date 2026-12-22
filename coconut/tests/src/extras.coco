@@ -2469,17 +2469,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse("x = globals().get('y')\nprint(C)\n"), CoconutStyleError, err_has="undefined name 'C'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
     # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
-    #  comprehensions in f-strings are only theirs)
-    for f_str_target in ("3.8", "3.12"):
+    #  comprehensions in f-strings are only theirs), including when they compile to a call of .format
+    for f_str_target, f_str_start in (("3.8", 'f"'), ("3.8", r'f"{"\n"}'), ("3.12", 'f"')):
         setup(line_numbers=False, strict=True, target=f_str_target)
-        assert parse('print(f"{(x := 1)}", x)\ndef f() = x\n')
-        assert parse('def f():\n    print(f"{1:{(x := 2)}}")\n    return x\n')
-        assert parse("""def f(xs):\n    print(f"{f'{[(x := y) for y in xs]}'}")\n    return x\n""")
-        assert parse('y = x where:\n    print(f"{(x := 1)}")\n')
-        assert_raises(-> parse('def f():\n    print(f"{(x := 1)}")\ndef g() = x\n'), CoconutStyleError, err_has="undefined name 'x'")
-        assert_raises(-> parse('def f(xs):\n    print(f"{[x for x in xs]}")\n    return x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        parse_f_str = src -> parse(src.replace('f"', f_str_start))
+        assert parse_f_str('print(f"{(x := 1)}", x)\ndef f() = x\n')
+        assert parse_f_str('def f():\n    print(f"{1:{(x := 2)}}")\n    return x\n')
+        assert parse_f_str("""def f(xs):\n    print(f"{f'{[(x := y) for y in xs]}'}")\n    return x\n""")
+        assert parse_f_str('y = x where:\n    print(f"{(x := 1)}")\n')
+        assert_raises(-> parse_f_str('def f():\n    print(f"{(x := 1)}")\ndef g() = x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        assert_raises(-> parse_f_str('def f(xs):\n    print(f"{[x for x in xs]}")\n    return x\n'), CoconutStyleError, err_has="undefined name 'x'")
         # (so the defaults of a data type's fields have to get the ones of a class body that it's in from outside of it)
-        in_class_body = parse('class A:\n    print(f"{(x := 1)}")\n    data B(y=x)\n')
+        in_class_body = parse_f_str('class A:\n    print(f"{(x := 1)}")\n    data B(y=x)\n')
         assert "_coconut_data_default_x_0" in in_class_body, in_class_body
     setup(line_numbers=False, strict=True)
 
@@ -4164,13 +4165,14 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (and an assignment expression in a lazy list would assign to a variable of the lambda that it's in)
     for walrus_code in ("(| (y := x) |)", "(| 1, f'{(y := x)}' |)", "x :: f'{(y := x)}'", "x :: f'{1:{(y := x)}}'"):
         assert_raises(-> parse("def f(x):\n    return " + walrus_code, "block"), CoconutSyntaxError, err_has="illegal assignment expression in lazy list or chain expression")
-    # (what f-strings have in them counts the same everywhere else too)
-    for f_str_target in ("3.8", "3.12"):
+    # (what f-strings have in them counts the same everywhere else too, including when they compile to a call of .format)
+    for f_str_target, f_str_start in (("3.8", "f'"), ("3.8", r"f'{'\n'}"), ("3.12", "f'")):
         setup(line_numbers=False, target=f_str_target)
-        assert_raises(-> parse("async def f(x):\n    return (| f'{(await y)}' for y in x |)", "block"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
-        assert_raises(-> parse("def f():\n    try: pass\n    except A as e if f'{(yield e)}': pass", "block"), CoconutSyntaxError, err_has="'yield' can't be used in the guard of an 'except' clause")
-        assert_raises(-> parse("def f(x):\n    return [y for y in x.y ?? f'{(yield x)}']", "block"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
-        assert "tco" not in parse("def f(g):\n    f'{(yield 1)}'\n    return g()", "block")
+        parse_f_str = src -> parse(src.replace("f'", f_str_start), "block")
+        assert_raises(-> parse_f_str("async def f(x):\n    return (| f'{(await y)}' for y in x |)"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
+        assert_raises(-> parse_f_str("def f():\n    try: pass\n    except A as e if f'{(yield e)}': pass"), CoconutSyntaxError, err_has="'yield' can't be used in the guard of an 'except' clause")
+        assert_raises(-> parse_f_str("def f(x):\n    return [y for y in x.y ?? f'{(yield x)}']"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
+        assert "tco" not in parse_f_str("def f(g):\n    f'{(yield 1)}'\n    return g()")
     setup(line_numbers=False, target="3.8")
     assert_raises(-> parse("async def f(a, b):\n    return [f'{[i async for i in a]}' for j in b]"), CoconutTargetError, err_has="--target 3.11")
     # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
@@ -4233,8 +4235,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     #  for a data type), gets a __hash__ that finds theirs if it has an __eq__, and lists the union's base classes
     #  after its fields, with any that's a call evaluated only once
     shared_methods_out = parse("union E from Mixin, make()[int]:\n    data A(x)\n    data B(x):\n        addpattern def __add__(self, (other is int)) = 2\n    with:\n        def __add__(self, other) = 1\n        def __hash__(self) = 1\n", "lenient")
-    assert shared_methods_out.count("def __add__(self, other): return _coconut.NotImplemented") == 1, shared_methods_out
-    assert shared_methods_out.count("def __mul__(self, other): return _coconut.NotImplemented") == 2, shared_methods_out
+    assert shared_methods_out.count("__add__ = _coconut.data_add  # type: _coconut.typing.Any\n") == 1, shared_methods_out
+    assert shared_methods_out.count("__mul__ = _coconut.data_mul  # type: _coconut.typing.Any\n") == 2, shared_methods_out
     assert shared_methods_out.count("__hash__ = _coconut.union_hash") == 2 and "_coconut.tuple.__hash__" not in shared_methods_out, shared_methods_out
     assert "_coconut_union_from_E_1 = make()[int]\nclass _coconut_union_E(_coconut.union_base, Mixin, _coconut_union_from_E_1):" in shared_methods_out, shared_methods_out
     assert 'class A(_coconut_union_E, _coconut.collections.namedtuple("A", (\'x\',)), _coconut.union_variant, Mixin, _coconut_union_from_E_1' in shared_methods_out, shared_methods_out
@@ -4733,6 +4735,11 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     for pattern_matching_add in ("def __add__(self, int() as n) = n", "match def __add__(self, int() as n) = n", "case def __add__:\n        case(self, int() as n) = n"):
         pattern_matching_add_out = parse("data P(x):\n    " + pattern_matching_add + "\n", "lenient")
         assert "def __add__(self, other): return _coconut.NotImplemented" not in pattern_matching_add_out, pattern_matching_add_out
+    # (a data type with base classes gets theirs, if they define any, without using _coconut.data_ops, which would put the
+    #  constructor of a base class that also uses it before the data type's own for type checkers)
+    for data_with_base in ("data P(x) from Base", "match data P(int() as x) from Base", "union U from Base:\n    data P(x)", "union U:\n    data P(x) from Base"):
+        data_with_base_out = parse(data_with_base + "\n", "lenient")
+        assert "__add__ = _coconut.data_add  # type: _coconut.typing.Any\n" in data_with_base_out and "_coconut.NotImplemented" not in data_with_base_out, data_with_base_out
     # (type checkers see a data type whose body defines its own +, *, or reversed * as getting them from _coconut.data_ops
     #  before tuple, whose signatures they'd otherwise hold them to, but at runtime its base class is still its fields' tuple)
     data_with_mul = parse("data P(x):\n    def __mul__(self, other) = 1\n", "lenient")
@@ -5449,9 +5456,11 @@ type L[T] = list[T]
 def f[T](x):
     return x
 """.strip()
-    # (f-strings compile to f-strings on 3.12+, which tail call optimization then has to look through)
-    assert "_coconut_tail_call_of(g)((f\"{x}\" for x in xs))" in parse('def f(xs) = g(f"{x}" for x in xs)', "block")
-    assert "_coconut_tail_call_of(g)([fr\"\\{x}\" for x in xs])" in parse('def f(xs) = g([rf"\\{x}" for x in xs])', "block")
+    # (f-strings compile to f-strings on 3.6+, which tail call optimization then has to look through)
+    for f_str_target in ("3.6", "3.12"):
+        setup(line_numbers=False, target=f_str_target)
+        assert "_coconut_tail_call_of(g)((f\"{x}\" for x in xs))" in parse('def f(xs) = g(f"{x}" for x in xs)', "block")
+        assert "_coconut_tail_call_of(g)([fr\"\\{x}\" for x in xs])" in parse('def f(xs) = g([rf"\\{x}" for x in xs])', "block")
 
     setup(line_numbers=False, target="3.13")
     native_union = parse("union Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
@@ -7230,6 +7239,112 @@ def test_first_match_closes() -> bool:
     return True
 
 
+def test_f_strings() -> bool:
+    """Check that f-strings compile to f-strings wherever what's in them can be in one on the target, and that they evaluate
+    to the same thing on every target."""
+    # what each f-string compiles to on 3.7 and on 3.12 (or None if that's just the f-string)
+    for source, old_compiled, new_compiled in (
+        ("f'{x}{y!r:>{z}} {{a}}'", None, None),
+        ("f'{x[1:]}{x, y}{x if y else z}{x < y > z}'", None, None),
+        # (what's in an f-string below 3.12 can't have its quotes in it)
+        ("""f"{x['a']}\"""", None, None),
+        ("""f"{x["a"]}\"""", """f'{x["a"]}'""", None),
+        ("""f"{x["a"]} it's\"""", '''f"""{x["a"]} it's"""''', None),
+        ("""f"{x["a"]} it's" 'a'""", '''(f"""{x["a"]} it's""" + 'a')''', None),
+        ("""f"{x["a"]} it\\'s\"""", """f'{x["a"]} it\\'s'""", None),
+        ("""f"{x["a"]}{y['a']} \\"\"""", '''f"""{x["a"]}{y['a']} \\\""""''', None),
+        ("""f'{f'{x}'}'""", """f"{f'{x}'}\"""", None),
+        ('''f"{f"{f"{f"{f"{x}"}"}"}"}"''', "\"{_coconut_format_0}\".format(_coconut_format_0=(f'''{f\"\"\"{f'{f\"{x}\"}'}\"\"\"}'''))", None),
+        # (or backslashes or comments, and what would end it has to be in parentheses)
+        (r"f'{'\n'.join(x)}{y:{z}}'", r"'{_coconut_format_0}{_coconut_format_1:{_coconut_format_2}}'.format(_coconut_format_0=('\n'.join(x)), _coconut_format_1=(y), _coconut_format_2=(z))", None),
+        (r"f'\n{x}'", None, None),
+        ("""f'{x}{"#"}{x["#:!="]}'""", None, None),
+        ("f'{x != y}{x == y}{(x != y)}{x[y != z]}{x <= y}'", "f'{(x != y)}{(x == y)}{(x != y)}{x[y != z]}{(x <= y)}'", None),
+        ("f'{x => y}'", "f'{(lambda x: y)}'", "f'{(lambda x: y)}'"),
+        ("f'{ {x: y}[z] }{ {x} }'", "f'{_coconut_mk_dict(((x, y),))[z]}{ {x}}'", "f'{ {x: y}[z]}{ {x}}'"),
+        # (or format specs that are nested more than twice, or that have an escaped brace)
+        ("f'{x:{y:>5}}'", None, None),
+        ("f'{x:>{y:{z}}}'", "'{_coconut_format_0:>{_coconut_format_1:{_coconut_format_2}}}'.format(_coconut_format_0=(x), _coconut_format_1=(y), _coconut_format_2=(z))", None),
+        # (but line breaks outside of strings can be left out)
+        ("f'{\n    x  # comment\n}'", "f'{x}'", "f'{x}'"),
+        ('f"""{\n    x[""]\n}\n"""', 'f"""{x[""]}\n"""', 'f"""{x[""]}\n"""'),
+        ("f'{\'\'\'a\nb\'\'\'}'", 'f"""{\'\'\'a\nb\'\'\'}"""', None),
+        # (the = specifier puts what's in a raw string into it, which can have what a raw string can't)
+        ("f'{x = }{x=!s}{x=:>5}'", "f'x = {x!r}x={x!s}x={x:>5}'", "f'x = {x!r}x={x!s}x={x:>5}'"),
+        (r"rf'\d{x=}'", r"fr'\dx={x!r}'", r"fr'\dx={x!r}'"),
+        (r"rf'\d{x['a']=}'", """f"\\\\dx[\\'a\\']={x['a']!r}\"""", """f'\\\\dx[\\'a\\']={x['a']!r}'"""),
+        # (and an f-string can be next to one that isn't, and has to be added to it below 3.9; see test_expression_lines)
+        ("f'{x}' rf'{y}' 'z'", "(f'{x}' + fr'{y}' + 'z')", "f'{x}' fr'{y}' 'z'"),
+        (r"f'{x}' f'{'\n'}'", r"(f'{x}' + '{_coconut_format_0}'.format(_coconut_format_0=('\n')))", None),
+    ):
+        for f_str_target, compiled in (("3.7", old_compiled), ("3.12", new_compiled)):
+            setup(line_numbers=False, target=f_str_target)
+            out = parse(source, "eval")
+            assert out == (source if compiled is None else compiled), (f_str_target, source, out)
+    # (await is only a keyword inside of f-strings on 3.7+)
+    for f_str_target, compiled in (("3.6", "'{_coconut_format_0}'.format(_coconut_format_0=(await x))"), ("3.7", "f'{await x}'")):
+        setup(line_numbers=False, target=f_str_target)
+        out = parse("async def f(x) = f'{await x}'", "block")
+        assert "return " + compiled + "\n" in out, out
+
+    # what's in each f-string is only evaluated once, in order, and names are the same variables as outside of it
+    source = r'''
+def outer(x, y, d, log, fmt):
+    data Num(n):
+        def __format__(self, spec) = f"<{self.n}:{spec}>"
+    class Body:
+        a = 7
+        b = f"{a} {(a, "a")[0]} {'\\' + str(a)}"
+    def note(z):
+        log.append(z)
+        return z
+    case def kind:
+        case(n if f"{n:{n}}" == "  3" or f"{n}{"\n"}" == "4\n") = f"{n}!"
+        case(n) = f"{n}?"
+    in_where = f"{w}{v["v"]}{"\n"}" where:
+        w = x + 1
+        v = {"v": f"{w}{'\\'}"}
+    ys = [(def (y) -> f"{y}{x}{"\n"}")(i) for i in range(2)]
+    return [
+        f"{x}", f"{x:>{y}}|{x:<{y}}|{x:0{y}d}", f"{x}{y}" f"{'\n'}" "z",
+        f"{d["a"]} it's", f"{d["a"]}{d['a']} \"", f"{f"{f"{f"{f"{f"{x}"}"}"}"}"}",
+        f"{x != y}{x == y}{x <= y}", f"{x |> (.+1)}{(n => n * x)(2)}{None ?? x}", f"{ {x: y} }{ {x: y}[x] }".replace(" ", ""),
+        f"{{{x}}}{{}}", f"{x=}{x = :>5}{x + y=}", rf"\{x}{d["a"]!s}\n{"\n"}", rf"\d{x if "'" else 1=}", f"""a
+    {d["a"]}
+{
+        x  # "comment"
+    }""",
+        f"{Num(x):a{x}b{y}}", f"{Num(1)}", f"{note(1)}{note(2):{note(3)}}{note(4)}", f"{note(5)}{"\\"}{note(6):{note(7)}}",
+        f"\N{BULLET}{x:\x3e{y}}\x41", f"{'#'}{"{}"}{'}'}{":!r"}", f"%s{x}" % 1, f"{x}".join("ab"), f"{x:{fmt}}",
+        Body.b, kind(3), kind(4), kind(5), in_where, *ys,
+        f"{f"{x}" if x == 3 else f"{y}"}{[f"{i}{"\t"}" for i in range(2)][1]}",
+    ]
+'''
+    expected = [
+        "3", "   3|3   |0003", "34\nz",
+        "1 it's", "11 \"", "3",
+        "TrueFalseTrue", "463", "{3:4}4",
+        "{3}{}", "x=3x =     3x + y=7", "\\31\\n\n", "\\dx if \"'\" else 1=3", "a\n    1\n3",
+        "<3:a3b4>", "<1:>", "1  24", "5\\      6",
+        "\u2022   3A", "#{}}:!r", "13", "a3b", " 3",
+        "7 7 \\7", "3!", "4!", "5?", "44\\\n", "03\n", "13\n",
+        "31\t",
+    ]
+    setup(line_numbers=False, target="sys")
+    header_vars: dict = {}
+    exec(parse("", "exec"), header_vars)
+    for f_str_target in ("", "3", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.14"):
+        if sys.version_info >= tuple(int(num) for num in f_str_target.split(".") if num):
+            setup(line_numbers=False, target=f_str_target)
+            f_str_vars = header_vars.copy()
+            exec(parse(source, "block"), f_str_vars)
+            log: list = []
+            results = f_str_vars["outer"](3, 4, {"a": 1}, log, ">2")
+            assert results == expected, (f_str_target, [(res, exp) for res, exp in zip(results, expected) if res != exp])
+            assert log == [1, 2, 3, 4, 5, 6, 7], (f_str_target, log)
+    return True
+
+
 def test_lazy_regex() -> bool:
     import copy
     import threading
@@ -7294,6 +7409,21 @@ z = 1
     load("7,x"),  #3
     "a", "b"]  #4
 z = 1  #6
+""",
+        ),
+        # (strings next to each other are added together here, since Python 3.8 would have everything in them be on the line
+        #  that the first one is on)
+        (
+            """x = (
+    f"{a.b}"
+    "c"
+    f"{d.e}"
+)
+""",
+            """x = (  #1
+    (f"{a.b}" +  #2
+    "c" +  #3
+    f"{d.e}"))  #4
 """,
         ),
         # (a pipeline comes out in reverse, with each function on the line that it's on in the source)
@@ -7595,6 +7725,21 @@ z = f(x) + (
         if CPYTHON:
             assert with_line_numbers |> ast.parse |> ast.dump == without_line_numbers |> ast.parse |> ast.dump, with_line_numbers
 
+    # (an f-string is only ever on one line, other than for any line breaks in its text)
+    f_str_source = '''x = f"""a {
+    b  # comment
+} c
+{d +
+    e}""" + f"{
+    f(g)
+}"
+'''
+    for f_str_target in ("3.8", "3.11", "3.12"):
+        setup(line_numbers=True, target=f_str_target)
+        out = parse(f_str_source, "lenient") |> short_line_numbers
+        assert out.strip() == '''x = f"""a {b} c
+{d + e}""" + f"{f(g)}"  #7''', out
+
     # errors come from the right line (below Python 3.8, calls are on the line that their arguments end on)
     if CPYTHON and PY38:
         for ln, source in (
@@ -7608,6 +7753,7 @@ z = f(x) + (
             (4, "def f(x) = (\n    x\n    if x > 0 else\n    1 / x\n)\nf(0)"),
             (5, "def f(x) = (\n    x\n    if x > 1 else\n    -x if x < 0 else\n    -int('a' * x)\n)\nf(1)"),
             (6, "def f(x) = (\n    x\n)\nx = print(\n    '',\n    end=f(1) + '',\n)"),
+            (3, "x = (\n    f'{1}'\n    f'{1 / 0}'\n    f'{2}'\n)"),
         ) + (
             # (below 3.10, attributes are on the line that what they're of starts on)
             (3, "(\n    '1'\n    |> .a\n    |> print\n)"),
@@ -8189,6 +8335,7 @@ def test_extras() -> bool:
     assert test_first_match_closes() is True
     assert test_lazy_regex() is True
     if not SKIP_API_TESTS:
+        assert test_f_strings() is True
         assert test_expression_lines() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True

@@ -224,15 +224,39 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
             return cls
         return set_name
     @staticmethod
+    def next_data_method(self, name, own):
+        """Get the method of self with the given name that comes after own, the one that Coconut gave its data type, other than tuple's (which comes before those of the data type's other base classes), or None if there isn't one."""
+        bases = _coconut.iter(self.__class__.__mro__)
+        for base in bases:
+            if base.__dict__.get(name) is own:
+                break
+        for base in bases:
+            method = base.__dict__.get(name, own)
+            if method is not own and base is not _coconut.tuple:
+                return method.__get__(self, self.__class__) if _coconut.hasattr(method, "__get__") else method
+        return None
+    @staticmethod
     def union_hash(self):
         """The __hash__ of a union variant that has an __eq__ of its own (which on its own would make it unhashable) but gets its __hash__ from the with: block of its union."""
-        for base in self.__class__.__mro__:
-            base_hash = base.__dict__.get("__hash__", _coconut.union_hash)
-            if base_hash is not _coconut.union_hash:
-                if base_hash is None:
-                    break
-                return base_hash.__get__(self, self.__class__)()
-        raise _coconut.TypeError("unhashable type: '" + self.__class__.__name__ + "'")
+        method = _coconut.next_data_method(self, "__hash__", _coconut.union_hash)
+        if method is None:
+            raise _coconut.TypeError("unhashable type: '" + self.__class__.__name__ + "'")
+        return method()
+    @staticmethod
+    def data_add(self, other):
+        """The __add__ of a data type with base classes, which, unlike tuple's, is the one that they define, if any."""
+        method = _coconut.next_data_method(self, "__add__", _coconut.data_add)
+        return _coconut.NotImplemented if method is None else method(other)
+    @staticmethod
+    def data_mul(self, other):
+        """The __mul__ of a data type with base classes (see data_add)."""
+        method = _coconut.next_data_method(self, "__mul__", _coconut.data_mul)
+        return _coconut.NotImplemented if method is None else method(other)
+    @staticmethod
+    def data_rmul(self, other):
+        """The __rmul__ of a data type with base classes (see data_add)."""
+        method = _coconut.next_data_method(self, "__rmul__", _coconut.data_rmul)
+        return _coconut.NotImplemented if method is None else method(other)
     @staticmethod
     def data_fields_make(cls, iterable, _new=tuple.__new__, _tuple=tuple, _len=len):
         """The _make of a data type, which counts the fields it gets without going through its __len__ (which namedtuple's goes through)."""

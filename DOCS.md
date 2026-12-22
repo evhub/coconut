@@ -1244,6 +1244,8 @@ Additionally, some special syntax constructs are only available in pipes to enab
 * All non-starred pipes support piping into `(<name> := .)` (mirroring the syntax for [operator implicit partials](#implicit-partial-application)) to assign the piped in item to `<name>`.
 * All pipe operators support a lambda as the last argument, despite lambdas having a lower precedence. Thus, `a |> x => b |> c` is equivalent to `a |> (x => b |> c)`, not `a |> (x => b) |> c`.
 
+_Note: Since backward pipes are left-associative too, `f <| g <| x` is `(f <| g) <| x`, which calls `f` with `g` (as in `mod$ <| 5 <| 3`), unlike Haskell's `$`. To call `f` with the result of `g(x)`, use `f <| (g <| x)`, `f <.. g <| x`, or `x |> g |> f`._
+
 _Note: To visually spread operations across several lines, just use [parenthetical continuation](#enhanced-parenthetical-continuation)._
 
 _Note: Piping into a call, as in `xs |> map(f)`, calls what the call returns (here `map(f)`, which raises a `TypeError`) with what's piped in, rather than passing what's piped in to `map` as its last argument; for that, use [partial application](#partial-application), as in `xs |> map$(f)`. Since that's an easy mistake to make, Coconut shows a warning (or an error with [`--strict`](#strict-mode)) for pipes into calls of built-ins like `map`, `filter`, `reduce`, `sorted`, `list`, `int`, and `print` that have too few arguments to be what's meant (like `xs |> map(f)` or `xs |> list()`), and for [function compositions](#function-composition) of such calls (like `map(f) ..> list`), unless the file assigns or imports that name itself._
@@ -1497,6 +1499,8 @@ __all__ = ["some_function", (<+>).__name__]
 Since it names the operator rather than whatever function it is defined as, it gives the same name for an operator defined as an existing function (e.g. `(<+>) = some_function`), and doesn't need the operator to be defined at all. Only exactly `(<op>).__name__` is that name; anywhere else, including as the target of an assignment, `__name__` is the normal attribute of the function.
 
 Custom operators will often need to be surrounded by whitespace (or parentheses when used as an operator function) to be parsed correctly.
+
+A custom operator can't contain a bracket, a quote, a backtick, `:`, `,`, `;`, or `#`, and can't start a [code passthrough](#code-passthrough) (with `\\` or `\(`).
 
 If a custom operator that is also a valid name is desired, you can use a backslash before the name to get back the name instead using Coconut's [keyword/variable disambiguation syntax](#handling-keywordvariable-name-overlap).
 
@@ -2373,7 +2377,7 @@ Type checkers, however, reject a `data` type that inherits from another `data` t
 Compared to [`namedtuple`s](#anonymous-namedtuples), from which `data` types are derived, `data` types:
 
 - use typed equality,
-- don't support tuple addition or multiplication (`+`, `*`, and a reversed `*` raise a `TypeError` unless the `data` body defines `__add__`, `__mul__`, or `__rmul__`, which can take and return anything, since they don't override `tuple`'s; MyPy, unlike [Pyright](#pyright-integration), still compares typed ones with `tuple`'s),
+- don't support tuple addition or multiplication (`+`, `*`, and a reversed `*` raise a `TypeError` unless the `data` body, or a class that the `data` type inherits from, defines `__add__`, `__mul__`, or `__rmul__`, which can take and return anything, since they don't override `tuple`'s; MyPy, unlike [Pyright](#pyright-integration), still compares typed ones with `tuple`'s),
 - support starred, typed, and [pattern-matching](#match-data) arguments, and
 - have special [pattern-matching](#match) behavior.
 
@@ -2386,6 +2390,8 @@ Since a `data` type is a tuple of its fields, the methods it gets from `tuple` a
 - **Hashing.** A `data` type that defines `__eq__` but not `__hash__` still hashes its fields, which breaks sets and dicts whenever instances that are equal have different fields, so it warns; define a `__hash__` that goes with `__eq__` (or set `__hash__ = None` to make it unhashable).
 
 For a [`union`](#union), the same goes for the methods that its `with:` block defines.
+
+A class that a `data` type inherits from comes after the tuple of its fields, so, other than `+`, `*`, and a reversed `*`, it can't replace any of the methods above, `==`, `!=`, or `repr`. To share those, define them in the body, in the `with:` block of a `union`, or in a class that goes before the `data` type, as in `class Num(SharedMethods, _Num)`, where `_Num` is the `data` type.
 
 To keep them small and immutable, `data` types don't have a `__dict__`, so [`functools.cached_property`](https://docs.python.org/3/library/functools.html#functools.cached_property), which stores its result there, raises a `TypeError` when it's used on one. Coconut warns (or, with `--strict`, raises an error) about methods decorated with `cached_property` in the body of a `data` type or the `with:` block of a `union`, unless it inherits from something that might have a `__dict__`. To use `cached_property`, inherit from an ordinary class:
 ```coconut
@@ -5459,6 +5465,8 @@ Coconut's lazy iterator built-ins (`map`, `zip`, `filter`, `reversed`, `enumerat
 - `repr`, pickling, and `==` and `hash` by the arguments they were given. As for Python's versions of them, neither `==` nor `hash` ever raises an error, and two objects that are equal stay equal: an argument that can't be hashed, such as a list, could change later, so it only ever counts as equal to itself. That is, `map(f, xs) == map(f, xs)` for the same list `xs` and `map(f, (1, 2)) == map(f, (1, 2))`, but `map(f, [1, 2]) != map(f, [1, 2])`.
 - [`fmap`](#fmap) and [iterator slicing](#iterator-slicing), where iterator slicing gives a result that can also be iterated over multiple times.
 - `bool`, which is always `True` (even when the object is empty, since knowing that would require iterating over it).
+
+To get the length of one of these objects only if it's known without iterating over it, use Python's `operator.length_hint(xs, -1)`, which is `-1` if it isn't (as in `operator.length_hint(map(f, iter(xs)), -1)`). An `isinstance` check can't tell, since most of their classes define `__len__`, which raises a `TypeError` if the length isn't known.
 
 Additionally, when the iterables they're given support `len` and indexing (e.g. lists, tuples, and ranges), these built-ins support `len`, indexing, slicing, and `reversed` without iterating over everything:
 
