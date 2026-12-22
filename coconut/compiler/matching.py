@@ -292,7 +292,7 @@ def match_funcdef_setup_code(
     # pop the FunctionMatchError from context
     # and fix args to include first_arg, which we have to do to make super work
     return handle_indentation("""
-{function_match_error_var} = _coconut_get_function_match_error()
+{function_match_error_var} = _coconut_get_function_match_error() if _coconut_pattern_calls else _coconut_MatchError
 {first_arg_is_any}if {first_arg} is not _coconut_sentinel{or_args}:
     {args} = ({first_arg},) + {args}
     """).format(
