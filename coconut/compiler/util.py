@@ -4281,7 +4281,7 @@ def is_atomic_source(code):
     return True
 
 
-# the tokens of (preprocessed) Coconut type annotations, for TypeSyntaxConverter (with any run of operator
+# the tokens of (preprocessed) Coconut type annotations, for TypeCode (with any run of operator
 #  characters, as in '->' or '==', as one token, and whitespace and comments skipped)
 type_token_regex = lazy_regex(
     r"(?P<skip>[ \t\f\r\n" + openindent + closeindent + r"]+|#\d+" + unwrapper + r")"
@@ -4374,7 +4374,96 @@ def paren_type_for(code, precedences):
     return code if type_precedence(code) in precedences else "(" + code + ")"
 
 
-class TypeSyntaxConverter(object):
+class TypeCode(object):
+    """The tokens of a (preprocessed) type annotation and the brackets in them."""
+
+    def __init__(self, code):
+        self.code = code
+        self.tokens = tokenize_type(code)
+        self.matches = match_type_brackets(self.tokens)
+
+    def elements(self, open_i):
+        """Get the (start, stop) token indices of each comma-separated element in the brackets opened at open_i,
+        or None if one is empty (except for a trailing comma)."""
+        close_i = self.matches[open_i]
+        elems = []
+        start = i = open_i + 1
+        while i < close_i:
+            if self.tokens[i][:2] == ("sep", ","):
+                elems.append((start, i))
+                start = i + 1
+            elif i in self.matches:
+                i = self.matches[i]
+            i += 1
+        if start < close_i:
+            elems.append((start, close_i))
+        if any(start == stop for start, stop in elems):
+            return None
+        return elems
+
+
+class EmptyTupleTypes(TypeCode):
+    """Finds each () in a compiled type annotation that's a type (the one of an empty tuple) rather than a value or the
+    lack of anything in a subscript, as in tuple[()]."""
+
+    def convert(self):
+        """Get the code of the type annotation with a Tuple[()] in place of each () that's a type."""
+        out = []
+        last = 0
+        for i in self.find_in(0, len(self.tokens)):
+            start, stop = self.tokens[i][2], self.tokens[i + 1][3]
+            out += [self.code[last:start], "_coconut.typing.Tuple[()]"]
+            last = stop
+        return "".join(out) + self.code[last:]
+
+    def find_in(self, start, stop):
+        """Get the token index of each () that's a type in the type from start to stop."""
+        found = []
+        if start < stop and self.tokens[start][1] == "*":
+            start += 1
+            # (*() is no types)
+            if all(text in "()" for _, text, _, _ in self.tokens[start:stop]):
+                return found
+        i = start
+        while i < stop:
+            end = type_atom_end(self.tokens, self.matches, i)
+            # (anything but a '|' of types has values in it, as with a tuple of them or a lambda)
+            if end is None or end < stop and self.tokens[end][1] != "|":
+                return []
+            atom_i = i
+            i = self.matches.get(i, i) + 1
+            if self.tokens[atom_i][1] == "(" and i == end:
+                found += [atom_i] if i == atom_i + 2 else self.find_in(atom_i + 1, i - 1)
+            while i < end:
+                if self.tokens[i][1] == "[":
+                    found += self.find_in_subscript(atom_i, i)
+                i = self.matches.get(i, i) + 1
+            i += 1
+        return found
+
+    def find_in_subscript(self, atom_i, open_i):
+        """Get the token index of each () that's a type in the subscript that opens at open_i of the atom at atom_i."""
+        name = self.tokens[open_i - 1][1]
+        # (a () that's all of what's in a subscript is only a type if Coconut's type syntax put it there, as with ()?)
+        if self.tokens[atom_i][1] != "_coconut" or name == "Tuple":
+            # (X[(A, B)] means the same thing as X[A, B])
+            while self.tokens[open_i + 1][1] == "(" and self.matches.get(open_i + 1) == self.matches[open_i] - 1:
+                open_i += 1
+        elems = self.elements(open_i) or []
+        if name in ("Literal", "Annotated"):
+            elems = elems[:int(name == "Annotated")]
+        found = []
+        for start, stop in elems:
+            # (a list of types, as in Callable[[()], int])
+            if self.tokens[start][1] == "[" and self.matches.get(start) == stop - 1:
+                for elem in self.elements(start) or []:
+                    found += self.find_in(*elem)
+            else:
+                found += self.find_in(start, stop)
+        return found
+
+
+class TypeSyntaxConverter(TypeCode):
     """Converts the forms of typing (and collections.abc) that Coconut has its own type annotation syntax for, as in
     'Optional[int]', into that syntax, as in 'int?', in (preprocessed) Coconut code.
 
@@ -4387,10 +4476,8 @@ class TypeSyntaxConverter(object):
     converted_forms = ("Callable", "Optional", "Union", "Tuple", "Sequence", "Iterable")
 
     def __init__(self, code, resolve):
-        self.code = code
+        super(TypeSyntaxConverter, self).__init__(code)
         self.resolve = resolve
-        self.tokens = tokenize_type(code)
-        self.matches = match_type_brackets(self.tokens)
 
     def token_index_at(self, loc):
         """Get the index of the token that starts at loc, or None."""
@@ -4413,25 +4500,6 @@ class TypeSyntaxConverter(object):
         if j >= len(self.tokens) or self.tokens[j][:2] != ("open", "[") or j not in self.matches:
             return None
         return self.resolve(".".join(parts)), j
-
-    def elements(self, open_i):
-        """Get the (start, stop) token indices of each comma-separated element in the brackets opened at open_i,
-        or None if one is empty (except for a trailing comma)."""
-        close_i = self.matches[open_i]
-        elems = []
-        start = i = open_i + 1
-        while i < close_i:
-            if self.tokens[i][:2] == ("sep", ","):
-                elems.append((start, i))
-                start = i + 1
-            elif i in self.matches:
-                i = self.matches[i]
-            i += 1
-        if start < close_i:
-            elems.append((start, close_i))
-        if any(start == stop for start, stop in elems):
-            return None
-        return elems
 
     def is_only(self, start, stop, kind, text=None):
         """Whether the tokens from start to stop are just one token of the given kind (and text)."""
@@ -4539,7 +4607,7 @@ class TypeSyntaxConverter(object):
         params = [self.convert_range(start, stop) for start, stop in param_elems]
         if paramspec is not None:
             params.append("**" + paramspec)
-        elif len(params) == 1 and type_precedence(params[0]) == "atom":
+        elif len(params) == 1 and params[0] != "()" and type_precedence(params[0]) == "atom":
             return params[0] + " -> " + ret
         return "(" + ", ".join(params) + ") -> " + ret
 

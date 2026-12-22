@@ -3216,6 +3216,8 @@ A | B
     => typing.Union[A, B]
 (A; B)
     => typing.Tuple[A, B]
+()
+    => typing.Tuple[()]
 A?
     => typing.Optional[A]
 A[]
@@ -3237,7 +3239,9 @@ async (<args>) -> <ret>
 ```
 where `typing` is the Python 3.5 built-in [`typing` module](https://docs.python.org/3/library/typing.html). For more information on the Callable syntax, see [PEP 677](https://peps.python.org/pep-0677), which Coconut fully supports.
 
-Since Coconut's syntax is the idiomatic way to write these types, [`--strict`](#strict-mode) disallows writing the `typing` forms that these compile to in type annotations and `type` statements (wherever they're imported from, including `typing_extensions` and, for `Callable`, `Sequence`, and `Iterable`, `collections.abc`), and the error says what to write instead, as in `int?` for `Optional[int]` or `(int -> str)?` for `Optional[Callable[[int], str]]`. Variadic tuples like `Tuple[int, ...]`, which have no such syntax, and uses outside of them, as in `cast(Optional[int], x)`, are fine, as is any annotation with a `# NOQA` comment.
+`()` is the type of an empty tuple wherever a type is expected, as in `def f(x: str) -> ()`, `int | ()`, `dict[str, ()]`, or `() -> ()`, a function that takes no arguments and returns an empty tuple (while `(()) -> int` takes an empty tuple as its one argument). The exception is a `()` that's all of what's in a subscript, which means what it does in Python: there's nothing in the subscript, as in `tuple[()]`. Values are also left as they are, as in `Literal[()]` or after the type in `Annotated[int, ()]`.
+
+Since Coconut's syntax is the idiomatic way to write these types, [`--strict`](#strict-mode) disallows writing the `typing` forms that these compile to in type annotations and `type` statements (wherever they're imported from, including `typing_extensions` and, for `Callable`, `Sequence`, and `Iterable`, `collections.abc`), and the error says what to write instead, as in `int?` for `Optional[int]` or `(int -> str)?` for `Optional[Callable[[int], str]]`. Variadic tuples like `Tuple[int, ...]`, which have no such syntax, `Tuple[()]`, for which `()` doesn't always work, as in `list[Tuple[()]]`, and uses outside of them, as in `cast(Optional[int], x)`, are fine, as is any annotation with a `# NOQA` comment.
 
 Additionally, many of Coconut's [operator functions](#operator-functions) will compile into equivalent [`Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) instead when inside a type annotation or `type` statement. See below for the full list and specification.
 

@@ -96,6 +96,7 @@ from coconut.constants import (
     reserved_command_symbols,
 )
 from coconut.compiler.util import (
+    EmptyTupleTypes,
     combine,
     has_assignment_expr,
     has_none_aware_temp_var,
@@ -1105,6 +1106,12 @@ def array_literal_handle(loc, tokens):
 
     # build multidimensional array
     return "_coconut_arr_concat_op(" + str(sep_level) + ", " + ", ".join(array_elems) + ")"
+
+
+def typedef_test_handle(tokens):
+    """Process type annotations, in which () is the type of an empty tuple."""
+    typedef, = tokens
+    return EmptyTupleTypes(typedef).convert() if "(" in typedef else typedef
 
 
 def typedef_op_item_handle(loc, tokens):
@@ -2649,7 +2656,7 @@ class Grammar(object):
             unsafe_typedef_test,
             unsafe_lambda_arrow,
         )
-        typedef_test_ref = _typedef_test
+        typedef_test_ref = attach(_typedef_test, typedef_test_handle)
         # (checked first since a lambda arrow is tried wherever a lambda could start and after the parameters of
         #  every lambda without a keyword, which are just names, and is almost never there)
         lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
