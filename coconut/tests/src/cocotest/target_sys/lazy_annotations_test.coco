@@ -8,6 +8,7 @@ import typing
 import functools
 import enum
 import dataclasses
+from datetime import date, time, timedelta
 
 
 # forward references
@@ -111,6 +112,56 @@ if sys.version_info >= (3, 8):
         key: Later
 
 
+# data types, whose fields can have the same names as their types, and unions
+data Dated(date: date, when: typing.Dict[str, Later], *time: time):
+    seen: typing.ClassVar[int] = 1
+    class U:
+        pass
+    def moved(self, by: timedelta, u: U) -> Dated = self
+data DatedDefault(date: date, later: Later = Later()):
+    def later_date(self) -> date = self.date
+match data MatchDated(str(label), int(n)):
+    def next(self, by: timedelta) -> MatchDated = self
+
+union Lazy:
+    data LazyInt(x: int):
+        def add(self, other: Lazy) -> LazyInt = self
+    match data LazyStr(str(s)):
+        def add(self, other: Lazy) -> LazyStr = self
+    class LazyClass:
+        later: Later
+    union LazyInner:
+        data LazyLater(later: Later)
+        with:
+            def inner(self) -> LazyLater = LazyLater(Later())
+    with:
+        def shared(self, later: Later) -> LazyInt = LazyInt(1)
+
+
+# type parameters
+def generic_func[T](x: T) -> typing.List[T] = [x]
+
+class GenericClass[T]:
+    x: T | None = None
+    def m[V](self, x: T, y: V) -> (T; V) = (x, y)
+
+data GenericData[T](x: T, y: typing.List[T] = []):
+    def get(self) -> T = self.x
+
+def make_data_closures() -> typing.Any:
+    class Local:
+        pass
+    data LocalData(x: Local, y: Later):
+        def get(self, z: Local) -> Local = self.x
+    union LocalUnion:
+        data LocalVariant(x: Local, y: LocalData):
+            def get(self) -> LocalVariant = self
+        with:
+            @staticmethod
+            def shared(x: Local) -> LocalData = LocalData(x, Later())
+    return Local, LocalData, LocalVariant
+
+
 # dataclasses need to see typing.ClassVar
 @dataclasses.dataclass
 class DC:
@@ -167,6 +218,42 @@ def lazy_annotations_test() -> bool:
         assert TypedDictionary.__annotations__ == {"key": Later}, TypedDictionary.__annotations__
 
     assert [field.name for field in dataclasses.fields(DC)] == ["f"], dataclasses.fields(DC)
+
+    assert DatedDefault.__annotations__ == {"date": date, "later": Later}, DatedDefault.__annotations__
+    assert typing.get_type_hints(DatedDefault) == {"date": date, "later": Later}
+    assert MatchDated.__annotations__ == {"label": str, "n": int}, MatchDated.__annotations__
+    assert MatchDated.next.__annotations__ == {"by": timedelta, "return": MatchDated}, MatchDated.next.__annotations__
+    assert DatedDefault.__new__.__annotations__ == {"date": date, "later": Later}, DatedDefault.__new__.__annotations__
+    assert Dated.moved.__annotations__ == {"by": timedelta, "u": Dated.U, "return": Dated}, Dated.moved.__annotations__
+    if sys.version_info < (3, 14):
+        assert Dated.__annotations__ == {"date": date, "when": typing.Dict[str, Later], "time": typing.Tuple[time, ...], "seen": typing.ClassVar[int]}, Dated.__annotations__
+
+    lazy_union = LazyInt.__union__
+    assert LazyInt.__annotations__ == {"x": int} and LazyStr.__annotations__ == {"s": str}
+    assert LazyClass.__annotations__ == LazyLater.__annotations__ == {"later": Later}, (LazyClass.__annotations__, LazyLater.__annotations__)
+    assert LazyInt.add.__annotations__ == {"other": lazy_union, "return": LazyInt}, LazyInt.add.__annotations__
+    assert LazyStr.add.__annotations__ == {"other": lazy_union, "return": LazyStr}, LazyStr.add.__annotations__
+    assert LazyInt.shared.__annotations__ == {"self": lazy_union, "later": Later, "return": LazyInt}, LazyInt.shared.__annotations__
+    assert LazyLater.inner.__annotations__ == {"self": LazyLater.__union__, "return": LazyLater}, LazyLater.inner.__annotations__
+
+    func_T = generic_func.__annotations__["x"]
+    assert type(func_T).__name__ == "TypeVar" and getattr(generic_func.__annotations__["return"], "__args__") == (func_T,), generic_func.__annotations__
+    class_T, = getattr(GenericClass, "__parameters__")
+    assert GenericClass.__annotations__ == {"x": typing.Optional[class_T]}, GenericClass.__annotations__
+    method_annotations = GenericClass.m.__annotations__
+    assert method_annotations["x"] is class_T and type(method_annotations["y"]).__name__ == "TypeVar", method_annotations
+    assert method_annotations["return"] == typing.Tuple[class_T, method_annotations["y"]], method_annotations
+    data_T, = getattr(GenericData, "__parameters__")
+    assert GenericData.__annotations__ == typing.get_type_hints(GenericData) and GenericData.__annotations__["x"] is data_T, GenericData.__annotations__
+    assert getattr(GenericData.__annotations__["y"], "__args__") == (data_T,), GenericData.__annotations__
+    assert GenericData.get.__annotations__ == {"return": data_T}, GenericData.get.__annotations__
+
+    Local, LocalData, LocalVariant = make_data_closures()
+    assert LocalData.__annotations__ == {"x": Local, "y": Later}, LocalData.__annotations__
+    assert LocalData.get.__annotations__ == {"z": Local, "return": Local}, LocalData.get.__annotations__
+    assert LocalVariant.__annotations__ == {"x": Local, "y": LocalData}, LocalVariant.__annotations__
+    assert LocalVariant.get.__annotations__ == {"return": LocalVariant}, LocalVariant.get.__annotations__
+    assert LocalVariant.shared.__annotations__ == {"x": Local, "return": LocalData}, LocalVariant.shared.__annotations__
 
     # string annotations stay strings, like in Python 3.14
     def str_annotations(a: "Later", b: 1 + 1) -> None:  # type: ignore

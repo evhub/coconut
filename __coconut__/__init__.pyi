@@ -1523,6 +1523,7 @@ def _coconut_lazy_annotate_namespace(
     globals: _t.Dict[_t.Text, _t.Any],
     closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
     string_annotations: bool = False,
+    data_fields: _t.Tuple[_t.Text, ...] = (),
 ) -> None: ...
 
 

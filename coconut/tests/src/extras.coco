@@ -3878,7 +3878,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     expr_union_type = "'_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Expr]]'"
     op_union_type = "'_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Op]]'  # pyright: ignore[reportIncompatibleVariableOverride]"
     assert 'class _coconut_union_Expr(_coconut.union_base, Base):\n    """An expression."""\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: ' + expr_variants_type + '\n        __union__: ' + expr_union_type + '\n    else:\n        _coconut_union_variants = (\'Num\', \'Add\', \'Neg\', \'Hole\')\n\n    def f(self: Expr):' in nested_out, nested_out
-    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: " + op_variants_type + "\n        __union__: " + op_union_type + "\n    else:\n        _coconut_union_variants = ('Add', 'Neg')\n_coconut_union_Op.__name__ = _coconut_union_Op.__qualname__ = _coconut_py_str('Op')\nclass Add(_coconut_union_Op, " in nested_out, nested_out
+    assert "class _coconut_union_Op(_coconut_union_Expr, Base):\n    __slots__ = ()\n    if TYPE_CHECKING:\n        __union_variants__: " + op_variants_type + "\n        __union__: " + op_union_type + "\n    else:\n        _coconut_union_variants = ('Add', 'Neg')\n_coconut.class_named(_coconut_py_str('Op'))(_coconut_union_Op)\nclass Add(_coconut_union_Op, " in nested_out, nested_out
     assert "class Neg(_coconut_union_Op, Mixin, _coconut.union_variant, Base):\n    pass\n" in nested_out and "class Hole(_coconut_union_Expr, _coconut.union_variant, Base): pass\n" in nested_out, nested_out
     assert "if TYPE_CHECKING:\n    Op = Add | Neg\nelse:\n    _coconut_union_Op.__union_variants__ = (Add, Neg)\n    _coconut_union_Op.__union__ = _coconut_union_Op\n    Op = _coconut_union_Op\n" in nested_out, nested_out
     assert nested_out.endswith("if TYPE_CHECKING:\n    Expr = Num | Add | Neg | Hole\nelse:\n    _coconut_union_Expr.__union_variants__ = (Num, Add, Neg, Hole)\n    _coconut_union_Expr.__union__ = _coconut_union_Expr\n    Expr = _coconut_union_Expr"), nested_out
@@ -3911,11 +3911,11 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     #  (while decorators on a variant apply to that variant)
     undecorated_union = parse("union Shape:\n    data Circle(r)\n    data Square(s)\n", "lenient")
     shape_variants_def = "    if TYPE_CHECKING:\n        __union_variants__: '_coconut.typing.ClassVar[_coconut.typing.Tuple[_coconut.typing.Union[_coconut.typing.Type[Circle], _coconut.typing.Type[Square]], ...]]'\n        __union__: '_coconut.typing.ClassVar[_coconut.typing.Type[_coconut_union_Shape]]'\n    else:\n        _coconut_union_variants = ('Circle', 'Square')\n"
-    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "_coconut_union_Shape.__name__ = _coconut_union_Shape.__qualname__ = _coconut_py_str('Shape')\n" in undecorated_union, undecorated_union
-    assert "union_named" not in undecorated_union
+    assert "class _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "_coconut.class_named(_coconut_py_str('Shape'))(_coconut_union_Shape)\n" in undecorated_union, undecorated_union
+    assert "@_coconut.class_named" not in undecorated_union
     decorated_union = parse("@ident\n@ident(ident)\nunion Shape:\n    @ident\n    data Circle(r)\n    data Square(s)\n", "lenient")
-    assert "@ident\n@ident(ident)\n@_coconut.union_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "@ident\nclass Circle(" in decorated_union, decorated_union
-    assert "_coconut_union_Shape.__name__" not in decorated_union
+    assert "@ident\n@ident(ident)\n@_coconut.class_named(_coconut_py_str('Shape'))\nclass _coconut_union_Shape(_coconut.union_base):\n    __slots__ = ()\n" + shape_variants_def + "@ident\nclass Circle(" in decorated_union, decorated_union
+    assert "(_coconut_union_Shape)" not in decorated_union
     assert "\nclass Square(" in decorated_union and "@ident\nclass Square(" not in decorated_union
     assert decorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    _coconut_union_Shape.__union_variants__ = (Circle, Square)\n    _coconut_union_Shape.__union__ = _coconut_union_Shape\n    Shape = _coconut_union_Shape"), decorated_union
     assert undecorated_union.endswith("if TYPE_CHECKING:\n    Shape = Circle | Square\nelse:\n    _coconut_union_Shape.__union_variants__ = (Circle, Square)\n    _coconut_union_Shape.__union__ = _coconut_union_Shape\n    Shape = _coconut_union_Shape"), undecorated_union
@@ -3947,7 +3947,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     setup(line_numbers=False, target="3.8")
     # (decorators that aren't just a name or a call are assigned to a variable first below 3.9)
     complex_decorated_union = parse("@(ident if True else None)\nunion Opt[T]:\n    data Some(x: T)\n    data Nada()\n", "lenient")
-    assert "_coconut_decorator_0 = (ident if True else None)\n@_coconut_decorator_0\n@_coconut.union_named(_coconut_py_str('Opt'))\nclass _coconut_union_Opt(_coconut.union_base, _coconut.typing.Generic[" in complex_decorated_union, complex_decorated_union
+    assert "_coconut_decorator_0 = (ident if True else None)\n@_coconut_decorator_0\n@_coconut.class_named(_coconut_py_str('Opt'))\nclass _coconut_union_Opt(_coconut.union_base, _coconut.typing.Generic[" in complex_decorated_union, complex_decorated_union
     # (and errors in a decorated union point at the union, not its decorators)
     assert_raises(-> parse("@deco\nunion Empty:\n    with:\n        def f(self) = 1\n"), CoconutSyntaxError, err_has="a union must have at least one variant (a 'data', 'class', or 'union' statement in it) (line 2)")
     assert_raises(-> parse("@deco\n@deco\nunion Shape:\n    case Circle(r)\n    case Square(side)\n"), CoconutSyntaxError, err_has="not 'case <name>(<fields>)' (line 4)")
@@ -4149,8 +4149,9 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
             raise _coconut.NotImplementedError()
 else:
     class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):
-        x: 'A'
-        y: 'B'
+        x: A
+        y: B
+    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)
 class Pair[A, B](_coconut_data_fields_Pair[A, B]):
 """ in py312_generic_data, py312_generic_data
     assert "\n        def count(self) -> 'int':  # type: ignore\n" in parse(odd_data_src, "lenient")
@@ -4160,8 +4161,8 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     mypy_py38_generic_data = parse(generic_data_src, "lenient")
     assert """if TYPE_CHECKING:
     class _coconut_data_fields_Pair(_coconut.typing.NamedTuple, _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
-        x: '_coconut_typevar_A_0'
-        y: '_coconut_typevar_B_0'
+        x: _coconut_typevar_A_0
+        y: _coconut_typevar_B_0
 else:
     class _coconut_data_fields_Pair(_coconut.typing.NamedTuple("Pair", [("x", '_coconut_typevar_A_0'), ("y", '_coconut_typevar_B_0')]), _coconut.typing.Generic[_coconut_typevar_A_0, _coconut_typevar_B_0]):
         __slots__ = ()
@@ -4169,10 +4170,10 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
 """ in mypy_py38_generic_data, mypy_py38_generic_data
     assert not re.search(r"_coconut\.data_fields\b", mypy_py38_generic_data), mypy_py38_generic_data
     # (where a field that replaces one of tuple's methods is no more an error either)
-    assert "        cls: '_coconut_typevar_T_0'\n        count: 'int'  # type: ignore\n        index: '_coconut.typing.Any'  # type: ignore\n" in parse(odd_data_src, "lenient")
+    assert "        cls: _coconut_typevar_T_0\n        count: int  # type: ignore\n        index: _coconut.typing.Any  # type: ignore\n" in parse(odd_data_src, "lenient")
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
     mypy_py312_generic_data = parse(generic_data_src, "lenient")
-    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: 'A'\n    y: 'B'\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
+    assert "class _coconut_data_fields_Pair[A, B](_coconut.typing.NamedTuple):\n    x: A\n    y: B\nif not TYPE_CHECKING:\n    _coconut.class_named(_coconut_py_str('Pair'))(_coconut_data_fields_Pair)\nclass Pair[A, B](_coconut_data_fields_Pair[A, B]):\n" in mypy_py312_generic_data, mypy_py312_generic_data
     assert not re.search(r"_coconut\.data_fields\b", mypy_py312_generic_data) and "TYPE_CHECKING:\n    class" not in mypy_py312_generic_data
     setup(line_numbers=False, target="3.8")
     # type-checker-only exhaustiveness checks (see test_exhaustiveness in main_test.py for the type checking itself)
@@ -4641,10 +4642,10 @@ else:
         "        def __new__(cls, v: 'X'):  #2 (line in Coconut source)",
         "        def v(self) -> 'X':  #2 (line in Coconut source)",
         "    class _coconut_data_fields_L[X](_coconut.typing.NamedTuple):  #2 (line in Coconut source)",
-        "        v: 'X'  #2 (line in Coconut source)",
+        "        v: X  #2 (line in Coconut source)",
         "class L[X](_coconut_union_T[X], _coconut_data_fields_L[X], _coconut.union_variant):  #2 (line in Coconut source)",
         "        def l(self) -> 'T[X]':  #3 (line in Coconut source)",
-        "        l: 'T[X]'  #3 (line in Coconut source)",
+        "        l: T[X]  #3 (line in Coconut source)",
         "class N[X](_coconut_union_T[X], _coconut_data_fields_N[X], _coconut.union_variant):  #3 (line in Coconut source)",
         "z = 1  #5 (line in Coconut source)",
     ):
@@ -4657,7 +4658,7 @@ else:
         '_coconut_typevar_X_0 = _coconut.typing.TypeVar("_coconut_typevar_X_0", infer_variance=True)  #5 (line in Coconut source)',
         "_coconut_decorator_0 = (ident)  #4 (line in Coconut source)",
         "@ident  #1 (line in Coconut source)",
-        "@_coconut.union_named(_coconut_py_str('T'))  #5 (line in Coconut source)",
+        "@_coconut.class_named(_coconut_py_str('T'))  #5 (line in Coconut source)",
         "class _coconut_union_T(_coconut.union_base, _coconut.typing.Generic[_coconut_typevar_X_0]):  #5 (line in Coconut source)",
         "    __slots__ = ()  #5 (line in Coconut source)",
         "    y = 1  #10 (line in Coconut source)",
