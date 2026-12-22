@@ -2025,6 +2025,11 @@ def data_protocols_test() -> bool:
     # a namedtuple's defaults
     assert SeenPoint._field_defaults == {"y": 0, "label": None}
     assert SeenUntyped._field_defaults == {"b": 1} and SeenCircle._field_defaults == {"r": 1.0}
+    # a class's annotations
+    assert SeenPoint.__annotations__ == {"x": int, "y": int, "label": typing.Any}, SeenPoint.__annotations__
+    assert SeenPath.__annotations__ == {"name": str, "points": typing.Tuple[SeenPoint, ...]}, SeenPath.__annotations__
+    assert SeenCircle.__annotations__ == {"r": float} and SeenHolder.InnerInt.__annotations__ == {"x": int}
+    assert "__annotations__" not in vars(SeenUntyped)
     # copy.replace (which only exists on 3.13+) goes through the data type's own _replace
     def copy_replace(obj, **changes) = getattr(obj, "__replace__")(**changes)
     assert copy_replace(SeenPoint(1), y=2) == SeenPoint(1, 2) and copy_replace(SeenUntyped(1), b=2) == SeenUntyped(1, 2)
