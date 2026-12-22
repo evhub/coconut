@@ -198,7 +198,8 @@ def get_match_names(match):
         cls_name, class_matches = match
         if cls_name in self_match_types and len(class_matches) == 1 and len(class_matches[0]) == 1:
             names += get_match_names(class_matches[0][0])
-    return names
+    # (without duplicates, since a pattern that binds a name more than once, as in 'int() as x and x', can still only be passed by it once)
+    return sorted(set(names), key=names.index)
 
 
 def get_all_match_names(match):
@@ -1492,7 +1493,7 @@ if {assign_to} is _coconut_sentinel:
             return match_to_args_len_var
 
         # the names that each argument can be passed by (only the first of any arguments with the same name can be passed by it,
-        #  or, since it can't be passed any other way, a keyword-only one)
+        #  or, since it can't be passed any other way, the first keyword-only one)
         all_names = []
         for i, arg in enumerate(pos_only_match_args + match_args):
             names = [] if i < len(pos_only_match_args) else get_match_names(arg[0] if isinstance(arg, tuple) else arg)
@@ -1593,11 +1594,13 @@ if {assign_to} is _coconut_sentinel:
         """Matches against kwargs."""
         used_names = set()
         for match, default in match_args:
-            names = get_match_names(match)
-            if not names:
+            match_names = get_match_names(match)
+            if not match_names:
                 raise CoconutDeferredSyntaxError("keyword-only pattern-matching function arguments must be named", self.loc)
-            if used_names.issuperset(names):
-                raise CoconutDeferredSyntaxError("duplicate keyword-only pattern-matching function argument '" + names[0] + "'", self.loc)
+            # (as in match_in_args_kwargs, only the first of any arguments with the same name can be passed by it)
+            names = [name for name in match_names if name not in used_names]
+            if not names:
+                raise CoconutDeferredSyntaxError("duplicate keyword-only pattern-matching function argument '" + match_names[0] + "'", self.loc)
             used_names.update(names)
             self.kwargs_may_change = True
             tempvar = self.get_temp_var()
