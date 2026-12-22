@@ -490,6 +490,7 @@ def primary_test_1() -> bool:
     assert NoneAwareClass.val == "d"
     assert list((| maybe_ints.get("k")?.real, 2 |)) == [5, 2]
     assert list(("ab".upper()?.lower() ?? "") :: "c") == ["a", "b", "c"]
+    assert (| f"{ident(None) ?? 1}", f"{ident(2) ?? 3}" |) :: f"{maybe_ints.get('z') ?? 4}" |> list == ["1", "2", "4"]
     assert [x for x in "ab".upper()?.lower() ?? ""] == ["a", "b"]
     assert [*("ab".upper()?.lower() ?? "") for _ in range(2)] == ["a", "b", "a", "b"]
     assert (not (None ?? True)) is False

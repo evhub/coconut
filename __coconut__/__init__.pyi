@@ -2793,11 +2793,24 @@ if not MYPY:
 
 _Tdata = _t.TypeVar("_Tdata", bound=_coconut_SupportsData)
 
+_coconut_section = _t.Union[_coconut_operator_section[_t.Any, _t.Any], _coconut_left_section[_t.Any, _t.Any]]
+
+
 # the overloads for Coconut's own types come first so that lambdas get the right argument types
 #  (these use nominal types rather than Protocols since objects with a __getattr__, like
 #  xarray objects, would otherwise match any Protocol)
+# (nothing matches this one, but type checkers take what fmap$(func) returns, for whatever they don't know to depend on what it's
+#  called with, to be what the first overload returns, whatever that takes; for MyPy, that's everything)
+@_t.overload
+def fmap(func: _t.NoReturn, obj: _t.NoReturn) -> _t.Any: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: multiset[_T]) -> multiset[_U]: ...
+# (Pyright solves the type parameters of what func takes when it's partially applied, as in fmap$(.+1), before it knows what obj
+#  is, so for the operator sections, which are overloaded, it gets something that then doesn't match obj; these are for that,
+#  and only match when the overloads before them for the same obj don't)
+if not MYPY:
+    @_t.overload
+    def fmap(func: _coconut_section, obj: multiset[_t.Any]) -> multiset[_t.Any]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: starmap[_T]) -> starmap[_U]: ...  # type: ignore[overload-overlap]
 @_t.overload
@@ -2865,6 +2878,17 @@ def fmap(func: _t.Callable[[_T], _U], obj: _t.FrozenSet[_T]) -> _t.FrozenSet[_U]
 def fmap(func: _t.Callable[[_T], _U], obj: _t.MutableSequence[_T]) -> _t.MutableSequence[_U]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_t.Tuple[_K, _V]], _U], obj: _t.ItemsView[_K, _V]) -> map[_U]: ...
+if not MYPY:
+    @_t.overload
+    def fmap(func: _coconut_section, obj: _t.List[_t.Any]) -> _t.List[_t.Any]: ...
+    @_t.overload
+    def fmap(func: _coconut_section, obj: _t.Tuple[_t.Any, ...]) -> _t.Tuple[_t.Any, ...]: ...
+    @_t.overload
+    def fmap(func: _coconut_section, obj: _t.Set[_t.Any]) -> _t.Set[_t.Any]: ...
+    @_t.overload
+    def fmap(func: _coconut_section, obj: _t.FrozenSet[_t.Any]) -> _t.FrozenSet[_t.Any]: ...
+    @_t.overload
+    def fmap(func: _coconut_section, obj: _t.Union[_t.Iterator[_t.Any], _t.KeysView[_t.Any], _t.ValuesView[_t.Any], range]) -> map[_t.Any]: ...
 @_t.overload
 def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterable[_T], *, fallback_to_init: bool = False) -> _t.Iterable[_U]:
     """fmap(func, obj) creates a copy of obj with func applied to its contents.

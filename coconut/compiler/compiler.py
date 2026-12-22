@@ -205,7 +205,8 @@ from coconut.compiler.matching import (
 )
 from coconut.compiler.grammar import (
     Grammar,
-    lazy_list_handle,
+    make_lazy_list,
+    make_lazy_comp,
     disallow_yield_and_await,
     get_infix_items,
     op_funcdef_handle,
@@ -236,6 +237,7 @@ from coconut.compiler.grammar import (
     plain_name_regex,
 )
 from coconut.compiler.parse_errors import (
+    char_message,
     diagnose_parse_error,
     lambda_blocks,
     unclosed_bracket,
@@ -391,6 +393,8 @@ from coconut.compiler.util import (
     _value_exc_loc_or_ret,
 )
 from coconut.compiler.scoping import (
+    Renamer,
+    Scope,
     WhereRenamer,
     CaseRenamer,
     ClassBodyRenamer,
@@ -1006,8 +1010,8 @@ class Compiler(Grammar, CompilerSettings):
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
         self.lambda_setnames = defaultdict(set)
-        # the names of the builders made by handle_expr_scope_closure (see code_added_before_in_lambda)
-        self.lambda_builder_names = set()
+        # {the name of each builder made by handle_expr_scope_closure: the name of the function that it builds}
+        self.lambda_builder_names = {}
         # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
         #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
         #  and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
@@ -1494,6 +1498,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.normal_pipe_expr <<= attach(cls.normal_pipe_expr_tokens, cls.method("pipe_expr_handle"))
         cls.comp_pipe_item <<= attach(cls.comp_pipe_item_ref, cls.method("comp_pipe_item_handle"))
         cls.compose_expr <<= attach(cls.compose_expr_ref, cls.method("compose_handle"), ignore_one_token=True)
+        cls.chain_expr <<= attach(cls.chain_expr_ref, cls.method("chain_handle"), ignore_one_token=True)
         cls.none_coalesce_expr <<= attach(cls.none_coalesce_expr_ref, cls.method("none_coalesce_handle"))
         # (these just join their tokens, after checking them for unparenthesized ?? operands)
         cls.comparison <<= attach(cls.comparison_ref, cls.method("comparison_handle"), ignore_no_tokens=True, ignore_one_token=True)
@@ -1551,6 +1556,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.factor <<= attach(cls.factor_ref, cls.method("unary_and_power_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.power <<= attach(cls.power_ref, cls.method("unary_and_power_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.set_literal <<= attach(cls.set_literal_ref, cls.method("set_literal_handle"))
+        cls.lazy_list <<= attach(cls.lazy_list_ref, cls.method("lazy_list_handle"))
+        cls.lazy_comp <<= attach(cls.lazy_comp_ref, cls.method("lazy_comp_handle"))
         cls.set_letter_literal <<= attach(cls.set_letter_literal_ref, cls.method("set_letter_literal_handle"))
         cls.dict_letter_literal <<= attach(cls.dict_letter_literal_ref, cls.method("dict_letter_literal_handle"))
         cls.import_stmt <<= attach(cls.import_stmt_ref, cls.method("import_handle"))
@@ -1668,9 +1675,9 @@ class Compiler(Grammar, CompilerSettings):
                 high = mid
         return ln + low
 
-    def reformat_post_deferred_code_proc(self, snip):
+    def reformat_post_deferred_code_proc(self, snip, **kwargs):
         """Do post-processing that comes after deferred_code_proc."""
-        return self.apply_procs(self.reformatprocs[1:], snip, reformatting=True, log=False)
+        return self.apply_procs(self.reformatprocs[1:], snip, reformatting=True, log=False, **kwargs)
 
     def unmangle_custom_ops(self, code):
         """Replace the names of declared custom operators in code (to show it) with the operators themselves, as in
@@ -1701,8 +1708,14 @@ class Compiler(Grammar, CompilerSettings):
             ref = self.get_ref("passthrough", index)
         except CoconutInternalException:
             return marker.group()
+        return self.show_passthrough(ref, is_line=wrap_char == "\\\\")
+
+    def show_passthrough(self, ref, is_line):
+        """Show the code passthrough with the given reference data as it was written."""
         text = ref[0] if isinstance(ref, tuple) else ref
-        return wrap_char + (" " + text if wrap_char == "\\\\" else "(" + text + ")")
+        if is_line:
+            return "\\\\" + (ref[2] if isinstance(ref, tuple) else "") + text
+        return "\\(" + text + ")"
 
     def compiled_as_written(self, code):
         """Get the given piece of compiled code to show it in a message, or '...' if it isn't what was written."""
@@ -1713,7 +1726,7 @@ class Compiler(Grammar, CompilerSettings):
         """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
         than compiled."""
         if for_display:
-            return self.unmangle_custom_ops(self.reformat(snip, ignore_errors, **kwargs))
+            return self.unmangle_custom_ops(self.reformat(snip, ignore_errors, show_passthroughs=True, **kwargs))
         with noop_ctx() if ignore_errors else self.complain_on_err():
             try:
                 return self.apply_procs(
@@ -1730,7 +1743,7 @@ class Compiler(Grammar, CompilerSettings):
                 # (source code being shown, as in an error message, can have what look like the markers for deferred
                 #  code in it, as in a line that starts with 'def:', so show it without processing those)
                 logger.log_exc()
-                return self.reformat_post_deferred_code_proc(snip)
+                return self.reformat_post_deferred_code_proc(snip, **kwargs)
         return snip
 
     # the start of a reference to a string, comment, or passthrough that's cut off right before its end
@@ -1931,7 +1944,7 @@ class Compiler(Grammar, CompilerSettings):
         """Remove strings/comments from the given input if possible."""
         try:
             with (self.inner_environment() if inner_environment else noop_ctx()):
-                return self.str_proc(inputstring, **kwargs)
+                return self.str_proc(inputstring, check_markers=False, **kwargs)
         except CoconutSyntaxError:
             logger.log_exc()
         return None
@@ -2070,9 +2083,9 @@ class Compiler(Grammar, CompilerSettings):
     hidden_code_regex = lazy_compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|\\\\?)([0-9]+)" + re.escape(unwrapper))
     format_arg_regex = lazy_compile_regex(r"\b" + format_var + r"_[0-9]+=\($")
 
-    def unhide_code(self, code):
+    def unhide_code(self, code, only_f_strs=False):
         """Put back the code that the given compiled code only refers to, which the compiler doesn't look into: where
-        statements, code that is passed through to Python, and the expressions of f-strings.
+        statements, code that is passed through to Python, and the expressions of f-strings (just those if only_f_strs).
         Returns (the code, [(start, end, kind of code) for each piece that was put back, the ones inside of others last])."""
         if unwrapper not in code:
             return code, []
@@ -2096,11 +2109,13 @@ class Compiler(Grammar, CompilerSettings):
                 text = "{" + "}{".join(exprs) + "}"
             elif reftype == "passthrough":
                 kind = "f-string" if self.format_arg_regex.search(code[:marker.start()]) else "passthrough"
+                if only_f_strs and kind != "f-string":
+                    continue
                 kept = ""
                 text = ref[0] if isinstance(ref, tuple) else ref
             else:
                 continue
-            text, hidden_in_text = self.unhide_code(text)
+            text, hidden_in_text = self.unhide_code(text, only_f_strs)
             before = code[last_end:marker.start()] + kept
             out.append(before)
             out_len += len(before)
@@ -2112,6 +2127,13 @@ class Compiler(Grammar, CompilerSettings):
             last_end = marker.end()
         out.append(code[last_end:])
         return "".join(out), hidden
+
+    def with_f_str_exprs(self, code):
+        """Put back the expressions of any f-strings in the given compiled code, so that it can be checked for what only means
+        the same thing in some places (such as yield, await, and :=, which are part of the function that they're in)."""
+        if not self.f_str_exprs and not self.passthrough_exprs:
+            return code
+        return self.unhide_code(code, only_f_strs=True)[0]
 
     def wrap_str_of(self, text, expect_bytes=False):
         """Wrap a string of a string."""
@@ -2128,9 +2150,11 @@ class Compiler(Grammar, CompilerSettings):
 
         If given, source_indent is the indentation of the line the passthrough
         started on, which its later lines are reindented relative to."""
-        if not multiline:
-            text = text.lstrip()
-        if source_indent is not None and "\n" in text:
+        if not multiline and text[:1].isspace():
+            stripped_text = text.lstrip()
+            # (the whitespace is only there to show the passthrough as it was written; see base_passthrough_repl)
+            text = (stripped_text, None, text[:-len(stripped_text)] if stripped_text else text)
+        elif source_indent is not None and "\n" in text:
             text = (text, source_indent)
         if early:
             # early passthroughs can be nested, so un-nest them
@@ -2359,8 +2383,10 @@ class Compiler(Grammar, CompilerSettings):
         #  the last character of the code they're about
         is_parse_err = include_causes
 
-        # move loc back to end of most recent actual text
-        loc = move_loc_to_non_whitespace(original, loc)
+        # move loc back to end of most recent actual text (unless the error is about what looks like an indentation marker
+        #  in the source itself; see marker_chars_proc)
+        if reformat or original[loc:loc + 1] not in (openindent, closeindent):
+            loc = move_loc_to_non_whitespace(original, loc)
         logger.log_loc("loc", original, loc)
 
         # whether ln is the line of the logical line that loc is in, which, if it's in brackets that span lines,
@@ -3590,8 +3616,24 @@ class Compiler(Grammar, CompilerSettings):
         else:
             raise CoconutInternalException("invalid str_proc hold type", hold["type"])
 
-    def str_proc(self, inputstring, **kwargs):
+    # (which mean something else once the source has been processed; the rest of reserved_compiler_symbols are Coconut syntax)
+    marker_char_regex = lazy_compile_regex("[" + "".join(sym for sym in reserved_compiler_symbols if len(sym) == 1 and ord(sym) >= 128) + "]")
+
+    def marker_chars_proc(self, code, original, loc):
+        """Process code from the source (without strings or comments), starting at loc, that might have characters in it that the
+        compiler uses as its own markers. They're only valid in xonsh commands, where letters that aren't used in the source
+        stand in for them until name_chars_repl."""
+        if self.parsing_xonsh:
+            return self.marker_char_regex.sub(lambda match: self.get_name_char_sub(match.group()), code)
+        match = self.marker_char_regex.search(code)
+        if match is not None:
+            raise self.make_err(CoconutParseError, char_message(match.group()), original, loc + match.start(), reformat=False)
+        return code
+
+    def str_proc(self, inputstring, check_markers=True, **kwargs):
         """Process strings and comments."""
+        # (these are rare, so find out whether there are any at once)
+        has_markers = check_markers and self.marker_char_regex.search(inputstring) is not None
         out = []
         found = None  # store of characters that might be the start of a string
         hold = None  # dictionary of information on the string/comment we're currently in
@@ -3809,6 +3851,8 @@ class Compiler(Grammar, CompilerSettings):
                     # (going one character at a time takes a long time, so skip to where a string or comment might start)
                     code_end = self.code_before_str_regex.match(inputstring, i + 1).end()
                     c = inputstring[i:code_end]
+                    if has_markers:
+                        c = self.marker_chars_proc(c, inputstring, i)
                     i = code_end - 1
                 out.append(c)
             i += 1
@@ -4432,23 +4476,30 @@ class Compiler(Grammar, CompilerSettings):
             out.append(part + " ".join(comments_on[i]) + self.ln_comment(src_lns[line_ind]))
         return out
 
-    def base_passthrough_repl(self, inputstring, wrap_char, ignore_errors=False, **kwargs):
-        """Add back passthroughs."""
+    def base_passthrough_repl(self, inputstring, wrap_char, ignore_errors=False, show_passthroughs=False, **kwargs):
+        """Add back passthroughs, as they were written if show_passthroughs."""
         # this gets called a lot but passthroughs are rare, so short-circuit if we know there are none
         if wrap_char not in inputstring:
             return inputstring
 
         out = []
         index = None
+        is_line = False  # whether it's a passthrough of the rest of the line (which starts with two wrap_chars in the source)
         for c in append_it(inputstring, None):
             try:
 
                 if index is not None:
                     if c is not None and c in nums:
                         index += c
+                    elif c == wrap_char and not index:
+                        is_line = True
                     elif c == unwrapper and index:
                         ref = self.get_ref("passthrough", index)
-                        if isinstance(ref, tuple):
+                        if show_passthroughs and wrap_char == "\\":
+                            ref = self.show_passthrough(ref, is_line)
+                        elif isinstance(ref, tuple) and ref[1] is None:
+                            ref, _, _ = ref
+                        elif isinstance(ref, tuple):
                             # reindent the passthrough's later lines to match the
                             #  indentation of the compiled line it's now on
                             text, source_indent = ref
@@ -4463,7 +4514,7 @@ class Compiler(Grammar, CompilerSettings):
                             )
                         out.append(ref)
                         index = None
-                    elif c != wrap_char or index:
+                    else:
                         out += [wrap_char, index]
                         if c is not None:
                             out.append(c)
@@ -4471,6 +4522,7 @@ class Compiler(Grammar, CompilerSettings):
                 elif c is not None:
                     if c == wrap_char:
                         index = ""
+                        is_line = False
                     else:
                         out.append(c)
 
@@ -4674,12 +4726,14 @@ else:
                 func_until_level = level
 
             # search for yields if not in an inner function or lambda
-            if func_until_level is None and (
-                any(not in_lambda(line, match.start(), body_only=True) for match in self.yield_regex.finditer(line))
-                # yield from in async generators on 3.5
-                or self.async_generator_yield_from_regex.search(line)
-            ):
-                return True
+            if func_until_level is None:
+                shown_line = self.with_f_str_exprs(line)
+                if (
+                    any(not in_lambda(shown_line, match.start(), body_only=True) for match in self.yield_regex.finditer(shown_line))
+                    # yield from in async generators on 3.5
+                    or self.async_generator_yield_from_regex.search(shown_line)
+                ):
+                    return True
 
             level += ind_change(dedent)
 
@@ -4920,8 +4974,8 @@ else:
 
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
-            if attempt_tre and stores_scope(base, partial(self.is_known_builtin, name_targets)):
-                tre_stopped_by = ("lambda" if stored_lambda_regex.search(base) else "generator expression", line_ln)
+            if attempt_tre and stores_scope(self.with_f_str_exprs(base), partial(self.is_known_builtin, name_targets)):
+                tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", line_ln)
                 attempt_tre = False
 
             # attempt tco/tre/async universalization
@@ -4963,7 +5017,7 @@ else:
                     if self.yield_regex.match(base):
                         to_yield = assert_remove_prefix(base, "yield").strip()
                         line = indent + "await _coconut.async_generator.yield_(" + to_yield + ")" + comment + dedent
-                    elif self.yield_regex.search(base):
+                    elif self.yield_regex.search(self.with_f_str_exprs(base)):
                         raise self.make_err(
                             CoconutTargetError,
                             "found Python 3.6 async generator yield in non-statement position (Coconut only backports async generator yields to 3.5 if they are at the start of the line)",
@@ -7711,6 +7765,7 @@ if TYPE_CHECKING:
         """Determine whether the given compiled expression means the same thing inside a lambda here as outside of one."""
         if self.is_literal_methodcaller_args(expr):
             return True
+        expr = self.with_f_str_exprs(expr)
         return (
             # in a class body, a lambda can't see the class's names
             not self.assignment_exprs_bind_in_class_body()
@@ -8085,7 +8140,7 @@ while True:
             # this is necessary to prevent a segfault caused by self-reference
             return (
                 ichain_var + " = " + name + "\n"
-                + name + " = _coconut_flatten(" + lazy_list_handle(loc, [ichain_var, "(" + item + ")"]) + ")"
+                + name + " = _coconut_flatten(" + self.lazy_list_handle(loc, [ichain_var, "(" + item + ")"]) + ")"
             )
         else:
             return name + " " + op + " " + item
@@ -8154,10 +8209,11 @@ if TYPE_CHECKING:
         lambda_body = make_code(none_coalesce_var, none_coalesce_var)
         # := changes meaning inside lambdas, and await and yield can't be in them
         #  (naive string analysis is safe here since strings have been replaced with markers)
-        if has_assignment_expr(lambda_body):
+        shown_body = self.with_f_str_exprs(lambda_body)
+        if has_assignment_expr(shown_body):
             disallowed = "assignment expressions"
         else:
-            await_yield_match = self.await_yield_regex.search(lambda_body)
+            await_yield_match = self.await_yield_regex.search(shown_body)
             disallowed = None if await_yield_match is None else "'" + await_yield_match.group(0) + "'"
         if disallowed is not None:
             raise CoconutDeferredSyntaxError(
@@ -10843,7 +10899,55 @@ else:
                     path_parts = imp[0].split(".")
                     for i in range(1, len(path_parts) + 1):
                         module_paths.add(".".join(path_parts[:i]))
-        return self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy) if imports else "pass"
+        if not imports:
+            return "pass"
+        import_code = self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
+        submodules_code = self.where_submodules_code(loc, imports) if imp_from is None else None
+        if submodules_code is not None:
+            import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))
+        return import_code
+
+    def where_submodules_code(self, loc, imports):
+        """Get what to add after the given imports if they're in the block of a where statement and import any submodules, for
+        type checkers to know that the modules those are in have them, or None if there's nothing to add.
+
+        There, 'import a.b' compiles to 'import a.b as x, a as y' (see scoping.Renamer), after which Pyright doesn't know that
+        y has a b. It does if y is instead the a that an 'import a.b' in a class binds."""
+        where_context = self.current_parsing_context("where")
+        if (
+            where_context is None
+            or where_context["assigns"] is None
+            or where_context["scope"] is not self.current_parsing_context("scope")
+        ):
+            return None
+        # (what the name of a module refers to has all the submodules that the block has imported so far)
+        submodules_by_loc = where_context["submodules"]
+        submodules_by_loc[loc] = [imp[0] for imp in imports if len(imp) == 1 and "." in imp[0]]
+        top_names = dictset(imp[0].split(".", 1)[0] for imp in imports if len(imp) == 1)
+        submodules = dictset(
+            submodule for submodule_loc in sorted(submodules_by_loc) if submodule_loc <= loc
+            for submodule in submodules_by_loc[submodule_loc] if submodule.split(".", 1)[0] in top_names
+        )
+        if not submodules:
+            return None
+        class_name = self.get_temp_var("submodules", loc)
+        # (whatever's wrong with importing them is already reported for the import itself)
+        ignore = " " + self.wrap_comment(" pyright: ignore")
+        return handle_indentation(
+            """
+if TYPE_CHECKING:
+    class {class_name}:
+        {imports}
+    {assigns}
+            """,
+        ).format(
+            class_name=class_name,
+            imports="\n".join(self.make_import_stmt(None, submodule, None, raw=True) + ignore for submodule in submodules),
+            assigns="\n".join(
+                top_name + " = " + class_name + "." + top_name for top_name in top_names
+                if any(submodule.startswith(top_name + ".") for submodule in submodules)
+            ),
+        )
 
     def complex_raise_stmt_handle(self, loc, tokens):
         """Process Python 3 raise from statement."""
@@ -10866,7 +10970,7 @@ raise {raise_from_var}
     def check_nested_async_comp(self, original, loc, elem, comp):
         """Check for asynchronous comprehensions nested inside non-asynchronous comprehensions (Python 3.11).
         Returns an error to return if there is one, otherwise None."""
-        if self.target_info < (3, 11) and has_nested_async_comp(elem, comp):
+        if self.target_info < (3, 11) and has_nested_async_comp(self.with_f_str_exprs(elem), self.with_f_str_exprs(comp)):
             return self.raise_or_wrap_error(
                 CoconutTargetError,
                 "found Python 3.11 asynchronous comprehension nested inside a non-asynchronous comprehension",
@@ -10878,6 +10982,24 @@ raise {raise_from_var}
 
     # (next only gets the first item of the generator expression, so nothing changes the variables after that)
     next_call_before_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(?:\(\s*)?\Z")
+
+    # what comes before the def of a function that proc_funcdef hasn't processed yet, other than async
+    raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
+
+    def show_names_used_in_code_added_before(self, code, names, inside=()):
+        """Replace the functions in the given compiled code whose definitions get added before it (those of statement lambdas
+        and of the patterns of matches; see code_added_before_in_lambda) with tuples of the given names that they use from
+        outside of them, for inspecting what the code uses. Leaves out the functions in inside."""
+        def names_used(match):
+            func_name = self.lambda_builder_names.get(match.group(), match.group())
+            if func_name in inside or func_name not in self.add_code_before:
+                return match.group()
+            func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(self.add_code_before[func_name]))
+            finder = Renamer(self, names)
+            finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
+            used_names = set(use.name for use in finder.uses if finder.is_root_var(use))
+            return "(" + "".join(name + ", " for name in sorted(used_names)) + ")"
+        return self.word_regex.sub(names_used, code)
 
     def check_stored_lambdas(self, original, loc, elems, comp):
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
@@ -10891,6 +11013,7 @@ raise {raise_from_var}
             # (code that is passed through can have anything in it, including strings that haven't been replaced)
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
+            full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
             for lambda_code, inner_bound_names in stored_lambdas(full_elem):
                 late_names |= (
                     free_names_in_expr(lambda_code, only_when_called=True)
@@ -10944,7 +11067,7 @@ raise {raise_from_var}
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
         if self.target_info >= (3, 9):
             return "{" + key + ": " + val + " " + comp + "}"
-        elif async_or_await_regex.search(key + " " + val + " " + comp):
+        elif async_or_await_regex.search(self.with_f_str_exprs(key + " " + val + " " + comp)):
             # an asynchronous comprehension written as a generator expression would be an asynchronous
             #  generator, which dict can't iterate over, so we have to convert a real dict comprehension
             return "_coconut_mk_dict({" + key + ": " + val + " " + comp + "})"
@@ -11847,6 +11970,22 @@ if TYPE_CHECKING:
             + openindent + tree + closeindent
         )
 
+    def lazy_list_handle(self, loc, tokens):
+        """Process lazy lists."""
+        return make_lazy_list(loc, tokens, self.with_f_str_exprs)
+
+    def lazy_comp_handle(self, loc, tokens):
+        """Process lazy list comprehensions."""
+        comp, = tokens
+        return make_lazy_comp(loc, comp, self.with_f_str_exprs)
+
+    def chain_handle(self, loc, tokens):
+        """Process chain calls."""
+        if len(tokens) == 1:
+            return tokens[0]
+        else:
+            return "_coconut_flatten(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
+
     def set_literal_handle(self, tokens):
         """Converts set literals to the right form for the target Python."""
         internal_assert(len(tokens) == 1 and len(tokens[0]) == 1, "invalid set literal tokens", tokens)
@@ -12139,7 +12278,7 @@ if TYPE_CHECKING:
         #  that uses them, a walrus can't assign to a comprehension's variables, and, while super() works in a lambda
         #  in a class body at runtime, type checkers only allow it in a def
         if (
-            self.yield_or_await_regex.search(body)
+            self.yield_or_await_regex.search(self.with_f_str_exprs(body))
             or self.super_or_class_cell_regex.search(body)
             or self.code_added_before_in_lambda(body)
         ):
@@ -12290,7 +12429,7 @@ if TYPE_CHECKING:
         matcher.include_type_checking_shadow = not only_show_shadow
 
         match_code = matcher.build()
-        disallow_yield_and_await(match_code, loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
+        disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
         match_error = self.pattern_error(original, loc, item_var, check_var)
 
         # the names bound by the pattern become comprehension variables; also, other names
@@ -12411,7 +12550,7 @@ def {func_name}({item_var}):
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match(pattern, match_to_var)
         match_code = matcher.build()
-        disallow_yield_and_await(match_code, loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
+        disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
         # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
         #  the function globally (and look it up via globals() since type checkers don't understand that)
@@ -12639,7 +12778,7 @@ def {builder_name}({builder_params}):
         locals_var = self.get_temp_var("lambda_locals", loc_in_context)
         refs_var = self.get_temp_var("lambda_refs", loc_in_context)
         succeeded_contexts = self.expr_setnames_contexts_out_to(contexts[-1])
-        self.lambda_builder_names.add(builder_name)
+        self.lambda_builder_names[builder_name] = name
 
         # we only know all of the enclosing lambdas' and comprehensions' variables once they're done being parsed
         def stmt_lambdef_callback():
@@ -14004,24 +14143,25 @@ for {match_to_var} in {item}:
         when it's false, the exception goes on to the next clause as if this one weren't there. (The guard isn't put in a
         generator expression, since those turn any StopIteration raised in them into something else.)"""
         types, name, guard = tokens
+        shown_guard = self.with_f_str_exprs(guard)
 
         # naive string analysis is safe here since strings have been replaced with markers
-        if has_assignment_expr(types):
+        if has_assignment_expr(self.with_f_str_exprs(types)):
             raise self.make_err(
                 CoconutSyntaxError,
                 "assignment expressions can't be used in the exception types of an 'except' clause with a guard",
                 original,
                 loc,
             )
-        if self.yield_regex.search(guard):
+        if self.yield_regex.search(shown_guard):
             raise self.make_err(
                 CoconutSyntaxError,
                 "'yield' can't be used in the guard of an 'except' clause (put the check inside of the clause instead)",
                 original,
                 loc,
             )
-        if has_assignment_expr(guard):
-            if name and re.search(r"(?<![\w.])" + re.escape(name) + r"\s*:=", guard):
+        if has_assignment_expr(shown_guard):
+            if name and re.search(r"(?<![\w.])" + re.escape(name) + r"\s*:=", shown_guard):
                 raise self.make_err(
                     CoconutSyntaxError,
                     "the guard of an 'except' clause can't assign to '{name}', since that's the exception being caught".format(name=name),
@@ -14665,6 +14805,8 @@ else:
                 # what the block assigns to (or None while handling the statement)
                 "assigns": None,
                 "scope": self.current_parsing_context("scope"),
+                # {the location of each import in the block: the submodules it imports} (see where_submodules_code)
+                "submodules": {},
             },
         }):
             yield

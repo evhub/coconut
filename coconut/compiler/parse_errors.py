@@ -59,6 +59,11 @@ grammar_unicode_chars = (
 )
 
 
+def char_message(char):
+    """Get the message for the character char, which can't be where it is."""
+    return "invalid character '%s' (U+%04X)" % (char, ord(char))
+
+
 def invalid_char_message(char):
     """Get the message for the character char, which can't be in Coconut code outside of strings and comments, as in a
     symbol or non-breaking space pasted from elsewhere, or None if it can be (or might be part of a name)."""
@@ -70,7 +75,7 @@ def invalid_char_message(char):
         return None
     if category[0] in "ZC":
         return "invalid non-printable character U+%04X" % (ord(char),)
-    return "invalid character '%s' (U+%04X)" % (char, ord(char))
+    return char_message(char)
 
 
 # operators that need an expression after them (longest first, so the longest match wins)
