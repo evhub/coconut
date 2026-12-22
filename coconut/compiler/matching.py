@@ -1002,12 +1002,14 @@ class Matcher(object):
 
     def all_type_checking_decls(self, declared=None):
         """Get the type_checking_decls and escaping_temp_decls of this matcher and all its children that type checkers see,
-        other than those of names in declared or declared before (which the top-level matcher makes before any of its
-        checks, since a child's checks can be anywhere in them)."""
+        and declarations of the variables that store what their names get bound to, other than those of names in declared or
+        declared before (which the top-level matcher makes before any of its checks, since a child's checks can be anywhere
+        in them)."""
         if declared is None:
             declared = set()
         decls = []
-        for decl in self.type_checking_decls + self.escaping_temp_decls:
+        set_name_decls = [self.get_set_name_var(name) + " = _coconut_sentinel" for name in self.names]
+        for decl in set_name_decls + self.type_checking_decls + self.escaping_temp_decls:
             name = assigned_name_regex.match(decl).group(1)
             if name not in declared:
                 declared.add(name)
@@ -1083,7 +1085,7 @@ class Matcher(object):
         return self.comp.get_temp_var("match_temp")
 
     def get_set_name_var(self, name):
-        """Gets the var for checking whether a name should be set."""
+        """Gets the var that stores what a name matched until everything has matched."""
         return match_set_name_var + "_" + name
 
     def add_default_expr(self, assign_to, default):
@@ -1111,19 +1113,7 @@ if {hide}{assign_to} is _coconut_sentinel:
             vars_var = self.get_temp_var()
             add_names_code = []
             for name in list(self.names) + [name for name in sorted(names_in_code(code) or ()) if name in self.parent_names]:
-                add_names_code.append(
-                    handle_indentation(
-                        """
-if {set_name_var} is not _coconut_sentinel:
-    {vars_var}["{name}"] = {set_name_var}
-                        """,
-                        add_newline=True,
-                    ).format(
-                        set_name_var=self.get_set_name_var(name),
-                        vars_var=vars_var,
-                        name=name,
-                    )
-                )
+                add_names_code.append(vars_var + '["' + name + '"] = ' + self.get_set_name_var(name) + "\n")
             # the variables of an enclosing function aren't in the function's locals() unless the function itself
             #  refers to them, so refer to the names in the default here (skipping any that aren't defined, or are
             #  local variables that aren't set yet, which will get looked up as globals as before)
@@ -3278,10 +3268,6 @@ except _coconut.Exception as _coconut_view_func_exc:
         for flag_var in self.old_rule_flags:
             out.append(flag_var + " = False\n")
 
-        # set match_set_name_vars to sentinels
-        for name in self.names:
-            out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
-
         # remember what the names that might get assigned before this fails were
         old_vars = []
         if not self.names_are_new and (not self.is_child or self.can_be_retried):
@@ -3404,21 +3390,8 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
                 ).format(check_var=self.check_var, old_var=old_var, name=name)
             )
 
-        # commit variable definitions
-        name_set_code = []
-        for name in self.names:
-            name_set_code.append(
-                handle_indentation(
-                    """
-if {set_name_var} is not _coconut_sentinel:
-    {name} = {set_name_var}
-                    """,
-                    add_newline=True,
-                ).format(
-                    set_name_var=self.get_set_name_var(name),
-                    name=name,
-                )
-            )
+        # commit variable definitions (once this has matched, all of them have been set)
+        name_set_code = [name + " = " + self.get_set_name_var(name) + "\n" for name in self.names]
         if name_set_code:
             out.append(
                 handle_indentation(
