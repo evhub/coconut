@@ -3471,8 +3471,8 @@ def comp_prelude(args=[], **kwargs):
 
 
 def run_prelude(**kwargs):
-    """Runs coconut-prelude's tests."""
-    run_external_tests(os.path.join(prelude, "prelude", "tests"), **kwargs)
+    """Runs coconut-prelude's tests (from its own directory, since some of them run code that imports it)."""
+    run_external_tests(os.path.join("prelude", "tests"), cwd=prelude, **kwargs)
 
 
 def comp_bbopt(args=[], **kwargs):

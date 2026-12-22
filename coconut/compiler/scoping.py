@@ -108,6 +108,8 @@ def tokenize(code):
     toks = []
     comments = []
     open_inds = []
+    # (index, index of what it closes or None) for each of the last DEDENTs, if only NEWLINEs have come after them
+    last_dedents = []
     for match in token_regex.finditer(code):
         group = match.lastgroup
         text = match.group()
@@ -141,11 +143,27 @@ def tokenize(code):
             comments.append((len(toks), tok))
         if kind == OTHER and group != "number":
             continue
+        if kind == INDENT and last_dedents:
+            # (without a header between them, a dedent and then an indent just go on with the same block, as in the compiled
+            #  code of a pattern-matching function between what matches its patterns and its body)
+            dedent_ind, open_ind = last_dedents.pop()
+            toks[dedent_ind].kind = tok.kind = NEWLINE
+            if open_ind is not None:
+                toks[open_ind].close = None
+                open_inds.append(open_ind)
+            toks.append(tok)
+            continue
+        if kind not in (NEWLINE, DEDENT):
+            last_dedents = []
         if kind == OP and text in open_brackets or kind == INDENT:
             open_inds.append(len(toks))
         elif kind == OP and text in close_brackets or kind == DEDENT:
+            open_ind = None
             if open_inds and (toks[open_inds[-1]].kind == INDENT) == (kind == DEDENT):
-                toks[open_inds.pop()].close = len(toks)
+                open_ind = open_inds.pop()
+                toks[open_ind].close = len(toks)
+            if kind == DEDENT:
+                last_dedents.append((len(toks), open_ind))
         toks.append(tok)
     # (what comes next is looked at up to four tokens ahead)
     toks += [Token(END, "")] * 4
