@@ -130,4 +130,14 @@ def py38_test() -> bool:
     assert guard_assigns(KeyError("b")) == "b"
     assert guard_assigns(IndexError(5)) == 5
     assert guard_assigns(IndexError(0)) == "no num"
+    # an assignment expression in a lambda binds the lambda's variable, while one in a default is outside of it
+    num = 7
+    case def lambda_assigns:
+        case(==0, num=1) = num
+        case(_, _) = ((x) => (num) => (num := 1) + num + x)(num)(5)
+    assert lambda_assigns(0) == 1 and lambda_assigns(1, 1) == 9
+    case def default_assigns:
+        case(==0) = (def (x=(num := 3)) => x + num)()
+        case(_) = num
+    assert default_assigns(0) == 6 and default_assigns(1) == 7
     return True

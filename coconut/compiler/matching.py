@@ -2397,7 +2397,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         rest_var = self.get_temp_var()
         attr_var = self.get_temp_var()
         self.add_def(
-            "{rest_var} = _coconut.dict(({attr_var}, _coconut.getattr({item}, {attr_var})) for {attr_var} in {match_args}[{num_pos_matches}:]{name_filter})".format(
+            # (in a class body, a generator expression can only use the variables there in its first iterable)
+            "{rest_var} = _coconut.dict(({attr_var}, _coconut.getattr(obj, {attr_var})) for obj, obj_args in (({item}, {match_args}),) for {attr_var} in obj_args[{num_pos_matches}:]{name_filter})".format(
                 rest_var=rest_var,
                 attr_var=attr_var,
                 item=item,
@@ -2676,7 +2677,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 # (MyPy doesn't narrow some types, e.g. fixed-length tuples, with hasattr, so __match_args__ goes through getattr)
                 temp_var = self.get_temp_var()
                 # (when there are no more fields than positional patterns, which is the usual case, there are no defaults to
-                #  check, so that's checked first to skip making a generator for _coconut.all)
+                #  check, so that's checked first to skip making a generator for _coconut.all, which, in a class body, can
+                #  only use the variables there in its first iterable)
                 self.add_def(
                     (
                         '{temp_var} = ('
@@ -2684,16 +2686,17 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                         ' if _coconut.len(_coconut.getattr({item}, "__match_args__")) <= {min_len}'
                         ' else {fields_len} <= _coconut.len(_coconut.getattr({item}, "__match_args__"))'
                         ' and _coconut.all('
-                        'i in _coconut.getattr({item}, "{data_defaults_var}", {{}})'
-                        ' and {field_at_i} == _coconut.getattr({item}, "{data_defaults_var}", {{}})[i]'
-                        ' for i in _coconut.range({min_len}, _coconut.len(_coconut.getattr({item}, "__match_args__")))'
-                        + (' if _coconut.getattr({item}, "__match_args__")[i] not in {name_matches}' if name_matches else '')
+                        'i in _coconut.getattr(obj, "{data_defaults_var}", {{}})'
+                        ' and obj_fields[i] == _coconut.getattr(obj, "{data_defaults_var}", {{}})[i]'
+                        ' for obj, obj_fields in (({item}, {fields}),)'
+                        ' for i in _coconut.range({min_len}, _coconut.len(_coconut.getattr(obj, "__match_args__")))'
+                        + (' if _coconut.getattr(obj, "__match_args__")[i] not in {name_matches}' if name_matches else '')
                         + ')) if _coconut.hasattr({item}, "__match_args__")'
                         ' else {fields_len} == {min_len}'
                     ).format(
                         item=item,
                         fields_len=fields_len,
-                        field_at_i=fields + "[i]",
+                        fields=fields,
                         temp_var=temp_var,
                         data_defaults_var=data_defaults_var,
                         min_len=len(pos_matches),

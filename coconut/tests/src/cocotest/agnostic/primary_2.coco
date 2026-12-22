@@ -197,6 +197,17 @@ class LambdasInClass:
 @call_with_deco_items([(def (y) => y + 1)(i) for i in [1, 2]])
 class DecoratedClass
 
+data TwoFields(first=1, second=2)
+
+# patterns can leave out some of a data type's fields anywhere, including in a class
+class PatternsInClass:
+    TwoFields(only_first) = TwoFields(5)
+    TwoFields(second=only_second) = TwoFields(second=6)
+    TwoFields(_, **others) = TwoFields(1, 7)
+    # and the defaults of a data type can use whatever the class has at that point
+    for loop_var in [1, 2]:
+        data InLoop(x=loop_var, y=[loop_var])
+
 def colliding_names_test() -> bool:
     """Test names that are the same as other names that they don't have anything to do with."""
     assert LambdasInClass.lazy |> list == [2, 3] == LambdasInClass.chained |> list
@@ -227,6 +238,8 @@ def colliding_names_test() -> bool:
     assert Made1.D().x == 1 and Made2.D().x == 2
     assert Made1.decorated[1] == [2, 3] and Made2.decorated[1] == [3, 4]
     assert Made1().copied() == 1 == Made1().copied_case(0) and Made2().copied() == 2 == Made2().copied_case(0)
+    assert (PatternsInClass.only_first, PatternsInClass.only_second, PatternsInClass.others) == (5, 6, {"second": 7})
+    assert PatternsInClass.InLoop().x == 2 and PatternsInClass.InLoop().y == [2]
     # a name in the body of a data type that's the name of one of its fields is still what it is outside of the data type
     def make_data(x):
         data D(x):
@@ -239,12 +252,46 @@ def colliding_names_test() -> bool:
         a, b = 1, 2
         data D(x, b=a or b):
             y = a
+    def make_data_with_default(x, y):
+        data D(x, y=(def (z=y) => (x, z))()):
+            outer_x = x
+            def z(self) = 0
+        return D(x=(def (x) => x)(3))
+    made = make_data_with_default(1, 2)
+    assert made.x == 3 and made.y == (1, 2) and made.outer_x == 1
+    # statement lambdas in an except clause go before the try statement, whatever that has in it
+    try:
+        match data MatchedData(int(x), y=0)
+        raise KeyError(MatchedData(1).y)
+    except KeyError as err if (def (x) => x == 0)(err.args[0]):
+        assert True
+    else:
+        assert False
     # the variables of a case def's cases, when a 'matches' in one uses a name that another one binds
     seen = 8
     case def with_matches:
         case(==0, _) = (_ => seen)(1 if [1] matches [seen] else 0)
         case(_, seen) = seen
     assert with_matches(0, 1) == 8 and with_matches(1, 2) == 2
+    case def with_matches_default:
+        case(==0, x=1 if [1] matches [seen] else 0) = (x, seen)
+        case(_, seen) = seen
+    assert with_matches_default(0) == (1, 8) and with_matches_default(1, 2) == 2
+    case def with_match_comp:
+        case(==0, seen=1) = seen
+        case(_) = (seen, [seen for {"k": seen} in [{"k": 1}]])
+    assert with_match_comp(0) == 1 and with_match_comp(1) == (8, [1])
+    assert [x for x in [1, 2] if [x] matches [later] for later in [3]] == [1, 2]
+    # cls as the name of something outside of a data type that its patterns use
+    cls = 5
+    match data WithCls(x, y=(def () => cls)() if (def () => x == cls)())
+    assert WithCls(5) == WithCls(5, 5)
+    # the type parameters of a case def, which are there for more than its type signatures
+    from typing import cast
+    case def with_type_param[T]:
+        type(x: T) -> T
+        case(x) = cast(T, x)
+    assert with_type_param(1) == 1
     # a case def at the start of the block of a match statement
     match [first] in [1]:
         case def starts_block:

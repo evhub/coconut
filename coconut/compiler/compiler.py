@@ -1010,6 +1010,8 @@ class Compiler(Grammar, CompilerSettings):
         self.lambda_builder_funcs = {}
         # the names of the variables made by class_store
         self.class_store_vars = set()
+        # the names that assignment expressions anywhere in the file assign to
+        self.namedexpr_targets = set()
         # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
         #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
         #  and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
@@ -6248,6 +6250,8 @@ if TYPE_CHECKING:
         for i, raw_line in enumerate(raw_lines):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
             depth += ind_change(bef_ind)
+            # (what a line ends with can have a line number after it)
+            end_depth = depth + ind_change(line) + ind_change(aft_ind)
             is_clause = self.continuing_clause_regex.match(line) is not None
 
             # look for deferred errors
@@ -6345,7 +6349,7 @@ if TYPE_CHECKING:
             # (blank lines, which can still have line numbers, and comments don't start a new statement)
             if not is_clause and line and not line.isspace() and not line.startswith(("#", lnwrapper)):
                 stmt_starts[depth] = (i, len(out) - 2)
-            depth += ind_change(aft_ind)
+            depth = end_depth
 
         return "".join(out)
 
@@ -8481,7 +8485,7 @@ if TYPE_CHECKING:
         # (the error shows the data line, rather than the first decorator's line)
         pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
-        new_cls = "_coconut_cls" if re.search(r"\bcls\b", matching + pattern_error) else "cls"
+        new_cls = "_coconut_cls" if "cls" in self.get_code_names(matching) else "cls"
         new_def = handle_indentation(
             '''
 def __new__({new_cls}, {match_func_paramdef}):
@@ -9401,7 +9405,7 @@ if not TYPE_CHECKING:
         defaults_def = ""
         if default_exprs:
             default_inds = ordered(default_exprs)
-            defaults_def, new_defaults = self.make_data_defaults(loc, namedtuple_args, [default_exprs[i] for i in default_inds], body_code)
+            defaults_def, new_defaults = self.make_data_defaults(original, loc, paramdefs, namedtuple_args, [default_exprs[i] for i in default_inds], body_code)
             for i, default in zip(default_inds, new_defaults):
                 arg_str, typedef = all_args[i]
                 all_args[i] = (arg_str + "=" + default, typedef)
@@ -9648,7 +9652,7 @@ if not TYPE_CHECKING:
         # (a class body can't see the names of a class body that it's in; see def_for_class_lambda)
         return "_coconut.globals()[" + repr(store_var) + "]" if self.data_in_class_body() else store_var
 
-    def make_data_defaults(self, loc, field_names, defaults, body_code):
+    def make_data_defaults(self, original, loc, paramdefs, field_names, defaults, body_code):
         """Make the given defaults of the fields of a data type, which are run in its class body, use what the names in them
         are outside of it, as those of a function do, where body_code is the code of its body. Any that would be something else
         there are stored in variables, which is only necessary for names that the class body binds, such as those of its fields,
@@ -9658,7 +9662,8 @@ if not TYPE_CHECKING:
         names = set()
         for default in defaults:
             self.get_code_names(default, names)
-        names -= set(keyword_vars + const_vars)
+        # (type parameters are only defined in the data type on 3.12+, and have names of Coconut's own below it)
+        names -= set(keyword_vars + const_vars + ("TYPE_CHECKING",)) | set(paramdef.split(":", 1)[0].split("=", 1)[0].strip("* ") for paramdef in paramdefs)
         if not names:
             return "", defaults
 
@@ -9666,15 +9671,28 @@ if not TYPE_CHECKING:
         # (at the top level of a module, what's in the body after the defaults doesn't change what they see)
         if self.parsing_context["func"] or self.data_in_class_body():
             need_store |= names & self.get_code_names(body_code)
-        need_store = set(
-            name for name in names
-            if not name.startswith(reserved_prefix) and (name in need_store or self.in_outer_class_body(name))
-        )
+        if self.data_in_class_body():
+            need_store |= self.in_class_body_vars(original, loc, names, class_ind=-2)
+        need_store = set(name for name in need_store if not name.startswith(reserved_prefix))
         if not need_store:
             return "", defaults
 
-        new_defaults, stores = ClassBodyRenamer(self, need_store).rename(defaults, partial(self.get_data_default_store, loc))
-        return "".join(store + " = " + name + "\n" for name, store in stores.items()), new_defaults
+        # (the code that defines a default's statement lambdas goes right before what the default is in, so if that uses any of
+        #  the names, such as for a default of its own, the whole default has to go before the data type)
+        early_defaults = [
+            i for i, default in enumerate(defaults)
+            if any(name in self.add_code_before for name in self.get_code_names(default)) and self.get_code_names(default, own_scope_only=True) & need_store
+        ]
+        new_defaults, stores = ClassBodyRenamer(self, need_store).rename(
+            [default for i, default in enumerate(defaults) if i not in early_defaults],
+            partial(self.get_data_default_store, loc),
+        )
+        defs = [store + " = " + name + "\n" for name, store in stores.items()]
+        for i in early_defaults:
+            store = self.get_data_default_store(loc, str(i))
+            defs.append(store + " = " + defaults[i] + "\n")
+            new_defaults.insert(i, store)
+        return "".join(defs), new_defaults
 
     def separate_data_body_vars(self, loc, field_names, body):
         """Make what the given compiled body of a data type uses in the class body itself, rather than in a method, be what it is
@@ -10527,7 +10545,8 @@ __slots__ = ()
             separated_vars = self.separate_data_body_vars(loc, field_names, rest)
             if separated_vars is not None:
                 outer_defs, new_rest = separated_vars
-                out[-1] = self.wrap_passthrough(new_rest, early=True)
+                # (as for where statements, the next statement has to start on its own line)
+                out[-1] = self.wrap_passthrough(new_rest[:-1] if new_rest.endswith("\n") else new_rest, early=True) + "\n"
                 out[fields_def_ind] = self.mark_lines_with_ln(fields_def + "".join(
                     outer_def for outer_def in literal_lines(outer_defs, True) if outer_def not in fields_def
                 ), data_ln)
@@ -11356,10 +11375,11 @@ raise {raise_from_var}
 
     declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)\b([^\n;]*)", re.U)
 
-    def separate_case_vars(self, loc, case_vars, case_codes):
+    def separate_case_vars(self, loc, case_vars, pattern_vars, case_codes):
         """Keep the variables that each of the given compiled cases of a case def binds from being what the other cases use, since
         all of them get compiled to one function, by renaming those that another case uses without binding them, where
-        case_vars has the names that each case assigns to (see case_funcdef_case_handle).
+        case_vars has the names that each case assigns to (see case_funcdef_case_handle), and pattern_vars those that the
+        patterns of each case bind.
 
         Returns (the new code of each case, {name: new name} for what was renamed, declarations that have to go before all of
         the cases, a function to rename the names in more code for the case with a given index), where the new code has to be
@@ -11372,17 +11392,15 @@ raise {raise_from_var}
         bound_names = []
         names_known_bound = []
         for i, case_code in enumerate(case_codes):
-            assigned = None if case_vars[i] is None else set(case_vars[i].split())
             bound_names.append(set(
-                # (case_vars doesn't have the targets of assignment expressions)
-                name for name in (code_names[i] if assigned is None else assigned) | set(assignment_expr_target_regex.findall(case_code))
+                # (case_vars doesn't always have the targets of assignment expressions)
+                name for name in (code_names[i] if case_vars[i] is None else set(case_vars[i].split()) | (code_names[i] & self.namedexpr_targets))
                 # (all the cases share the names of Coconut's own that they use)
                 if not name.startswith(reserved_prefix)
             ))
-            # (it does have the variables of where statements, which are early passthroughs, and of matches tests, which are in
-            #  functions of their own)
-            only_own_vars = early_passthrough_wrapper not in case_code and not any(name.startswith(reserved_prefix + "_matches_") for name in code_names[i])
-            names_known_bound.append(assigned if assigned is not None and only_own_vars else set())
+            # (the other names in case_vars might not be the case's own variables, such as those of where statements, of matches
+            #  tests, and of assignment expressions in lambdas)
+            names_known_bound.append(set(pattern_vars[i]))
         maybe_bound = set().union(*bound_names)
         used_in = defaultdict(set)
         for i in range(len(case_codes)):
@@ -11557,7 +11575,7 @@ def {name}({first_param}{star_params}):
             ))
 
         match_case_toks = [cases[case_ind] for case_ind in ordered(matchers)]
-        separated_vars = self.separate_case_vars(loc, [case_toks[0] for case_toks in match_case_toks], all_case_code)
+        separated_vars = self.separate_case_vars(loc, [case_toks[0] for case_toks in match_case_toks], [matchers[case_ind].all_names() for case_ind in ordered(matchers)], all_case_code)
         if separated_vars is None:
             new_names, declarations, rename_in_case = {}, "", None
         else:
@@ -11622,12 +11640,16 @@ if TYPE_CHECKING:
         func_code, final_dedent = split_trailing_indent(func_code)
         func_code = func_code.rstrip("\n") + "\n" + self.wrap_line_number(last_ln) + "\n" + final_dedent
 
+        default_defs = [
+            self.mark_lines_with_ln(default_def, lineno(int(cases[case_ind][1]), original))
+            for case_ind in ordered(matchers) for default_def in matchers[case_ind].default_defs
+        ]
+        # (the type parameters are only defined for type checkers unless something other than the type signatures uses them)
+        if type_param_code and self.get_code_names(func_code + "".join(default_defs)) & set(own_type_params):
+            default_defs.insert(0, self.mark_lines_with_ln("if not TYPE_CHECKING:\n" + openindent + type_param_code + closeindent, case_def_ln))
         func_code = (
             self.match_sig_prefix(None, self.get_case_def_match_params(loc, all_matches, all_type_sigs, own_type_params))
-            + self.match_defaults_prefix([
-                self.mark_lines_with_ln(default_def, lineno(int(cases[case_ind][1]), original))
-                for case_ind in ordered(matchers) for default_def in matchers[case_ind].default_defs
-            ])
+            + self.match_defaults_prefix(default_defs)
             + self.match_self_prefix(loc, all_matches, is_case_def=True, new_names=new_names)
             + func_code
         )
@@ -12596,8 +12618,9 @@ def {func_name}({match_to_var}):{type_comment}
         #  has to be built inside of them; we only know all of their names once they're done being parsed
         expr_setnames_context = self.current_parsing_context("expr_setnames")
         if expr_setnames_context is not None:
-            # (the pattern's tokens include the compiled code for any expressions in it)
-            pattern_names = set(name_regex.findall(" ".join(iter_strings(pattern))))
+            # (the pattern's tokens include the compiled code for any expressions in it,
+            #  while the names that it binds are variables of the match function)
+            pattern_names = set(name_regex.findall(" ".join(iter_strings(pattern)))) - set(matcher.all_names())
             setnames_contexts = []
             while expr_setnames_context is not None:
                 setnames_contexts.append(expr_setnames_context)
@@ -14519,11 +14542,13 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         class-level names, can use it, how they refer to it).
 
         Outside of functions, it's a global, set and looked up via globals() since type checkers don't understand a global
-        statement in a class, and there can't be a second one if the same code goes in two places (see stmt_lambdef_handle)."""
+        statement in a class, and there can't be a second one if the same code goes in two places (see stmt_lambdef_handle).
+        It isn't called name, since the code goes outside of the class if it's for the default of a data field that does (see
+        make_data_defaults)."""
         if in_function:
-            store = self.class_store(kind, loc)
+            store = self.class_store(kind, loc, class_ind)
         else:
-            store = "_coconut.globals()[" + repr(name) + "]"
+            store = "_coconut.globals()[" + repr(self.get_temp_var(kind + "_store", loc)) + "]"
         return code.rstrip("\n") + "\n" + store + " = " + name + "\ndel " + name + "\n", store
 
     def class_typevar_defs(self, own_typevar_defs=""):
@@ -16702,10 +16727,12 @@ else:
 
     def namedexpr_check(self, original, loc, tokens):
         """Check for Python 3.8 assignment expressions."""
+        self.namedexpr_targets.update(assignment_expr_target_regex.findall(tokens[0]))
         return self.check_py("38", "assignment expression", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     def new_namedexpr_check(self, original, loc, tokens):
         """Check for Python 3.10 assignment expressions."""
+        self.namedexpr_targets.update(assignment_expr_target_regex.findall(tokens[0]))
         return self.check_py("310", "assignment expression in syntactic location only supported for 3.10+", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     new_scope_ast_nodes = (ast.FunctionDef, ast.Lambda, ast.ClassDef) + ((ast.AsyncFunctionDef,) if hasattr(ast, "AsyncFunctionDef") else ())
