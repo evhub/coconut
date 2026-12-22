@@ -8,14 +8,16 @@
 """
 Authors: Claude
 License: Apache 2.0
-Description: Renames the variables of where statements, following Python's scoping rules.
+Description: Renames variables in compiled code (such as those of where statements), following Python's scoping rules.
 
-The variables that a where statement's block defines are only available in its statement, which is done by renaming
-them. What has to be renamed is only known once the block has been compiled (which comes after the statement that uses
-it), and depends on what each name in the compiled code refers to, which this works out from the compiled code itself
-(rather than from the source), since that's what Python's scoping rules get applied to, and since it includes the code
-that Coconut generates. The compiled code can't be parsed with Python's own ast or symtable, since it can use the syntax
-of a newer Python than the one that's running the compiler, and since it still has references to strings, etc. in it.
+The variables that a where statement's block defines are only available in its statement, and those that a case of a
+case def binds are only available in that case, which is done by renaming them (for a case def, only when another case
+uses the same name for something else). What has to be renamed is only known once the block or case has been compiled
+(which, for a block, comes after the statement that uses it), and depends on what each name in the compiled code refers
+to, which this works out from the compiled code itself (rather than from the source), since that's what Python's scoping
+rules get applied to, and since it includes the code that Coconut generates. The compiled code can't be parsed with
+Python's own ast or symtable, since it can use the syntax of a newer Python than the one that's running the compiler, and
+since it still has references to strings, etc. in it.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -28,6 +30,7 @@ from coconut.root import *  # NOQA
 
 import re
 import ast
+from collections import OrderedDict
 
 from coconut.constants import (
     PY2,
@@ -165,7 +168,8 @@ class Scope(object):
 
     def __init__(self, kind, parent=None):
         # one of:
-        # - "root": the one that the where statement is in
+        # - "root": the one that the where statement is in, or that a case of a case def would have if it were a function of
+        #    its own
         # - "function": that of a function or lambda
         # - "class": that of a class body, whose names aren't visible in the functions, etc. in it
         # - "comprehension"
@@ -200,18 +204,21 @@ class NameUse(object):
         self.last_tok = last_tok
 
 
-class WhereRenamer(object):
-    """Renames the variables of a where statement.
+class Renamer(object):
+    """Finds what the names in pieces of compiled code refer to, and renames the variables of the root scopes that the pieces
+    are run in.
 
-    comp is the compiler, names are the names that could be variables of the block (the ones that anything in it binds), and
-    in_module and in_class are whether the where statement is directly at the top level of a module or in a class body."""
+    comp is the compiler, names are the names to look for, and in_module and in_class are whether the root scopes are those of
+    the top level of a module or of a class body, rather than those of functions."""
 
-    def __init__(self, comp, names, in_module, in_class):
+    # whether what's being gone through is the statement of a where statement
+    in_main_stmt = False
+
+    def __init__(self, comp, names, in_module=False, in_class=False):
         self.comp = comp
         self.names = names
         self.in_module = in_module
         self.in_class = in_class
-        self.root = Scope("root")
         # all the uses of names so far, numbered in order (where the value of an assignment comes before its targets)
         self.uses = []
         # what refers to other code, as (token, [(the code, all of its tokens) for each piece of it], function from the new
@@ -219,58 +226,35 @@ class WhereRenamer(object):
         self.nested_code = []
         # (string, name) tokens for each entry like '"name": lambda: name' in what lazy annotations look names up in
         self.closure_entries = []
-        # the tokens of each nonlocal statement
-        self.nonlocal_stmts = []
-        # whether what's being gone through is the where statement's statement rather than its block, and how many uses came
-        #  before the statement assigned to each name that it assigns to
-        self.in_main_stmt = False
-        self.assigned_by_stmt = {}
+        # (the scope it's in, its tokens) for each global or nonlocal statement
+        self.declaration_stmts = []
 
-    def rename(self, block, main_stmt, get_new_name):
-        """Rename the variables of the given compiled block of a where statement to what get_new_name gives for each of
-        them, in the block and in the given compiled statement, returning (new block, new statement)."""
-        block_toks = self.go_through(block)
-        block_vars = [
-            name for name, _ in sorted(self.root.bound.items(), key=lambda item: item[1])
-            if name in self.names and name not in self.root.declared
-        ]
-        self.in_main_stmt = True
-        main_toks = self.go_through(main_stmt)
-
-        self.rename_uses(dict([(name, get_new_name(name)) for name in block_vars]))
-        for tok, pieces, make_text in reversed(self.nested_code):
-            new_pieces = [join_toks(toks) for _, toks in pieces]
-            if new_pieces != [code for code, _ in pieces]:
-                tok.text = make_text(*new_pieces)
-        return join_toks(block_toks), join_toks(main_toks)
-
-    def go_through(self, code, scope=None):
-        """Find all the uses of names in the given compiled code (which is run in the given scope, by default that of the
-        where statement), returning all of its tokens."""
+    def go_through(self, code, scope):
+        """Find all the uses of names in the given compiled code, which is run in the given scope, returning all of its tokens."""
         walker = CodeWalker(self, code)
-        walker.code(self.root if scope is None else scope)
+        walker.code(scope)
         return walker.all_toks
 
     def add_use(self, tok, scope, kind="name", name=None, last_tok=None):
-        """Add a use in the given scope of the name that the given token is, unless it can't be a variable of the block."""
+        """Add a use in the given scope of the name that the given token is, unless it's not one of the names to look for."""
         if name is None:
             name = tok.text
         if name in self.names:
             self.uses.append(NameUse(tok, name, scope, len(self.uses), kind, last_tok))
 
-    def add_binding(self, tok, scope, name=None, **kwargs):
-        """Add a use of a name that binds it in the given scope (see add_use)."""
+    def add_binding(self, tok, scope, name=None, for_type_checkers=False, **kwargs):
+        """Add a use of a name that binds it in the given scope (see add_use), where for_type_checkers is whether only type
+        checkers see it do that."""
         scope.bound.setdefault(tok.text if name is None else name, len(self.uses))
         self.add_use(tok, scope, name=name, **kwargs)
 
-    def is_block_var(self, use):
-        """Determine whether the given use of a name that's one of the block's variables refers to that variable."""
-        if use.num >= self.assigned_by_stmt.get(use.name, len(self.uses)):
-            return False
+    def is_root_var(self, use):
+        """Determine whether the given use of a name refers to a variable of the root scope that it's in (if that has one of that
+        name) rather than of a scope inside of it or to a global."""
         # (whether the names of a class body that's the next scope are visible from the use)
         class_visible = True
         scope = use.scope
-        while scope is not self.root:
+        while scope.kind != "root":
             declared = scope.declared.get(use.name)
             if declared == "global":
                 return False
@@ -285,12 +269,12 @@ class WhereRenamer(object):
             scope = scope.parent
         return class_visible or not self.in_class
 
-    def rename_uses(self, new_names):
-        """Rename all the uses of the block's variables, given the new name of each of them."""
+    def rename_uses(self, should_rename, new_names):
+        """Rename all the uses for which should_rename(use) to what new_names has for their names."""
         renamed_toks = set()
         for use in self.uses:
             new_name = new_names.get(use.name)
-            if new_name is None or not self.is_block_var(use):
+            if new_name is None or not should_rename(use):
                 continue
             renamed_toks.add(use.tok)
             if use.kind == "import":
@@ -307,8 +291,8 @@ class WhereRenamer(object):
             if name_tok in renamed_toks:
                 str_tok.text = '"' + name_tok.text + '"'
 
-        # at the top level of a module, the block's variables are globals
-        for stmt_toks in self.nonlocal_stmts if self.in_module else ():
+        # at the top level of a module, the renamed variables are globals
+        for _, stmt_toks in self.declaration_stmts if self.in_module else ():
             global_names = [tok.text for tok in stmt_toks if tok in renamed_toks]
             if global_names:
                 nonlocal_names = [tok.text for tok in stmt_toks[1:] if tok.kind == NAME and tok not in renamed_toks]
@@ -316,9 +300,161 @@ class WhereRenamer(object):
                     tok.text = ""
                 stmt_toks[0].text = "global " + ", ".join(global_names) + ("; nonlocal " + ", ".join(nonlocal_names) if nonlocal_names else "")
 
+        for tok, pieces, make_text in reversed(self.nested_code):
+            new_pieces = [join_toks(toks) for _, toks in pieces]
+            if new_pieces != [code for code, _ in pieces]:
+                tok.text = make_text(*new_pieces)
+
+
+class WhereRenamer(Renamer):
+    """Renames the variables of a where statement, where names are the names that could be variables of its block (the ones
+    that anything in it binds), and in_module and in_class are whether the where statement is directly at the top level of a
+    module or in a class body."""
+
+    def __init__(self, comp, names, in_module, in_class):
+        super(WhereRenamer, self).__init__(comp, names, in_module, in_class)
+        self.root = Scope("root")
+        # how many uses came before the where statement's statement assigned to each name that it assigns to
+        self.assigned_by_stmt = {}
+
+    def rename(self, block, main_stmt, get_new_name):
+        """Rename the variables of the given compiled block of a where statement to what get_new_name gives for each of
+        them, in the block and in the given compiled statement, returning (new block, new statement)."""
+        block_toks = self.go_through(block, self.root)
+        block_vars = [
+            name for name, _ in sorted(self.root.bound.items(), key=lambda item: item[1])
+            if name in self.names and name not in self.root.declared
+        ]
+        self.in_main_stmt = True
+        main_toks = self.go_through(main_stmt, self.root)
+        self.rename_uses(self.is_block_var, dict([(name, get_new_name(name)) for name in block_vars]))
+        return join_toks(block_toks), join_toks(main_toks)
+
+    def is_block_var(self, use):
+        """Determine whether the given use of a name that's one of the block's variables refers to that variable."""
+        return use.num < self.assigned_by_stmt.get(use.name, len(self.uses)) and self.is_root_var(use)
+
+
+class CaseRenamer(Renamer):
+    """Renames the variables of the cases of a case def, which are all in one function, so that each case only has the ones
+    that it binds itself, as it would if it were a function of its own."""
+
+    def rename(self, cases, get_new_name):
+        """Rename each name that one of the given compiled cases binds and another one uses without binding it to what
+        get_new_name gives for it, returning (the new cases, {name: new name}, {name: "global" or "nonlocal"} for the names
+        that have to be declared before all of the cases, since only one that no code before it uses can be declared in one)."""
+        self.roots = [Scope("root") for _ in cases]
+        case_toks = [self.go_through(code, root) for code, root in zip(cases, self.roots)]
+
+        # the cases that use each name for something outside of them
+        used_in = dict([(name, []) for name in self.names])
+        for use in self.uses:
+            root = self.get_root(use)
+            if self.is_root_var(use) and not self.has_var(root, use.name) and root not in used_in[use.name]:
+                used_in[use.name].append(root)
+        to_declare = OrderedDict()
+        for scope, stmt_toks in self.declaration_stmts:
+            for tok in stmt_toks[1:] if scope.kind == "root" else ():
+                if tok.text in self.names:
+                    if scope not in used_in[tok.text]:
+                        used_in[tok.text].append(scope)
+                    to_declare[tok.text] = stmt_toks[0].text
+        for name in tuple(to_declare):
+            if len(used_in[name]) < 2:
+                del to_declare[name]
+
+        self.new_names = OrderedDict()
+        for use in self.uses:
+            if use.name not in self.new_names and used_in[use.name] and self.is_case_var(use):
+                self.new_names[use.name] = get_new_name(use.name)
+        self.rename_uses(self.is_case_var, self.new_names)
+        for scope, stmt_toks in self.declaration_stmts:
+            names = [tok.text for tok in stmt_toks[1:] if tok.kind == NAME]
+            names_left = [name for name in names if name not in to_declare]
+            if scope.kind == "root" and names_left != names:
+                stmt_toks[0].text = stmt_toks[0].text + " " + ", ".join(names_left) if names_left else "pass"
+                for tok in stmt_toks[1:]:
+                    tok.text = ""
+        return [join_toks(toks) for toks in case_toks], self.new_names, to_declare
+
+    def rename_in_case(self, code, case_ind):
+        """Rename what rename did in more code for the case with the given index."""
+        self.uses = []
+        self.nested_code = []
+        self.closure_entries = []
+        toks = self.go_through(code, self.roots[case_ind])
+        self.rename_uses(self.is_case_var, self.new_names)
+        return join_toks(toks)
+
+    def get_root(self, use):
+        """Get the scope of the case that the given use of a name is in."""
+        scope = use.scope
+        while scope.kind != "root":
+            scope = scope.parent
+        return scope
+
+    def has_var(self, root, name):
+        """Determine whether the case with the given scope binds the given name itself."""
+        return name in root.bound and name not in root.declared
+
+    def is_case_var(self, use):
+        """Determine whether the given use of a name refers to a variable that the case that it's in binds."""
+        return self.is_root_var(use) and self.has_var(self.get_root(use), use.name)
+
+
+class ClassBodyRenamer(Renamer):
+    """Renames what the names that expressions in a class body use refer to, so that they can use what the names are outside
+    of the class."""
+
+    def __init__(self, comp, names):
+        super(ClassBodyRenamer, self).__init__(comp, names, in_class=True)
+
+    def rename(self, exprs, get_new_name):
+        """Rename each name that the given compiled expressions use in the class body itself, rather than in a function or
+        comprehension in them (which can't see the names of a class body), to what get_new_name gives for it, returning (the
+        new expressions, {name: new name})."""
+        root = Scope("root")
+        expr_toks = [self.go_through(expr, root) for expr in exprs]
+        new_names = OrderedDict()
+        for use in self.uses:
+            if use.name not in new_names and self.is_root_var(use):
+                new_names[use.name] = get_new_name(use.name)
+        self.rename_uses(self.is_root_var, new_names)
+        return [join_toks(toks) for toks in expr_toks], new_names
+
+
+class LateVarRenamer(Renamer):
+    """Renames variables of a function that code that comes before it binds them uses the same names as for something outside
+    of the function, which Python doesn't allow."""
+
+    def __init__(self, comp, names):
+        super(LateVarRenamer, self).__init__(comp, names)
+        self.binding_toks = set()
+        # {name: how many uses of names came before it was bound}
+        self.bound_at = {}
+
+    def add_binding(self, tok, scope, for_type_checkers=False, **kwargs):
+        """Add a use of a name that binds it in the given scope (see Renamer.add_binding)."""
+        if scope.kind == "root":
+            self.binding_toks.add(tok)
+            if not for_type_checkers:
+                self.bound_at.setdefault(tok.text, len(self.uses))
+        super(LateVarRenamer, self).add_binding(tok, scope, **kwargs)
+
+    def rename(self, code, new_names):
+        """Rename the variables of the given compiled code, which is the body of the function, that are in new_names to what it
+        has for them, except for where they're used before they're bound."""
+        toks = self.go_through(code, Scope("root"))
+        self.rename_uses(self.is_bound_var, new_names)
+        return join_toks(toks)
+
+    def is_bound_var(self, use):
+        """Determine whether the given use of a name binds the function's variable or comes after what does."""
+        return self.is_root_var(use) and (use.tok in self.binding_toks or use.num >= self.bound_at.get(use.name, len(self.uses)))
+
 
 class CodeWalker(object):
-    """Goes through a piece of compiled code for a WhereRenamer, finding all the uses of names in it.
+    """Goes through a piece of compiled code for a Renamer, finding all the uses of names in it.
 
     Unless otherwise specified, its methods go through what starts at an index into its tokens (and ends by the index end),
     which is run in the given scope, and return the index of what comes after it. Since compiled code can have code that
@@ -366,8 +502,8 @@ class CodeWalker(object):
         tok = self.toks[i]
         if self.unmark_target(tok):
             pass
-        elif not (renamer.in_main_stmt and scope is renamer.root):
-            renamer.add_binding(tok, scope, **kwargs)
+        elif not (renamer.in_main_stmt and scope.kind == "root"):
+            renamer.add_binding(tok, scope, for_type_checkers=i < self.type_checking_end, **kwargs)
         # what the where statement's statement assigns to isn't the block's variable of that name, and neither is what uses it
         #  after that (as when the rest of a pattern does), other than after what's only assigned for type checkers
         elif i >= self.type_checking_end:
@@ -494,7 +630,7 @@ class CodeWalker(object):
         for start, target_end in targets:
             # (Coconut's own code for the annotation of a variable on targets that don't have them)
             if toks[start].text == "__annotations__" and toks[start + 1].text == "[" and toks[start + 2].kind == RAW_STR:
-                if not (self.renamer.in_main_stmt and scope is self.renamer.root):
+                if not (self.renamer.in_main_stmt and scope.kind == "root"):
                     self.renamer.add_binding(toks[start + 2], scope, kind="string", name=toks[start + 2].text[1:-1])
             else:
                 self.target(start, target_end, scope)
@@ -568,14 +704,13 @@ class CodeWalker(object):
         renamer = self.renamer
         toks = self.toks
         # (which, in the where statement's statement, is about what that assigns to)
-        if not (renamer.in_main_stmt and scope is renamer.root):
+        if not (renamer.in_main_stmt and scope.kind == "root"):
             for tok in toks[i + 1:end]:
                 if tok.kind == NAME:
                     scope.declared[tok.text] = toks[i].text
-                    if toks[i].text == "nonlocal" and scope is not renamer.root:
+                    if toks[i].text == "nonlocal" and scope.kind != "root":
                         renamer.add_use(tok, scope)
-            if toks[i].text == "nonlocal":
-                renamer.nonlocal_stmts.append(toks[i:end])
+            renamer.declaration_stmts.append((scope, toks[i:end]))
         return end
 
     def type_alias(self, i, end, scope):

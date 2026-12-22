@@ -393,6 +393,10 @@ class HasWhere:
         w = self.w
 
 
+module_default = 7
+data module_data_default(x, module_default=module_default)
+
+
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
     recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
@@ -972,6 +976,145 @@ def primary_test_2_part_2() -> bool:
     assert HasWhere.w == 2
     assert HasWhere().method(10) == 15
     assert "add_up" not in globals() and "z" not in globals() and not hasattr(HasWhere, "z")
+    # each case of a case def only has the variables that it binds itself, as if it were a function of its own
+    def make_case_scopes(lim, os, n=0):
+        case def case_scopes:
+            case(0) = lim
+            case([lim]) = lim * 2
+            # (guards)
+            case(x, y if x > lim) = (x, y)
+            case(x, lim if x == lim) = "same"
+            # (bodies, which can bind anything in any way)
+            case("import"):
+                import os.path
+                return os.path.basename("a/b")
+            case("os") = os
+            case("for"):
+                for lim in range(3):
+                    pass
+                return lim
+            case("except"):
+                try:
+                    raise ValueError()
+                except ValueError as lim:
+                    return type(lim)
+            case("where") = (lim, r) where:
+                lim = 30
+                r = lim + 1
+            case("nested"):
+                case def nested:
+                    case(lim) = lim + n
+                    case(n, _) = lim + n
+                return nested(1), nested(2, None)
+            # (functions, comprehensions, and keyword arguments with the names of other cases' variables)
+            case("lambda") = ((x) -> x + lim)(1), (def (lim) -> lim)(2), (def -> lim)()
+            case("comp") = [lim + x for x in range(2)], [lim for lim in range(2)]
+            case("kwargs") = dict(lim=lim, n=n, x=1)
+            case(n, **kws if n == 1) = (lim, kws)
+            case(n=n, x=x) = (n, x)
+        return case_scopes
+    case_scopes = make_case_scopes(5, "os", 10)
+    assert case_scopes(0) == 5
+    assert case_scopes([3]) == 6
+    assert case_scopes(6, 3) == (6, 3)
+    assert case_scopes(3, 3) == "same"
+    assert_raises(-> case_scopes(3, 4, 5), MatchError)
+    assert case_scopes("import") == "b"
+    assert case_scopes("os") == "os"
+    assert case_scopes("for") == 2
+    assert case_scopes("except") is ValueError
+    assert case_scopes("where") == (30, 31)
+    assert case_scopes("nested") == (11, 7)
+    assert case_scopes("lambda") == (6, 2, 5)
+    assert case_scopes("comp") == ([5, 6], [0, 1])
+    assert case_scopes("kwargs") == {"lim": 5, "n": 10, "x": 1}
+    assert case_scopes(n=1, lim=2) == (5, {"lim": 2})
+    assert case_scopes(n=2, x=3) == (2, 3)
+    def make_case_scopes_loop(acc, me):
+        recursive case def count_up_to:
+            case(0) = acc
+            case(n) = count_up_to(n - 1)
+            case(n, acc) = count_up_to(n - 1, acc + 1) if n else acc
+        yield case def items:
+            case(0):
+                yield acc
+            case([acc, *rest]):
+                yield acc
+                for item in rest:
+                    yield item
+        class Methods:
+            case def method:
+                case(self, 0) = me
+                case(me, int(n)) = me.method(n - 1)
+        case def local_func:
+            case(0) = me()
+            case(int(n)):
+                def me() = n + 1
+                return me()
+        case def local_class:
+            case(0) = me()
+            case(int(n)):
+                class me:
+                    acc = n
+                    def get(self) = acc + self.acc
+                return me().get()
+        return count_up_to, items, Methods, local_func, local_class
+    count_up_to, case_items, CaseMethods, local_func, local_class = make_case_scopes_loop(7, -> "me")
+    assert count_up_to(10000) == 7
+    assert count_up_to(10000, 1) == 10001
+    assert list(case_items(0)) == [7]
+    assert list(case_items([1, 2])) == [1, 2]
+    assert CaseMethods().method(10000)() == "me"
+    assert local_func(0) == "me"
+    assert local_func(1) == 2
+    assert local_class(0) == "me"
+    assert local_class(1) == 8
+    # the defaults of the fields of a data type are run where it's defined, even when they use the names of its fields or of
+    #  what's in its body
+    def data_defaults(x, y, fields=[1, 2]):
+        limit = 10
+        data Untyped(x, y=y, *rest)
+        data Exprs(x, y=(y, [y for _ in fields], (-> y)(), dict(y=y)))
+        data InBody(x, z=limit):
+            limit = 5
+            def get(self) = limit
+        data Swapped(y=x, x=y)
+        data Generic[T](a: T, fields: list = fields)
+        match data Matched(x, y=y, z=(x, y))
+        match data Destructured([x, y]=(y, x), *rest if y != 0)
+        union Shape:
+            data Circle(y=y)
+            match data Square(int(x), y=y)
+            union Round:
+                data Oval(x, y=y)
+        y += 1
+        return (Untyped(0), Exprs(0), InBody(0), Swapped(), Generic(0), Matched(0), Matched(0, 1), Destructured(), Circle(), Square(0), Oval(0))
+    untyped, exprs, in_body, swapped, generic, matched, matched_y, destructured, circle, square, oval = data_defaults(3, 4)
+    assert tuple(untyped) == (0, 4)
+    assert exprs.y == (4, [4, 4], 4, {"y": 4})
+    assert in_body.z == 10 and in_body.get() == 10
+    assert tuple(swapped) == (3, 4)
+    assert generic.fields == [1, 2]
+    # (those of a match data are only run when they're needed)
+    assert tuple(matched) == (0, 5, (0, 5))
+    assert tuple(matched_y) == (0, 1, (0, 1))
+    assert tuple(destructured) == (5, 3, ())
+    assert circle.y == 4 and square.y == 5 and oval.y == 4
+    class HasDataDefaults:
+        size = 5
+        names = ("a", "b")
+        data Untyped(x, size=size, names=names, first=names[0])
+        data Generic[T](x: T, size: int = size)
+        match data Matched(x, size=size, both=(size, names))
+        union Shape:
+            data Circle(size=size)
+            match data Square(int(x), size=size)
+    assert tuple(HasDataDefaults.Untyped(0)) == (0, 5, ("a", "b"), "a")
+    assert HasDataDefaults.Generic(0).size == 5
+    assert tuple(HasDataDefaults.Matched(0)) == (0, 5, (5, ("a", "b")))
+    assert tuple(HasDataDefaults.Matched(0, 1)) == (0, 1, (1, ("a", "b")))
+    assert HasDataDefaults.Circle().size == 5 == HasDataDefaults.Square(0).size
+    assert tuple(module_data_default(0)) == (0, 7)
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)

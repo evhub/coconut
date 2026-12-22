@@ -188,6 +188,11 @@ def suite_test() -> bool:
         assert leaf(5) |> depth == 1
         assert node(leaf(2), node(empty(), leaf(3))) |> depth == 3
     assert size(node(empty(), leaf(10))) == 1 == size_(node(empty(), leaf(10)))
+    assert over_case_limit(0) == 7
+    assert over_case_limit([3]) == 6
+    assert over_case_limit("set") == 8 == over_case_limit(0)
+    assert over_case_limit("both") == 9 == over_case_limit(0)
+    assert over_case_limit(10) == 11
     assert maybes(5, square, plus1) == 26
     assert maybes(None, square, plus1) is None
     assert square <| 2 == 4
@@ -2073,6 +2078,14 @@ def data_protocols_test() -> bool:
     assert SeenPath.__annotations__ == {"name": str, "points": typing.Tuple[SeenPoint, ...]}, SeenPath.__annotations__
     assert SeenCircle.__annotations__ == {"r": float} and SeenHolder.InnerInt.__annotations__ == {"x": int}
     assert "__annotations__" not in vars(SeenUntyped)
+    # (annotations that are just strings stay strings, as in Python)
+    assert SeenForward.__annotations__["first"] == "SeenLater" == SeenLater.__annotations__["later"], (SeenForward.__annotations__, SeenLater.__annotations__)
+    seen_later = SeenLater()
+    seen_later.later = SeenLater()
+    assert seen_later.later_of(seen_later) is seen_later.later is SeenForward(seen_later.later).first
+    if sys.version_info >= (3,):
+        assert typing.get_type_hints(SeenForward) == {"first": SeenLater, "rest": typing.Tuple[SeenLater, ...]}
+        assert typing.get_type_hints(SeenLater) == {"later": SeenLater, "laters": typing.List[SeenLater]}
     # copy.replace (which only exists on 3.13+) goes through the data type's own _replace
     def copy_replace(obj, **changes) = getattr(obj, "__replace__")(**changes)
     assert copy_replace(SeenPoint(1), y=2) == SeenPoint(1, 2) and copy_replace(SeenUntyped(1), b=2) == SeenUntyped(1, 2)

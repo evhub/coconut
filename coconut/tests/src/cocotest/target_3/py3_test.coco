@@ -74,6 +74,29 @@ def py3_test() -> bool:
         k = "k"
         def func(a, *, k=k, **kwargs) = (a, k, kwargs, x)
     assert where_keyword_only(5) == (1, 5, {"x": 2}, "x")
+    # nonlocal and annotations in the cases of a case def, which each have variables of their own
+    def make_case_scopes(num):
+        class T
+        case def case_scopes:
+            case("inc"):
+                nonlocal num
+                num += 1
+            case("dec"):
+                nonlocal num
+                num -= 1
+            case("get") = num
+            case("func"):
+                def func(a: "T", b: T) -> "T" = a
+                return func
+            case(num, T) = (num, T)
+        return case_scopes
+    case_scopes = make_case_scopes(5)
+    case_scopes("inc")
+    case_scopes("inc")
+    case_scopes("dec")
+    assert case_scopes("get") == 6
+    assert case_scopes(1, 2) == (1, 2)
+    assert case_scopes("func").__annotations__["b"].__name__ == "T"
     assert {x:x for x in range(5)} == {0:0, 1:1, 2:2, 3:3, 4:4}
     def head_tail(l):
         head, *tail = l

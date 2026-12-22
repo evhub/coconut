@@ -312,6 +312,7 @@ from coconut.compiler.util import (
     has_assignment_expr,
     split_leading_comments,
     split_at_top_level,
+    find_top_level_assign,
     compile_regex,
     lazy_compile_regex,
     append_it,
@@ -361,6 +362,7 @@ from coconut.compiler.util import (
     free_names_in_expr,
     stored_lambdas,
     is_constant_code,
+    inert_expr_kind,
     split_def_annotations,
     split_named_def_annotations,
     get_annotation_names,
@@ -390,6 +392,10 @@ from coconut.compiler.util import (
 )
 from coconut.compiler.scoping import (
     WhereRenamer,
+    CaseRenamer,
+    ClassBodyRenamer,
+    LateVarRenamer,
+    type_comment_regex,
     where_target_prefix,
 )
 from coconut.compiler.expression_lines import (
@@ -953,6 +959,10 @@ class Compiler(Grammar, CompilerSettings):
         """
         self.filename = filename
         self.header_source_path = None
+        self.compiling_whole_file = False
+        self.parsing_xonsh = False
+        # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
+        self.continued_line_locs = set()
         self.outer_ln = None
         self.err_lines_cache = None
         self.indchar = None
@@ -967,12 +977,14 @@ class Compiler(Grammar, CompilerSettings):
         self.ref_ordinals = {}
         # the compiled expressions of the f-strings that are compiled to f-strings, by the reference to their string (see unhide_code)
         self.f_str_exprs = {}
-        # and, for WhereRenamer, the parts of their strings around those expressions, the compiled expressions that are passed
+        # and, for Renamer, the parts of their strings around those expressions, the compiled expressions that are passed
         #  through and statements in strings, by the reference to them, and the references to the annotations in strings
+        #  (and to the strings in any other annotations)
         self.f_str_parts = {}
         self.passthrough_exprs = {}
         self.exec_str_code = {}
         self.annotation_strs = set()
+        self.strs_in_annotations = set()
         # the f-string in the source that each string that one is compiled to came from, by the references to both
         self.string_origins = {}
         self.skips = []
@@ -1559,7 +1571,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.undefinable_op_case_funcdef <<= attach(cls.undefinable_op_case_funcdef_ref, cls.method("undefinable_op_funcdef_handle"), greedy=True)
         cls.base_case_funcdef <<= attach(cls.base_case_funcdef_ref, cls.method("base_case_funcdef_handle"))
         cls.case_funcdef_case <<= manage(
-            cls.case_funcdef_case_ref,
+            attach(cls.case_funcdef_case_ref, cls.method("case_funcdef_case_handle")),
             cls.method("case_funcdef_clause_manage"),
             include_in_packrat_context=False,
         )
@@ -3469,6 +3481,10 @@ class Compiler(Grammar, CompilerSettings):
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
         with self.parsing(keep_state, codepath), self.using_file_directives(inputstring, codepath):
+            # (rather than code from the interpreter, a notebook, etc., which use the value of the last statement, or, as in
+            #  a file with '# %%' cells, of the last one in each cell)
+            self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
+            self.parsing_xonsh = parser is self.xonsh_parser or parser is self.xonsh_exec_parser
             self.header_source_path = get_source_path_from(codepath, destpath)
             self.source_reserved_names = frozenset(
                 part
@@ -5037,10 +5053,11 @@ else:
                 pass
             else:
                 # (on Python 2, a string literal without a prefix is a byte string, though the rest of the compiler needs unicode)
+                if not isinstance(unwrapped, str) and isinstance(unwrapped, py_str):
+                    unwrapped = unwrapped.decode("utf-8")
                 if isinstance(unwrapped, str):
-                    source = unwrapped
-                elif isinstance(unwrapped, py_str):
-                    source = unwrapped.decode("utf-8")
+                    # (an annotation that's just a string ends with a space instead of being wrapped; see wrap_typedef)
+                    source = re.sub(r" (?=[\"']+$)", "", source) if unwrapped.endswith(" ") else unwrapped
         return source
 
     def def_lazy_annotations(self, def_stmt):
@@ -7484,9 +7501,128 @@ if TYPE_CHECKING:
             in_scope = False
         return False
 
+    # a line that starts with what looks like it was meant to go on with the line before it: a + or -, which is only a sign
+    #  there, or the start of a .name or .name(...), which is only a function there
+    continued_line_regex = lazy_compile_regex(r"\n(?:\s|#\d+" + unwrapper + r")*(?P<op>[+-](?!>)(?P<space>\s)?|\.[^\W\d])", re.U)
+    comment_ref_regex = lazy_compile_regex(r"#\d+" + unwrapper)
+    # what an expression that might be inert (see inert_expr_kind) starts with, and what its compiled code does if it's a lambda
+    inert_expr_start_regex = lazy_compile_regex(r"[\[{(+~.\d-]|[^\W\d]\w*(?:[ \t]*(?:,|#|;|\n)|\Z)", re.U)
+    inert_lambda_regex = lazy_compile_regex(r"\(*(?:lambda\b|_coconut_implicit_lambda\(|_coconut_lambda_\d+\)*\Z)")
+    # the headers of blocks in which evaluating something could be all that's wanted (to see if it raises an error, or so
+    #  that type checkers see it), and of those that start a new scope
+    tried_block_regex = lazy_compile_regex(r"(?:async\s+)?(?:try|with)\b|(?:if|elif)\b.*\bTYPE_CHECKING\b")
+    def_block_regex = lazy_compile_regex(r"(?:\w+\s+)*def\b")
+    class_block_regex = lazy_compile_regex(r"(?:(?:case|match)\s+)?(?:class|data|union)\s+[^\W\d]", re.U)
+
+    def expr_stmt_is_wanted(self, original, loc, kind):
+        """Determine whether the statement at loc, which is just an expression of the given kind (see inert_expr_kind), is
+        somewhere where that can be of use even though its value is thrown away."""
+        header_start = line_bounds(original, loc)[0]
+        header = (header_start, original[header_start:loc])
+        while header is not None:
+            header_code = strip_line(header[1])
+            if self.tried_block_regex.match(header_code):
+                return True
+            elif self.def_block_regex.match(header_code):
+                return False
+            elif self.class_block_regex.match(header_code):
+                # (a metaclass's __prepare__ can make a name in a class body do something)
+                return kind == "name"
+            header = enclosing_header(original, header[0])
+        # (the values of the statements outside of any function are shown by the interpreter, notebooks, etc.)
+        return not self.compiling_whole_file
+
+    def check_expr_stmt(self, original, loc, stmt):
+        """Check for a statement at loc that's just an expression, with the given compiled code, whose value is thrown away even
+        though it can't do anything else, or even though the next line looks like it was meant to be part of the expression.
+        Returns an error to return if there is one, otherwise None."""
+        # (xonsh runs some of these as commands)
+        if self.parsing_xonsh:
+            return None
+        end = original.find("\n", loc)
+        continued = self.continued_line_regex.match(original, end) if end != -1 else None
+        may_be_inert = self.inert_expr_start_regex.match(original, loc) or self.inert_lambda_regex.match(stmt)
+        if not continued and not may_be_inert:
+            return None
+
+        stmts = split_top_level(self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]), ";")
+        source = stmts[0].rstrip()
+        kind = None
+        if may_be_inert:
+            # (what's in a string doesn't matter here, other than for an f-string, which has a prefix)
+            for code in (source, stmt) if self.inert_lambda_regex.match(stmt) else (source,):
+                kind = kind or inert_expr_kind(self.str_ref_regex.sub("''", code).replace("\n", " ").strip())
+            if kind in ("string", "placeholder"):
+                return None
+            # (evaluating a name that was imported can do something if the import was lazy, and is also how some code marks
+            #  the import as used, while using __class__ gives a method a cell for it)
+            if kind == "name" and (source.startswith("__") or source in self.name_info and self.name_info[source]["imported"]):
+                kind = None
+            if kind is not None and self.expr_stmt_is_wanted(original, loc, kind):
+                return None
+
+        # (with a space after it, a + or - can't have been meant as a sign, as the one in 'print(x)' and then '-x' could be)
+        already_found = loc in self.continued_line_locs
+        if continued and (
+            len(stmts) > 1
+            or kind is None and (not (already_found or continued.group("space")) or find_top_level_assign(source) != -1)
+        ):
+            continued = None
+        if continued:
+            self.continued_line_locs.add(continued.start("op"))
+        # (the lines that go on after the first one don't need another warning)
+        if already_found:
+            return None
+
+        if kind is not None:
+            msg = "this statement does nothing, since it's just an expression whose value is thrown away"
+            hint = " (the '{op}' that the next line starts with doesn't continue it; put parentheses around the whole expression if it's supposed to)"
+        elif continued:
+            msg = "the value of this expression is thrown away"
+            hint = ", since the '{op}' that the next line starts with doesn't continue it (put parentheses around the whole expression if it's supposed to)"
+        else:
+            return None
+        if continued:
+            msg += hint.format(op=continued.group("op")[0])
+        return self.strict_err_or_warn(msg, original, loc, noqa_able=True, endpoint=loc + len(source), raise_err_func=self.deferred_error)
+
+    # (in source with the contents of its brackets blanked out) an unparenthesized await that's the left operand of a backtick
+    #  call, or of a custom operator, which has been turned into one by now, where nothing after that can bind less tightly than
+    #  it, such as a pipe, which would use what it returns
+    await_infix_regex = lazy_compile_regex(
+        r"await\b\s*(?:[\w.$]|{str_ref}|\( *\)|\[ *\]|\{{ *\}})+\s*`[^`]*`(?:[\w\s`$()\[\]{{}}+*/%@&^~-]|\.(?!\.)|{str_ref})*\Z".format(str_ref=strwrapper + r"\d+" + unwrapper),
+        re.U,
+    )
+
+    def check_await_infix(self, original, loc):
+        """Check for a statement at loc that's just a backtick call or custom operator whose left operand is an unparenthesized
+        await, which is all that the await applies to.
+        Returns an error to return if there is one, otherwise None."""
+        # (the interpreter, etc. use the value of a statement outside of any function)
+        if not original.startswith("await", loc) or not (self.parsing_context["func"] or self.compiling_whole_file):
+            return None
+        line = self.comment_ref_regex.sub("", original[loc:line_bounds(original, loc)[1]])
+        source = top_level_text(split_top_level(line, ";")[0])
+        if not self.await_infix_regex.match(source) or any(word in all_keywords and word not in const_vars for word in source.split()[1:]):
+            return None
+        return self.strict_err_or_warn(
+            "this only awaits the left operand, then throws away what the call or custom operator returns, since await binds more tightly"
+            " (to await what it returns, put parentheses around it, as in 'await (a `f` b)', or otherwise around the await, as in '(await a) `f` b')",
+            original,
+            loc,
+            noqa_able=True,
+            raise_err_func=self.deferred_error,
+        )
+
     def basic_stmt_handle(self, original, loc, tokens):
-        """Process basic statements, checking for in-place mutating method calls in --pure mode."""
+        """Process basic statements, checking for ones that are just an expression that does nothing, for those that don't await
+        what was likely meant to be awaited, and for in-place mutating method calls in --pure mode."""
         stmt, = tokens
+        err = self.check_expr_stmt(original, loc, stmt)
+        if err is None:
+            err = self.check_await_infix(original, loc)
+        if err is not None:
+            return err
         if self.pure:
             match = self.mutating_method_call_regex.match(stmt)
             # (calling a function of a module, as in 'import vec as V; V.update(v, x)', mutates no object)
@@ -8264,13 +8400,16 @@ if TYPE_CHECKING:
             decorators, name, match_tokens, inherit, stmts = tokens
         else:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
-        new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, field_types=field_types)
+        defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
+
+    # what add_default_expr in matching.py makes for a name that nothing before a default has bound
+    default_free_name_regex = lazy_compile_regex(r'\["(\w+)"\] = \1\n', re.U)
 
     def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
-        """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definition of its
-        __new__, which checks them, the definition of its _replace, which checks them again, the class of its fields, its fields,
-        their types, which are None for those that don't have one)."""
+        """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definitions that go
+        before it for its defaults, the definition of its __new__, which checks them, the definition of its _replace, which checks
+        them again, the class of its fields, its fields, their types, which are None for those that don't have one)."""
         self.data_type_names.add(name)
 
         if len(match_tokens) == 1:
@@ -8288,6 +8427,22 @@ if TYPE_CHECKING:
             matcher.add_guard(cond)
 
         matching = matcher.out()
+        # the defaults of the fields are only run when they're needed, by __new__, but still have to be able to use what the names
+        #  in them are outside of the data type
+        defaults_def = ""
+        new_field_vars = {}
+        for free_name in sorted(set(self.default_free_name_regex.findall(matching))):
+            # (__new__ can't see the names of a class body that the data type is in)
+            if self.in_outer_class_body(free_name):
+                store = self.get_data_default_store(loc, free_name)
+                defaults_def += store + " = " + free_name + "\n"
+                matching = matching.replace('["' + free_name + '"] = ' + free_name + "\n", '["' + free_name + '"] = ' + store + "\n")
+            # (nor can it use the name of one of its variables for something else before it binds that, other than for a global,
+            #  which a default gets anyway)
+            elif self.parsing_context["func"] and free_name in matcher.name_list:
+                new_field_vars[free_name] = self.get_temp_var(("field", free_name), loc)
+        if new_field_vars:
+            matching = LateVarRenamer(self, set(new_field_vars)).rename(matching, new_field_vars)
         # (the error shows the data line, rather than the first decorator's line)
         pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
@@ -8307,12 +8462,12 @@ def __new__({new_cls}, {match_func_paramdef}):
             check_var=check_var,
             matching=matching,
             pattern_error=pattern_error,
-            arg_tuple=tuple_str_of(matcher.name_list),
+            arg_tuple=tuple_str_of([new_field_vars.get(name, name) for name in matcher.name_list]),
         )
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
-        return new_def, replace_def, namedtuple_call, matcher.name_list, tuple(field_types.get(i) for i in range(len(matcher.name_list)))
+        return defaults_def, new_def, replace_def, namedtuple_call, matcher.name_list, tuple(field_types.get(i) for i in range(len(matcher.name_list)))
 
     def match_data_replace_def(self, loc, matches, fields):
         """Get a _replace for a pattern-matching data type that reruns its constructor's checks.
@@ -8805,6 +8960,7 @@ if not TYPE_CHECKING:
                 lambda method_name: True,
                 # (the methods that the with: block defines get derived for each variant that's decorated with derive_data_methods)
                 all(self.derives_data_methods(variant_decorators) for variant_decorators in data_variant_decorators),
+                is_union=True,
             )
         self.note_if_no_dict(base_name, base_bases, own_shared_code)
         self.note_if_plain_data(base_name, base_bases, own_shared_code, decorators)
@@ -8925,7 +9081,7 @@ if not TYPE_CHECKING:
         """Make the pattern-matching data variant (see union_match_data_variant_handle) of a union at loc, which inherits
         from inherit after its fields, and is generic in the given type parameters (on targets that have them), where
         variant_of is as for make_datadef."""
-        decorators, name, _, _, stmts, new_def, replace_def, namedtuple_call, fields, field_types = variant
+        decorators, name, _, _, stmts, defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = variant
         body_code = self.data_body_code(stmts)
         shared_code = variant_of[1]
         # a __new__ or _replace that the with: block of the union defines replaces the one that checks the patterns, as one
@@ -8942,7 +9098,7 @@ if not TYPE_CHECKING:
                 """,
                 add_newline=True,
             )
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, variant_of=variant_of, field_types=field_types)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def, variant_of=variant_of, field_types=field_types)
 
     def union_leaf_variant_names(self, info):
         """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it."""
@@ -9143,6 +9299,7 @@ if not TYPE_CHECKING:
         starred_typedef = None  # typedef for the starred arg if there is one else None
         types = {}  # arg position to typedef for arg
         arg_defaults = {}  # arg position to default for arg
+        default_exprs = {}  # arg position to code of default for arg
         for i, arg in enumerate(original_args):
 
             star, default, typedef = False, None, None
@@ -9182,6 +9339,7 @@ if not TYPE_CHECKING:
             else:
                 if default is not None:
                     arg_defaults[i] = "__new__.__defaults__[{i}]".format(i=len(arg_defaults))
+                    default_exprs[i] = default
                 elif arg_defaults:
                     raise CoconutDeferredSyntaxError(
                         "data fields with defaults must come after data fields without",
@@ -9193,8 +9351,7 @@ if not TYPE_CHECKING:
                 base_args.append(argname)
             if typedef:
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
-            arg_str = ("*" if star else "") + argname + ("=" + default if default else "")
-            all_args.append((arg_str, typedef))
+            all_args.append((("*" if star else "") + argname, typedef))
 
         self.data_type_required_fields[name] = tuple(base_args[:req_args])
 
@@ -9202,6 +9359,15 @@ if not TYPE_CHECKING:
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
         body_code = self.data_body_code(stmts)
         shared_code = variant_of[1] if variant_of is not None else ""
+        namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
+
+        defaults_def = ""
+        if default_exprs:
+            default_inds = ordered(default_exprs)
+            defaults_def, new_defaults = self.make_data_defaults(loc, namedtuple_args, [default_exprs[i] for i in default_inds], body_code)
+            for i, default in zip(default_inds, new_defaults):
+                arg_str, typedef = all_args[i]
+                all_args[i] = (arg_str + "=" + default, typedef)
 
         def shared_overrides(method_name):
             """Whether the with: block of a union replaces our version of the given method (see shared_stmts_override)."""
@@ -9386,7 +9552,6 @@ if not TYPE_CHECKING:
         #  checkers see as they are, so data types that define none of them compile as they did)
         data_ops = any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
 
-        namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
         fields_def = ""
         if types and generic_args or starred_arg is not None:
             # type checkers need a class of their own to see the fields as coming from when the fields' types refer to
@@ -9411,11 +9576,57 @@ if not TYPE_CHECKING:
             base_args,
             paramdefs,
             match_args_differ=starred_arg is not None,
-            fields_def=fields_def,
+            fields_def=defaults_def + fields_def,
             variant_of=variant_of,
-            field_names=base_args + ([starred_arg] if starred_arg is not None else []),
+            field_names=namedtuple_args,
             field_types=tuple(types.get(i) for i in range(len(namedtuple_args))),
         )
+
+    def data_in_class_body(self):
+        """Determine whether the data type that's being defined is directly in the body of another class."""
+        cls_stack = self.parsing_context["class"]
+        return len(cls_stack) > 1 and not cls_stack[-2]["in_method"]
+
+    def in_outer_class_body(self, name):
+        """Determine whether the given name might be a name of a class body that the data type that's being defined is in."""
+        if not self.data_in_class_body():
+            return False
+        outer_vars = self.current_parsing_context("scope")["parent"]["all_vars"]
+        return outer_vars is None or name in outer_vars
+
+    def get_data_default_store(self, loc, name):
+        """Get where to store what the given name is outside of the data type at loc for the defaults of its fields."""
+        store_var = self.get_temp_var(("data_default", name), loc)
+        # (a class body can't see the names of a class body that it's in; see matches_test_handle)
+        return "_coconut.globals()[" + repr(store_var) + "]" if self.data_in_class_body() else store_var
+
+    def make_data_defaults(self, loc, field_names, defaults, body_code):
+        """Make the given defaults of the fields of a data type, which are run in its class body, use what the names in them
+        are outside of it, as those of a function do, where body_code is the code of its body. Any that would be something else
+        there are stored in variables, which is only necessary for names that the class body binds, such as those of its fields,
+        and for those of a class body that it's in.
+
+        Returns (definitions that go before the data type, new defaults)."""
+        names = set()
+        for default in defaults:
+            self.get_code_names(default, names)
+        names -= set(("None", "True", "False"))
+        if not names:
+            return "", defaults
+
+        need_store = names & set(field_names)
+        # (at the top level of a module, what's in the body after the defaults doesn't change what they see)
+        if self.parsing_context["func"] or self.data_in_class_body():
+            need_store |= names & self.get_code_names(body_code)
+        need_store = set(
+            name for name in names
+            if not name.startswith(reserved_prefix) and (name in need_store or self.in_outer_class_body(name))
+        )
+        if not need_store:
+            return "", defaults
+
+        new_defaults, stores = ClassBodyRenamer(self, need_store).rename(defaults, partial(self.get_data_default_store, loc))
+        return "".join(store + " = " + name + "\n" for name, store in stores.items()), new_defaults
 
     def data_field_annotations(self, field_names, field_types):
         """Get the statements that annotate the given fields of a data type in its body with their types (see assemble_data)."""
@@ -9423,7 +9634,7 @@ if not TYPE_CHECKING:
             return []
         annotations = [
             # (the necessary add_code_before will already have been done for the class that the fields come from)
-            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True))
+            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True, for_runtime=True))
             for name, typedef in zip(field_names, field_types)
         ]
         if self.target_info >= (3, 6):
@@ -9909,8 +10120,8 @@ if not TYPE_CHECKING:
         """Whether the given decorators of a data type include derive_data_methods."""
         return bool(decorators) and self.derive_data_methods_decorator_regex.search(decorators) is not None
 
-    def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own, derives, field_names=()):
-        """Warn about the methods of the data type (or the with: block of the union, according to kind) at loc,
+    def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own, derives, field_names=(), is_union=False):
+        """Warn about the methods of the data type (or, if is_union, the with: block of the union) of the given kind at loc,
         whose body starts at body_loc (or None if it's on the data line), which defines the ones that defines says it does (and
         is_own says which of them it defines itself, rather than getting them from its union), that are inconsistent
         with the ones that it otherwise gets from the tuple of its fields, except for the ones that derive_data_methods
@@ -9962,9 +10173,9 @@ if not TYPE_CHECKING:
                     " (@derive_data_methods can only derive the others from __getitem__ and __len__, so it raises an error without them)"
                 )
             elif not missing_core:
-                fix = "define {missing_and} too, leave out {triggered}, or use @derive_data_methods"
+                fix = "define {missing_and} too, leave out {triggered}, or {derive_them}"
             elif len(missing_core) < len(missing):
-                fix = "define {missing_and} too, leave out {triggered}, or define just {missing_core_and} and use @derive_data_methods"
+                fix = "define {missing_and} too, leave out {triggered}, or define just {missing_core_and} and {derive_them}"
             else:
                 fix = "define {missing_and} too, or leave out {triggered}"
             warn_loc, warn_endpoint = self.find_block_def(original, body_loc, next(method_name for method_name in defined if is_own(method_name)), loc)
@@ -9980,6 +10191,8 @@ if not TYPE_CHECKING:
                     missing=join_words(missing, "or"),
                     missing_and=join_words(missing, "and"),
                     missing_core_and=join_words(missing_core, "and"),
+                    # (derive_data_methods can't be applied to a union itself)
+                    derive_them="put @derive_data_methods before each of its data variants" if is_union else "use @derive_data_methods",
                     those="those" if len(missing) > 1 else "that",
                     what=what if len(missing) > 1 else what.replace("come ", "comes ").replace("compare ", "compares "),
                     match="don't match" if len(missing) > 1 else "doesn't match",
@@ -11005,6 +11218,108 @@ raise {raise_from_var}
         first_arg = pos_args[0]
         return first_arg[0] if isinstance(first_arg, tuple) else first_arg
 
+    def case_funcdef_case_handle(self, tokens):
+        """Add the names that a case of a case def assigns to in its own scope (or None if they aren't known) to its tokens."""
+        all_vars = self.current_parsing_context("scope")["all_vars"]
+        # (without the computation graph, the names of a scope include ones that only failed attempts at parsing assigned)
+        return [" ".join(sorted(all_vars)) if USE_COMPUTATION_GRAPH and all_vars is not None else None] + list(tokens)
+
+    code_name_regex = lazy_compile_regex(
+        re.escape(lnwrapper) + "[0-9]+" + re.escape(unwrapper)
+        + "|" + re.escape(funcwrapper) + "([0-9]+)"
+        + "|([0-9]+)" + re.escape(unwrapper)
+        + r"|(?<![\w.])([^\W\d]\w*)",
+        re.U,
+    )
+
+    def get_code_names(self, code, names=None):
+        """Get all the names in the given compiled code, other than attributes, including those in the functions, f-strings,
+        annotations, etc. that it refers to, adding them to names if given."""
+        if names is None:
+            names = set()
+        for func_index, ref_index, name in self.code_name_regex.findall(code):
+            if name:
+                if name not in names:
+                    names.add(name)
+                    if name in self.add_code_before:
+                        self.get_code_names(self.add_code_before[name] or "", names)
+                        self.get_code_names(self.add_code_before_replacements.get(name) or "", names)
+            elif func_index:
+                decorators, funcdef = self.get_ref("func", func_index)[2:4]
+                self.get_code_names(decorators + "\n" + funcdef, names)
+            elif ref_index:
+                reftype, ref = self.get_ref(None, ref_index)
+                if ref_index in self.f_str_exprs:
+                    ref = self.f_str_exprs[ref_index]
+                elif ref_index in self.exec_str_code:
+                    ref = self.exec_str_code[ref_index]
+                elif (
+                    reftype == "str" and ref_index not in self.annotation_strs and ref_index not in self.strs_in_annotations
+                    or reftype == "comment" and not type_comment_regex.match(ref)
+                ):
+                    continue
+                parts = [ref]
+                while parts:
+                    part = parts.pop()
+                    if isinstance(part, str):
+                        self.get_code_names(part, names)
+                    elif isinstance(part, (tuple, list)):
+                        parts += part
+        return names
+
+    declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)\b([^\n;]*)", re.U)
+
+    def separate_case_vars(self, loc, case_vars, case_codes):
+        """Keep the variables that each of the given compiled cases of a case def binds from being what the other cases use, since
+        all of them get compiled to one function, by renaming those that another case uses without binding them, where
+        case_vars has the names that each case assigns to (see case_funcdef_case_handle).
+
+        Returns (the new code of each case, {name: new name} for what was renamed, declarations that have to go before all of
+        the cases, a function to rename the names in more code for the case with a given index), where the new code has to be
+        wrapped as an early passthrough (see process_deferred_code), or None if the cases are fine as they are."""
+        if len(case_codes) < 2:
+            return None
+
+        # find the names that might have to be renamed, which most case defs don't have any of
+        code_names = [self.get_code_names(case_code) for case_code in case_codes]
+        bound_names = []
+        names_known_bound = []
+        for i, case_code in enumerate(case_codes):
+            assigned = None if case_vars[i] is None else set(case_vars[i].split())
+            bound_names.append(set(
+                # (case_vars doesn't have the targets of assignment expressions)
+                name for name in (code_names[i] if assigned is None else assigned) | set(assignment_expr_target_regex.findall(case_code))
+                # (all the cases share the names of Coconut's own that they use)
+                if not name.startswith(reserved_prefix)
+            ))
+            # (it does have the variables of where statements, which are early passthroughs)
+            names_known_bound.append(assigned if assigned is not None and early_passthrough_wrapper not in case_code else set())
+        maybe_bound = set().union(*bound_names)
+        used_in = defaultdict(set)
+        for i in range(len(case_codes)):
+            for name in code_names[i] & maybe_bound - names_known_bound[i]:
+                used_in[name].add(i)
+        names = set(name for i in range(len(case_codes)) for name in bound_names[i] if used_in[name] - set((i,)))
+        for i, case_code in enumerate(case_codes):
+            if "global" in code_names[i] or "nonlocal" in code_names[i]:
+                for declared_names in self.declaration_stmt_regex.findall(case_code):
+                    for name in self.get_code_names(declared_names):
+                        if any(name in code_names[j] for j in range(len(case_codes)) if j != i):
+                            names.add(name)
+        if not names:
+            return None
+
+        # (that some name in one case could be a variable of another doesn't mean that it is one, as for that of a keyword argument)
+        renamer = CaseRenamer(self, names)
+        new_codes, new_names, to_declare = renamer.rename(
+            [self.process_deferred_code(case_code) for case_code in case_codes],
+            get_new_name=lambda name: self.get_temp_var(("case", name), loc),
+        )
+        if not new_names and not to_declare:
+            return None
+        declarations = "".join(kind + " " + name + "\n" for name, kind in to_declare.items())
+        return new_codes, new_names, declarations, renamer.rename_in_case
+
     def base_case_funcdef_handle(self, original, loc, tokens):
         """Process case def function definitions."""
         if len(tokens) == 2:
@@ -11039,7 +11354,7 @@ raise {raise_from_var}
         # the parameters of each case (None for cases that handle nothing), for the exhaustiveness checks
         case_params = []
         args_len_used = False
-        all_matches = [case_toks[1] for case_toks in cases if "match" in case_toks]
+        all_matches = [case_toks[2] for case_toks in cases if "match" in case_toks]
         # (the matchers of all the cases come first, so that they can share what they check; see case_prefilters)
         matchers = {}
         for case_ind, case_toks in enumerate(cases):
@@ -11047,9 +11362,9 @@ raise {raise_from_var}
                 matcher = self.get_matcher(original, loc, check_var)
                 # (the later cases match the same arguments)
                 matcher.shares_subject = True
-                matcher.match_function_toks(case_toks[1], include_setup=False)
-                if len(case_toks) == 4:
-                    matcher.add_guard(case_toks[2])
+                matcher.match_function_toks(case_toks[2], include_setup=False)
+                if len(case_toks) == 5:
+                    matcher.add_guard(case_toks[3])
                 matchers[case_ind] = matcher
         prefilters = dict(zip(
             ordered(matchers),
@@ -11071,11 +11386,11 @@ raise {raise_from_var}
             match_outs[case_ind] = matchers[case_ind].out(body=body_placeholder)
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
-                if len(case_toks) == 3:
-                    case_loc, matches, body = case_toks
+                if len(case_toks) == 4:
+                    _, case_loc, matches, body = case_toks
                     cond = None
                 else:
-                    case_loc, matches, cond, body = case_toks
+                    _, case_loc, matches, cond, body = case_toks
                 case_params.append(self.get_case_def_params(matches, cond, loc))
                 matcher = matchers[case_ind]
                 args_len_used = args_len_used or matcher.args_len_used
@@ -11152,6 +11467,13 @@ def {name}({first_param}{star_params}):
                 ellipsis=self.any_type_ellipsis(),
             ))
 
+        match_case_toks = [cases[case_ind] for case_ind in ordered(matchers)]
+        separated_vars = self.separate_case_vars(loc, [case_toks[0] for case_toks in match_case_toks], all_case_code)
+        if separated_vars is None:
+            new_names, declarations, rename_in_case = {}, "", None
+        else:
+            all_case_code, new_names, declarations, rename_in_case = separated_vars
+
         # the code before and after the cases gets the case def's line number
         #  (and then we go back to the last line of the case def for whatever comes after it)
         case_def_ln = lineno(loc, original)
@@ -11159,7 +11481,7 @@ def {name}({first_param}{star_params}):
         before_cases, after_cases = handle_indentation("""
 def {name}({match_func_paramdef}):
     {docstring}
-    {check_var} = False{check_var_type}
+    {declarations}{check_var} = False{check_var_type}
     {setup_code}
     {args_orig_code}{args_len_code}{kwargs_store_code}{all_case_code}
     {error}
@@ -11169,6 +11491,7 @@ def {name}({match_func_paramdef}):
                 name=name,
                 match_func_paramdef=self.get_match_func_paramdef(first_arg),
                 docstring=docstring if docstring is not None else "",
+                declarations=declarations,
                 check_var=check_var,
                 # (so that type checkers can tell the end of the function is unreachable when every case returns)
                 check_var_type=self.wrap_comment(" type: _coconut.bool"),
@@ -11191,9 +11514,13 @@ if TYPE_CHECKING:
             "\n".join(all_case_code),
             declarations_placeholder,
             [matchers[case_ind] for case_ind in ordered(matchers)],
-            [lineno(int(cases[case_ind][0]), original) for case_ind in ordered(matchers)],
+            [lineno(int(case_toks[1]), original) for case_toks in match_case_toks],
             same_subject=False,
+            rename_in_case=rename_in_case,
         )
+        last_ln = self.last_ln_in(all_case_code, case_def_ln)
+        if separated_vars is not None:
+            all_case_code = self.wrap_passthrough(all_case_code, early=True)
         after_cases = self.mark_lines_with_ln(
             after_cases.format(
                 error=self.pattern_error(original, loc, match_to_args_var, check_var, function_match_error_var),
@@ -11204,11 +11531,11 @@ if TYPE_CHECKING:
         # (the line that goes back to the last line goes before the final dedent,
         #  since more code can get added to the end of the function, as with yield case def)
         func_code, final_dedent = split_trailing_indent(func_code)
-        func_code = func_code.rstrip("\n") + "\n" + self.wrap_line_number(self.last_ln_in(func_code, case_def_ln)) + "\n" + final_dedent
+        func_code = func_code.rstrip("\n") + "\n" + self.wrap_line_number(last_ln) + "\n" + final_dedent
 
         func_code = (
             self.match_sig_prefix(None, self.get_case_def_match_params(loc, all_matches, all_type_sigs, own_type_params))
-            + self.match_self_prefix(loc, all_matches, is_case_def=True)
+            + self.match_self_prefix(loc, all_matches, is_case_def=True, new_names=new_names)
             + func_code
         )
 
@@ -11406,11 +11733,12 @@ if TYPE_CHECKING:
                 args.append("classdict=_coconut.locals()")
         return ", ".join(args)
 
-    def match_self_prefix(self, loc, all_matches, is_case_def=False):
+    def match_self_prefix(self, loc, all_matches, is_case_def=False, new_names={}):
         """Get the prefix (see proc_funcdef) that gives a pattern-matching method defined directly in a class body (with the
         patterns of each of its cases in all_matches) the names, in order, that its patterns bind its first argument to when
         that comes first and has no default, since tail recursion elimination turns its tail calls of itself on that name, as
-        in 'return self.method(...)', into loop iterations, or "" for any other pattern-matching function."""
+        in 'return self.method(...)', into loop iterations, or "" for any other pattern-matching function. new_names has the
+        names that had to be renamed (see separate_case_vars)."""
         if not self.current_parsing_context("func", {}).get("in_class_body", False):
             return ""
         names = []
@@ -11421,6 +11749,9 @@ if TYPE_CHECKING:
                 for name in get_match_names(pos_args[0]):
                     if name not in names:
                         names.append(name)
+        # (more than one name is only used in an error message)
+        if len(names) == 1:
+            names = [new_names.get(names[0], names[0])]
         return "matchself " + self.add_ref("match_self", (tuple(names), is_case_def)) + unwrapper
 
     def case_def_type_def_kind(self, type_def, is_impl, decl_async, decl_gen):
@@ -12432,10 +12763,23 @@ def {builder_name}({builder_params}):
             return ""
         return "if TYPE_CHECKING:\n" + openindent + "\n".join(add_code_before_list) + closeindent
 
-    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False):
+    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False, for_runtime=False):
         """Wrap a type definition in a string to defer it unless --no-wrap or __future__.annotations
-        (always_wrap wraps it regardless, for code that only type checkers see)."""
+        (always_wrap wraps it regardless, for code that only type checkers see, and for_runtime is for code that they don't).
+
+        One that's just a string, which type checkers don't allow in another string, is left as it is, unless for_runtime,
+        since Coconut's lazy annotations evaluate what's in the string."""
+        typedef = self.rename_typevars_in_str_typedef(typedef)
         if not always_wrap and (self.no_wrap or for_py_typedef and self.target_info >= (3, 7)):
+            if strwrapper in typedef:
+                self.strs_in_annotations.update(self.str_ref_regex.findall(typedef))
+            return typedef
+        elif self.is_str_typedef(typedef) and not for_runtime:
+            # (as what's in a string that this wraps never ends with a space, a string that does tells them not to evaluate it)
+            if for_py_typedef and not always_wrap and self.lazy_annotations:
+                text, strchar = self.get_ref("str", typedef[1:-1])
+                typedef = self.wrap_str(text + " ", strchar)
+            self.annotation_strs.add(typedef[1:-1])
             return typedef
         else:
             reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
@@ -12449,6 +12793,7 @@ def {builder_name}({builder_params}):
             return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
     def wrap_type_comment(self, typedef, is_return=False, add_newline=False):
+        typedef = self.rename_typevars_in_str_typedef(typedef)
         reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
         if is_return:
             type_comment = " type: (...) -> " + reformatted_typedef
@@ -12461,10 +12806,19 @@ def {builder_name}({builder_params}):
         add_code_before = self.wrap_code_before(add_code_before_list)
         return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
+    def is_str_typedef(self, typedef):
+        """Determine whether the given type annotation is just a string (a forward reference)."""
+        return (
+            typedef.startswith(strwrapper)
+            and typedef.find(unwrapper) == len(typedef) - 1
+            and typedef[1:-1] not in self.f_str_exprs
+            and self.get_ref(None, typedef[1:-1])[0] == "str"
+        )
+
     def rename_typevars_in_str_typedef(self, typedef):
         """Rename any type parameters referenced in a type annotation that is just a string (a forward reference),
         since type parameters are renamed on targets that don't support them, and type checkers read those strings."""
-        if not (typedef.startswith(strwrapper) and typedef.endswith(unwrapper)):
+        if not self.is_str_typedef(typedef):
             return typedef
         typevar_info = self.current_parsing_context("typevars")
         if typevar_info is None:
@@ -12472,10 +12826,7 @@ def {builder_name}({builder_params}):
         renames = dict((name, new_name) for name, new_name in typevar_info["all_typevars"].items() if name != new_name)
         if not renames:
             return typedef
-        reftype, data = self.get_ref(None, typedef[1:-1])
-        if reftype != "str":
-            return typedef
-        text, strchar = data
+        text, strchar = self.get_ref("str", typedef[1:-1])
         new_text = re.sub(
             r"(?<![\w.])(" + "|".join(re.escape(name) for name in renames) + r")(?!\w)",
             lambda match: renames[match.group(1)],
@@ -12489,7 +12840,6 @@ def {builder_name}({builder_params}):
         """Process Python 3 type annotations."""
         if len(tokens) == 1:  # return typedef
             typedef, = tokens
-            typedef = self.rename_typevars_in_str_typedef(typedef)
             if self.target.startswith("3"):
                 return " -> " + self.wrap_typedef(typedef, for_py_typedef=True) + ":"
             else:
@@ -12506,7 +12856,6 @@ def {builder_name}({builder_params}):
                 varname, typedef, default, comma = tokens
             else:
                 raise CoconutInternalException("invalid type annotation tokens", tokens)
-            typedef = self.rename_typevars_in_str_typedef(typedef)
             if self.target.startswith("3"):
                 return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + default + comma
             else:
@@ -12559,7 +12908,7 @@ __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
-                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
                 )
 
         # backport Python 3.14's lazy annotations for classes and modules
@@ -12635,16 +12984,16 @@ __annotations__["{name}"] = {annotation}
             matching.names_declaration = ""
         return placeholder
 
-    def fill_type_checking_declarations(self, code, placeholder, matchers, lns, same_subject):
+    def fill_type_checking_declarations(self, code, placeholder, matchers, lns, same_subject, rename_in_case=None):
         """Replace the line of the given placeholder (from type_checking_declarations_placeholder, or None for no placeholder)
         in the given code with the declarations of the names that the given matchers, which all match the same thing if
         same_subject (the cases of a match, rather than those of a case def), bind, giving the code for each of them the
-        corresponding line number in lns."""
+        corresponding line number in lns, and, if given, renaming the names in it with rename_in_case(code, index)."""
         if placeholder is None:
             return code
         declarations = type_checking_declarations(
             matchers,
-            lambda case_code, i: self.mark_lines_with_ln(case_code, lns[i]),
+            lambda case_code, i: self.mark_lines_with_ln(case_code if rename_in_case is None else rename_in_case(case_code, i), lns[i]),
             same_subject=same_subject,
         )
         ln_markers = "(?:" + re.escape(lnwrapper) + "[0-9]+" + re.escape(unwrapper) + ")*"
@@ -14264,7 +14613,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
         type_alias_args = [
             repr(name),
-            self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
+            self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
             "_coconut.globals()",
         ]
         closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))
@@ -14357,6 +14706,16 @@ else:
         finally:
             self.shown_warnings = shown_warnings
 
+    def process_deferred_code(self, code):
+        """Process all the deferred code in the given compiled code so that the names in all of it can be renamed, after which
+        it has to be wrapped as an early passthrough, so that it doesn't get processed again."""
+        code = self.deferred_code_proc(code)
+        # nested where statements, etc. are early passthroughs, which have to be unwrapped first
+        #  so that the names get renamed inside of them too
+        while early_passthrough_wrapper in code:
+            code = self.base_passthrough_repl(code, wrap_char=early_passthrough_wrapper)
+        return code
+
     def where_stmt_handle(self, original, loc, tokens):
         """Process where statements."""
         main_stmt, body_stmts = tokens
@@ -14381,14 +14740,7 @@ else:
         if not where_assigns:
             return out.replace(where_target_prefix, "")
 
-        parts = []
-        for part in (where_init, where_final):
-            part = self.deferred_code_proc(part)
-            # nested where statements are early passthroughs, which have to be unwrapped first
-            #  so that the names of this where statement get renamed inside of them too
-            while early_passthrough_wrapper in part:
-                part = self.base_passthrough_repl(part, wrap_char=early_passthrough_wrapper)
-            parts.append(part)
+        parts = [self.process_deferred_code(part) for part in (where_init, where_final)]
 
         # (where_assigns also has the names that anything inside of the block binds in a scope of its own)
         scope = self.current_parsing_context("scope")
