@@ -167,7 +167,7 @@ match def matched(int(n), DatedDefault(_, _) as dated, *rest, s="a", **kwargs) -
 
 case def matched_cases:
     """docs"""
-    type(n: int, later: Later = ..., *, s: str = ...) -> Later | None
+    type(n: int, later: Later = ..., s: str = ...) -> Later | None
     case(0, later=None, s="b") = later
     case(n, later=mod_var, s="b") = later
 
@@ -294,9 +294,8 @@ def lazy_annotations_test() -> bool:
     assert matched_cases.__doc__ == "docs"
     # (a default that has to be evaluated in each call can still be passed explicitly)
     later_default: typing.Any = inspect.signature(matched_cases).parameters["later"].default
-    s_param = inspect.signature(matched_cases).parameters["s"]
     assert later_default is not None and matched_cases(1, later_default) is mod_var is not matched_cases(0, later_default)
-    assert s_param.default == "b" and s_param.kind is s_param.KEYWORD_ONLY
+    assert inspect.signature(matched_cases).parameters["s"].default == "b"
     assert WithMatched.method.__annotations__ == {"return": WithMatched.U}, WithMatched.method.__annotations__
     assert sig_annotations(WithMatched().cases) == WithMatched.cases.__annotations__ == {"u": WithMatched.U, "return": WithMatched.U}, WithMatched.cases.__annotations__
     MatchedLocal, MatchedLocalData, matched_inner, matched_inner_cases = make_matched_closures()

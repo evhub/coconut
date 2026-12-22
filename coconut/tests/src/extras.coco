@@ -4844,6 +4844,16 @@ def local():
     assert (sep_three(0), sep_three(1), sep_three(2)) == (0, 1, 2)
     assert_raises(-> sep_three(3), MatchError)
 
+    # inspect.signature shows which parameters of a typed case def are keyword-only, which its type signature can only say
+    #  where Python can, since it compiles to a def for type checkers
+    if PY35:
+        import inspect
+        setup(line_numbers=False, target="sys")
+        kwd_only_sig_vars: dict = {}
+        exec(parse("case def f:\n    type(n: int, later: str = ..., *, s: str = ...) -> str | None\n    case(0, later=None, s='b') = later\n    case(n, later=str(n), s='b') = later\n", "exec"), kwd_only_sig_vars)
+        kwd_only_param = inspect.signature(kwd_only_sig_vars["f"]).parameters["s"]
+        assert kwd_only_param.default == "b" and kwd_only_param.kind is kwd_only_param.KEYWORD_ONLY and kwd_only_param.annotation is str, kwd_only_param
+
     setup(line_numbers=False, target="3.6")
     # below 3.7, annotations are wrapped in strings, which lazy annotations have to look inside for closure variables
     assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, {"T": lambda: T})' in parse("def f(T):\n    def g(x: T) -> T = x\n    return g", "block")

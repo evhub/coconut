@@ -176,16 +176,17 @@ print(scale(x=3))
 print(scale(3, by=4))
 '''
 
-tail_calls_code = '''def count([]) = 0
-addpattern def count([_] + rest) = call(count, rest)
+# (with short names, since pdb cuts return values short at 20 characters on Python 2)
+tail_calls_code = '''def g(0) = 0
+addpattern def g(n) = call(g, n - 1)
 
 def call(func, arg) = func(arg)
 
 class Counter:
-    def count(self, xs) = call(self.finish, xs)
-    def finish(self, xs) = count(xs)
+    def count(self, n) = call(self.f, n)
+    def f(self, n) = g(n)
 
-print(Counter().count([1]))
+print(Counter().count(1))
 '''
 
 except_guard_code = '''def handle(err):
@@ -472,9 +473,9 @@ def test_showing_tail_calls(code_dir):
     debug(["tail_calls.coco"], code_dir, [
         ("break call", "tail_calls.coco:4"),
         ("continue", "tail_calls.coco(4)call()\n-> def call(func, arg) = func(arg)"),
-        ("return", "tail_calls.coco(4)call()-><tail call of finish([1])>"),
+        ("return", "tail_calls.coco(4)call()-><tail call of f(1)>"),
         ("continue", "tail_calls.coco(4)call()\n-> def call(func, arg) = func(arg)"),
-        ("return", "tail_calls.coco(4)call()-><tail call of count([])>"),
+        ("return", "tail_calls.coco(4)call()-><tail call of g(0)>"),
         ("quit", ""),
     ])
 
