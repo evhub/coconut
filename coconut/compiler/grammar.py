@@ -3998,6 +3998,8 @@ class Grammar(object):
 
         single_parser = StartOfStrGrammar(single_input - end_marker)
         eval_parser = StartOfStrGrammar(eval_input - end_marker)
+        # (for the expressions in f-strings, which, unlike what can be given to eval, can be tuples with starred items in them)
+        star_eval_parser = StartOfStrGrammar(condense(~(star_expr + ZeroOrMore(newline) + end_marker) + testlist_star_expr - ZeroOrMore(newline)) - end_marker)
         some_eval_parser = StartOfStrGrammar(eval_input)
 
         parens = originalTextFor(nestedExpr("(", ")", ignoreExpr=None))

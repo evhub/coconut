@@ -4164,10 +4164,31 @@ def import_stmt_end(original, start):
 last_lineno = (None, 0, 1)
 
 
+class InnerText(str):
+    """The text of code that's inside of a string in other code, such as an expression in an f-string, which knows where in
+    that code the string is."""
+
+    def __new__(cls, text, outer_original, outer_loc):
+        self = super(InnerText, cls).__new__(cls, text)
+        self.outer_original = outer_original
+        self.outer_loc = outer_loc
+        return self
+
+
+def outer_text(original, loc):
+    """Get the (original, loc) outside of any strings that the given one is in."""
+    while isinstance(original, InnerText):
+        original, loc = original.outer_original, original.outer_loc
+    return original, loc
+
+
 def lineno(loc, strg):
     """Version of PyParsing's lineno that, if it's given the same strg as last time, only counts the lines between loc and
-    the last loc, since counting them from the start every time takes a long time in a long file."""
+    the last loc, since counting them from the start every time takes a long time in a long file. For code that's in
+    a string, this is the line that the string is on."""
     global last_lineno
+    if isinstance(strg, InnerText):
+        strg, loc = outer_text(strg, loc)
     last_strg, last_loc, ln = last_lineno
     if strg is not last_strg or loc < 0:
         ln = _lineno(loc, strg)
