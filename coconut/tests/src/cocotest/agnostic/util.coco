@@ -740,6 +740,20 @@ def f_str_yields(n, got):
 def f_str_tre_funcs(n, funcs):
     f"{funcs.append(=> n)}"
     return funcs if n <= 1 else f_str_tre_funcs(n - 1, funcs)
+# (an f-string isn't a docstring, so it's evaluated where it is, on each iteration)
+def f_str_first_tre(n, got):
+    f"{got.append(n)}"
+    return got if n <= 0 else f_str_first_tre(n - 1, got)
+match def f_str_first_match(int(n), got):
+    f"{got.append(n)}"
+    return got
+# (a string that's all of the body of an assignment function is what it returns, but otherwise it's its docstring)
+match def f_str_returned(x) =
+    f"{x}"
+match def str_returned(_) =
+    "str"
+match def only_doc(int(_)):
+    "doc"
 
 # functions whose recursion 'recursive def' has the compiler check is all turned into a loop
 recursive def rec_sum_to(n, acc=0):

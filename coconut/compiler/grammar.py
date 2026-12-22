@@ -1438,9 +1438,12 @@ class Grammar(object):
         nonbf_string = string | u_string | d_string
         nonb_string = nonbf_string | f_string | t_string | df_string | dt_string
         any_string = nonb_string | b_string
-        # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports)
+        # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports, or before
+        #  the code that matches a function's arguments)
         moduledoc = nonbf_string + newline
-        docstring = condense(any_string + newline)
+        docstring = condense(nonbf_string + newline)
+        # (what can be written where only a docstring could go)
+        docstring_like = condense(any_string + newline)
 
         pipe_augassign = any_of(
             combine(pipe + equals),
@@ -3322,7 +3325,8 @@ class Grammar(object):
                 newline.suppress()
                 - indent.suppress()
                 - Optional(docstring)
-                - attach(condense(OneOrMore(stmt)), make_suite_handle)
+                # (a function with only a docstring just matches its arguments)
+                - (attach(condense(OneOrMore(stmt)), make_suite_handle) | fixto(FollowedBy(dedent), "\n" + openindent + "pass\n" + closeindent))
                 - dedent.suppress()
             )
             | attach(simple_stmt, make_suite_handle)
@@ -3486,7 +3490,8 @@ class Grammar(object):
                     (
                         newline.suppress()
                         - indent.suppress()
-                        - Optional(docstring)
+                        # (a string that's all there is is what gets returned)
+                        - Optional(docstring + ~dedent)
                         - attach(math_funcdef_body, make_suite_handle)
                         - dedent.suppress()
                     )
@@ -3545,7 +3550,7 @@ class Grammar(object):
             + colon.suppress()
             - newline.suppress()
             - indent.suppress()
-            - Optional(docstring)
+            - Optional(docstring_like)
             - Group(OneOrMore(
                 labeled_group(
                     case_funcdef_case,
@@ -3758,7 +3763,7 @@ class Grammar(object):
             + colon.suppress()
             - newline.suppress()
             - indent.suppress()
-            - Optional(docstring, default="")
+            - Optional(docstring_like, default="")
             - Group(OneOrMore(
                 # variants must come first so that case lines aren't parsed as statements
                 # (with locations so that line numbers can be kept accurate after reordering)
@@ -3824,7 +3829,7 @@ class Grammar(object):
         union_body <<= (
             newline.suppress()
             - indent.suppress()
-            - Optional(docstring, default="")
+            - Optional(docstring_like, default="")
             - Group(ZeroOrMore(
                 # (with locations so that line numbers can be kept accurate after reordering)
                 labeled_group(stores_loc_item + union_data_variant, "data")
@@ -4270,7 +4275,8 @@ class Grammar(object):
             - rparen.suppress()
         )
 
-        just_a_string = StartOfStrGrammar(string_atom + end_marker)
+        # (which isn't an f-string, since those have to go on being evaluated where they are)
+        just_a_string = StartOfStrGrammar(fixed_len_string_tokens + end_marker)
 
         unsafe_equals = Literal("=")
 
