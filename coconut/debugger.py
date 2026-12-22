@@ -715,10 +715,28 @@ class TailCall(object):
         return py_str("<tail call of " + name + "(" + ", ".join(args) + ")>")
 
 
+def is_method_of(func, obj):
+    """Whether func is what the method of the same name of the given object (or class, for a classmethod) calls."""
+    name = getattr(func, "__name__", None)
+    for cls in getattr(obj if isinstance(obj, type) else type(obj), "__mro__", ()):
+        if name in cls.__dict__:
+            method = cls.__dict__[name]
+            method = getattr(method, "__func__", method)
+            return func is method or func is getattr(method, "_coconut_tco_func", None)
+    return False
+
+
 def get_tail_call(value):
     """Get the TailCall that a function returned, if the given return value is one, else None."""
     if type(value) is tuple and len(value) == 4 and getattr(value[0], "__name__", None) == "_coconut_tail_call":
-        return TailCall(*value[1:])
+        _, func, args, kwargs = value
+        # (tail calls of functions defined with addpattern call one of their methods)
+        if getattr(func, "__name__", None) == "_coconut_tco_func":
+            func = func.__self__
+        # (tail calls of methods call the underlying function)
+        if args and is_method_of(func, args[0]):
+            args = args[1:]
+        return TailCall(func, args, kwargs)
     return None
 
 

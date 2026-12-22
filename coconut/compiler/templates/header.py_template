@@ -579,75 +579,64 @@ class _coconut_base_FunctionMatchError(MatchError):
             {_coconut_}MatchError.__init__(self, *self.args[:2])
         # (not object.__getattribute__, which on Python 2 is that of Coconut's own object class, which PyPy only lets take instances of it)
         return _coconut.Exception.__getattribute__(self, name)
+_coconut_tuple, _coconut_FunctionType, _coconut_MethodType = _coconut.tuple, _coconut.types.FunctionType, _coconut.types.MethodType{COMMENT.faster_to_look_up_in_the_functions_below_which_run_for_every_tail_call}
 def _coconut_tail_call(_coconut_func, *args, **kwargs):
     """Make a tail call of _coconut_func, for the loop of the tail call optimized function that it's returned to to make.
 
-    Tail calls are tuples that start with this function, which nothing else can return, since they're the fastest objects to make and recognize."""
+    Tail calls are tuples that start with this function, which nothing else can return, since they're the fastest objects to make and recognize.
+    What comes next is what the loop has to call, which for a tail call optimized function is the function that it wraps (see _coconut_tail_call_of)."""
+    tail_caller = _coconut_tail_call_of(_coconut_func)
+    if tail_caller is not _coconut_func:
+        return tail_caller(*args, **kwargs)
     return (_coconut_tail_call, _coconut_func, args, kwargs)
 def _coconut_tco(func):
     def tail_caller(*args, **kwargs):{COMMENT.what_a_tail_call_of_this_function_calls_see_coconut_tail_call_of}
         return (_coconut_tail_call, func, args, kwargs)
-    @_coconut_wraps(func)
     def tail_call_optimized_func(*args, **kwargs):
-        result = func(*args, **kwargs)  # use 'coconut --no-tco' to clean up your traceback
-        while _coconut_type(result) is _coconut.tuple and result and result[0] is _coconut_tail_call:
+        # (passing on empty **kwargs is slower, and some built-ins, like string.templatelib.Template, even reject it)
+        result = func(*args, **kwargs) if kwargs else func(*args)  # use 'coconut --no-tco' to clean up your traceback
+        while _coconut_type(result) is _coconut_tuple and result and result[0] is _coconut_tail_call:
             _, call_func, args, kwargs = result
-            # (tail calls to other tail call optimized functions call the functions they wrap here, rather than
-            #  starting another loop; those are exactly the functions with this function's code, and the function
-            #  each one wraps is read from its closure, since decorators that use functools.wraps copy attributes
-            #  like _coconut_tco_func onto their wrappers, which may themselves be tail call optimized)
-            call_type = _coconut_type(call_func)
-            if call_type is _coconut.types.FunctionType:
-                if call_func.__code__ is _coconut_tco_code:
-                    call_func = call_func.__closure__[_coconut_tco_func_cell].cell_contents
-            elif call_type is _coconut.types.MethodType:
-                method_func = call_func.__func__
-                if _coconut_type(method_func) is _coconut.types.FunctionType and method_func.__code__ is _coconut_tco_code:
-                    if call_func.__self__ is not None:
-                        args = (call_func.__self__,) + args
-                    call_func = method_func.__closure__[_coconut_tco_func_cell].cell_contents
-                elif _coconut.isinstance(method_func, _coconut_base_pattern_func):
-                    if call_func.__self__ is not None:
-                        args = (call_func.__self__,) + args
-                    call_func = method_func._coconut_tco_func
-            elif _coconut.isinstance(call_func, _coconut_base_pattern_func):
-                call_func = call_func._coconut_tco_func
-            # (some built-ins, like string.templatelib.Template, reject even empty **kwargs)
             result = call_func(*args, **kwargs) if kwargs else call_func(*args)  # use 'coconut --no-tco' to clean up your traceback
         return result
         tail_caller{COMMENT.never_run_but_puts_tail_caller_in_the_closure_where_coconut_tail_call_of_finds_it}
+    _coconut.functools.update_wrapper(tail_call_optimized_func, func)
     tail_call_optimized_func._coconut_tco_func = func{COMMENT._coconut_tco_func_attr_is_used_in_main_coco}
-    tail_call_optimized_func.__module__ = _coconut.getattr(func, "__module__", None)
-    tail_call_optimized_func.__name__ = _coconut.getattr(func, "__name__", None)
-    tail_call_optimized_func.__qualname__ = _coconut.getattr(func, "__qualname__", None)
     return tail_call_optimized_func
 _coconut_tco_code = _coconut_tco(lambda: None).__code__{COMMENT.every_tail_call_optimized_function_has_this_code}
-_coconut_tco_func_cell = _coconut_tco_code.co_freevars.index("func")
 _coconut_tco_tail_caller_cell = _coconut_tco_code.co_freevars.index("tail_caller")
-def _coconut_tail_call_of(func, _type=_coconut_type, _FunctionType=_coconut.types.FunctionType, _MethodType=_coconut.types.MethodType, _tco_code=_coconut_tco_code, _tail_caller_cell=_coconut_tco_tail_caller_cell):
+def _coconut_tail_call_of(func):
     """Get what a tail call of func calls, as in 'return _coconut_tail_call_of(func)(*args)' in a tail call optimized function.
 
     That's a function that returns a tail call of func, for the loop of the tail call optimized function to make in its place,
     if func can return tail calls itself (it's a tail call optimized function, a pattern-matching function defined with
     addpattern, or a method of one), and func itself otherwise, since then making the tail call would only call func from
     that loop (the frame of the tail call optimized function stays on the stack while it runs, as it would if the function
-    weren't tail call optimized)."""
-    func_type = _type(func)
-    if func_type is _FunctionType:
-        if func.__code__ is not _tco_code:
+    weren't tail call optimized).
+
+    The tail calls of a tail call optimized function call the function that it wraps, rather than starting another loop. Those
+    are exactly the functions with _coconut_tco_code, and what makes their tail calls is read from their closure, since decorators
+    that use functools.wraps copy attributes like _coconut_tco_func onto their wrappers, which may themselves be tail call optimized."""
+    func_type = _coconut_type(func)
+    if func_type is _coconut_FunctionType:
+        if func.__code__ is not _coconut_tco_code:
             return func
-        # (read from the closure, rather than from an attribute that decorators using functools.wraps would copy onto their wrappers)
-        return func.__closure__[_tail_caller_cell].cell_contents
-    if func_type is _MethodType:
+        return func.__closure__[_coconut_tco_tail_caller_cell].cell_contents
+    if func_type is _coconut_MethodType:
         method_func = func.__func__
-        if not (
-            _type(method_func) is _FunctionType and method_func.__code__ is _tco_code
-            or _coconut.issubclass(_type(method_func), _coconut_base_pattern_func)
-        ):
+        method_func_type = _coconut_type(method_func)
+        if method_func_type is _coconut_FunctionType:
+            if method_func.__code__ is not _coconut_tco_code:
+                return func
+            tail_caller = method_func.__closure__[_coconut_tco_tail_caller_cell].cell_contents
+        elif method_func_type is _coconut_base_pattern_func:
+            tail_caller = method_func._coconut_tail_caller
+        else:
             return func
-    elif not _coconut.issubclass(func_type, _coconut_base_pattern_func):
-        return func
-    return _coconut.functools.partial(_coconut_tail_call, func)
+        return tail_caller if func.__self__ is None else _coconut_MethodType(tail_caller, func.__self__){COMMENT.unbound_methods_on_py2_have_no_self}
+    if func_type is _coconut_base_pattern_func:
+        return func._coconut_tail_caller
+    return func
 def _coconut_is_reiterable(iterable):
     """Whether iterable is known to give the same items every time it's iterated over."""
     while _coconut.isinstance(iterable, _coconut_lazy_slice):{COMMENT.slices_of_reiterables_are_reiterable}
@@ -3116,6 +3105,8 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
             finally:
                 contexts.pop()
         return patterns[last](*args, **kwargs)
+    def _coconut_tail_caller(self, *args, **kwargs):{COMMENT.what_a_tail_call_of_this_function_calls_see_coconut_tail_call_of}
+        return (_coconut_tail_call, self._coconut_tco_func, args, kwargs)
     def _coconut_tco_func(self, *args, **kwargs):
         patterns = self.patterns
         last = _coconut.len(patterns) - 1
