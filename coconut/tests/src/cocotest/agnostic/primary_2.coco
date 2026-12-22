@@ -845,6 +845,13 @@ def primary_test_2_part_2() -> bool:
         acc, new = xs |*> (def (acc, (i, x)) => func(i, acc, x))
         n = (xs |*> (def (int(n), _) => func(n, n, n)))[1]
     assert where_pattern_lambdas((1, (2, 3)), (i, acc, x) -> (i, acc + x)) == (2, 4, 2)
+    def where_comprehensions(x, xs):
+        # (Python 2 gives the variables of list comprehensions to the function that they're in)
+        ys = [x for x in xs] + [x, y] where:
+            y = [x * 2 for x in xs][-1]
+            x = 0
+        return (x, ys)
+    assert where_comprehensions("arg", (1, 2, 3)) |> .[0] == "arg"
     def where_class() = (Inner.x, Inner.y, Inner.zs, Inner().method(x=3), x) where:
         x = 1
         y0 = 2

@@ -131,7 +131,7 @@ main([1, 0])
 failing_traceback = [
     ("failing.coco", "15", "<module>", "main([1, 0])"),
     ("failing.coco", "12", "main", "return inverses(xs)"),
-    ("failing.coco", "6", "inverses", "|> list") if has_expr_line_numbers else ("failing.coco", "3", "inverses", "def inverses(xs) = ("),
+    ("failing.coco", "6", "inverses", "|> list"),
 ]
 
 breakpoint_code = '''from coconut.debugger import set_trace, post_mortem
@@ -475,6 +475,16 @@ def test_stepping_through_expressions(code_dir):
         ("next", "main.coco(19)<module>()\n-> |> map$(.*2)"),
         ("next", "main.coco(20)<module>()\n-> |> sum"),
         ("next", "main.coco(22)<module>()\n-> [first] + rest = shapes"),
+        ("quit", ""),
+    ])
+    # (even when it's all that a function returns)
+    debug(["failing.coco"], code_dir, [
+        ("tbreak 15", "failing.coco:15"),
+        ("continue", "failing.coco(15)<module>()\n-> main([1, 0])"),
+        ("tbreak inverses", "failing.coco:"),
+        ("continue", "failing.coco(5)inverses()\n-> |> map$(1 / .)"),
+        ("next", "failing.coco(6)inverses()\n-> |> list"),
+        ("next", "ZeroDivisionError"),
         ("quit", ""),
     ])
 
@@ -955,7 +965,7 @@ def test_debugpy(code_dir):
 def test_debugpy_exceptions_and_breakpoint(code_dir):
     with debugpy_client(["--run", "--no-tco", "failing.coco"], code_dir) as client:
         client.start([])
-        assert client.run() == [("inverses", "failing.coco", 6 if has_expr_line_numbers else 3), ("main", "failing.coco", 12), ("<module>", "failing.coco", 15)]
+        assert client.run() == [("inverses", "failing.coco", 6), ("main", "failing.coco", 12), ("<module>", "failing.coco", 15)]
         assert client.stop_reason == "exception"
         assert client.evaluate("xs") == "[1, 0]"
         assert client.run("continue") is None

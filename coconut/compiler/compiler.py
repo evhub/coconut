@@ -11268,6 +11268,7 @@ raise {raise_from_var}
         return names
 
     declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)\b([^\n;]*)", re.U)
+    for_targets_regex = lazy_compile_regex(r"\bfor\b(.*?)\bin\b", re.U | re.S)
 
     def separate_case_vars(self, loc, case_vars, case_codes):
         """Keep the variables that each of the given compiled cases of a case def binds from being what the other cases use, since
@@ -11292,6 +11293,10 @@ raise {raise_from_var}
                 # (all the cases share the names of Coconut's own that they use)
                 if not name.startswith(reserved_prefix)
             ))
+            if not self.target.startswith("3"):
+                # (Python 2 gives the variables of a list comprehension to the scope that it's in)
+                for for_targets in self.for_targets_regex.findall(case_code):
+                    self.get_code_names(for_targets, bound_names[-1])
             # (it does have the variables of where statements, which are early passthroughs)
             names_known_bound.append(assigned if assigned is not None and early_passthrough_wrapper not in case_code else set())
         maybe_bound = set().union(*bound_names)

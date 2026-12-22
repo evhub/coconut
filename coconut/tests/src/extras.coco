@@ -4922,6 +4922,19 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
         y = z = 2""", "sys")
     assert "_coconut_case_x_0" in case_scopes_compiled and "return (x, _coconut_case_y_0)" in case_scopes_compiled, case_scopes_compiled
     assert case_scopes_compiled.count("    global y\n") == 1 == case_scopes_compiled.count("    global z\n"), case_scopes_compiled
+    # (in Python 2, the variables of a list comprehension are those of the function that it's in)
+    case_comps = """case def f:
+    case(0) = x
+    case(1) = [x for x in y], (x for x in y), (def -> [x for x in y])"""
+    try:
+        for target, is_renamed in (("3", False), ("universal", True), ("2", True)):
+            setup(line_numbers=False, target=target)
+            case_comps_compiled = parse(case_comps, "lenient")
+            new_comp = "[_coconut_case_x_0 for _coconut_case_x_0 in y], (x for x in y)"
+            assert (new_comp if is_renamed else "[x for x in y], (x for x in y)") in case_comps_compiled, case_comps_compiled
+            assert ("_coconut_case_" in case_comps_compiled) is is_renamed, case_comps_compiled
+    finally:
+        setup(line_numbers=False, target="3.8")
     # the defaults of the fields of a data type are only stored outside of it when they use a name that's something else in it
     assert "_coconut_data_default_" not in parse("""w = 2
 data A(x, y=w, z=[w], *q)
