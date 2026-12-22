@@ -5882,17 +5882,24 @@ def f[T](x):
         with collect_warnings() as collected:
             parse(code, mode)
         [
-            ("nothing" if "this statement does nothing" in warn.bare_message else "dropped", "' that the next line starts with" in warn.bare_message)
+            (
+                "nothing" if "this statement does nothing" in warn.bare_message else "dropped",
+                "prev" if "' that it starts with" in warn.bare_message else "' that the next line starts with" in warn.bare_message,
+            )
             for warn in collected if "thrown away" in warn.bare_message
         ]
     in_expr_stmt_func = "def f(x, y, g):\n    {}\n    return y\n".format
     with collect_warnings() as expr_stmt_collected:
-        parse("def g(x) = x\ndef f(x) =\n    [x]\n    + g(x)\ndef h(x) =\n    g(x)\n    - g(x)\n", "package")
+        parse("def g(x) = x\ndef f(x) =\n    [x]\n    + g(x)\ndef h(x) =\n    g(x)\n    - g(x)\ndef i(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n", "package")
     assert [warn.bare_message for warn in expr_stmt_collected] == [
         "this statement does nothing, since it's just an expression whose value is thrown away (the '+' that the next line starts with doesn't"
         + " continue it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
         "the value of this expression is thrown away, since the '-' that the next line starts with doesn't continue it (put parentheses around"
         + " the whole expression if it's supposed to) (add '# NOQA' to suppress)",
+        "the value of this expression is thrown away, since the '+' that it starts with doesn't continue the line before it (put parentheses"
+        + " around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
+        "this statement does nothing, since it's just an expression whose value is thrown away (the '-' that it starts with doesn't"
+        + " continue the line before it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
     ]
     setup(line_numbers=False, target="sys", strict=True)
     assert_raises(-> parse("def f(x) =\n    [x]\n    + x\n", "package"), CoconutStyleError, err_has="\n  [x]")
@@ -5908,29 +5915,42 @@ def f[T](x):
             assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", True)], inert_stmt
         for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - 1", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + 1", "x + y\n    + 1", "x == y\n    + 1"):
             assert expr_stmt_warnings(in_expr_stmt_func(dropped_stmt)) == [("dropped", True)], dropped_stmt
+        # (after a statement that isn't just an expression, but ends with one)
+        for assigned in (
+            "x = y", "x: int = y", "x.y = x[0] = [y]", "x += y", "x |>= g", "x ::= y", "return x", "raise x", "assert x, y", "yield x", "g(x); x = y",
+            "if x: x = y", "x = [\n        x,\n\n        y,\n    ]", "x = \\\n        y", "x = y  # c\n\n    # + d", "def h(x) = x",
+        ):
+            assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    + g(y)")) == [("dropped", "prev")], assigned
+        assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    - y * 2  # c\n    + y\n    - 1")) == [("dropped", "prev")]
+        assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    -1")) == [("nothing", "prev")]
         for used_stmt in (
             # (strings, and what stands for doing nothing)
             '"a"', '"""a"""', '"a" + "b" |> g', "...", "None", "pass",
             # (what could do anything else)
             "g(x)", "x |> g", "[g(x)]", "[g(y) for y in x]", "x.y", "x[0]", "x >> y", "x == y", "x + y", "-x", "not x", "x and y", "x if y else x",
             "1 / 0", "[*x]", "{**x}", "x, g(x)", "x = y", "[x, y] = x", "x: int", "del x", "return x", "raise x",
-            "x.y = [x]", "x = [y]\n    + y", "g(x)\n    -y", "g(x)\n    +y |> g", "x = y; [x] |> g",
+            "x.y = [x]", "x = [y]\n    x = + y", "x = y\n    -y\n    +g(x)", "x = y\n    + y |> g", "x = y\n    (+ g(y))", "g(x)\n    -y", "g(x)\n    +y |> g", "x = y; [x] |> g",
+            # (what the line before can't have been meant to go on with)
+            "x = y;\n    + y", "pass\n    + y", "del x\n    + y", "global z\n    + y", "if y:\n        x = y\n    + y", "if y:\n        + y",
             # (what's only there to see whether it raises an error, or for type checkers)
             "try:\n        x\n    except NameError:\n        pass", "try: x\n    except NameError: pass", "with g(x):\n        if y:\n            x", "with g(x): x",
-            "if TYPE_CHECKING:\n        x", "if TYPE_CHECKING: [x]",
+            "if TYPE_CHECKING:\n        x", "if TYPE_CHECKING: [x]", "try:\n        x = y\n        + x\n    except TypeError:\n        pass",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(used_stmt)) == [], used_stmt
         # (what a function returns, what the names of an import, which could be lazy, or of a class body could do, and values
         #  that are used)
         for used_code in (
-            "def f(x) = x\n", "def f(x) =\n    x\n", "def f(x) =\n    print(x)\n    -x\n", "def f(x) =\n    y = [x]\n    [y]\n",
+            "def f(x) = x\n", "def f(x) =\n    x\n", "def f(x) =\n    print(x)\n    -x\n", "def f(x) =\n    y = [x]\n    [y]\n", "def f(x) =\n    y = x\n    + y\n",
             "case def f:\n    case([x]) = x\n    case(x) =\n        [x]\n", "def f(x) = def (y) => print(y); x\n",
             "import os\nos\n", "class A:\n    print\n", "class A:\n    def f(self):\n        __class__\n", "x = 1\nz = match x:\n    case 1 = 2\n    case _ = x\n", "x = where:\n    y = 5\n    [y]\n",
             "x = [y] where:\n    y = 1\n", "# %%\nx = 1\nx\n",
         ):
             assert expr_stmt_warnings(used_code) == [], used_code
-        for module_code in ("x = 1\nx\n", "x = 1\nif x:\n    [x]\n"):
-            assert expr_stmt_warnings(module_code) == [("nothing", False)] == expr_stmt_warnings(module_code, "file"), module_code
+        for module_code, module_warning in (
+            ("x = 1\nx\n", ("nothing", False)), ("x = 1\nif x:\n    [x]\n", ("nothing", False)),
+            ("x = 1\n-1\n", ("nothing", "prev")), ("x = 1\n+ x\n", ("dropped", "prev")),
+        ):
+            assert expr_stmt_warnings(module_code) == [module_warning] == expr_stmt_warnings(module_code, "file"), module_code
             # (the interpreter, etc. show the values of statements)
             for shown_mode in ("block", "sys", "exec", "lenient"):
                 assert expr_stmt_warnings(module_code, shown_mode) == [], module_code

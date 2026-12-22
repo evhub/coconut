@@ -7563,6 +7563,10 @@ if TYPE_CHECKING:
     #  there, or the start of a .name or .name(...), which is only a function there
     continued_line_regex = lazy_compile_regex(r"\n(?:\s|#\d+" + unwrapper + r")*(?P<op>[+-](?!>)(?P<space>\s)?|\.[^\W\d])", re.U)
     comment_ref_regex = lazy_compile_regex(r"#\d+" + unwrapper)
+    # what a statement that ends with an expression starts with, or, if that's not what it starts with, has in it (along with
+    #  what find_top_level_assign finds)
+    ends_with_expr_regex = lazy_compile_regex(r"(?:return|raise|assert|yield)\b")
+    coconut_augassign_regex = lazy_compile_regex(r"(?:[|.>][?*]*>|::)=")
     # what an expression that might be inert (see inert_expr_kind) starts with, and what its compiled code does if it's a lambda
     inert_expr_start_regex = lazy_compile_regex(r"[\[{(+~.\d-]|[^\W\d]\w*(?:[ \t]*(?:,|#|;|\n)|\Z)", re.U)
     inert_lambda_regex = lazy_compile_regex(r"\(*(?:lambda\b|_coconut_implicit_lambda\(|_coconut_lambda_\d+\)*\Z)")
@@ -7590,10 +7594,27 @@ if TYPE_CHECKING:
         # (the values of the statements outside of any function are shown by the interpreter, notebooks, etc.)
         return not self.compiling_whole_file
 
+    def follows_assign_or_return(self, original, loc):
+        """Determine whether the statement at loc starts right below one in the same block that ends with an expression but
+        isn't just an expression, such as an assignment or a return."""
+        line_start = line_bounds(original, loc)[0]
+        if strip_line(original[line_start:loc]):
+            return False
+        prev_start, prev_line = next(previous_lines(original, loc), (None, ""))
+        if prev_start is None or indentation_of(prev_line) != indentation_of(original[line_start:loc]):
+            return False
+        prev_stmt = split_top_level(strip_comment(strip_line(prev_line)), ";")[-1].strip()
+        return (
+            find_top_level_assign(prev_stmt) != -1
+            or self.ends_with_expr_regex.match(prev_stmt) is not None
+            or self.coconut_augassign_regex.search(prev_stmt) is not None
+        )
+
     def check_expr_stmt(self, original, loc, stmt):
         """Check for a statement at loc that's just an expression, with the given compiled code, whose value is thrown away even
-        though it can't do anything else, or even though the next line looks like it was meant to be part of the expression.
-        Returns an error to return if there is one, otherwise None."""
+        though it can't do anything else, or even though the next line looks like it was meant to be part of the expression or
+        it looks like it was meant to be part of the statement before it. Returns an error to return if there is one, otherwise
+        None."""
         # (xonsh runs some of these as commands)
         if self.parsing_xonsh:
             return None
@@ -7631,17 +7652,24 @@ if TYPE_CHECKING:
         # (the lines that go on after the first one don't need another warning)
         if already_found:
             return None
+        # (if what it compiles to doesn't start with the + or - too, it passes the result to something, as in '+ x |> print')
+        continues_prev = source.startswith(("+", "-")) and not source.startswith("->") and (
+            kind is not None
+            or source[1:2].isspace() and stmt.startswith(source[0]) and not self.expr_stmt_is_wanted(original, loc, "expression")
+        ) and self.follows_assign_or_return(original, loc)
 
         if kind is not None:
             msg = "this statement does nothing, since it's just an expression whose value is thrown away"
-            hint = " (the '{op}' that the next line starts with doesn't continue it; put parentheses around the whole expression if it's supposed to)"
-        elif continued:
+            hint = " (the '{op}' that {line} starts with doesn't continue {continues}; put parentheses around the whole expression if it's supposed to)"
+        elif continued or continues_prev:
             msg = "the value of this expression is thrown away"
-            hint = ", since the '{op}' that the next line starts with doesn't continue it (put parentheses around the whole expression if it's supposed to)"
+            hint = ", since the '{op}' that {line} starts with doesn't continue {continues} (put parentheses around the whole expression if it's supposed to)"
         else:
             return None
-        if continued:
-            msg += hint.format(op=continued.group("op")[0])
+        if continues_prev:
+            msg += hint.format(op=source[0], line="it", continues="the line before it")
+        elif continued:
+            msg += hint.format(op=continued.group("op")[0], line="the next line", continues="it")
         return self.strict_err_or_warn(msg, original, loc, noqa_able=True, endpoint=loc + len(source), raise_err_func=self.deferred_error)
 
     # (in source with the contents of its brackets blanked out) an unparenthesized await that's the left operand of a backtick
