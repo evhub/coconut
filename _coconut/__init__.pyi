@@ -87,7 +87,12 @@ else:
 # TYPING:
 # -----------------------------------------------------------------------------------------------------------------------
 
-typing = _t
+if sys.version_info >= (3, 11):
+    typing = _t
+else:
+    # (which has everything that typing does, and what the header backports to typing, such as Unpack)
+    import typing_extensions as _typing_extensions
+    typing = _typing_extensions
 collections = _collections
 copy = _copy
 functools = _functools
