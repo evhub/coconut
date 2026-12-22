@@ -149,9 +149,9 @@ case_data_check_regexes = (
 case_data_check_message = "not every case data variant is handled (unhandled: {unhandled})"
 total_check_regexes = (
     # Pyright
-    re.compile(r'^Argument of type "(?P<unhandled>.*?)" cannot be assigned to parameter "unhandled" of type "(?:NoReturn|Never)" in function "match_must_be_total"'),
+    re.compile(r'^Argument of type "(?P<unhandled>.*?)" cannot be assigned to parameter "unhandled" of type "(?:UnknownBase|NoReturn|Never)" in function "match_must_be_total"'),
     # MyPy
-    re.compile(r'^Argument 1 to "match_must_be_total" has incompatible type\s+"(?P<unhandled>.*?)";\s+expected\s+"(?:NoReturn|Never)"'),
+    re.compile(r'^Argument 1 to "match_must_be_total" has incompatible type\s+"(?P<unhandled>.*?)";\s+expected\s+"(?:UnknownBase|NoReturn|Never)"'),
 )
 total_check_message = "not every possible value is handled, but this match must be total (unhandled: {unhandled})"
 

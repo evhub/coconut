@@ -669,6 +669,23 @@ def any_lengths(x: Any, y: Any | None, e: Either[Any, Any], untyped) -> None:
         case _:
             assert_never(untyped)
 
+# (Pyright never sees isinstance as ruling out a generic class with a base class that it doesn't know anything about, as from
+#  a library without types, but that shouldn't make matches that handle it into errors)
+untyped_base: Any = object
+
+union UntypedOr[T]:
+    class IsUntyped(untyped_base)
+    data NotUntyped(value: T)
+
+def untyped_or(x: UntypedOr[UntypedOr[int]]) -> None:
+    match x:
+        case IsUntyped():
+            pass
+        case NotUntyped(IsUntyped()):
+            pass
+        case NotUntyped(NotUntyped(_)):
+            pass
+
 case def any_lengths_def:
     type(x: Any, y: Any | None) -> int
     case((_, _), _) = 1
