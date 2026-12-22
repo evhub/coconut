@@ -176,6 +176,21 @@ print(scale(x=3))
 print(scale(3, by=4))
 '''
 
+except_guard_code = '''def handle(err):
+    try:
+        raise err
+    except KeyError:
+        return "missing"
+    except ValueError as err if err.args[0] > 5:
+        return "big"
+    except (ValueError, TypeError) as err if (
+        err.args[0] > 1
+    ):
+        return "small"
+
+print(handle(ValueError(3)))
+'''
+
 # (fakes a version of debugpy whose internals aren't what we expect them to be)
 unsupported_debugpy_code = '''
 import sys
@@ -229,6 +244,7 @@ all_code = {
     "breakpoints.coco": breakpoint_code,
     "set_trace.coco": set_trace_code,
     "patterns.coco": patterns_code,
+    "except_guards.coco": except_guard_code,
 }
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -404,6 +420,17 @@ def test_stepping_into_functions(code_dir):
         ("next", "--Return--\n> " + os.path.join(code_dir, "main.coco") + "(10)area()->3\n"),
         ("tbreak 13", "main.coco:13"),
         ("continue", "main.coco(13)area()\n-> return size"),
+        ("quit", ""),
+    ])
+
+
+def test_stepping_through_except_guards(code_dir):
+    debug(["except_guards.coco"], code_dir, [
+        ("tbreak 4", "except_guards.coco:4"),
+        ("continue", "except_guards.coco(4)handle()\n-> except KeyError:"),
+        ("next", "except_guards.coco(6)handle()\n-> except ValueError as err if err.args[0] > 5:"),
+        ("next", "except_guards.coco(8)handle()\n-> except (ValueError, TypeError) as err if ("),
+        ("next", "except_guards.coco(11)handle()\n-> return \"small\""),
         ("quit", ""),
     ])
 
