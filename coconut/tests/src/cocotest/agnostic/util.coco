@@ -733,6 +733,13 @@ def where_yields(n):
     x = got + 1 where:
         got = yield n
     return where_tre(x)
+# (and what a function has in its f-strings counts the same)
+def f_str_yields(n, got):
+    got.append(f"{(yield n)}")
+    return got.append("end")
+def f_str_tre_funcs(n, funcs):
+    f"{funcs.append(=> n)}"
+    return funcs if n <= 1 else f_str_tre_funcs(n - 1, funcs)
 
 # functions whose recursion 'recursive def' has the compiler check is all turned into a loop
 recursive def rec_sum_to(n, acc=0):

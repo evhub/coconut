@@ -843,6 +843,12 @@ def suite_test_part_3() -> bool:
     where_gen = where_yields(3)
     assert next(where_gen) == 3
     assert_raises(-> where_gen.send(4), StopIteration)
+    f_str_got = []  # type: list[str]
+    f_str_gen = f_str_yields(3, f_str_got)
+    assert next(f_str_gen) == 3
+    assert_raises(-> f_str_gen.send(4), StopIteration)
+    assert f_str_got == ["4", "end"]
+    assert [func() for func in f_str_tre_funcs(3, [])] == [3, 2, 1]
     assert rec_sum_to(20000) == 200010000 == rec_case(20000) == rec_where(20000) == rec_where_case(20000)
     assert rec_sum_to.__name__ == "rec_sum_to" and rec_sum_to.__doc__ == "Add up the numbers up to n." == rec_case.__doc__
     assert pickle_round_trip(rec_sum_to) is rec_sum_to

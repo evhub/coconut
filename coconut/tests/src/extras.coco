@@ -4048,13 +4048,16 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             ("[a for (a, ==({kwd} x)) in x]", "a comprehension's pattern"),
         ):
             for outer_kwd, outer_def in (("yield", "def"), ("await", "async def")):
-                outer_kwd_func = outer_def + " f(x):\n    return " + outer_kwd_code.format(kwd=outer_kwd) + "\n"
-                assert_raises(-> parse(outer_kwd_func, "block"), CoconutSyntaxError, err_has="'" + outer_kwd + "' can't be used in " + outer_kwd_where)
+                outer_kwd_expr = outer_kwd_code.format(kwd=outer_kwd)
+                # (including in the f-strings in it)
+                for outer_kwd_ret in (outer_kwd_expr, outer_kwd_expr.replace("(" + outer_kwd + " x)", "f'{(" + outer_kwd + " x)}'")):
+                    outer_kwd_func = outer_def + " f(x):\n    return " + outer_kwd_ret + "\n"
+                    assert_raises(-> parse(outer_kwd_func, "block"), CoconutSyntaxError, err_has="'" + outer_kwd + "' can't be used in " + outer_kwd_where)
         assert_raises(-> parse("def f(x):\n    x ::= (yield)", "block"), CoconutSyntaxError, err_has="'yield' can't be used in a lazy list or '::' chain")
         assert_raises(-> parse("def f(x):\n    return (| (yield y) for y in x |)", "block"), CoconutSyntaxError, err_has="'yield' inside lazy list comprehension")
         assert_raises(-> parse("async def f(x):\n    return (| (await y) for y in x |)", "block"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
         # (but a lambda in them can have a yield)
-        for own_yield_code in ("(| (=> (yield 1)), 2 |)", "[1] :: g((a, b) => (yield a))", "(| (=> (yield y)) for y in g(=> (yield 1)) |)", "x matches g(=> (yield 1)) -> y"):
+        for own_yield_code in ("(| (=> (yield 1)), 2 |)", "(| f'{(=> (yield 1))}', 2 |)", "[1] :: g((a, b) => (yield a))", "(| (=> (yield y)) for y in g(=> (yield 1)) |)", "x matches g(=> (yield 1)) -> y"):
             assert "(yield " in parse("def f(g, x):\n    return " + own_yield_code, "block")
         assert parse("def f(x):\n    yield (| x |)\n    yield x :: x", "block").count("yield _coconut") == 2
     setup(line_numbers=False, target="3.8")
@@ -4062,6 +4065,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse("async def f(x):\n    return (| [y async for y in x], 1 |)", "block"), CoconutSyntaxError, err_has="'async for' can't be used in a lazy list or '::' chain")
     assert parse("async def f(x):\n    return (| (y async for y in x), ((await y) for y in x) |)", "block")
     assert_raises(-> parse("ys = (| x for x in (y := xs) |)"), CoconutSyntaxError, err_has="PEP 572 disallows assignment expressions in comprehension iterable expressions")
+    # (and an assignment expression in a lazy list would assign to a variable of the lambda that it's in)
+    for walrus_code in ("(| (y := x) |)", "(| 1, f'{(y := x)}' |)", "x :: f'{(y := x)}'", "x :: f'{1:{(y := x)}}'"):
+        assert_raises(-> parse("def f(x):\n    return " + walrus_code, "block"), CoconutSyntaxError, err_has="illegal assignment expression in lazy list or chain expression")
+    # (what f-strings have in them counts the same everywhere else too)
+    for f_str_target in ("3.8", "3.12"):
+        setup(line_numbers=False, target=f_str_target)
+        assert_raises(-> parse("async def f(x):\n    return (| f'{(await y)}' for y in x |)", "block"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
+        assert_raises(-> parse("def f():\n    try: pass\n    except A as e if f'{(yield e)}': pass", "block"), CoconutSyntaxError, err_has="'yield' can't be used in the guard of an 'except' clause")
+        assert_raises(-> parse("def f(x):\n    return [y for y in x.y ?? f'{(yield x)}']", "block"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
+        assert "tco" not in parse("def f(g):\n    f'{(yield 1)}'\n    return g()", "block")
+    setup(line_numbers=False, target="3.8")
+    assert_raises(-> parse("async def f(a, b):\n    return [f'{[i async for i in a]}' for j in b]"), CoconutTargetError, err_has="--target 3.11")
     # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
     #  comprehension, which awaits and assigns names in the scope that it's in, except where Python 2 has to be supported)
     guarded = parse("try: pass\nexcept A, B as e if e.x:\n    pass", "block")

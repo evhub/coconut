@@ -205,7 +205,8 @@ from coconut.compiler.matching import (
 )
 from coconut.compiler.grammar import (
     Grammar,
-    lazy_list_handle,
+    make_lazy_list,
+    make_lazy_comp,
     disallow_yield_and_await,
     get_infix_items,
     op_funcdef_handle,
@@ -1494,6 +1495,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.normal_pipe_expr <<= attach(cls.normal_pipe_expr_tokens, cls.method("pipe_expr_handle"))
         cls.comp_pipe_item <<= attach(cls.comp_pipe_item_ref, cls.method("comp_pipe_item_handle"))
         cls.compose_expr <<= attach(cls.compose_expr_ref, cls.method("compose_handle"), ignore_one_token=True)
+        cls.chain_expr <<= attach(cls.chain_expr_ref, cls.method("chain_handle"), ignore_one_token=True)
         cls.none_coalesce_expr <<= attach(cls.none_coalesce_expr_ref, cls.method("none_coalesce_handle"))
         # (these just join their tokens, after checking them for unparenthesized ?? operands)
         cls.comparison <<= attach(cls.comparison_ref, cls.method("comparison_handle"), ignore_no_tokens=True, ignore_one_token=True)
@@ -1551,6 +1553,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.factor <<= attach(cls.factor_ref, cls.method("unary_and_power_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.power <<= attach(cls.power_ref, cls.method("unary_and_power_handle"), ignore_no_tokens=True, ignore_one_token=True)
         cls.set_literal <<= attach(cls.set_literal_ref, cls.method("set_literal_handle"))
+        cls.lazy_list <<= attach(cls.lazy_list_ref, cls.method("lazy_list_handle"))
+        cls.lazy_comp <<= attach(cls.lazy_comp_ref, cls.method("lazy_comp_handle"))
         cls.set_letter_literal <<= attach(cls.set_letter_literal_ref, cls.method("set_letter_literal_handle"))
         cls.dict_letter_literal <<= attach(cls.dict_letter_literal_ref, cls.method("dict_letter_literal_handle"))
         cls.import_stmt <<= attach(cls.import_stmt_ref, cls.method("import_handle"))
@@ -2070,9 +2074,9 @@ class Compiler(Grammar, CompilerSettings):
     hidden_code_regex = lazy_compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|\\\\?)([0-9]+)" + re.escape(unwrapper))
     format_arg_regex = lazy_compile_regex(r"\b" + format_var + r"_[0-9]+=\($")
 
-    def unhide_code(self, code):
+    def unhide_code(self, code, only_f_strs=False):
         """Put back the code that the given compiled code only refers to, which the compiler doesn't look into: where
-        statements, code that is passed through to Python, and the expressions of f-strings.
+        statements, code that is passed through to Python, and the expressions of f-strings (just those if only_f_strs).
         Returns (the code, [(start, end, kind of code) for each piece that was put back, the ones inside of others last])."""
         if unwrapper not in code:
             return code, []
@@ -2096,11 +2100,13 @@ class Compiler(Grammar, CompilerSettings):
                 text = "{" + "}{".join(exprs) + "}"
             elif reftype == "passthrough":
                 kind = "f-string" if self.format_arg_regex.search(code[:marker.start()]) else "passthrough"
+                if only_f_strs and kind != "f-string":
+                    continue
                 kept = ""
                 text = ref[0] if isinstance(ref, tuple) else ref
             else:
                 continue
-            text, hidden_in_text = self.unhide_code(text)
+            text, hidden_in_text = self.unhide_code(text, only_f_strs)
             before = code[last_end:marker.start()] + kept
             out.append(before)
             out_len += len(before)
@@ -2112,6 +2118,13 @@ class Compiler(Grammar, CompilerSettings):
             last_end = marker.end()
         out.append(code[last_end:])
         return "".join(out), hidden
+
+    def with_f_str_exprs(self, code):
+        """Put back the expressions of any f-strings in the given compiled code, so that it can be checked for what only means
+        the same thing in some places (such as yield, await, and :=, which are part of the function that they're in)."""
+        if not self.f_str_exprs and not self.passthrough_exprs:
+            return code
+        return self.unhide_code(code, only_f_strs=True)[0]
 
     def wrap_str_of(self, text, expect_bytes=False):
         """Wrap a string of a string."""
@@ -4674,12 +4687,14 @@ else:
                 func_until_level = level
 
             # search for yields if not in an inner function or lambda
-            if func_until_level is None and (
-                any(not in_lambda(line, match.start(), body_only=True) for match in self.yield_regex.finditer(line))
-                # yield from in async generators on 3.5
-                or self.async_generator_yield_from_regex.search(line)
-            ):
-                return True
+            if func_until_level is None:
+                shown_line = self.with_f_str_exprs(line)
+                if (
+                    any(not in_lambda(shown_line, match.start(), body_only=True) for match in self.yield_regex.finditer(shown_line))
+                    # yield from in async generators on 3.5
+                    or self.async_generator_yield_from_regex.search(shown_line)
+                ):
+                    return True
 
             level += ind_change(dedent)
 
@@ -4920,8 +4935,8 @@ else:
 
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
-            if attempt_tre and stores_scope(base, partial(self.is_known_builtin, name_targets)):
-                tre_stopped_by = ("lambda" if stored_lambda_regex.search(base) else "generator expression", line_ln)
+            if attempt_tre and stores_scope(self.with_f_str_exprs(base), partial(self.is_known_builtin, name_targets)):
+                tre_stopped_by = ("lambda" if stored_lambda_regex.search(self.with_f_str_exprs(base)) else "generator expression", line_ln)
                 attempt_tre = False
 
             # attempt tco/tre/async universalization
@@ -4963,7 +4978,7 @@ else:
                     if self.yield_regex.match(base):
                         to_yield = assert_remove_prefix(base, "yield").strip()
                         line = indent + "await _coconut.async_generator.yield_(" + to_yield + ")" + comment + dedent
-                    elif self.yield_regex.search(base):
+                    elif self.yield_regex.search(self.with_f_str_exprs(base)):
                         raise self.make_err(
                             CoconutTargetError,
                             "found Python 3.6 async generator yield in non-statement position (Coconut only backports async generator yields to 3.5 if they are at the start of the line)",
@@ -7711,6 +7726,7 @@ if TYPE_CHECKING:
         """Determine whether the given compiled expression means the same thing inside a lambda here as outside of one."""
         if self.is_literal_methodcaller_args(expr):
             return True
+        expr = self.with_f_str_exprs(expr)
         return (
             # in a class body, a lambda can't see the class's names
             not self.assignment_exprs_bind_in_class_body()
@@ -8085,7 +8101,7 @@ while True:
             # this is necessary to prevent a segfault caused by self-reference
             return (
                 ichain_var + " = " + name + "\n"
-                + name + " = _coconut_flatten(" + lazy_list_handle(loc, [ichain_var, "(" + item + ")"]) + ")"
+                + name + " = _coconut_flatten(" + self.lazy_list_handle(loc, [ichain_var, "(" + item + ")"]) + ")"
             )
         else:
             return name + " " + op + " " + item
@@ -8154,10 +8170,11 @@ if TYPE_CHECKING:
         lambda_body = make_code(none_coalesce_var, none_coalesce_var)
         # := changes meaning inside lambdas, and await and yield can't be in them
         #  (naive string analysis is safe here since strings have been replaced with markers)
-        if has_assignment_expr(lambda_body):
+        shown_body = self.with_f_str_exprs(lambda_body)
+        if has_assignment_expr(shown_body):
             disallowed = "assignment expressions"
         else:
-            await_yield_match = self.await_yield_regex.search(lambda_body)
+            await_yield_match = self.await_yield_regex.search(shown_body)
             disallowed = None if await_yield_match is None else "'" + await_yield_match.group(0) + "'"
         if disallowed is not None:
             raise CoconutDeferredSyntaxError(
@@ -10866,7 +10883,7 @@ raise {raise_from_var}
     def check_nested_async_comp(self, original, loc, elem, comp):
         """Check for asynchronous comprehensions nested inside non-asynchronous comprehensions (Python 3.11).
         Returns an error to return if there is one, otherwise None."""
-        if self.target_info < (3, 11) and has_nested_async_comp(elem, comp):
+        if self.target_info < (3, 11) and has_nested_async_comp(self.with_f_str_exprs(elem), self.with_f_str_exprs(comp)):
             return self.raise_or_wrap_error(
                 CoconutTargetError,
                 "found Python 3.11 asynchronous comprehension nested inside a non-asynchronous comprehension",
@@ -10944,7 +10961,7 @@ raise {raise_from_var}
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
         if self.target_info >= (3, 9):
             return "{" + key + ": " + val + " " + comp + "}"
-        elif async_or_await_regex.search(key + " " + val + " " + comp):
+        elif async_or_await_regex.search(self.with_f_str_exprs(key + " " + val + " " + comp)):
             # an asynchronous comprehension written as a generator expression would be an asynchronous
             #  generator, which dict can't iterate over, so we have to convert a real dict comprehension
             return "_coconut_mk_dict({" + key + ": " + val + " " + comp + "})"
@@ -11842,6 +11859,22 @@ if TYPE_CHECKING:
             + openindent + tree + closeindent
         )
 
+    def lazy_list_handle(self, loc, tokens):
+        """Process lazy lists."""
+        return make_lazy_list(loc, tokens, self.with_f_str_exprs)
+
+    def lazy_comp_handle(self, loc, tokens):
+        """Process lazy list comprehensions."""
+        comp, = tokens
+        return make_lazy_comp(loc, comp, self.with_f_str_exprs)
+
+    def chain_handle(self, loc, tokens):
+        """Process chain calls."""
+        if len(tokens) == 1:
+            return tokens[0]
+        else:
+            return "_coconut_flatten(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
+
     def set_literal_handle(self, tokens):
         """Converts set literals to the right form for the target Python."""
         internal_assert(len(tokens) == 1 and len(tokens[0]) == 1, "invalid set literal tokens", tokens)
@@ -12134,7 +12167,7 @@ if TYPE_CHECKING:
         #  that uses them, a walrus can't assign to a comprehension's variables, and, while super() works in a lambda
         #  in a class body at runtime, type checkers only allow it in a def
         if (
-            self.yield_or_await_regex.search(body)
+            self.yield_or_await_regex.search(self.with_f_str_exprs(body))
             or self.super_or_class_cell_regex.search(body)
             or self.code_added_before_in_lambda(body)
         ):
@@ -12285,7 +12318,7 @@ if TYPE_CHECKING:
         matcher.include_type_checking_shadow = not only_show_shadow
 
         match_code = matcher.build()
-        disallow_yield_and_await(match_code, loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
+        disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
         match_error = self.pattern_error(original, loc, item_var, check_var)
 
         # the names bound by the pattern become comprehension variables; also, other names
@@ -12406,7 +12439,7 @@ def {func_name}({item_var}):
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match(pattern, match_to_var)
         match_code = matcher.build()
-        disallow_yield_and_await(match_code, loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
+        disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
         # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
         #  the function globally (and look it up via globals() since type checkers don't understand that)
@@ -13999,24 +14032,25 @@ for {match_to_var} in {item}:
         when it's false, the exception goes on to the next clause as if this one weren't there. (The guard isn't put in a
         generator expression, since those turn any StopIteration raised in them into something else.)"""
         types, name, guard = tokens
+        shown_guard = self.with_f_str_exprs(guard)
 
         # naive string analysis is safe here since strings have been replaced with markers
-        if has_assignment_expr(types):
+        if has_assignment_expr(self.with_f_str_exprs(types)):
             raise self.make_err(
                 CoconutSyntaxError,
                 "assignment expressions can't be used in the exception types of an 'except' clause with a guard",
                 original,
                 loc,
             )
-        if self.yield_regex.search(guard):
+        if self.yield_regex.search(shown_guard):
             raise self.make_err(
                 CoconutSyntaxError,
                 "'yield' can't be used in the guard of an 'except' clause (put the check inside of the clause instead)",
                 original,
                 loc,
             )
-        if has_assignment_expr(guard):
-            if name and re.search(r"(?<![\w.])" + re.escape(name) + r"\s*:=", guard):
+        if has_assignment_expr(shown_guard):
+            if name and re.search(r"(?<![\w.])" + re.escape(name) + r"\s*:=", shown_guard):
                 raise self.make_err(
                     CoconutSyntaxError,
                     "the guard of an 'except' clause can't assign to '{name}', since that's the exception being caught".format(name=name),

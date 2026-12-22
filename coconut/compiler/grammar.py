@@ -622,14 +622,8 @@ def disallow_yield_and_await(code, loc, where, reason):
         )
 
 
-def lazy_list_handle(loc, tokens):
-    """Process lazy lists."""
-    # (parse actions mustn't take extra arguments, since pure-Python pyparsing infers their arity)
-    return make_lazy_list(loc, tokens)
-
-
-def make_lazy_list(loc, tokens, eager_names=False):
-    """Make a lazy list.
+def make_lazy_list(loc, tokens, show_code, eager_names=False):
+    """Make a lazy list, where show_code (Compiler.with_f_str_exprs) gets the code to check for what can't be in one.
 
     If eager_names, operands that are just names are looked up immediately if they're
     defined (there's no benefit to delaying the lookup, and doing so would make e.g.
@@ -639,7 +633,7 @@ def make_lazy_list(loc, tokens, eager_names=False):
         return "_coconut_reiterable(())"
     else:
         for tok in tokens:
-            disallow_yield_and_await(tok, loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
+            disallow_yield_and_await(show_code(tok), loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
         lambda_exprs = ", ".join(
             (
                 "_coconut_eager_thunk(lambda: " + tok + ")"
@@ -647,12 +641,13 @@ def make_lazy_list(loc, tokens, eager_names=False):
                 else "lambda: " + tok
             ) for tok in tokens
         )
+        shown_exprs = show_code(lambda_exprs)
         # := changes meaning inside lambdas, so we must disallow it when wrapping
         #  user expressions in lambdas
-        if has_assignment_expr(lambda_exprs):
+        if has_assignment_expr(shown_exprs):
             raise CoconutDeferredSyntaxError("illegal assignment expression in lazy list or chain expression", loc)
         # the None-aware operators' temporary variables are fine inside the lambdas, but not in a comprehension's iterable
-        if has_none_aware_temp_var(lambda_exprs):
+        if has_none_aware_temp_var(shown_exprs):
             return "_coconut_reiterable(_coconut.map(lambda {func_var}: {func_var}(), ({lambdas}{tuple_comma})))".format(
                 func_var=func_var,
                 lambdas=lambda_exprs,
@@ -665,11 +660,11 @@ def make_lazy_list(loc, tokens, eager_names=False):
         )
 
 
-def lazy_comp_handle(loc, tokens):
-    """Process lazy list comprehensions."""
-    comp, = tokens
-    comp_kwd = own_yield_or_await(comp)
-    if async_or_await_regex.search(comp) or comp_kwd == "await":
+def make_lazy_comp(loc, comp, show_code):
+    """Make a lazy list from a comprehension (see make_lazy_list for show_code)."""
+    shown_comp = show_code(comp)
+    comp_kwd = own_yield_or_await(shown_comp)
+    if async_or_await_regex.search(shown_comp) or comp_kwd == "await":
         raise CoconutDeferredSyntaxError("lazy lists can't be asynchronous, since they're only evaluated once they're needed (use a list comprehension or an asynchronous generator instead)", loc)
     if comp_kwd == "yield":
         raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
@@ -687,17 +682,6 @@ def lazy_comp_handle(loc, tokens):
         iterable=comp[start:end].strip(),
         rest=" " + comp[end:] if comp[end:] else "",
     )
-
-
-def chain_handle(loc, tokens):
-    """Process chain calls."""
-    if len(tokens) == 1:
-        return tokens[0]
-    else:
-        return "_coconut_flatten(" + make_lazy_list(loc, tokens, eager_names=True) + ")"
-
-
-chain_handle.ignore_one_token = True
 
 
 def infix_handle(tokens):
@@ -1988,10 +1972,10 @@ class Grammar(object):
         dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
         lazy_items = Optional(tokenlist(test, comma))
-        lazy_list = (
-            attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
-            | attach(lbanana.suppress() + comprehension_expr + rbanana.suppress(), lazy_comp_handle)
-        )
+        lazy_list = Forward()
+        lazy_list_ref = lbanana.suppress() + lazy_items + rbanana.suppress()
+        lazy_comp = Forward()
+        lazy_comp_ref = lbanana.suppress() + comprehension_expr + rbanana.suppress()
 
         # for const_atom, value should be known at compile time
         const_atom <<= (
@@ -2037,6 +2021,7 @@ class Grammar(object):
                 | set_letter_literal
                 | dict_letter_literal
                 | lazy_list
+                | lazy_comp
             )
             # a name that starts with the letters of a string prefix or of a set or dict literal fails exactly where
             #  trying every kind of known_atom would have: right after those letters (without skipping whitespace,
@@ -2331,7 +2316,8 @@ class Grammar(object):
         bar_expr_ref = tokenlist(xor_expr, bar, suppress=False, allow_trailing=False)
         or_expr = typedef_or_expr | bar_expr
 
-        chain_expr = attach(tokenlist(or_expr, dubcolon, allow_trailing=False), chain_handle)
+        chain_expr = Forward()
+        chain_expr_ref = tokenlist(or_expr, dubcolon, allow_trailing=False)
 
         compose_expr = Forward()
         compose_expr_ref = tokenlist(
