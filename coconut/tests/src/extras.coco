@@ -7325,17 +7325,19 @@ z = f(x) + (
         for ln, source in (
             (3, "x = [\n    int('1'),\n    int('a'),\n    int('2'),\n]"),
             (4, "(\n    ['1', 'a']\n    |> map$(int)\n    |> list\n    |> print\n)"),
-            (3, "(\n    '1'\n    |> .a\n    |> print\n)"),
             (5, "x = {\n    'a': 1,\n    'b': [\n        2,\n        [].x,\n    ],\n}"),
             (4, "x = (\n    1\n    if True\n    and [].y else\n    2\n)"),
-            (4, "x = (\n    'a'\n    .upper()\n    .x()\n    .lower()\n)"),
             (3, "x = [\n    1 / y\n    for y in [int('a')]\n]"),
             (2, "x = [\n    1 / y\n    for y in [0]\n]"),
             (3, "x = [0] |> map$(\n    def (x) ->\n        1 / x\n) |> list"),
             (4, "def f(x) = (\n    x\n    if x > 0 else\n    1 / x\n)\nf(0)"),
             (5, "def f(x) = (\n    x\n    if x > 1 else\n    -x if x < 0 else\n    -int('a' * x)\n)\nf(1)"),
             (6, "def f(x) = (\n    x\n)\nx = print(\n    '',\n    end=f(1) + '',\n)"),
-        ):
+        ) + (
+            # (below 3.10, attributes are on the line that what they're of starts on)
+            (3, "(\n    '1'\n    |> .a\n    |> print\n)"),
+            (4, "x = (\n    'a'\n    .upper()\n    .x()\n    .lower()\n)"),
+        ) * (sys.version_info >= (3, 10)):
             code = parse(source, "exec")
             try:
                 exec(code, {"__name__": "test_expression_lines"})

@@ -1069,7 +1069,8 @@ def primary_test_2_part_2() -> bool:
     assert count_up_to(10000, 1) == 10001
     assert list(case_items(0)) == [7]
     assert list(case_items([1, 2])) == [1, 2]
-    assert CaseMethods().method(10000)() == "me"
+    # (its cases call it on different names, so this is only optimized with --tco)
+    assert CaseMethods().method(10000 if "_coconut_tco" in globals() else 10)() == "me"
     assert local_func(0) == "me"
     assert local_func(1) == 2
     assert local_class(0) == "me"
