@@ -4830,8 +4830,11 @@ else:
             except (ValueError, SyntaxError):
                 pass
             else:
-                if isinstance(unwrapped, (str, py_str)):
+                # (on Python 2, a string literal without a prefix is a byte string, though the rest of the compiler needs unicode)
+                if isinstance(unwrapped, str):
                     source = unwrapped
+                elif isinstance(unwrapped, py_str):
+                    source = unwrapped.decode("utf-8")
         return source
 
     def def_lazy_annotations(self, def_stmt):
