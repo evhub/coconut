@@ -345,7 +345,6 @@ from coconut.compiler.util import (
     strip_enclosing_parens,
     whole_pattern,
     current_pattern_start,
-    rename_names,
     same_line,
     is_same_bracket_level,
     has_nested_async_comp,
@@ -377,6 +376,10 @@ from coconut.compiler.util import (
     _lookup_orig,
     _lookup_loc,
     _value_exc_loc_or_ret,
+)
+from coconut.compiler.scoping import (
+    WhereRenamer,
+    where_target_prefix,
 )
 from coconut.compiler.exhaustiveness import (
     exhaustiveness_check,
@@ -942,8 +945,12 @@ class Compiler(Grammar, CompilerSettings):
         self.ref_ordinals = {}
         # the compiled expressions of the f-strings that are compiled to f-strings, by the reference to their string (see unhide_code)
         self.f_str_exprs = {}
-        # and the parts of their strings around those expressions (see rename_where_names)
+        # and, for WhereRenamer, the parts of their strings around those expressions, the compiled expressions that are passed
+        #  through and statements in strings, by the reference to them, and the references to the annotations in strings
         self.f_str_parts = {}
+        self.passthrough_exprs = {}
+        self.exec_str_code = {}
+        self.annotation_strs = set()
         self.skips = []
         self.docstring = ""
         # what name_chars_proc replaced characters with, and what each of those replaced
@@ -1067,6 +1074,8 @@ class Compiler(Grammar, CompilerSettings):
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
         annotation_subscript_locs, self.annotation_subscript_locs = self.annotation_subscript_locs, set()
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
+        # (assignment expressions in f-strings also assign to the variables of where statements)
+        self.parsing_context["where"] = parsing_context["where"]
         try:
             with self.add_to_parsing_context({
                 "scope": self.get_empty_scope(inner=True),
@@ -1967,12 +1976,36 @@ class Compiler(Grammar, CompilerSettings):
         """Wrap a format string."""
         return strwrapper + self.add_ref("f_str", (strchar, string_parts, exprs)) + unwrapper
 
-    def wrap_compiled_f_str(self, strchar, string_parts, compiled_exprs):
-        """Wrap the text of a format string that is compiled to one, keeping track of its compiled expressions."""
+    def wrap_compiled_f_str(self, strchar, string_parts, exprs):
+        """Wrap the text of a format string that is compiled to one, given and keeping track of its expressions as compiled
+        by inner_parse_eval but before post-processing."""
+        compiled_exprs = []
+        for expr in exprs:
+            compiled_expr = self.inner_post(expr)
+            # (a replacement field starting with {{ would be an escaped brace)
+            compiled_exprs.append(" " + compiled_expr if compiled_expr.startswith("{") else compiled_expr)
         wrapped = self.wrap_str(interleaved_join(string_parts, compiled_exprs), strchar)
         index = wrapped[len(strwrapper):-len(unwrapper)]
-        self.f_str_exprs[index] = compiled_exprs
+        self.f_str_exprs[index] = exprs
         self.f_str_parts[index] = string_parts
+        return wrapped
+
+    def wrap_passthrough_expr(self, expr):
+        """Wrap an expression as compiled by inner_parse_eval but before post-processing as a passthrough."""
+        wrapped = self.wrap_passthrough(self.inner_post(expr))
+        self.passthrough_exprs[wrapped[1:-1]] = expr
+        return wrapped
+
+    def wrap_annotation_str(self, annotation):
+        """Wrap a string of the given annotation (which is Python source)."""
+        wrapped = self.wrap_str_of(annotation)
+        self.annotation_strs.add(wrapped[len(strwrapper):-len(unwrapper)])
+        return wrapped
+
+    def wrap_exec_str(self, code):
+        """Wrap a string of the given compiled statements (which have already been through deferred_code_proc)."""
+        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(code))
+        self.exec_str_code[wrapped[len(strwrapper):-len(unwrapper)]] = code
         return wrapped
 
     hidden_code_regex = lazy_compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|\\\\?)([0-9]+)" + re.escape(unwrapper))
@@ -2531,8 +2564,9 @@ class Compiler(Grammar, CompilerSettings):
         parser=None,
         preargs={"strip": True},
         postargs={"header": "none", "initial": "none", "final_endline": False},
+        with_parsed=False,
     ):
-        """Parse eval code in an inner environment."""
+        """Parse eval code in an inner environment. If with_parsed, also returns the compiled code before post-processing."""
         if parser is None:
             parser = self.eval_parser
         outer_ln = self.outer_ln
@@ -2547,7 +2581,12 @@ class Compiler(Grammar, CompilerSettings):
         # (see stmt_warnings_manage)
         if dont_reuse_failures_over.count != dont_reuse_count:
             dont_reuse_failures_over(original, loc)
-        return result
+        return (result, self.ln_number_regex.sub("", parsed).strip()) if with_parsed else result
+
+    def inner_post(self, parsed):
+        """Perform the post-processing of inner_parse_eval on what it parsed something to."""
+        with self.inner_environment(ln=1 if self.outer_ln is None else self.outer_ln):
+            return self.post(parsed, header="none", initial="none", final_endline=False, log=False)
 
     @contextmanager
     def parsing(self, keep_state=False, codepath=None):
@@ -5824,7 +5863,7 @@ else:
                             func_name=func_name,
                             def_name=def_name,
                             vars_var=vars_var,
-                            code_str=self.wrap_str_of(self.reformat_post_deferred_code_proc(code)),
+                            code_str=self.wrap_exec_str(code),
                             func_from_vars=func_from_vars,
                             dotted_assign_comment=dotted_assign_comment,
                         ),
@@ -7624,6 +7663,17 @@ while True:
     def augassign_stmt_handle(self, original, loc, tokens):
         """Process augmented assignments."""
         name, augassign = tokens
+
+        # a where statement's statement assigns to what's outside of it, rather than to its block's variable of that name, which
+        #  would otherwise only be clear from the compiled code when it doesn't also have to get what the name is there
+        where_context = self.current_parsing_context("where")
+        if (
+            where_context is not None
+            and where_context["assigns"] is None
+            and where_context["scope"] is self.current_parsing_context("scope")
+            and plain_name_regex.match(name)
+        ):
+            name = where_target_prefix + name
 
         if "pipe" in augassign:
             pipe_op, partial_item = augassign
@@ -11043,7 +11093,7 @@ if TYPE_CHECKING:
             annotation for name, annotation in split_named_def_annotations(def_stmt) if name == "return"
         ]
         if def_stmt is not None and self.match_func_params_annotated() and (annotations or def_annotations):
-            args.append("{" + ", ".join('"' + name + '": ' + self.wrap_str_of(annotation) for name, annotation in annotations) + "}")
+            args.append("{" + ", ".join('"' + name + '": ' + self.wrap_annotation_str(annotation) for name, annotation in annotations) + "}")
             in_class_body, in_function = annotation_scope
             closure_names = self.annotation_closure_names([annotation for _, annotation in annotations] + def_annotations) if in_function else []
             if closure_names:
@@ -12082,7 +12132,7 @@ def {builder_name}({builder_params}):
             return typedef
         else:
             reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
-            wrapped = self.wrap_str_of(reformatted_typedef)
+            wrapped = self.wrap_annotation_str(reformatted_typedef)
             if duplicate:
                 # duplicate means that the necessary add_code_before will already have been done
                 add_code_before = ""
@@ -12769,11 +12819,11 @@ __annotations__["{name}"] = {annotation}
                 break
             co_expr = self.reformat(code[start + 2:end], ignore_errors=True)
             try:
-                py_expr = self.inner_parse_eval(original, loc, co_expr)
+                _, parsed_expr = self.inner_parse_eval(original, loc, co_expr, with_parsed=True)
             except (CoconutException, ParseBaseException):
                 logger.log_exc()
             else:
-                out.append(self.unmangle_custom_ops(code[last:start]) + "@(" + self.wrap_passthrough(py_expr) + ")")
+                out.append(self.unmangle_custom_ops(code[last:start]) + "@(" + self.wrap_passthrough_expr(parsed_expr) + ")")
                 last = end + 1
             start = code.find("@(", end + 1)
         out.append(self.unmangle_custom_ops(code[last:]))
@@ -12845,7 +12895,7 @@ __annotations__["{name}"] = {annotation}
                     string_parts[i + 1] = "!r" + string_parts[i + 1]
 
         # compile Coconut expressions
-        compiled_exprs = []
+        parsed_exprs = []
         for co_expr in exprs:
             # line breaks and comments are allowed in replacement fields (PEP 701)
             if "\n" in co_expr or "#" in co_expr:
@@ -12854,42 +12904,39 @@ __annotations__["{name}"] = {annotation}
             if self.yield_start_regex.match(co_expr):
                 co_expr = "(" + co_expr + ")"
             try:
-                py_expr = self.inner_parse_eval(original, loc, co_expr)
+                py_expr, parsed_expr = self.inner_parse_eval(original, loc, co_expr, with_parsed=True)
             except ParseBaseException:
                 raise CoconutDeferredSyntaxError("parsing failed for format string expression: " + co_expr, loc)
             if not self.cached_does_parse("f_string_handle", self.no_unquoted_newlines, py_expr):
                 raise CoconutDeferredSyntaxError("illegal complex expression in format string: " + co_expr, loc)
-            # (in the literal syntax, a replacement field starting with {{ would be an escaped brace)
-            if py_expr.startswith("{"):
-                py_expr = " " + py_expr
-            compiled_exprs.append(py_expr)
+            parsed_exprs.append(parsed_expr)
 
         # handle t-strings
         if is_t:
             if self.target_info >= (3, 14):
                 # Native t-string syntax
-                return "t" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, compiled_exprs)
+                return "t" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs)
             else:
                 # build the Template with the tstr backport from the values of the compiled expressions, rather than
                 #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
                 #  which doesn't have the variables of enclosing functions that only the t-string uses)
-                return self.backport_t_string(original, loc, string_parts, exprs, compiled_exprs, strchar, raw)
+                return self.backport_t_string(original, loc, string_parts, exprs, parsed_exprs, strchar, raw)
 
         else:
             # reconstitute string
             #  (though f strings are supported on 3.6+, nested strings with the same strchars are only
             #   supported on 3.12+, so we should only use the literal syntax there)
             if self.target_info >= (3, 12):
-                return "f" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, compiled_exprs)
+                return "f" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs)
 
             else:
-                names = [format_var + "_" + str(i) for i in range(len(compiled_exprs))]
+                names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
                 new_text = interleaved_join(string_parts, names)
 
                 # generate format call
                 return ("r" if raw else "") + self.wrap_str(new_text, strchar) + ".format(" + ", ".join(
-                    name + "=(" + self.wrap_passthrough(expr) + ")"
-                    for name, expr in zip(names, compiled_exprs)
+                    name + "=(" + self.wrap_passthrough_expr(expr) + ")"
+                    for name, expr in zip(names, parsed_exprs)
                 ) + ")"
 
     def backport_t_string(self, original, loc, string_parts, exprs, compiled_exprs, strchar, raw):
@@ -13951,7 +13998,9 @@ else:
         """Manage where statements."""
         with self.add_to_parsing_context({
             "where": {
+                # what the block assigns to (or None while handling the statement)
                 "assigns": None,
+                "scope": self.current_parsing_context("scope"),
             },
         }):
             yield
@@ -14020,62 +14069,26 @@ else:
             )
         out = where_init + where_final
         if not where_assigns:
-            return out
+            return out.replace(where_target_prefix, "")
 
-        name_replacements = {
-            name: self.get_temp_var(("where", name), loc)
-            for name in where_assigns
-        }
+        parts = []
+        for part in (where_init, where_final):
+            part = self.deferred_code_proc(part)
+            # nested where statements are early passthroughs, which have to be unwrapped first
+            #  so that the names of this where statement get renamed inside of them too
+            while early_passthrough_wrapper in part:
+                part = self.base_passthrough_repl(part, wrap_char=early_passthrough_wrapper)
+            parts.append(part)
 
-        where_init = self.deferred_code_proc(where_init)
-        where_final = self.deferred_code_proc(where_final)
-        out = where_init + where_final
-
-        # nested where statements are early passthroughs, which have to be unwrapped first
-        #  so that the names of this where statement get renamed inside of them too
-        while early_passthrough_wrapper in out:
-            out = self.base_passthrough_repl(out, wrap_char=early_passthrough_wrapper)
-
-        out = self.rename_where_names(out, name_replacements)
+        # (where_assigns also has the names that anything inside of the block binds in a scope of its own)
+        scope = self.current_parsing_context("scope")
+        renamer = WhereRenamer(self, where_assigns, in_module=scope["parent"] is None, in_class=scope.get("is_class", False))
+        out = "".join(renamer.rename(*parts, get_new_name=lambda name: self.get_temp_var(("where", name), loc)))
 
         # keep the final newline outside of the passthrough so that the next statement
         #  starts on its own line (otherwise e.g. a following function definition breaks)
         internal_assert(out.endswith("\n"), "invalid where statement output", out)
         return self.wrap_passthrough(out[:-1], early=True) + "\n"
-
-    def rename_where_names(self, code, renames):
-        """Rename the names of a where statement in its compiled code (see rename_names), including in the
-        expressions of the f-strings in it, which the code only refers to."""
-        out = []
-        last_end = 0
-        for marker in self.hidden_code_regex.finditer(code):
-            wrap_char, index = marker.groups()
-            if wrap_char == strwrapper:
-                # an f-string compiled to an f-string (3.12+)
-                if index not in self.f_str_exprs:
-                    continue
-                exprs = self.f_str_exprs[index]
-                new_exprs = [self.rename_where_names(expr, renames) for expr in exprs]
-                if new_exprs == exprs:
-                    continue
-                _, strchar = self.get_ref("str", index)
-                new_marker = self.wrap_compiled_f_str(strchar, self.f_str_parts[index], new_exprs)
-            elif wrap_char == "\\" and self.format_arg_regex.search(code, 0, marker.start()):
-                # an expression of an f-string compiled to a format call
-                text = self.get_ref("passthrough", index)
-                internal_assert(not isinstance(text, tuple), "f-string expressions don't need reindenting", text)
-                new_text = self.rename_where_names(text, renames)
-                if new_text == text:
-                    continue
-                new_marker = self.wrap_passthrough(new_text)
-            else:
-                continue
-            out.append(code[last_end:marker.start()])
-            out.append(new_marker)
-            last_end = marker.end()
-        out.append(code[last_end:])
-        # (references are only numbers, so renaming after replacing them is fine)
-        return rename_names("".join(out), renames)
 
     def block_where_stmt_handle(self, original, loc, tokens):
         """Process block where statements (<lhs> = where: <stmts> <result expr>)."""
@@ -14603,11 +14616,9 @@ else:
 
         # register non-mid-expression variable assignments inside of where statements for later mangling
         if assign and not expr_setname:
-            where_context = self.current_parsing_context("where")
-            if where_context is not None:
-                where_assigns = where_context["assigns"]
-                if where_assigns is not None:
-                    where_assigns.add(name)
+            for where_context in self.parsing_context["where"]:
+                if where_context["assigns"] is not None:
+                    where_context["assigns"].add(name)
 
         cls_context = self.current_parsing_context("class")
         expr_setnames_context = self.current_parsing_context("expr_setnames")

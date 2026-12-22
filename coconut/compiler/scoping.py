@@ -1,0 +1,790 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+# -----------------------------------------------------------------------------------------------------------------------
+# INFO:
+# -----------------------------------------------------------------------------------------------------------------------
+
+"""
+Authors: Claude
+License: Apache 2.0
+Description: Renames the variables of where statements, following Python's scoping rules.
+
+The variables that a where statement's block defines are only available in its statement, which is done by renaming
+them. What has to be renamed is only known once the block has been compiled (which comes after the statement that uses
+it), and depends on what each name in the compiled code refers to, which this works out from the compiled code itself
+(rather than from the source), since that's what Python's scoping rules get applied to, and since it includes the code
+that Coconut generates. The compiled code can't be parsed with Python's own ast or symtable, since it can use the syntax
+of a newer Python than the one that's running the compiler, and since it still has references to strings, etc. in it.
+"""
+
+# -----------------------------------------------------------------------------------------------------------------------
+# IMPORTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+from __future__ import print_function, absolute_import, unicode_literals, division
+
+from coconut.root import *  # NOQA
+
+import re
+import ast
+
+from coconut.constants import (
+    PY2,
+    openindent,
+    closeindent,
+    strwrapper,
+    lnwrapper,
+    unwrapper,
+    reserved_prefix,
+    is_data_var,
+)
+from coconut.compiler.util import (
+    lazy_regex,
+)
+
+# -----------------------------------------------------------------------------------------------------------------------
+# CONSTANTS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# what the names that an augmented assignment that's compiled to a normal one assigns to start with when it's the statement
+#  of a where statement, as in 'x |>= f where: ...', so that they can be told apart from any others in it
+where_target_prefix = reserved_prefix + "_where_target_"
+
+# kinds of tokens
+NAME, OP, STR, RAW_STR, PASSTHROUGH, NEWLINE, INDENT, DEDENT, OTHER, END = range(10)
+
+token_regex = lazy_regex(
+    r"(?P<space>(?:[ \t\f\r]|\\\n)+)"
+    # (what comes before the quotes of a string isn't a name)
+    r"|(?P<prefix>(?<!\w)[bBrRuUfFtT]{1,2}(?=[\"'" + strwrapper + r"]))"
+    r"|(?P<name>[^\W\d]\w*)"
+    r"|(?P<number>0[xXoObB][0-9a-fA-F_]+|(?:[0-9][0-9_]*(?:\.(?!\.)[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][-+]?[0-9_]+)?[jJ]?)"
+    r"|" + strwrapper + r"(?P<str>[0-9]+)" + unwrapper
+    + r"|#(?P<comment>[0-9]+)" + unwrapper
+    + r"|\\\\?(?P<passthrough>[0-9]+)" + unwrapper
+    + r"|(?P<ln>" + lnwrapper + r"[0-9]+" + unwrapper + r")"
+    r"|(?P<raw_comment>\#[^\n]*)"
+    r"|(?P<raw_str>'''(?:[^\\]|\\.)*?'''|\"\"\"(?:[^\\]|\\.)*?\"\"\"|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\")"
+    r"|(?P<op>:=|[=!<>]=|->|\.\.\.|(?:\*\*|//|>>|<<|[-+*/%@&|^])=?|.)",
+    re.U | re.S,
+)
+
+type_comment_regex = lazy_regex(r"(\s*type:\s*)(?!ignore\b)(.*)", re.S)
+
+open_brackets = ("(", "[", "{")
+close_brackets = (")", "]", "}")
+
+assign_ops = frozenset(("=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=", "**=", "//=", ">>=", "<<="))
+
+# what ends the body of a lambda that isn't in brackets of its own
+lambda_end_toks = frozenset((",", ":", "=", ";", "for", "async", "as"))
+
+# -----------------------------------------------------------------------------------------------------------------------
+# TOKENS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class Token(object):
+    """A token of compiled code, whose text gets changed to rename things."""
+    __slots__ = ("kind", "text", "ref", "close")
+
+    def __init__(self, kind, text, ref=None):
+        self.kind = kind
+        self.text = text
+        # the index of what a token that's a reference refers to
+        self.ref = ref
+        # for what opens brackets or a block, the index of what closes it (if anything does)
+        self.close = None
+
+
+def tokenize(code):
+    """Split compiled code into tokens, returning (all of them, those that matter to Python, followed
+    by ENDs, [(index in those of what comes after it, token) for each comment])."""
+    all_toks = []
+    toks = []
+    comments = []
+    open_inds = []
+    for match in token_regex.finditer(code):
+        group = match.lastgroup
+        text = match.group()
+        kind = OTHER
+        ref = None
+        if group == "name":
+            kind = NAME
+        elif group == "str":
+            kind = STR
+            ref = match.group("str")
+        elif group == "raw_str":
+            kind = RAW_STR
+        elif group == "passthrough":
+            kind = PASSTHROUGH
+            ref = match.group("passthrough")
+        elif group == "comment":
+            ref = match.group("comment")
+        elif group == "op":
+            in_brackets = open_inds and toks[open_inds[-1]].kind == OP
+            if text == "\n":
+                kind = OTHER if in_brackets else NEWLINE
+            elif text == openindent:
+                kind = OTHER if in_brackets else INDENT
+            elif text == closeindent:
+                kind = OTHER if in_brackets else DEDENT
+            else:
+                kind = OP
+        tok = Token(kind, text, ref)
+        all_toks.append(tok)
+        if group == "comment":
+            comments.append((len(toks), tok))
+        if kind == OTHER and group != "number":
+            continue
+        if kind == OP and text in open_brackets or kind == INDENT:
+            open_inds.append(len(toks))
+        elif kind == OP and text in close_brackets or kind == DEDENT:
+            if open_inds and (toks[open_inds[-1]].kind == INDENT) == (kind == DEDENT):
+                toks[open_inds.pop()].close = len(toks)
+        toks.append(tok)
+    # (what comes next is looked at up to four tokens ahead)
+    toks += [Token(END, "")] * 4
+    return all_toks, toks, comments
+
+
+def join_toks(toks):
+    """Join the given tokens (all of those of some code) back into code."""
+    return "".join([tok.text for tok in toks])
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# SCOPES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class Scope(object):
+    """A scope of compiled code."""
+    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults")
+
+    def __init__(self, kind, parent=None):
+        # one of:
+        # - "root": the one that the where statement is in
+        # - "function": that of a function or lambda
+        # - "class": that of a class body, whose names aren't visible in the functions, etc. in it
+        # - "comprehension"
+        # - "transparent": one in which the names of the class body it's in are visible (the one that type parameters are in,
+        #    and the namespace that code in an exec is run in)
+        self.kind = kind
+        self.parent = parent
+        # {each name it binds: how many uses of names came before it did}
+        self.bound = {}
+        # {each name it declares: "global" or "nonlocal"}
+        self.declared = {}
+        # whether the default values of the fields of the data type that this is the body of are still to come
+        self.field_defaults = False
+
+
+class NameUse(object):
+    """A use of a name that might be one of the variables being renamed."""
+    __slots__ = ("tok", "name", "scope", "num", "kind", "last_tok")
+
+    def __init__(self, tok, name, scope, num, kind, last_tok=None):
+        self.tok = tok
+        self.name = name
+        self.scope = scope
+        self.num = num
+        # one of:
+        # - "name"
+        # - "import": what's imported by an import without an as ('import name' or 'from module import name')
+        # - "import_parts": the first part of what's imported by an import of a submodule ('import name.submodule', where
+        #    last_tok is that last part)
+        # - "string": a name in a string that Coconut made
+        self.kind = kind
+        self.last_tok = last_tok
+
+
+class WhereRenamer(object):
+    """Renames the variables of a where statement.
+
+    comp is the compiler, names are the names that could be variables of the block (the ones that anything in it binds), and
+    in_module and in_class are whether the where statement is directly at the top level of a module or in a class body."""
+
+    def __init__(self, comp, names, in_module, in_class):
+        self.comp = comp
+        self.names = names
+        self.in_module = in_module
+        self.in_class = in_class
+        self.root = Scope("root")
+        # all the uses of names so far, numbered in order (where the value of an assignment comes before its targets)
+        self.uses = []
+        # what refers to other code, as (token, [(the code, all of its tokens) for each piece of it], function from the new
+        #  pieces to the new text of the token), where what's in other code comes after what refers to that code
+        self.nested_code = []
+        # (string, name) tokens for each entry like '"name": lambda: name' in what lazy annotations look names up in
+        self.closure_entries = []
+        # the tokens of each nonlocal statement
+        self.nonlocal_stmts = []
+        # whether what's being gone through is the where statement's statement rather than its block, and how many uses came
+        #  before the statement assigned to each name that it assigns to
+        self.in_main_stmt = False
+        self.assigned_by_stmt = {}
+
+    def rename(self, block, main_stmt, get_new_name):
+        """Rename the variables of the given compiled block of a where statement to what get_new_name gives for each of
+        them, in the block and in the given compiled statement, returning (new block, new statement)."""
+        block_toks = self.go_through(block)
+        block_vars = [
+            name for name, _ in sorted(self.root.bound.items(), key=lambda item: item[1])
+            if name in self.names and name not in self.root.declared
+        ]
+        self.in_main_stmt = True
+        main_toks = self.go_through(main_stmt)
+
+        self.rename_uses(dict([(name, get_new_name(name)) for name in block_vars]))
+        for tok, pieces, make_text in reversed(self.nested_code):
+            new_pieces = [join_toks(toks) for _, toks in pieces]
+            if new_pieces != [code for code, _ in pieces]:
+                tok.text = make_text(*new_pieces)
+        return join_toks(block_toks), join_toks(main_toks)
+
+    def go_through(self, code, scope=None):
+        """Find all the uses of names in the given compiled code (which is run in the given scope, by default that of the
+        where statement), returning all of its tokens."""
+        walker = CodeWalker(self, code)
+        walker.code(self.root if scope is None else scope)
+        return walker.all_toks
+
+    def add_use(self, tok, scope, kind="name", name=None, last_tok=None):
+        """Add a use in the given scope of the name that the given token is, unless it can't be a variable of the block."""
+        if name is None:
+            name = tok.text
+        if name in self.names:
+            self.uses.append(NameUse(tok, name, scope, len(self.uses), kind, last_tok))
+
+    def add_binding(self, tok, scope, name=None, **kwargs):
+        """Add a use of a name that binds it in the given scope (see add_use)."""
+        scope.bound.setdefault(tok.text if name is None else name, len(self.uses))
+        self.add_use(tok, scope, name=name, **kwargs)
+
+    def is_block_var(self, use):
+        """Determine whether the given use of a name that's one of the block's variables refers to that variable."""
+        if use.num >= self.assigned_by_stmt.get(use.name, len(self.uses)):
+            return False
+        # (whether the names of a class body that's the next scope are visible from the use)
+        class_visible = True
+        scope = use.scope
+        while scope is not self.root:
+            declared = scope.declared.get(use.name)
+            if declared == "global":
+                return False
+            if declared is None and use.name in scope.bound:
+                if scope.kind != "class":
+                    return False
+                # (what a class body uses before it binds it is a global)
+                if class_visible:
+                    return self.in_module and use.num < scope.bound[use.name]
+            if scope.kind != "transparent":
+                class_visible = False
+            scope = scope.parent
+        return class_visible or not self.in_class
+
+    def rename_uses(self, new_names):
+        """Rename all the uses of the block's variables, given the new name of each of them."""
+        renamed_toks = set()
+        for use in self.uses:
+            new_name = new_names.get(use.name)
+            if new_name is None or not self.is_block_var(use):
+                continue
+            renamed_toks.add(use.tok)
+            if use.kind == "import":
+                use.tok.text += " as " + new_name
+            elif use.kind == "import_parts":
+                # (importing the submodule under a name of its own keeps that from binding the original name)
+                use.last_tok.text += " as " + self.comp.get_temp_var("import") + ", " + use.name + " as " + new_name
+            elif use.kind == "string":
+                use.tok.text = '"' + new_name + '"'
+            else:
+                use.tok.text = new_name
+
+        for str_tok, name_tok in self.closure_entries:
+            if name_tok in renamed_toks:
+                str_tok.text = '"' + name_tok.text + '"'
+
+        # at the top level of a module, the block's variables are globals
+        for stmt_toks in self.nonlocal_stmts if self.in_module else ():
+            global_names = [tok.text for tok in stmt_toks if tok in renamed_toks]
+            if global_names:
+                nonlocal_names = [tok.text for tok in stmt_toks[1:] if tok.kind == NAME and tok not in renamed_toks]
+                for tok in stmt_toks:
+                    tok.text = ""
+                stmt_toks[0].text = "global " + ", ".join(global_names) + ("; nonlocal " + ", ".join(nonlocal_names) if nonlocal_names else "")
+
+
+class CodeWalker(object):
+    """Goes through a piece of compiled code for a WhereRenamer, finding all the uses of names in it.
+
+    Unless otherwise specified, its methods go through what starts at an index into its tokens (and ends by the index end),
+    which is run in the given scope, and return the index of what comes after it. Since compiled code can have code that
+    isn't Python passed through in it, they have to be able to get to the end of anything."""
+
+    def __init__(self, renamer, code):
+        self.renamer = renamer
+        self.comp = renamer.comp
+        self.all_toks, self.toks, self.comments = tokenize(code)
+        self.end = len(self.toks) - 4
+        # (start, end, scope) for each body of a function or class, where those in others come after them
+        self.bodies = []
+        # where the current 'if TYPE_CHECKING:' and 'if not TYPE_CHECKING:' blocks end
+        self.type_checking_end = 0
+        self.runtime_end = 0
+
+    def code(self, scope):
+        """Go through all the code, which is statements."""
+        i = 0
+        while i < self.end:
+            i = self.stmt(i, self.end, scope)
+        for i, tok in self.comments:
+            self.type_comment(i, tok, scope)
+
+    def after(self, i):
+        """Get the index after the token at i, or after what closes it if it opens brackets or a block."""
+        close = self.toks[i].close
+        return (i if close is None else close) + 1
+
+    def find(self, texts, i, end):
+        """Find the first token between i and end that's one of those given and isn't in brackets, or end if there is none."""
+        while i < end and self.toks[i].text not in texts:
+            i = self.after(i)
+        return min(i, end)
+
+    def find_line_end(self, i, end):
+        """Find the end of the line that the token at i is in."""
+        while i < end and self.toks[i].kind not in (NEWLINE, INDENT, DEDENT):
+            i = self.after(i)
+        return min(i, end)
+
+    def bind(self, i, scope, **kwargs):
+        """Go through the name at i, which is bound in the given scope."""
+        renamer = self.renamer
+        tok = self.toks[i]
+        if self.unmark_target(tok):
+            pass
+        elif not (renamer.in_main_stmt and scope is renamer.root):
+            renamer.add_binding(tok, scope, **kwargs)
+        # what the where statement's statement assigns to isn't the block's variable of that name, and neither is what uses it
+        #  after that (as when the rest of a pattern does), other than after what's only assigned for type checkers
+        elif i >= self.type_checking_end:
+            renamer.assigned_by_stmt.setdefault(tok.text, len(renamer.uses))
+        return i + 1
+
+    def unmark_target(self, tok):
+        """If the given token is a name with where_target_prefix, remove that and return True."""
+        if tok.text.startswith(where_target_prefix):
+            tok.text = tok.text[len(where_target_prefix):]
+            return True
+        return False
+
+    # STATEMENTS:
+
+    def stmts(self, i, end, scope):
+        """Go through all the statements between i and end."""
+        while i < end:
+            i = self.stmt(i, end, scope)
+        return end
+
+    def stmt(self, i, end, scope):
+        """Go through the statement at i, or for a compound statement without a scope of its own, only its header."""
+        toks = self.toks
+        word = toks[i].text
+        next_is_name = toks[i + 1].kind == NAME
+        line_end = self.find_line_end(i, end)
+        if i == line_end or word == ";":
+            return i + 1
+        elif word == "@":
+            return self.expr(i + 1, line_end, scope)
+        elif word in ("async", "lazy") and next_is_name:
+            return i + 1
+        elif word == "def" and next_is_name:
+            return self.funcdef(i + 1, end, scope)
+        elif word == "class" and next_is_name:
+            return self.classdef(i + 1, end, scope)
+        elif word in ("if", "elif", "while"):
+            self.type_checking_block(i + 1)
+            return self.expr(i + 1, line_end, scope, stops=(":",)) + 1
+        elif word in ("else", "try", "finally"):
+            return i + 2
+        elif word == "for":
+            in_ind = self.find(("in",), i + 1, line_end)
+            header_end = self.expr(in_ind + 1, line_end, scope, stops=(":",))
+            self.target(i + 1, in_ind, scope)
+            return header_end + 1
+        elif word in ("with", "except"):
+            return self.as_items(i + 1, line_end, scope) + 1
+        # (the cases of a match statement, which Coconut only uses for type checkers)
+        elif word in ("match", "case") and i + 2 < line_end and toks[line_end - 1].text == ":":
+            pattern_end = i + 1
+            if word == "case":
+                pattern_end = self.find(("if",), i + 1, line_end)
+                self.pattern(i + 1, pattern_end, scope)
+            return self.expr(pattern_end, line_end, scope)
+
+        stmt_end = self.find((";",), i, line_end)
+        if word == "import":
+            return self.import_items(i + 1, stmt_end, scope)
+        elif word == "from":
+            import_ind = self.find(("import",), i + 1, stmt_end)
+            return self.import_items(import_ind + 1, stmt_end, scope, from_module=True)
+        elif word in ("global", "nonlocal"):
+            return self.declaration(i, stmt_end, scope)
+        elif word == "del":
+            return self.target(i + 1, stmt_end, scope)
+        elif word == "type" and next_is_name:
+            return self.type_alias(i + 1, stmt_end, scope)
+        else:
+            return self.simple_stmt(i, stmt_end, scope)
+
+    def type_checking_block(self, i):
+        """Keep track of where the block of an if ends if its condition, at i, is TYPE_CHECKING or not TYPE_CHECKING."""
+        toks = self.toks
+        negated = toks[i].text == "not"
+        if negated:
+            i += 1
+        if toks[i].text == "TYPE_CHECKING" and toks[i + 1].text == ":":
+            i += 2
+            while toks[i].kind == NEWLINE:
+                i += 1
+            if toks[i].close is None:
+                return
+            if negated:
+                self.runtime_end = toks[i].close
+            else:
+                self.type_checking_end = max(toks[i].close, self.type_checking_end)
+
+    def simple_stmt(self, i, end, scope):
+        """Go through an assignment or expression statement (or one like a return, which is no different from the latter)."""
+        toks = self.toks
+        # each target, then any annotation, then any value
+        parts = []
+        annotated = False
+        start = ind = i
+        # (nothing after a lambda is a target)
+        while ind < end and toks[ind].text != "lambda":
+            if toks[ind].text in assign_ops or toks[ind].text == ":" and not parts:
+                annotated = annotated or toks[ind].text == ":"
+                parts.append((start, ind))
+                start = ind + 1
+            ind = self.after(ind)
+        parts.append((start, end))
+        targets = parts[:1] if annotated else parts[:-1]
+        if toks[i].text == is_data_var and scope.kind == "class":
+            scope.field_defaults = True
+
+        # what pattern-matching code saves so that it can restore it if the pattern doesn't match is what the statement
+        #  assigns to
+        if (
+            self.renamer.in_main_stmt
+            and i < self.runtime_end
+            and len(targets) == 1
+            and toks[i].text.startswith(reserved_prefix)
+            and toks[start].kind == NAME
+            and start + 1 == end
+        ):
+            return end
+
+        for ind, (start, part_end) in reversed(tuple(enumerate(parts))):
+            if ind >= len(targets):
+                self.expr(start, part_end, scope, in_annotation=annotated and ind == 1)
+        for start, target_end in targets:
+            # (Coconut's own code for the annotation of a variable on targets that don't have them)
+            if toks[start].text == "__annotations__" and toks[start + 1].text == "[" and toks[start + 2].kind == RAW_STR:
+                if not (self.renamer.in_main_stmt and scope is self.renamer.root):
+                    self.renamer.add_binding(toks[start + 2], scope, kind="string", name=toks[start + 2].text[1:-1])
+            else:
+                self.target(start, target_end, scope)
+        return end
+
+    def target(self, i, end, scope):
+        """Go through the target between i and end of an assignment (or of a del)."""
+        toks = self.toks
+        while i < end:
+            item_end = self.find((",",), i, end)
+            if toks[i].text == "*":
+                i += 1
+            if toks[i].kind == NAME and i + 1 == item_end:
+                self.bind(i, scope)
+            elif toks[i].text in ("(", "[") and toks[i].close == item_end - 1:
+                self.target(i + 1, item_end - 1, scope)
+            else:
+                self.expr(i, item_end, scope)
+            i = item_end + 1
+        return end
+
+    def as_items(self, i, end, scope):
+        """Go through the items of a with statement, or what an except clause catches, returning the index of the colon."""
+        toks = self.toks
+        close = toks[i].close
+        # (the items of a with statement can be in parentheses)
+        if toks[i].text == "(" and close is not None and toks[close + 1].text == ":" and self.find(("as",), i + 1, close) < close:
+            self.as_items(i + 1, close, scope)
+            return close + 1
+        while i < end and toks[i].text != ":":
+            i = self.expr(i, end, scope, stops=(",", ":", "as"))
+            if i < end and toks[i].text == "as":
+                target_end = self.find((",", ":"), i + 1, end)
+                i = self.target(i + 1, target_end, scope)
+            if i < end and toks[i].text == ",":
+                i += 1
+        return i
+
+    def pattern(self, i, end, scope):
+        """Go through the pattern between i and end of a case of a match statement."""
+        toks = self.toks
+        for i in range(i, end):
+            # (other than attributes and the names of keyword arguments)
+            if toks[i].kind == NAME and toks[i - 1].text != "." and toks[i + 1].text != "=":
+                if toks[i + 1].text in (".", "("):
+                    self.renamer.add_use(toks[i], scope)
+                else:
+                    self.bind(i, scope)
+        return end
+
+    def import_items(self, i, end, scope, from_module=False):
+        """Go through what an import statement imports."""
+        toks = self.toks
+        if toks[i].text == "(" and toks[i].close is not None:
+            i, end = i + 1, toks[i].close
+        while i < end:
+            item_end = self.find((",",), i, end)
+            as_ind = self.find(("as",), i, item_end)
+            if as_ind + 1 < item_end:
+                self.bind(as_ind + 1, scope)
+            elif toks[i].kind == NAME:
+                if i + 1 == item_end:
+                    self.bind(i, scope, kind="import")
+                elif not from_module:
+                    self.bind(i, scope, kind="import_parts", last_tok=toks[item_end - 1])
+            i = item_end + 1
+        return end
+
+    def declaration(self, i, end, scope):
+        """Go through a global or nonlocal statement."""
+        renamer = self.renamer
+        toks = self.toks
+        # (which, in the where statement's statement, is about what that assigns to)
+        if not (renamer.in_main_stmt and scope is renamer.root):
+            for tok in toks[i + 1:end]:
+                if tok.kind == NAME:
+                    scope.declared[tok.text] = toks[i].text
+                    if toks[i].text == "nonlocal" and scope is not renamer.root:
+                        renamer.add_use(tok, scope)
+            if toks[i].text == "nonlocal":
+                renamer.nonlocal_stmts.append(toks[i:end])
+        return end
+
+    def type_alias(self, i, end, scope):
+        """Go through a type alias statement from its name on."""
+        name_ind = i
+        i, value_scope = self.type_params(i + 1, scope)
+        self.expr(i, end, value_scope, in_annotation=True)
+        self.bind(name_ind, scope)
+        return end
+
+    def funcdef(self, i, end, scope):
+        """Go through a function definition from its name on."""
+        toks = self.toks
+        name_ind = i
+        def_scope = scope
+        # (unlike anything else in its body, a data type's fields come from outside of it)
+        if scope.field_defaults and toks[i].text == "__new__":
+            scope.field_defaults = False
+            scope = scope.parent
+        i, outer_scope = self.type_params(i + 1, scope)
+        inner_scope = Scope("function", outer_scope)
+        close = toks[i].close
+        if toks[i].text == "(" and close is not None:
+            i += 1
+            while i < close:
+                if toks[i].kind == NAME:
+                    i = self.bind(i, inner_scope)
+                    if toks[i].text == ":":
+                        i = self.expr(i + 1, close, outer_scope, stops=(",", "="), in_annotation=True)
+                    if toks[i].text == "=":
+                        i = self.expr(i + 1, close, scope, stops=(",",))
+                else:
+                    i += 1
+            i = close + 1
+        if toks[i].text == "->":
+            i = self.expr(i + 1, self.find_line_end(i, end), outer_scope, stops=(":",), in_annotation=True)
+        self.bind(name_ind, def_scope)
+        return self.body(i + 1, end, inner_scope)
+
+    def classdef(self, i, end, scope):
+        """Go through a class definition from its name on."""
+        toks = self.toks
+        name_ind = i
+        i, outer_scope = self.type_params(i + 1, scope)
+        if toks[i].text == "(":
+            self.brackets(i, outer_scope)
+            i = self.after(i)
+        i = self.body(i + 1, end, Scope("class", outer_scope))
+        self.bind(name_ind, scope)
+        return i
+
+    def type_params(self, i, scope):
+        """Go through any type parameters at i, returning (the index after them, the scope that can use them)."""
+        toks = self.toks
+        close = toks[i].close
+        if toks[i].text != "[" or close is None:
+            return i, scope
+        scope = Scope("transparent", scope)
+        i += 1
+        while i < close:
+            if toks[i].kind == NAME:
+                i = self.expr(self.bind(i, scope), close, scope, stops=(",",), in_annotation=True)
+            else:
+                i += 1
+        return close + 1, scope
+
+    def body(self, i, end, scope):
+        """Go through the body of a function or class, which starts at i, right after the colon."""
+        toks = self.toks
+        start = i
+        while start < end and toks[start].kind == NEWLINE:
+            start += 1
+        if toks[start].kind == INDENT and toks[start].close is not None:
+            body_end = toks[start].close
+        else:
+            start, body_end = i, self.find_line_end(i, end)
+        self.bodies.append((start, body_end, scope))
+        return self.stmts(start, body_end, scope)
+
+    def type_comment(self, i, tok, scope):
+        """Go through the comment with the given token, which comes before the token at i, if it's a type comment, where
+        scope is the one that the code is run in."""
+        match = type_comment_regex.match(self.comp.get_ref("comment", tok.ref))
+        if match is None:
+            return
+        # (the types of what a function takes and returns come before its body)
+        for start, end, body_scope in self.bodies:
+            if start < i <= end:
+                scope = body_scope
+        self.annotation_text(tok, match.group(2), scope, lambda new_type: self.comp.wrap_comment(match.group(1) + new_type))
+
+    # EXPRESSIONS:
+
+    def expr(self, i, end, scope, stops=(), in_annotation=False, in_call=False):
+        """Go through the expressions between i and end, stopping at the first of the tokens in stops that isn't in brackets.
+
+        in_annotation is whether they're (in) an annotation, in which strings are annotations too, and in_call is whether
+        they're in parentheses, which could be those of a call."""
+        toks = self.toks
+        while i < end and toks[i].text not in stops:
+            tok = toks[i]
+            next_text = toks[i + 1].text
+            if tok.text == "lambda":
+                i = self.lambda_expr(i, end, scope)
+                continue
+            elif tok.kind == NAME:
+                if i > 0 and toks[i - 1].text == "." or in_call and next_text == "=" or self.unmark_target(tok):
+                    pass
+                elif next_text == ":=":
+                    # (which, in the where statement's statement, is a part of the value, which uses the block's variables)
+                    target_scope = scope
+                    while target_scope.kind == "comprehension":
+                        target_scope = target_scope.parent
+                    self.renamer.add_binding(tok, target_scope)
+                else:
+                    self.renamer.add_use(tok, scope)
+            elif tok.text in open_brackets and tok.close is not None:
+                self.brackets(i, scope, in_annotation)
+            elif tok.kind in (STR, RAW_STR):
+                self.string(i, scope, in_annotation)
+            elif tok.kind == PASSTHROUGH and tok.ref in self.comp.passthrough_exprs:
+                self.nested_exprs(tok, [self.comp.passthrough_exprs[tok.ref]], scope, self.comp.wrap_passthrough_expr)
+            i = self.after(i)
+        return min(i, end)
+
+    def brackets(self, i, scope, in_annotation=False):
+        """Go through what's in the brackets that open at i."""
+        toks = self.toks
+        end = self.after(i) - 1
+        is_paren = toks[i].text == "("
+        if in_annotation and toks[i].text == "[" and toks[i - 1].text in ("Literal", "Annotated"):
+            in_annotation = False
+            if toks[i - 1].text == "Annotated":
+                i = self.expr(i + 1, end, scope, stops=(",",), in_annotation=True)
+        i += 1
+        for_ind = self.find(("for",), i, end)
+        if for_ind == end:
+            self.expr(i, end, scope, in_annotation=in_annotation, in_call=is_paren)
+            return end + 1
+
+        comp_scope = Scope("comprehension", scope)
+        self.expr(i, for_ind, comp_scope)
+        # (the first iterable is evaluated outside of the comprehension)
+        iter_scope = scope
+        while for_ind < end:
+            in_ind = self.find(("in",), for_ind + 1, end)
+            self.target(for_ind + 1, in_ind, comp_scope)
+            i = self.expr(in_ind + 1, end, iter_scope, stops=("if", "for", "async"))
+            iter_scope = comp_scope
+            for_ind = self.expr(i, end, comp_scope, stops=("for",))
+        return end + 1
+
+    def lambda_expr(self, i, end, scope):
+        """Go through a lambda."""
+        toks = self.toks
+        inner_scope = Scope("function", scope)
+        i += 1
+        while i < end and toks[i].text != ":":
+            if toks[i].kind == NAME:
+                i = self.bind(i, inner_scope)
+                if toks[i].text == "=":
+                    i = self.expr(i + 1, end, scope, stops=(",", ":"))
+            else:
+                i += 1
+        return self.expr(i + 1, end, inner_scope, stops=lambda_end_toks)
+
+    def string(self, i, scope, in_annotation):
+        """Go through any code in the string at i."""
+        comp = self.comp
+        toks = self.toks
+        tok = toks[i]
+        if tok.kind == RAW_STR:
+            if in_annotation:
+                self.annotation_str(tok, tok.text, scope)
+            # (an entry in what lazy annotations look names up in; see closure_dict_str)
+            elif [next_tok.text for next_tok in toks[i + 1:i + 5]] == [":", "lambda", ":", tok.text[1:-1]]:
+                self.renamer.closure_entries.append((tok, toks[i + 4]))
+        elif tok.ref in comp.f_str_exprs:
+            _, strchar = comp.get_ref("str", tok.ref)
+            string_parts = comp.f_str_parts[tok.ref]
+            self.nested_exprs(tok, comp.f_str_exprs[tok.ref], scope, lambda *exprs: comp.wrap_compiled_f_str(strchar, string_parts, list(exprs)))
+        elif tok.ref in comp.exec_str_code:
+            # (which sees all the names where the exec is, and defines its own names in a namespace of its own)
+            code = comp.exec_str_code[tok.ref]
+            walker = CodeWalker(self.renamer, code)
+            self.renamer.nested_code.append((tok, [(code, walker.all_toks)], comp.wrap_exec_str))
+            walker.code(Scope("transparent", scope))
+        elif in_annotation or tok.ref in comp.annotation_strs:
+            text, strchar = comp.get_ref("str", tok.ref)
+            self.annotation_str(tok, strchar + text + strchar, scope)
+        return i + 1
+
+    def nested_exprs(self, tok, exprs, scope, make_text):
+        """Go through the expressions that the given token refers to, where make_text gives its new text from new ones."""
+        walkers = [CodeWalker(self.renamer, expr) for expr in exprs]
+        self.renamer.nested_code.append((tok, [(expr, walker.all_toks) for expr, walker in zip(exprs, walkers)], make_text))
+        for walker in walkers:
+            walker.expr(0, walker.end, scope)
+
+    def annotation_str(self, tok, literal, scope):
+        """Go through the annotation in the given token, which is the given string literal."""
+        try:
+            annotation = ast.literal_eval(("u" if PY2 else "") + literal)
+        except (ValueError, SyntaxError):
+            return
+        self.annotation_text(tok, annotation, scope, self.comp.wrap_annotation_str)
+
+    def annotation_text(self, tok, annotation, scope, make_text):
+        """Go through the given annotation (as Python source), where make_text gives the new text of its token."""
+        walker = CodeWalker(self.renamer, annotation)
+        self.renamer.nested_code.append((tok, [(annotation, walker.all_toks)], make_text))
+        walker.expr(0, walker.end, scope, in_annotation=True)

@@ -3636,63 +3636,6 @@ def move_endpt_before_comments(original, endpoint):
     return endpoint
 
 
-keyword_arg_after_regex = lazy_regex(r"\s*=(?!=)")
-def_params_before_regex = lazy_regex(r"\bdef\s+\w+\s*(?:\[[^\n]*\])?\s*$", re.U)
-
-
-def is_keyword_arg_name(code, start, end):
-    """Determine whether the name at code[start:end] (compiled code) is the name of a keyword argument, as in
-    f(name=x) (but not as in def f(name=x) or lambda name=x: ..., where it's the name of a parameter)."""
-    if not keyword_arg_after_regex.match(code, end):
-        return False
-    before = code[:start].rstrip()
-    if not before or before[-1] not in "(,":
-        return False
-    # find the innermost open bracket (strings and comments are references here, but the line number comments
-    #  that say "(line in Coconut source)" aren't, and those are balanced)
-    depth = 0
-    i = start - 1
-    while i >= 0:
-        c = code[i]
-        if c in ")]}":
-            depth += 1
-        elif c in "([{":
-            if depth == 0:
-                break
-            depth -= 1
-        i -= 1
-    if i < 0 or code[i] != "(":
-        return False
-    if def_params_before_regex.search(code, 0, i):
-        return False
-    # (a lambda's parameters inside of a call: f(lambda a, name=x: ...))
-    in_call = code[i + 1:start]
-    lambda_ind = in_call.rfind("lambda")
-    if lambda_ind != -1 and ":" not in in_call[lambda_ind:]:
-        return False
-    return True
-
-
-def rename_names(code, renames):
-    """Rename each name that's a key of renames to its value wherever the given compiled code uses it as a name,
-    which isn't where it's an attribute (x.name) or the name of a keyword argument (f(name=x)).
-
-    Doesn't look into the code that the given code only refers to (such as passthroughs and f-strings)."""
-    if not renames:
-        return code
-    name_regex = compile_regex(r"(\.\s*)?\b(" + "|".join(re.escape(name) for name in renames) + r")\b")
-    out = []
-    last_end = 0
-    for match in name_regex.finditer(code):
-        if match.group(1) is not None or is_keyword_arg_name(code, match.start(2), match.end(2)):
-            continue
-        out.append(code[last_end:match.start(2)])
-        out.append(renames[match.group(2)])
-        last_end = match.end(2)
-    out.append(code[last_end:])
-    return "".join(out)
-
-
 def sub_all(inputstr, regexes, replacements):
     """Sub all regexes for replacements in inputstr."""
     for key, regex in regexes.items():
