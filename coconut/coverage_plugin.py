@@ -36,7 +36,6 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import os
-import io
 import re
 import sys
 import ast
@@ -54,10 +53,13 @@ except ImportError:  # (older versions of coverage.py)
     CoverageWarning = UserWarning
 
 from coconut.tracebacks import (
-    header_comment_lines,
-    get_compiled_file_source,
-    line_number_comment_regex,
-    keep_lines_comment_regex,
+    compiled_code_section_regex,
+    read_text,
+    same_path,
+    get_coconut_source_path,
+    get_compiled_line_map,
+    has_code_without_line_numbers,
+    compile_coconut_source,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -72,75 +74,8 @@ auto_compilation_dir_name = "__coconut_cache__"
 # the module that Coconut puts the header in when compiling a package (which isn't the user's code)
 header_module_name = "__coconut__.py"
 
-# the comment that starts the compiled code (after the header) in compiled Coconut files
-compiled_code_section_regex = re.compile(r"^# Compiled Coconut: -+[ \t]*$", re.MULTILINE)
-
 # the shorthand that disables the warning about files compiled with --no-line-numbers (in coverage.py's disable_warnings)
 no_line_numbers_warning_slug = "coconut-no-line-numbers"
-
-
-def read_text(path):
-    """Read the given file as text."""
-    with io.open(path, "r", encoding="utf-8", errors="replace") as opened:
-        return opened.read()
-
-
-def read_header_lines(path):
-    """Read the lines at the start of the given file that might give where it was compiled from (or [] if it can't be read)."""
-    lines = []
-    try:
-        with io.open(path, "r", encoding="utf-8", errors="replace") as opened:
-            for line in opened:
-                lines.append(line)
-                if len(lines) >= header_comment_lines:
-                    break
-    except (IOError, OSError):
-        pass
-    return lines
-
-
-def same_path(path1, path2):
-    """Whether the two given paths are to the same file."""
-    return os.path.normcase(os.path.realpath(path1)) == os.path.normcase(os.path.realpath(path2))
-
-
-def get_coconut_source_path(compiled_path):
-    """Get the path to the Coconut source file that the given file was compiled from, or None if it isn't a compiled
-    Coconut file whose Coconut source can be found."""
-    if not compiled_path.endswith(".py"):
-        return None
-    source_path = get_compiled_file_source(compiled_path, read_header_lines(compiled_path))
-    if source_path and os.path.isfile(source_path):
-        return source_path
-    return None
-
-
-def get_compiled_line_map(compiled_code):
-    """Map each line number of the given compiled Coconut code that ends in a comment giving the line of the Coconut
-    source it came from to that line of the Coconut source."""
-    line_map = {}
-    for i, line in enumerate(compiled_code.splitlines()):
-        match = line_number_comment_regex.search(line)
-        if match is None:
-            match = keep_lines_comment_regex.search(line)
-        if match is not None:
-            line_map[i + 1] = int(match.group(1))
-    return line_map
-
-
-def has_code_without_line_numbers(compiled_code, line_map):
-    """Whether the given compiled Coconut code (with the given line map) has code that doesn't say what line of the Coconut
-    source it came from, i.e. whether it was compiled with --no-line-numbers (and without --keep-lines)."""
-    if line_map:
-        return False
-    section_match = compiled_code_section_regex.search(compiled_code)
-    if section_match is not None:
-        compiled_code = compiled_code[section_match.end():]
-    for line in compiled_code.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            return True
-    return False
 
 
 def compiled_file_candidates(source_path):
@@ -515,14 +450,6 @@ def get_source_arcs(compiled_code, line_map, parser, source_lines):
             ):
                 source_arcs.add((source_start, source_end))
     return source_arcs, exit_actions, arc_translations
-
-
-def compile_coconut_source(source_code):
-    """Compile the given Coconut source code (with the comments giving the line each line came from)."""
-    from coconut.compiler import Compiler
-    from coconut.terminal import logger
-    with logger.collect_warnings():
-        return Compiler(target="sys").parse_sys(source_code)
 
 
 # -----------------------------------------------------------------------------------------------------------------------

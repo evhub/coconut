@@ -1043,9 +1043,9 @@ class Runner(object):
 
     def __init__(self, comp=None, exit=sys.exit, store=False, path=None):
         """Create the executor."""
-        from coconut.api import auto_compilation, use_coconut_breakpoint
+        from coconut.api import auto_compilation, _use_coconut_breakpoint_by_default
         auto_compilation(on=interpreter_uses_auto_compilation, args=comp.get_cli_args() if comp else None)
-        use_coconut_breakpoint(on=interpreter_uses_coconut_breakpoint)
+        _use_coconut_breakpoint_by_default(on=interpreter_uses_coconut_breakpoint)
         self.exit = exit
         # run code in a real __main__ module (installed while running code) so that things
         #  defined in it can be pickled (e.g. for process_map) and found by name like normal
@@ -1138,6 +1138,10 @@ class Runner(object):
                     break
                 tb = tb.tb_next
             logger.print_exception(etype, value, tb)
+            # (as Python's interpreter does, for post-mortem debugging)
+            sys.last_type, sys.last_value, sys.last_traceback = etype, value, tb
+            if sys.version_info >= (3, 12):
+                sys.last_exc = value
             if all_errors_exit:
                 self.exit(1)
             elif on_error is not None:

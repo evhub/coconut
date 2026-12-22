@@ -325,6 +325,58 @@ To find where each line came from, Coconut uses the `#N (line in Coconut source)
 
 Below Python 3.13, where Python's own `sys.excepthook` and `threading.excepthook` don't use the `traceback` module, importing `coconut.api` also replaces them, unless something else already has. To turn all of this off, call [`coconut.api.use_coconut_tracebacks(False)`](#use_coconut_tracebacks).
 
+#### Debugging
+
+To debug Coconut code by the lines of its Coconut source rather than those of the compiled Python, run it with
+```
+python -m coconut.debugger <source> <args>
+```
+where `<source>` is a Coconut file, a directory with a `__main__.coco` in it, or a Python file that Coconut compiled (`-m <module>` works too). As with [`coconut-run`](#coconut-scripts), any Coconut arguments (e.g. `--no-tco`) go before the `<source>`. This opens Python's debugger, [`pdb`](https://docs.python.org/3/library/pdb.html), with all of its usual commands, e.g.:
+```
+$ python -m coconut.debugger demo.coco
+> /path/to/demo.coco(1)<module>()
+-> def safe_div(a, b) = a / b
+(Pdb) break 6
+Breakpoint 1 at /path/to/demo.coco:4
+(Pdb) continue
+> /path/to/demo.coco(4)<module>()
+-> results = (
+(Pdb) p pairs |> map$(.[1]) |> list
+[2, 0]
+(Pdb) continue
+Traceback (most recent call last):
+  ...
+ZeroDivisionError: division by zero
+Uncaught exception. Entering post mortem debugging
+Running 'cont' or 'step' will restart the program
+> /path/to/demo.coco(1)safe_div()
+-> def safe_div(a, b) = a / b
+(Pdb) p a, b
+(3, 0)
+```
+
+In the debugger:
+- Each Coconut statement is one step, however many lines it's on and however much Python it compiles to. A breakpoint on any line of a statement is put on its first line.
+- `break <function>` sets a breakpoint in every definition of a function that has more than one (with [`addpattern`](#addpattern)), and `args` shows the arguments that a pattern-matching function was called with.
+- Expressions, statements, and the conditions of breakpoints can be written in Coconut or Python (if something is valid as both, it's Python, except on Python 2). Something that starts with the name of a `pdb` command needs a `!` in front of it (e.g. `!n = 5`), unless what follows is a Coconut operator (e.g. `n |> f`).
+- Code that Coconut generates, such as the header, isn't shown or stepped into.
+- `breakpoint()` stops in the debugger, rather than calling [`coconut.embed`](#coconutembed).
+- Coconut modules that the program imports can be debugged the same way, whether they've been compiled already or are compiled when they're imported.
+
+Since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, a function that ended in a tail call isn't in the stack (which `where` shows) while what it called is running. To see the full stack, pass `--no-tco`.
+
+`coconut.debugger` also has versions of [`pdb`'s functions](https://docs.python.org/3/library/pdb.html#pdb.set_trace) for use from Coconut code, whether or not it's being run in the debugger: `set_trace()` starts debugging where it's called, `post_mortem()` debugs the exception that's being handled (or the one that it's passed), and `pm()`, for use in the interpreter, debugs the last uncaught exception. If the code wasn't run in the debugger, they show the lines of the compiled Python along with the Coconut lines that they came from.
+
+To debug Coconut code in VS Code, open a Coconut file and use **Debug Coconut File** from the [Coconut extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut). Any other editor that can use [`debugpy`](https://github.com/microsoft/debugpy) can also debug Coconut code, by having `debugpy` run the module `coconut.debugger` with the arguments `--run <source> <args>`. `--run` runs the program without `pdb`, such that whichever debugger is in use sees the Coconut source rather than the compiled Python, so breakpoints, stepping, the call stack, variables, and expressions and conditions written in Coconut all work (though, for the same reason that they aren't in the stack, stepping over a tail call goes into what it calls unless you pass `--no-tco`). For example, in Neovim with [`nvim-dap`](https://github.com/mfussenegger/nvim-dap) and [`nvim-dap-python`](https://github.com/mfussenegger/nvim-dap-python):
+```lua
+require("dap").configurations.coconut = {{
+  type = "python", request = "launch", name = "Debug Coconut file",
+  module = "coconut.debugger", args = { "--run", "${file}" },
+}}
+```
+
+Files compiled with `--no-line-numbers` or `--minify` can only be debugged by the lines of the compiled Python.
+
 #### Running Modules
 
 The usual way to run Coconut code is to compile it and then run the compiled Python just like any other Python code, e.g. with
@@ -6428,7 +6480,7 @@ depth: 2
 
 If _kernel_=`False` (default), embeds a Coconut Jupyter console initialized from the current local namespace. If _kernel_=`True`, launches a Coconut Jupyter kernel initialized from the local namespace that can then be attached to. The _depth_ indicates how many additional call frames to ignore. _kwargs_ are as in [IPython.embed](https://ipython.readthedocs.io/en/stable/api/generated/IPython.terminal.embed.html#IPython.terminal.embed.embed) or [IPython.embed_kernel](https://ipython.readthedocs.io/en/stable/api/generated/IPython.html#IPython.embed_kernel) based on _kernel_.
 
-Recommended usage is as a debugging tool, where the code `from coconut import embed; embed()` can be inserted to launch an interactive Coconut shell initialized from that point.
+Recommended usage is as a debugging tool, where the code `from coconut import embed; embed()` can be inserted to launch an interactive Coconut shell initialized from that point. To step through code instead, see [Debugging](#debugging).
 
 
 ### Automatic Compilation
@@ -6614,7 +6666,7 @@ If _use\_cache\_dir_ is passed, it will turn on or off the usage of a `__coconut
 
 **coconut.api.use_coconut_breakpoint**(_on_=`True`)
 
-Switches the [`breakpoint` built-in](https://www.python.org/dev/peps/pep-0553/) which Coconut makes universally available to use [`coconut.embed`](#coconutembed) instead of [`pdb.set_trace`](https://docs.python.org/3/library/pdb.html#pdb.set_trace) (or undoes that switch if `on=False`). This function is called automatically when `coconut.api` is imported.
+Switches the [`breakpoint` built-in](https://www.python.org/dev/peps/pep-0553/) which Coconut makes universally available to use [`coconut.embed`](#coconutembed) instead of [`pdb.set_trace`](https://docs.python.org/3/library/pdb.html#pdb.set_trace) (or undoes that switch if `on=False`). This function is called automatically when `coconut.api` is imported, unless something else, such as a [debugger](#debugging), has already changed what `breakpoint` does.
 
 #### `use_coconut_tracebacks`
 
