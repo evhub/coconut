@@ -8310,9 +8310,10 @@ if not TYPE_CHECKING:
         #  though it's always one of the variants, so we tell them that it's an instance of the union
         # (for a generic union, that's as the Union of its variants, since when Pyright infers the variance of its type parameters
         #  from the first of these methods that it looks at, going through the union's own name takes it around in a circle
-        #  that leaves the type parameters in the type of that method unsolved wherever it's called)
+        #  that leaves the type parameters in the type of that method unsolved wherever it's called; and for a union in a
+        #  function or class, since type checkers don't all see its name as a type there, as it's assigned rather than defined)
         self_type = name_prefix + name
-        if params["args"]:
+        if params["args"] or name_prefix or self.parsing_context["func"]:
             self_type = self.union_of_types([
                 name_prefix + variant_name + params_subscript
                 for variant_name in self.union_leaf_variant_names(info)

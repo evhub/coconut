@@ -157,8 +157,7 @@ def make_data_closures() -> typing.Any:
         data LocalVariant(x: Local, y: LocalData):
             def get(self) -> LocalVariant = self
         with:
-            @staticmethod
-            def shared(x: Local) -> LocalData = LocalData(x, Later())
+            def shared(self, x: Local) -> LocalData = LocalData(x, Later())
     return Local, LocalData, LocalVariant
 
 
@@ -253,7 +252,7 @@ def lazy_annotations_test() -> bool:
     assert LocalData.get.__annotations__ == {"z": Local, "return": Local}, LocalData.get.__annotations__
     assert LocalVariant.__annotations__ == {"x": Local, "y": LocalData}, LocalVariant.__annotations__
     assert LocalVariant.get.__annotations__ == {"return": LocalVariant}, LocalVariant.get.__annotations__
-    assert LocalVariant.shared.__annotations__ == {"x": Local, "return": LocalData}, LocalVariant.shared.__annotations__
+    assert LocalVariant.shared.__annotations__ == {"self": LocalVariant, "x": Local, "return": LocalData}, LocalVariant.shared.__annotations__
 
     # string annotations stay strings, like in Python 3.14
     def str_annotations(a: "Later", b: 1 + 1) -> None:  # type: ignore

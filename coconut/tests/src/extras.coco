@@ -3843,8 +3843,9 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "    def f(self: _coconut.typing.Union[C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
     assert "    def g(self: _coconut.typing.Union[A[T], C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
     assert "    def h(self: _coconut.typing.Union[A[T], C[T], D[T]]) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in generic_methods_out, generic_methods_out
-    # (as qualified by the class that the union is in, if it's in one)
-    assert "        def f(self: C.E):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("class C:\n    union E:\n        data A()\n        with:\n            def f(self) = 1\n", "lenient")
+    # (which is also how the self of a union in a class or a function is annotated, qualified by the class that it's in)
+    assert "        def f(self: _coconut.typing.Union[C.A, C.B]):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("class C:\n    union E:\n        data A()\n        data B()\n        with:\n            def f(self) = 1\n", "lenient")
+    assert "        def f(self: A):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("def g():\n    union E:\n        data A()\n        with:\n            def f(self) = 1\n    return A\n", "lenient")
     assert "    def h[T](self: E, x: T) -> T:  # pyright: ignore[reportGeneralTypeIssues]\n" in parse("union E:\n    data A(x)\n    with:\n        def h[T](self, x: T) -> T = x\n", "lenient")
     # (and as a string with --no-wrap-types, since it isn't defined yet, unless annotations are lazy)
     for no_wrap_target, no_wrap_self in (("3.5", "'E'"), ("3.13", "'E'"), ("3.14", "E")):
