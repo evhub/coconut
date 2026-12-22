@@ -4750,11 +4750,11 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     )
     long_match_code = parse(long_match, "exec")
     assert "    " * 20 < max(re.findall(r"^ *", long_match_code, re.M)) < "    " * 30
-    long_match_vars = {}
+    long_match_vars: dict = {}
     exec(long_match_code, long_match_vars)
     assert [long_match_vars["f"](n) for n in (0, 1, 30, 59, 60)] == [(0, 0), (1, 1), (30, 30), (59, 59), 60]
     # (none of which evaluates anything again)
-    prop_vars = {"accesses": []}
+    prop_vars: dict = {"accesses": []}
     exec(parse("""
 class A:
     @property
