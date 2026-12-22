@@ -4760,16 +4760,14 @@ def _coconut_is_data_type(cls):
     return _coconut.getattr(cls, "{is_data_var}", False) or _coconut.isinstance(cls, _coconut.tuple) and _coconut.all(_coconut.getattr(c, "{is_data_var}", False) for c in cls)
 def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, dubstar=False, data=True):
     """Get the tuple of what the num_pos positional patterns in a pattern for cls, which item is an instance of, match (followed by what comes after them, which is everything that a starred pattern after them matches if star is passed), or None if item can't match. If data, item is matched as the tuple of its fields if cls is a data type, in which case all of them other than those in names have to be matched or have their defaults, unless star or dubstar is passed."""
-    if data and _coconut_is_data_type(cls):
+    if data and (_coconut.getattr(cls, "{is_data_var}", False) or _coconut.isinstance(cls, _coconut.tuple) and _coconut_is_data_type(cls)):
         fields = _coconut_tuple_getitem(item, _coconut_all_fields)
         num_fields = _coconut.len(fields)
-        match_args = _coconut.getattr(item, "__match_args__", None)
-        if match_args is not None and _coconut.len(match_args) == num_pos == num_fields:
+        match_args = _coconut.getattr(item, "__match_args__", None) or ()
+        if num_fields == num_pos and _coconut.len(match_args) <= num_pos:
             return fields
         if star or dubstar:
             return fields if num_fields >= num_pos else None
-        if match_args is None or _coconut.len(match_args) <= num_pos:
-            return fields if num_fields == num_pos else None
         if not num_pos <= num_fields <= _coconut.len(match_args):
             return None
         defaults = _coconut.getattr(item, "{data_defaults_var}", {empty_dict})
@@ -4779,11 +4777,14 @@ def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, du
         return fields
     if not (num_pos or star or dubstar):
         return ()
-    if _coconut_self_match(cls, item):
-        if num_pos > 1:
-            raise _coconut.TypeError("too many positional args in class match (pattern requires %s; '%s' only supports 1)" % (num_pos, cls_name))
-        return (item,)[:num_pos]
-    match_args = _coconut.getattr(cls, "__match_args__", ())
+    match_args = _coconut.getattr(cls, "__match_args__", _coconut_sentinel)
+    if match_args is _coconut_sentinel or not _coconut.isinstance(cls, _coconut_type):{COMMENT._coconut_self_match_is_never_true_for_other_classes}
+        if _coconut_self_match(cls, item):
+            if num_pos > 1:
+                raise _coconut.TypeError("too many positional args in class match (pattern requires %s; '%s' only supports 1)" % (num_pos, cls_name))
+            return (item,)[:num_pos]
+        if match_args is _coconut_sentinel:
+            match_args = ()
     if _coconut_type(match_args) is not _coconut.tuple:
         raise _coconut.TypeError("%s.__match_args__ must be a tuple" % (cls_name,))
     if _coconut.len(match_args) < num_pos:
