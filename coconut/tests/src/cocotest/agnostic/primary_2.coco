@@ -357,7 +357,7 @@ def data_base_ops_test() -> bool:
             return True
         return False
     data OpsData(x) from Ops, RMul
-    ops_data: typing.Any = OpsData  # (type checkers don't let a data type inherit from another one)
+    ops_data: Any = OpsData  # (type checkers don't let a data type inherit from another one)
     data OwnAdd(x) from ops_data:
         def __add__(self, other) = ("own", other)
     match data MatchOps(int() as x) from Ops
@@ -378,8 +378,8 @@ def data_base_ops_test() -> bool:
     assert OwnAdd(1) + 3 == ("own", 3) and OwnAdd(1) * 3 == ("mul", 1, 3)
     assert SubOps(1) + 2 == ("sub", ("add", 1, 2)) and 2 * SubOps(1) == ("rmul", 2)
     # (tuple's are still never used)
-    no_ops: typing.Any = NoOps(1)
-    match_ops: typing.Any = MatchOps(1)
+    no_ops: Any = NoOps(1)
+    match_ops: Any = MatchOps(1)
     assert raises(-> no_ops + (2,)) and raises(-> no_ops * 2) and raises(-> 2 * match_ops)
     # (the generated __hash__ of a variant finds the one of its union even when a subclass calls it with super())
     union HashUnion:

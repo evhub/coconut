@@ -8559,7 +8559,7 @@ if TYPE_CHECKING:
         else:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
         defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
-        if self.data_needs_ops_base(self.data_body_code(stmts), inherit):
+        if self.data_defines_ops(self.data_body_code(stmts)):
             ops_base_def, namedtuple_call = self.make_data_ops_base(name, fields, {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}, namedtuple_call)
             defaults_def += ops_base_def
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
@@ -9242,7 +9242,7 @@ if not TYPE_CHECKING:
                 """,
                 add_newline=True,
             )
-        if self.data_needs_ops_base(body_code, inherit):
+        if self.data_defines_ops(body_code):
             ops_base_def, namedtuple_call = self.make_data_ops_base(name, fields, {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}, namedtuple_call)
             defaults_def += ops_base_def
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def, variant_of=variant_of, field_types=field_types)
@@ -9696,8 +9696,8 @@ if not TYPE_CHECKING:
         #  first from _coconut.data_ops, whose versions take and return anything; that satisfies Pyright, which checks an
         #  override against the first version of the method in each base class, but not MyPy, which checks every class in
         #  the MRO, including tuple (the ones a data type doesn't define return NotImplemented, see assemble_data, which type
-        #  checkers see as they are, unless it has base classes, which might define them)
-        data_ops = self.data_needs_ops_base(body_code, inherit)
+        #  checkers see as they are, so data types that define none of them compile as they did)
+        data_ops = self.data_defines_ops(body_code)
 
         fields_def = ""
         if types and generic_args or starred_arg is not None:
@@ -10183,10 +10183,10 @@ if not TYPE_CHECKING:
         tuple methods would hide, where all union variants inherit from _coconut.union_variant (see make_union)."""
         return inherit is not None and inherit != "_coconut.union_variant"
 
-    def data_needs_ops_base(self, body_code, inherit):
-        """Determine whether type checkers have to see a data type with the given body and base classes as getting its operators
-        from _coconut.data_ops first (see make_datadef)."""
-        return self.data_has_bases(inherit) or any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
+    def data_defines_ops(self, body_code):
+        """Determine whether type checkers have to see a data type with the given body as getting its operators from
+        _coconut.data_ops first (see make_datadef)."""
+        return any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
 
     def data_body_overrides(self, body_code, shared_code, name):
         """Determine whether a data type leaves out the given generated method because its body (body_code)
@@ -10590,8 +10590,9 @@ __slots__ = ()
         #  for a union variant, so are the ones that its union's with: block defines and its body doesn't
         #  refer to, since they would otherwise hide the shared ones, which the variant inherits)
         for method_name, method_def in [
-            # (tuple's would otherwise hide the ones that the data type's other base classes define, since it comes first)
-            (op_name, op_name + " = _coconut.data_" + op_name.strip("_") if has_bases else "def " + op_name + "(self, other): return _coconut.NotImplemented")
+            # (tuple's would otherwise hide the ones that the data type's other base classes define, since it comes first;
+            #  without the type comment, type checkers would give these the types of tuple's)
+            (op_name, op_name + " = _coconut.data_" + op_name.strip("_") + self.wrap_comment(" type: _coconut.typing.Any") if has_bases else "def " + op_name + "(self, other): return _coconut.NotImplemented")
             for op_name in data_tuple_ops
         ] + [
             ("__ne__", "__ne__ = _coconut.object.__ne__"),
