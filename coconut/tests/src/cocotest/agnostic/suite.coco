@@ -324,6 +324,9 @@ def suite_test() -> bool:
     assert does_raise_exc(raise_exc)
     assert ret_none(10) is None
     assert (2, 3, 5) |*> ret_args_kwargs$(1, ?, ?, 4, ?, *(6, 7), a="k") == ((1, 2, 3, 4, 5, 6, 7), {"a": "k"})
+    # (a ? before star unpacking is still the argument before what's unpacked)
+    assert ret_args$(?, *(2, 3))(1) == (1, 2, 3) == ret_args$(1, ?, *(3,))(2)
+    assert (1, 4) |*> ret_args_kwargs$(?, *(2, 3), a="k") == ((1, 2, 3, 4), {"a": "k"})
     assert args_kwargs_func() is True
     assert int_func() == 0 == int_func(1)
     assert one_int_or_str(1) == 1

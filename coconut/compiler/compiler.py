@@ -7544,6 +7544,8 @@ if TYPE_CHECKING:
                             if last_pos_i != i - 1:
                                 needs_complex_partial = True
                             argdict_pairs.append(str(i) + ": " + arg)
+                    if has_question_mark and star_args:
+                        needs_complex_partial = True
 
                     pos_kwargs = []
                     kwd_args = []
