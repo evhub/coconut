@@ -3752,10 +3752,10 @@ depth: 1
 
 Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_call) optimization and tail recursion elimination on any function that meets the following criteria:
 
-1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), or a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`),
+1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`), an `and`, `or`, or [`??`](#none-coalescing) with such a call as its last operand (as in `def all_even(xs) = not xs or xs[0] % 2 == 0 and all_even(xs[1:])`), or any combination of these,
 2. it must not be a generator (uses `yield`) or an asynchronous function (uses `async`).
 
-The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down`.
+The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down` or `return n - 1 |> sum_to$(?, acc + n)`.
 
 Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern). Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a lambda, or a function compiled with `--no-tco`, is just called, as it would be without tail call optimization.
 

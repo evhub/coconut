@@ -3358,6 +3358,49 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "return (*a, *b)" in parse("def f(a, b):\n    return *a, *b", "block")
     assert "_coconut_tail_call_of(g)(x)" in parse("def f(x) = (g(x))", "block")
     assert "_coconut_tail_call_of((g))((map)(f, xs))" in parse("def h(xs) = (xs |> map$(f) |> g)", "block")
+    # an or or and that ends in a tail call returns early when an earlier operand is what it evaluates to
+    for bool_op_code, bool_op_lines in (
+        ("a or g(b)", ["if a:", "    return a", "return _coconut_tail_call_of(g)(b)"]),
+        ("a and (g(b))", ["if not a:", "    return a", "return _coconut_tail_call_of(g)(b)"]),
+        # (whatever something that's always a bool is made of)
+        ("a is None or g(b)", ["if a is None:", "    return True", "return _coconut_tail_call_of(g)(b)"]),
+        ("a not in b and g(b)", ["if not (a not in b):", "    return False", "return _coconut_tail_call_of(g)(b)"]),
+        ("not a.b or g(b)", ["if not a.b:", "    return True", "return _coconut_tail_call_of(g)(b)"]),
+        ("not (a, b) and g(b)", ["if (a, b):", "    return False", "return _coconut_tail_call_of(g)(b)"]),
+        # (or binds less tightly than and)
+        ("a or b and g(b)", ["if a:", "    return a", "if not b:", "    return b", "return _coconut_tail_call_of(g)(b)"]),
+        ("a and b or g(b)", ["if a:", "    if b:", "        return b", "return _coconut_tail_call_of(g)(b)"]),
+        ("(a or b) and g(b)", ["if not (a):", "    if not b:", "        return b", "return _coconut_tail_call_of(g)(b)"]),
+        # (in any combination with conditional expressions and ??)
+        ("a or (b if a is b else g(b))", ["if a:", "    return a", "if a is b:", "    return b", "return _coconut_tail_call_of(g)(b)"]),
+        ("a and g(b) if b else b or g(a)", ["if b:", "    if not a:", "        return a", "    return _coconut_tail_call_of(g)(b)", "if b:", "    return b", "return _coconut_tail_call_of(g)(a)"]),
+        ("a and (b ?? g(b))", ["if not a:", "    return a", "if b is None:", "    return _coconut_tail_call_of(g)(b)", "return b"]),
+        ("(a ?? b) or g(b)", ["if a is None:", "    if b:", "        return b", "else:", "    if a:", "        return a", "return _coconut_tail_call_of(g)(b)"]),
+        # (anything else is only evaluated once, and == doesn't have to return a bool; type checkers see the original code)
+        (
+            "a.b or a == b or g(b)",
+            ["if TYPE_CHECKING:", "    return a.b or a == b or g(b)", "else:"]
+            + ["    _coconut_tail_operand_0 = a.b", "    if _coconut_tail_operand_0:", "        return _coconut_tail_operand_0"]
+            + ["    _coconut_tail_operand_0 = a == b", "    if _coconut_tail_operand_0:", "        return _coconut_tail_operand_0"]
+            + ["    return _coconut_tail_call_of(g)(b)"],
+        ),
+        # (without a tail call to optimize, nothing changes)
+        ("a or b", ["return a or b"]),
+        ("a or len(b)", ["return a or len(b)"]),
+        ("g(b) or a", ["return g(b) or a"]),
+        ("a or g(b) + 1", ["return a or g(b) + 1"]),
+        ("not (a or g(b))", ["return not (a or g(b))"]),
+        ("a or [g(b)]", ["return a or [g(b),]"]),
+        ("(a, b or g(b))", ["return (a, b or g(b))"]),
+        ("a or (def => g(b))", None),
+    ):
+        bool_op_out = parse("def f(a, b):\n    return " + bool_op_code + "\n", "block")
+        if bool_op_lines is None:
+            assert "if a" not in bool_op_out, bool_op_out
+        else:
+            assert bool_op_out == ("@_coconut_tco\n" if "_coconut_tail_call" in bool_op_out else "") + "def f(a, b):\n" + "".join("    " + line + "\n" for line in bool_op_lines), bool_op_out
+    # (a name that could be reassigned between testing it and returning it is also only evaluated once)
+    assert "_coconut_tail_operand_0 = cache\n" in parse("def g(x):\n    global cache\n    cache = x\ndef f(x) = cache or g(x)", "block")
     # (tail calls to built-ins, which never make tail calls themselves, aren't tail call optimized)
     for builtin_tail_call in ("def f(x) = str(abs(x))", "def h(xs) = xs |> map$(f) |> list", "def h(xs) = (len(xs))", "def f(x) = print(x for x in y)"):
         assert "_coconut_tail_call" not in parse(builtin_tail_call, "block"), builtin_tail_call
@@ -3637,6 +3680,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         recursive_func("return xs if n <= 0 else f(n - 1, xs + (n,))"),
         recursive_func("return f(n=n - 1) if n else f(*xs) if xs else f(**{'n': 0}) if n is None else n"),
         recursive_func("return (n - 1, xs) |*> f if n else n - 1 |> f if xs else xs"),
+        recursive_func("return not n or f(n - 1, xs)"),
+        recursive_func("return n > 0 and xs[n] != 1 and (n in xs or f(n - 1, xs))"),
+        recursive_func("return (f(n - 1) if xs else n and f(n - 2)) if n else xs ?? f(n)"),
+        recursive_func("return xs or n - 1 |> f$(?, xs)"),
         recursive_func("try:", "    xs[n]", "except IndexError:", "    return f(n - 1, xs)", "else:", "    return xs"),
         recursive_func("with xs:", "    pass", "for x in xs:", "    pass", "return f(n - 1, [x for x in xs]) if n else xs"),
         recursive_func("if n:", "    return f(n - 1, xs)", "g = -> xs", "return g"),
@@ -3688,6 +3735,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (when the check passes, 'recursive def' compiles to just what 'def' does)
     for recursive_code in (
         "# checked\nrecursive def f(n) = f(n - 1) if n else 0  # checked\n",
+        "recursive def f(n, xs) = n == 0 or n in xs and f(n - 1, xs)\n",
         "class A:\n    recursive def f(self, n, acc=0):\n        return acc if n <= 0 else self.f(n - 1, acc + n)\n",
     ):
         assert parse(recursive_code, "block") == parse(recursive_code.replace("recursive def", "def"), "block"), recursive_code
@@ -3724,6 +3772,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("return f.__call__(n - 1) if n else 0"), all_of_recursion + not_called, 2, "f"),
         (recursive_func("def g() = f(n - 1)", "return g() if n else 0"), all_of_recursion + in_inner_func, 2, "f(n - 1)"),
         (recursive_func("g = def (x) -> f(x - 1)", "return g(n) if n else 0"), all_of_recursion + in_inner_func, 2, "f(x - 1)"),
+        (recursive_func("return f(n - 1) or xs"), all_of_recursion + not_tail_call, 2, "f(n - 1)"),
+        (recursive_func("return n and f(n - 1, xs) and f(n - 2, xs)"), all_of_recursion + not_tail_call, 2, "f(n - 1, xs)"),
+        (recursive_func("return n and f(n - 1) or f(n - 2)"), all_of_recursion + not_tail_call, 2, "f(n - 1)"),
+        (recursive_func("return n or not f(n - 1)"), all_of_recursion + not_tail_call, 2, "f(n - 1)"),
         (recursive_func("g = -> f(n - 1)", "return g() if n else 0"), all_of_recursion + "this use of it is in a lambda, where it isn't a tail call of 'f'", 2, "f(n - 1)"),
         (recursive_func("return f(m) if n else 0 where:", "    m = n - 1"), all_of_recursion + "this use of it is in a 'where' statement, where tail calls aren't turned into loop iterations (assign the variables in statements of their own before it instead)", 2, "f(m)"),
         (recursive_func("x = \\(f(n - 2))", "return f(n - 1) if n else 0"), all_of_recursion + "this use of it is in code that is passed through to Python as it is, where tail calls aren't turned into loop iterations", 2, "x = f(n - 2)"),

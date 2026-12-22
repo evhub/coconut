@@ -462,6 +462,40 @@ def collatz_steps(n, steps=0) = (
     else collatz_steps(n // 2, steps + 1) if n % 2 == 0
     else collatz_steps(3 * n + 1, steps + 1)
 )
+# (and in and, or, ??, and pipes into partials with a ?)
+def is_even_or(n) = n == 0 or is_odd_and(n - 1)
+def is_odd_and(n) = n != 0 and is_even_or(n - 1)
+def all_positive(xs, i=0) = i >= len(xs) or xs[i] > 0 and all_positive(xs, i + 1)
+def find_first(pred, xs, i=0) = i < len(xs) and (xs[i] if pred(xs[i]) else find_first(pred, xs, i + 1))
+def first_not_none(xs, i=0) = xs[i] ?? first_not_none(xs, i + 1) if i < len(xs) else None
+recursive def sum_to_pipe(n, acc=0) = acc if n <= 0 else n - 1 |> sum_to_pipe$(?, acc + n)
+recursive case def none_negative:
+    case([]) = True
+    case([x] + xs) = x >= 0 and none_negative(xs)
+class bool_op_methods:
+    def down(self, n) = not n or self.down(n - 1)
+# (where type checkers should still narrow the types of the operands)
+def is_big(x: int, than: int = 10) -> bool = x > than
+def none_or_big(x: int?) -> bool = x is None or is_big(x)
+def is_int_and_big(x: int | str) -> bool = isinstance(x, int) and is_big(x)
+def not_0_and_none_or_big(x: int?) -> bool = x != 0 and (x is None or x |> is_big$(?, 5))
+def len_or_big(xs: int[]?, x: int) -> int | bool = xs is not None and (len(xs) or is_big(x))
+def last_operand(x) = (x, "last")
+class UnusualBool:
+    """Something that comparisons return which isn't a bool, and that counts how many times its truth is tested."""
+    def __init__(self, truth):
+        self.truth = truth
+        self.num_tests = 0
+    def __bool__(self) =
+        self.num_tests += 1
+        self.truth
+    __nonzero__ = __bool__
+    def __lt__(self, other) = self
+def lt_or(x) = x < 1 or last_operand(x)
+def lt_and(x) = x < 1 and last_operand(x)
+def lt_or_and(x, y) = (x < 1 or y < 1) and last_operand(x)
+def lt_and_or(x, y) = x < 1 and y < 1 or last_operand(x)
+def ternary_or(cond, x, y) = (x if cond else y) or last_operand(x)
 def ternary_not_tail(n) = (() => n) if n is None else (n, n + 1) if n > 0 else () if n == 0 else -n
 
 # (tail calls of things that can't return tail calls themselves, which are called directly)

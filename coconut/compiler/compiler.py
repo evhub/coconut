@@ -280,7 +280,9 @@ from coconut.compiler.util import (
     paren_change,
     is_lambda_expr,
     split_display,
-    split_tail_ternary,
+    split_tail_expr,
+    is_bool_expr,
+    block_code,
     stores_scope,
     expr_bound_names,
     word_regex,
@@ -4553,23 +4555,53 @@ else:
 
         return False
 
-    def tail_call_refs(self, base, tre_return_grammar, self_ref_regex):
-        """Get the indices, among the function's references to itself in the given line of its (compiled) body,
+    def tail_call_refs(self, expr, tre_return_grammar, self_ref_regex):
+        """Get the indices, among the function's references to itself in the given (compiled) expression that it returns,
         of the ones that are tail calls (whether or not tail recursion elimination was done on them)."""
-        if not self.return_regex.match(base):
-            return set()
-        ternary = split_tail_ternary(assert_remove_prefix(base, "return")) if "else" in base else None
-        if ternary is None:
-            return set([0]) if self.tre_transform(tre_return_grammar, base) is not None else set()
-        conds_and_vals, last_val = ternary
+        op, pieces = split_tail_expr(expr)
+        if op is None:
+            return set([0]) if self.tre_transform(tre_return_grammar, "return " + expr) is not None else set()
         tail_calls = set()
         num_refs = 0
-        for cond, val in conds_and_vals + [(None, last_val)]:
-            if self.tre_transform(tre_return_grammar, "return " + val) is not None:
-                tail_calls.add(num_refs)
-            # (each value comes before its condition)
-            num_refs += len(self_ref_regex.findall(val)) + (0 if cond is None else len(self_ref_regex.findall(cond)))
+        for i, piece in enumerate(pieces):
+            if i == len(pieces) - 1 or op == "if" and i == 0:
+                tail_calls.update(num_refs + ref_ind for ref_ind in self.tail_call_refs(piece, tre_return_grammar, self_ref_regex))
+            num_refs += len(self_ref_regex.findall(piece))
         return tail_calls
+
+    def early_return_code(self, original, loc, expr, if_true):
+        """Get the code that returns the value of the given (compiled) operand of an or (if if_true) or an and (otherwise) if
+        that's what the or or and evaluates to, and whether the code needs a temporary variable for it."""
+        op, pieces = split_tail_expr(expr)
+        if op == "if":
+            if_true_expr, cond, if_false_expr = pieces
+            if_true_code, if_true_needs_temp_var = self.early_return_code(original, loc, if_true_expr, if_true)
+            if_false_code, if_false_needs_temp_var = self.early_return_code(original, loc, if_false_expr, if_true)
+            return block_code("if " + cond, if_true_code) + block_code("else", if_false_code), if_true_needs_temp_var or if_false_needs_temp_var
+        elif op is not None and (op == "or") is if_true:
+            # (as for 'a or b' in '(a or b) or c')
+            codes, need_temp_vars = zip(*[self.early_return_code(original, loc, piece, if_true) for piece in pieces])
+            return "".join(codes), any(need_temp_vars)
+        elif op is not None:
+            # (as for 'a and b' in 'a and b or c', which can only be true, and thus b, if a is true)
+            cond = (" " + op + " ").join(pieces[:-1])
+            code, needs_temp_var = self.early_return_code(original, loc, pieces[-1], if_true)
+            return block_code("if " + (cond if if_true else "not (" + cond + ")"), code), needs_temp_var
+        inner_expr = strip_enclosing_parens(expr)
+        # (other than a name with a global or nonlocal statement, which could be reassigned in between testing it and returning it)
+        if plain_name_regex.match(inner_expr) and self.is_independent_expr(original, inner_expr):
+            return block_code("if " + (inner_expr if if_true else "not " + inner_expr), "return " + inner_expr), False
+        elif is_bool_expr(inner_expr):
+            if if_true:
+                cond = inner_expr
+            elif inner_expr.startswith("not"):
+                cond = assert_remove_prefix(inner_expr, "not").strip()
+            else:
+                cond = "not (" + inner_expr + ")"
+            return block_code("if " + cond, "return " + str(if_true)), False
+        else:
+            temp_var = self.get_temp_var("tail_operand", loc)
+            return temp_var + " = " + expr + "\n" + block_code("if " + (temp_var if if_true else "not " + temp_var), "return " + temp_var), True
 
     def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False, self_ref_regex=None, name_targets=None):
         """Apply TCO, TRE, async, and generator return universalization to the given function.
@@ -4642,6 +4674,50 @@ else:
                 if tco_base is not None:
                     return tco_base, False
             return None, False
+
+        def tail_transform_expr(expr, num_refs, tre_ref_inds, in_bool_op=False):
+            """Apply TRE or TCO to the tail calls in returning the given expression.
+
+            num_refs is how many of the function's references to itself come before the expression in its line (if
+            self_ref_regex), tre_ref_inds is the set to add the indices of those that TRE is done on to, and in_bool_op is
+            whether the expression is part of an or or and that's being transformed.
+
+            Returns (the transformed code, or None if there are no tail calls to transform, whether it needs a temporary
+            variable for an operand of an or or and, which type checkers shouldn't see)."""
+            op, pieces = split_tail_expr(expr)
+            if op is None:
+                new_base, did_tre = tail_transform("return " + expr)
+                if did_tre:
+                    tre_ref_inds.add(num_refs)
+                return new_base, False
+
+            # a conditional expression, or, or and with tail calls in it, as in 'return f(n - 1) if n else n' or
+            #  'return not n or f(n - 1)', becomes if statements with a return for each value that it can have, so that those
+            #  can be transformed (and since it's never a tail call itself, it's only transformed if it has any in it)
+            last_num_refs = num_refs
+            if self_ref_regex is not None:
+                last_num_refs += sum(len(self_ref_regex.findall(piece)) for piece in pieces[:-1])
+            last_code, needs_temp_var = tail_transform_expr(pieces[-1], last_num_refs, tre_ref_inds, in_bool_op or op != "if")
+            if op == "if":
+                if_true, cond, if_false = pieces
+                if_true_code, if_true_needs_temp_var = tail_transform_expr(if_true, num_refs, tre_ref_inds, in_bool_op)
+                if if_true_code is None and last_code is None:
+                    return None, False
+                code = block_code("if " + cond, if_true_code or "return " + if_true) + (last_code or "return " + if_false)
+                return code, needs_temp_var or if_true_needs_temp_var
+            if last_code is None:
+                return None, False
+            code = ""
+            for operand in pieces[:-1]:
+                operand_code, operand_needs_temp_var = self.early_return_code(original, loc, operand, if_true=op == "or")
+                code += operand_code
+                needs_temp_var = needs_temp_var or operand_needs_temp_var
+            code += last_code
+            # (type checkers see the or or and itself, since they wouldn't narrow any types based on a temporary variable, or
+            #  use the function's return type to infer the type of one)
+            if needs_temp_var and not in_bool_op:
+                return block_code("if TYPE_CHECKING", "return " + expr) + block_code("else", code), False
+            return code, needs_temp_var
 
         # normalize_indent_markers is required for ..._until_level to work
         norm_lines = list(normalize_indent_markers(raw_lines))
@@ -4752,42 +4828,10 @@ else:
 
                 # TRE and TCO
                 if attempt_tre or attempt_tco:
-                    # a conditional expression with tail calls in it, as in 'return f(n - 1) if n else n',
-                    #  becomes an if statement with a return for each value, so that those can be transformed
-                    #  (and since a conditional expression is never a tail call itself, the whole statement
-                    #  is only transformed if it isn't one)
-                    ternary = None
-                    if "else" in base and self.return_regex.match(base):
-                        ternary = split_tail_ternary(assert_remove_prefix(base, "return"))
-                    if ternary is None:
-                        new_base, did_tre = tail_transform(base)
-                        if did_tre:
-                            tre_ref_inds.add(0)
+                    if self.return_regex.match(base):
+                        new_base, _ = tail_transform_expr(assert_remove_prefix(base, "return").strip(), 0, tre_ref_inds)
                     else:
-                        conds_and_vals, last_val = ternary
-                        new_base = None
-                        did_tre = False
-                        new_parts = []
-                        num_refs = 0
-                        for cond, val in conds_and_vals + [(None, last_val)]:
-                            val_return = "return " + val
-                            val_base, val_tre = tail_transform(val_return)
-                            if val_tre:
-                                tre_ref_inds.add(num_refs)
-                            if self_ref_regex is not None:
-                                # (each value comes before its condition)
-                                num_refs += len(self_ref_regex.findall(val)) + (0 if cond is None else len(self_ref_regex.findall(cond)))
-                            if val_base is not None:
-                                new_base = True  # (the actual new base is set after the loop)
-                                did_tre = did_tre or val_tre
-                            else:
-                                val_base = val_return
-                            if cond is None:
-                                new_parts.append(val_base)
-                            else:
-                                new_parts.append("if " + cond + ":\n" + openindent + val_base + "\n" + closeindent)
-                        if new_base is not None:
-                            new_base = "".join(new_parts)
+                        new_base, _ = tail_transform(base)
 
                     if new_base is not None:
                         # (otherwise all but the last line of a transformed return that spans multiple lines would get the
@@ -4797,7 +4841,7 @@ else:
                             if return_lns:
                                 new_base = self.mark_lines_with_ln(new_base, int(return_lns[0]))
                         line = indent + new_base + comment + dedent
-                        if did_tre:
+                        if tre_ref_inds:
                             tre = True
                             # when tco is available, tre falls back on it if the function is changed
                             tco = tco or not self.no_tco
@@ -4814,8 +4858,8 @@ else:
                     next((kind for start, end, kind in reversed(hidden) if start <= ref_match.start() < end), None)
                     for ref_match in ref_matches
                 ]
-                if hidden_kinds.count(None) > len(tre_ref_inds):
-                    tail_calls = self.tail_call_refs(base, tre_return_grammar, self_ref_regex)
+                if hidden_kinds.count(None) > len(tre_ref_inds) and self.return_regex.match(base):
+                    tail_calls = self.tail_call_refs(assert_remove_prefix(base, "return").strip(), tre_return_grammar, self_ref_regex)
                 else:
                     tail_calls = ()
                 num_in_base = 0
