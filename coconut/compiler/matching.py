@@ -3263,8 +3263,11 @@ except _coconut.Exception as _coconut_view_func_exc:
         self.type_checking_shadow_names = bound
         return "".join(match_stmts), bound
 
-    def out(self, old_rules_flag=None):
+    def out(self, old_rules_flag=None, body=None):
         """Return pattern-matching code assuming check_var starts False.
+
+        If body is passed, it's put where it runs once everything has matched, in the same block as what binds the names, which
+        is faster than putting it in one after this, but type checkers then only know what the names are in it.
 
         If old_rules_flag is passed, this matcher is a child matcher, and old_rules_flag will be set to True
         if this matcher succeeds using Coconut's old sequence matching rules. Otherwise, this matcher
@@ -3396,25 +3399,17 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
 
         # commit variable definitions (once this has matched, all of them have been set)
         name_set_code = [name + " = " + self.get_set_name_var(name) + "\n" for name in self.names]
-        if name_set_code:
-            out.append(
-                handle_indentation(
-                    """
-if {check_var}:
-    {name_set_code}
-                    """,
-                ).format(
-                    check_var=self.check_var,
-                    name_set_code="".join(name_set_code),
-                )
-            )
+        if name_set_code or body is not None:
+            out.append("if " + self.check_var + ":\n" + openindent + "".join(name_set_code) + (closeindent if body is None else ""))
 
         # show type checkers more precise types for the names bound at the top level
         if not self.is_child and self.include_type_checking_shadow:
             out.append(self.type_checking_shadow())
 
         # handle guards
-        if self.guards:
+        if self.guards and body is not None:
+            out.append("if " + paren_join(self.guards, "and") + ":\n" + openindent)
+        elif self.guards:
             out.append(
                 handle_indentation(
                     """
@@ -3468,6 +3463,11 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
                 )
             )
 
+        if body is not None:
+            out.append(body + "\n" + closeindent)
+            if self.guards:
+                out.append("else:\n" + openindent + self.check_var + " = False\n" + closeindent * 2)
+
         if not self.is_child:
             type_checking_lines = self.type_checking_setup + self.all_type_checking_decls()
             # (MyPy first sees the names declared with the types the shadow gives them, if they're declared here)
@@ -3512,17 +3512,15 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
         old_rule_conds.append(child_flag)
         return child_flag
 
-    def guards_for_type_checkers(self, loc=None):
+    def guards_for_type_checkers(self):
         """Get code that shows type checkers what the guards tell them about the types of things (e.g. that x is an
         int after 'if isinstance(x, int)'), to go at the start of the code that runs when the match succeeds (since,
-        at runtime, the guards are only checked once, in the code that sets check_var, which they can't see through).
-
-        The code gets the line number of loc, if passed, or else of the match."""
+        at runtime, the guards are only checked once, in the code that sets check_var, which they can't see through)."""
         if not self.guards:
             return ""
         return self.comp.mark_lines_with_ln(
             "if TYPE_CHECKING:\n" + openindent + "assert " + paren_join(self.guards, "and") + "\n" + closeindent,
-            lineno(self.loc if loc is None else loc, self.original),
+            lineno(self.loc, self.original),
         )
 
     def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False, set_check_var_only=False):

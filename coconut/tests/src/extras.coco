@@ -4520,6 +4520,11 @@ class C(_coconut_data_fields_C, _coconut.object):
         assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse(super_code, "lenient"), super_code
     # (and case defs declare their check variable as a bool, so type checkers know when every case returns)
     assert "_coconut_match_check_0 = False  # type: _coconut.bool\n" in parse("case def f:\n    case(x) = x", "lenient")
+    # (whose bodies go where their names are bound, inside of their guards)
+    assert re.search(
+        r"\n( +)if _coconut_match_check_0:\n\1    x = _coconut_match_set_name_x\n\s*if x > 0:\n\s*# one\n\1        return x\n\1    else:\n\1        _coconut_match_check_0 = False\n",
+        parse("case def f:\n    case(x if x > 0):\n        # one\n        return x\n    case(x) = -x", "lenient"),
+    )
     setup(line_numbers=False, target="3.4")
     assert "def f(*_coconut_match_args, **_coconut_match_kwargs):" in parse("match def f(x) = x", "lenient")
     assert "def f(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs):" in parse("class C:\n    match def f(x) = x", "lenient")

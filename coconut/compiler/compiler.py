@@ -10708,9 +10708,10 @@ raise {raise_from_var}
             for case_ind in list(ordered(matchers))[1:]:
                 matchers[case_ind].type_checking_setup.append(reset_args)
         declarations_placeholder = self.type_checking_declarations_placeholder([matchers[case_ind] for case_ind in ordered(matchers)], check_var)
+        body_placeholder = reserved_prefix + "_body_for" + check_var
         match_outs = {}
         for case_ind in ordered(matchers):
-            match_outs[case_ind] = matchers[case_ind].out()
+            match_outs[case_ind] = matchers[case_ind].out(body=body_placeholder)
         for case_ind, case_toks in enumerate(cases):
             if "match" in case_toks:
                 if len(case_toks) == 3:
@@ -10721,29 +10722,20 @@ raise {raise_from_var}
                 case_params.append(self.get_case_def_params(matches, cond, loc))
                 matcher = matchers[case_ind]
                 args_len_used = args_len_used or matcher.args_len_used
-                before_body, after_body = handle_indentation("""
-if not {check_var}:
-    {match_code}
-    if {check_var}:
-        {body}
-                """).split("{body}")
+                case_code = "if not " + check_var + ":\n" + openindent + self.prefiltered_match_code(
+                    kwargs_code[case_ind] + match_outs[case_ind],
+                    prefilters[case_ind],
+                ) + closeindent
+                # (the body is a suite, so it has its own indentation, which the block that it goes in already has)
+                before_indent, body = body.split(openindent, 1)
+                body, after_dedent = body.rsplit(closeindent, 1)
+                internal_assert(not before_indent.strip(), "invalid case def body", case_toks)
+                body = before_indent + body + after_dedent
                 # the code that checks the case's patterns gets the case's line number
-                before_body = self.mark_lines_with_ln(
-                    before_body.format(
-                        check_var=check_var,
-                        match_code=self.prefiltered_match_code(
-                            kwargs_code[case_ind] + match_outs[case_ind],
-                            prefilters[case_ind],
-                        ),
-                    ),
-                    lineno(int(case_loc), original),
+                before_body, after_body = (
+                    self.mark_lines_with_ln(code, lineno(int(case_loc), original))
+                    for code in case_code.split(body_placeholder + "\n")
                 )
-                guards = matcher.guards_for_type_checkers(int(case_loc))
-                if guards:
-                    # (the body is a suite, so it starts with its own indentation, and the guards have to go after it)
-                    body_start = body.index(openindent) + len(openindent)
-                    internal_assert(not body[:body_start - len(openindent)].strip(), "invalid case def body", body)
-                    body = body[:body_start] + guards + body[body_start:]
                 all_case_code.append(before_body + body + after_body)
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
