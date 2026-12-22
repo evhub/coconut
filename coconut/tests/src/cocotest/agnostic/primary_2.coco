@@ -2108,6 +2108,18 @@ cd' == b"abcd"
     def fstr_yield(y):
         f'y:{yield y*2}'
     assert fstr_yield(4) |> next == 8
+    def imports_type_checking():
+        try:
+            from typing import TYPE_CHECKING
+        except ImportError:
+            TYPE_CHECKING = False
+        return TYPE_CHECKING
+    class ImportsTypeChecking:
+        try:
+            from typing import TYPE_CHECKING
+        except ImportError:
+            TYPE_CHECKING = False
+    assert imports_type_checking() is False is TYPE_CHECKING is ImportsTypeChecking.TYPE_CHECKING
     # (a lambda with a yield in it doesn't make the function that it's in a generator, though one in a default does)
     def returns_yield_lambda(y) = (=> (yield y))
     assert returns_yield_lambda(4)() |> list == [4]

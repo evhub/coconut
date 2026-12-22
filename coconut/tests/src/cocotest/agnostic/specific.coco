@@ -3,6 +3,11 @@ import functools
 import pickle
 import sys
 from io import StringIO
+# (this keeps the TYPE_CHECKING that's already defined, which compiled code from before the import uses too)
+try:
+    from typing import TYPE_CHECKING
+except ImportError:
+    TYPE_CHECKING = False
 if TYPE_CHECKING:
     from typing import Any
 

@@ -10356,13 +10356,18 @@ else:
         reexported_names = set(imp[0] for imp in imports if len(imp) == 2 and imp[0] == imp[1] and "." not in imp[1])
         # (as with pyflakes, imports in a class body make class attributes, which aren't unused even if the class never refers to them)
         in_class_body = self.current_parsing_context("class") is not None and not self.in_method
+        # TYPE_CHECKING is already defined, and importing it would make it a variable of the scope that the import is in,
+        #  where compiled code from before the import already uses it (which is only fine in a class body)
+        if imp_from in ("typing", "typing_extensions") and not in_class_body:
+            imports = [imp for imp in imports if not imp[0] == imp[-1] == "TYPE_CHECKING"]
+        new_names = get_imported_names(imports)[0]
         for imp_name in imported_names:
             self.name_info[imp_name]["imported"].add(loc)
             if in_class_body or imp_name in reexported_names:
                 self.name_info[imp_name]["reexported"].add(loc)
             # references to emulated lazy from-imports are resolved at the reference
             #  site (see name_handle), matching native lazy import reification
-            if lazy == "emulated" and imp_from is not None:
+            if lazy == "emulated" and imp_from is not None and imp_name in new_names:
                 self.lazy_from_import_locs.setdefault(imp_name, loc)
         # ('import a.b' makes 'a' refer to 'a', 'import a.b as c' makes 'c' refer to 'a.b', and 'from a import b as c'
         #  makes 'c' refer to 'a.b')
@@ -10385,7 +10390,7 @@ else:
                     path_parts = imp[0].split(".")
                     for i in range(1, len(path_parts) + 1):
                         module_paths.add(".".join(path_parts[:i]))
-        return self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
+        return self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy) if imports else "pass"
 
     def complex_raise_stmt_handle(self, loc, tokens):
         """Process Python 3 raise from statement."""
@@ -15123,6 +15128,10 @@ else:
             and self.current_parsing_context("typedef") is None
         ):
             return lazy_get_func + "(" + name + ")"
+        # (since TYPE_CHECKING is already defined, setting it to what it already is only has to do anything in a class
+        #  body; see import_handle for why it can't be done elsewhere)
+        elif keeps_type_checking_false and not is_class_attr and self.type_checking_false_regex.match(original, loc):
+            return "_coconut_type_checking"
         else:
             return name
 
