@@ -4899,7 +4899,9 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     assert "nonlocal y, _coconut_where_z_0" in where_nonlocal_compiled, where_nonlocal_compiled
     where_nonlocal_compiled = parse("x = g() where:\n    z = 2\n    def g():\n        y = 1\n        def h():\n            nonlocal y, z\n            y = z = 3\n        h()", "sys")
     assert "global _coconut_where_z_0; nonlocal y" in where_nonlocal_compiled, where_nonlocal_compiled
-    assert_raises(-> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
+    # (it's Python that finds this error, which it can only do for a target that it can run the compiled code of)
+    if PY38:
+        assert_raises(-> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
     # the names of a case def's cases are only changed when one case's variable is something else in another case, which anything
     #  that isn't a use of the name, like a keyword argument or a string, doesn't count as
     case_scopes_compiled = parse("""case def f:
