@@ -47,7 +47,7 @@ To help you get started, check out these links for more information about Coconu
 .. _PyPI: https://pypi.python.org/pypi/coconut
 .. _Tutorial: http://coconut.readthedocs.io/en/latest/HELP.html
 .. _Documentation: http://coconut.readthedocs.io/en/latest/DOCS.html
-.. _`Online Interpreter`: https://cs121-team-panda.github.io/coconut-interpreter
+.. _`Online Interpreter`: https://coconut-lang.org/#playground
 .. _FAQ: http://coconut.readthedocs.io/en/latest/FAQ.html
 .. _`Editor Support`: http://coconut.readthedocs.io/en/latest/DOCS.html#language-server
 .. _`AI Guide`: http://coconut.readthedocs.io/en/latest/llms.txt
