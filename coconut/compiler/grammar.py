@@ -4263,7 +4263,8 @@ class Grammar(object):
             | fixto(keyword("def"), "invalid function definition")
         )
 
-        start_f_str_regex = lazy_compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
+        # (\Z and not $, since a name like f at the end of the line before a string isn't its prefix)
+        start_f_str_regex = lazy_compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}\Z")
         # (what in a string can't end it, escape anything, or start an f-string's expression, and what in the code outside
         #  of strings and comments can't start one)
         str_contents_regex = lazy_compile_regex(r"[^{\\\n" + str_chars + r"]*")

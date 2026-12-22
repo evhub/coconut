@@ -1649,7 +1649,7 @@ class Compiler(Grammar, CompilerSettings):
         wrap_char, index = marker.groups()
         try:
             if wrap_char == strwrapper:
-                text, strchar = self.get_str_ref(index, reformatting=True)
+                text, strchar = self.get_str_ref(index)
                 return strchar + text + strchar
             ref = self.get_ref("passthrough", index)
         except CoconutInternalException:
@@ -1950,20 +1950,18 @@ class Compiler(Grammar, CompilerSettings):
             )
             return data
 
-    def get_str_ref(self, index, reformatting):
-        """Get a reference to a string."""
-        if reformatting:
-            reftype, data = self.get_ref(None, index)
-            if reftype == "str":
-                return data
-            elif reftype == "f_str":
-                strchar, string_parts, exprs = data
-                text = interleaved_join(string_parts, exprs)
-                return text, strchar
-            else:
-                raise CoconutInternalException("unknown str ref type", reftype)
+    def get_str_ref(self, index):
+        """Get the (text, quotes) of a reference to a string, or to an f-string that hasn't been compiled, as when reformatting
+        or in code that is passed through to Python."""
+        reftype, data = self.get_ref(None, index)
+        if reftype == "str":
+            return data
+        elif reftype == "f_str":
+            strchar, string_parts, exprs = data
+            text = interleaved_join(string_parts, exprs)
+            return text, strchar
         else:
-            return self.get_ref("str", index)
+            raise CoconutInternalException("unknown str ref type", reftype)
 
     def names_used_by(self, code_pieces):
         """Get the names that any of the given pieces of compiled code might use, in order, including in the statement
@@ -4375,7 +4373,7 @@ class Compiler(Grammar, CompilerSettings):
                     if c is not None and c in nums:
                         string += c
                     elif c == unwrapper and string:
-                        text, strchar = self.get_str_ref(string, reformatting)
+                        text, strchar = self.get_str_ref(string)
                         out += [strchar, text, strchar]
                         string = None
                     else:
