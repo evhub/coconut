@@ -108,6 +108,31 @@ def get_static_attr(obj, name):
     raise AttributeError(name)
 
 
+def static_dir(obj):
+    """What dir(obj) gives for an object that isn't a class or module and that has no __dir__, without looking up any of its
+    attributes in a way that could run any of the user's code."""
+    names = set()
+    try:
+        names.update(get_static_attr(obj, "__dict__"))
+    except AttributeError:  # (no __dict__)
+        pass
+    for base in type(obj).__mro__:
+        names.update(base.__dict__)
+    return sorted(names)
+
+
+def safe_dir(obj):
+    """Get dir(obj) without running any of the user's code other than __dir__."""
+    # (on Python 2, dir also looks up __members__ and __methods__ on the object, which runs its __getattr__)
+    if (
+        PY2
+        and not isinstance(obj, (type, types.ModuleType, types.ClassType, types.InstanceType))
+        and not hasattr(type(obj), "__dir__")
+    ):
+        return static_dir(obj)
+    return dir(obj)
+
+
 def attr_names(obj_code, namespace):
     """The names of the attributes of obj_code, a name or attributes of one, as in 'x.y', in the given namespace, or none
     if finding them would run any of the user's code (other than what Python's own dir runs)."""
@@ -120,7 +145,7 @@ def attr_names(obj_code, namespace):
         obj = without_lazy_import(obj)
         for attr in name_and_attrs[1:]:
             obj = without_lazy_import(get_static_attr(obj, attr))
-        return dir(obj)
+        return safe_dir(obj)
     # (including any error from the object's own __dir__)
     except Exception:
         return []
