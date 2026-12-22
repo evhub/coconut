@@ -13814,9 +13814,11 @@ __annotations__["{name}"] = {annotation}
         """Escape the given text such that it shows up as-is in the literal part of an f-string."""
         text = text.replace("{", "{{").replace("}", "}}")
         # (raw strings can't escape anything, but in them backslashes already show up as-is)
-        if not raw:
-            text = text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace(strchar[0], "\\" + strchar[0])
-        return text
+        return text if raw else self.unraw_text(text, strchar)
+
+    def unraw_text(self, text, strchar):
+        """Get the text of a raw string as that of one that isn't, or escape the given text such that it shows up as-is."""
+        return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace(strchar[0], "\\" + strchar[0])
 
     def compile_xonsh_substitutions(self, original, loc, code):
         """Compile the Coconut code in the @(...) Python substitutions in raw xonsh code.
@@ -13897,6 +13899,7 @@ __annotations__["{name}"] = {annotation}
         # get f string parts
         internal_assert(reftype == "f_str", "wanted f_str reference; got " + str(reftype) + " reference", ref_data)
         strchar, string_parts, exprs = ref_data
+        string_parts, exprs = list(string_parts), list(exprs)
 
         # warn if there are no exprs
         if not exprs:
@@ -13908,6 +13911,10 @@ __annotations__["{name}"] = {annotation}
             shown_expr = strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr
             eq_specifier = self.f_str_eq_specifier_regex.search(shown_expr)
             if eq_specifier is not None:
+                # (a raw string can't have the expression in it if that has the same quotes)
+                if raw and (strchar[0] in shown_expr or "\n" in shown_expr):
+                    raw = False
+                    string_parts = [self.unraw_text(part, strchar) for part in string_parts]
                 before = string_parts[i]
                 string_parts[i] = assert_remove_suffix(before, "{") + self.f_str_literal_text(shown_expr, strchar, raw) + "{"
                 exprs[i] = shown_expr[:eq_specifier.start()]

@@ -7225,8 +7225,10 @@ def test_f_strings() -> bool:
         ("f'{\n    x  # comment\n}'", "f'{x}'", "f'{x}'"),
         ('f"""{\n    x[""]\n}\n"""', 'f"""{x[""]}\n"""', 'f"""{x[""]}\n"""'),
         ("f'{\'\'\'a\nb\'\'\'}'", 'f"""{\'\'\'a\nb\'\'\'}"""', None),
+        # (the = specifier puts what's in a raw string into it, which can have what a raw string can't)
         ("f'{x = }{x=!s}{x=:>5}'", "f'x = {x!r}x={x!s}x={x:>5}'", "f'x = {x!r}x={x!s}x={x:>5}'"),
         (r"rf'\d{x=}'", r"fr'\dx={x!r}'", r"fr'\dx={x!r}'"),
+        (r"rf'\d{x['a']=}'", """f"\\\\dx[\\'a\\']={x['a']!r}\"""", """f'\\\\dx[\\'a\\']={x['a']!r}'"""),
         # (and an f-string can be next to one that isn't, and has to be added to it below 3.9; see test_expression_lines)
         ("f'{x}' rf'{y}' 'z'", "(f'{x}' + fr'{y}' + 'z')", "f'{x}' fr'{y}' 'z'"),
         (r"f'{x}' f'{'\n'}'", r"(f'{x}' + '{_coconut_format_0}'.format(_coconut_format_0=('\n')))", None),
@@ -7263,7 +7265,7 @@ def outer(x, y, d, log, fmt):
         f"{x}", f"{x:>{y}}|{x:<{y}}|{x:0{y}d}", f"{x}{y}" f"{'\n'}" "z",
         f"{d["a"]} it's", f"{d["a"]}{d['a']} \"", f"{f"{f"{f"{f"{f"{x}"}"}"}"}"}",
         f"{x != y}{x == y}{x <= y}", f"{x |> (.+1)}{(n => n * x)(2)}{None ?? x}", f"{ {x: y} }{ {x: y}[x] }".replace(" ", ""),
-        f"{{{x}}}{{}}", f"{x=}{x = :>5}{x + y=}", rf"\{x}{d["a"]!s}\n{"\n"}", rf"\d{x if '' else 1=}", f"""a
+        f"{{{x}}}{{}}", f"{x=}{x = :>5}{x + y=}", rf"\{x}{d["a"]!s}\n{"\n"}", rf"\d{x if "'" else 1=}", f"""a
     {d["a"]}
 {
         x  # "comment"
@@ -7278,7 +7280,7 @@ def outer(x, y, d, log, fmt):
         "3", "   3|3   |0003", "34\nz",
         "1 it's", "11 \"", "3",
         "TrueFalseTrue", "463", "{3:4}4",
-        "{3}{}", "x=3x =     3x + y=7", "\\31\\n\n", "\\dx if '' else 1=1", "a\n    1\n3",
+        "{3}{}", "x=3x =     3x + y=7", "\\31\\n\n", "\\dx if \"'\" else 1=3", "a\n    1\n3",
         "<3:a3b4>", "<1:>", "1  24", "5\\      6",
         "\u2022   3A", "#{}}:!r", "13", "a3b", " 3",
         "7 7 \\7", "3!", "4!", "5?", "44\\\n", "03\n", "13\n",
