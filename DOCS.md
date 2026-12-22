@@ -4512,6 +4512,14 @@ print_type(1)  # Works as expected
 print_type("This is a string.") # Raises MatchError
 ```
 
+To make a pattern-matching function with several cases inside of an expression, pass a [statement lambda](#statement-lambdas) for each case to `addpattern` (each in its own parentheses, since a statement lambda captures any commas after it). For example:
+```coconut
+areas = shapes |> map$(addpattern(
+    (def (Circle(r)) => math.pi * r**2),
+    (def (Rectangle(w, h)) => w * h),
+))
+```
+
 The last case in an `addpattern` function, however, doesn't have to be a pattern-matching function if it is intended to catch all remaining cases.
 
 To catch this mistake, `addpattern` will emit a warning if passed what it believes to be a non-pattern-matching function. However, this warning can sometimes be erroneous if the original pattern-matching function has been wrapped in some way, in which case you can pass `allow_any_func=True` to dismiss the warning.

@@ -5101,6 +5101,14 @@ def f[T](x):
     ):
         assert_raises(-> parse(lambda_arg_code), CoconutParseError, err_has=f"statement lambdas include any commas after them, so one that is followed by another argument has to be wrapped in parentheses (as in '({lambda_start} ...), ...')")
     assert_raises(-> parse("xs = [def (x) => x + 1, key=2]\n"), CoconutParseError, err_has="parsing failed")
+    #  (and several of them need commas between them, too)
+    for lambdas_code, lambda_start in (
+        ("f = addpattern(\n    def (0) => 1\n    def (n) => n\n)\n", "def (0) =>"),
+        ("f = addpattern(def (0) => 1 match def (n) => n)\n", "def (0) =>"),
+        ("f = map(addpattern(def (0) => 1), def (1) => 1\ndef (n) => n)\n", "def (1) =>"),
+        ("fs = [def (0) => 1\n    def (n) => n]\n", "def (0) =>"),
+    ):
+        assert_raises(-> parse(lambdas_code), CoconutParseError, err_has=f"each of several statement lambdas has to be wrapped in parentheses, with commas between them (as in '({lambda_start} ...), ...')")
     with collect_warnings() as collected:
         parse("x = 10L\nl = 2\ny = 3l\n")
     assert len(collected) == 1 and "found undefined name 'L' ('10L' multiplies '10' by 'L', since integers can't have an 'L' suffix; use '10')" in collected[0].bare_message, collected

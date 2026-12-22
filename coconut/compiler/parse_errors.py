@@ -1585,18 +1585,29 @@ stmt_lambda_arg_re = lazy_regex(r"\s*(?:[^\W\d]\w*\s*=\s*)?((?:(?:async|copyclos
 
 def stmt_lambda_arg_message(original, endpoint):
     """Get the message for parsing stopping at a keyword argument or ** in a call's arguments that comes after
-    an unparenthesized statement lambda, as in 'sorted(xs, def (x) => -x, reverse=True)', or None."""
+    an unparenthesized statement lambda, as in 'sorted(xs, def (x) => -x, reverse=True)', or at another statement lambda
+    that comes right after one, as in 'addpattern(def (0) => 1 def (n) => n)', or None."""
     # (the parser stops at a keyword argument's =, and after a **)
     before = original[:endpoint].rstrip(" \t\x0c")
+    missing_comma = False
     if before.endswith("**"):
         args_end = len(before) - 2
     elif re.match(r"[ \t\x0c]*=(?![=>])", original[endpoint:]):
         args_end = endpoint
+    elif stmt_lambda_arg_re.match(original, endpoint):
+        args_end = endpoint
+        missing_comma = True
     else:
         return None
     open_index = unclosed_bracket(original, args_end)
-    if open_index is None or original[open_index] != "(":
+    if open_index is None or original[open_index] not in ("([" if missing_comma else "("):
         return None
+    if missing_comma:
+        lambda_match = stmt_lambda_arg_re.match(split_top_level(original[open_index + 1:args_end], ",")[-1])
+        if lambda_match is None:
+            return None
+        lambda_start = " ".join(lambda_match.group(1).split())
+        return "each of several statement lambdas has to be wrapped in parentheses, with commas between them (as in '(" + lambda_start + " ...), ...')"
     for arg in split_top_level(original[open_index + 1:args_end], ",")[:-1]:
         lambda_match = stmt_lambda_arg_re.match(arg)
         if lambda_match:
