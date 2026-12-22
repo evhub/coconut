@@ -386,6 +386,12 @@ def split_args_list(tokens, loc):
     return pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg
 
 
+def get_pos_args(tokens, loc):
+    """Get the arguments that split_args_list gives that can be passed positionally."""
+    pos_only_args, req_args, default_args, _, _, _ = split_args_list(tokens, loc)
+    return pos_only_args + req_args + default_args
+
+
 def has_default(arg):
     """Determine if an argument from the pos_only_args of split_args_list has a default value."""
     return isinstance(arg, tuple)

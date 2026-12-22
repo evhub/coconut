@@ -222,6 +222,7 @@ from coconut.compiler.grammar import (
     update_section_item,
     update_section_handle,
     split_args_list,
+    get_pos_args,
     arg_span_regex,
     has_default,
     collapse_non_syntactic_newlines_handle,
@@ -348,7 +349,9 @@ from coconut.compiler.util import (
     is_same_bracket_level,
     has_nested_async_comp,
     async_or_await_regex,
+    is_constant_code,
     split_def_annotations,
+    split_named_def_annotations,
     get_annotation_names,
     add_stmt_to_end_of_block,
     is_atomic_source,
@@ -5135,6 +5138,7 @@ else:
         typed_case_def = False
         is_recursive = False
         match_signature = None
+        match_params = None
         # (for a pattern-matching method, the names that its patterns bind its first argument to, and whether it's a case def;
         #  see match_self_prefix)
         match_self_names = None
@@ -5144,7 +5148,7 @@ else:
             if def_stmt.startswith("matchsig "):
                 def_stmt = assert_remove_prefix(def_stmt, "matchsig ")
                 match_sig_ref, def_stmt = def_stmt.split(unwrapper, 1)
-                match_signature = self.get_ref("match_sig", match_sig_ref)
+                match_signature, match_params = self.get_ref("match_sig", match_sig_ref)
             elif def_stmt.startswith("matchself "):
                 def_stmt = assert_remove_prefix(def_stmt, "matchself ")
                 match_self_ref, def_stmt = def_stmt.split(unwrapper, 1)
@@ -5701,10 +5705,17 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
         #  except for a pattern-matching __new__ that takes its class first, which they see as it's defined, so that they can see
         #  what it constructs; see match_func_first_arg)
         if is_match_func:
-            if func_name == "__new__" and func_paramdef == cls_match_func_paramdef:
-                decorators += "@_coconut_mark_new_as_match\n"  # binds most tightly
+            is_cls_new = func_name == "__new__" and func_paramdef == cls_match_func_paramdef
+            if match_params is None:
+                decorators += "@_coconut_mark_new_as_match\n" if is_cls_new else "@_coconut_mark_as_match\n"  # binds most tightly
             else:
-                decorators += "@_coconut_mark_as_match\n"  # binds most tightly
+                # (what combines the patterns of an addpattern function only has a signature, and no annotations)
+                annotated = not (addpattern or redefined_by_addpattern or is_stmt_lambda)
+                decorators += (
+                    ("@_coconut_new_match_params(" if is_cls_new else "@_coconut_match_params(")
+                    + self.match_params_args(match_params, def_stmt if annotated else None, annotation_scope)
+                    + ")\n"  # binds most tightly
+                )
 
         # handle dotted function definition
         dotted_assign_comment = ""
@@ -8366,9 +8377,10 @@ if not TYPE_CHECKING:
         #  though it's always one of the variants, so we tell them that it's an instance of the union
         # (for a generic union, that's as the Union of its variants, since when Pyright infers the variance of its type parameters
         #  from the first of these methods that it looks at, going through the union's own name takes it around in a circle
-        #  that leaves the type parameters in the type of that method unsolved wherever it's called)
+        #  that leaves the type parameters in the type of that method unsolved wherever it's called; and for a union in a
+        #  function or class, since type checkers don't all see its name as a type there, as it's assigned rather than defined)
         self_type = name_prefix + name
-        if params["args"]:
+        if params["args"] or name_prefix or self.parsing_context["func"]:
             self_type = self.union_of_types([
                 name_prefix + variant_name + params_subscript
                 for variant_name in self.union_leaf_variant_names(info)
@@ -10437,12 +10449,13 @@ raise {raise_from_var}
             matcher.add_guard(cond)
 
         before_colon = "def " + func + "(" + self.get_match_func_paramdef(first_arg) + ")"
-        # (statement lambdas are only called where they're defined, so they don't need a signature, and aren't methods)
+        # (statement lambdas are only called where they're defined, so type checkers don't need a signature for them, and aren't methods)
         if mark_ln:
             before_colon = self.match_self_prefix(loc, [matches]) + before_colon
-            signature = self.match_func_signature(loc, matches)
-            if signature is not None:
-                before_colon = "matchsig " + self.add_ref("match_sig", signature) + unwrapper + before_colon
+        before_colon = self.match_sig_prefix(
+            self.match_func_signature(loc, matches) if mark_ln else None,
+            self.get_match_params(loc, matches),
+        ) + before_colon
         after_docstring = (
             openindent
             + check_var + " = False\n"
@@ -10606,6 +10619,7 @@ raise {raise_from_var}
             raise CoconutInternalException("invalid case function definition tokens", tokens)
 
         type_param_code = ""
+        own_type_params = ()
         type_params = ""
         if len(name_toks) == 1:
             name, = name_toks
@@ -10617,17 +10631,20 @@ raise {raise_from_var}
                 name += type_params
             else:
                 type_param_code = "".join(paramdefs)
+                own_type_params = [paramdef.split("=", 1)[0].strip() for paramdef in paramdefs]
 
         check_var = self.get_temp_var("match_check", loc)
 
         all_case_code = []
         all_type_defs = []
         all_typed_params = []
+        all_type_sigs = []
         # the parameters of each case (None for cases that handle nothing), for the exhaustiveness checks
         case_params = []
         # (the last case can have the keyword arguments themselves, since no other case needs them afterwards)
         last_match_case_ind = max([i for i, case_toks in enumerate(cases) if "match" in case_toks] or [None])
         args_len_used = False
+        all_matches = [case_toks[1] for case_toks in cases if "match" in case_toks]
         # (the matchers of all the cases come first, so that they can share what they check; see case_prefilters)
         matchers = {}
         for case_ind, case_toks in enumerate(cases):
@@ -10692,6 +10709,7 @@ if not {check_var}:
             elif "type" in case_toks:
                 typed_params, typed_ret = case_toks
                 all_typed_params.append(typed_params)
+                all_type_sigs.append(typed_params + typed_ret)
                 # (type checkers only accept a '...' default for a parameter of any type in a function that does nothing
                 #  else; see case_def_type_default)
                 func_arg_tokens = self.split_params(typed_params) if "=..." in typed_params else None
@@ -10767,7 +10785,11 @@ def {name}({match_func_paramdef}):
                 check_var=check_var,
                 # (so that type checkers can tell the end of the function is unreachable when every case returns)
                 check_var_type=self.wrap_comment(" type: _coconut.bool"),
-                setup_code=match_funcdef_setup_code(first_arg, annotated=self.match_func_params_annotated()),
+                setup_code=match_funcdef_setup_code(
+                    first_arg,
+                    annotated=self.match_func_params_annotated(),
+                    first_has_default=any(has_default(arg) for matches in all_matches for arg in get_pos_args(matches, loc)[:1]),
+                ),
                 # (which goes before the cases, rather than in the first one, which type checkers don't see as always running)
                 args_orig_code="" if args_orig_var is None else handle_indentation("""
 if TYPE_CHECKING:
@@ -10797,7 +10819,11 @@ if TYPE_CHECKING:
         func_code, final_dedent = split_trailing_indent(func_code)
         func_code = func_code.rstrip("\n") + "\n" + self.wrap_line_number(self.last_ln_in(func_code, case_def_ln)) + "\n" + final_dedent
 
-        func_code = self.match_self_prefix(loc, [case_toks[1] for case_toks in cases if "match" in case_toks], is_case_def=True) + func_code
+        func_code = (
+            self.match_sig_prefix(None, self.get_case_def_match_params(loc, all_matches, all_type_sigs, own_type_params))
+            + self.match_self_prefix(loc, all_matches, is_case_def=True)
+            + func_code
+        )
 
         if not (type_param_code or all_type_defs):
             return func_code
@@ -10811,6 +10837,187 @@ if TYPE_CHECKING:
                     check_defs.append(check_def)
 
         return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs)) + unwrapper + func_code
+
+    def match_sig_prefix(self, signature, match_params):
+        """Get the prefix (see proc_funcdef) that gives a pattern-matching function the signature that type checkers see it
+        with (see match_func_signature) and the one that inspect.signature shows for it (see get_match_params)."""
+        if signature is None and match_params is None:
+            return ""
+        return "matchsig " + self.add_ref("match_sig", (signature, match_params)) + unwrapper
+
+    def get_match_params(self, loc, matches):
+        """Get the parameters that callers can pass to a pattern-matching function with the given patterns, for inspect.signature
+        to show, as the string for them that _coconut_match_params takes and their annotations (as name and source tuples),
+        or None if they can't be written as parameters (which is when match_func_signature can't write them either)."""
+        pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(matches, loc)
+        in_class_body = self.current_parsing_context("func", {}).get("in_class_body", False)
+        names = set()
+        params = []
+        annotations = []
+
+        def add_param(match, default, name, stars=""):
+            names.add(name)
+            params.append(stars + name + ("" if default is None else "=" + self.match_param_default(default)))
+            # (type checkers don't see the signatures of methods, and names in patterns, unlike in annotations, can't be ones
+            #  that the class defines)
+            cls_name = None if stars or in_class_body else self.get_match_class_or_union(match)
+            if cls_name is not None:
+                annotations.append((name, cls_name))
+
+        def add_var_param(match, default_name, stars):
+            match_names = get_match_names(match)
+            add_param(match, None, match_names[0] if len(match_names) == 1 and match_names[0] not in names else default_name, stars)
+
+        # (like Matcher.match_in_args_kwargs, which only lets named arguments that aren't positional-only be passed by keyword,
+        #  and which nothing can be passed by keyword to if two of them have the same name)
+        num_pos_only = len(pos_only_args)
+        for i, arg in enumerate(pos_only_args + req_args + default_args):
+            match, default = arg if has_default(arg) else (arg, None)
+            match_names = get_match_names(match)
+            if len(match_names) > 1:
+                return None
+            elif not match_names or match_names[0] in names:
+                # (where one before it can be passed by keyword, or it can but has the name of one that can't)
+                if default is not None and num_pos_only < i or match_names and 0 < len(pos_only_args) <= i:
+                    return None
+                num_pos_only = max(num_pos_only, i + 1)
+                match_names = ["_coconut_match_arg_" + str(i)]
+            add_param(match, default, match_names[0])
+        if star_arg is not None:
+            add_var_param(star_arg, match_to_args_var, "*")
+        elif kwd_only_args:
+            params.append("*")
+        for match, default in kwd_only_args:
+            match_names = get_match_names(match)
+            if len(match_names) != 1 or match_names[0] in names:
+                return None
+            add_param(match, default, match_names[0])
+        if dubstar_arg is not None:
+            add_var_param(dubstar_arg, match_to_kwargs_var, "**")
+        return (str(num_pos_only) + " " + ", ".join(params),), tuple(annotations)
+
+    def match_param_default(self, default):
+        """Get how to show the given default (from the tokens of a pattern-matching function's arguments) in a signature:
+        just '...' for one that has to be evaluated in each call (see _coconut_lazy_signature)."""
+        default_expr, = default
+        default_code = self.reformat(default_expr, ignore_errors=False).strip()
+        return default_code if is_constant_code(default_code) else "..."
+
+    def get_case_def_match_params(self, loc, all_matches, all_type_sigs, own_type_params):
+        """get_match_params for a case def with the given patterns for each case and the given type signatures, where
+        own_type_params are the names of its type parameters if they're only defined for type checkers (as they are below 3.12).
+
+        If there's exactly one type signature, that's what gets shown, as type checkers see it, except that a parameter that
+        no case takes by keyword is positional-only, and one with a default that not every case has a default for goes in
+        *args and **kwargs, since not passing it and passing its default (as some libraries do) aren't the same thing.
+        Otherwise, it's what covers every case (see _coconut_merge_match_params)."""
+        if len(all_type_sigs) != 1:
+            all_params = []
+            for matches in all_matches:
+                match_params = self.get_match_params(loc, matches)
+                if match_params is None:
+                    return None
+                (params,), _ = match_params
+                if params not in all_params:
+                    all_params.append(params)
+            return tuple(all_params), ()
+
+        type_sig, = all_type_sigs
+        func_arg_tokens = self.split_params(type_sig[:split_at_top_level(type_sig, (), start=1, stop_at=")")[1] + 1])
+        if func_arg_tokens is None:
+            return None
+        pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(func_arg_tokens, loc)
+
+        def default_in_all_cases(name, i=None):
+            """Get the default that every case has for a parameter, given its index if it can be passed positionally,
+            or None if they don't all have one."""
+            defaults = []
+            for matches in all_matches:
+                if i is None:
+                    _, _, case_default_args, _, case_kwd_only_args, _ = split_args_list(matches, loc)
+                    case_args = [arg for arg in case_default_args + case_kwd_only_args if name in get_match_names(arg[0])]
+                else:
+                    case_args = get_pos_args(matches, loc)[i:i + 1]
+                if not case_args or not has_default(case_args[0]) or case_args[0][1] is None:
+                    return None
+                defaults.append(self.match_param_default(case_args[0][1]))
+            return defaults[0] if len(set(defaults)) == 1 else "..."
+
+        def passable_by_keyword(name, i):
+            """Whether any case has a parameter with the given index that can be passed by the given name."""
+            for matches in all_matches:
+                case_pos_only_args, _, _, _, _, case_dubstar_arg = split_args_list(matches, loc)
+                case_arg, = get_pos_args(matches, loc)[i:i + 1] or [None]
+                if case_dubstar_arg is not None or (
+                    case_arg is not None
+                    and i >= len(case_pos_only_args)
+                    and name in get_match_names(case_arg[0] if has_default(case_arg) else case_arg)
+                ):
+                    return True
+            return False
+
+        params = []
+        num_pos_only = 0
+        only_some_cases = False
+        for i, arg in enumerate(pos_only_args + req_args + default_args):
+            name = arg[0] if has_default(arg) else arg
+            if i < len(pos_only_args) or not passable_by_keyword(name, i):
+                num_pos_only = i + 1
+            if has_default(arg):
+                default = default_in_all_cases(name, i)
+                if default is None:
+                    only_some_cases = True
+                    break
+                name += "=" + default
+            params.append(name)
+        num_pos_only = min(num_pos_only, len(params))
+        kwd_params = []
+        if star_arg is not None:
+            params.append("*" + star_arg)
+        elif only_some_cases:
+            params.append("*" + match_to_args_var)
+        for name, default in kwd_only_args:
+            if default is not None:
+                default = default_in_all_cases(name)
+                if default is None:
+                    only_some_cases = True
+                    continue
+                name += "=" + default
+            kwd_params.append(name)
+        if kwd_params and "*" not in "".join(param[:1] for param in params):
+            params.append("*")
+        params += kwd_params
+        if dubstar_arg is not None:
+            params.append("**" + dubstar_arg)
+        elif only_some_cases:
+            params.append("**" + match_to_kwargs_var)
+        annotations = []
+        for name, annotation in split_named_def_annotations("def _" + type_sig) if self.match_func_params_annotated() else ():
+            source = self.compiled_annotation_source(annotation)
+            if not any(annotation_name in own_type_params for annotation_name in get_annotation_names(source)):
+                annotations.append((name, source))
+        return (str(num_pos_only) + " " + ", ".join(params),), tuple(annotations)
+
+    def match_params_args(self, match_params, def_stmt, annotation_scope):
+        """Get the arguments to _coconut_match_params for what get_match_params or get_case_def_match_params gives, along with the
+        annotations of def_stmt, unless that's None, in which case the function doesn't get any."""
+        all_params, annotations = match_params
+        args = [self.wrap_str_of(params) for params in all_params]
+        if len(args) > 1:
+            args = ["(" + ", ".join(args) + ")"]
+        # (only the return annotation is one that the source has, since the patterns are what have the parameters')
+        def_annotations = [] if def_stmt is None else [
+            annotation for name, annotation in split_named_def_annotations(def_stmt) if name == "return"
+        ]
+        if def_stmt is not None and self.match_func_params_annotated() and (annotations or def_annotations):
+            args.append("{" + ", ".join('"' + name + '": ' + self.wrap_str_of(annotation) for name, annotation in annotations) + "}")
+            in_class_body, in_function = annotation_scope
+            closure_names = self.annotation_closure_names([annotation for _, annotation in annotations] + def_annotations) if in_function else []
+            if closure_names:
+                args.append("closure=" + self.closure_dict_str(closure_names))
+            if in_class_body:
+                args.append("classdict=_coconut.locals()")
+        return ", ".join(args)
 
     def match_self_prefix(self, loc, all_matches, is_case_def=False):
         """Get the prefix (see proc_funcdef) that gives a pattern-matching method defined directly in a class body (with the

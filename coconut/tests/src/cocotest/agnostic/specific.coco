@@ -1,3 +1,6 @@
+import copy
+import functools
+import pickle
 import sys
 from io import StringIO
 if TYPE_CHECKING:
@@ -6,6 +9,110 @@ if TYPE_CHECKING:
 from .util import mod, assert_raises  # NOQA
 
 operator <^>
+
+
+# pattern-matching functions that signatures_test looks at
+sig_default_calls: list = []
+
+def sig_default(x):
+    sig_default_calls.append(x)
+    return x
+
+match def sig_full((a, b) as pair, int(x), y="a", z=sig_default(3), *rest, k=-1, **kw) = (pair, x, y, z, rest, k, kw)
+match def sig_nameless([a] + _, {"b": b}, c) = (a, b, c)
+match def sig_pos_only(x, /, y=None, *, k) = (x, y, k)
+match def sig_two_names([a, *_] as x as y) = (a, x, y)
+
+case def sig_same_cases:
+    case(0, k="a") = "zero"
+    case(n, k="b") = (n, k)
+
+case def sig_other_cases:
+    case(x, [a, b]) = (x, a, b)
+    case(x, y, z) = (x, y, z)
+    case(x, *, k) = (x, k)
+
+case def sig_typed_cases:
+    type(n: int, k: int = ...) -> int
+    case(0, k=2) = 0
+    case(n, k=2) = n + k
+
+match def sig_added(0) = "zero"
+addpattern def sig_added(n) = n
+addpattern def sig_added(n, m) = (n, m)
+
+class SigMethods:
+    match def __new__(cls, x) = super().__new__(cls)
+    match def method(self, [x] + xs) = (x, xs)
+    @classmethod
+    match def cls_method(cls, int(x)) = x
+    @staticmethod
+    case def static_method:
+        case(0) = 0
+        case(n) = n
+
+def sig_wrap(func):
+    @functools.wraps(func)
+    def wrapped(*args, **kwargs) = func(*args, **kwargs)
+    return wrapped
+
+
+def signatures_test() -> bool:
+    """Tests what inspect.signature shows for pattern-matching functions (which not every version has)."""
+    import inspect
+    def sig(func) -> str:
+        """Get the signature of func without its annotations, which not every target has."""
+        signature = inspect.signature(func)
+        params = [param.replace(annotation=inspect.Parameter.empty) for param in signature.parameters.values()]
+        return str(signature.replace(parameters=params, return_annotation=inspect.Signature.empty))
+
+    assert sig(sig_full) == "(pair, x, y='a', z=..., *rest, k=-1, **kw)", sig(sig_full)
+    assert sig(sig_nameless) == "(_coconut_match_arg_0, _coconut_match_arg_1, /, c)", sig(sig_nameless)
+    assert sig(sig_pos_only) == "(x, /, y=None, *, k)", sig(sig_pos_only)
+    # (what can't be written as a signature is shown as taking anything)
+    assert sig(sig_two_names) == "(_coconut_match_first_arg=..., *_coconut_match_args, **_coconut_match_kwargs)", sig(sig_two_names)
+    # what covers every case, or what the type signature says, with the defaults that the cases have
+    assert sig(sig_same_cases) == "(n, k=...)", sig(sig_same_cases)
+    assert sig(sig_other_cases) == "(x, *_coconut_match_args, **_coconut_match_kwargs)", sig(sig_other_cases)
+    assert sig(sig_typed_cases) == "(n, k=2)", sig(sig_typed_cases)
+    assert sig(sig_added) == "(n, *_coconut_match_args, **_coconut_match_kwargs)", sig(sig_added)
+    # methods, partials, and lambdas
+    assert sig(SigMethods) == "(x)" and sig(SigMethods.__new__) == "(cls, x)", (sig(SigMethods), sig(SigMethods.__new__))
+    assert sig(SigMethods.method) == "(self, _coconut_match_arg_1, /)", sig(SigMethods.method)
+    assert sig(SigMethods(1).method) == "(_coconut_match_arg_1, /)", sig(SigMethods(1).method)
+    assert sig(SigMethods.cls_method) == sig(SigMethods(1).cls_method) == "(x)", sig(SigMethods.cls_method)
+    assert sig(SigMethods.static_method) == "(n)", sig(SigMethods.static_method)
+    assert sig(functools.partial(sig_pos_only, 1, k=2)) == "(y=None, *, k=2)", sig(functools.partial(sig_pos_only, 1, k=2))
+    assert sig(match def (x, [y]) => (x, y)) == "(x, _coconut_match_arg_1, /)", sig(match def (x, [y]) => (x, y))
+    # wrappers, and signatures that are set by hand
+    assert sig(sig_wrap(sig_full)) == sig(sig_wrap(sig_wrap(sig_full))) == sig(sig_full)
+    wrapped = sig_wrap(sig_full)
+    setattr(wrapped, "__signature__", inspect.signature(def (own) => own))
+    assert sig(wrapped) == "(own)" and sig(sig_full) != "(own)"
+
+    # a default that's only evaluated in calls can still be passed explicitly
+    assert sig_default_calls == []
+    for args, kwargs in [(((1, 2), 3), {}), (((1, 2), 3, "b"), {"k": 4}), (((1, 2),), {"x": 3, "c": 5})]:
+        bound = inspect.signature(sig_full).bind(*args, **kwargs)
+        bound.apply_defaults()
+        assert sig_full(*bound.args, **bound.kwargs) == sig_full(*args, **kwargs) != None
+        assert sig_default_calls == [3, 3]
+        sig_default_calls.clear()
+    assert_raises(-> inspect.signature(sig_nameless).bind([1], b=2), TypeError)
+
+    # the signature can be used like any other
+    for func in (sig_full, sig_other_cases, SigMethods.method):
+        attr_sig: inspect.Signature = getattr(func, "__signature__")
+        assert isinstance(attr_sig, inspect.Signature)
+        assert attr_sig == inspect.signature(func) and inspect.signature(func) == attr_sig
+        assert hash(attr_sig) == hash(inspect.signature(func)) and repr(attr_sig) == repr(inspect.signature(func))
+        assert attr_sig == copy.copy(attr_sig) == copy.deepcopy(attr_sig)
+        assert attr_sig != inspect.signature(sig_nameless)
+        assert attr_sig.replace(parameters=[]) == inspect.signature(() => 0)
+    assert pickle.loads(pickle.dumps(inspect.signature(sig_nameless))) == inspect.signature(sig_nameless)
+    if sys.version_info >= (3, 13):
+        assert copy.replace(inspect.signature(sig_nameless), parameters=[]) == inspect.signature(() => 0)
+    return True
 
 
 def non_py26_test() -> bool:

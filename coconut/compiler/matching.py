@@ -268,17 +268,21 @@ def match_funcdef_setup_code(
     first_arg=match_first_arg_var,
     args=match_to_args_var,
     annotated=True,
+    first_has_default=False,
 ):
     """Get initial code to set up a match funcdef.
 
     If the function's parameters aren't annotated as Any, type checkers are told that first_arg is,
     since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef), unless it's
-    the class that a method like __new__ takes first, which they do treat it as (see Compiler.match_func_first_arg)."""
+    the class that a method like __new__ takes first, which they do treat it as (see Compiler.match_func_first_arg).
+
+    If the function's first argument has a default, then _coconut_sentinel can be explicitly passed for it along with other
+    arguments, since that's what the function's signature gives as its default (see Compiler.match_param_default)."""
     # pop the FunctionMatchError from context
     # and fix args to include first_arg, which we have to do to make super work
     return handle_indentation("""
 {function_match_error_var} = _coconut_get_function_match_error()
-{first_arg_is_any}if {first_arg} is not _coconut_sentinel:
+{first_arg_is_any}if {first_arg} is not _coconut_sentinel{or_args}:
     {args} = ({first_arg},) + {args}
     """).format(
         function_match_error_var=function_match_error_var,
@@ -288,6 +292,7 @@ if TYPE_CHECKING:
         """, add_newline=True).format(first_arg=first_arg),
         first_arg=first_arg,
         args=args,
+        or_args=" or " + args if first_has_default else "",
     )
 
 
@@ -1449,7 +1454,12 @@ if {assign_to} is _coconut_sentinel:
         self.whole_pattern = list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg]
 
         if include_setup:
-            self.add_def(match_funcdef_setup_code(first_arg, args, annotated=self.comp.match_func_params_annotated()))
+            self.add_def(match_funcdef_setup_code(
+                first_arg,
+                args,
+                annotated=self.comp.match_func_params_annotated(),
+                first_has_default=any(isinstance(arg, tuple) for arg in (list(pos_only_match_args) + list(match_args))[:1]),
+            ))
 
         with self.down_a_level() if include_setup else noop_ctx():
 
@@ -1480,10 +1490,15 @@ if {assign_to} is _coconut_sentinel:
             self.args_len_used = True
             return match_to_args_len_var
 
+        # the names that each argument can be passed by (only the first of any arguments with the same name can be passed by it)
+        all_names = []
+        for i, arg in enumerate(pos_only_match_args + match_args):
+            names = [] if i < len(pos_only_match_args) else get_match_names(arg[0] if isinstance(arg, tuple) else arg)
+            all_names.append([name for name in names if not any(name in earlier_names for earlier_names in all_names)])
         # how many arguments have to be passed positionally
         req_len = 0
         for i, arg in enumerate(pos_only_match_args + match_args):
-            if not isinstance(arg, tuple) and (i < len(pos_only_match_args) or not get_match_names(arg)):
+            if not isinstance(arg, tuple) and not all_names[i]:
                 req_len = i + 1
         arg_checks = []
         # go down a level to ensure we're after the length-checking we do later on
@@ -1493,10 +1508,7 @@ if {assign_to} is _coconut_sentinel:
                     (match, default) = arg
                 else:
                     match, default = arg, None
-                if i < len(pos_only_match_args):  # faster if arg in pos_only_match_args
-                    names = None
-                else:
-                    names = get_match_names(match)
+                names = all_names[i]
                 if default is None:
                     if i < req_len:
                         if names:

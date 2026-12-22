@@ -3799,8 +3799,9 @@ def find_top_level_assign(text):
     return -1
 
 
-def split_def_annotations(def_stmt):
-    """Get the (compiled) text of the parameter and return annotations of the given (compiled) def statement."""
+def split_named_def_annotations(def_stmt):
+    """Get the (compiled) text of the parameter and return annotations of the given (compiled) def statement,
+    each along with the name that __annotations__ would have it under."""
     # find the parameter list, skipping over any type parameters
     _, params_start = split_at_top_level(def_stmt, (), stop_at="(")
     if params_start >= len(def_stmt):
@@ -3808,18 +3809,23 @@ def split_def_annotations(def_stmt):
     params, params_end = split_at_top_level(def_stmt, ",", start=params_start + 1, stop_at=")")
     annotations = []
     for param in params:
-        param_match = re.match(r"\s*\**\s*\w+\s*:", param)
+        param_match = re.match(r"\s*\**\s*(\w+)\s*:", param, re.U)
         if param_match:
             annotation = param[param_match.end():]
             assign_index = find_top_level_assign(annotation)
             if assign_index != -1:
                 annotation = annotation[:assign_index]
-            annotations.append(annotation)
+            annotations.append((param_match.group(1), annotation))
     rest = def_stmt[params_end + 1:].lstrip()
     if rest.startswith("->"):
         (return_annotation,), _ = split_at_top_level(rest, (), start=len("->"), stop_at=":")
-        annotations.append(return_annotation)
+        annotations.append(("return", return_annotation))
     return annotations
+
+
+def split_def_annotations(def_stmt):
+    """Get the (compiled) text of the parameter and return annotations of the given (compiled) def statement."""
+    return [annotation for _, annotation in split_named_def_annotations(def_stmt)]
 
 
 def get_annotation_names(annotation):
@@ -4298,6 +4304,17 @@ def is_literal_code(code):
         return False
     # (Python 3.9+ also accepts set() as a literal, but set is a name like any other)
     return not names_in_code(code)
+
+
+def is_constant_code(code):
+    """Determine whether the given Python expression is just an immutable literal, such that it's the same every time it's evaluated."""
+    if not is_literal_code(code):
+        return False
+    try:
+        hash(ast.literal_eval(code))
+    except TypeError:
+        return False
+    return True
 
 
 def names_in_code(code):
