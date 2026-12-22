@@ -1433,7 +1433,7 @@ Here, `int -> int` is a function from an `int` to an `int`, `int$[]` is any iter
 
 Coconut can check your code for a lot more than just syntax errors:
 - **`--strict`** enables a set of style checks (like the ban on Python `lambda` that we mentioned earlier) and turns all of Coconut's warnings into errors. We recommend always using `--strict` for new code.
-- **`--pure`** additionally enforces functional programming norms: no variable reassignment (including rebinding a name on every iteration of a loop, so use comprehensions, built-ins like `map` and `reduce`, or recursion instead of loops), no mutating objects, and (when type-checking) every multi-case `match` and every `case def` with a `type(...)` signature must handle every possible value. It's optional, but if you want to write purely functional code, `--pure` will keep you honest.
+- **`--pure`** additionally enforces functional programming norms: no variable reassignment (including rebinding a name on every iteration of a loop, so use comprehensions, built-ins like `map` and `reduce`, or recursion instead of loops), no mutating objects, and (when type-checking) every `match` block with `case`s and every `case def` with a `type(...)` signature must handle every possible value. It's optional, but if you want to write purely functional code, `--pure` will keep you honest.
 - **`--pyright`** runs [Pyright](https://github.com/microsoft/pyright) on the compiled code, mapping any errors back to your Coconut source, which is how you get the [exhaustiveness checking](#exhaustiveness-checking) we saw in the last case study. (MyPy works too, with `--mypy`.)
 
 You can also turn on any of these for a whole project in your `pyproject.toml`:
