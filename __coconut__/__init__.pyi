@@ -1786,6 +1786,25 @@ class _coconut_left_section(_coconut.functools.partial[_t.Any], _t.Generic[_OpF,
 _coconut_partial = _coconut.functools.partial
 
 
+# (always true for MyPy, whatever it's set to)
+MYPY = False
+
+class _coconut_fmap_func(_t.Protocol):
+    """fmap, or any other function that gives a multiset for a multiset and a list for a list."""
+    @_t.overload
+    def __call__(self, func: _t.Callable[[_t.Any], _t.Any], obj: multiset[_t.Any], /) -> multiset[_t.Any]: ...
+    @_t.overload
+    def __call__(self, func: _t.Callable[[_t.Any], _t.Any], obj: _t.List[_t.Any], /) -> _t.List[_t.Any]: ...
+
+# (type checkers take what the first overload of an overloaded function returns as _T, which for fmap would always be a
+#  multiset; MyPy only sees the second of these overloads, since given a partial[Any], it says that fmap returns the same
+#  type as the object that it's given)
+if not MYPY:
+    @_t.overload
+    def _coconut_lambda_partial(func: _coconut_fmap_func, /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_t.Any]: ...
+@_t.overload
+def _coconut_lambda_partial(func: _coconut_fmap_func, /, *args: _t.Any, **kwargs: _t.Any) -> _t.Any: ...
+@_t.overload
 def _coconut_lambda_partial(func: _t.Callable[..., _T], /, *args: _t.Any, **kwargs: _t.Any) -> _coconut.functools.partial[_T]:
     """The functools.partial used for a partial with a lambda in its arguments (e.g. map$(x => x + 1)), whose arguments
     type checkers don't check against func's parameters, since that would give the lambda's parameters func's type
@@ -2725,7 +2744,6 @@ _coconut_frozendict = frozendict
 # (type checkers only see what they recognize as a sentinel as one: MyPy, for which MYPY is always true, doesn't see through
 #  an alias of typing_extensions.sentinel, and Pyright only knows typing_extensions.Sentinel, its old name; MyPy below 2.5
 #  doesn't know about sentinels, and so sees them as Any)
-MYPY = False
 if MYPY:
     from typing_extensions import sentinel as sentinel  # type: ignore[attr-defined, unused-ignore]
 else:

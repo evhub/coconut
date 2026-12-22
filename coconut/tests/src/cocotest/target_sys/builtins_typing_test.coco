@@ -698,6 +698,11 @@ def fmap_typing_test() -> bool:
         assert_type(fmap(x -> str(x), NamedParamBox(1)), NamedParamBox[str])
         named_param_box_of_str: NamedParamBox[str] = fmap(str, NamedParamBox(1))
         assert_type(named_param_box_of_str, NamedParamBox[str])
+        # (a partial of fmap with a lambda can be used on anything, and what it gives back is an Any)
+        assert_type(fmap$(x -> x + 1)([1, 2]), Any)
+        assert_type(fmap(fmap$(x -> str(x)), Box(Box(1))), Box[Any])
+        assert_type([[1], [2]] |> fmap$(fmap$(x -> str(x))), List[Any])
+        assert_type(([1], [2]) |> fmap$(fmap$(x -> str(x))), Tuple[Any, ...])
         def int_agen() -> AsyncIterator[int]:
             raise NotImplementedError
         assert_type(fmap(show, int_agen()), AsyncIterator[str])
@@ -739,6 +744,10 @@ def fmap_typing_test() -> bool:
     assert fmap(show, Box(1)).item == "1"
     str_box: Box[str] = fmap(str, Box(1))
     assert str_box.item == "1"
+    nested_str_box: Box[Box[str]] = fmap(fmap$(x -> str(x)), Box(Box(1)))
+    assert nested_str_box.item.item == "1"
+    incremented: List[int] = fmap$(x -> x + 1)([1, 2])
+    assert incremented == [2, 3]
     assert fmap(show, NamedParamBox(1)).item == "1"
     assert map_box(show, Box(1)).item == "1"
     assert box_to_list(Box(1)).item == [1]
