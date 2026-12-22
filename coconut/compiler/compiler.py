@@ -1637,8 +1637,29 @@ class Compiler(Grammar, CompilerSettings):
         return custom_op_name_re.sub(unmangle, code)
 
     def as_written(self, text):
-        """Turn names from the preprocessed source in text (to show it) back into how they were written."""
+        """Turn names, strings, and code passthroughs from the preprocessed source in text (to show it) back into how they
+        were written."""
+        if unwrapper in text:
+            text = self.hidden_code_regex.sub(self.ref_as_written, text)
         return self.restore_name_chars(self.unmangle_custom_ops(text))
+
+    def ref_as_written(self, marker):
+        """Get the string or code passthrough that the given match of hidden_code_regex refers to as it was written."""
+        wrap_char, index = marker.groups()
+        try:
+            if wrap_char == strwrapper:
+                text, strchar = self.get_str_ref(index, reformatting=True)
+                return strchar + text + strchar
+            ref = self.get_ref("passthrough", index)
+        except CoconutInternalException:
+            return marker.group()
+        text = ref[0] if isinstance(ref, tuple) else ref
+        return wrap_char + (" " + text if wrap_char == "\\\\" else "(" + text + ")")
+
+    def compiled_as_written(self, code):
+        """Get the given piece of compiled code to show it in a message, or '...' if it isn't what was written."""
+        code = self.unmangle_custom_ops(code)
+        return "..." if reserved_prefix in code else code
 
     def reformat(self, snip, ignore_errors, for_display=False, **kwargs):
         """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
@@ -3800,10 +3821,21 @@ class Compiler(Grammar, CompilerSettings):
             raise operator_err("cannot redefine number " + repr(op))
         if self.existing_operator_regex.match(op):
             raise operator_err("cannot redefine existing operator " + repr(op))
+        # (strings and code passthroughs have already been replaced with references to them)
+        ref_match = self.hidden_code_regex.search(op)
+        if ref_match:
+            wrap_char, index = ref_match.groups()
+            if wrap_char == strwrapper:
+                reftype, ref = self.get_ref(None, index)
+                strchar = ref[0] if reftype == "f_str" else ref[1]
+                ref_repr = "'\"'" if strchar.startswith('"') else '"\'"'
+            else:
+                ref_repr = "'\\\\'" if wrap_char == "\\\\" else "'\\('"
+                ref_repr += ", which starts a code passthrough"
+            raise operator_err("invalid custom operator", extra="cannot contain " + ref_repr)
         for sym in reserved_compiler_symbols + reserved_command_symbols:
             if sym in op:
-                sym_repr = ascii(sym.replace(strwrapper, '"'))
-                raise operator_err("invalid custom operator", extra="cannot contain " + sym_repr)
+                raise operator_err("invalid custom operator", extra="cannot contain " + ascii(sym))
         op_name = custom_op_var
         for c in op:
             op_name += "_U" + hex(ord(c))[2:]
@@ -7802,7 +7834,8 @@ if TYPE_CHECKING:
         classlist_toks, if it needs them (which depends on the current class parsing context, so it has to be called in that
         of the class)."""
         lazy_annotate_call = self.lazy_annotate_class_call(self.current_parsing_context("class", {}))
-        if lazy_annotate_call is None:
+        # (a class without a body can only have annotations in its bases, as those of a statement lambda, which aren't its own)
+        if lazy_annotate_call is None or closeindent not in body:
             return body
         # type checkers don't need to see this, but they don't allow any statements other than
         #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
@@ -8871,10 +8904,11 @@ if not TYPE_CHECKING:
                 raise CoconutDeferredSyntaxError("data fields cannot start with an underscore", loc, arg_span_regex(r"\*?", argname))
             if argname in base_args:
                 # (pointing at the second one)
+                span_regex = arg_span_regex(r"\*?", argname)
                 raise CoconutDeferredSyntaxError(
                     "duplicate data field '{name}'".format(name=argname),
                     loc,
-                    r"[(,][ \t\f]*" + re.escape(argname) + r"(?![\w.])[^\n]*?" + arg_span_regex(r"\*?", argname),
+                    None if span_regex is None else r"[(,][ \t\f]*" + re.escape(argname) + r"(?![\w.])[^\n]*?" + span_regex,
                 )
             if star:
                 internal_assert(default is None, "invalid default in starred data field", default)
@@ -13484,7 +13518,8 @@ async with {iter_item} as {temp_var}:
         if first_is_num:
             if self.cached_does_parse("impl_call_handle", self.number, tokens[1]):
                 raise CoconutDeferredSyntaxError(
-                    "expected ',' or an operator between '" + tokens[0] + "' and '" + tokens[1] + "' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)",
+                    "expected ',' or an operator between '" + self.compiled_as_written(tokens[0]) + "' and '" + self.compiled_as_written(tokens[1])
+                    + "' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)",
                     loc,
                     re.escape(tokens[0]) + r"[ \t\f]+" + re.escape(tokens[1]) + r"(?![\w.])",
                 )

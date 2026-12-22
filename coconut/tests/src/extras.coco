@@ -178,6 +178,7 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")
     assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)')")
     assert_raises(-> parse_with_state("x = [1 2, 3]"), CoconutSyntaxError, err_has="expected ',' or an operator between '1' and '2' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)")
+    assert_raises(-> parse_with_state("f = 1 (.x) 2"), CoconutSyntaxError, err_has="expected ',' or an operator between '...' and '2'")
     assert_raises(-> parse_with_state(r'd"\n    hello"'), CoconutSyntaxError)
     assert_raises(-> parse_with_state('d"""    hello"""'), CoconutSyntaxError)
 
@@ -255,6 +256,16 @@ case def f[T]:
     assert_raises(-> parse_with_state("a = None\ndel a?.b"), CoconutSyntaxError, err_has="can't assign to or delete")
     assert_raises(-> parse_with_state('f"Black holes {*all_black_holes} and revelations"'), CoconutSyntaxError, err_has="format string")
     assert_raises(-> parse("operator ++\noperator ++"), CoconutSyntaxError, err_has="custom operator already declared")
+    # (in terms of what was written, rather than the references that strings and code passthroughs are replaced with)
+    for bad_op, cannot_contain in (
+        (r"\\", r"'\\', which starts a code passthrough"),
+        (r"<\\>", r"'\\', which starts a code passthrough"),
+        (r"\(+)", r"'\(', which starts a code passthrough"),
+        ('"+"', """'"'"""),
+        ("'+'", "\"'\""),
+        ("(+)", "'('"),
+    ):
+        assert_raises(-> parse("operator " + bad_op), CoconutSyntaxError, err_has="invalid custom operator (cannot contain " + cannot_contain + ")")
     # operator definition syntax for Python operators (#675)
     assert "def __add__(self, other)" in parse("class A:\n    def self + other = 1", "block")
     assert "def __neg__(self)" in parse("class A:\n    def -self = 1", "block")
@@ -327,6 +338,7 @@ duplicate data field 'x' (line 1)
         """.strip(),
     )
     assert_raises(-> parse_with_state("data D(x, *x)"), CoconutSyntaxError, err_has="duplicate data field 'x'")
+    assert_raises(-> parse_with_state("data D(\xe9, y, \xe9)"), CoconutSyntaxError, err_has="duplicate data field '\xe9'")
     # reassigning a type parameter (e.g. in a comprehension) can't be backported below 3.12
     assert_raises(-> parse_with_state("type Alias[T] = [T for T in range(3)]"), CoconutTargetError, err_has="--target 3.12")
 
@@ -924,6 +936,7 @@ duplicate data field 'x' (line 1)
         ("for x of xs:\n    pass", "use 'in' instead of 'of' in a 'for' loop ('for x in ...')"),
         ('puts "hi"', "to print, use 'print(...)' instead of 'puts ...'"),
         ("data Point = Point(x, y)", "use 'data Point(x, y)' instead of 'data Point = Point(x, y)' (a data type's fields go in parentheses after its name)"),
+        ("data Point = Point(x, \\(y), 'z')", r"use 'data Point(x, \(y), 'z')' instead of 'data Point = Point(x, \(y), 'z')'"),
         ("data Shape = Circle(r) | Square(s)", "for a data type with several variants, use 'union Shape:' with a 'data Variant(fields)' line for each one"),
         ("for x in 0 to len(xs):\n    pass", "for the numbers from 0 to len(xs), use 'range(0, len(xs) + 1)'"),
         ("g = obj.method(1, ?)", "'?' can only be a placeholder in partial application (use 'obj.method$(...)' instead of 'obj.method(...)')"),
@@ -2050,6 +2063,17 @@ line 6''')
     except CoconutStyleError as err:
         assert str(err).startswith("""found deprecated isinstance-checking 'x is int is str' pattern; rewrite to use class patterns (try 'int(x) and str(x)') or explicit isinstance-checking ('x `isinstance` int and x `isinstance` str' should always work) (remove --strict to downgrade to a warning) (line 2)
   x is int is str = x"""), err
+    # (what's checked is shown as it was written, or as '...' if it was compiled to something else)
+    for isinstance_check, shown_check in (
+        (r"\(p)", r"\(p)"),
+        ("(int, 'a')", "(int, 'a')"),
+        ("(.a += 1)", "..."),
+    ):
+        assert_raises(
+            -> parse_with_state("def f(x is " + isinstance_check + ") = x"),
+            CoconutStyleError,
+            err_has="found deprecated isinstance-checking 'x is " + shown_check + "' pattern; rewrite to use class patterns (try '" + shown_check + "(x)')",
+        )
     assert_raises(-> parse_with_state("""case x:
     match x:
         pass"""), CoconutStyleError, err_has="case x:")
@@ -3763,6 +3787,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "_coconut_lazy_annotate_def" not in method_lazy
     assert "    if not TYPE_CHECKING: _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())\n" in method_lazy
     assert "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals())" not in parse("class C:\n    def m(self) = 1", "block")
+    # (a statement lambda in the bases of a class without a body)
+    assert "_coconut_lazy_annotate_namespace" not in parse("class C(metaclass=(def (0) => 1))", "block")
     # (TypedDict and NamedTuple bodies can only have annotations as far as type checkers are concerned, and some
     #  versions of MyPy only respect a type: ignore on the first line of a multi-line if, not on a one-line one)
     assert "    if not TYPE_CHECKING:  # type: ignore\n        _coconut_lazy_annotate_namespace(" in parse("import typing\nclass T(typing.TypedDict):\n    x: int", "block")

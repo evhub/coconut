@@ -2777,9 +2777,10 @@ else:
             varname, = match
         else:
             varname = "..."
-        isinstance_checks_str = varname + " is " + " is ".join(isinstance_checks)
-        cls_syntax = " and ".join(instcheck + "(" + varname + ")" for instcheck in isinstance_checks)
-        explicit_syntax = " and ".join(varname + " `isinstance` " + instcheck for instcheck in isinstance_checks)
+        shown_checks = [self.comp.compiled_as_written(instcheck) for instcheck in isinstance_checks]
+        isinstance_checks_str = varname + " is " + " is ".join(shown_checks)
+        cls_syntax = " and ".join(instcheck + "(" + varname + ")" for instcheck in shown_checks)
+        explicit_syntax = " and ".join(varname + " `isinstance` " + instcheck for instcheck in shown_checks)
         # point at the pattern itself, and suggest replacing it, if it can be found
         loc = self.loc
         endpoint = suggestion = None
@@ -2789,12 +2790,12 @@ else:
             ).search(self.original, self.loc)
             if pattern_match is not None:
                 loc, endpoint = pattern_match.start(), pattern_match.end()
-                if len(isinstance_checks) == 1:
+                if len(isinstance_checks) == 1 and shown_checks[0] == isinstance_checks[0]:
                     # (class patterns only check isinstance for types that match themselves)
                     suggestion = (pattern_match.group(0), cls_syntax if isinstance_checks[0] in self_match_types else explicit_syntax)
         self.comp.strict_err_or_warn(
-            "found deprecated isinstance-checking " + repr(isinstance_checks_str) + " pattern;"
-            " rewrite to use class patterns (try " + repr(cls_syntax) + ") or explicit isinstance-checking (" + repr(explicit_syntax) + " should always work)",
+            "found deprecated isinstance-checking '" + isinstance_checks_str + "' pattern;"
+            " rewrite to use class patterns (try '" + cls_syntax + "') or explicit isinstance-checking ('" + explicit_syntax + "' should always work)",
             self.original,
             loc,
             endpoint=endpoint,
