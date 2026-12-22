@@ -4900,10 +4900,11 @@ else:
                 pass
             else:
                 # (on Python 2, a string literal without a prefix is a byte string, though the rest of the compiler needs unicode)
+                if not isinstance(unwrapped, str) and isinstance(unwrapped, py_str):
+                    unwrapped = unwrapped.decode("utf-8")
                 if isinstance(unwrapped, str):
-                    source = unwrapped
-                elif isinstance(unwrapped, py_str):
-                    source = unwrapped.decode("utf-8")
+                    # (an annotation that's just a string ends with a space instead of being wrapped; see wrap_typedef)
+                    source = re.sub(r" (?=[\"']+$)", "", source) if unwrapped.endswith(" ") else unwrapped
         return source
 
     def def_lazy_annotations(self, def_stmt):
@@ -9302,7 +9303,7 @@ if not TYPE_CHECKING:
             return []
         annotations = [
             # (the necessary add_code_before will already have been done for the class that the fields come from)
-            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True))
+            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True, for_runtime=True))
             for name, typedef in zip(field_names, field_types)
         ]
         if self.target_info >= (3, 6):
@@ -12429,12 +12430,23 @@ def {builder_name}({builder_params}):
             return ""
         return "if TYPE_CHECKING:\n" + openindent + "\n".join(add_code_before_list) + closeindent
 
-    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False):
+    def wrap_typedef(self, typedef, for_py_typedef, duplicate=False, always_wrap=False, for_runtime=False):
         """Wrap a type definition in a string to defer it unless --no-wrap or __future__.annotations
-        (always_wrap wraps it regardless, for code that only type checkers see)."""
+        (always_wrap wraps it regardless, for code that only type checkers see, and for_runtime is for code that they don't).
+
+        One that's just a string, which type checkers don't allow in another string, is left as it is, unless for_runtime,
+        since Coconut's lazy annotations evaluate what's in the string."""
+        typedef = self.rename_typevars_in_str_typedef(typedef)
         if not always_wrap and (self.no_wrap or for_py_typedef and self.target_info >= (3, 7)):
             if strwrapper in typedef:
                 self.strs_in_annotations.update(self.str_ref_regex.findall(typedef))
+            return typedef
+        elif self.is_str_typedef(typedef) and not for_runtime:
+            # (as what's in a string that this wraps never ends with a space, a string that does tells them not to evaluate it)
+            if for_py_typedef and not always_wrap and self.lazy_annotations:
+                text, strchar = self.get_ref("str", typedef[1:-1])
+                typedef = self.wrap_str(text + " ", strchar)
+            self.annotation_strs.add(typedef[1:-1])
             return typedef
         else:
             reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
@@ -12448,6 +12460,7 @@ def {builder_name}({builder_params}):
             return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
     def wrap_type_comment(self, typedef, is_return=False, add_newline=False):
+        typedef = self.rename_typevars_in_str_typedef(typedef)
         reformatted_typedef, ignore_names, add_code_before_list = self.reformat_without_adding_code_before(typedef, ignore_errors=False)
         if is_return:
             type_comment = " type: (...) -> " + reformatted_typedef
@@ -12460,10 +12473,19 @@ def {builder_name}({builder_params}):
         add_code_before = self.wrap_code_before(add_code_before_list)
         return self.add_code_before_marker_with_replacement(wrapped, add_code_before, ignore_names=ignore_names)
 
+    def is_str_typedef(self, typedef):
+        """Determine whether the given type annotation is just a string (a forward reference)."""
+        return (
+            typedef.startswith(strwrapper)
+            and typedef.find(unwrapper) == len(typedef) - 1
+            and typedef[1:-1] not in self.f_str_exprs
+            and self.get_ref(None, typedef[1:-1])[0] == "str"
+        )
+
     def rename_typevars_in_str_typedef(self, typedef):
         """Rename any type parameters referenced in a type annotation that is just a string (a forward reference),
         since type parameters are renamed on targets that don't support them, and type checkers read those strings."""
-        if not (typedef.startswith(strwrapper) and typedef.endswith(unwrapper)):
+        if not self.is_str_typedef(typedef):
             return typedef
         typevar_info = self.current_parsing_context("typevars")
         if typevar_info is None:
@@ -12471,10 +12493,7 @@ def {builder_name}({builder_params}):
         renames = dict((name, new_name) for name, new_name in typevar_info["all_typevars"].items() if name != new_name)
         if not renames:
             return typedef
-        reftype, data = self.get_ref(None, typedef[1:-1])
-        if reftype != "str":
-            return typedef
-        text, strchar = data
+        text, strchar = self.get_ref("str", typedef[1:-1])
         new_text = re.sub(
             r"(?<![\w.])(" + "|".join(re.escape(name) for name in renames) + r")(?!\w)",
             lambda match: renames[match.group(1)],
@@ -12488,7 +12507,6 @@ def {builder_name}({builder_params}):
         """Process Python 3 type annotations."""
         if len(tokens) == 1:  # return typedef
             typedef, = tokens
-            typedef = self.rename_typevars_in_str_typedef(typedef)
             if self.target.startswith("3"):
                 return " -> " + self.wrap_typedef(typedef, for_py_typedef=True) + ":"
             else:
@@ -12505,7 +12523,6 @@ def {builder_name}({builder_params}):
                 varname, typedef, default, comma = tokens
             else:
                 raise CoconutInternalException("invalid type annotation tokens", tokens)
-            typedef = self.rename_typevars_in_str_typedef(typedef)
             if self.target.startswith("3"):
                 return stars + varname + ": " + self.wrap_typedef(typedef, for_py_typedef=True) + default + comma
             else:
@@ -12558,7 +12575,7 @@ __annotations__["{name}"] = {annotation}
                     ''',
                 ).format(
                     name=name,
-                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
+                    annotation=self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
                 )
 
         # backport Python 3.14's lazy annotations for classes and modules
@@ -14261,7 +14278,7 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
         type_alias_args = [
             repr(name),
-            self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True),
+            self.wrap_typedef(typedef, for_py_typedef=False, duplicate=True, for_runtime=True),
             "_coconut.globals()",
         ]
         closure_names = get_annotation_names(self.reformat(typedef, ignore_errors=True))

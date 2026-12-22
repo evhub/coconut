@@ -190,6 +190,25 @@ def make_matched_closures() -> typing.Any:
     return Local, LocalData, inner, cases
 
 
+# annotations that are just strings
+class StrAnnotated:
+    x: "Later"
+    xs: typing.List["Later"]
+    spaced: "Later "
+    def get(self, y: "Later") -> "StrAnnotated" = self
+
+data StrAnnotatedData(x: "Later", n: "int" = 0)
+class StrAnnotatedTuple(typing.NamedTuple):
+    x: "Later"
+    n: "int" = 0
+class StrAnnotatedGeneric[T]:
+    x: "T"
+
+case def str_annotated_cases:
+    type(x: "Later") -> "Later"
+    case(x) = x
+
+
 # dataclasses need to see typing.ClassVar
 @dataclasses.dataclass
 class DC:
@@ -306,6 +325,15 @@ def lazy_annotations_test() -> bool:
     def str_annotations(a: "Later", b: 1 + 1) -> None:  # type: ignore
         pass
     assert str_annotations.__annotations__ == {"a": "Later", "b": 2, "return": None}, str_annotations.__annotations__
+    assert StrAnnotated.__annotations__ == {"x": "Later", "xs": typing.List["Later"], "spaced": "Later "}, StrAnnotated.__annotations__
+    assert typing.get_type_hints(StrAnnotated) == {"x": Later, "xs": typing.List[Later], "spaced": Later}
+    assert StrAnnotated.get.__annotations__ == {"y": "Later", "return": "StrAnnotated"}, StrAnnotated.get.__annotations__
+    assert typing.get_type_hints(StrAnnotated.get) == {"y": Later, "return": StrAnnotated}
+    assert StrAnnotatedData.__annotations__ == {"x": "Later", "n": "int"}, StrAnnotatedData.__annotations__
+    assert typing.get_type_hints(StrAnnotatedData) == typing.get_type_hints(StrAnnotatedTuple) == {"x": Later, "n": int}
+    assert typing.get_type_hints(str_annotated_cases) == {"x": Later, "return": Later}
+    str_T, = getattr(StrAnnotatedGeneric, "__parameters__")
+    assert typing.get_type_hints(StrAnnotatedGeneric) == {"x": str_T}
 
     # copying and pickling give normal dicts
     copied = fwd.__annotations__.copy()

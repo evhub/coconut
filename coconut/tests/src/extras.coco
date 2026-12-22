@@ -3299,6 +3299,27 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         True
     """)
 
+    # an annotation that's just a string isn't put in another string, which MyPy doesn't allow, other than for runtime, where
+    #  Coconut's lazy annotations evaluate it (or, in annotations that type checkers see too, take the space off of its end)
+    str_annotations_code = 'x: "T" = 1\ny: List["T"]\ndef f(a: "T", b: T) -> "T":\n    return a\ndata D(a: "T")\n'
+    str_annotations_compiled = parse(str_annotations_code, "block")
+    for str_annotated in ('x = 1  # type: "T"', """__annotations__["x"] = '"T"'""", """__annotations__["y"] = 'List["T"]'""", """def f(a: "T ", b: 'T') -> "T ":""", """[("a", "T")]"""):
+        assert str_annotated in str_annotations_compiled, str_annotations_compiled
+    setup(line_numbers=False, target="3.6")
+    str_annotations_compiled = parse(str_annotations_code, "block")
+    for str_annotated in ('x: "T " = 1', """y: 'List["T"]'""", """def f(a: "T ", b: 'T') -> "T ":""", """[("a", "T")]""", """        a: '"T"'"""):
+        assert str_annotated in str_annotations_compiled, str_annotations_compiled
+    # (with from __future__ import annotations, they aren't lazy)
+    assert 'def f(a: "T") -> "T":' in parse('from __future__ import annotations\ndef f(a: "T") -> "T":\n    return a')
+    setup(line_numbers=False, target="3.8")
+    str_annotations_compiled = parse(str_annotations_code, "block")
+    for str_annotated in ('x: "T" = 1', 'def f(a: "T", b: T) -> "T":', """[("a", "T")]"""):
+        assert str_annotated in str_annotations_compiled, str_annotations_compiled
+    setup(line_numbers=False)
+    str_annotations_compiled = parse(str_annotations_code, "block")
+    for str_annotated in ('x = 1  # type: "T"', '    a,  # type: "T"\n', '# type: (...) -> "T"\n', """[("a", "T")]"""):
+        assert str_annotated in str_annotations_compiled, str_annotations_compiled
+
     setup(line_numbers=False, target="3.3")
     gen_func_def = """def f(x):
     yield x
@@ -4760,7 +4781,7 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     assert """def _coconut_where_f_0(x: _coconut_where_T_0, T: '_coconut_where_T_0') -> _coconut_where_T_0:
     z: T = 1""" in where_annotations_compiled, where_annotations_compiled
     assert '{"_coconut_where_T_0": lambda: _coconut_where_T_0}' in parse("def g():\n    return f where:\n        class T\n        def f(x: T) = x", "sys")
-    assert """("a", '"_coconut_where_T_0"')""" in parse("y = D where:\n    class T\n    data D(a: \"T\")", "sys")
+    assert """("a", '_coconut_where_T_0')""" in parse("y = D where:\n    class T\n    data D(a: \"T\")", "sys")
     # (and what else says what a name was, like the errors for pattern-matching functions, still does)
     assert "'match def f([x]) = x', _coconut_match_args)" in parse("y = f([1]) where:\n    match def f([x]) = x", "sys")
     # nonlocal reaches the variables of a where statement at the top level of a module, where they're globals

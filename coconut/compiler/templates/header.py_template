@@ -3417,6 +3417,10 @@ class _coconut_lazy_annotations(_coconut_py_dict):
                     if not _coconut.isinstance(source, (_coconut.str, _coconut_py_str)):
                         self._coconut_pending.discard(name)
                         continue
+                    if source.endswith(" "):{COMMENT.an_annotation_that_is_itself_a_string_below_target_3_7}
+                        _coconut_py_dict.__setitem__(self, name, source[:-1])
+                        self._coconut_pending.discard(name)
+                        continue
                     is_field_type = self._coconut_are_field_types or name in self._coconut_data_fields
                     scope = _coconut_annotation_scope(self._coconut_classdict, self._coconut_closure, self._coconut_type_params, self._coconut_data_fields, is_field_type)
                     try:

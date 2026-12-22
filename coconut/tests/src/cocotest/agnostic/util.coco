@@ -3420,6 +3420,11 @@ def pair_kind(x) -> tuple:
 data SeenPoint(x: int, y: int = 0, label=None)
 data SeenPath(name: str, *points: SeenPoint)
 data SeenUntyped(a, b=1)
+data SeenForward(first: "SeenLater", *rest: "SeenLater")
+class SeenLater:
+    later: "SeenLater"
+    laters: typing.List["SeenLater"] = []
+    def later_of(self, other: "SeenLater") -> "SeenLater" = other.later
 
 union SeenShape:
     data SeenCircle(r: float = 1.0)
