@@ -136,6 +136,9 @@ def py38_test() -> bool:
         case(==0, num=1) = num
         case(_, _) = ((x) => (num) => (num := 1) + num + x)(num)(5)
     assert lambda_assigns(0) == 1 and lambda_assigns(1, 1) == 9
+    # (which statement lambdas and patterns in the lambda can use)
+    assert ((x) => (new := x + 1, (def () => new)(), [new] matches [==new]))(1) == (2, 2, True)
+    assert ((x) => (x |> (new := .), [last := i for i in [1, x]], (def () => (new, last))()))(2) == (2, [1, 2], (2, 2))
     case def default_assigns:
         case(==0) = (def (x=(num := 3)) => x + num)()
         case(_) = num

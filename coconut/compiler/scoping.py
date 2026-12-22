@@ -291,6 +291,12 @@ class Renamer(object):
             scope = scope.parent
         return class_visible or not self.in_class
 
+    def get_outer_names(self, exprs):
+        """Get which of the names any of the given compiled expressions use for something outside of the expression."""
+        for expr in exprs:
+            self.go_through(expr, Scope("root"))
+        return set([use.name for use in self.uses if self.is_root_var(use)])
+
     def is_leaked_var(self, use):
         """Determine whether the given use of a name refers to a variable of a list comprehension that Python 2 gives to the
         root scope that it's in."""

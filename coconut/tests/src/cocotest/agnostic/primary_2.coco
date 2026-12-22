@@ -200,6 +200,8 @@ class LambdasInClass:
     def method(self, y=(def (y) => y + 1)(1), is_int=1 matches int()) = (y, is_int)
     @call_with_deco_items([(def (y) => y + 1)(i) for i in [1, 2]])
     def decorated(self) = 1
+    @call_with_deco_items((def (y, z=(def (y) => y)(2)) => [y, z])(1))
+    def decorated_with_default(self) = 1
 @call_with_deco_items([(def (y) => y + 1)(i) for i in [1, 2]])
 class DecoratedClass
 
@@ -221,6 +223,7 @@ def colliding_names_test() -> bool:
     assert LambdasInClass.in_default(1) == (1, [2, 3])
     assert LambdasInClass().method() == (2, True)
     assert LambdasInClass.decorated[1] == [2, 3] == globals()["DecoratedClass"][1]
+    assert LambdasInClass.decorated_with_default[1] == [1, 2]
     assert (5 |> (=> (def (x) => (x, _))(1))) == (1, 5)
     # what's in a class that a function defines uses that call's variables, even after the function is called again
     def make_class(n):
@@ -297,6 +300,7 @@ def colliding_names_test() -> bool:
         case(_) = (seen, [seen for {"k": seen} in [{"k": 1}]])
     assert with_match_comp(0) == 1 and with_match_comp(1) == (8, [1])
     assert [x for x in [1, 2] if [x] matches [later] for later in [3]] == [1, 2]
+    assert ((x, later=2 if [1] matches [(later => later + 1) -> 2] else 0) => (x, later))(1) == (1, 2)
     # cls as the name of something outside of a data type that its patterns use
     cls = 5
     match data WithCls(x, y=(def () => cls)() if (def () => x == cls)())

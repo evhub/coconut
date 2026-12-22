@@ -6309,6 +6309,8 @@ if TYPE_CHECKING:
         #  out (for adding code before an 'elif' or 'except' clause, which has to go before the whole statement it's in)
         depth = 0
         stmt_starts = {}
+        # how many pieces of code have been added at the start (if add_code_at_start), in order, since later ones can use earlier ones
+        num_at_start = 0
         raw_lines = tuple(literal_lines(inputstring, True))
         for i, raw_line in enumerate(raw_lines):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
@@ -6388,7 +6390,8 @@ if TYPE_CHECKING:
                         if put_code_to_add_before_in is not None:
                             put_code_to_add_before_in[name] = code_to_add
                         elif add_code_at_start:
-                            out.insert(0, code_to_add + "\n")
+                            out.insert(num_at_start, code_to_add + "\n")
+                            num_at_start += 1
                             stmt_starts = {stmt_depth: (stmt_i, stmt_start + 1) for stmt_depth, (stmt_i, stmt_start) in stmt_starts.items()}
                         elif is_clause and depth in stmt_starts:
                             stmt_i, stmt_start = stmt_starts[depth]
@@ -7479,7 +7482,9 @@ if TYPE_CHECKING:
                     if stars:
                         raise CoconutDeferredSyntaxError("cannot star pipe into named expression partial", loc)
                     varname, = split_item
-                    return "({varname} := {item})".format(varname=varname, item=subexpr)
+                    namedexpr = "{varname} := {item}".format(varname=varname, item=subexpr)
+                    self.add_namedexpr_target(namedexpr)
+                    return "(" + namedexpr + ")"
                 else:
                     raise CoconutInternalException("invalid split pipe item", split_item)
 
@@ -12821,8 +12826,10 @@ def {func_name}({match_to_var}):{type_comment}
                 #  has seen
                 all_setnames = self.matches_setnames[func_name]
                 for setnames_context in setnames_contexts:
-                    all_setnames |= setnames_context["new_names"]
+                    all_setnames |= setnames_context["new_names"] | setnames_context["namedexpr_targets"]
                 used_setnames = all_setnames & pattern_names
+                # (not the ones that are only variables of lambdas, etc. in the pattern)
+                used_setnames = used_setnames and Renamer(self, used_setnames).get_outer_names(iter_strings(pattern))
                 if used_setnames:
                     builder_name = self.get_temp_var("matches_builder", self.loc_in_context(loc))
                     builder_params = ", ".join(sorted(used_setnames))
@@ -13001,7 +13008,7 @@ def {builder_name}({builder_params}):
             #  this has seen
             all_setnames = self.lambda_setnames[builder_name]
             for setnames_context in contexts:
-                all_setnames |= setnames_context["new_names"]
+                all_setnames |= setnames_context["new_names"] | setnames_context["namedexpr_targets"]
             names = sorted(all_setnames)
             # that can include names that aren't actually variables of the enclosing lambdas and comprehensions
             #  (e.g. names in a pattern that the pattern doesn't bind), which is
@@ -15383,6 +15390,7 @@ else:
             "expr_setnames": {
                 "parent": self.current_parsing_context("expr_setnames"),
                 "new_names": set((wildcard,) if is_implicit_lambda else ()),
+                "namedexpr_targets": set(),
                 "callbacks": [],
                 "loc": loc,
                 # whether what's being parsed is evaluated outside of the lambda or comprehension (see outside_expr_scope_manage)
@@ -16924,14 +16932,32 @@ else:
         """Check for Python 3.6 async comprehension."""
         return self.check_py("36", "async comprehension", original, loc, tokens, syntax_regex=compile_regex(r"async\s+for\b"))
 
+    def add_namedexpr_target(self, namedexpr):
+        """Keep track of what the given compiled assignment expression assigns to."""
+        target_match = assignment_expr_target_regex.search(namedexpr)
+        if target_match is None:
+            return
+        target = target_match.group(1)
+        self.namedexpr_targets.add(target)
+        # (one in a lambda, even if it's in a comprehension there, is a variable of the lambda)
+        expr_setnames_context = self.current_parsing_context("expr_setnames")
+        for expr_scope in reversed(self.parsing_context["expr_scope"]):
+            if expr_scope == "function":
+                break
+            elif expr_scope in ("lambda", "comprehension"):
+                if expr_scope == "lambda" and not expr_setnames_context["outside"]:
+                    expr_setnames_context["namedexpr_targets"].add(target)
+                    break
+                expr_setnames_context = expr_setnames_context["parent"]
+
     def namedexpr_check(self, original, loc, tokens):
         """Check for Python 3.8 assignment expressions."""
-        self.namedexpr_targets.update(assignment_expr_target_regex.findall(tokens[0]))
+        self.add_namedexpr_target(tokens[0])
         return self.check_py("38", "assignment expression", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     def new_namedexpr_check(self, original, loc, tokens):
         """Check for Python 3.10 assignment expressions."""
-        self.namedexpr_targets.update(assignment_expr_target_regex.findall(tokens[0]))
+        self.add_namedexpr_target(tokens[0])
         return self.check_py("310", "assignment expression in syntactic location only supported for 3.10+", original, loc, tokens, syntax_regex=compile_regex(r"\w+\s*:="))
 
     new_scope_ast_nodes = (ast.FunctionDef, ast.Lambda, ast.ClassDef) + ((ast.AsyncFunctionDef,) if hasattr(ast, "AsyncFunctionDef") else ())
