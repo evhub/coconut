@@ -640,6 +640,62 @@ def elems_lengths_complete(t: tuple[int] | tuple[int, int] | tuple[()] | None) -
         case _:
             assert_never(t)
 
+# (something that could be anything is never left over, and neither are the tuples that checking its length narrows it to)
+def any_lengths(x: Any, y: Any | None, e: Either[Any, Any], untyped) -> None:
+    match x:
+        case () | (_,):
+            pass
+        case (_, _):
+            pass
+        case (_, _, _):
+            pass
+    match y:
+        case (_, _):
+            pass
+        case () | None:
+            pass
+        case _:
+            assert_never(y)
+    match e:
+        case Left((_, (_, _))):
+            pass
+        case Right([]):
+            pass
+    match untyped:
+        case ():
+            pass
+        case (_, _):
+            pass
+        case _:
+            assert_never(untyped)
+
+case def any_lengths_def:
+    type(x: Any, y: Any | None) -> int
+    case((_, _), _) = 1
+    case(_, (_, _) | () | None) = 2
+
+def tuple_lengths(xs: tuple[Any, ...], e: Either[tuple[int, ...], str]) -> None:
+    match xs:  # PURE
+        case ():
+            pass
+        case (_, _):
+            pass
+    match e:  # PURE
+        case Left((_, _) | ()) | Right(_):
+            pass
+
+def tuple_lengths_total_missing(xs: tuple[str, ...] | None) -> None:
+    match xs:  # ERR
+        case (_, _) | () | None:
+            pass
+        case _:
+            assert_never(xs)
+
+case def tuple_lengths_def:  # PURE
+    type(xs: tuple[str, ...]) -> int
+    case((_, _)) = 1
+    case(()) = 2
+
 # (type checkers don't know the length of a list)
 def list_elems(xs: list[int]) -> None:
     match xs:  # PURE
@@ -3467,8 +3523,10 @@ class TestShell(unittest.TestCase):
                 assert pure_error_lines == expected_pure_errors, (pure_error_lines, expected_pure_errors, pure_output)
                 pyright_error_lines, pyright_output = get_error_lines(pyright=True)
                 assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)
+                pyright_pure_error_lines, pyright_pure_output = get_error_lines("--pure", pyright=True)
+                assert pyright_pure_error_lines == expected_pure_errors, (pyright_pure_error_lines, expected_pure_errors, pyright_pure_output)
                 # the errors say what's unhandled, rather than talking about the checks Coconut generates
-                for checker_output in (output, pure_output, pyright_output):
+                for checker_output in (output, pure_output, pyright_output, pyright_pure_output):
                     assert "(unhandled: " in checker_output and "match_must" not in checker_output and "Unhandled" not in checker_output, checker_output
             finally:
                 shutil.rmtree(exhaustiveness_dir)

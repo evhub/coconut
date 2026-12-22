@@ -191,6 +191,13 @@ data_field_getters: _t.Any = ...
 #  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops
 def match_must_be_total(unhandled: _t.NoReturn) -> None:
     """Rejects anything left unhandled by a match that must be total."""
+_T_leftover = _t.TypeVar("_T_leftover")
+# (only looks at the tuples that are left over if nothing else is, since type checkers narrow an Any to a tuple to check its
+#  length, after which both are left over; for an Any, both of these apply, so type checkers see the result as an Any)
+@_t.overload
+def tuple_leftover(unhandled: _T_leftover, unhandled_not_tuple: _t.NoReturn) -> _T_leftover: ...
+@_t.overload
+def tuple_leftover(unhandled: object, unhandled_not_tuple: _T_leftover) -> _T_leftover: ...
 class ExhaustiveMatch:
     """What union_leftover returns when no union variants are left unhandled."""
 _T_variant = _t.TypeVar("_T_variant", bound=union_variant)
