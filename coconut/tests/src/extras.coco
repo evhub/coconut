@@ -3829,7 +3829,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
     assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
-    assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out
+    assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out.replace('{"n": ', '{"self": \'E\', "n": ')
     setup(line_numbers=False, target="3.5")
     assert "    def g(self: 'E'):  # pyright: ignore[reportGeneralTypeIssues]\n" in parse(case_def_method, "lenient")
     setup(line_numbers=False)
@@ -4318,8 +4318,8 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert case_def_new.split("\nclass V(", 1)[1].count("def __new__(") == 1, case_def_new
     # (a pattern-matching method that takes its class first calls that parameter __cls, which type checkers accept as
     #  the class, and they see a pattern-matching __new__ as it's defined, so that they can see what it constructs)
-    assert "@_coconut_mark_new_as_match\n    def __new__(__cls=_coconut_sentinel, *_coconut_match_args: _coconut.typing.Any," in case_def_new, case_def_new
-    assert "@_coconut_mark_as_match\n    def make(__cls=_coconut_sentinel, *_coconut_match_args: _coconut.typing.Any," in case_def_new, case_def_new
+    assert "@_coconut_new_match_params('0 cls, *xs')\n    def __new__(__cls=_coconut_sentinel, *_coconut_match_args: _coconut.typing.Any," in case_def_new, case_def_new
+    assert "@_coconut_match_params('0 cls, x')\n    def make(__cls=_coconut_sentinel, *_coconut_match_args: _coconut.typing.Any," in case_def_new, case_def_new
     # (and type checkers see the overloads of a typed case def as implemented by a function that takes anything,
     #  and takes the class by the name the first overload calls it, since they check that it accepts each overload)
     typed_case_def_new = parse("class C:\n    case def __new__:\n        type(klass, x: int) -> C\n        type(klass, x: str) -> C\n        case(klass, x) = super().__new__(klass)\n", "lenient")
@@ -4467,7 +4467,7 @@ else:
     setup(line_numbers=False, target="3.5")
     assert "if TYPE_CHECKING:\n    async def f(x: 'int') -> 'int':\n" in parse("case async def f:\n    type(x: int) -> int\n    case(x) = x\n", "lenient")
     async_gen_case_def_35 = parse(async_iterator_import + "case yield async def h:\n    type(x: int) -> AsyncIterator[int]\n" + gen_case, "lenient")
-    assert "if TYPE_CHECKING:\n    def h(x: 'int') -> 'AsyncIterator[int]':\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n    @_coconut.async_generator.async_generator\n    @_coconut_mark_as_match\n    async def h(" in async_gen_case_def_35, async_gen_case_def_35
+    assert "if TYPE_CHECKING:\n    def h(x: 'int') -> 'AsyncIterator[int]':\n\n        return _coconut.typing.cast(_coconut.typing.Any, ...)\nelse:\n    @_coconut.async_generator.async_generator\n    @_coconut_match_params('0 x', {\"x\": 'int', \"return\": 'AsyncIterator[int]'})\n    async def h(" in async_gen_case_def_35, async_gen_case_def_35
     assert async_gen_case_def_35.count("@_coconut.async_generator.async_generator") == 1, async_gen_case_def_35
     # (below 3.3, where a generator can't return a value, a generator's signatures raise StopIteration instead, as a return
     #  in a generator gets compiled to there)

@@ -1493,6 +1493,22 @@ def _coconut_mark_as_match(func: _t.Callable[..., _T]) -> _t.Callable[..., _T]:
 def _coconut_mark_new_as_match(func: _Tfunc) -> _Tfunc:
     return func
 
+# (these also give the function the signature that inspect.signature shows for it, which type checkers don't look at;
+#  see Compiler.get_match_params)
+def _coconut_match_params(
+    all_params: _t.Union[str, _t.Tuple[str, ...]],
+    annotations: _t.Optional[_t.Dict[str, str]] = None,
+    closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
+    classdict: _t.Optional[_t.Mapping[_t.Text, _t.Any]] = None,
+) -> _t.Callable[[_t.Callable[..., _T]], _t.Callable[..., _T]]: ...
+
+def _coconut_new_match_params(
+    all_params: _t.Union[str, _t.Tuple[str, ...]],
+    annotations: _t.Optional[_t.Dict[str, str]] = None,
+    closure: _t.Optional[_t.Mapping[_t.Text, _t.Callable[[], _t.Any]]] = None,
+    classdict: _t.Optional[_t.Mapping[_t.Text, _t.Any]] = None,
+) -> _t.Callable[[_Tfunc], _Tfunc]: ...
+
 
 # (pattern-matching functions that aren't methods are redefined for type checkers as functions with the signature that
 #  their patterns give them, decorated with _coconut_match_signature(<the function>) to return what the function returns;

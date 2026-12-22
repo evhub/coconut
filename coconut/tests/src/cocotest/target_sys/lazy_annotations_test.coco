@@ -8,6 +8,7 @@ import typing
 import functools
 import enum
 import dataclasses
+import inspect
 from datetime import date, time, timedelta
 
 
@@ -161,6 +162,34 @@ def make_data_closures() -> typing.Any:
     return Local, LocalData, LocalVariant
 
 
+# pattern-matching functions, whose parameters get the types that their patterns are for (when those are certain)
+match def matched(int(n), DatedDefault(_, _) as dated, *rest, s="a", **kwargs) -> typing.List[WithMatched] = []
+
+case def matched_cases:
+    """docs"""
+    type(n: int, later: Later = ..., *, s: str = ...) -> Later | None
+    case(0, later=None, s="b") = later
+    case(n, later=mod_var, s="b") = later
+
+class WithMatched:
+    class U:
+        pass
+    match def method(self, WithMatched.U() as u) -> U = u
+    case def cases:
+        type(self, u: U) -> U
+        case(self, u) = u
+
+def make_matched_closures() -> typing.Any:
+    class Local:
+        pass
+    data LocalData(x: Local)
+    match def inner(LocalData(_) as x) -> Local = x.x
+    case def cases:
+        type(x: Local) -> LocalData
+        case(x) = LocalData(x)
+    return Local, LocalData, inner, cases
+
+
 # dataclasses need to see typing.ClassVar
 @dataclasses.dataclass
 class DC:
@@ -253,6 +282,26 @@ def lazy_annotations_test() -> bool:
     assert LocalVariant.__annotations__ == {"x": Local, "y": LocalData}, LocalVariant.__annotations__
     assert LocalVariant.get.__annotations__ == {"return": LocalVariant}, LocalVariant.get.__annotations__
     assert LocalVariant.shared.__annotations__ == {"self": LocalVariant, "x": Local, "return": LocalData}, LocalVariant.shared.__annotations__
+
+    # (what inspect.signature shows for pattern-matching functions has the same annotations)
+    def sig_annotations(func) -> typing.Dict[str, typing.Any]:
+        sig = inspect.signature(func)
+        annotations = {param.name: param.annotation for param in sig.parameters.values() if param.annotation is not param.empty}
+        return annotations | ({"return": sig.return_annotation} if sig.return_annotation is not sig.empty else {})
+    assert sig_annotations(matched) == matched.__annotations__ == typing.get_type_hints(matched) == {"n": int, "dated": DatedDefault, "return": typing.List[WithMatched]}, matched.__annotations__
+    assert list(inspect.signature(matched).parameters) == ["n", "dated", "rest", "s", "kwargs"]
+    assert sig_annotations(matched_cases) == matched_cases.__annotations__ == {"n": int, "later": Later, "s": str, "return": typing.Optional[Later]}, matched_cases.__annotations__
+    assert matched_cases.__doc__ == "docs"
+    # (a default that has to be evaluated in each call can still be passed explicitly)
+    later_default: typing.Any = inspect.signature(matched_cases).parameters["later"].default
+    s_param = inspect.signature(matched_cases).parameters["s"]
+    assert later_default is not None and matched_cases(1, later_default) is mod_var is not matched_cases(0, later_default)
+    assert s_param.default == "b" and s_param.kind is s_param.KEYWORD_ONLY
+    assert WithMatched.method.__annotations__ == {"return": WithMatched.U}, WithMatched.method.__annotations__
+    assert sig_annotations(WithMatched().cases) == WithMatched.cases.__annotations__ == {"u": WithMatched.U, "return": WithMatched.U}, WithMatched.cases.__annotations__
+    MatchedLocal, MatchedLocalData, matched_inner, matched_inner_cases = make_matched_closures()
+    assert sig_annotations(matched_inner) == matched_inner.__annotations__ == {"x": MatchedLocalData, "return": MatchedLocal}, matched_inner.__annotations__
+    assert sig_annotations(matched_inner_cases) == {"x": MatchedLocal, "return": MatchedLocalData}, matched_inner_cases.__annotations__
 
     # string annotations stay strings, like in Python 3.14
     def str_annotations(a: "Later", b: 1 + 1) -> None:  # type: ignore
