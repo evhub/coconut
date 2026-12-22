@@ -1147,6 +1147,21 @@ case def size_:
     case(leaf(n)) = 1
     case(node(l, r)) = size_(l) + size_(r)
 
+# (the cases of a case def only have the variables that they bind themselves)
+case_limit = 7
+case def over_case_limit:
+    case(0) = case_limit
+    case([case_limit]) = case_limit * 2
+    case("set"):
+        global case_limit
+        case_limit = 8
+        return case_limit
+    case("both"):
+        global case_limit
+        case_limit += 1
+        return case_limit
+    case(other) = over_case_limit([other]) - case_limit
+
 class Tree
 data Node(*children) from Tree
 data Leaf(elem) from Tree

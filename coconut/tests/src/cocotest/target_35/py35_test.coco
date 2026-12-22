@@ -140,6 +140,13 @@ def py35_test() -> bool:
         case(n):
             async for x in acount(n):
                 yield x
+    def make_acase_scopes(n):
+        async case def acase_scopes:
+            case(0) = n
+            case([n]) = await adouble(n)
+        return acase_scopes
+    assert loop.run_until_complete(make_acase_scopes(5)(0)) == 5
+    assert loop.run_until_complete(make_acase_scopes(5)([4])) == 8
     class acase_methods:
         async case def get:
             type(self, x: int) -> int

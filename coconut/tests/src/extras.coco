@@ -4769,6 +4769,26 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     where_nonlocal_compiled = parse("x = g() where:\n    z = 2\n    def g():\n        y = 1\n        def h():\n            nonlocal y, z\n            y = z = 3\n        h()", "sys")
     assert "global _coconut_where_z_0; nonlocal y" in where_nonlocal_compiled, where_nonlocal_compiled
     assert_raises(-> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
+    # the names of a case def's cases are only changed when one case's variable is something else in another case, which anything
+    #  that isn't a use of the name, like a keyword argument or a string, doesn't count as
+    case_scopes_compiled = parse("""case def f:
+    case(x, y) = g(z=y)["x"]
+    case([z]):
+        # x and y
+        return z.x + "x y"
+    case([x, z], y) = lambda y: x + y.z""", "sys")
+    assert "_coconut_case_" not in case_scopes_compiled, case_scopes_compiled
+    case_scopes_compiled = parse("""case def f:
+    case(x) = x
+    case([y]) = (x, y)
+    case(0):
+        global y
+        y = 1
+    case(1):
+        global y, z
+        y = z = 2""", "sys")
+    assert "_coconut_case_x_0" in case_scopes_compiled and "return (x, _coconut_case_y_0)" in case_scopes_compiled, case_scopes_compiled
+    assert case_scopes_compiled.count("    global y\n") == 1 == case_scopes_compiled.count("    global z\n"), case_scopes_compiled
     setup(line_numbers=True, target="3.8")
     line_numbers_out = parse("def f(x) = match x:\n    case [y] = y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
     assert "**_coconut_match_kwargs: _coconut.typing.Any):  # pyright: ignore[reportRedeclaration]  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out

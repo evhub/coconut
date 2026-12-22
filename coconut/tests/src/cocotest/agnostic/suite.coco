@@ -188,6 +188,11 @@ def suite_test() -> bool:
         assert leaf(5) |> depth == 1
         assert node(leaf(2), node(empty(), leaf(3))) |> depth == 3
     assert size(node(empty(), leaf(10))) == 1 == size_(node(empty(), leaf(10)))
+    assert over_case_limit(0) == 7
+    assert over_case_limit([3]) == 6
+    assert over_case_limit("set") == 8 == over_case_limit(0)
+    assert over_case_limit("both") == 9 == over_case_limit(0)
+    assert over_case_limit(10) == 11
     assert maybes(5, square, plus1) == 26
     assert maybes(None, square, plus1) is None
     assert square <| 2 == 4
