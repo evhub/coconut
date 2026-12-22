@@ -87,6 +87,12 @@ case def args_and_kwargs:
     case(a, b, *rest) = ("rest", a, b, rest)
     case(a, **kw) = ("last", a, kw)
 
+# (an argument with the same name as an earlier one can't be passed by it)
+match def same_args(x, x) = x
+case def same_args_cases:
+    case(x, x) = ("same", x)
+    case(x, _=None) = ("last", x)
+
 # a name used more than once in a pattern has to be equal each time, including inside class and data patterns
 class RepFoo:
     __match_args__ = ("x",)
@@ -1331,6 +1337,11 @@ def primary_test_2_part_4() -> bool:
     assert args_and_kwargs(5, c=1, d=2) == ("last", 5, {"c": 1, "d": 2})
     assert_raises(-> args_and_kwargs(5, a=1), MatchError)
     assert_raises(-> args_and_kwargs(), MatchError)
+    assert same_args(1, 1) == 1
+    assert_raises(-> same_args(1, 2), MatchError)
+    assert_raises(-> same_args(x=1), MatchError)
+    assert_raises(-> same_args(1, x=1), MatchError)
+    assert same_args_cases(1, 1) == ("same", 1) and same_args_cases(1, 2) == ("last", 1) == same_args_cases(x=1)
 
     # informative assert messages
     def assert_msg_of(f):
