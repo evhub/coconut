@@ -1476,6 +1476,41 @@ duplicate data field 'x' (line 1)
         "def f(y) =\n    match y:\n        case 1:\n            2\n        else:\n            3\n    y",
     ):
         assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'")
+    # a where block can't come after a match expression (or its cases)
+    where_err = "a 'where' block can't follow a match expression (define its names before the match instead)"
+    where_def_err = "a 'where' block can't follow a match expression (define its names before the match instead: 'def f(...) =', then the assignments, then the match as the last statement in its body)"
+    for where_code, where_ln, where_msg in (
+        ("def f(x) = match x:\n    case 0 = y\nwhere:\n    y = 1", 3, where_def_err),
+        ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3, where_def_err),
+        ("class A:\n    match def f(self, x) = match x:\n        case 0:\n            y\n    where:  # comment\n        y = 1\n    z = 1", 5, where_def_err),
+        ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5, where_err),
+        ("def f(x) =\n    match x:\n        case 0: y\n    where:\n        y = 1", 4, where_err),
+        ("def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1", 4, where_err),
+        ("z = match x:\n    case 0 = y\n\nwhere:\n    y = 1", 4, where_err),
+    ):
+        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{where_msg} (line {where_ln})")
+    # (including when it makes the match a match statement, whose cases are then written like a match expression's)
+    for where_code, where_ln in (
+        ("def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1", 4),
+        ("case def f:\n    case(x) =\n        match x:\n            case 0 =\n                y\n        where:\n            y = 1\nz = 1", 6),
+    ):
+        assert_raises(-> parse_with_state(where_code), CoconutSyntaxError, err_has=f"{where_err} (line {where_ln})")
+    # (but not where it isn't what's wrong, or doesn't come after a match expression)
+    for not_where_code in (
+        "def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1\n    y",
+        "match x:\n    case 0 = y\nwhere:\n    y = 1",
+        "def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1",
+        "case def f:\n    case(0) = y\nwhere:\n    y = 1",
+        "z = match x:\n    case 0 = y +\nwhere:\n    y = 1",
+        "z = match x:\n    case 0 = y\ny = 1\nwhere:\n    y = 1",
+    ):
+        try:
+            parse_with_state(not_where_code)
+        except CoconutSyntaxError as not_where_err:
+            assert "'where' block" not in str(not_where_err), not_where_err
+        else:
+            assert False, not_where_code
+    assert "return 1" in parse_with_state("def f(x) = match x:\n    case _ = 1\nwhere = 2")
     # the block of an assignment function can end with a match expression (that anything else in it, like a docstring, comes before)
     for match_block_code in (
         "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = 3",
