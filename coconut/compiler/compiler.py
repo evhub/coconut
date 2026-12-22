@@ -1773,9 +1773,10 @@ class Compiler(Grammar, CompilerSettings):
         ln = self.adjust(lineno(loc, original))
         comment_markers = self.comments[ln]
         if not comment_markers:
-            # the comment may not have been parsed yet (e.g. when checking code inside a
-            #  parenthesized statement lambda), so look for it directly in the line
-            comment_markers = self.comment_marker_regex.findall(getline(loc, original))
+            # the comment may not have been parsed yet (e.g. when checking code inside a lambda), so look for it
+            #  directly in the line (including after any brackets that loc is in, which is where comments in them are)
+            line_end = original.find("\n", loc)
+            comment_markers = self.comment_marker_regex.findall(original[original.rfind("\n", 0, loc) + 1:len(original) if line_end == -1 else line_end])
         return self.reformat(" ".join(comment_markers), ignore_errors=True)
 
     def has_noqa_comment(self, original, loc):
