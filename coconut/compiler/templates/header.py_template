@@ -3080,7 +3080,7 @@ def _coconut_pattern_first_step(FunctionMatchError, send, value):
         return send(value)
     finally:
         contexts.pop()
-        del _coconut_pattern_calls[-1]
+        _coconut_pattern_calls.pop()
 def _coconut_try_pattern(FunctionMatchError, pattern, args, kwargs):
     """Call one of an addpattern function's patterns, returning (0, None) if it doesn't match, (1, result) if it does (or if it
     isn't a pattern-matching function), and (2, result) if result is a coroutine, generator, or async generator that only matches
@@ -3099,7 +3099,7 @@ def _coconut_try_pattern(FunctionMatchError, pattern, args, kwargs):
         return 0, None
     finally:
         contexts.pop()
-        del _coconut_pattern_calls[-1]
+        _coconut_pattern_calls.pop()
     return (1 if matched or _coconut_lazy_pattern_calls.get(_coconut_type(result)) is None else 2), result
 class _coconut_lazy_signature{object}:
     """The __signature__ of a pattern-matching function, which only makes the inspect.Signature that it stands for once it's used,
@@ -3266,7 +3266,7 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
                     return result
             finally:
                 contexts.pop()
-                del _coconut_pattern_calls[-1]
+                _coconut_pattern_calls.pop()
         return patterns[last](*args, **kwargs)
     def _coconut_tail_caller(self, *args, **kwargs):{COMMENT.what_a_tail_call_of_this_function_calls_see_coconut_tail_call_of}
         return (_coconut_tail_call, self._coconut_tco_func, args, kwargs)
@@ -3296,7 +3296,7 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
                     return result
             finally:
                 contexts.pop()
-                del _coconut_pattern_calls[-1]
+                _coconut_pattern_calls.pop()
         return _coconut_tail_call(patterns[last], *args, **kwargs)
     def __repr__(self):
         return "addpattern(%r)(*%r)" % (self.patterns[0], self.patterns[1:])
