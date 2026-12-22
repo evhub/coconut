@@ -4733,6 +4733,11 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     for pattern_matching_add in ("def __add__(self, int() as n) = n", "match def __add__(self, int() as n) = n", "case def __add__:\n        case(self, int() as n) = n"):
         pattern_matching_add_out = parse("data P(x):\n    " + pattern_matching_add + "\n", "lenient")
         assert "def __add__(self, other): return _coconut.NotImplemented" not in pattern_matching_add_out, pattern_matching_add_out
+    # (a data type with base classes gets theirs, if they define any)
+    for data_with_base in ("data P(x) from Base", "match data P(int() as x) from Base", "union U from Base:\n    data P(x)", "union U:\n    data P(x) from Base"):
+        data_with_base_out = parse(data_with_base + "\n", "lenient")
+        assert "__add__ = _coconut.data_add\n" in data_with_base_out and "_coconut.NotImplemented" not in data_with_base_out, data_with_base_out
+        assert "class _coconut_data_fields_P(_coconut.data_ops, " in data_with_base_out, data_with_base_out
     # (type checkers see a data type whose body defines its own +, *, or reversed * as getting them from _coconut.data_ops
     #  before tuple, whose signatures they'd otherwise hold them to, but at runtime its base class is still its fields' tuple)
     data_with_mul = parse("data P(x):\n    def __mul__(self, other) = 1\n", "lenient")

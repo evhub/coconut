@@ -484,8 +484,8 @@ data Pet(name) from Named                    # data types inherit with from
 assert Pet("rex") `isinstance` Named
 class Addable:
     def __add__(self, other) = type(self)(self.n + other.n)
-data _Num(n)                                 # but a data type's own methods (==, hash, a disabled + and *, and tuple's)
-class Num(Addable, _Num): __slots__ = ()     # come before its from bases', so to inherit those, subclass it after a mixin
+data Num(n) from Addable                     # but ==, hash, repr, and tuple's methods other than + and * (<, len, in, ...)
+                                             #  come before its from bases', so to share those, use a union's with: block
 assert Num(1) + Num(2) == Num(3)
 
 def first(xs: int[]) -> int? = xs[0] if xs else None   # int[] = Sequence[int], int? = Optional[int]
