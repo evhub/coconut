@@ -2246,7 +2246,7 @@ where `<value>` is the item to match against and `<pattern>` is any [`match` pat
 
 Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant.
 
-`matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, and that the test can be used anywhere an expression can, except inside of an f-string. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
+`matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can, except inside of an f-string. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
 
 Type checkers can narrow the type of the value with `matches` (via [`TypeGuard`](https://docs.python.org/3/library/typing.html#typing.TypeGuard)) when every value the pattern matches is an instance of the same class, or of one of the classes in an `|` pattern, such as built-in types and [`data`](#data) types defined in the same file. For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and for `x: int | str`, `x` is an `int` inside of `if x matches int():`.
 
@@ -3436,7 +3436,7 @@ Coconut supports the creation of lazy lists, where the contents in the list will
 
 Lazy lists use [reiterable](#reiterable) under the hood to enable them to be iterated over multiple times. Lazy lists will even continue to be reiterable when combined with [lazy chaining](#iterator-chaining).
 
-Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |)`, which can use everything that other comprehensions can, including several `for` and `if` clauses, [pattern-matching `for` clauses](#match-comprehensions), and [unpacking](https://peps.python.org/pep-0798/) (`(| *xs for xs in xss |)`). `(| f(x) for x in xs |)` is similar to `reiterable(f(x) for x in xs)`, except that nothing in a lazy list comprehension is evaluated until its first item is needed, including `xs`, which a generator expression would evaluate immediately. Since they're only evaluated once they're needed, lazy lists can't use `await` or `async for`.
+Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |)`, which can use everything that other comprehensions can, including several `for` and `if` clauses, [pattern-matching `for` clauses](#match-comprehensions), and [unpacking](https://peps.python.org/pep-0798/) (`(| *xs for xs in xss |)`). `(| f(x) for x in xs |)` is similar to `reiterable(f(x) for x in xs)`, except that nothing in a lazy list comprehension is evaluated until its first item is needed, including `xs`, which a generator expression would evaluate immediately. Since they're only evaluated once they're needed, lazy lists (and [lazy chains](#iterator-chaining)) can't use `await`, `async for`, or `yield`.
 
 As with lambdas, the expressions in a lazy list look up the names in them when they're evaluated, rather than when the lazy list is created, and, in a class body, can't see variables defined in the class body.
 

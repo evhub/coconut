@@ -206,6 +206,7 @@ from coconut.compiler.matching import (
 from coconut.compiler.grammar import (
     Grammar,
     lazy_list_handle,
+    disallow_yield_and_await,
     get_infix_items,
     op_funcdef_handle,
     pipe_info,
@@ -11708,6 +11709,7 @@ if TYPE_CHECKING:
         matcher.include_type_checking_shadow = not only_show_shadow
 
         match_code = matcher.build()
+        disallow_yield_and_await(match_code, loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
         match_error = self.pattern_error(original, loc, item_var, check_var)
 
         # the names bound by the pattern become comprehension variables; also, other names
@@ -11827,6 +11829,8 @@ def {func_name}({item_var}):
 
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match(pattern, match_to_var)
+        match_code = matcher.build()
+        disallow_yield_and_await(match_code, loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
         # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
         #  the function globally (and look it up via globals() since type checkers don't understand that)
@@ -11854,7 +11858,7 @@ def {func_name}({match_to_var}):{type_comment}
             func_name=func_name,
             match_to_var=match_to_var,
             type_comment=type_comment,
-            match_code=matcher.build(),
+            match_code=match_code,
             check_var=check_var,
         )
         func_code = self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)

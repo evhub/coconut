@@ -3858,6 +3858,34 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     for async_comp in ["await g(x) for x in xs", "x async for x in xs", "x for x in await xs", "x for x in xs if await x"]:
         assert_raises(-> parse("async def f(xs):\n    return (| " + async_comp + " |)"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
     assert_raises(-> parse("def f(xs):\n    return (| x for x in (yield xs) |)"), CoconutSyntaxError, err_has="'yield' inside lazy list comprehension")
+    #  (nor can they or anything else that's compiled into a function of its own have a yield or await that belongs to the
+    #  function they're in, which would silently make a generator out of the wrong function)
+    for lazy_target in ("2.7", "sys"):
+        setup(line_numbers=False, target=lazy_target)
+        for outer_kwd_code, outer_kwd_where in (
+            ("(| ({kwd} x), 2 |)", "a lazy list or '::' chain"),
+            ("(| 1, [2, f(({kwd} x))] |)", "a lazy list or '::' chain"),
+            ("({kwd} x) :: [1]", "a lazy list or '::' chain"),
+            ("[1] :: ({kwd} x)", "a lazy list or '::' chain"),
+            ("(| (a => a), ({kwd} x) |)", "a lazy list or '::' chain"),
+            ("x matches ==({kwd} x)", "a 'matches' pattern"),
+            ("x not matches [a, ==({kwd} x), *b]", "a 'matches' pattern"),
+            ("[a for (a, ==({kwd} x)) in x]", "a comprehension's pattern"),
+        ):
+            for outer_kwd, outer_def in (("yield", "def"), ("await", "async def")):
+                outer_kwd_func = outer_def + " f(x):\n    return " + outer_kwd_code.format(kwd=outer_kwd) + "\n"
+                assert_raises(-> parse(outer_kwd_func, "block"), CoconutSyntaxError, err_has="'" + outer_kwd + "' can't be used in " + outer_kwd_where)
+        assert_raises(-> parse("def f(x):\n    x ::= (yield)", "block"), CoconutSyntaxError, err_has="'yield' can't be used in a lazy list or '::' chain")
+        assert_raises(-> parse("def f(x):\n    return (| (yield y) for y in x |)", "block"), CoconutSyntaxError, err_has="'yield' inside lazy list comprehension")
+        assert_raises(-> parse("async def f(x):\n    return (| (await y) for y in x |)", "block"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
+        # (but a lambda in them can have a yield)
+        for own_yield_code in ("(| (=> (yield 1)), 2 |)", "[1] :: g((a, b) => (yield a))", "(| (=> (yield y)) for y in g(=> (yield 1)) |)", "x matches g(=> (yield 1)) -> y"):
+            assert "(yield " in parse("def f(g, x):\n    return " + own_yield_code, "block")
+        assert parse("def f(x):\n    yield (| x |)\n    yield x :: x", "block").count("yield _coconut") == 2
+    #  (as can an asynchronous generator expression an await or async for)
+    assert_raises(-> parse("async def f(x):\n    return (| [y async for y in x], 1 |)", "block"), CoconutSyntaxError, err_has="'async for' can't be used in a lazy list or '::' chain")
+    assert parse("async def f(x):\n    return (| (y async for y in x), ((await y) for y in x) |)", "block")
+    setup(line_numbers=False, target="3.8")
     assert_raises(-> parse("ys = (| x for x in (y := xs) |)"), CoconutSyntaxError, err_has="PEP 572 disallows assignment expressions in comprehension iterable expressions")
     # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
     #  comprehension, which awaits and assigns names in the scope that it's in, except where Python 2 has to be supported)

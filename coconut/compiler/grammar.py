@@ -100,7 +100,7 @@ from coconut.compiler.util import (
     has_assignment_expr,
     has_none_aware_temp_var,
     async_or_await_regex,
-    yield_regex,
+    own_yield_or_await,
     find_comp_clauses,
     find_first_comp_iterable,
     free_names_in_expr,
@@ -595,6 +595,18 @@ def attrgetter_runtime_funcs(name, args):
 plain_name_regex = lazy_regex(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def disallow_yield_and_await(code, loc, where, reason):
+    """Raise an error if the given compiled code from where in the source, which gets compiled into a function of its own for
+    the given reason, has a yield or await in it, which would be part of that function rather than of the one that it's in."""
+    kwd = own_yield_or_await(code)
+    if kwd is not None:
+        raise CoconutDeferredSyntaxError(
+            "'{kwd}' can't be used in {where}, since {reason} (assign what it gives to a variable first)".format(kwd=kwd, where=where, reason=reason),
+            loc,
+            r"\b" + kwd.split()[0] + r"\b",
+        )
+
+
 def lazy_list_handle(loc, tokens):
     """Process lazy lists."""
     # (parse actions mustn't take extra arguments, since pure-Python pyparsing infers their arity)
@@ -611,6 +623,8 @@ def make_lazy_list(loc, tokens, eager_names=False):
     if len(tokens) == 0:
         return "_coconut_reiterable(())"
     else:
+        for tok in tokens:
+            disallow_yield_and_await(tok, loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
         lambda_exprs = ", ".join(
             (
                 "_coconut_eager_thunk(lambda: " + tok + ")"
@@ -639,13 +653,13 @@ def make_lazy_list(loc, tokens, eager_names=False):
 def lazy_comp_handle(loc, tokens):
     """Process lazy list comprehensions."""
     comp, = tokens
-    if async_or_await_regex.search(comp):
+    comp_kwd = own_yield_or_await(comp)
+    if async_or_await_regex.search(comp) or comp_kwd == "await":
         raise CoconutDeferredSyntaxError("lazy lists can't be asynchronous, since they're only evaluated once they're needed (use a list comprehension or an asynchronous generator instead)", loc)
+    if comp_kwd == "yield":
+        raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
     own_clauses, _ = find_comp_clauses(comp)
     start, end = find_first_comp_iterable(own_clauses, comp)
-    # (anywhere else, it's already an error in Python)
-    if yield_regex.search(comp, start, end):
-        raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
     # generator expressions evaluate their first iterable immediately, outside of the comprehension, so that has to be delayed
     #  with a lambda (which is also created outside of the comprehension, so that it can't see the comprehension's variables)
     first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")

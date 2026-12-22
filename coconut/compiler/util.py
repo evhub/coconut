@@ -3047,8 +3047,9 @@ def stores_scope(line, is_builtin):
 lambda_regex = lazy_compile_regex(r"\blambda\b")
 
 
-def in_lambda(line, index):
-    """Determine whether the given index in a line of compiled code is inside of a lambda."""
+def in_lambda(line, index, body_only=False):
+    """Determine whether the given index in a line of compiled code is inside of a lambda, or, if body_only, inside of what
+    a lambda does when it's called (rather than in the defaults of its parameters, which are evaluated outside of it)."""
     for lambda_match in lambda_regex.finditer(line, 0, index):
         depth = 0
         in_body = False
@@ -3067,7 +3068,8 @@ def in_lambda(line, index):
                 elif c == "," and in_body:
                     break
         else:
-            return True
+            if in_body or not body_only:
+                return True
     return False
 
 
@@ -3774,7 +3776,8 @@ def free_names_in_expr(code, only_when_called=False):
 
 comp_clause_regex = lazy_regex(r"\b(async\s+for|for|in|if)\b")
 async_or_await_regex = lazy_regex(r"\b(?:async|await)\b")
-yield_regex = lazy_regex(r"\byield\b")
+# (including what await is compiled to on Python 2 targets)
+yield_or_await_regex = lazy_regex(r"\b(?:yield(\s+_coconut\.asyncio_From)?|(await|async\s+for))\b")
 
 
 def find_comp_clauses(code):
@@ -3800,6 +3803,34 @@ def find_comp_clauses(code):
         else:
             nested_clauses.append(clause)
     return own_clauses, nested_clauses
+
+
+def own_yield_or_await(code):
+    """Get the first of any 'yield', 'await', or 'async for' in the given compiled code that needs the function that the code
+    is in to be a generator or asynchronous, rather than being in a lambda or asynchronous generator expression in it."""
+    for match in yield_or_await_regex.finditer(code):
+        if in_lambda(code, match.start(), body_only=True):
+            continue
+        py2_await, async_kwd = match.groups()
+        if not async_kwd:
+            return "await" if py2_await else "yield"
+        # find whether any of the brackets that it's in are those of a generator expression
+        depth = 0
+        in_gen_expr = False
+        for i in range(match.start() - 1, -1, -1):
+            if code[i] in close_chars:
+                depth += 1
+            elif code[i] in open_chars:
+                depth -= 1
+                if depth < 0:
+                    depth = 0
+                    close_ind = split_at_top_level(code, "", start=i + 1, stop_at=close_chars)[1]
+                    if code[i] == "(" and any(kwd == "for" for kwd, _, _ in find_comp_clauses(code[i + 1:close_ind])[0]):
+                        in_gen_expr = True
+                        break
+        if not in_gen_expr:
+            return "await" if async_kwd == "await" else "async for"
+    return None
 
 
 def find_first_comp_iterable(own_clauses, code):
