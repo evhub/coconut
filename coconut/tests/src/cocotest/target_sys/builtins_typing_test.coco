@@ -1216,7 +1216,6 @@ def syntax_typing_test() -> bool:
         assert_type(xs$[1:], Iterable[int])
         assert_type(comp, reiterable[str])
         assert_type(pair_comp, reiterable[Tuple[int, str]])
-        assert_type((| *xs for _ in range(2) |), reiterable[int])
         assert_type((| x.missing for x in xs |), reiterable[Any])  # type: ignore[attr-defined]
         assert_type(chained, flatten[int])
         assert_type(ms, multiset[int])

@@ -1541,6 +1541,18 @@ w: str = Gen[int]().get(1)  # ERR
 
 # (lines marked "# ERR" should get errors from both type checkers on every target, and lines marked "# MYPY" only
 #  from MyPy, which doesn't infer the variance of a data type's type parameters, and so treats them all as invariant)
+unpacking_comprehensions_snip = """
+from typing import Dict, Generator, Iterator, List, Set, assert_type
+def f(xs: List[int], it: Iterator[str], ds: List[Dict[str, int]]) -> None:
+    lazy_xs = (| x for x in xs |)
+    assert_type((| *lazy_xs for _ in range(2) |), reiterable[int])
+    assert_type((| *it for _ in range(2) |), reiterable[str])
+    assert_type([*lazy_xs for _ in range(2)], List[int])
+    assert_type({*it for _ in range(2)}, Set[str])
+    assert_type((*xs for _ in range(2)), Generator[int, None, None])
+    assert_type({**d for d in ds}, Dict[str, int])
+"""
+
 generic_data_snip = '''
 import typing
 data Pair[A, B](x: A, y: B)
@@ -3706,6 +3718,28 @@ class TestShell(unittest.TestCase):
                     assert retcode == 0 and "error:" not in output, (type_checking_args, output)
             finally:
                 shutil.rmtree(typing_dir)
+
+        def test_unpacking_comprehensions_type_check(self):
+            unpacking_dir = tempfile.mkdtemp()
+            try:
+                unpacking_coco = os.path.join(unpacking_dir, "unpacking_test.coco")
+                with open(unpacking_coco, "w") as unpacking_file:
+                    unpacking_file.write(unpacking_comprehensions_snip)
+                for type_checking_args in (
+                    ["--target", "3.14", "--mypy", "--cache-dir", os.path.join(unpacking_dir, ".mypy_cache")],
+                    # (Pyright doesn't support native unpacking in comprehensions, which is what they compile to from
+                    #  3.15, so this can't be a part of builtins_typing_test.coco, which it checks on the current target)
+                    ["--target", "3.15", "--mypy", "--cache-dir", os.path.join(unpacking_dir, ".mypy_cache")],
+                    ["--target", "3.14", "--pyright"],
+                ):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", unpacking_coco, "--force", "--no-cache"] + type_checking_args,
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    assert retcode == 0 and "error:" not in output, (type_checking_args, output)
+            finally:
+                shutil.rmtree(unpacking_dir)
 
         def test_pyright(self):
             pyright_dir = tempfile.mkdtemp()
