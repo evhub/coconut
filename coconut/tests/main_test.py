@@ -1175,6 +1175,243 @@ def defaults_missing(d: Defaults) -> None:
 """
 
 # (calls that pass or omit optional arguments are checked separately, against the cases that take what they pass)
+match_narrowing_defs_snip = """
+union Shape:
+    data Circle(r: int)
+    data Square(s: int)
+    data Tri(b: int, h: int)
+
+class Plain:
+    v: int = 1
+class Other:
+    w: str = "w"
+def make_plain(x: object) -> Plain = Plain()
+"""
+
+match_narrowing_snip = """
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Sequence, TypeVar
+from typing_extensions import Final, Protocol, TypedDict  # NOQA
+
+from .defs import Shape, Circle, Square, Tri, Plain, Other
+from . import defs
+from untyped_module import Untyped  # type: ignore
+
+# imported unions and classes, and their attributes
+def imported_union(shape: Shape) -> int:
+    match shape:
+        case Circle(_) if shape.r > 1:
+            return shape.r
+        case defs.Square(_):
+            return shape.s
+        case _:
+            return shape.h  # ERR
+def imported_union_left(shape: Shape) -> int:
+    match shape:
+        case Circle(_) | Square(_):
+            return 0
+        case _:
+            return shape.h
+def imported_class(obj: Plain | Other | None) -> int:
+    match obj:
+        case Plain(v=1):
+            return obj.v
+        case Plain():
+            return obj.v
+        case None:
+            return 0
+        case _:
+            return len(obj.w)
+def untyped_class(obj: Plain | Other) -> int:
+    match obj:
+        case Untyped():
+            return len(str(obj))
+        case Plain():
+            return obj.v
+    return len(obj.w)
+def fields_missing(obj: Plain | Other) -> int:
+    match obj:
+        case Plain(v=1):
+            return obj.v
+        case _:
+            return len(obj.w)  # ERR
+
+# code after a match, and in an else
+def after(obj: Plain | Other | None, other: Plain | Other) -> str:
+    match None in obj:
+        return ""
+    match Plain() in other:
+        print(other.v)
+    else:
+        print(other.w)
+    match obj:
+        case Plain():
+            obj = Other()
+        case Other():
+            print("other")
+    return obj.w
+def after_all_return(shape: Shape) -> int:
+    match shape:
+        case Circle(r):
+            return r
+        case Square(s):
+            return s
+        case Tri(_, _):
+            return shape.b
+def destructured(obj: Plain | Other | None) -> int:
+    Plain(v=_) = obj
+    return obj.v
+
+# nothing gets reported about any of these, or gets reported as unreachable
+def in_loop(shapes: List[Shape]) -> Iterator[int]:
+    while shapes:
+        shape = shapes.pop()
+        for _ in range(2):
+            match shape:
+                case Circle(0):
+                    break
+                case Circle(r):
+                    shape = Square(r)
+                    continue
+                case Square(_):
+                    yield shape.s
+                case Tri(_, _):
+                    yield shape.b
+                    del shape
+                    break
+def in_try(obj: Any) -> int:
+    try:
+        match obj:
+            case Plain():
+                return obj.v
+            case (a, b):
+                obj.append(a)
+            case {"a": 1, **rest}:
+                obj.update(rest)
+            case "a" | 1:
+                return obj.count("a")
+            case _:
+                obj.anything()
+    except AttributeError:
+        return obj.anything
+    return obj.anything if obj else 1
+CONST: Final = Circle(1)
+current: Shape = Circle(1)
+def of_globals() -> int:
+    global current
+    match CONST:
+        case Circle(1):
+            print(CONST.r)
+    match current:
+        case Circle(_):
+            current = Square(current.r)
+        case Square(_):
+            return current.s
+        case _:
+            pass
+    counted: int | str = 1
+    def get_b() -> int:
+        shape = current
+        match shape:
+            case Tri(_, _):
+                return (() -> shape.b)()
+            case _:
+                return 0
+    match counted:
+        case int():
+            counted += 1
+        case _:
+            counted = len(counted)
+    return counted + get_b()
+
+class Props:
+    @property
+    def shape(self) -> Shape = Tri(1, 2)
+    def get(self) -> int:
+        match self.shape:
+            case Tri(_, _):
+                return self.shape.h
+            case _:
+                return 0
+def of_func(func: Callable[[], int] | Plain) -> int:
+    match func:
+        case Plain():
+            return func.v
+        case _:
+            return func()
+T = TypeVar("T")
+def of_type_var(x: T, xs: List[T]) -> T:
+    match x:
+        case int():
+            print(x + 1)
+        case _:
+            xs.append(x)
+    match xs:
+        case [first, *_]:
+            return xs[0]
+        case list(_):
+            xs.append(x)
+    return x
+def of_containers(mapping: Mapping[str, int] | Sequence[int], nested: Dict[str, List[int]]) -> int:
+    match mapping:
+        case dict(_):
+            return mapping["a"]
+        case [_, *_]:
+            print(len(mapping))
+        case _:
+            print(len(mapping))
+    match nested["a"]:
+        case []:
+            nested["a"].append(1)
+        case _:
+            nested["a"] = []
+    return len(nested["a"])
+def nested(shape: Shape, other: Shape) -> int:
+    match shape:
+        case Circle(_):
+            match other:
+                case Circle(_):
+                    return shape.r + other.r
+                case Square(_):
+                    print(shape.r + other.s)
+                case _:
+                    print(shape.r + other.h)
+        case Square(_):
+            match shape:
+                case Square(0):
+                    print(shape.s)
+                case _:
+                    print(shape.s)
+        case Tri(_, _):
+            print(shape.b)
+    return shape.b if isinstance(shape, Tri) else 0
+"""
+
+# (type checkers don't understand what variable annotations compile to without a Python 3 target)
+match_narrowing_py3_snip = """
+class HasV(Protocol):
+    v: int
+def of_protocol(has_v: HasV | None) -> int:
+    match has_v:
+        case None:
+            return 0
+        case Plain():
+            print(has_v.v)
+        case _:
+            print(has_v.v)
+    return has_v.v
+class Keyed(TypedDict):
+    key: int
+def of_typed_dict(keyed: Keyed | int) -> int:
+    match keyed:
+        case {"key": 1}:
+            print(keyed)
+        case int():
+            return keyed + 1
+        case _:
+            return keyed["key"]
+    return 0
+"""
+
 case_def_exhaustiveness_snip = """
 union Shape:
     data Circle(r: float)
@@ -3935,6 +4172,37 @@ class TestShell(unittest.TestCase):
                     assert retcode == 0, (target, stdout + stderr)
             finally:
                 shutil.rmtree(exhaustiveness_dir)
+
+        def test_match_narrowing(self):
+            narrowing_dir = tempfile.mkdtemp()
+            try:
+                src_dir = os.path.join(narrowing_dir, "src")
+                os.mkdir(src_dir)
+                # lines marked "# ERR" should get an error, and nothing else should get any, including for returning from every
+                #  case but not after them, or for any code that type checkers have been told can't be reached
+                expected_errors = set(("narrowing_test", str(i + 1)) for i, line in enumerate(match_narrowing_snip.splitlines()) if "# ERR" in line)
+                for args in (["--target", "sys"], ["--target", "3.8"], [], ["--target", "sys", "--no-tco"]):
+                    for name, snip in (
+                        ("__init__", ""),
+                        ("defs", match_narrowing_defs_snip),
+                        ("narrowing_test", match_narrowing_snip + (match_narrowing_py3_snip if args else "")),
+                    ):
+                        with open(os.path.join(src_dir, name + ".coco"), "w") as snip_file:
+                            snip_file.write(snip)
+                    for type_checking_args in (
+                        # (MyPy's cache can report stale errors for files of the same name in other directories)
+                        ["--mypy", "--cache-dir", os.path.join(narrowing_dir, ".mypy_cache")],
+                        ["--pyright"],
+                    ):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", src_dir, os.path.join(narrowing_dir, "dest"), "--force", "--no-cache"] + args + type_checking_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(re.findall(r"(\w+)\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (args, type_checking_args[0], error_lines ^ expected_errors, output)
+            finally:
+                shutil.rmtree(narrowing_dir)
 
         def test_case_def_exhaustiveness(self):
             exhaustiveness_dir = tempfile.mkdtemp()

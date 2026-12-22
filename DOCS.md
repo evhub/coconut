@@ -2088,6 +2088,20 @@ To skip the check for a particular match, add a catch-all case such as `case _: 
 
 The same type-checker-only code also lets type checkers follow what a `match` block does. They can tell that the code after a `match` block is unreachable when every case of a match that handles everything returns (or raises), so a function like `def f(x: int | str) -> int:` that returns from each of `case int(n):` and `case str(s):` doesn't need a `return` after its `match`. And when compiling for Python 3.10 or later, the names that a pattern captures get the types that the pattern matches (e.g. `n` is an `int` in `case int(n):`, including in its guard), since Coconut also shows type checkers an equivalent Python `match` statement for each pattern (with any parts that Python patterns can't express, such as view patterns, left as wildcards). The same goes for the patterns in the arguments of [pattern-matching functions](#pattern-matching-functions). MyPy, which gives a name the type of the first assignment it sees of it, also needs [`--use-mypy-types`](#mypy-integration) (which `--mypy` implies) for this, with which Coconut first binds the names that a `match` block's cases capture with one Python `match` statement of all of their patterns, as in the equivalent Python, so for MyPy, a name that a match captures with a type incompatible with what it was bound to before (e.g. by an earlier match) is an error, just as it is in Python's `match` statement, unless MyPy is passed `--allow-redefinition` (and the names that double-star patterns capture, like `rest` in `{"k": v, **rest}`, are `Any`). Pyright can also tell what calls to pattern-matching functions return (e.g. that `def f((str(s), n)) = len(s)` returns an `int`) when compiling for Python 3.5 or later. The names that a class or data pattern captures are `Any` instead when what it matches against isn't a single class (such as a tuple of classes, which `isinstance` accepts but Python's class patterns don't), is a `data` type with a starred field defined in another file (whose positional patterns Python's class patterns match differently), or is a subclass of `tuple` other than a `data` type (such as a `NamedTuple`) that isn't a built-in type.
 
+Type checkers also narrow the value being matched, just as they do for Python's own `match` statements. In both the guard and the body of `case Circle(r):`, a `shape: Shape` is known to be a `Circle`, and since that case handles every `Circle`, `shape` is known not to be one in the cases after it, in the `else`, and in the code after the match (which also takes into account which cases can get there, and what they assign to `shape`):
+```coconut
+def describe(shape: Circle | Rect | None) -> str:
+    match shape:
+        case None:
+            return "nothing"
+        case Circle(_) if shape.r > 100:   # shape is a Circle
+            return "big circle"
+        case Rect(_, _):
+            shape = Circle(shape.w / 2)    # shape is a Rect
+    return f"circle of radius {shape.r}"   # shape is a Circle
+```
+The same goes for [`match` expressions](#match-expressions), for `match <pattern> in <value>:` and `match <pattern> not in <value>:`, and for destructuring assignments (`shape` is a `Circle` after `Circle(r) = shape`). It works for whatever type checkers can narrow: names, attributes (`match self.shape:`), and constant indexes (`match pair[0]:`), except for names that one of the match's patterns binds a new value to. Class, [`data`](#data), `is`, `None`, `True`, `False`, and dotted name (e.g. enum member) patterns narrow the value to exactly what they match, while a literal, sequence, or mapping pattern only tells type checkers that the value isn't `None` (though a literal that an earlier case handled is ruled out in the cases after it). In matches with more than about 20 cases that use the value without returning, the later cases may not narrow it. None of this evaluates the value again, or does anything at all at runtime.
+
 ##### Examples
 
 **Coconut:**

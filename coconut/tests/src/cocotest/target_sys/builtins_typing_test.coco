@@ -206,6 +206,167 @@ def later_case_total(xs: Tuple[int, ...]) -> int:
                 assert_type(other, Tuple[int, ...])
             return len(other)
 
+# type checkers narrow what a match matches as they would for Python's own match statements
+union Fig:
+    data Circ(r: int)
+    data Rect(w: int, h: int)
+    data Dot()
+
+class FigHolder:
+    def __init__(self, fig: Fig?) -> None:
+        self.fig = fig
+    def size(self) -> int:
+        match self.fig:
+            case Circ(_) if self.fig.r > 10:
+                return 10
+            case Circ(_):
+                return self.fig.r
+            case Dot() | None:
+                return 1
+            case Rect(_, _):
+                pass
+        if TYPE_CHECKING:
+            assert_type(self.fig, Rect)
+        return self.fig.w * self.fig.h
+
+def fig_name(fig: Fig) -> (str; () -> int):
+    match fig:
+        case Dot():
+            if TYPE_CHECKING:
+                assert_type(fig, Dot)
+            return ("dot", () -> 0)
+        case Circ(0) | Rect(0, _):
+            if TYPE_CHECKING:
+                assert_type(fig, Circ | Rect)
+            return ("empty", () -> 0)
+        case Circ(_):
+            return ("circ", () -> fig.r)
+        case _:
+            if TYPE_CHECKING:
+                assert_type(fig, Rect)
+            return ("rect", () -> fig.w)
+
+def fig_size(fig: Fig) -> int = match fig:
+    case Circ(_) if fig.r > 10 = 10
+    case Circ(_) = fig.r
+    case Dot() = 1
+    case _ = fig.w * fig.h
+
+def fig_width(fig: Fig, other: Fig?) -> int:
+    width = match fig:
+        case Circ(_) = 2 * fig.r
+        case Rect(_, _) = fig.w
+        case _ = 0
+    match Dot() in fig:
+        return width
+    else:
+        if TYPE_CHECKING:
+            assert_type(fig, Circ | Rect)
+    match Rect(_, _) not in fig:
+        return width + fig.r
+    if TYPE_CHECKING:
+        assert_type(fig, Rect)
+    Circ(_) = other
+    return width + fig.h + other.r
+
+def total_width(figs: List[Fig?]) -> int:
+    """What the cases that leave the match early match is excluded after it, and what the others assign is included."""
+    total = 0
+    for fig in figs:
+        match fig:
+            case None:
+                continue
+            case Circ(r):
+                fig = Rect(2 * r, 2 * r)
+            case Rect(_, _):
+                total += 100
+            case Dot():
+                if total > 1000:
+                    break
+                fig = Rect(1, 1)
+        if TYPE_CHECKING:
+            assert_type(fig, Rect)
+        total += fig.w
+    return total
+
+def first_width(pair: (Fig; int)) -> int:
+    match pair[0]:
+        case Circ(_):
+            return pair[0].r
+        case Rect(_, _):
+            assert pair[0].w > 0
+        case _:
+            return pair[1]
+    if TYPE_CHECKING:
+        assert_type(pair[0], Rect)
+    return pair[0].w
+
+if TYPE_CHECKING:
+    from enum import Enum
+    from typing import Literal
+
+    class Color(Enum):
+        RED = 1
+        BLUE = 2
+        GREEN = 3
+
+    def match_consts(color: Color?, letter: Literal["a", "b", "c"], flag: bool?) -> None:
+        match color:
+            case ==Color.RED:
+                assert_type(color, Literal[Color.RED])
+            case None:
+                assert_type(color, None)
+            case ==Color.GREEN:
+                pass
+            case _:
+                assert_type(color, Literal[Color.BLUE])
+        match letter:
+            case "a" | "b":
+                pass
+            case _:
+                assert_type(letter, Literal["c"])
+        match flag:
+            case True:
+                pass
+            case None:
+                pass
+            case _:
+                assert_type(flag, Literal[False])
+
+    # (what's true of an Any or an object that a pattern matched is only known where that says what class it is)
+    def match_unknown(anything: Any, obj: object, items: List[int] | int | None) -> None:
+        match anything:
+            case Circ(_):
+                assert_type(anything, Circ)
+            case 1 | "a":
+                assert_type(anything, Any)
+            case [_, _]:
+                assert_type(anything, Any)
+            case _:
+                assert_type(anything, Any)
+        match obj:
+            case Circ(_) | Dot():
+                assert_type(obj, Circ | Dot)
+            case int():
+                assert_type(obj, int)
+            case _:
+                assert_type(obj, object)
+        match items:
+            case [_, *_]:
+                assert_type(items, List[int] | int)
+            case int():
+                assert_type(items, int)
+            case _:
+                assert_type(items, List[int] | None)
+
+    # (nothing is known if a pattern binds a new value to the name of what it matches)
+    def match_rebound(value: int | str) -> int | str:
+        match value:
+            case int(value):
+                return value
+            case _:
+                return value
+
 # a starred capture in a sequence pattern is a list, which is what Coconut binds it to, even when what's matched is a tuple
 def star_rest(xs: Tuple[int, ...]) -> List[int]:
     match xs:
@@ -803,6 +964,25 @@ def union_typing_test() -> bool:
     return True
 
 
+def match_narrowing_test() -> bool:
+    """What type checkers know about what a match matches, which doesn't change what the match does."""
+    assert [FigHolder(fig).size() for fig in (Circ(2), Circ(12), Rect(2, 3), Dot(), None)] == [2, 10, 6, 1, 1]
+    assert [(name, get()) for name, get in (fig_name(fig) for fig in (Circ(2), Circ(0), Rect(2, 3), Rect(0, 3), Dot()))] == [
+        ("circ", 2), ("empty", 0), ("rect", 2), ("empty", 0), ("dot", 0),
+    ]
+    assert [fig_size(fig) for fig in (Circ(2), Circ(12), Rect(2, 3), Dot())] == [2, 10, 6, 1]
+    assert [fig_width(fig, Circ(5)) for fig in (Circ(2), Rect(2, 3), Dot())] == [6, 10, 0]
+    try:
+        fig_width(Rect(2, 3), None)
+    except MatchError:
+        pass
+    else:
+        assert False
+    assert total_width([Circ(2), None, Rect(3, 1), Dot()]) == 108
+    assert first_width((Circ(2), 0)) == 2 == first_width((Rect(2, 3), 0)) == first_width((Dot(), 2))
+    return True
+
+
 def expected_typing_test() -> bool:
     """Expected and safe_call."""
     good = Expected(1)
@@ -1349,6 +1529,7 @@ def builtins_typing_test() -> bool:
     assert parallel_builtins_typing_test() is True
     assert fmap_typing_test() is True
     assert union_typing_test() is True
+    assert match_narrowing_test() is True
     assert expected_typing_test() is True
     assert function_builtins_typing_test() is True
     assert syntax_typing_test() is True
