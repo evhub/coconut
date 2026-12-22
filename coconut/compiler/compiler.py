@@ -284,6 +284,11 @@ from coconut.compiler.util import (
     is_lambda_expr,
     split_display,
     split_tail_expr,
+    find_at_top_level,
+    f_str_lambda_regex,
+    make_old_f_str_expr,
+    is_old_f_str_text,
+    get_old_f_str_quotes,
     split_none_aware_lambda,
     stored_lambda_regex,
     is_bool_expr,
@@ -2079,12 +2084,23 @@ class Compiler(Grammar, CompilerSettings):
 
     def wrap_compiled_f_str(self, strchar, string_parts, exprs, origin):
         """Wrap the text of a format string that is compiled to one, given and keeping track of its expressions as compiled
-        by inner_parse_eval but before post-processing, where origin is the reference to it in the source."""
-        compiled_exprs = []
-        for expr in exprs:
-            compiled_expr = self.inner_post(expr)
-            # (a replacement field starting with {{ would be an escaped brace)
-            compiled_exprs.append(" " + compiled_expr if compiled_expr.startswith("{") else compiled_expr)
+        by inner_parse_eval but before post-processing, where origin is the reference to it in the source. Returns None if
+        the target is below 3.12, where not everything can go in a format string, and what's in it can't."""
+        compiled_exprs = [self.inner_post(expr) for expr in exprs]
+        if self.target_info < (3, 12):
+            compiled_exprs = [make_old_f_str_expr(expr, self.target_info) for expr in compiled_exprs]
+            if None in compiled_exprs or not is_old_f_str_text(string_parts):
+                return None
+            strchar = get_old_f_str_quotes(strchar, string_parts, compiled_exprs)
+            if strchar is None:
+                return None
+        else:
+            compiled_exprs = [
+                "(" + compiled_expr + ")" if "lambda" in compiled_expr and find_at_top_level(f_str_lambda_regex, expr) else compiled_expr
+                for expr, compiled_expr in zip(exprs, compiled_exprs)
+            ]
+        # (a replacement field starting with {{ would be an escaped brace)
+        compiled_exprs = [" " + expr if expr.startswith("{") else expr for expr in compiled_exprs]
         wrapped = self.wrap_str(interleaved_join(string_parts, compiled_exprs), strchar)
         index = wrapped[len(strwrapper):-len(unwrapper)]
         self.f_str_exprs[index] = exprs
@@ -13824,9 +13840,11 @@ __annotations__["{name}"] = {annotation}
         """Escape the given text such that it shows up as-is in the literal part of an f-string."""
         text = text.replace("{", "{{").replace("}", "}}")
         # (raw strings can't escape anything, but in them backslashes already show up as-is)
-        if not raw:
-            text = text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace(strchar[0], "\\" + strchar[0])
-        return text
+        return text if raw else self.unraw_text(text, strchar)
+
+    def unraw_text(self, text, strchar):
+        """Get the text of a raw string as that of one that isn't, or escape the given text such that it shows up as-is."""
+        return text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace(strchar[0], "\\" + strchar[0])
 
     def compile_xonsh_substitutions(self, original, loc, code):
         """Compile the Coconut code in the @(...) Python substitutions in raw xonsh code.
@@ -13898,7 +13916,7 @@ __annotations__["{name}"] = {annotation}
         internal_assert(string.startswith(strwrapper) and string.endswith(unwrapper), "invalid f string item", string)
         string = string[1:-1]
 
-        # an f-string that refers to a normal string has already been compiled (to the literal syntax, on 3.12+),
+        # an f-string that refers to a normal string has already been compiled (to the literal syntax, on 3.6+),
         #  as when tail call optimization parses the arguments of a compiled return statement again
         reftype, ref_data = self.get_ref(None, string)
         if reftype == "str":
@@ -13907,6 +13925,7 @@ __annotations__["{name}"] = {annotation}
         # get f string parts
         internal_assert(reftype == "f_str", "wanted f_str reference; got " + str(reftype) + " reference", ref_data)
         strchar, string_parts, exprs = ref_data
+        string_parts, exprs = list(string_parts), list(exprs)
 
         # warn if there are no exprs
         if not exprs:
@@ -13918,6 +13937,10 @@ __annotations__["{name}"] = {annotation}
             shown_expr = strip_comments_and_join_lines(expr, join_lines=False) if "#" in expr else expr
             eq_specifier = self.f_str_eq_specifier_regex.search(shown_expr)
             if eq_specifier is not None:
+                # (a raw string can't have the expression in it if that has the same quotes)
+                if raw and (strchar[0] in shown_expr or "\n" in shown_expr):
+                    raw = False
+                    string_parts = [self.unraw_text(part, strchar) for part in string_parts]
                 before = string_parts[i]
                 string_parts[i] = assert_remove_suffix(before, "{") + self.f_str_literal_text(shown_expr, strchar, raw) + "{"
                 exprs[i] = shown_expr[:eq_specifier.start()]
@@ -13955,22 +13978,19 @@ __annotations__["{name}"] = {annotation}
 
         else:
             # reconstitute string
-            #  (though f strings are supported on 3.6+, nested strings with the same strchars are only
-            #   supported on 3.12+, so we should only use the literal syntax there)
-            if self.target_info >= (3, 12):
-                return "f" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
+            if self.target_info >= (3, 6):
+                wrapped = self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
+                if wrapped is not None:
+                    return "f" + ("r" if raw else "") + wrapped
 
-            else:
-                names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
-                new_text = interleaved_join(string_parts, names)
-
-                # generate format call
-                wrapped = self.wrap_str(new_text, strchar)
-                self.string_origins[wrapped[1:-1]] = string
-                return ("r" if raw else "") + wrapped + ".format(" + ", ".join(
-                    name + "=(" + self.wrap_passthrough_expr(expr) + ")"
-                    for name, expr in zip(names, parsed_exprs)
-                ) + ")"
+            # generate format call
+            names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
+            wrapped = self.wrap_str(interleaved_join(string_parts, names), strchar)
+            self.string_origins[wrapped[1:-1]] = string
+            return ("r" if raw else "") + wrapped + ".format(" + ", ".join(
+                name + "=(" + self.wrap_passthrough_expr(expr) + ")"
+                for name, expr in zip(names, parsed_exprs)
+            ) + ")"
 
     def backport_t_string(self, original, loc, string_parts, exprs, compiled_exprs, strchar, raw):
         """Compile a t-string to a call of the tstr backport's Template.
@@ -14511,10 +14531,12 @@ async with {iter_item} as {temp_var}:
                     endpoint=strings_match.end() if strings_match else None,
                     noqa_able=True,
                 )
-            if any(s.endswith(")") for s in tokens):  # has .format() calls
+            has_f_str = any(s.startswith("f") for s in tokens)
+            # (before Python 3.9, what's in any of several f-strings is on the line that the first one is on)
+            if any(s.endswith(")") for s in tokens) or has_f_str and self.target_info < (3, 9):  # has .format() calls
                 # parens are necessary for string_atom_handle
                 return "(" + " + ".join(tokens) + ")"
-            elif any(s.startswith(("f", "rf")) for s in tokens):  # has f-strings
+            elif has_f_str:
                 return " ".join(tokens)
             else:
                 return self.eval_now(" ".join(tokens))

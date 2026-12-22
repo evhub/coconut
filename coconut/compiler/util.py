@@ -2924,6 +2924,75 @@ def find_at_top_level(regex, inputstr):
     return None if depth else matches
 
 
+# (only for code without any backslashes in it)
+simple_str_regex = lazy_compile_regex(r"""'''.*?'''|\"\"\".*?\"\"\"|'[^']*'|"[^"]*\"""", re.S)
+# what would end an expression in an f-string, or needs to be in parentheses in one, before Python 3.12
+f_str_expr_token_regex = lazy_compile_regex(r"[()\[\]{}]|[!:=]|\b(?:lambda|yield)\b", options=re.U)
+# what has to be in parentheses in an f-string on any target
+f_str_lambda_regex = lazy_compile_regex(r"[()\[\]{}]|\blambda\b", options=re.U)
+
+
+def make_old_f_str_expr(expr, target_info):
+    """Get what the given (compiled) expression has to be in an f-string on a target below 3.12, in quotes that it doesn't have
+    in it, or None if it can't be in one."""
+    if "\\" in expr:
+        return None
+    code = simple_str_regex.sub("''", expr)
+    if "#" in code or target_info < (3, 7) and async_or_await_regex.search(code):
+        return None
+    top_level_tokens = find_at_top_level(f_str_expr_token_regex, code)
+    if top_level_tokens is None:
+        return None
+    return "(" + expr + ")" if top_level_tokens else expr
+
+
+# what comes after an expression in an f-string: the end of its field, or the start of its format spec
+f_str_field_end_regex = lazy_compile_regex(r"(?:![rsa])?([}:])")
+
+
+def is_old_f_str_text(string_parts):
+    """Whether the given text before, between, and after the expressions of an f-string is valid on a target below 3.12."""
+    # how many fields the format spec that we're in is nested in
+    depth = 0
+    for i, part in enumerate(string_parts):
+        if i > 0:
+            field_end = f_str_field_end_regex.match(part)
+            if field_end is None:
+                return False
+            if field_end.group(1) == ":":
+                depth += 1
+            part = part[field_end.end():]
+        while depth:
+            brace = re.search(r"[{}]", part)
+            if brace is None:
+                return False
+            if brace.group() == "{":
+                # (a format spec can't have escaped braces, and one in a format spec can't have any more expressions)
+                if brace.end() != len(part) or depth > 1:
+                    return False
+                break
+            depth -= 1
+            part = part[brace.end():]
+    return depth == 0
+
+
+def get_old_f_str_quotes(strchar, string_parts, exprs):
+    """Get the quotes for an f-string with the given text and expressions on a target below 3.12, where they can't be in the
+    expressions too, which are the given ones if possible, or None if there aren't any that work."""
+    # (what's escaped can be anything)
+    texts = [re.sub(r"\\.", "", part, flags=re.S) for part in string_parts]
+    ends_with = texts[-1][-1:]
+    texts += exprs
+    other_char = "'" if strchar[0] == '"' else '"'
+    for quotes in (strchar, other_char * len(strchar), strchar[0] * 3, other_char * 3):
+        if (
+            ends_with != quotes[0]
+            and not any(quotes in text or len(quotes) == 1 and "\n" in text for text in texts)
+        ):
+            return quotes
+    return None
+
+
 def split_tail_expr(inputstr):
     """If the given (compiled) expression evaluates to the value of one of the expressions that it's made of, get
     ("if", [value if true, condition, value if false]) for a conditional expression or ("or" or "and", its operands) for an
