@@ -5828,6 +5828,37 @@ def f[T](x):
         assert expr_stmt_warnings("def f(ls):\n    ls\n", "xonsh") == []
     setup(line_numbers=False, target="sys")
 
+    # statements that only await the left operand of a backtick call or custom operator
+    def await_infix_warnings(code, mode="package") =
+        with collect_warnings() as collected:
+            parse("operator <+>\n" + code, mode)
+        [warn.bare_message for warn in collected if "only awaits the left operand" in warn.bare_message]
+    in_await_infix_func = "async def g(a, b, c, f):\n    {}\n    return a\n".format
+    setup(line_numbers=False, target="3.8")
+    assert await_infix_warnings(in_await_infix_func("await a `f` b")) == [
+        "this only awaits the left operand, then throws away what the call or custom operator returns, since await binds more tightly (to await"
+        + " what it returns, put parentheses around it, as in 'await (a `f` b)', or otherwise around the await, as in '(await a) `f` b') (add"
+        + " '# NOQA' to suppress)",
+    ]
+    setup(line_numbers=False, target="3.8", strict=True)
+    assert_raises(-> parse(in_await_infix_func("await a `f` b")), CoconutStyleError, err_has="only awaits the left operand")
+    assert parse(in_await_infix_func("await a `f` b  # NOQA"))
+    for await_infix_target in ("3.8", "sys", "3.15"):
+        setup(line_numbers=False, target=await_infix_target)
+        for await_infix in (
+            "await a <+> b", "await a `f`", "await a.b(c, [1]) `f.g` b", "await(a)[1, 2] `f` b  # c", "await a <+> b <+> c", "await a `f` b `g`; a = b", "await a `f` -b.c + 1",
+            "await a `f$(1)` None", 'await a["b"] `f` "c"', "await a `f` [\n        b,  # c\n        c]", "try: await a `f` b\n    finally: f()",
+        ):
+            assert len(await_infix_warnings(in_await_infix_func(await_infix))) == 1, await_infix
+        for right_await in (
+            "await (a `f` b)", "(await a) `f` b", "await a", "await f(a, b)", "await a |> f", "await a |> f `g` b", "await a `f` b |> g", "await a `f` b ..> g", "await a `f` b ?? c",
+            "await a `f` b == c", "await a `f` b matches 1", "await a if b `f` c else b", "await a and b `f` c", "await a + b `f` c", "x = await a `f` b", "return await a `f` b",
+            "f() where:\n        a = 1",
+        ):
+            assert await_infix_warnings(in_await_infix_func(right_await)) == [], right_await
+        assert await_infix_warnings("async def g(a, b, f) = await a `f` b\nasync def h(a, b, f) =\n    print(a)\n    await a `f` b\n") == []
+    setup(line_numbers=False, target="sys")
+
     # lambdas stored by a comprehension that use the variables that it binds, which have all changed once they're called
     def stored_lambda_warnings(code) =
         with collect_warnings() as collected:

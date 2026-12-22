@@ -7405,11 +7405,41 @@ if TYPE_CHECKING:
             msg += hint.format(op=continued.group("op")[0])
         return self.strict_err_or_warn(msg, original, loc, noqa_able=True, endpoint=loc + len(source), raise_err_func=self.deferred_error)
 
+    # (in source with the contents of its brackets blanked out) an unparenthesized await that's the left operand of a backtick
+    #  call, or of a custom operator, which has been turned into one by now, where nothing after that can bind less tightly than
+    #  it, such as a pipe, which would use what it returns
+    await_infix_regex = lazy_compile_regex(
+        r"await\b\s*(?:[\w.$]|{str_ref}|\( *\)|\[ *\]|\{{ *\}})+\s*`[^`]*`(?:[\w\s`$()\[\]{{}}+*/%@&^~-]|\.(?!\.)|{str_ref})*\Z".format(str_ref=strwrapper + r"\d+" + unwrapper),
+        re.U,
+    )
+
+    def check_await_infix(self, original, loc):
+        """Check for a statement at loc that's just a backtick call or custom operator whose left operand is an unparenthesized
+        await, which is all that the await applies to.
+        Returns an error to return if there is one, otherwise None."""
+        # (the interpreter, etc. use the value of a statement outside of any function)
+        if not original.startswith("await", loc) or not (self.parsing_context["func"] or self.compiling_whole_file):
+            return None
+        line = self.comment_ref_regex.sub("", original[loc:line_bounds(original, loc)[1]])
+        source = top_level_text(split_top_level(line, ";")[0])
+        if not self.await_infix_regex.match(source) or any(word in all_keywords and word not in const_vars for word in source.split()[1:]):
+            return None
+        return self.strict_err_or_warn(
+            "this only awaits the left operand, then throws away what the call or custom operator returns, since await binds more tightly"
+            " (to await what it returns, put parentheses around it, as in 'await (a `f` b)', or otherwise around the await, as in '(await a) `f` b')",
+            original,
+            loc,
+            noqa_able=True,
+            raise_err_func=self.deferred_error,
+        )
+
     def basic_stmt_handle(self, original, loc, tokens):
-        """Process basic statements, checking for ones that are just an expression that does nothing, and for in-place mutating
-        method calls in --pure mode."""
+        """Process basic statements, checking for ones that are just an expression that does nothing, for those that don't await
+        what was likely meant to be awaited, and for in-place mutating method calls in --pure mode."""
         stmt, = tokens
         err = self.check_expr_stmt(original, loc, stmt)
+        if err is None:
+            err = self.check_await_infix(original, loc)
         if err is not None:
             return err
         if self.pure:
