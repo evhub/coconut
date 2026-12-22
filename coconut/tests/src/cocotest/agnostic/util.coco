@@ -3316,6 +3316,14 @@ def pair_kind(x) -> tuple:
             return ("int", n)
     return ("other", x)
 
+# data types and unions that are looked at in the ways that other libraries look at namedtuples and classes
+data SeenPoint(x: int, y: int = 0, label=None)
+data SeenUntyped(a, b=1)
+
+union SeenShape:
+    data SeenCircle(r: float = 1.0)
+    data SeenSquare(side: float)
+
 # matches and case defs whose cases check some of the same things about what they match (its class, whether it's a
 #  sequence or a mapping and how long it is, or how many arguments a function got), which they only check once, except
 #  across what could change it in between (a guard, a view pattern's function, or an iterator pattern, which consumes an

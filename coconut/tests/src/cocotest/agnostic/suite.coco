@@ -2011,9 +2011,18 @@ def suite_test_part_4() -> bool:
     else:
         assert False
 
+    assert data_protocols_test() is True
+
     # must come at end
     assert fibs_calls[0] == 1
     assert lols[0] == 5
+    return True
+
+def data_protocols_test() -> bool:
+    """Test the attributes and methods that other libraries use to find out about data types and unions, or to work with them."""
+    # a namedtuple's defaults
+    assert SeenPoint._field_defaults == {"y": 0, "label": None}
+    assert SeenUntyped._field_defaults == {"b": 1} and SeenCircle._field_defaults == {"r": 1.0}
     return True
 
 def tco_test() -> bool:

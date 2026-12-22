@@ -8939,16 +8939,19 @@ def __new__({new_cls}, {all_args}){new_sig_end}
             )
 
         if arg_defaults:
-            # (only pattern-matching uses this, and type checkers can't see that __new__.__defaults__ exists)
+            # (only pattern-matching uses the first of these, and the second is the namedtuple attribute that other libraries
+            #  get the defaults from; type checkers can't see that __new__.__defaults__ exists)
             extra_stmts += handle_indentation(
                 '''
 if not TYPE_CHECKING:
     {data_defaults_var} = {arg_defaults}
+    _field_defaults = {field_defaults}
                 ''',
                 add_newline=True,
             ).format(
                 data_defaults_var=data_defaults_var,
                 arg_defaults=dict_to_str(arg_defaults),
+                field_defaults="{" + ", ".join('"' + base_args[i] + '": ' + default for i, default in ordered(arg_defaults.items())) + "}",
             )
             # (once the field defaults have been taken from our __new__, it has to make way for
             #  one that the with: block of a union defines, which it would otherwise hide)
