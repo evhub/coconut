@@ -1673,9 +1673,9 @@ class Compiler(Grammar, CompilerSettings):
                 high = mid
         return ln + low
 
-    def reformat_post_deferred_code_proc(self, snip):
+    def reformat_post_deferred_code_proc(self, snip, **kwargs):
         """Do post-processing that comes after deferred_code_proc."""
-        return self.apply_procs(self.reformatprocs[1:], snip, reformatting=True, log=False)
+        return self.apply_procs(self.reformatprocs[1:], snip, reformatting=True, log=False, **kwargs)
 
     def unmangle_custom_ops(self, code):
         """Replace the names of declared custom operators in code (to show it) with the operators themselves, as in
@@ -1706,8 +1706,14 @@ class Compiler(Grammar, CompilerSettings):
             ref = self.get_ref("passthrough", index)
         except CoconutInternalException:
             return marker.group()
+        return self.show_passthrough(ref, is_line=wrap_char == "\\\\")
+
+    def show_passthrough(self, ref, is_line):
+        """Show the code passthrough with the given reference data as it was written."""
         text = ref[0] if isinstance(ref, tuple) else ref
-        return wrap_char + (" " + text if wrap_char == "\\\\" else "(" + text + ")")
+        if is_line:
+            return "\\\\" + (ref[2] if isinstance(ref, tuple) else "") + text
+        return "\\(" + text + ")"
 
     def compiled_as_written(self, code):
         """Get the given piece of compiled code to show it in a message, or '...' if it isn't what was written."""
@@ -1718,7 +1724,7 @@ class Compiler(Grammar, CompilerSettings):
         """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
         than compiled."""
         if for_display:
-            return self.unmangle_custom_ops(self.reformat(snip, ignore_errors, **kwargs))
+            return self.unmangle_custom_ops(self.reformat(snip, ignore_errors, show_passthroughs=True, **kwargs))
         with noop_ctx() if ignore_errors else self.complain_on_err():
             try:
                 return self.apply_procs(
@@ -1735,7 +1741,7 @@ class Compiler(Grammar, CompilerSettings):
                 # (source code being shown, as in an error message, can have what look like the markers for deferred
                 #  code in it, as in a line that starts with 'def:', so show it without processing those)
                 logger.log_exc()
-                return self.reformat_post_deferred_code_proc(snip)
+                return self.reformat_post_deferred_code_proc(snip, **kwargs)
         return snip
 
     # the start of a reference to a string, comment, or passthrough that's cut off right before its end
@@ -2142,9 +2148,11 @@ class Compiler(Grammar, CompilerSettings):
 
         If given, source_indent is the indentation of the line the passthrough
         started on, which its later lines are reindented relative to."""
-        if not multiline:
-            text = text.lstrip()
-        if source_indent is not None and "\n" in text:
+        if not multiline and text[:1].isspace():
+            stripped_text = text.lstrip()
+            # (the whitespace is only there to show the passthrough as it was written; see base_passthrough_repl)
+            text = (stripped_text, None, text[:-len(stripped_text)] if stripped_text else text)
+        elif source_indent is not None and "\n" in text:
             text = (text, source_indent)
         if early:
             # early passthroughs can be nested, so un-nest them
@@ -4466,23 +4474,30 @@ class Compiler(Grammar, CompilerSettings):
             out.append(part + " ".join(comments_on[i]) + self.ln_comment(src_lns[line_ind]))
         return out
 
-    def base_passthrough_repl(self, inputstring, wrap_char, ignore_errors=False, **kwargs):
-        """Add back passthroughs."""
+    def base_passthrough_repl(self, inputstring, wrap_char, ignore_errors=False, show_passthroughs=False, **kwargs):
+        """Add back passthroughs, as they were written if show_passthroughs."""
         # this gets called a lot but passthroughs are rare, so short-circuit if we know there are none
         if wrap_char not in inputstring:
             return inputstring
 
         out = []
         index = None
+        is_line = False  # whether it's a passthrough of the rest of the line (which starts with two wrap_chars in the source)
         for c in append_it(inputstring, None):
             try:
 
                 if index is not None:
                     if c is not None and c in nums:
                         index += c
+                    elif c == wrap_char and not index:
+                        is_line = True
                     elif c == unwrapper and index:
                         ref = self.get_ref("passthrough", index)
-                        if isinstance(ref, tuple):
+                        if show_passthroughs and wrap_char == "\\":
+                            ref = self.show_passthrough(ref, is_line)
+                        elif isinstance(ref, tuple) and ref[1] is None:
+                            ref, _, _ = ref
+                        elif isinstance(ref, tuple):
                             # reindent the passthrough's later lines to match the
                             #  indentation of the compiled line it's now on
                             text, source_indent = ref
@@ -4497,7 +4512,7 @@ class Compiler(Grammar, CompilerSettings):
                             )
                         out.append(ref)
                         index = None
-                    elif c != wrap_char or index:
+                    else:
                         out += [wrap_char, index]
                         if c is not None:
                             out.append(c)
@@ -4505,6 +4520,7 @@ class Compiler(Grammar, CompilerSettings):
                 elif c is not None:
                     if c == wrap_char:
                         index = ""
+                        is_line = False
                     else:
                         out.append(c)
 
