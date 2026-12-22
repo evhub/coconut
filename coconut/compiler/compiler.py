@@ -2528,7 +2528,9 @@ class Compiler(Grammar, CompilerSettings):
         """Acquire the lock and reset the parser."""
         filename = None if codepath is None else os.path.basename(codepath)
         with self.lock:
-            Compiler.current_compiler = self
+            # (changing an attribute of a class makes CPython start over caching its attribute lookups)
+            if Compiler.current_compiler is not self:
+                Compiler.current_compiler = self
             self.reset(keep_state, filename)
             # parsing with cPyparsing creates very little cyclic garbage but a huge number of
             #  objects, so the cyclic garbage collector is pure overhead there (but parsing with

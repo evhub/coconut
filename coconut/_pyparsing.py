@@ -29,6 +29,7 @@ from functools import wraps
 from pprint import pprint
 
 from coconut.constants import (
+    CPYTHON,
     PURE_PYTHON,
     use_fast_pyparsing_reprs,
     use_packrat_parser,
@@ -217,8 +218,21 @@ else:
         return self
     ParseExpression.append = append
 
-if SUPPORTS_PACKRAT_CONTEXT:
-    ParserElement.packrat_context = frozenset()
+if SUPPORTS_PACKRAT_CONTEXT and CPYTHON and not PY2:
+    # changing an attribute of ParserElement makes CPython start over caching attribute lookups on every grammar element,
+    #  and once that's happened 1000 times, CPython 3.13+ stops caching them for good, slowing down all the parsing in that
+    #  process, so what changes while parsing is kept in something that stays the same attribute of ParserElement instead:
+    #  looking up a staticmethod on a class gives whatever it was last initialized with
+    packrat_context_holder = staticmethod(frozenset())
+    ParserElement.packrat_context = packrat_context_holder
+    set_packrat_context = packrat_context_holder.__init__
+elif SUPPORTS_PACKRAT_CONTEXT:
+    def set_packrat_context(packrat_context):
+        """Set ParserElement.packrat_context."""
+        ParserElement.packrat_context = packrat_context
+    set_packrat_context(frozenset())
+else:
+    set_packrat_context = None
 
 if hasattr(ParserElement, "enableIncremental"):
     SUPPORTS_INCREMENTAL = sys.version_info >= (3, 8)  # avoids stack overflows on py<=37

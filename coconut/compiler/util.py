@@ -51,6 +51,7 @@ from coconut._pyparsing import (
     SUPPORTS_INCREMENTAL,
     SUPPORTS_ADAPTIVE,
     SUPPORTS_PACKRAT_CONTEXT,
+    set_packrat_context,
     INCREMENTAL_CACHES_REUSED_FAILURES,
     ZeroOrMore,
     OneOrMore,
@@ -840,6 +841,25 @@ def force_reset_packrat_cache():
         ParserElement.enablePackrat(packrat_cache_size)
 
 
+def swap_packrat_cache(new_cache=None):
+    """Replace the packrat cache with new_cache (or, if not given, forcibly reset it), returning the old one.
+
+    Without incremental parsing, on cPyparsing, this replaces what's in ParserElement.packrat_cache rather than
+    ParserElement.packrat_cache itself, since it's done for every inner parse, and changing an attribute of ParserElement
+    makes all the parsing after it slower (see set_packrat_context)."""
+    if CPYPARSING and not ParserElement._incrementalEnabled:
+        packrat_cache = ParserElement.packrat_cache
+        old_cache = packrat_cache.cache
+        packrat_cache.cache = old_cache.__class__() if new_cache is None else new_cache
+    else:
+        old_cache = ParserElement.packrat_cache
+        if new_cache is None:
+            force_reset_packrat_cache()
+        else:
+            ParserElement.packrat_cache = new_cache
+    return old_cache
+
+
 @contextmanager
 def isolated_packrat_cache():
     """Give the parses in this context their own packrat cache, so that they leave the current one as it was.
@@ -850,16 +870,17 @@ def isolated_packrat_cache():
     if not ParserElement._packratEnabled:
         yield
         return
-    old_cache = ParserElement.packrat_cache
     old_cache_stats = ParserElement.packrat_cache_stats[:]
     # (resetting the cache replaces these, rather than clearing them, so nothing from the parses in this context gets
     #  into the ones put back)
-    old_incremental_state = [(attr, getattr(ParserElement, attr)) for attr in incremental_state_attrs if hasattr(ParserElement, attr)]
-    force_reset_packrat_cache()
+    old_incremental_state = [
+        (attr, getattr(ParserElement, attr)) for attr in incremental_state_attrs if hasattr(ParserElement, attr)
+    ] if ParserElement._incrementalEnabled else []
+    old_cache = swap_packrat_cache()
     try:
         yield
     finally:
-        ParserElement.packrat_cache = old_cache
+        swap_packrat_cache(old_cache)
         ParserElement.packrat_cache_stats[:] = old_cache_stats
         for attr, value in old_incremental_state:
             setattr(ParserElement, attr, value)
@@ -896,16 +917,13 @@ def parsing_context(inner_parse=None):
         current_cache_matters
         and will_clear_cache
     ):
-        # store old packrat cache
-        old_cache = ParserElement.packrat_cache
+        # give inner parser a new packrat cache, storing the old one
         old_cache_stats = ParserElement.packrat_cache_stats[:]
-
-        # give inner parser a new packrat cache
-        force_reset_packrat_cache()
+        old_cache = swap_packrat_cache()
         try:
             yield
         finally:
-            ParserElement.packrat_cache = old_cache
+            swap_packrat_cache(old_cache)
             if logger.verbose:
                 ParserElement.packrat_cache_stats[0] += old_cache_stats[0]
                 ParserElement.packrat_cache_stats[1] += old_cache_stats[1]
@@ -2061,13 +2079,13 @@ class Wrap(ParseElementEnhance):
                 identifier = (self.identifier, Wrap.nesting_depths[nesting_group], loc)
         old_packrat_context = ParserElement.packrat_context
         new_packrat_context = old_packrat_context | frozenset((identifier,))
-        ParserElement.packrat_context = new_packrat_context
+        set_packrat_context(new_packrat_context)
         try:
             return self.parse_wrapped_item(original, loc, args, kwargs)
         finally:
             if ParserElement.packrat_context != new_packrat_context:
                 internal_assert(False, "invalid popped Wrap identifier", self.identifier)
-            ParserElement.packrat_context = old_packrat_context
+            set_packrat_context(old_packrat_context)
             if nesting_group is not None:
                 Wrap.nesting_depths[nesting_group] -= 1
 
