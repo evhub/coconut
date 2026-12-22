@@ -3368,6 +3368,58 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         parse_with_state("from foo import *  # NOQA", "block")
         assert "_coconut_tail_call" in parse_with_state("def f(xs) = max(xs)", "block")
         assert "_coconut_tail_call" not in parse("def f(xs) = len(xs)", "block")
+        # (tail calls to classes that the code defines aren't optimized either, wherever they're defined)
+        for class_code, class_call in (
+            ("class A", "A(x)"),
+            ("class A(B, C[int]):\n    def __init__(self, x):\n        self.x = x", "x |> A"),
+            ("data A(x)", "(A(x, *x, y=1, **x))"),
+            ("data A(x) from B", "A(x) if x else A(1)"),
+            ("union U:\n    data A(x)\n    data B", "A(x)"),
+            ("union U:\n    class A\n    data B", "A(x)"),
+            ("if g:\n    class A", "A(x)"),
+            ("class A\nxs = [A for A in g()]", "A(x)"),
+            ("class A\nfrom typing import *  # NOQA", "A(x)"),
+            ("from foo import *  # NOQA\nclass A", "A(x)"),
+        ):
+            for class_calling_code in (class_code + "\ndef f(x) = " + class_call + "\n", "def f(x) = " + class_call + "\n" + class_code + "\n"):
+                assert "_coconut_t" not in parse(class_calling_code, "block"), class_calling_code
+        # (unless the name might be something else, or it's not just a call of the class)
+        for class_code in (
+            "@g\nclass A",
+            "@g\ndata A(x)",
+            "class A(metaclass=g)",
+            "class A(B, **g)",
+            "class A\nA = g",
+            "class A\nclass A",
+            "class A\ndef h():\n    global A\n    A = g",
+            "class A\nif (A := g): pass",
+            "class A\nfrom foo import A",
+            "class A\nfrom foo import *  # NOQA",
+            "class A\nglobals()['A'] = g()",
+            "class A\n\\\\A = g()",
+            "def h():\n    class A\n    return [A]",
+            "class B:\n    class A",
+            "from . import A\nclass B:\n    class A",
+        ):
+            assert "_coconut_tail_call_of(A)(x)" in parse("def f(x) = A(x)\n" + class_code + "\n", "block"), class_code
+        for class_calling_code in (
+            "def f(A, x) = A(x)",
+            "def f(x) = A(x)(x)",
+            "def f(x) = (A)(x)(x)",
+            "def f(x) = A.g(x)",
+            "def f(x) = A[x](x)",
+        ):
+            assert "_coconut_tail_call" in parse("class A\n" + class_calling_code, "block"), class_calling_code
+        parse("class A", "block")
+        assert "_coconut_tail_call" in parse_with_state("class B\ndef f(x) = A(x)\ndef g(x) = B(x)", "block")
+        # (so tail calls of a function that something defined as a class turns out to be can go as deep as those of any other)
+        for class_code in (
+            "class A\ndef redefine():\n    global A\n    A = f\nredefine()",
+            "def as_function(cls) = cls.down\n@as_function\nclass A:\n    @staticmethod\n    def down(n) = f(n)",
+        ):
+            class_vars: dict = {}
+            exec(parse("def f(n) = 'done' if n == 0 else A(n - 1)\n" + class_code + "\n", "exec"), class_vars)
+            assert class_vars["f"](10000) == "done", class_code
     # tail recursion elimination rebinds a function's arguments directly when a tail call just passes all of them by position,
     #  and otherwise (keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError)
     #  binds them the way the function does

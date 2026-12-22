@@ -9,7 +9,8 @@
 Authors: Evan Hubinger, Claude
 License: Apache 2.0
 Description: Test that Coconut's header doesn't look up names that user code could rebind,
-    that the names it imports are in its type stubs, and that it (and compiled code) is deterministic.
+    that the names it imports are in its type stubs, that it (and compiled code) is deterministic,
+    and that it still runs what older versions of Coconut compiled.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -133,6 +134,26 @@ result = value where:
     value = 1 <+> 2
 """
 
+# tail calls the way that older versions of Coconut compiled them
+old_tail_calls_sample = """
+@_coconut_tco
+def down(n):
+    return "done" if n == 0 else _coconut_tail_call(up_and_down, n - 1)
+@_coconut_tco
+def up_and_down(n):
+    return _coconut_tail_call(down, n=n)
+class Downer:
+    @_coconut_tco
+    def down(self, n):
+        return self if n == 0 else _coconut_tail_call(self.up_and_down, n - 1)
+    @_coconut_tco
+    def up_and_down(self, n):
+        return _coconut_tail_call(self.down, n=n)
+@_coconut_tco
+def to_built_in(x):
+    return _coconut_tail_call(int, x)
+"""
+
 # prints a hash of the headers for every target and of determinism_sample compiled for a few targets
 determinism_script = """
 import hashlib
@@ -211,6 +232,16 @@ class TestHeader(unittest.TestCase):
                 assert not not_declared, (
                     "the 'sys' header for target {target!r} (no_tco={no_tco}) imports these names that __coconut__/__init__.pyi doesn't declare: {names}"
                 ).format(target=target, no_tco=no_tco, names=not_declared)
+
+    def test_old_tail_calls(self):
+        namespace = {py_str("__name__"): py_str("old_tail_calls")}
+        exec(getheader("code", use_hash=None, target="", no_tco=False, strict=False, no_wrap=False), namespace)
+        exec(old_tail_calls_sample, namespace)
+        assert namespace["down"](10000) == "done"
+        downer = namespace["Downer"]()
+        assert downer.down(10000) is downer
+        assert namespace["to_built_in"]("1") == 1
+        self.assertRaises(ValueError, namespace["to_built_in"], "a")
 
     def test_generic_mock(self):
         # what the header uses as typing.Generic on Python 3.4 and earlier when typing_extensions isn't installed
