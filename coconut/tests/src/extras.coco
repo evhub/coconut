@@ -4480,6 +4480,26 @@ class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     setup(line_numbers=False, target="3.8")
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
+    # functions only get the fields directly from instances of data types that are known to be plain tuples of them
+    for data_src, pattern, reads_directly in (
+        ("data D(a, b)", "D(x, y)", True),
+        ("data D[T](a: T, b: int = 0)", "D(x, y)", True),
+        ("union U:\n    data D(a, b)\n    data E(a)", "D(x, y)", True),
+        ("data D(a, b=0)", "D(x)", False),
+        ("data D(a, *b)", "D(x, y)", False),
+        ("data D(a, b) from Base", "D(x, y)", False),
+        ("union U from Base:\n    data D(a, b)\n    data E(a)", "D(x, y)", False),
+        ("data D(a, b):\n    def __getitem__(self, i) = 1", "D(x, y)", False),
+        ("union U:\n    data D(a, b)\n    data E(a)\n    with:\n        def __len__(self) = 1", "D(x, y)", False),
+        ("@dec\ndata D(a, b)", "D(x, y)", False),
+        ("@dec\nunion U:\n    data D(a, b)\n    data E(a)", "D(x, y)", False),
+        ("data D(a, b)\nD = dec(D)", "D(x, y)", False),
+        ("data D(a, b)", "D(x, y), D", False),
+    ):
+        fields_src = data_src + "\nmatch def f(" + pattern + ") = x"
+        fields_out = parse(fields_src, "lenient")
+        assert "_coconut_match_data_fields(_coconut_match_temp_0, D, 'D', " in fields_out, fields_src
+        assert ("_coconut_match_temp_0 if _coconut_type(_coconut_match_temp_0) is D and _coconut.len(_coconut_match_temp_0) == 2 else " in fields_out) is reads_directly, fields_src
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data

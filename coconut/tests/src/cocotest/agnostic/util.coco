@@ -2943,6 +2943,18 @@ data UncheckedUnrelated([a, b]):
 match def unrelated_fields(Unrelated(x, y)) = (x, y)
 addpattern def unrelated_fields(Unrelated(x, y, z)) = (x, y, z)
 
+# (what patterns for the data types defined in the same file match doesn't depend on whether they can read the fields directly)
+data PlainPair(a, b)
+
+class OddPair(PlainPair):
+    def __getitem__(self, i) = ("item",) * 7 |> .[i]
+    def __len__(self) -> int = 7
+
+case def same_file_fields:
+    case(PlainPair(a, b)) = (a, b)
+    case(SeqOne(x)) = x
+    case(SeqTwo(x, y)) = (x, y)
+
 union Corners:
     @derive_data_methods
     data CornerSquare(side)

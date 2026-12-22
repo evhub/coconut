@@ -986,6 +986,9 @@ class Compiler(Grammar, CompilerSettings):
         # names of the classes defined so far (including data types and the base classes of unions) whose instances are known
         #  not to have a __dict__, to warn about data types that use functools.cached_property, which needs one
         self.no_dict_class_names = {"object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"}
+        # numbers of fields of the data types defined so far that are plain tuples of them (or None for the base classes that
+        #  they can have), for read_known_data_fields
+        self.plain_data_types = dict.fromkeys(("object", "_coconut.union_base", "_coconut.union_variant", "_coconut.typing.Generic"))
         # names of the required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
         self.data_type_required_fields = {}
@@ -5633,6 +5636,8 @@ def {mock_var}({mock_paramdef}):{return_type_comment}
             if tco:
                 decorators += "@_coconut_tco\n"  # binds most tightly (aside from below)
 
+        func_code = self.read_known_data_fields(partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda), func_code)
+
         # backport Python 3.14's lazy annotations once the function is defined (and decorated)
         #  (functions defined directly in class bodies get them from _coconut_lazy_annotate_namespace in classdef_handle;
         #  this has to be after decorating and not a decorator itself, since type checkers treat decorated methods differently)
@@ -8506,6 +8511,7 @@ if not TYPE_CHECKING:
                 all(self.derives_data_methods(variant_decorators) for variant_decorators in data_variant_decorators),
             )
         self.note_if_no_dict(base_name, base_bases, own_shared_code)
+        self.note_if_plain_data(base_name, base_bases, own_shared_code, decorators)
         variant_names = []
         for variant_kind, variant_loc, variant in info["variants"]:
             if variant_kind in ("data", "match data"):
@@ -9549,6 +9555,34 @@ if not TYPE_CHECKING:
         else:
             self.no_dict_class_names.discard(name)
 
+    def note_if_plain_data(self, name, bases, body_code, decorators, num_fields=None):
+        """Keep track of whether the data type with the given name, base classes, body, decorators, and number of fields (or None
+        for the base class of a union) is a plain tuple of its fields, without its own way to get them or which of them there are."""
+        if (
+            not decorators
+            and all(self.plain_data_types.get(base.split("[")[0].strip(), 0) is None for base in bases)
+            and not any(defined_before_use(body_code, method, ignore_uses=True) for method in ("__getitem__", "__len__", "__match_args__"))
+        ):
+            self.plain_data_types[name] = num_fields
+
+    match_data_fields_regex = lazy_compile_regex(r"_coconut_match_data_fields\((\w+), (\w+), [^,()]+, ([0-9]+)\)")
+
+    def read_known_data_fields(self, name_targets, func_code):
+        """Make the code of a function, where name_targets is known_import_targets for it, get the fields of the plain data
+        types that this module defines from instances of them directly, rather than by calling _coconut_match_data_fields (which
+        still handles instances of their subclasses), since that's much faster."""
+        def direct_read(call):
+            item, name, num_pos = call.groups()
+            if self.plain_data_types.get(name) != int(num_pos) or not self.is_known_class(name_targets, name):
+                return call.group(0)
+            return "{item} if _coconut_type({item}) is {name} and _coconut.len({item}) == {num_pos} else {call}".format(
+                item=item,
+                name=name,
+                num_pos=num_pos,
+                call=call.group(0),
+            )
+        return self.match_data_fields_regex.sub(direct_read, func_code)
+
     def warn_no_dict_cached_property(self, original, body_loc, what, who, header):
         """Warn about the methods decorated with cached_property in the block whose first statement is at body_loc (or None),
         which defines what (e.g. "data type 'Report'"), since who (e.g. 'data types have') no __dict__. header is how to write
@@ -9740,7 +9774,10 @@ if not TYPE_CHECKING:
         bases = split_at_top_level(inherit, ",")[0] if inherit else []
         if variant_of is not None:
             bases.append(variant_of[0])
-        self.note_if_no_dict(data_name, [base for base in bases if base.strip()], body_code)
+        bases = [base for base in bases if base.strip()]
+        self.note_if_no_dict(data_name, bases, body_code)
+        if not match_args_differ:
+            self.note_if_plain_data(data_name, bases, body_code, decorators, len(field_names))
         self.note_if_class(data_name, bases, decorators)
         if data_name in self.no_dict_class_names:
             self.warn_no_dict_cached_property(
