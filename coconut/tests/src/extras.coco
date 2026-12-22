@@ -4637,6 +4637,51 @@ else:
     assert "if TYPE_CHECKING:\n    _coconut_recursive_func_0 = None  # type: _coconut.typing.Any\n    _coconut_recursive_func_1 = None  # type: _coconut.typing.Any\nclass A(" in tre_method_file, tre_method_file
     assert "_coconut_recursive_func_0 = None" not in parse("recursive def f(n) = f(n - 1) if n else 0\n", "sys")
     # generated lines after a statement keep the right line numbers
+    # the names that a where statement renames aren't what gets imported, whichever Python versions a module has which name on
+    where_imports_code = "x = NormalDist, os.path, ab, quote where:\n    from statistics import NormalDist\n    import os.path\n    import collections.abc as ab\n    from urllib.parse import quote"
+    where_imports_compiled = parse(where_imports_code, "sys")
+    assert """from statistics import NormalDist as _coconut_where_NormalDist_0
+import os.path as _coconut_import_0, os as _coconut_where_os_0
+import collections.abc as _coconut_where_ab_0
+from urllib.parse import quote as _coconut_where_quote_0
+
+x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, _coconut_where_quote_0""" in where_imports_compiled, where_imports_compiled
+    setup(line_numbers=False, target="")
+    where_imports_compiled = parse(where_imports_code, "sys")
+    for where_import in (
+        "import collections as _coconut_where_ab_0",
+        "from urllib.parse import quote as _coconut_where_quote_0  # type: ignore",
+        "from urllib import quote as _coconut_where_quote_0",
+    ):
+        assert where_import in where_imports_compiled, where_imports_compiled
+    where_imports_vars: dict = {}
+    exec(parse("urllib = 1\nx = urllib.parse.quote('a b'), urllib.error.HTTPError where:\n    import urllib.parse, urllib.error\n", "exec"), where_imports_vars)
+    assert where_imports_vars["x"][0] == "a%20b"
+    assert where_imports_vars["x"][1].__name__ == "HTTPError"
+    assert where_imports_vars["urllib"] == 1
+    # (nor do they get into the annotations of what has a name of its own that's the same, whether they're strings or comments)
+    where_annotations_code = """y = f where:
+    class T
+    def f(x: T, T: "T") -> T:
+        z: T = 1
+        return z"""
+    where_annotations_compiled = parse(where_annotations_code, "sys")
+    for where_annotation in ("    x,  # type: _coconut_where_T_0\n", '    T  # type: "_coconut_where_T_0"\n', "# type: (...) -> _coconut_where_T_0\n", "    z = 1  # type: T\n"):
+        assert where_annotation in where_annotations_compiled, where_annotations_compiled
+    setup(line_numbers=False, target="3.8")
+    where_annotations_compiled = parse(where_annotations_code, "sys")
+    assert """def _coconut_where_f_0(x: _coconut_where_T_0, T: '_coconut_where_T_0') -> _coconut_where_T_0:
+    z: T = 1""" in where_annotations_compiled, where_annotations_compiled
+    assert '{"_coconut_where_T_0": lambda: _coconut_where_T_0}' in parse("def g():\n    return f where:\n        class T\n        def f(x: T) = x", "sys")
+    assert """("a", '"_coconut_where_T_0"')""" in parse("y = D where:\n    class T\n    data D(a: \"T\")", "sys")
+    # (and what else says what a name was, like the errors for pattern-matching functions, still does)
+    assert "'match def f([x]) = x', _coconut_match_args)" in parse("y = f([1]) where:\n    match def f([x]) = x", "sys")
+    # nonlocal reaches the variables of a where statement at the top level of a module, where they're globals
+    where_nonlocal_compiled = parse("def f():\n    y = 1\n    x = g() where:\n        z = 2\n        def g():\n            nonlocal y, z\n            y = z = 3\n    return x", "sys")
+    assert "nonlocal y, _coconut_where_z_0" in where_nonlocal_compiled, where_nonlocal_compiled
+    where_nonlocal_compiled = parse("x = g() where:\n    z = 2\n    def g():\n        y = 1\n        def h():\n            nonlocal y, z\n            y = z = 3\n        h()", "sys")
+    assert "global _coconut_where_z_0; nonlocal y" in where_nonlocal_compiled, where_nonlocal_compiled
+    assert_raises(-> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
     setup(line_numbers=True, target="3.8")
     line_numbers_out = parse("def f(x) = match x:\n    case [y] = y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
     assert "**_coconut_match_kwargs: _coconut.typing.Any):  # pyright: ignore[reportRedeclaration]  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out

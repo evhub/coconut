@@ -112,7 +112,7 @@ gh api repos/evhub/coconut/actions/jobs/<job_id>/logs                 # a job's 
 
 - **`coconut/root.py`**: the Python 2/3 compatibility layer and version constants. Every module starts with `from coconut.root import *`.
 - **`coconut/constants.py`**: global configuration: platform flags (`PY26`...`PY314`, `WINDOWS`, `PYPY`, `CPYTHON`, `MYPY`, ...), dependencies and minimum versions, built-in and keyword lists, environment variables.
-- **`coconut/compiler/`**: `compiler.py` (`Compiler`, which inherits from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, for all pattern matching), `parse_errors.py` (explains why parsing failed), `exhaustiveness.py`, `header.py`, and `util.py` (PyParsing utilities and the computation graph).
+- **`coconut/compiler/`**: `compiler.py` (`Compiler`, which inherits from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, for all pattern matching), `parse_errors.py` (explains why parsing failed), `exhaustiveness.py`, `scoping.py` (renames the variables of `where` statements), `header.py`, and `util.py` (PyParsing utilities and the computation graph).
 - **`coconut/command/`**: `command.py` (`Command`, whose `start` method is the CLI entry point), `cli.py` (the arguments), `util.py` (`Prompt`, `Runner`, stub installation).
 - **`coconut/lsp/`**: the language server (`coconut --lsp`), the MCP server (`coconut --mcp`), and their CLI (`python -m coconut.lsp`).
 - **`coconut/icoconut/`**: the Jupyter kernel. **`coconut/formatter.py`**: the formatter (`coconut --format`). **`coconut/debugger.py`**: the debugger (`python -m coconut.debugger`).

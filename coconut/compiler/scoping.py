@@ -749,7 +749,9 @@ class CodeWalker(object):
         tok = toks[i]
         if tok.kind == RAW_STR:
             if in_annotation:
-                self.annotation_str(tok, tok.text, scope)
+                # (which is in an annotation in a string itself, so the strings in it can't be references)
+                quote = tok.text[-1]
+                self.annotation_str(tok, tok.text, scope, lambda annotation: quote + annotation.replace("\\", r"\\").replace(quote, "\\" + quote) + quote)
             # (an entry in what lazy annotations look names up in; see closure_dict_str)
             elif [next_tok.text for next_tok in toks[i + 1:i + 5]] == [":", "lambda", ":", tok.text[1:-1]]:
                 self.renamer.closure_entries.append((tok, toks[i + 4]))
@@ -765,7 +767,7 @@ class CodeWalker(object):
             walker.code(Scope("transparent", scope))
         elif in_annotation or tok.ref in comp.annotation_strs:
             text, strchar = comp.get_ref("str", tok.ref)
-            self.annotation_str(tok, strchar + text + strchar, scope)
+            self.annotation_str(tok, strchar + text + strchar, scope, comp.wrap_annotation_str)
         return i + 1
 
     def nested_exprs(self, tok, exprs, scope, make_text):
@@ -775,13 +777,13 @@ class CodeWalker(object):
         for walker in walkers:
             walker.expr(0, walker.end, scope)
 
-    def annotation_str(self, tok, literal, scope):
-        """Go through the annotation in the given token, which is the given string literal."""
+    def annotation_str(self, tok, literal, scope, make_text):
+        """Go through the annotation in the given string literal, where make_text gives the new text of its token."""
         try:
             annotation = ast.literal_eval(("u" if PY2 else "") + literal)
         except (ValueError, SyntaxError):
             return
-        self.annotation_text(tok, annotation, scope, self.comp.wrap_annotation_str)
+        self.annotation_text(tok, annotation, scope, make_text)
 
     def annotation_text(self, tok, annotation, scope, make_text):
         """Go through the given annotation (as Python source), where make_text gives the new text of its token."""

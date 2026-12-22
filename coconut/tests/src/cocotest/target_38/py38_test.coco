@@ -1,4 +1,15 @@
+from typing import get_type_hints
+
 from .util import assert_raises
+
+# annotations in strings use the variables of where statements too
+where_type_hints = (func, Annotated, AnnotatedData) |> map$(get_type_hints) |> list where:
+    class T
+    def func(a: "T", b: T, T: "int") -> "T" = a
+    class Annotated:
+        a: "T"
+        b: T
+    data AnnotatedData(a: T, b: T)
 
 
 def py38_test() -> bool:
@@ -15,6 +26,33 @@ def py38_test() -> bool:
     assert x == 10
     assert not consume(y := i for i in range(10))
     assert y == 9
+    # assignment expressions in where statements assign to their variables, including from comprehensions
+    def where_walrus(xs) = (n, last, big, m) where:
+        if (n := len(xs)) > 1:
+            pass
+        big = [last := x for x in xs if x > 1]
+        text = f"{(m := n + 1)}"
+    assert where_walrus([1, 2, 3]) == (3, 3, [2, 3], 4)
+    assert "last" not in globals()
+    where_z = (z := 5) + z where:
+        y = 1
+    assert (where_z, z) == (10, 5)
+    def where_posonly(x) = func(1, x=x, **{"y": 2}) where:
+        y = "y"
+        def func(y, /, **kwargs) = (y, kwargs)
+    assert where_posonly(3) == (1, {"x": 3, "y": 2})
+    def where_async(x) = asyncio.run(go(x)) where:
+        import asyncio
+        y = x
+        async def go(y):
+            async def agen():
+                for y in range(3):
+                    yield y
+            return [y async for y in agen()] + [x + y async for x in agen()]
+    assert where_async(1) == [0, 1, 2, 1, 2, 3]
+    for hints in where_type_hints:
+        assert hints["a"] is hints["b"] is where_type_hints[0]["a"]
+    assert where_type_hints[0]["T"] is int
     def g(a, b=1, /, c=2, *, d=3) = (a, b, c, d)
     assert g(0) == (0, 1, 2, 3)
     assert g(0, 5, 6, d=7) == (0, 5, 6, 7)

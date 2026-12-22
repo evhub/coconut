@@ -1,4 +1,30 @@
-from typing import Literal
+from typing import Literal, get_type_hints
+
+# where statements at the top level of a module, whose variables nonlocal reaches as it does in functions, unlike global
+where_count = 100
+where_counts = (count_up(), count_up(), where_count, reset_count(), where_count) where:
+    where_count = 0
+    other_count = 1
+    def count_up():
+        third_count = 5
+        def inner():
+            nonlocal where_count, third_count, other_count
+            where_count += 1
+            other_count += 1
+            third_count += 1
+        inner()
+        return where_count, other_count, third_count
+    def reset_count():
+        global where_count
+        where_count = 200
+        return where_count
+# (and that annotations use)
+where_annotated, where_annotated_cls, where_annotated_data = func, Annotated, AnnotatedData where:
+    class T
+    def func(x: T, T: int) -> T = x
+    class Annotated:
+        a: T
+    data AnnotatedData(a: T)
 
 def py3_test() -> bool:
     """Performs Python-3-specific tests."""
@@ -15,6 +41,39 @@ def py3_test() -> bool:
         nonlocal x = y
     set_x_again(10)
     assert x == 10
+    # nonlocal and global in where statements
+    assert where_counts == ((1, 2, 6), (2, 3, 6), 2, 200, 2)
+    assert where_count == 200
+    def where_nonlocal() = (inc(), inc(), n) where:
+        n = 0
+        def inc():
+            nonlocal n
+            n += 1
+            return n
+    assert where_nonlocal() == (1, 2, 2)
+    def nonlocal_in_where() = x + y where:
+        nonlocal x
+        y = x
+        x = 20
+    assert nonlocal_in_where() == 30
+    assert x == 20
+    # annotations in where statements
+    hints = get_type_hints(where_annotated)
+    assert hints["x"] is hints["return"]
+    assert hints["T"] is int
+    for cls in (where_annotated_cls, where_annotated_data):
+        assert get_type_hints(cls) == {"a": hints["x"]}, get_type_hints(cls)
+    def local_annotations() = (func, x) where:
+        class T
+        def func(x: T) -> T = x
+        x: T = T()
+    local_func, local_x = local_annotations()
+    assert get_type_hints(local_func) == {"x": type(local_x), "return": type(local_x)}
+    def where_keyword_only(a) = func(1, k=a, x=2) where:
+        x = "x"
+        k = "k"
+        def func(a, *, k=k, **kwargs) = (a, k, kwargs, x)
+    assert where_keyword_only(5) == (1, 5, {"x": 2}, "x")
     assert {x:x for x in range(5)} == {0:0, 1:1, 2:2, 3:3, 4:4}
     def head_tail(l):
         head, *tail = l
