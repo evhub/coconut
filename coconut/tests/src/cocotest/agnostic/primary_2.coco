@@ -92,6 +92,11 @@ match def same_args(x, x) = x
 case def same_args_cases:
     case(x, x) = ("same", x)
     case(x, _=None) = ("last", x)
+# (nor can one with the same name as a keyword-only one, which is what gets passed by it)
+match def same_kwd_args(x, y=2, *, x, y=2, **rest) = (x, y, rest)
+case def same_kwd_args_cases:
+    case(x as y, *, x) = ("same", x, y)
+    case(x, _=None) = ("last", x)
 
 # a name used more than once in a pattern has to be equal each time, including inside class and data patterns
 class RepFoo:
@@ -867,8 +872,8 @@ def primary_test_2_part_2() -> bool:
     assert (x -> def y -> (x, y))(1)(2) == (1, 2) == (x -> copyclosure def y -> (x, y))(1)(2)
     assert ((x, y) -> def z -> (x, y, z))(1, 2)(3) == (1, 2, 3) == (x -> y -> def z -> (x, y, z))(1)(2)(3)
     assert [def x -> (x, y) for y in range(10)] |> map$(call$(?, 10)) |> list == [(10, y) for y in range(10)]
-    assert [x -> (x, y) for y in range(10)] |> map$(call$(?, 10)) |> list == [(10, 9) for y in range(10)]
-    assert [=> y for y in range(2)] |> map$(call) |> list == [1, 1]
+    assert [x -> (x, y) for y in range(10)] |> map$(call$(?, 10)) |> list == [(10, 9) for y in range(10)]  # NOQA (all of the lambdas use the last y)
+    assert [=> y for y in range(2)] |> map$(call) |> list == [1, 1]  # NOQA
     assert [def => y for y in range(2)] |> map$(call) |> list == [0, 1]
     assert (x -> x -> def y -> (x, y))(1)(2)(3) == (2, 3)
     match def maybe_dup(x, y=x) = (x, y)
@@ -1372,6 +1377,13 @@ def primary_test_2_part_4() -> bool:
     assert_raises(-> same_args(x=1), MatchError)
     assert_raises(-> same_args(1, x=1), MatchError)
     assert same_args_cases(1, 1) == ("same", 1) and same_args_cases(1, 2) == ("last", 1) == same_args_cases(x=1)
+    assert same_kwd_args(1, x=1) == (1, 2, {}) == same_kwd_args(1, 2, x=1, y=2)
+    assert same_kwd_args(1, 3, x=1, y=3, z=4) == (1, 3, {"z": 4})
+    for args, kwargs in [((1,), {}), ((), {"x": 1}), ((1,), {"x": 2}), ((1, 3), {"x": 1}), ((1,), {"x": 1, "y": 3}), ((1, 2, 3), {"x": 1})]:
+        assert_raises(-> same_kwd_args(*args, **kwargs), MatchError)
+    assert same_kwd_args_cases(1, x=1) == ("same", 1, 1) == same_kwd_args_cases(y=1, x=1)
+    assert same_kwd_args_cases(x=1) == ("last", 1) == same_kwd_args_cases(1)
+    assert_raises(-> same_kwd_args_cases(1, x=2), MatchError)
 
     # informative assert messages
     def assert_msg_of(f):
@@ -2096,6 +2108,27 @@ cd' == b"abcd"
     def fstr_yield(y):
         f'y:{yield y*2}'
     assert fstr_yield(4) |> next == 8
+    def imports_type_checking():
+        try:
+            from typing import TYPE_CHECKING
+        except ImportError:
+            TYPE_CHECKING = False
+        return TYPE_CHECKING
+    class ImportsTypeChecking:
+        try:
+            from typing import TYPE_CHECKING
+        except ImportError:
+            TYPE_CHECKING = False
+    assert imports_type_checking() is False is TYPE_CHECKING is ImportsTypeChecking.TYPE_CHECKING
+    # (a lambda with a yield in it doesn't make the function that it's in a generator, though one in a default does)
+    def returns_yield_lambda(y) = (=> (yield y))
+    assert returns_yield_lambda(4)() |> list == [4]
+    def yields_default(y):
+        f = (y=(yield y)) => y
+        assert f() == 5
+    yielded_default = yields_default(4)
+    assert next(yielded_default) == 4
+    assert_raises(-> yielded_default.send(5), StopIteration)
     class AttrHolder:
         x: int
         y: int

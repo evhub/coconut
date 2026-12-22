@@ -100,9 +100,10 @@ from coconut.compiler.util import (
     has_assignment_expr,
     has_none_aware_temp_var,
     async_or_await_regex,
-    yield_regex,
+    own_yield_or_await,
     find_comp_clauses,
     find_first_comp_iterable,
+    free_names_in_expr,
     attach,
     add_list_spacing,
     fixto,
@@ -594,6 +595,18 @@ def attrgetter_runtime_funcs(name, args):
 plain_name_regex = lazy_regex(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def disallow_yield_and_await(code, loc, where, reason):
+    """Raise an error if the given compiled code from where in the source, which gets compiled into a function of its own for
+    the given reason, has a yield or await in it, which would be part of that function rather than of the one that it's in."""
+    kwd = own_yield_or_await(code)
+    if kwd is not None:
+        raise CoconutDeferredSyntaxError(
+            "'{kwd}' can't be used in {where}, since {reason} (assign what it gives to a variable first)".format(kwd=kwd, where=where, reason=reason),
+            loc,
+            r"\b" + kwd.split()[0] + r"\b",
+        )
+
+
 def lazy_list_handle(loc, tokens):
     """Process lazy lists."""
     # (parse actions mustn't take extra arguments, since pure-Python pyparsing infers their arity)
@@ -610,6 +623,8 @@ def make_lazy_list(loc, tokens, eager_names=False):
     if len(tokens) == 0:
         return "_coconut_reiterable(())"
     else:
+        for tok in tokens:
+            disallow_yield_and_await(tok, loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
         lambda_exprs = ", ".join(
             (
                 "_coconut_eager_thunk(lambda: " + tok + ")"
@@ -638,13 +653,13 @@ def make_lazy_list(loc, tokens, eager_names=False):
 def lazy_comp_handle(loc, tokens):
     """Process lazy list comprehensions."""
     comp, = tokens
-    if async_or_await_regex.search(comp):
+    comp_kwd = own_yield_or_await(comp)
+    if async_or_await_regex.search(comp) or comp_kwd == "await":
         raise CoconutDeferredSyntaxError("lazy lists can't be asynchronous, since they're only evaluated once they're needed (use a list comprehension or an asynchronous generator instead)", loc)
+    if comp_kwd == "yield":
+        raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
     own_clauses, _ = find_comp_clauses(comp)
     start, end = find_first_comp_iterable(own_clauses, comp)
-    # (anywhere else, it's already an error in Python)
-    if yield_regex.search(comp, start, end):
-        raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
     # generator expressions evaluate their first iterable immediately, outside of the comprehension, so that has to be delayed
     #  with a lambda (which is also created outside of the comprehension, so that it can't see the comprehension's variables)
     first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")
@@ -707,22 +722,18 @@ def lambdef_handle(tokens):
         raise CoconutInternalException("invalid lambda tokens", tokens)
 
 
-# whether the body of an implicit lambda (=> <body>) uses its parameter, _
-#  (naive string analysis is safe here since strings have been replaced with markers)
-implicit_lambda_param_regex = lazy_compile_regex(r"(?<![\w.])_(?!\w)")
-
-
 def implicit_lambdef_handle(tokens):
     """Process implicit lambdas (=> <body>), which are (_=None) => <body>.
 
     MyPy only gives a lambda's parameters types from where it's used when the lambda's parameters are of the same kinds as
     what's expected there (e.g. a required positional parameter for map), so the lambda is passed to _coconut_implicit_lambda,
     which returns it at runtime but whose stub gives it type (...) -> <body type> (such that it can be called with or
-    without an argument); if the body uses _, though, type checkers instead see a lambda that takes exactly one argument,
-    which they give a type from where it's used (e.g. making xs |> map$(=> _ + 1) |> list a list of what _ + 1 gives)."""
+    without an argument); if the body uses _, though (and not just that of a lambda or comprehension inside it), type
+    checkers instead see a lambda that takes exactly one argument, which they give a type from where it's used (e.g. making
+    xs |> map$(=> _ + 1) |> list a list of what _ + 1 gives)."""
     body, = tokens
     runtime = "_coconut_implicit_lambda(lambda _=None: " + body + ")"
-    if implicit_lambda_param_regex.search(body):
+    if wildcard in free_names_in_expr(body):
         return "((lambda _: " + body + ") if TYPE_CHECKING else " + runtime + ")"
     return runtime
 
@@ -2698,7 +2709,7 @@ class Grammar(object):
             + keyword("in").suppress()
             + comp_it_item
         ) + Optional(comp_iter, default="")
-        match_comp_expr_ref = addspace(namedexpr_test + match_comp_for)
+        match_comp_expr_ref = namedexpr_test + match_comp_for
         normal_comp_expr_ref = namedexpr_test + comp_for
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
@@ -4266,7 +4277,8 @@ class Grammar(object):
             | fixto(keyword("def"), "invalid function definition")
         )
 
-        start_f_str_regex = lazy_compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}$")
+        # (\Z and not $, since a name like f at the end of the line before a string isn't its prefix)
+        start_f_str_regex = lazy_compile_regex(r"\b[dDrR]{0,2}[fFtT][dDrR]{0,2}\Z")
         # (what in a string can't end it, escape anything, or start an f-string's expression, and what in the code outside
         #  of strings and comments can't start one)
         str_contents_regex = lazy_compile_regex(r"[^{\\\n" + str_chars + r"]*")
@@ -4339,7 +4351,7 @@ class Grammar(object):
         scope_header_regex = lazy_compile_regex(r"(?:(?:async|match|addpattern|case|copyclosure|recursive|yield)[ \t]+)*(?:def|class|data)\b")
         type_checking_false_regex = lazy_compile_regex(r"TYPE_CHECKING[ \t]*=[ \t]*(?:False|(?:typing|typing_extensions)[ \t]*\.[ \t]*TYPE_CHECKING)[ \t]*(?:$|[\n;])", re.M)
         # (matches up to the name being imported, from the start of a from typing import statement)
-        typing_import_regex = lazy_compile_regex(r"(?:^|[\n;])[ \t" + openindent + closeindent + r"]*from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
+        typing_import_regex = lazy_compile_regex(r"(?:^|[\n;:])[ \t" + openindent + closeindent + r"]*(?:lazy[ \t]+)?from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
         #  assignment expressions have to be parenthesized; :: is still Coconut's iterator chain operator though)

@@ -206,6 +206,7 @@ from coconut.compiler.matching import (
 from coconut.compiler.grammar import (
     Grammar,
     lazy_list_handle,
+    disallow_yield_and_await,
     get_infix_items,
     op_funcdef_handle,
     pipe_info,
@@ -235,6 +236,7 @@ from coconut.compiler.grammar import (
 )
 from coconut.compiler.parse_errors import (
     diagnose_parse_error,
+    lambda_blocks,
     unclosed_bracket,
     closing_bracket,
     top_level_text,
@@ -350,6 +352,10 @@ from coconut.compiler.util import (
     is_same_bracket_level,
     has_nested_async_comp,
     async_or_await_regex,
+    assignment_expr_target_regex,
+    comp_target_names,
+    free_names_in_expr,
+    stored_lambdas,
     is_constant_code,
     split_def_annotations,
     split_named_def_annotations,
@@ -1319,8 +1325,9 @@ class Compiler(Grammar, CompilerSettings):
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.match_comp_expr <<= manage(
+        cls.match_comp_expr <<= handle_and_manage(
             cls.match_comp_expr_ref,
+            cls.method("normal_comp_expr_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
@@ -1637,8 +1644,29 @@ class Compiler(Grammar, CompilerSettings):
         return custom_op_name_re.sub(unmangle, code)
 
     def as_written(self, text):
-        """Turn names from the preprocessed source in text (to show it) back into how they were written."""
+        """Turn names, strings, and code passthroughs from the preprocessed source in text (to show it) back into how they
+        were written."""
+        if unwrapper in text:
+            text = self.hidden_code_regex.sub(self.ref_as_written, text)
         return self.restore_name_chars(self.unmangle_custom_ops(text))
+
+    def ref_as_written(self, marker):
+        """Get the string or code passthrough that the given match of hidden_code_regex refers to as it was written."""
+        wrap_char, index = marker.groups()
+        try:
+            if wrap_char == strwrapper:
+                text, strchar = self.get_str_ref(index)
+                return strchar + text + strchar
+            ref = self.get_ref("passthrough", index)
+        except CoconutInternalException:
+            return marker.group()
+        text = ref[0] if isinstance(ref, tuple) else ref
+        return wrap_char + (" " + text if wrap_char == "\\\\" else "(" + text + ")")
+
+    def compiled_as_written(self, code):
+        """Get the given piece of compiled code to show it in a message, or '...' if it isn't what was written."""
+        code = self.unmangle_custom_ops(code)
+        return "..." if reserved_prefix in code else code
 
     def reformat(self, snip, ignore_errors, for_display=False, **kwargs):
         """Post process a preprocessed snippet. Set for_display to reformat it to be shown, as in an error message, rather
@@ -1928,20 +1956,18 @@ class Compiler(Grammar, CompilerSettings):
             )
             return data
 
-    def get_str_ref(self, index, reformatting):
-        """Get a reference to a string."""
-        if reformatting:
-            reftype, data = self.get_ref(None, index)
-            if reftype == "str":
-                return data
-            elif reftype == "f_str":
-                strchar, string_parts, exprs = data
-                text = interleaved_join(string_parts, exprs)
-                return text, strchar
-            else:
-                raise CoconutInternalException("unknown str ref type", reftype)
+    def get_str_ref(self, index):
+        """Get the (text, quotes) of a reference to a string, or to an f-string that hasn't been compiled, as when reformatting
+        or in code that is passed through to Python."""
+        reftype, data = self.get_ref(None, index)
+        if reftype == "str":
+            return data
+        elif reftype == "f_str":
+            strchar, string_parts, exprs = data
+            text = interleaved_join(string_parts, exprs)
+            return text, strchar
         else:
-            return self.get_ref("str", index)
+            raise CoconutInternalException("unknown str ref type", reftype)
 
     def names_used_by(self, code_pieces):
         """Get the names that any of the given pieces of compiled code might use, in order, including in the statement
@@ -3800,10 +3826,21 @@ class Compiler(Grammar, CompilerSettings):
             raise operator_err("cannot redefine number " + repr(op))
         if self.existing_operator_regex.match(op):
             raise operator_err("cannot redefine existing operator " + repr(op))
+        # (strings and code passthroughs have already been replaced with references to them)
+        ref_match = self.hidden_code_regex.search(op)
+        if ref_match:
+            wrap_char, index = ref_match.groups()
+            if wrap_char == strwrapper:
+                reftype, ref = self.get_ref(None, index)
+                strchar = ref[0] if reftype == "f_str" else ref[1]
+                ref_repr = "'\"'" if strchar.startswith('"') else '"\'"'
+            else:
+                ref_repr = "'\\\\'" if wrap_char == "\\\\" else "'\\('"
+                ref_repr += ", which starts a code passthrough"
+            raise operator_err("invalid custom operator", extra="cannot contain " + ref_repr)
         for sym in reserved_compiler_symbols + reserved_command_symbols:
             if sym in op:
-                sym_repr = ascii(sym.replace(strwrapper, '"'))
-                raise operator_err("invalid custom operator", extra="cannot contain " + sym_repr)
+                raise operator_err("invalid custom operator", extra="cannot contain " + ascii(sym))
         op_name = custom_op_var
         for c in op:
             op_name += "_U" + hex(ord(c))[2:]
@@ -4342,7 +4379,7 @@ class Compiler(Grammar, CompilerSettings):
                     if c is not None and c in nums:
                         string += c
                     elif c == unwrapper and string:
-                        text, strchar = self.get_str_ref(string, reformatting)
+                        text, strchar = self.get_str_ref(string)
                         out += [strchar, text, strchar]
                         string = None
                     else:
@@ -4502,9 +4539,9 @@ else:
             if func_until_level is None and self.def_regex.match(line):
                 func_until_level = level
 
-            # search for yields if not in an inner function
+            # search for yields if not in an inner function or lambda
             if func_until_level is None and (
-                self.yield_regex.search(line)
+                any(not in_lambda(line, match.start(), body_only=True) for match in self.yield_regex.finditer(line))
                 # yield from in async generators on 3.5
                 or self.async_generator_yield_from_regex.search(line)
             ):
@@ -6338,6 +6375,22 @@ if TYPE_CHECKING:
 # HANDLERS:
 # -----------------------------------------------------------------------------------------------------------------------
 
+    call_start_regex = lazy_compile_regex(r"[\w.$ \t]*\(", re.U)
+
+    def check_lambda_blocks(self, original, loc, kwd_args):
+        """Raise the right error for a positional argument that comes after the given (compiled) keyword arguments of the call
+        at loc if they're only there because of lambdas with blocks in them (see lambda_blocks)."""
+        # (loc is where the call, its parentheses, or its first argument starts)
+        call_match = self.call_start_regex.match(original, loc)
+        open_index = call_match.end() - 1 if call_match else unclosed_bracket(original, loc)
+        if open_index is None:
+            return
+        blocks = {name: (lambda_loc, message) for lambda_loc, _, name, message in lambda_blocks(original, open_index)}
+        kwd_names = [kwd_arg.split("=", 1)[0] for kwd_arg in kwd_args]
+        if all(name in blocks for name in kwd_names):
+            lambda_loc, message = blocks[kwd_names[0]]
+            raise CoconutDeferredSyntaxError(message, lambda_loc, r"[^\x0c]*?=>")
+
     def split_function_call(self, original, loc, tokens, keep_order=False):
         """Split into positional arguments and keyword arguments.
 
@@ -6354,6 +6407,8 @@ if TYPE_CHECKING:
             argstr = "".join(arg)
             if len(arg) == 1:
                 if kwd_args or dubstar_args:
+                    if not dubstar_args:
+                        self.check_lambda_blocks(original, loc, kwd_args)
                     raise CoconutDeferredSyntaxError(
                         "positional arguments must come before keyword arguments",
                         loc,
@@ -7805,7 +7860,8 @@ if TYPE_CHECKING:
         classlist_toks, if it needs them (which depends on the current class parsing context, so it has to be called in that
         of the class)."""
         lazy_annotate_call = self.lazy_annotate_class_call(self.current_parsing_context("class", {}))
-        if lazy_annotate_call is None:
+        # (a class without a body can only have annotations in its bases, as those of a statement lambda, which aren't its own)
+        if lazy_annotate_call is None or closeindent not in body:
             return body
         # type checkers don't need to see this, but they don't allow any statements other than
         #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
@@ -8874,10 +8930,11 @@ if not TYPE_CHECKING:
                 raise CoconutDeferredSyntaxError("data fields cannot start with an underscore", loc, arg_span_regex(r"\*?", argname))
             if argname in base_args:
                 # (pointing at the second one)
+                span_regex = arg_span_regex(r"\*?", argname)
                 raise CoconutDeferredSyntaxError(
                     "duplicate data field '{name}'".format(name=argname),
                     loc,
-                    r"[(,][ \t\f]*" + re.escape(argname) + r"(?![\w.])[^\n]*?" + arg_span_regex(r"\*?", argname),
+                    None if span_regex is None else r"[(,][ \t\f]*" + re.escape(argname) + r"(?![\w.])[^\n]*?" + span_regex,
                 )
             if star:
                 internal_assert(default is None, "invalid default in starred data field", default)
@@ -10302,13 +10359,18 @@ else:
         reexported_names = set(imp[0] for imp in imports if len(imp) == 2 and imp[0] == imp[1] and "." not in imp[1])
         # (as with pyflakes, imports in a class body make class attributes, which aren't unused even if the class never refers to them)
         in_class_body = self.current_parsing_context("class") is not None and not self.in_method
+        # TYPE_CHECKING is already defined, and importing it would make it a variable of the scope that the import is in,
+        #  where compiled code from before the import already uses it (which is only fine in a class body)
+        if imp_from in ("typing", "typing_extensions") and not in_class_body:
+            imports = [imp for imp in imports if not imp[0] == imp[-1] == "TYPE_CHECKING"]
+        new_names = get_imported_names(imports)[0]
         for imp_name in imported_names:
             self.name_info[imp_name]["imported"].add(loc)
             if in_class_body or imp_name in reexported_names:
                 self.name_info[imp_name]["reexported"].add(loc)
             # references to emulated lazy from-imports are resolved at the reference
             #  site (see name_handle), matching native lazy import reification
-            if lazy == "emulated" and imp_from is not None:
+            if lazy == "emulated" and imp_from is not None and imp_name in new_names:
                 self.lazy_from_import_locs.setdefault(imp_name, loc)
         # ('import a.b' makes 'a' refer to 'a', 'import a.b as c' makes 'c' refer to 'a.b', and 'from a import b as c'
         #  makes 'c' refer to 'a.b')
@@ -10331,7 +10393,7 @@ else:
                     path_parts = imp[0].split(".")
                     for i in range(1, len(path_parts) + 1):
                         module_paths.add(".".join(path_parts[:i]))
-        return self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
+        return self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy) if imports else "pass"
 
     def complex_raise_stmt_handle(self, loc, tokens):
         """Process Python 3 raise from statement."""
@@ -10364,10 +10426,57 @@ raise {raise_from_var}
             )
         return None
 
+    # (next only gets the first item of the generator expression, so nothing changes the variables after that)
+    next_call_before_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(?:\(\s*)?\Z")
+
+    def check_stored_lambdas(self, original, loc, elems, comp):
+        """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
+        variable that it binds, since they all only look it up once they're called.
+        Returns an error to return if there is one, otherwise None."""
+        late_names = set()
+        for elem in elems:
+            if "lambda" not in elem:
+                continue
+            full_elem, hidden = self.unhide_code(elem)
+            # (code that is passed through can have anything in it, including strings that haven't been replaced)
+            if any(kind != "f-string" for _, _, kind in hidden):
+                full_elem = elem
+            for lambda_code, inner_bound_names in stored_lambdas(full_elem):
+                late_names |= (
+                    free_names_in_expr(lambda_code, only_when_called=True)
+                    - inner_bound_names
+                    - set(assignment_expr_target_regex.findall(lambda_code))
+                )
+        # (the names in for clauses that aren't bound by them are the ones in targets like the one of 'for xs[i] in ...')
+        late_names &= self.current_parsing_context("expr_setnames")["new_names"]
+        used_names = []
+        for name in comp_target_names(comp) if late_names else ():
+            if name in late_names and name not in used_names:
+                used_names.append(name)
+        if not used_names or self.next_call_before_regex.search(original[:loc]):
+            return None
+        plural = len(used_names) > 1
+        return self.strict_err_or_warn(
+            "every lambda that this comprehension makes will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
+            " (use a statement lambda, as in 'def (...) => ...', which captures {them}, or partial application, as in 'f$({args})')".format(
+                values="values" if plural else "value",
+                names=join_words(["'" + name + "'" for name in used_names], "and"),
+                ones="ones" if plural else "one",
+                them="their values" if plural else "its value",
+                args=", ".join(used_names),
+            ),
+            original,
+            loc,
+            noqa_able=True,
+            raise_err_func=self.deferred_error,
+        )
+
     def normal_comp_expr_handle(self, original, loc, tokens):
         """Process standard list/set/generator comprehensions."""
         elem, comp = tokens
         err = self.check_nested_async_comp(original, loc, elem, comp)
+        if err is None:
+            err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
             return err
         return elem + " " + comp
@@ -10376,6 +10485,8 @@ raise {raise_from_var}
         """Process standard dictionary comprehension."""
         key, val, comp = tokens
         err = self.check_nested_async_comp(original, loc, key + ": " + val, comp)
+        if err is None:
+            err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
             return err
         # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
@@ -10390,9 +10501,12 @@ raise {raise_from_var}
         else:
             return "_coconut_mk_dict(_coconut.iter(((" + key + "), (" + val + ")) " + comp + "))"
 
-    def unpack_comp_expr_handle(self, loc, tokens):
+    def unpack_comp_expr_handle(self, original, loc, tokens):
         """Process PEP 798 iterable unpacking in list/set/generator comprehensions."""
         item, comp = tokens
+        err = self.check_stored_lambdas(original, loc, [item], comp)
+        if err is not None:
+            return err
         if self.target_info >= (3, 15):
             return "*" + item + " " + comp
         # [*e for x in xs] is equivalent to [y for x in xs for y in e]
@@ -10402,6 +10516,9 @@ raise {raise_from_var}
     def unpack_dict_comp_handle(self, original, loc, tokens):
         """Process PEP 798 dict unpacking in dict comprehensions."""
         item, comp = tokens
+        err = self.check_stored_lambdas(original, loc, [item], comp)
+        if err is not None:
+            return err
         if self.target_info >= (3, 15):
             return "{**" + item + " " + comp + "}"
         # {**e for x in xs} is equivalent to {k: m[k] for x in xs for m in (e,) for k in m.keys()}
@@ -11600,6 +11717,7 @@ if TYPE_CHECKING:
         matcher.include_type_checking_shadow = not only_show_shadow
 
         match_code = matcher.build()
+        disallow_yield_and_await(match_code, loc, "a comprehension's pattern", "patterns in expressions are matched in a function of their own")
         match_error = self.pattern_error(original, loc, item_var, check_var)
 
         # the names bound by the pattern become comprehension variables; also, other names
@@ -11719,6 +11837,8 @@ def {func_name}({item_var}):
 
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match(pattern, match_to_var)
+        match_code = matcher.build()
+        disallow_yield_and_await(match_code, loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
         # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
         #  the function globally (and look it up via globals() since type checkers don't understand that)
@@ -11746,7 +11866,7 @@ def {func_name}({match_to_var}):{type_comment}
             func_name=func_name,
             match_to_var=match_to_var,
             type_comment=type_comment,
-            match_code=matcher.build(),
+            match_code=match_code,
             check_var=check_var,
         )
         func_code = self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
@@ -13487,7 +13607,8 @@ async with {iter_item} as {temp_var}:
         if first_is_num:
             if self.cached_does_parse("impl_call_handle", self.number, tokens[1]):
                 raise CoconutDeferredSyntaxError(
-                    "expected ',' or an operator between '" + tokens[0] + "' and '" + tokens[1] + "' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)",
+                    "expected ',' or an operator between '" + self.compiled_as_written(tokens[0]) + "' and '" + self.compiled_as_written(tokens[1])
+                    + "' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)",
                     loc,
                     re.escape(tokens[0]) + r"[ \t\f]+" + re.escape(tokens[1]) + r"(?![\w.])",
                 )
@@ -15010,6 +15131,10 @@ else:
             and self.current_parsing_context("typedef") is None
         ):
             return lazy_get_func + "(" + name + ")"
+        # (since TYPE_CHECKING is already defined, setting it to what it already is only has to do anything in a class
+        #  body; see import_handle for why it can't be done elsewhere)
+        elif keeps_type_checking_false and not is_class_attr and self.type_checking_false_regex.match(original, loc):
+            return "_coconut_type_checking"
         else:
             return name
 
