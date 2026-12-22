@@ -6213,6 +6213,8 @@ def f[T](x):
             ("[y => list(map((def z => (x, y, z)), xs)) for x in xs]", ["'x'"]),
             ("[y => y matches ==x for x in xs]", ["'x'"]),
             ("[y => y matches (_, (def a => a == x) -> True) for x in xs]", ["'x'"]),
+            # (including in a lazy list comprehension, which only captures the variables of the comprehensions that it's in)
+            ("[(| => (x, y) for y in xs |) for x in xs]", ["'y'"]),
             # (when they don't use its variables, or not once they're called)
             ("[=> z for x in xs]", []),
             ("[x => x + z for x in xs]", []),
@@ -6244,6 +6246,11 @@ def f[T](x):
             ("[y => y matches (x, 1) for x in xs]", []),
             ("[print$(x, ?) for x in xs]", []),
             ("[(1, (. + x), .index(x), .[x]) for x in xs]", []),
+            # (when they're in a lazy list that does)
+            ("[(| => x |) for x in xs]", []),
+            ("[[=> x] :: [x] for x in xs]", []),
+            ("[(| => x for y in xs |) for x in xs]", []),
+            ("(| (| => x |) for x in xs |)", []),
             # (when they're used while its variables still have the same values, for all that Coconut can tell)
             ("[map(y => x + y, xs) |> list for x in xs]", []),
             ("[(=> x)() for x in xs]", []),
@@ -6257,6 +6264,33 @@ def f[T](x):
             for msg, names in zip(stored_lambda_msgs, late_names):
                 assert f" of {names} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
     setup(line_numbers=False)
+
+    # lazy lists only capture the variables of the comprehensions that they're in, and otherwise compile to what they always do
+    for lazy_list in (
+        "(| |)",
+        "(| 1, y, f(y) |)",
+        "[1] :: y :: [y]",
+        "y :: (| y |)",
+        "(| (x, y) for x in ys |)",
+        "(| (x => x)(y), y.x, f(x=y) |)",
+        "(| [x for x in y] |)",
+    ):
+        for comp_format in ("[{} for x in xs]", "({} for (x, z) in xs if x)", "(| {} for x in xs |)", "[*{} for x in xs]", "{{x: {} for x in xs}}"):
+            lazy_list_marker = "_lazy_list_"
+            assert (
+                parse(comp_format.format(lazy_list), "lenient")
+                == parse(comp_format.format(lazy_list_marker), "lenient").replace(lazy_list_marker, parse(lazy_list, "lenient"))
+            ), (comp_format, lazy_list)
+    for lazy_code in ("for x in xs:\n    f((| x |))", "x => (| x |)", "[x for x in (| x |)]", "[1 for y in ys if (| x |) for x in xs]"):
+        assert "_coconut.next(" not in parse(lazy_code, "block"), lazy_code
+    assert parse("[(| x, y |) for x in xs]", "lenient") == (
+        "[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
+    )
+    # (once for all the comprehensions around them)
+    assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (
+        "[[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_reiterable("
+        + "_coconut_func() for _coconut_func in (lambda: x, lambda: z)))) for x, y in ((x, y),)) for x in xs] for y in ys]"
+    )
 
     # ambiguous operator partials, whose operand binds less tightly than their operator
     def partial_warnings(code) =
@@ -7319,6 +7353,25 @@ z = 1  #6
         num.y  #7
         for num in xs()  #8
         if num.x]  #9
+""",
+        ),
+        # (what a lazy list gets from the comprehension that it's in goes on the last of its lines)
+        (
+            """x = [
+    [y] ::
+    [f(y)]
+    :: [
+        y
+    ]
+    for y in z
+]
+""",
+            """x = [_coconut_flatten(_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in  #1
+    (lambda: [y,], lambda:  #2
+    [f(y),],  #3
+    lambda: [  #4
+        y,])) for y in (y,)))  #5
+    for y in z]  #7
 """,
         ),
         # (comments stay on their lines, except for ones that are about all of the line that they're on, which nothing splits)

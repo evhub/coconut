@@ -399,6 +399,7 @@ from coconut.compiler.scoping import (
     WhereRenamer,
     CaseRenamer,
     ClassBodyRenamer,
+    LazyListCapturer,
     type_comment_regex,
     where_target_prefix,
 )
@@ -11140,15 +11141,27 @@ raise {raise_from_var}
         and of the patterns of matches; see code_added_before_in_lambda) with tuples of the given names that they use from
         outside of them, for inspecting what the code uses. Leaves out the functions in inside."""
         def names_used(match):
-            func_name = self.lambda_builder_names.get(match.group(), match.group())
-            if func_name in inside or func_name not in self.add_code_before:
-                return match.group()
-            func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(self.add_code_before[func_name]))
-            finder = Renamer(self, names)
-            finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
-            used_names = set(use.name for use in finder.uses if finder.is_root_var(use))
-            return "(" + "".join(name + ", " for name in sorted(used_names)) + ")"
+            used_names = self.names_used_in_code_added_before(match.group(), names, inside)
+            return match.group() if used_names is None else "(" + "".join(name + ", " for name in used_names) + ")"
         return self.word_regex.sub(names_used, code)
+
+    def names_used_in_code_added_before(self, func_name, names, inside=()):
+        """Get which of the given names the function with the given name uses from outside of it, in order, or None if it isn't
+        one whose definition gets added before the code that it's used in (see show_names_used_in_code_added_before)."""
+        func_name = self.lambda_builder_names.get(func_name, func_name)
+        if func_name in inside or func_name not in self.add_code_before:
+            return None
+        func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(self.add_code_before[func_name]))
+        finder = Renamer(self, names)
+        finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
+        return sorted(set(use.name for use in finder.uses if finder.is_root_var(use)))
+
+    def capture_in_lazy_lists(self, elems, comp):
+        """Make the lazy lists in the comprehension with the given (compiled) elements and clauses capture its variables (see
+        LazyListCapturer), returning (the elements, the clauses)."""
+        if "_coconut_reiterable" not in self.with_f_str_exprs(" ".join(elems) + " " + comp):
+            return elems, comp
+        return LazyListCapturer(self).capture(elems, comp)
 
     def check_stored_lambdas(self, original, loc, elems, comp):
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
@@ -11201,6 +11214,7 @@ raise {raise_from_var}
             err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
             return err
+        (elem,), comp = self.capture_in_lazy_lists([elem], comp)
         return elem + " " + comp
 
     def normal_dict_comp_handle(self, original, loc, tokens):
@@ -11211,6 +11225,7 @@ raise {raise_from_var}
             err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
             return err
+        (key, val), comp = self.capture_in_lazy_lists([key, val], comp)
         # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
         #  at runtime, and the _coconut.iter, which doesn't do anything to a generator, since otherwise Pyright
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
@@ -11229,6 +11244,7 @@ raise {raise_from_var}
         err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
+        (item,), comp = self.capture_in_lazy_lists([item], comp)
         if self.target_info >= (3, 15):
             return "*" + item + " " + comp
         # [*e for x in xs] is equivalent to [y for x in xs for y in e]
@@ -11241,6 +11257,7 @@ raise {raise_from_var}
         err = self.check_stored_lambdas(original, loc, [item], comp)
         if err is not None:
             return err
+        (item,), comp = self.capture_in_lazy_lists([item], comp)
         if self.target_info >= (3, 15):
             return "{**" + item + " " + comp + "}"
         # {**e for x in xs} is equivalent to {k: m[k] for x in xs for m in (e,) for k in m.keys()}
