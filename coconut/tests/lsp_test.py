@@ -1372,6 +1372,19 @@ def test_source_mapping_roundtrip():
     assert doc.compiled_to_source(cl, cc, word="add") == (1, col, col + 3)
 
 
+def test_source_mapping_in_multi_line_expressions():
+    src = "def add(a, b) = a + b\nxs = [1, 2]\nresult = (\n    xs\n    |> map$(add$(1))\n    |> map$(add$(2))\n    |> list\n)\n"
+    doc = CompiledDocument(src, compile_coconut(src)["compiled"])
+    compiled_lns = []
+    for ln, name in ((2, "result"), (4, "add"), (5, "add"), (6, "list")):
+        col = src.splitlines()[ln].index(name)
+        compiled_ln, compiled_col = doc.source_to_compiled(ln, col)
+        assert doc.compiled_line(compiled_ln)[compiled_col:].startswith(name)
+        assert doc.compiled_to_source(compiled_ln, compiled_col, word=name) == (ln, col, col + len(name))
+        compiled_lns.append(compiled_ln)
+    assert len(set(compiled_lns)) == 4, compiled_lns
+
+
 def test_reexports_not_unused():
     # imports like 'from os import path as path' are explicit re-exports (PEP 484), as are imports of names in __all__
     result = compile_coconut("from os import path as path\nimport sys as sys\nfrom os import sep\n__all__ = ['sep']\nimport json\n")
