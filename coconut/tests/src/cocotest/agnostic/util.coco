@@ -670,6 +670,36 @@ def tre_list_comps(num, lists=()):
     nums = [num * mult for mult, _ in [(1, None)]]
     return tre_list_comps(num - 1, lists + (nums,))
 
+# tail calls in where statements
+def where_tre(n, acc=0) = acc if n <= 0 else where_tre(m, acc + step) where:
+    step = 1
+    m = n - step
+def where_is_even(n) =
+    if n == 0:
+        return True
+    where_is_odd(m) where:
+        m = n - 1
+def where_is_odd(n):
+    if n == 0:
+        return False
+    return where_is_even(m) where:
+        m = k - 1 where:
+            k = n
+# (functions and lambdas in where statements go on using the function's variables, so tail calls after them can't reuse those)
+def where_tre_funcs(n, funcs=()):
+    new_funcs = funcs + (func,) where:
+        def func() = n
+    return where_tre_funcs(n - 1, new_funcs) if n else funcs
+def where_tre_lambdas(n, funcs=()) = where_tre_lambdas(n - 1, funcs + (func,)) if n else funcs where:
+    func = -> n
+def where_tco_funcs(n, k=(-> 0)) = where_tco_funcs(n - 1, func) if n > 0 else k where:
+    func = -> n
+# (and where statements can have what makes a function a generator in them)
+def where_yields(n):
+    x = got + 1 where:
+        got = yield n
+    return where_tre(x)
+
 # functions whose recursion 'recursive def' has the compiler check is all turned into a loop
 recursive def rec_sum_to(n, acc=0):
     """Add up the numbers up to n."""
@@ -691,6 +721,14 @@ recursive case def rec_case:
 case recursive def rec_case_:
     case(0, acc=0) = acc
     case(n, acc=0) = rec_case_(n - 1, acc + n)
+recursive def rec_where(n, acc=0) = acc if n <= 0 else rec_where(m, acc + x) where:
+    m = n - 1
+    x = sum([y for y in (n, 1)]) - z where:
+        z = 1
+recursive case def rec_where_case:
+    case(0, acc=0) = acc
+    case(n, acc=0) = rec_where_case(m, acc + n) where:
+        m = n - 1
 recursive def rec_swap(a, b, n) = (a, b) if n <= 0 else rec_swap(b=a, a=b, n=n - 1)
 recursive def rec_pipe(n, acc=0) = acc if n <= 0 else (n - 1, acc + 1) |*> rec_pipe
 recursive def n `rec_infix` acc = acc if n <= 0 else (n - 1) `rec_infix` (acc + 1)
@@ -716,6 +754,9 @@ class rec_methods:
             return acc
         return self.sum_to(n - 1, acc + n)
     recursive def count_down(self, n) = self if n <= 0 else n - 1 |> self.count_down
+    recursive def where_sum_to(self, n, acc=0) = self.where_sum_to(m, new_acc) if n > 0 else acc where:
+        new_acc = acc + n
+        m = n - 1
 class rec_methods_sub(rec_methods):
     def sum_to(self, n, acc=0) = ("sub", n, acc)
 data rec_data(base):

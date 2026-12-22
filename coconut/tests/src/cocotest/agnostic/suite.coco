@@ -798,7 +798,13 @@ def suite_test_part_3() -> bool:
     assert tre_piper().pipe(20000) == 20000 == tre_piper().infix(20000)
     assert tre_gen_exprs(3) |> map$(list) |> list == [[3], [2], [1]]
     assert tre_list_comps(20000)[:2] == ([20000], [19999])
-    assert rec_sum_to(20000) == 200010000 == rec_case(20000)
+    assert where_tre(20000) == 20000
+    assert [func() for func in where_tre_funcs(3)] == [3, 2, 1] == [func() for func in where_tre_lambdas(3)]
+    assert where_tco_funcs(3)() == 1
+    where_gen = where_yields(3)
+    assert next(where_gen) == 3
+    assert_raises(-> where_gen.send(4), StopIteration)
+    assert rec_sum_to(20000) == 200010000 == rec_case(20000) == rec_where(20000) == rec_where_case(20000)
     assert rec_sum_to.__name__ == "rec_sum_to" and rec_sum_to.__doc__ == "Add up the numbers up to n." == rec_case.__doc__
     assert pickle_round_trip(rec_sum_to) is rec_sum_to
     assert rec_count_down(20000) == "done"
@@ -810,7 +816,7 @@ def suite_test_part_3() -> bool:
     assert rec_swap(1, 2, 20001) == (2, 1)
     assert rec_try(-20000) == 20000
     assert rec_strs("f", 20000) == "f"
-    assert rec_methods().sum_to(20000) == 200010000
+    assert rec_methods().sum_to(20000) == 200010000 == rec_methods().where_sum_to(20000)
     assert rec_methods.sum_to.__name__ == "sum_to" and rec_methods.sum_to.__doc__ == "Add up the numbers up to n."
     assert rec_methods().count_down(20000) `isinstance` rec_methods
     # (the recursion of a method is only a loop as long as the method isn't overridden)
@@ -2068,6 +2074,8 @@ def tco_test() -> bool:
     assert is_even(5000) and is_odd(5001)
     assert is_even_(5000) and is_odd_(5001)
     assert is_even_ternary(5000) and is_odd_ternary(5001)
+    assert where_is_even(5000) and where_is_odd(5001)
+    assert where_tco_funcs(5000)() == 1
     mutual = mutual_tail_calls()
     assert mutual.down(5000) == (mutual, (), {}) and mutual.down(5000, 1, x=2) == (mutual, (1,), {"x": 2})
     assert mutual.cls_down(5000) == (mutual_tail_calls, 5000) == mutual_tail_calls.cls_down(5000)

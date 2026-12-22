@@ -15,6 +15,8 @@ from .util import assert_raises, typed_eq, pickle_round_trip
 
 operator !
 from math import factorial as (!)
+operator <+>
+operator <-+->
 
 
 # module-level (and thus pickleable) helpers for testing iterate, unfold, and parallel starmap
@@ -360,6 +362,35 @@ def search_split_test() -> bool:
             assert False
 
     return True
+
+
+# where statements at the top level of a module and of a class body
+where_total = add_up([1, 2]) where:
+    def add_up(xs):
+        where_total = 0
+        for x in xs:
+            where_total += x
+        return where_total
+where_result = (WhereClass(1).y, WhereClass(1).both(2), WhereClass.z, z) where:
+    z = 5
+    class WhereClass:
+        y = z
+        def __init__(self, x) -> None:
+            self.x = x
+        def both(self, x) = (self.x, x, y0)
+        z = y + 1
+    y0 = "y"
+where_fields = (WherePoint(1), WherePoint(1, 2)) |> map$(.y) |> list where:
+    y = 6
+    data WherePoint(x, y=y)
+class HasWhere:
+    x = 1
+    y = x + z where:
+        z = 2
+    w = func(x=1) where:
+        func = (x) => x + 1
+    def method(self, z) = self.y + z + w where:
+        w = self.w
 
 
 def primary_test_2() -> bool:
@@ -769,7 +800,7 @@ def primary_test_2_part_2() -> bool:
             suffix = "!"
     assert match_as_name("a") == "AA!"
     # where statements only rename their names where they're used as names: not attributes, keyword argument
-    #  names, or strings (but they do in the expressions of f-strings, and in parameters along with their uses)
+    #  names, or strings (but they do in the expressions of f-strings)
     class HasItems:
         items = 5
     def where_attrs(d, o) = (list(items), items, o.items, getattr(o, "items")) where:
@@ -784,6 +815,163 @@ def primary_test_2_part_2() -> bool:
         sep = "|"
         width = 3
     assert where_f_strings(HasItems()) == ("||5", "  |")
+    # names that functions, lambdas, comprehensions, and classes in a where block bind are their own
+    def where_params(x) = helper(x + 1) where:
+        def helper(x) = x * 2
+    assert where_params(1) == 4
+    def where_recursive(n) = go(n, 0) where:
+        def go(n, acc) = acc if n == 0 else go(n - 1, acc + n)
+    assert where_recursive(4) == 10
+    def where_locals(xs) = (total(xs), n) where:
+        n = 100
+        def total(xs):
+            n = 0
+            for x in xs:
+                n += x
+            return n
+    assert where_locals([1, 2]) == (3, 100)
+    def where_lambdas(xs) = ([x, y], add(1), add(1, y=2), again(3), sum(x for x in xs)) where:
+        x = 10
+        y = 20
+        add = (x, y=y) => x + y
+        again = def (x) -> [x for x in (x, y)]
+    assert where_lambdas([1, 2]) == ([10, 20], 21, 3, [3, 20], 3)
+    def where_class() = (Inner.x, Inner.y, Inner.zs, Inner().method(x=3), x) where:
+        x = 1
+        y0 = 2
+        class Inner:
+            y = y0
+            zs = [x for _ in range(2)]
+            def method(self, x) = (x, self.x, other())
+            x = 5
+        def other() = x
+    assert where_class() == (5, 2, [1, 1], (3, 5, 1), 1)
+    def where_kwarg_params() = (func(x=1), pattern_func(k=1), cases_func(0), cases_func(5), cases_func("a", b=2)) where:
+        b0 = "b"
+        def func(x) = x
+        match def pattern_func(k, m=2) = k + m
+        case def cases_func:
+            case(0) = b0
+            case(int(b)) = b
+            case(str(a), b) = a * b
+    assert where_kwarg_params() == (1, 3, "b", 5, "aa")
+    def where_point(x) = (Point(x) |> tuple, Point(x=x, y=1).total(), Point(x).y, y) where:
+        y = 6
+        data Point(x, y=6):
+            def total(self) = self.x + self.y + y
+    assert where_point(3) == ((3, 6), 10, 6, 6)
+    def where_union(size) = area(shape) where:
+        union Shape:
+            data Circle(r)
+            data Rect(w, h)
+        case def area:
+            case(Circle(r)) = 3 * r ** 2
+            case(Rect(w, h)) = w * h
+        shape = Circle(1) if size is None else Rect(size, 2)
+    assert where_union(None) == 3
+    assert where_union(4) == 8
+    def where_shadowed_union(r) = (r, circle.r) where:
+        data OnlyCircle(r)
+        circle = OnlyCircle(r + 1)
+    assert where_shadowed_union(1) == (1, 2)
+    def where_statements(pair) = (i, msg, a, rest, val) where:
+        for i in range(3):
+            pass
+        try:
+            raise ValueError("msg")
+        except ValueError as err:
+            msg = str(err)
+        gone = 1
+        del gone
+        :match [a, *rest] = pair
+        match {"key": val} in {"key": a}:
+            pass
+        else:
+            val = None
+    assert where_statements([1, 2, 3]) == (2, "msg", 1, [2, 3], 1)
+    def where_decorators(x) = func() where:
+        def deco(x) = def (func) -> (def () -> (func(), x))
+        @deco(x + 1)
+        def func(x=x) = x
+    assert where_decorators(1) == (1, 2)
+    def where_generator(xs) = list(gen()) where:
+        def gen():
+            for x in xs:
+                yield x
+                for y in xs:
+                    yield y
+        y = 1
+    assert where_generator([1, 2]) == [1, 1, 2, 2, 1, 2]
+    def where_copyclosures() = (func(1), func(2)) where:
+        n = 10
+        copyclosure def func(x, m=n) = x + n + m
+        n = 20
+    assert where_copyclosures() == (21, 22)
+    # nested where statements each have names of their own
+    def nested_where_names(x) = x + y where:
+        y = x * z where:
+            z = x + w where:
+                w = y where:
+                    y = 1
+    assert nested_where_names(2) == 8
+    def nested_where_param(x) = y where:
+        y = x + 1 where:
+            x = 5
+    assert nested_where_param(2) == 6
+    # imports in a where block import what they say
+    def where_imports(x) = (NormalDist(x), os.path.sep, sep, quote("a b"), m.floor(1.5), StringIO("a").read()) where:
+        class NormalDist:
+            def __new__(cls, x) = x
+        import os.path
+        import math as m
+        from io import StringIO
+        from os.path import sep
+        from urllib.parse import quote
+    assert where_imports(1)[0] == 1
+    assert where_imports(1)[1] == where_imports(1)[2]
+    assert where_imports(1)[3:] == ("a%20b", 1, "a")
+    def where_operators(n) = (n <+> n) <-+-> 1 where:
+        from operator import mul as (<+>)
+        def a <-+-> b = a * c + b
+        c = 10
+    assert where_operators(3) == 91
+    # assigning to a name that the where block also has assigns to the variable outside of it, unlike using it in the value
+    x = 1
+    x = x + 1 where:
+        x = 2
+    assert x == 3
+    x += x where:
+        x = 5
+    assert x == 8
+    x |>= (+)$(x) where:
+        x = 7
+    assert x == 15
+    x = where:
+        x = 3
+        x * 2
+    assert x == 6
+    :match [a, *rest_xs] = [x, a, x] where:
+        a = 1
+        x = 9
+    assert (a, rest_xs, x) == (9, [1, 9], 6)
+    where_dict: dict = {}
+    where_dict[key], x = x, key where:
+        key = "a"
+        x = 7
+    assert where_dict == {"a": 7}
+    assert x == "a"
+    has_x = HasItems()
+    has_x.items = items where:
+        items = 7
+    assert has_x.items == 7
+    # (and at the top level of a module and of a class body)
+    assert where_total == 3
+    assert where_result == (5, (1, 2, "y"), 6, 5)
+    assert where_fields == [6, 2]
+    assert HasWhere.y == 3
+    assert HasWhere.w == 2
+    assert HasWhere().method(10) == 15
+    assert "add_up" not in globals() and "z" not in globals() and not hasattr(HasWhere, "z")
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)

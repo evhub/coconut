@@ -1514,6 +1514,41 @@ duplicate data field 'x' (line 1)
         "def f(y) =\n    match y:\n        case 1:\n            2\n        else:\n            3\n    y",
     ):
         assert_raises(-> parse_with_state(else_code), CoconutParseError, err_has="the 'else' of a 'match' statement goes after its 'match' block, at the same indentation as its 'match'")
+    # a where block can't come after a match expression (or its cases)
+    where_err = "a 'where' block can't follow a match expression (define its names before the match instead)"
+    where_def_err = "a 'where' block can't follow a match expression (define its names before the match instead: 'def f(...) =', then the assignments, then the match as the last statement in its body)"
+    for where_code, where_ln, where_msg in (
+        ("def f(x) = match x:\n    case 0 = y\nwhere:\n    y = 1", 3, where_def_err),
+        ("def f(x) = match x:\n    case 0 = y\n    where:\n        y = 1", 3, where_def_err),
+        ("class A:\n    match def f(self, x) = match x:\n        case 0:\n            y\n    where:  # comment\n        y = 1\n    z = 1", 5, where_def_err),
+        ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5, where_err),
+        ("def f(x) =\n    match x:\n        case 0: y\n    where:\n        y = 1", 4, where_err),
+        ("def f(x):\n    return match x:\n        case 0 = y\n    where:\n        y = 1", 4, where_err),
+        ("z = match x:\n    case 0 = y\n\nwhere:\n    y = 1", 4, where_err),
+    ):
+        assert_raises(-> parse_with_state(where_code), CoconutParseError, err_has=f"{where_msg} (line {where_ln})")
+    # (including when it makes the match a match statement, whose cases are then written like a match expression's)
+    for where_code, where_ln in (
+        ("def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1", 4),
+        ("case def f:\n    case(x) =\n        match x:\n            case 0 =\n                y\n        where:\n            y = 1\nz = 1", 6),
+    ):
+        assert_raises(-> parse_with_state(where_code), CoconutSyntaxError, err_has=f"{where_err} (line {where_ln})")
+    # (but not where it isn't what's wrong, or doesn't come after a match expression)
+    for not_where_code in (
+        "def f(x) =\n    match x:\n        case 0 = y\n    where:\n        y = 1\n    y",
+        "match x:\n    case 0 = y\nwhere:\n    y = 1",
+        "def f(x) =\n    if x:\n        y = 1\n    y\nwhere:\n    y = 1",
+        "case def f:\n    case(0) = y\nwhere:\n    y = 1",
+        "z = match x:\n    case 0 = y +\nwhere:\n    y = 1",
+        "z = match x:\n    case 0 = y\ny = 1\nwhere:\n    y = 1",
+    ):
+        try:
+            parse_with_state(not_where_code)
+        except CoconutSyntaxError as not_where_err:
+            assert "'where' block" not in str(not_where_err), not_where_err
+        else:
+            assert False, not_where_code
+    assert "return 1" in parse_with_state("def f(x) = match x:\n    case _ = 1\nwhere = 2")
     # the block of an assignment function can end with a match expression (that anything else in it, like a docstring, comes before)
     for match_block_code in (
         "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = 3",
@@ -3685,7 +3720,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("def g() = f(n - 1)", "return g() if n else 0"), all_of_recursion + in_inner_func, 2, "f(n - 1)"),
         (recursive_func("g = def (x) -> f(x - 1)", "return g(n) if n else 0"), all_of_recursion + in_inner_func, 2, "f(x - 1)"),
         (recursive_func("g = -> f(n - 1)", "return g() if n else 0"), all_of_recursion + "this use of it is in a lambda, where it isn't a tail call of 'f'", 2, "f(n - 1)"),
-        (recursive_func("return f(m) if n else 0 where:", "    m = n - 1"), all_of_recursion + "this use of it is in a 'where' statement, where tail calls aren't turned into loop iterations (assign the variables in statements of their own before it instead)", 2, "f(m)"),
+        # (including in a where statement, which comes after what's in its block)
+        (recursive_func("return f(m) if n else 0 where:", "    m = f(n - 1)"), all_of_recursion + not_tail_call, 3, "f(n - 1)"),
+        (recursive_func("m = f(n - 2) where:", "    k = 1", "return f(m) if n else 0"), all_of_recursion + not_tail_call, 2, "f(n - 2)"),
+        (recursive_func("return f(m) if n else 0 where:", "    m = k() - 1", "    k = -> n"), all_of_recursion + "this tail call comes after a lambda (on line 4) in the same function, where tail calls aren't turned into loop iterations, since the lambda could go on using the variables that the loop gives new values (move the lambda into another function, or make the tail call before it)", 2, "f(m)"),
         (recursive_func("x = \\(f(n - 2))", "return f(n - 1) if n else 0"), all_of_recursion + "this use of it is in code that is passed through to Python as it is, where tail calls aren't turned into loop iterations", 2, "x = f(n - 2)"),
         # (tail calls that aren't turned into loop iterations)
         (recursive_func("try:", "    return f(n - 1) if n else 0", "except ValueError:", "    return 0"), all_of_recursion + "this tail call is in a 'try' block, where tail calls aren't turned into loop iterations, since the block isn't done until the call returns (move the call out of the 'try' block)", 3, "f(n - 1)"),
@@ -4686,6 +4724,51 @@ else:
     assert "if TYPE_CHECKING:\n    _coconut_recursive_func_0 = None  # type: _coconut.typing.Any\n    _coconut_recursive_func_1 = None  # type: _coconut.typing.Any\nclass A(" in tre_method_file, tre_method_file
     assert "_coconut_recursive_func_0 = None" not in parse("recursive def f(n) = f(n - 1) if n else 0\n", "sys")
     # generated lines after a statement keep the right line numbers
+    # the names that a where statement renames aren't what gets imported, whichever Python versions a module has which name on
+    where_imports_code = "x = NormalDist, os.path, ab, quote where:\n    from statistics import NormalDist\n    import os.path\n    import collections.abc as ab\n    from urllib.parse import quote"
+    where_imports_compiled = parse(where_imports_code, "sys")
+    assert """from statistics import NormalDist as _coconut_where_NormalDist_0
+import os.path as _coconut_import_0, os as _coconut_where_os_0
+import collections.abc as _coconut_where_ab_0
+from urllib.parse import quote as _coconut_where_quote_0
+
+x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, _coconut_where_quote_0""" in where_imports_compiled, where_imports_compiled
+    setup(line_numbers=False, target="")
+    where_imports_compiled = parse(where_imports_code, "sys")
+    for where_import in (
+        "import collections as _coconut_where_ab_0",
+        "from urllib.parse import quote as _coconut_where_quote_0  # type: ignore",
+        "from urllib import quote as _coconut_where_quote_0",
+    ):
+        assert where_import in where_imports_compiled, where_imports_compiled
+    where_imports_vars: dict = {}
+    exec(parse("urllib = 1\nx = urllib.parse.quote('a b'), urllib.error.HTTPError where:\n    import urllib.parse, urllib.error\n", "exec"), where_imports_vars)
+    assert where_imports_vars["x"][0] == "a%20b"
+    assert where_imports_vars["x"][1].__name__ == "HTTPError"
+    assert where_imports_vars["urllib"] == 1
+    # (nor do they get into the annotations of what has a name of its own that's the same, whether they're strings or comments)
+    where_annotations_code = """y = f where:
+    class T
+    def f(x: T, T: "T") -> T:
+        z: T = 1
+        return z"""
+    where_annotations_compiled = parse(where_annotations_code, "sys")
+    for where_annotation in ("    x,  # type: _coconut_where_T_0\n", '    T  # type: "_coconut_where_T_0"\n', "# type: (...) -> _coconut_where_T_0\n", "    z = 1  # type: T\n"):
+        assert where_annotation in where_annotations_compiled, where_annotations_compiled
+    setup(line_numbers=False, target="3.8")
+    where_annotations_compiled = parse(where_annotations_code, "sys")
+    assert """def _coconut_where_f_0(x: _coconut_where_T_0, T: '_coconut_where_T_0') -> _coconut_where_T_0:
+    z: T = 1""" in where_annotations_compiled, where_annotations_compiled
+    assert '{"_coconut_where_T_0": lambda: _coconut_where_T_0}' in parse("def g():\n    return f where:\n        class T\n        def f(x: T) = x", "sys")
+    assert """("a", '"_coconut_where_T_0"')""" in parse("y = D where:\n    class T\n    data D(a: \"T\")", "sys")
+    # (and what else says what a name was, like the errors for pattern-matching functions, still does)
+    assert "'match def f([x]) = x', _coconut_match_args)" in parse("y = f([1]) where:\n    match def f([x]) = x", "sys")
+    # nonlocal reaches the variables of a where statement at the top level of a module, where they're globals
+    where_nonlocal_compiled = parse("def f():\n    y = 1\n    x = g() where:\n        z = 2\n        def g():\n            nonlocal y, z\n            y = z = 3\n    return x", "sys")
+    assert "nonlocal y, _coconut_where_z_0" in where_nonlocal_compiled, where_nonlocal_compiled
+    where_nonlocal_compiled = parse("x = g() where:\n    z = 2\n    def g():\n        y = 1\n        def h():\n            nonlocal y, z\n            y = z = 3\n        h()", "sys")
+    assert "global _coconut_where_z_0; nonlocal y" in where_nonlocal_compiled, where_nonlocal_compiled
+    assert_raises(-> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
     setup(line_numbers=True, target="3.8")
     line_numbers_out = parse("def f(x) = match x:\n    case [y] = y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
     assert "**_coconut_match_kwargs: _coconut.typing.Any):  # pyright: ignore[reportRedeclaration]  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out

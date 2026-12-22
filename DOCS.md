@@ -2693,6 +2693,10 @@ which is equivalent to
 ```
 such that the last statement in the block must be an expression, which is assigned to `<var>`.
 
+The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
+
+A `where` block can't follow a [match expression](#match-expressions). Define its variables before the match expression instead.
+
 ##### Example
 
 **Coconut:**
@@ -3753,7 +3757,7 @@ Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_ca
 1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), or a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`),
 2. it must not be a generator (uses `yield`) or an asynchronous function (uses `async`).
 
-The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down`.
+The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down`, and can have a [`where`](#where) block, as in `return count_down(m) where: m = n - 1`.
 
 Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion and 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern). Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a lambda, or a function compiled with `--no-tco`, is just called, as it would be without tail call optimization.
 
@@ -3801,7 +3805,7 @@ To have the compiler check that tail recursion elimination turns _all_ of a func
 
 #### Tail Recursion Elimination and Python lambdas
 
-Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, or inner function in the same function (or on the same line as one). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions, which are evaluated right away, don't get in the way. This is because of the way that Python handles lambdas.
+Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, or inner function in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions, which are evaluated right away, don't get in the way. This is because of the way that Python handles lambdas.
 
 Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
 
@@ -4087,7 +4091,7 @@ to define a function that the compiler checks [tail recursion elimination](#tail
 
 1. tail recursion elimination is done on it at all: it isn't a generator or an `async` function, has no decorators (including `@staticmethod` and `@classmethod`), isn't an [`addpattern def`](#addpattern-functions) function or extended by one (put all of its patterns in one [`case def`](#case-functions) instead), isn't defined with a dotted name or as a method of a class that's defined inside of a function, and, if it's a method, has a first argument to call itself on (for a pattern-matching method, one that its patterns give a name, the same name in every case of a `case def`),
 2. it calls itself at least once, and
-3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda, inner function, or [`where`](#where) statement, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, or inner function in the same function (see [Tail Recursion Elimination and Python lambdas](#tail-recursion-elimination-and-python-lambdas)).
+3. every use that it makes of itself is a tail call that is turned into a loop iteration: not a call whose result is used for something else (as in `1 + f(n - 1)`), not passing the function itself somewhere (as in `map(f, xs)`), not in a lambda or inner function, not in a `try`, `with`, `for`, or `while` block, and not after a lambda, generator expression, or inner function in the same function, including one in the [`where`](#where) block of the tail call (see [Tail Recursion Elimination and Python lambdas](#tail-recursion-elimination-and-python-lambdas)).
 
 Otherwise, compilation fails with an error that points at the use of the function that isn't turned into a loop (or at the reason tail recursion elimination isn't done) and says what to do instead. For a method, its recursion is calling itself on its first argument, as in `return self.method(...)`. Looking up an attribute of the function, as in `f.calls += 1`, doesn't count as a use of it.
 

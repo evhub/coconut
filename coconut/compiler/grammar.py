@@ -147,6 +147,7 @@ from coconut.compiler.util import (
 )
 from coconut.compiler.parse_errors import (
     misplaced_match_expr_else,
+    misplaced_match_expr_where,
     match_expr_else_message,
     case_block_missing_def,
     strip_line,
@@ -1118,8 +1119,8 @@ case_def_case_regex = lazy_regex(r"case[ \t]*\(")
 def match_stmt_equals_case_handle(original, loc, tokens):
     """Raise the error for a case written as a match expression's, as in 'case <pattern> = <result>', in a match
     statement (or, for a match statement that would be the match expression at the end of an assignment function but
-    for an 'else' lined up with its 'match', the error for that 'else', and for a 'case def' case, as in 'case(0) = 1',
-    in a 'case <name>:' block, the error for the 'def' missing after its 'case')."""
+    for an 'else' or 'where' lined up with its 'match', the error for that, and for a 'case def' case, as in
+    'case(0) = 1', in a 'case <name>:' block, the error for the 'def' missing after its 'case')."""
     line_start, line_end = line_bounds(original, loc)
     if case_def_case_regex.match(strip_line(original[line_start:line_end])):
         missing_def = case_block_missing_def(original, loc)
@@ -1130,6 +1131,10 @@ def match_stmt_equals_case_handle(original, loc, tokens):
     else_loc = misplaced_match_expr_else(original, loc)
     if else_loc is not None:
         raise CoconutDeferredSyntaxError(match_expr_else_message, else_loc, r"else\b")
+    misplaced_where = misplaced_match_expr_where(original, loc)
+    if misplaced_where is not None:
+        where_msg, where_loc = misplaced_where
+        raise CoconutDeferredSyntaxError(where_msg, where_loc, r"where\b")
     raise CoconutDeferredSyntaxError(
         "'case <pattern> = <result>' is only for match expressions, where the match's value is used (as in"
         + " 'x = match ...:', 'return match ...:', or 'def f(...) = match ...:', or at the end of an assignment"
