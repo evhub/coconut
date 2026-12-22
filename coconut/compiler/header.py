@@ -787,16 +787,18 @@ return _coconut.types.MethodType(self.func, obj)
             indent=2,
         ),
         def_call_set_names=(
+            # (a class's decorators, which get called first, might have turned it into something that isn't a class)
             r'''def _coconut_call_set_names(cls):
-    for k, v in _coconut.vars(cls).items():
-        set_name = _coconut.getattr(v, "__set_name__", None)
-        if set_name is not None:
-            set_name(cls, k)'''
+    if _coconut.hasattr(cls, "__bases__"):
+        for k, v in _coconut.vars(cls).items():
+            set_name = _coconut.getattr(v, "__set_name__", None)
+            if set_name is not None:
+                set_name(cls, k)'''
             if target.startswith("2") else
             r'''def _coconut_call_set_names(cls): pass'''
             if target_info >= (3, 6) else
             r'''def _coconut_call_set_names(cls):
-    if _coconut_sys.version_info < (3, 6):
+    if _coconut_sys.version_info < (3, 6) and _coconut.hasattr(cls, "__bases__"):
         for k, v in _coconut.vars(cls).items():
             set_name = _coconut.getattr(v, "__set_name__", None)
             if set_name is not None:
