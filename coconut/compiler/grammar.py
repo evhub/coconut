@@ -1323,17 +1323,20 @@ class Grammar(object):
         nonfinal_classname = Forward()
         final_outer_setname = Forward()
         nonfinal_outer_setname = Forward()
+        # the a that import a or import a.b binds to the module or package a
+        nonfinal_module_setname = Forward()
 
         name_ref = combine(Optional(backslash) + base_name)
         final_setname_ref = keyword("final").suppress() + name_ref
         setname = final_setname | nonfinal_setname
         classname = final_classname | nonfinal_classname
         outer_setname = final_outer_setname | nonfinal_outer_setname
+        module_setname = final_setname | nonfinal_module_setname
         unsafe_name = combine(Optional(backslash.suppress()) + base_name)
 
         # use unsafe_name for dotted components since name should only be used for base names
         dotted_refname = condense(refname + ZeroOrMore(dot + unsafe_name))
-        dotted_setname = condense(setname + ZeroOrMore(dot + unsafe_name))
+        dotted_module_setname = condense(module_setname + ZeroOrMore(dot + unsafe_name))
         dotted_outer_setname = condense(outer_setname + ZeroOrMore(dot + unsafe_name))
         unsafe_dotted_name = condense(unsafe_name + ZeroOrMore(dot + unsafe_name))
         must_be_dotted_name = condense(refname + OneOrMore(dot + unsafe_name))
@@ -2748,7 +2751,7 @@ class Grammar(object):
             | passthrough_item
         )
         dotted_imp_name = (
-            dotted_setname
+            dotted_module_setname
             | passthrough_item
         )
         unsafe_dotted_imp_name = (
@@ -4301,9 +4304,7 @@ class Grammar(object):
         start_f_str_regex_len = 5
         yield_start_regex = lazy_compile_regex(r"\s*yield\b")
         simple_name_regex = lazy_compile_regex(r"[^\W\d]\w*$", re.U)
-        # (e.g. import a.b after import a just binds a to the same module again)
-        reimport_line_regex = lazy_compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
-        # (and from a import b after from a import b just binds b to the same thing again)
+        # (e.g. from a import b after from a import b just binds b to the same thing again)
         from_import_line_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
         # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
         addpattern_def_name_prefix_regex = lazy_compile_regex(

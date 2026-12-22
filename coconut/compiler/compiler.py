@@ -1014,9 +1014,10 @@ class Compiler(Grammar, CompilerSettings):
         self.lambda_builder_names = {}
         # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
         #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
-        #  and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
-        #  and of imports in class bodies, which make class attributes)
-        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
+        #  "imported_not_as_module" the locs of imports other than ones like 'import a' and 'import a.b', which bind a to the
+        #  module a, and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported
+        #  (PEP 484), and of imports in class bodies, which make class attributes)
+        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -1114,12 +1115,15 @@ class Compiler(Grammar, CompilerSettings):
         collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, None
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
         annotation_subscript_locs, self.annotation_subscript_locs = self.annotation_subscript_locs, set()
+        outer_scope = self.current_parsing_context("scope")
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
-        # (assignment expressions in f-strings also assign to the variables of where statements)
+        # (assignment expressions in f-strings also assign to the variables of where statements and of the scopes they're in)
         self.parsing_context["where"] = parsing_context["where"]
+        inner_scope = self.get_empty_scope(inner=True)
+        inner_scope["outside_f_str"] = outer_scope
         try:
             with self.add_to_parsing_context({
-                "scope": self.get_empty_scope(inner=True),
+                "scope": inner_scope,
             }):
                 with ComputationNode.using_overrides():
                     yield
@@ -1461,6 +1465,10 @@ class Compiler(Grammar, CompilerSettings):
         cls.nonfinal_setname <<= attach(
             cls.name_ref,
             cls.method("name_handle", assign=True),
+        )
+        cls.nonfinal_module_setname <<= attach(
+            cls.name_ref,
+            cls.method("name_handle", assign=True, is_module=True),
         )
         cls.final_setname <<= attach(
             cls.final_setname_ref,
@@ -10889,7 +10897,10 @@ else:
                 target = imp[0] if len(imp) == 2 else imp[0].split(".", 1)[0]
             else:
                 target = imp_from + "." + imp[0]
-            self.import_targets[imp[-1].split(".", 1)[0]].add(target)
+            imp_name = imp[-1].split(".", 1)[0]
+            self.import_targets[imp_name].add(target)
+            if target != imp_name:
+                self.name_info[imp_name]["imported_not_as_module"].add(loc)
         # (for is_imported_module, what 'import a.b' and 'import a.b as c' make refer to modules: 'a' and 'a.b', and 'c')
         scope = self.current_parsing_context("scope")
         if imp_from is None and scope is not None:
@@ -10904,26 +10915,28 @@ else:
         if not imports:
             return "pass"
         import_code = self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
-        submodules_code = self.where_submodules_code(loc, imports) if imp_from is None else None
+        submodules_code = self.renamed_submodules_code(loc, imports) if imp_from is None else None
         if submodules_code is not None:
             import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))
         return import_code
 
-    def where_submodules_code(self, loc, imports):
-        """Get what to add after the given imports if they're in the block of a where statement and import any submodules, for
-        type checkers to know that the modules those are in have them, or None if there's nothing to add.
+    def renamed_submodules_code(self, loc, imports):
+        """Get what to add after the given imports if they're in the block of a where statement or in a case of a case def and
+        import any submodules, for type checkers to know that the modules those are in have them, or None if there's nothing
+        to add.
 
-        There, 'import a.b' compiles to 'import a.b as x, a as y' (see scoping.Renamer), after which Pyright doesn't know that
-        y has a b. It does if y is instead the a that an 'import a.b' in a class binds."""
+        There, 'import a.b' compiles to 'import a.b as x, a as y' (see scoping.Renamer; in a case, only if another case uses
+        some other a, which isn't known yet), after which Pyright doesn't know that y has a b. It does if y is instead the a
+        that an 'import a.b' in a class binds."""
         where_context = self.current_parsing_context("where")
-        if (
-            where_context is None
-            or where_context["assigns"] is None
-            or where_context["scope"] is not self.current_parsing_context("scope")
-        ):
+        scope = self.current_parsing_context("scope")
+        # (what the name of a module refers to has all the submodules that the block or case has imported so far)
+        if where_context is not None and where_context["assigns"] is not None and where_context["scope"] is scope:
+            submodules_by_loc = where_context["submodules"]
+        elif "case_submodules" in scope:
+            submodules_by_loc = scope["case_submodules"]
+        else:
             return None
-        # (what the name of a module refers to has all the submodules that the block has imported so far)
-        submodules_by_loc = where_context["submodules"]
         submodules_by_loc[loc] = [imp[0] for imp in imports if len(imp) == 1 and "." in imp[0]]
         top_names = dictset(imp[0].split(".", 1)[0] for imp in imports if len(imp) == 1)
         submodules = dictset(
@@ -14807,7 +14820,7 @@ else:
                 # what the block assigns to (or None while handling the statement)
                 "assigns": None,
                 "scope": self.current_parsing_context("scope"),
-                # {the location of each import in the block: the submodules it imports} (see where_submodules_code)
+                # {the location of each import in the block: the submodules it imports} (see renamed_submodules_code)
                 "submodules": {},
             },
         }):
@@ -15125,7 +15138,8 @@ else:
         """Manage the scope for each case clause in a case def (and, for its type(...) signatures,
         which only type checkers see, the defaults of their parameters; see param_default_handle)."""
         context = {
-            "scope": self.get_empty_scope(),
+            # (with {the location of each import in the case: the submodules it imports}; see renamed_submodules_code)
+            "scope": dict(self.get_empty_scope(), case_submodules={}),
         }
         if is_type:
             # (how deep in functions and lambdas the signature's own parameters are, so that the
@@ -15310,7 +15324,7 @@ else:
             for prev_loc in prev_locs
         )
 
-    def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
+    def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False, is_module=False):
         """Handle the given base name (see base_name_handle).
 
         The names of classes and of final variables and the names that expressions bind (the parameters of lambdas,
@@ -15320,11 +15334,11 @@ else:
         they find go with what they return, in a WarningsNode, which shows them only once the parse it's in is final
         (see greedy_name_warnings_handle), rather than right away (or not at all)."""
         if not (USE_COMPUTATION_GRAPH and not self.strict and (classname or expr_setname or is_final)):
-            return self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final)
+            return self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final, is_module)
         warnings = []
         collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, warnings
         try:
-            result = self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final)
+            result = self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final, is_module)
         finally:
             self.collected_name_warnings = collected_name_warnings
         if not warnings or isinstance(result, ExceptionNode):
@@ -15356,7 +15370,7 @@ else:
                 kwargs["endpoint"] = loc + kwargs.pop("endpoint_offset")
             self.syntax_warning(message, original, loc + loc_offset, **kwargs)
 
-    def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
+    def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False, is_module=False):
         """Handle the given base name."""
         if classname:
             internal_assert(outer_setname and not expr_setname, "classname should always imply outer_setname", tokens)
@@ -15469,8 +15483,13 @@ else:
                 and scope["parent"]["all_vars"] is not None
             ):
                 scope["parent"]["all_vars"].add(name)
-            elif not expr_setname and scope["all_vars"] is not None:
-                scope["all_vars"].add(name)
+            elif not expr_setname:
+                # (see inner_environment)
+                var_scope = scope
+                while var_scope.get("outside_f_str") is not None:
+                    var_scope = var_scope["outside_f_str"]
+                if var_scope["all_vars"] is not None:
+                    var_scope["all_vars"].add(name)
         else:
             self.name_info[name]["referenced"].add(loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
@@ -15703,14 +15722,15 @@ else:
             # itself, and later imports (e.g. 'def f(): from x import y as f') can't
             # be shadowed by this assignment
             # (and not for imports that can't have run in the same scope first, as in
-            #  'try: from x import y' / 'except ImportError: y = None')
+            #  'try: from x import y' / 'except ImportError: y = None', nor, for 'import a' or
+            #  'import a.b', for others of the same kind, which bind 'a' to the same module)
             if any(
                 imp_loc < loc
                 and not same_line(original, loc, imp_loc)
                 and not self.in_separate_blocks(original, imp_loc, loc)
                 and not self.is_same_from_import(original, imp_loc, loc)
-                for imp_loc in self.name_info[name]["imported"]
-            ) and not self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
+                for imp_loc in self.name_info[name]["imported_not_as_module" if is_module else "imported"]
+            ):
                 err = self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else

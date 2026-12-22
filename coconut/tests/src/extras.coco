@@ -2468,6 +2468,20 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("exec('B = 1', globals())\nprint(B)\n")
     assert_raises(-> parse("x = globals().get('y')\nprint(C)\n"), CoconutStyleError, err_has="undefined name 'C'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
+    # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
+    #  comprehensions in f-strings are only theirs)
+    for f_str_target in ("3.8", "3.12"):
+        setup(line_numbers=False, strict=True, target=f_str_target)
+        assert parse('print(f"{(x := 1)}", x)\ndef f() = x\n')
+        assert parse('def f():\n    print(f"{1:{(x := 2)}}")\n    return x\n')
+        assert parse("""def f(xs):\n    print(f"{f'{[(x := y) for y in xs]}'}")\n    return x\n""")
+        assert parse('y = x where:\n    print(f"{(x := 1)}")\n')
+        assert_raises(-> parse('def f():\n    print(f"{(x := 1)}")\ndef g() = x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        assert_raises(-> parse('def f(xs):\n    print(f"{[x for x in xs]}")\n    return x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        # (so the defaults of a data type's fields have to get the ones of a class body that it's in from outside of it)
+        in_class_body = parse('class A:\n    print(f"{(x := 1)}")\n    data B(y=x)\n')
+        assert "_coconut_data_default_x_0" in in_class_body, in_class_body
+    setup(line_numbers=False, strict=True)
 
     # forward references shouldn't hide actual errors later in the file
     assert_raises(-> parse(d"""
@@ -2527,11 +2541,36 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     import collections.abc
     collections.abc.Mapping
     """)
+    #  (wherever each of the imports is)
+    with collect_warnings() as collected:
+        assert parse(d"""
+        import xml.dom
+        if xml:
+            import xml.sax
+        else: import xml
+        x = 1; import xml.etree
+        import xml.parsers as parsers, xml.parsers.expat
+        def f():
+            import (
+                xml.sax.handler,
+                xml.sax.saxutils,
+            )
+            return xml
+        def g() = xml.dom, p, x, parsers where:
+            lazy import xml.dom.minidom
+            p = xml
+        """)
+    assert not collected, collected
     assert_raises(-> parse(d"""
     import os
     import sys as os
     os.path
     """), CoconutStyleError, err_has="shadows import")
+    #  (but importing it does shadow something else that was imported by its name, and the other way around)
+    for shadowed_import in ("import os as xml", "import xml.dom as xml", "from os import path as xml", "from os import xml"):
+        for shadowing_code in ("import xml.sax\n", "if xml:\n    import xml.sax\n"):
+            assert_raises(-> parse(shadowed_import + "\n" + shadowing_code), CoconutStyleError, err_has="assignment shadows imported 'xml'")
+        assert_raises(-> parse("import xml.sax\nif xml:\n    " + shadowed_import + "\n"), CoconutStyleError, err_has="assignment shadows imported 'xml'")
     # class attribute shadowing should be allowed (not module-level shadowing)
     # (use NOQA to suppress unused import warning since we're intentionally shadowing)
     assert parse(d"""
@@ -4962,6 +5001,22 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
     assert "import a.b as _coconut_import_0, a as _coconut_where_a_0  # type: ignore\nimport b as _coconut_where_b_0  # type: ignore\n" in where_submodules_code, where_submodules_code
     for other_import in ("x = a where:\n    import a, b as c", "x = a where:\n    from a.b import a", "x = 1 where:\n    def f():\n        import a.b", "import a.b\nx = 1 where:\n    import b"):
         assert "submodules" not in parse(other_import, "block"), other_import
+    #  (which also goes for the cases of case defs, where imports are renamed if other cases use the name for something else)
+    case_submodules_code = parse("def f(a) = g where:\n    case def g:\n        case(0):\n            import a.b\n            import a.c\n            return a.b, a.c\n        case(1) = a", "sys")
+    assert """
+                import a.b as _coconut_import_0, a as _coconut_case_a_0
+                if TYPE_CHECKING:
+                    class _coconut_submodules_0:
+                        import a.b  # pyright: ignore
+                    _coconut_case_a_0 = _coconut_submodules_0.a
+                import a.c as _coconut_import_1, a as _coconut_case_a_0
+                if TYPE_CHECKING:
+                    class _coconut_submodules_1:
+                        import a.b  # pyright: ignore
+                        import a.c  # pyright: ignore
+                    _coconut_case_a_0 = _coconut_submodules_1.a
+                return _coconut_case_a_0.b, _coconut_case_a_0.c
+""" in case_submodules_code, case_submodules_code
     # (nor do they get into the annotations of what has a name of its own that's the same, whether they're strings or comments)
     where_annotations_code = """y = f where:
     class T
