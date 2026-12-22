@@ -3888,10 +3888,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         for own_yield_code in ("(| (=> (yield 1)), 2 |)", "[1] :: g((a, b) => (yield a))", "(| (=> (yield y)) for y in g(=> (yield 1)) |)", "x matches g(=> (yield 1)) -> y"):
             assert "(yield " in parse("def f(g, x):\n    return " + own_yield_code, "block")
         assert parse("def f(x):\n    yield (| x |)\n    yield x :: x", "block").count("yield _coconut") == 2
-    #  (as can an asynchronous generator expression an await or async for)
+    setup(line_numbers=False, target="3.8")
+    # (as can an asynchronous generator expression an await or async for)
     assert_raises(-> parse("async def f(x):\n    return (| [y async for y in x], 1 |)", "block"), CoconutSyntaxError, err_has="'async for' can't be used in a lazy list or '::' chain")
     assert parse("async def f(x):\n    return (| (y async for y in x), ((await y) for y in x) |)", "block")
-    setup(line_numbers=False, target="3.8")
     assert_raises(-> parse("ys = (| x for x in (y := xs) |)"), CoconutSyntaxError, err_has="PEP 572 disallows assignment expressions in comprehension iterable expressions")
     # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
     #  comprehension, which awaits and assigns names in the scope that it's in, except where Python 2 has to be supported)
