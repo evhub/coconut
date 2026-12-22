@@ -23,6 +23,7 @@ from coconut.root import *  # NOQA
 
 import os
 import re
+import ast
 import sys
 import subprocess
 import types
@@ -38,6 +39,7 @@ from coconut.root import _wasm_methodcaller_extras
 from coconut.constants import (
     CPYTHON,
     specific_targets,
+    base_dir,
     base_stub_dir,
 )
 from coconut.compiler.header import getheader
@@ -83,6 +85,65 @@ def public_global_lookups(code, filename):
 
     visit(symtable.symtable(code, filename, "exec"), False)
     return lookups
+
+
+class LeakedNameFinder(ast.NodeVisitor):
+    """Finds the names that are read after a list comprehension binds them, before anything else does. On Python 2, those get
+    the last value that the comprehension bound the name to, rather than what the name otherwise is."""
+
+    def __init__(self):
+        self.leaked = {}
+        self.comp_names = frozenset()
+        self.found = set()
+
+    def visit_all(self, nodes):
+        for node in nodes:
+            if node is not None:
+                self.visit(node)
+
+    def visit_Name(self, node):
+        if node.id in self.comp_names:
+            pass
+        elif not isinstance(node.ctx, ast.Load):
+            self.leaked.pop(node.id, None)
+        elif node.id in self.leaked:
+            self.found.add((self.leaked[node.id], node.id, node.lineno))
+
+    def visit_comp(self, node):
+        outer_names = self.comp_names
+        targets = [name.id for comp in node.generators for name in ast.walk(comp.target) if isinstance(name, ast.Name)]
+        self.visit(node.generators[0].iter)
+        self.comp_names = outer_names.union(targets)
+        self.generic_visit(node)
+        self.comp_names = outer_names
+        if isinstance(node, ast.ListComp):
+            self.leaked.update((name, node.lineno) for name in targets if name not in outer_names)
+
+    visit_ListComp = visit_GeneratorExp = visit_SetComp = visit_DictComp = visit_comp
+
+    def visit_function(self, node):
+        self.visit_all(getattr(node, "decorator_list", []) + node.args.defaults + node.args.kw_defaults)
+        outer_leaked = self.leaked
+        params = set(arg.arg for arg in ast.walk(node.args) if isinstance(arg, ast.arg))
+        self.leaked = dict((name, line) for name, line in outer_leaked.items() if name not in params)
+        self.visit_all([node.body] if isinstance(node, ast.Lambda) else node.body)
+        self.leaked = outer_leaked
+        self.leaked.pop(getattr(node, "name", None), None)
+
+    visit_FunctionDef = visit_Lambda = visit_function
+
+    def visit_assignment(self, node):
+        self.visit_all([node.value] + getattr(node, "targets", []) + [getattr(node, "target", None)])
+
+    visit_Assign = visit_AugAssign = visit_AnnAssign = visit_assignment
+
+    def visit_loop(self, node):
+        # (twice, for what the next time around the loop gets)
+        for _ in range(2):
+            self.visit_all([getattr(node, "iter", None), getattr(node, "target", None), getattr(node, "test", None)] + node.body)
+        self.visit_all(node.orelse)
+
+    visit_For = visit_While = visit_loop
 
 
 def read_stub(*path):
@@ -210,6 +271,43 @@ class TestHeader(unittest.TestCase):
             output = subprocess.check_output([sys.executable, "-c", determinism_script], env=env)
             hashes.add(output.decode("utf-8").strip().splitlines()[-1])
         assert len(hashes) == 1, hashes
+
+    # (the source has to run on Python 2, so nothing newer than that needs handling)
+    @unittest.skipIf(sys.version_info < (3, 8), "the ast is different before Python 3.8")
+    def test_comprehension_variables(self):
+        """Check that nothing in Coconut's own source, or in the header, reads a name after a list comprehension has bound it,
+        since that gets something else on Python 2."""
+        sources = {}
+        for path, _, filenames in os.walk(base_dir):
+            if "tests" not in os.path.relpath(path, base_dir).split(os.sep):
+                for filename in filenames:
+                    if filename.endswith(".py"):
+                        with open(os.path.join(path, filename), "rb") as source_file:
+                            sources[filename] = source_file.read()
+        assert len(sources) > 20, sources.keys()
+        for target in ("", "2", "27"):
+            sources["__coconut__.py for " + repr(target)] = getheader("__coconut__", use_hash=None, target=target, no_tco=False, strict=False, no_wrap=False)
+        for source_name, source in sources.items():
+            finder = LeakedNameFinder()
+            finder.visit(ast.parse(source))
+            assert not finder.found, "the variable of a list comprehension is also something else in " + source_name + ": " + ", ".join(
+                "line {line}: '{name}', which line {read_line} reads".format(line=line, name=name, read_line=read_line)
+                for line, name, read_line in sorted(finder.found)
+            )
+
+        for code, leaks in (
+            ("def f(x, xs):\n    ys = [x for x in xs]\n    return x", True),
+            ("def f(x, xs):\n    ys = list(x for x in xs)\n    return x", False),
+            ("def f(x, xs):\n    x = [x for x in xs]\n    return x", False),
+            ("def f(x, xs):\n    ys = [x for x in xs]\n    return lambda y: x", True),
+            ("def f(x, xs):\n    ys = [x for x in xs]\n    return lambda x: x", False),
+            ("def f(x, xs):\n    ys = [x for x in xs]\n    for x in ys: g(x)", False),
+            ("def f(x, xs):\n    for y in xs:\n        g(x)\n        ys = [x for x in y]", True),
+            ("def f(xs):\n    return [y for x in xs for y in x if y]", False),
+        ):
+            finder = LeakedNameFinder()
+            finder.visit(ast.parse(code))
+            assert bool(finder.found) is leaks, code
 
     def test_sys_imports_in_stubs(self):
         # (names only imported as themselves are re-exported by stubs, which is what Pyright checks)
