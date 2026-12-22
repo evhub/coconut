@@ -1817,6 +1817,7 @@ base_pattern ::= (
     * If the same variable is used multiple times, a check will be performed that each use matches to the same value.
     * If the variable name `_` is used, nothing will be bound and everything will always match to it (`_` is Coconut's "wildcard").
   - Explicit Bindings (`<pattern> as <var>`): will bind `<var>` to `<pattern>`.
+  - Expressions in patterns (such as in equality checks, infix checks, and view patterns) can use any variables that the pattern has already bound. For example, `(x, ==x)` will match any two equal items, and `(x, y, ==(x + y))` will match any two items followed by their sum. As in Python, however, class names and dotted names that aren't in an expression (e.g. `x.y` rather than `==x.y`) refer to what they did before the match.
 - Basic Checks:
   - Constants, Numbers, and Strings: will only match to the same constant, number, or string in the same position in the arguments.
   - Equality Checks (`==<expr>`): will check that whatever is in that position is `==` to the expression `<expr>`.

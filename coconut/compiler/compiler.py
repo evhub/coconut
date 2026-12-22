@@ -1931,6 +1931,20 @@ class Compiler(Grammar, CompilerSettings):
         else:
             return self.get_ref("str", index)
 
+    def names_used_by(self, code_pieces):
+        """Get the names that any of the given pieces of compiled code might use, in order, including in the statement
+        lambdas and f-strings in them (and possibly some that they don't, such as the names of keyword arguments)."""
+        names = []
+        code_pieces = list(code_pieces)
+        while code_pieces:
+            code, _ = self.unhide_code(self.with_raw_funcdefs(code_pieces.pop(0)))
+            for name in word_regex.findall(code):
+                if name not in names:
+                    names.append(name)
+                    if name in self.add_code_before:
+                        code_pieces.append(self.add_code_before[name])
+        return names
+
     def wrap_str(self, text, strchar, multiline=False):
         """Wrap a string."""
         if multiline:

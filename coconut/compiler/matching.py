@@ -190,6 +190,21 @@ def get_match_names(match):
     return names
 
 
+def get_all_match_names(match):
+    """Get all the names that the given match might bind."""
+    names = []
+    if "var" in match:
+        names.append(match[0])
+    elif "as" in match:
+        names.extend(match[1:])
+    elif "dict" in match:
+        names.extend(match[1:])
+    for toks in match:
+        if not isinstance(toks, str):
+            names.extend(get_all_match_names(toks))
+    return [name for name in names if name != wildcard]
+
+
 def get_match_class(match, data_type_names):
     """Get the name of a class that everything the given match matches is an instance of, or None if there isn't one.
 
@@ -592,6 +607,11 @@ class Matcher(object):
         "fact_aliases",
         "fact_roots",
         "runs_other_code",
+        "parent",
+        "used_code",
+        "assigned_names",
+        "names_being_bound",
+        "names_are_new",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -695,6 +715,17 @@ class Matcher(object):
         self.fact_roots = set()
         # (whether this matcher runs code other than its checks of what's being matched, for may_change_facts)
         self.runs_other_code = False
+        # (whether the names that this matcher binds are the variables of a pattern-matching function, which can't have been
+        #  assigned before it, so that they don't have to be restored if it fails)
+        self.names_are_new = False
+        # (for assign_names_used_by: the matcher that this is a child of, the code that this matcher and its children use to
+        #  check what's being matched, each with the position it's used at (or None if it's used by a child), the names that
+        #  code uses that get assigned before it's run, each with the position that code can use it from, and the names that
+        #  the as patterns being matched bind, which what's inside of them can't use yet)
+        self.parent = None
+        self.used_code = []
+        self.assigned_names = {}
+        self.names_being_bound = ()
         self.increment()
 
     def add_fact_root(self, item):
@@ -756,6 +787,8 @@ class Matcher(object):
             BoundNames(self.names, self.parent_names, self.child_groups[:]),
         )
         child.is_child = True
+        child.parent = self
+        child.names_being_bound = self.names_being_bound
         return child
 
     def all_names(self):
@@ -769,6 +802,17 @@ class Matcher(object):
                     if name not in names:
                         names.append(name)
         return names
+
+    def names_to_restore(self, last=True):
+        """Get the names that this matcher or any of its children might assign before the whole match has succeeded. last is
+        whether this matcher is the last thing that has to match."""
+        # (a matcher assigns its names once it matches)
+        names = list(self.assigned_names) + ([] if last else list(self.names))
+        for i, children in enumerate(self.child_groups):
+            for child in children:
+                if not isinstance(child, str):
+                    names += child.names_to_restore(last and i == len(self.child_groups) - 1)
+        return list(OrderedDict.fromkeys(names))
 
     def definite_names(self):
         """Get the names that this matcher always binds when it succeeds."""
@@ -1103,6 +1147,78 @@ if {assign_to} is _coconut_sentinel:
             with self.down_a_level():
                 self.register_name(varname)
 
+    def get_used_code(self, flag, tokens):
+        """Get the code that matching the given tokens (not including any patterns in them) runs to check what's being
+        matched. Returns (the code that can use the names that the patterns before it bind, the code that can't, since it's
+        also valid in Python's patterns, where it uses what those names were before the match)."""
+        if flag == "const" and "dotted_const" in tokens:
+            return [], [tokens[0]]
+        elif flag in ("const", "is", "in", "view"):
+            return [tokens[0]], []
+        elif flag == "infix":
+            return [code for toks in tokens[1:] for code in toks], []
+        elif flag == "isinstance_is":
+            return tokens[1:], []
+        elif flag == "set":
+            return [const for const in tokens[1] if isinstance(const, str)], []
+        elif flag == "dict":
+            return (
+                [pair[0] for pair in tokens[0] if "dotted_const" not in pair],
+                [pair[0] for pair in tokens[0] if "dotted_const" in pair],
+            )
+        elif flag == "string_sequence":
+            return [code for group in tokens if "f_string" in group for code in group], []
+        elif flag in ("data", "class", "data_or_class"):
+            return [], [tokens[0]]
+        else:
+            return [], []
+
+    def assign_names_used_by(self, code, outer_code):
+        """Assign the names that the given code uses and that this pattern has already bound, since names are otherwise only
+        assigned once everything has matched. outer_code is code that doesn't use them. See get_used_code. Returns the
+        position to run the code at, or None if it has to be run by a new child group."""
+        position = self.position
+        used_names = self.comp.names_used_by(code) if self.names or self.child_groups or self.parent is not None else ()
+        used_names = [name for name in used_names if name not in self.names_being_bound]
+
+        assign_at = {}
+        for name in used_names:
+            if name in self.names:
+                if name not in self.assigned_names:
+                    assign_at[name] = self.names[name]
+                    # (code before the name in the pattern uses what it was before the match)
+                    for earlier_code, earlier_position in self.used_code:
+                        if name in self.comp.names_used_by(earlier_code):
+                            if earlier_position is None:
+                                return None
+                            assign_at[name] = max(assign_at[name], earlier_position + 1)
+            # (the names that child groups bind are assigned when they match, which is after all of this matcher's checks)
+            elif any(name in child.all_names() for child in self.iter_children()):
+                return None
+
+        for name in used_names:
+            assignment = name + " = " + self.get_set_name_var(name)
+            if name in self.names:
+                if name in assign_at:
+                    self.assigned_names[name] = assign_at[name]
+                    # (this comes after what sets the set name var, which is at the position before the name's)
+                    orig_position = self.position
+                    self.set_position(assign_at[name] - 1)
+                    self.add_def(assignment)
+                    self.set_position(orig_position)
+                position = max(position, self.assigned_names[name])
+            elif name in self.parent_names and name not in self.assigned_names:
+                self.assigned_names[name] = 0
+                self.get_defs(0).append(assignment)
+
+        if code or outer_code:
+            self.used_code.append((code + outer_code, position))
+            parent = self.parent
+            while parent is not None:
+                parent.used_code.append((code + outer_code, None))
+                parent = parent.parent
+        return position
+
     def add_iterable_check(self, item):
         """Check that item is iterable, before matching what it iterates over (which might consume it)."""
         self.runs_other_code = True
@@ -1166,6 +1282,7 @@ if {assign_to} is _coconut_sentinel:
         include_setup=True,
     ):
         """Matches a pattern-matching function."""
+        self.names_are_new = True
         if include_setup:
             self.add_def(match_funcdef_setup_code(first_arg, args, annotated=self.comp.match_func_params_annotated()))
 
@@ -2269,9 +2386,16 @@ else:
     def match_as(self, tokens, item):
         """Matches as patterns."""
         match, as_names = tokens[0], tokens[1:]
+        outer_names_being_bound = self.names_being_bound
+        self.names_being_bound += tuple(
+            varname for varname in as_names
+            if varname not in self.names and varname not in self.parent_names
+            and not any(varname in child.all_names() for child in self.iter_children())
+        )
         for varname in as_names:
             self.match_var([varname], item, bind_wildcard=True)
         self.match(match, item)
+        self.names_being_bound = outer_names_being_bound
 
     def match_isinstance_is(self, tokens, item):
         """Matches old-style isinstance checks."""
@@ -2358,6 +2482,14 @@ except _coconut.Exception as _coconut_view_func_exc:
         match, infix_toks = tokens[0], tokens[1:]
         self.runs_other_code = True
 
+        # an infix check that uses names from its own pattern has to come after it
+        used_names, _ = self.get_used_code("infix", tokens)
+        used_names = self.comp.names_used_by(used_names)
+        if any(name in used_names for name in get_all_match_names(match)):
+            self.match(match, item)
+            always_match = self.make_match("var", [wildcard])
+            return self.match(self.make_match("infix", [always_match] + infix_toks), item)
+
         for toks in infix_toks:
             if len(toks) == 1:
                 op, arg = toks[0], None
@@ -2383,9 +2515,14 @@ except _coconut.Exception as _coconut_view_func_exc:
             self.top_level_matches.append((tokens, item))
         for flag, get_handler in self.matchers.items():
             if flag in tokens:
+                position = self.assign_names_used_by(*self.get_used_code(flag, tokens))
+                if position is None:
+                    only_child, = self.branches(1)
+                    return only_child.match(tokens, item)
                 self.match_depth += 1
                 try:
-                    return get_handler(self)(tokens, item)
+                    with self.down_to(position):
+                        return get_handler(self)(tokens, item)
                 finally:
                     self.match_depth -= 1
         raise CoconutInternalException("invalid pattern-matching tokens", tokens)
@@ -2753,6 +2890,22 @@ except _coconut.Exception as _coconut_view_func_exc:
         for name in list(self.names) + [name for name in self.reset_names if name not in self.names]:
             out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
 
+        # remember what the names that might get assigned before the match fails were
+        old_vars = [] if self.is_child or self.names_are_new else [(name, self.get_temp_var()) for name in self.names_to_restore()]
+        for name, old_var in old_vars:
+            out.append(
+                handle_indentation(
+                    """
+if not TYPE_CHECKING:
+    try:
+        {old_var} = {name}
+    except _coconut.NameError:
+        {old_var} = _coconut_sentinel
+                    """,
+                    add_newline=True,
+                ).format(old_var=old_var, name=name)
+            )
+
         # type checkers can't tell that the names are always bound when the match succeeds,
         #  so for them, the names start out bound (to _coconut_sentinel, which they see as Any)
         #  (after type_checking_setup and type_checking_decls, in the same block, since each if TYPE_CHECKING block slows
@@ -2841,6 +2994,18 @@ if {check_var}:
                         children_checks=children_checks,
                     )
                 )
+
+        # restore names that got assigned if the match fails
+        for name, old_var in old_vars:
+            out.append(
+                handle_indentation(
+                    """
+if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
+    {name} = {old_var}
+                    """,
+                    add_newline=True,
+                ).format(check_var=self.check_var, old_var=old_var, name=name)
+            )
 
         # commit variable definitions
         name_set_code = []

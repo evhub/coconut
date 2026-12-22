@@ -2823,13 +2823,14 @@ class Grammar(object):
         # Python 3.15 allows a unary plus as well as a unary minus in literal patterns
         match_number_sign = neg_minus | plus.suppress()
         complex_number = condense(Optional(match_number_sign) + number + (plus | sub_minus) + Optional(match_number_sign) + imag_num)
+        # (dotted_const marks the constants that are Python's value patterns, for Matcher.get_used_code)
+        match_dotted_const = match_dotted_name_const("dotted_const")
         match_const = condense(
             (eq.suppress() | match_check_equals) + negable_atom_item
             | string_atom
             | complex_number
             | Optional(match_number_sign) + number
-            | match_dotted_name_const
-        )
+        ) | match_dotted_const
         empty_const = fixto(
             lparen + rparen
             | lbrack + rbrack
@@ -2884,7 +2885,7 @@ class Grammar(object):
         # (view patterns come first, since <expr> -> <pattern> starts with what looks like other patterns)
         base_match_no_view = (
             match_string
-            | match_const("const")
+            | (match_const + always_match)("const")
             | (keyword_atom | keyword("is").suppress() + negable_atom_item)("is")
             | (keyword("in").suppress() + negable_atom_item)("in")
             | iter_match

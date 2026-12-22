@@ -1,0 +1,152 @@
+# tests of patterns that use names that they've already bound
+
+data Box(item)
+data Pair_(fst, snd)
+
+class HasB:
+    def __init__(self, b):
+        self.b = b
+    def __eq__(self, other) = other `isinstance` HasB and other.b == self.b
+    def __hash__(self) = hash(self.b)
+
+
+def same_boxes(v):
+    match (Box(n), Box(==n)) in v:
+        return n
+    return None
+
+def same_pair(v):
+    match (n, ==n) in v:
+        return n
+    return None
+
+def fails_with(err, f, *args):
+    try:
+        f(*args)
+    except err:
+        return True
+    return False
+
+match def same_args(n, ==n) = n
+
+match def many_args(Box(n), *[*_, ==n, *_], **{"k": ==n}) = n
+
+case def which:
+    case(Box(n), Box(==n)) = ("same", n)
+    case(Box(n), Box((n+.) -> 3)) = ("adds to 3", n)
+    case(Box(n), m if m == n) = ("guard", n)
+    case(n, ==n, ==f"{n}!", (def (x) -> x == n) -> True) = ("all", n)
+    case(n, m=5) = ("default", n, m)
+
+def uses_before_binding(n, v):
+    """What comes before a name in a pattern uses what it was before."""
+    match (==n, n, ==n) in v:
+        return ("flat", n)
+    match (Box(==n), n, Box(==n), "boxes") in v:
+        return ("boxes", n)
+    match ([*_, ==n, *_], n, ==n, "search") in v:
+        return ("search", n)
+    match (==n) as n in v:
+        return ("as", n)
+    match (n, (==n) as n, "two", "as") in v:
+        return ("two as", n)
+    return ("none", n)
+
+def failing_after_binding(n, v):
+    """Matches that fail don't change any names."""
+    match (Box(n), ==n, 5) in v:
+        return ("==", n)
+    match (Box(n), [*_, ==n, *_], 5 or 6) in v:
+        return ("search", n)
+    match ((1 as n) or (2 as n), 3 or 4) in v:
+        return ("or", n)
+    match ([*_, 0, *n], 3 or 4) in v:
+        return ("rest", n)
+    return ("none", n)
+
+
+def earlier_names_test() -> bool:
+    """Tests patterns that use names that they've already bound."""
+
+    # every kind of code in a pattern, after every kind of pattern
+    assert same_boxes((Box(1), Box(1))) == 1
+    assert same_boxes((Box(1), Box(2))) is None
+    assert same_pair((1, 1)) == 1
+    assert same_pair((1, 2)) is None
+    pairs = [(Box(1), Box(1)), (Box(1), Box(2))]
+    assert [v matches (Box(n), Box(is n)) for v in [(Box(None), Box(None)), (Box(None), Box(2))]] == [True, False]
+    assert [v matches (Box(n), Box(int(==n))) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box(==(n + 1))) for v in pairs] == [False, True]
+    assert [v matches (Box(n), Box((n+.) -> 3)) for v in pairs] == [False, True]
+    assert [v matches (Box(n), Box((x -> x == n) -> True)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box((def (x) -> x == n) -> True)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box((x -> x matches ==n) -> True)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box(x `(==)` n)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box(in [n])) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box(==n) or Box(5)) for v in pairs] == [True, False]
+    assert [v matches (Box(n), Box(x `isinstance` n)) for v in [(Box(int), Box(2)), (Box(str), Box(2))]] == [True, False]
+    assert [v matches Pair_(Box(n), Box(==n)) for v in [Pair_(Box(1), Box(1)), Pair_(Box(1), Box(2))]] == [True, False]
+    assert [v matches Pair_(n, ==n) for v in [Pair_(1, 1), Pair_(1, 2)]] == [True, False]
+    assert [v matches (Box(n), Box(m), ==(n + m)) for v in [(Box(1), Box(2), 3), (Box(1), Box(2), 4)]] == [True, False]
+    assert [v matches (n, *_, ==n) for v in [(1, 2, 1), (1, 2, 3)]] == [True, False]
+    assert [v matches (Box(n), [*_, ==n, *_]) for v in [(Box(1), [0, 1]), (Box(1), [0, 2])]] == [True, False]
+    assert [v matches ([*_, 0, *n], ==n) for v in [([1, 0, 2], [2]), ([1, 0, 2], [1])]] == [True, False]
+    assert [v matches ((1 as n) or (2 as n), ==n) for v in [(2, 2), (2, 1)]] == [True, False]
+    assert [v matches (n, {==n: _}) for v in [("a", {"a": 5}), ("a", {"b": 5})]] == [True, False]
+    assert [v matches {"a": n, "b": ==n} for v in [{"a": 1, "b": 1}, {"a": 1, "b": 2}]] == [True, False]
+    assert [v matches (n, s{==n, *_}) for v in [(1, s{1, 2}), (1, s{2, 3})]] == [True, False]
+    assert [v matches (n, f"{n}: " + _) for v in [("a", "a: b"), ("a", "b: a")]] == [True, False]
+    assert [v matches (item=n, other=(==n)) for v in [(item=1, other=1), (item=1, other=2)]] == [True, False]
+
+    # infix checks can use names from their own pattern
+    assert [v matches x `(==)` abs(x) for v in [1, -1]] == [True, False]
+    assert [v matches ([x, y] `(is not)` x) for v in [[1, 2], [1, 2, 3]]] == [True, False]
+    assert [v matches (n, [x, *_] `(-> _ == [x, n])`) for v in [(1, [2, 1]), (1, [2, 2])]] == [True, False]
+
+    # every kind of pattern-matching
+    [a, ==a] + rest = [1, 1, 2, 3]
+    assert (a, rest) == (1, [2, 3])
+    assert same_args(1, 1) == 1
+    assert fails_with(MatchError, same_args, 1, 2)
+    assert many_args(Box(1), 0, 1, k=1) == 1
+    assert fails_with(MatchError, many_args$(k=2), Box(1), 0, 1)
+    assert which(Box(1), Box(1)) == ("same", 1)
+    assert which(Box(1), Box(2)) == ("adds to 3", 1)
+    assert which(Box(1), 1) == ("guard", 1)
+    assert which("a", "a", "a!", "a") == ("all", "a")
+    assert which("a") == ("default", "a", 5)
+    assert (def (n, ==n) -> n)(3, 3) == 3
+    assert [x for (x, ==x) in [(1, 1), (2, 2)]] == [1, 2]
+    match for (Box(b), ==b) in [(Box(1), 1)]:
+        assert b == 1
+    class InClass:
+        one = 1
+        match (Box(c), ==(c + one)) in (Box(1), 2):
+            found = c
+    assert InClass.found == 1
+
+    # what comes before a name in a pattern uses what it was before
+    assert uses_before_binding(5, (5, 1, 1)) == ("flat", 1)
+    assert uses_before_binding(5, (5, 1, 5)) == ("none", 5)
+    assert uses_before_binding(5, (1, 1, 1)) == ("none", 5)
+    assert uses_before_binding(5, (Box(5), 1, Box(1), "boxes")) == ("boxes", 1)
+    assert uses_before_binding(5, (Box(5), 1, Box(5), "boxes")) == ("none", 5)
+    assert uses_before_binding(5, ([0, 5], 1, 1, "search")) == ("search", 1)
+    assert uses_before_binding(5, ([0, 5], 1, 5, "search")) == ("none", 5)
+    assert uses_before_binding(5, ([0, 1], 1, 1, "search")) == ("none", 5)
+    assert uses_before_binding(5, 5) == ("as", 5)
+    assert uses_before_binding(5, 6) == ("none", 5)
+    assert uses_before_binding(5, (6, 6, "two", "as")) == ("two as", 6)
+    assert uses_before_binding(5, (6, 5, "two", "as")) == ("none", 5)
+
+    # matches that fail don't change any names
+    assert failing_after_binding("n", (Box(1), 1, 5)) == ("==", 1)
+    assert failing_after_binding("n", (Box(1), 1, 7)) == ("none", "n")
+    assert failing_after_binding("n", (Box(1), [1], 6)) == ("search", 1)
+    assert failing_after_binding("n", (Box(1), [1], 7)) == ("none", "n")
+    assert failing_after_binding("n", (2, 4)) == ("or", 2)
+    assert failing_after_binding("n", (2, 5)) == ("none", "n")
+    assert failing_after_binding("n", ([0, 1], 3)) == ("rest", [1])
+    assert failing_after_binding("n", ([0, 1], 5)) == ("none", "n")
+
+    return True

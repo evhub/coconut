@@ -147,6 +147,26 @@ def non_strict_test() -> bool:
                 neg = y < 0
                 "negative" if neg else "positive"
     assert old_match_expr_block(0) == "zero" and old_match_expr_block(-1) == "negative" and old_match_expr_block(1) == "positive"
+    # (Python's value patterns use what the names in them were before the match, but Coconut's checks can use names that
+    #  the pattern has already bound)
+    data Named(name)
+    def python_values(name, x):
+        match x:
+            case (Named(name), name.name):
+                return ("value", name)
+            case {"x": name, "y": {name.name: _}}:
+                return ("key", name)
+            case (Named(name), ==name.name):
+                return ("check", name)
+            case {"x": name, "y": {==name.name: _}}:
+                return ("key check", name)
+        return ("none", name)
+    old, new = Named("old"), Named("new")
+    assert python_values(old, (Named(new), "old")) == ("value", new)
+    assert python_values(old, (Named(new), "new")) == ("check", new)
+    assert python_values(old, {"x": new, "y": {"old": 1}}) == ("key", new)
+    assert python_values(old, {"x": new, "y": {"new": 1}}) == ("key check", new)
+    assert python_values(old, (Named(new), "other")) == ("none", old)
     # (a default in a case def's type(...) signature, which only type checkers see, warns, and doesn't change what the
     #  code does: the function still has no default)
     case def type_sig_default:
