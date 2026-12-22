@@ -13883,6 +13883,9 @@ __annotations__["{name}"] = {annotation}
 
     # the = specifier at the end of the expression in a replacement field, with any whitespace and line continuations after it
     f_str_eq_specifier_regex = lazy_compile_regex(r"=(?:\s|\\\n)*\Z")
+    # the rest of a replacement field after its expression when that was probably supposed to go on with a :: operator
+    #  (rather than having a format spec that starts with a colon, as in f"{x::>10}")
+    f_str_chain_regex = lazy_compile_regex(r"::\s*[\w(\[]", re.U)
 
     def f_string_handle(self, original, loc, tokens, is_t=False):
         """Process Python 3.6 format strings and Python 3.14 template strings."""
@@ -13911,6 +13914,19 @@ __annotations__["{name}"] = {annotation}
         # warn if there are no exprs
         if not exprs:
             self.strict_err_or_warn(("t" if is_t else "f") + "-string with no expressions", original, loc, noqa_able=True)
+
+        # warn about iterator chains that aren't in parentheses
+        for expr, rest in zip(exprs, string_parts[1:]):
+            if self.f_str_chain_regex.match(rest):
+                self.strict_err_or_warn(
+                    "found '::' after '{expr}' in {kind}-string, where the first ':' starts the format specification, as in Python (put the whole expression in parentheses to use Coconut's '::' operator)".format(
+                        expr=expr.strip(),
+                        kind="t" if is_t else "f",
+                    ),
+                    original,
+                    loc,
+                    noqa_able=True,
+                )
 
         # handle Python 3.8 f string = specifier
         for i, expr in enumerate(exprs):

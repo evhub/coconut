@@ -4384,8 +4384,9 @@ class Grammar(object):
         typing_import_regex = lazy_compile_regex(r"(?:^|[\n;:])[ \t" + openindent + closeindent + r"]*(?:lazy[ \t]+)?from[ \t]+(?:typing|typing_extensions)[ \t]+import[ \t]+(?:\([^()]*|[^\n;()]*)$")
 
         # (as in Python, a colon followed by an equals sign starts a format spec, e.g. f"{x:=10}" pads x to 10 characters;
-        #  assignment expressions have to be parenthesized; :: is still Coconut's iterator chain operator though)
-        end_f_str_expr = StartOfStrGrammar(combine(rbrace | disambiguate_literal(":", ["::"]) | bang).leaveWhitespace())
+        #  assignment expressions have to be parenthesized, and so does Coconut's iterator chain operator, since f"{x::>10}" pads
+        #  x with colons)
+        end_f_str_expr = StartOfStrGrammar(combine(rbrace | Literal(":") | bang).leaveWhitespace())
 
         python_quoted_string = regex_item(
             # multiline strings must come first

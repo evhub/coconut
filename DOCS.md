@@ -555,6 +555,7 @@ The style issues which will cause `--strict` to throw an error are:
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
 - `f`-strings with no format expressions in them
+- [iterator chains](#iterator-chaining) in `f`-strings that aren't in parentheses, as in `f"{xs :: ys}"`, where the first `:` starts the format specification, as in Python (use `f"{(xs :: ys)}"`)
 - commas after unparenthesized [statement lambdas](#statement-lambdas), including ones that end up inside of a statement lambda in a call's arguments, as in `f(def (x) => x, y)` (not recommended as it can be unclear whether the comma is inside or outside the lambda)
 - missing new line at end of file
 - trailing whitespace at end of lines
@@ -1369,7 +1370,7 @@ _Can't be done without a complicated iterator slicing function and inspection of
 
 ### Iterator Chaining
 
-Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`, and the operator function `(::)` chains the iterables passed to it in the same way (giving a reiterable chain, unlike `itertools.chain`), except that its arguments are evaluated before it's called.
+Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`, and the operator function `(::)` chains the iterables passed to it in the same way (giving a reiterable chain, unlike `itertools.chain`), except that its arguments are evaluated before it's called. In an f-string, a chain has to be in parentheses, as in `f"{(xs :: ys) |> list}"`, since the first `:` there starts the format specification, as in Python.
 
 _Note that [lazy lists](#lazy-lists) and [flatten](#flatten) are used under the hood to implement chaining such that `a :: b` is equivalent to `flatten((|a, b|))`._
 
