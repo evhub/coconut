@@ -370,7 +370,11 @@ def get_source_arcs(compiled_code, line_map, parser, source_lines):
             elif not node.name.startswith("_coconut"):
                 exit_actions[exit_line] = "return from function {name!r}".format(name=str(node.name))
             # (its decorators run outside of it, so they don't count, e.g. a decorated one-line function still comes from one line)
-            node_source_lines = set(line_map[ln] for ln in range(node.lineno, get_last_line(node) + 1) if ln in line_map)
+            #  (nor do the other lines of its statements, only the ones that they start on)
+            node_source_lines = set(
+                line_map.get(first_line(ln), line_map[ln])
+                for ln in range(node.lineno, get_last_line(node) + 1) if ln in line_map
+            )
 
             # (functions and classes that come from a single line of Coconut code are left out of branch coverage, like
             #  lambdas, unless they're functions defined (by name) on that line, as coverage.py does for Python code, since
@@ -492,6 +496,8 @@ class CoconutFileReporter(coverage.FileReporter):
         self._analysis = None
         self._compiled = None
         self._arc_analysis = None
+        # line of the source that something starts on -> the first lines of the other statements that it's also a line of
+        self._first_lines = {}
 
     def source(self):
         """The Coconut source code."""
@@ -506,6 +512,7 @@ class CoconutFileReporter(coverage.FileReporter):
         statements = set()
         excluded = set()
         translations = {}
+        self._first_lines = defaultdict(set)
         if compiled_code is not None:
             line_map = get_compiled_line_map(compiled_code)
             parser = PythonParser(text=without_header(compiled_code), exclude=self.plugin.exclude_regex)
@@ -517,12 +524,15 @@ class CoconutFileReporter(coverage.FileReporter):
             for compiled_ln in parser.excluded:
                 if compiled_ln in line_map and line_map[compiled_ln] not in statements:
                     excluded.add(line_map[compiled_ln])
-            # (lines of a statement that spans multiple lines count as its first line)
-            for compiled_ln, source_ln in line_map.items():
-                if source_ln not in statements and source_ln not in excluded:
-                    first_ln = line_map.get(parser.first_line(compiled_ln))
-                    if first_ln is not None and first_ln in statements:
+            # (lines of a statement that spans multiple lines count as its first line, except for the ones that something else
+            #  starts on, e.g. a lambda in it)
+            for compiled_ln, source_ln in sorted(line_map.items()):
+                first_ln = line_map.get(parser.first_line(compiled_ln))
+                if first_ln is not None and first_ln in statements:
+                    if source_ln not in statements and source_ln not in excluded:
                         translations.setdefault(source_ln, first_ln)
+                    elif source_ln != first_ln:
+                        self._first_lines[source_ln].add(first_ln)
         self._analysis = (statements, excluded, translations)
         return self._analysis
 
@@ -586,6 +596,11 @@ class CoconutFileReporter(coverage.FileReporter):
             source_start, source_end = translations.get(start, start), translations.get(end, end)
             # (e.g. the jumps back to the start of a function that tail recursion elimination does count as returning from it)
             source_start, source_end = arc_translations.get((source_start, source_end), (source_start, source_end))
+            # (what comes after the last line of a statement comes after the statement, even if something else starts on that line)
+            if (source_start, source_end) not in possible_arcs:
+                for first_ln in sorted(self._first_lines.get(source_start, ())):
+                    if (first_ln, source_end) in possible_arcs:
+                        source_start = first_ln
             # (when a generator or coroutine resumes, coverage.py records it as resuming from the line of the compiled code
             #  that it resumed at, rather than the line of the Coconut source that that line came from)
             if (source_start, source_end) not in possible_arcs and start in line_map:
