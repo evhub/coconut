@@ -204,7 +204,8 @@ from coconut.compiler.matching import (
     get_match_names,
     get_all_match_names,
     get_match_class,
-    type_checking_asserts,
+    narrowing_lines,
+    type_checking_block,
 )
 from coconut.compiler.grammar import (
     Grammar,
@@ -11363,7 +11364,9 @@ raise {raise_from_var}
             match=matching.build(stmts, invert=invert, else_suite=else_suite, unmatched_check=narrowing.unmatched),
         )
         if stmts is None:
-            out += self.pattern_error(original, loc, match_to_var, match_check_var) + type_checking_asserts([matching.subject_check], kwd="elif")
+            out += self.pattern_error(original, loc, match_to_var, match_check_var)
+            if matching.subject_check is not None:
+                out += type_checking_block(narrowing_lines(matching.subject_check), kwd="elif")
         return out
 
     def destructuring_stmt_handle(self, original, loc, tokens):
@@ -13676,9 +13679,9 @@ __annotations__["{name}"] = {annotation}
         cases has the (pattern, guard or None, code) of each case, and unmatched is the code that runs if none of them match,
         where None for either code means that it's just what comes after the statement.
 
-        What a case matched only gets asserted where that makes a difference (since the case or its guard uses it, or since it
-        gets assigned to, such that what it is after the match depends on which case matched). If the code after the match can
-        run after such a case, then type checkers, which can't tell that check_var is still True there, would think that the
+        What a case matched only gets asserted where that makes a difference (since the case or its guard uses it, or since the
+        code after the match only runs after some of the cases, or after some of them assign to it). If the code after the match
+        can run after such a case, then type checkers, which can't tell that check_var is still True there, would think that the
         later cases could too, with item still narrowed (which for an Any makes it a Circle | Any, which can't be used as an
         Any), so those have to go in an else instead (see MatchNarrowing.exclusive). item never gets assigned what it was
         before, since that would keep type checkers from narrowing it in lambdas, and could make it a local variable."""
@@ -13715,6 +13718,7 @@ __annotations__["{name}"] = {annotation}
         assigns = any(code is not None and assign_regex.search(code) for code in bodies + [unmatched])
         ends = [code is not None and not self.may_fall_through(code) for code in bodies]
         unmatched_ends = unmatched is not None and not self.may_fall_through(unmatched)
+        after_depends = assigns or unmatched_ends or any(ends)
 
         max_depth = max(max_indentation(self.with_raw_funcdefs(code)) for code in bodies + [unmatched] if code is not None)
         depth = 0
@@ -13725,11 +13729,10 @@ __annotations__["{name}"] = {annotation}
         knows_excluded = True
         for i, ((_, cond, _), code) in enumerate(zip(cases, bodies)):
             guard_uses = uses_expr(cond)
-            uses = guard_uses or uses_expr(code)
-            if uses and knows_excluded:
-                narrowing.before[i] = excluded_cond(expr, excluded[num_told:]) or None
-                num_told = len(excluded)
-            if uses or assigns and not ends[i] or code is None and (assigns or unmatched_ends):
+            if guard_uses or uses_expr(code) or after_depends and not ends[i]:
+                if knows_excluded:
+                    narrowing.before[i] = excluded_cond(expr, excluded[num_told:]) or None
+                    num_told = len(excluded)
                 if ends[i] or code is None:
                     can_narrow = True
                 else:
@@ -13747,10 +13750,7 @@ __annotations__["{name}"] = {annotation}
                 # (the code after this case can also get to the later ones, as far as type checkers know)
                 num_told = 0
             excluded += [check for check in handled[i] if check not in excluded]
-        after_differs = not unmatched_ends and (assigns or any(ends)) and all(
-            end or exclusive or code is None for end, exclusive, code in zip(ends, narrowing.exclusive, bodies)
-        )
-        if knows_excluded and (after_differs or uses_expr(unmatched)):
+        if knows_excluded and (after_depends and not unmatched_ends or uses_expr(unmatched)):
             narrowing.unmatched = excluded_cond(expr, excluded[num_told:]) or None
         return narrowing
 
@@ -13770,7 +13770,7 @@ __annotations__["{name}"] = {annotation}
             matching.subject_check = narrowing.matched[i]
             matching.hides_guards = narrowing.hides_guards[i]
             if narrowing.before[i] is not None:
-                matching.type_checking_setup.append("assert " + narrowing.before[i])
+                matching.type_checking_setup += narrowing_lines(narrowing.before[i])
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
         match_outs = [matching.out() for matching in matchers]
@@ -13800,11 +13800,12 @@ __annotations__["{name}"] = {annotation}
         default_header = "if " + check_var + " is False"
         checks_code = exhaustiveness_code
         if narrowing.unmatched is not None:
+            unmatched_lines = narrowing_lines(narrowing.unmatched)
             if default_code and not exhaustiveness_code:
-                default_code = self.put_in_block(default_code, type_checking_asserts([narrowing.unmatched]), default_header)
+                default_code = self.put_in_block(default_code, type_checking_block(unmatched_lines), default_header)
             else:
                 # (after the exhaustiveness check, which nothing gets past if there's nothing left)
-                checks_code += "assert " + narrowing.unmatched + ln_marker + "\n"
+                checks_code += "".join(line + ln_marker + "\n" for line in unmatched_lines)
         exclusive = narrowing.exclusive[-1]
         if checks_code:
             out += (

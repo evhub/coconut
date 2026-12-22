@@ -216,10 +216,15 @@ def get_all_match_names(match):
     return [name for name in names if name != wildcard]
 
 
-def type_checking_asserts(conds, kwd="if"):
-    """Get code that only type checkers see that asserts each of the given conditions (other than those that are None)."""
-    asserts = "".join("assert " + cond + "\n" for cond in conds if cond is not None)
-    return kwd + " TYPE_CHECKING:\n" + openindent + asserts + closeindent if asserts else ""
+def narrowing_lines(cond):
+    """Get lines of code that show type checkers that cond is true. The try is for Pyright, which otherwise thinks that any
+    except clause that they're in could run with cond being false, where even an Any would then be narrowed accordingly."""
+    return ["try: assert " + cond, "finally: pass"]
+
+
+def type_checking_block(lines, kwd="if"):
+    """Get a block with the given lines of code that only type checkers see, if there are any."""
+    return kwd + " TYPE_CHECKING:\n" + openindent + "\n".join(lines) + "\n" + closeindent if lines else ""
 
 
 def get_search_matches(seq_groups):
@@ -3527,7 +3532,10 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
         what the guards tell them about the types of things (e.g. that x is an int after 'if isinstance(x, int)'), to go at
         the start of the code that runs when the match succeeds (since, at runtime, those are only checked once, in the code
         that sets check_var, which they can't see through)."""
-        return type_checking_asserts([self.subject_check] + ([paren_join(self.guards, "and")] if self.guards else []), kwd)
+        lines = narrowing_lines(self.subject_check) if self.subject_check is not None else []
+        if self.guards:
+            lines.append("assert " + paren_join(self.guards, "and"))
+        return type_checking_block(lines, kwd)
 
     def guards_for_type_checkers(self):
         """Get matched_asserts with the line number of the pattern."""
@@ -3548,7 +3556,7 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
         out.append(self.out())
         if stmts is not None:
             stmts = "".join(stmts)
-            get_asserts = [self.matched_asserts, partial(type_checking_asserts, [unmatched_check])]
+            get_asserts = [self.matched_asserts, partial(type_checking_block, narrowing_lines(unmatched_check) if unmatched_check is not None else [])]
             if invert:
                 get_asserts.reverse()
             stmts_asserts, else_asserts = get_asserts
