@@ -2038,6 +2038,9 @@ class Wrap(ParseElementEnhance):
     """PyParsing token that wraps the given item in the given context manager."""
     global_instance_counter = 0
     nesting_depths = defaultdict(int)
+    # tells cPyparsing that it doesn't have to try this where the wrapped item can't start with the character there (since
+    #  nothing that a wrapper does matters if all that happens inside of it is that)
+    failsLikeExpr = True
 
     def __init__(self, item, wrapper, greedy=False, include_in_packrat_context=True, packrat_nesting_group=None):
         super(Wrap, self).__init__(item)
@@ -2595,6 +2598,8 @@ def stores_loc_action(loc, tokens):
 
 always_match = Empty()
 stores_loc_item = attach(always_match, stores_loc_action)
+# tells cPyparsing that it doesn't have to run this item's action to find out that what comes after it can't match
+stores_loc_item.pureActions = True
 
 
 def disallow_keywords(kwds, with_suffix=""):
