@@ -2036,13 +2036,7 @@ class Compiler(Grammar, CompilerSettings):
                 kept = marker.group()
                 text = "{" + "}{".join(exprs) + "}"
             elif reftype == "passthrough":
-                # (only where statements are passed through early)
-                if wrap_char == early_passthrough_wrapper:
-                    kind = "where"
-                elif self.format_arg_regex.search(code[:marker.start()]):
-                    kind = "f-string"
-                else:
-                    kind = "passthrough"
+                kind = "f-string" if self.format_arg_regex.search(code[:marker.start()]) else "passthrough"
                 kept = ""
                 text = ref[0] if isinstance(ref, tuple) else ref
             else:
@@ -4819,7 +4813,7 @@ else:
                 else:
                     tail_calls = ()
                 num_in_base = 0
-                for ref_match, hidden_kind in zip(ref_matches, hidden_kinds):
+                for ref_ind, (ref_match, hidden_kind) in enumerate(zip(ref_matches, hidden_kinds)):
                     if func_until_level is not None and not is_inner_def_line:
                         why_not = ("in", "function", None)
                     elif hidden_kind is not None:
@@ -4838,17 +4832,10 @@ else:
                     if hidden_kind is None:
                         num_in_base += 1
 
-                    # the reference is on a line of its own in code that spans lines, like that of a where statement
-                    ref_line_start = searchable.rfind("\n", 0, ref_match.start()) + 1
-                    ref_line_end = searchable.find("\n", ref_match.end())
-                    if ref_line_end == -1:
-                        ref_line_end = len(searchable)
-                    ref_line_matches = [other_match for other_match in ref_matches if ref_line_start <= other_match.start() < ref_line_end]
-                    ref_ln_match = self.ln_number_regex.search(searchable, ref_match.end(), ref_line_end)
                     self_refs.append((
-                        (int(ref_ln_match.group(1)) if ref_ln_match else line_ln, prev_ln, next_lns[line_ind]),
-                        ref_line_matches.index(ref_match),
-                        len(ref_line_matches),
+                        (line_ln, prev_ln, next_lns[line_ind]),
+                        ref_ind,
+                        len(ref_matches),
                         is_called_at(searchable, ref_match.start(), ref_match.end()),
                         why_not,
                     ))
@@ -5090,11 +5077,6 @@ else:
             message += "this use of it is in a function defined inside of '{name}', where it isn't a tail call of '{name}'"
         elif reason == "in" and what == "lambda":
             message += "this use of it is in a lambda, where it isn't a tail call of '{name}'"
-        elif reason == "in" and what == "where":
-            message += (
-                "this use of it is in a 'where' statement, where tail calls aren't turned into loop iterations (assign the variables"
-                + " in statements of their own before it instead)"
-            )
         elif reason == "in" and what == "passthrough":
             message += "this use of it is in code that is passed through to Python as it is, where tail calls aren't turned into loop iterations"
         elif reason == "in" and what in ("for", "while"):
@@ -6036,6 +6018,10 @@ if TYPE_CHECKING:
 
                 pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
                 func_indent, func_code, func_dedent = split_leading_trailing_indent(post_funcdef, symmetric=True)
+
+                # (the code of where statements is only hidden so that it doesn't get processed again, but proc_funcdef needs
+                #  to see all of the function's code)
+                func_code = self.base_passthrough_repl(func_code, wrap_char=early_passthrough_wrapper)
 
                 out += [
                     bef_ind,

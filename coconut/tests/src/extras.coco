@@ -3671,7 +3671,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("def g() = f(n - 1)", "return g() if n else 0"), all_of_recursion + in_inner_func, 2, "f(n - 1)"),
         (recursive_func("g = def (x) -> f(x - 1)", "return g(n) if n else 0"), all_of_recursion + in_inner_func, 2, "f(x - 1)"),
         (recursive_func("g = -> f(n - 1)", "return g() if n else 0"), all_of_recursion + "this use of it is in a lambda, where it isn't a tail call of 'f'", 2, "f(n - 1)"),
-        (recursive_func("return f(m) if n else 0 where:", "    m = n - 1"), all_of_recursion + "this use of it is in a 'where' statement, where tail calls aren't turned into loop iterations (assign the variables in statements of their own before it instead)", 2, "f(m)"),
+        # (including in a where statement, which comes after what's in its block)
+        (recursive_func("return f(m) if n else 0 where:", "    m = f(n - 1)"), all_of_recursion + not_tail_call, 3, "f(n - 1)"),
+        (recursive_func("m = f(n - 2) where:", "    k = 1", "return f(m) if n else 0"), all_of_recursion + not_tail_call, 2, "f(n - 2)"),
+        (recursive_func("return f(m) if n else 0 where:", "    m = k() - 1", "    k = -> n"), all_of_recursion + "this tail call comes after a lambda (on line 4) in the same function, where tail calls aren't turned into loop iterations, since the lambda could go on using the variables that the loop gives new values (move the lambda into another function, or make the tail call before it)", 2, "f(m)"),
         (recursive_func("x = \\(f(n - 2))", "return f(n - 1) if n else 0"), all_of_recursion + "this use of it is in code that is passed through to Python as it is, where tail calls aren't turned into loop iterations", 2, "x = f(n - 2)"),
         # (tail calls that aren't turned into loop iterations)
         (recursive_func("try:", "    return f(n - 1) if n else 0", "except ValueError:", "    return 0"), all_of_recursion + "this tail call is in a 'try' block, where tail calls aren't turned into loop iterations, since the block isn't done until the call returns (move the call out of the 'try' block)", 3, "f(n - 1)"),
