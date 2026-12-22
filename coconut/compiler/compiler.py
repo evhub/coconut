@@ -237,6 +237,7 @@ from coconut.compiler.grammar import (
     plain_name_regex,
 )
 from coconut.compiler.parse_errors import (
+    char_message,
     diagnose_parse_error,
     lambda_blocks,
     unclosed_bracket,
@@ -1935,7 +1936,7 @@ class Compiler(Grammar, CompilerSettings):
         """Remove strings/comments from the given input if possible."""
         try:
             with (self.inner_environment() if inner_environment else noop_ctx()):
-                return self.str_proc(inputstring, **kwargs)
+                return self.str_proc(inputstring, check_markers=False, **kwargs)
         except CoconutSyntaxError:
             logger.log_exc()
         return None
@@ -2372,8 +2373,10 @@ class Compiler(Grammar, CompilerSettings):
         #  the last character of the code they're about
         is_parse_err = include_causes
 
-        # move loc back to end of most recent actual text
-        loc = move_loc_to_non_whitespace(original, loc)
+        # move loc back to end of most recent actual text (unless the error is about what looks like an indentation marker
+        #  in the source itself; see marker_chars_proc)
+        if reformat or original[loc:loc + 1] not in (openindent, closeindent):
+            loc = move_loc_to_non_whitespace(original, loc)
         logger.log_loc("loc", original, loc)
 
         # whether ln is the line of the logical line that loc is in, which, if it's in brackets that span lines,
@@ -3603,8 +3606,24 @@ class Compiler(Grammar, CompilerSettings):
         else:
             raise CoconutInternalException("invalid str_proc hold type", hold["type"])
 
-    def str_proc(self, inputstring, **kwargs):
+    # (which mean something else once the source has been processed; the rest of reserved_compiler_symbols are Coconut syntax)
+    marker_char_regex = lazy_compile_regex("[" + "".join(sym for sym in reserved_compiler_symbols if len(sym) == 1 and ord(sym) >= 128) + "]")
+
+    def marker_chars_proc(self, code, original, loc):
+        """Process code from the source (without strings or comments), starting at loc, that might have characters in it that the
+        compiler uses as its own markers. They're only valid in xonsh commands, where letters that aren't used in the source
+        stand in for them until name_chars_repl."""
+        if self.parsing_xonsh:
+            return self.marker_char_regex.sub(lambda match: self.get_name_char_sub(match.group()), code)
+        match = self.marker_char_regex.search(code)
+        if match is not None:
+            raise self.make_err(CoconutParseError, char_message(match.group()), original, loc + match.start(), reformat=False)
+        return code
+
+    def str_proc(self, inputstring, check_markers=True, **kwargs):
         """Process strings and comments."""
+        # (these are rare, so find out whether there are any at once)
+        has_markers = check_markers and self.marker_char_regex.search(inputstring) is not None
         out = []
         found = None  # store of characters that might be the start of a string
         hold = None  # dictionary of information on the string/comment we're currently in
@@ -3822,6 +3841,8 @@ class Compiler(Grammar, CompilerSettings):
                     # (going one character at a time takes a long time, so skip to where a string or comment might start)
                     code_end = self.code_before_str_regex.match(inputstring, i + 1).end()
                     c = inputstring[i:code_end]
+                    if has_markers:
+                        c = self.marker_chars_proc(c, inputstring, i)
                     i = code_end - 1
                 out.append(c)
             i += 1

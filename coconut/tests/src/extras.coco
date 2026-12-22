@@ -985,10 +985,34 @@ duplicate data field 'x' (line 1)
         ("y = [1, 2\u3001 3]", "invalid character '\u3001' (U+3001)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
-    # (the compiler's own markers in code are parse errors, not crashes)
-    for bad_code in ("def:0", "x \u24d8 y", "x = 1 \u24d8", "\u22ee"):
-        assert_raises(-> parse_with_state(bad_code), CoconutParseError)
-    # (as are two items with no separator between them in a multidimensional array literal)
+    # (the compiler's own markers in code are parse errors, not crashes, but are fine in strings, comments, and xonsh commands)
+    assert_raises(-> parse_with_state("def:0"), CoconutParseError)
+    marker_text = "\u204b\xb6\u25b6\u2038\u2021\u23f9\u24d8\u22ee"
+    for marker_char in marker_text:
+        for bad_code, bad_line, bad_col in (
+            (marker_char, 1, 0),
+            ("x " + marker_char + " y", 1, 2),
+            ("x = 1 " + marker_char, 1, 6),
+            ("x" + marker_char + " = 1", 1, 1),
+            ("x = 1\n" + marker_char + " y = 2", 2, 0),
+            ("x = 'a'\ny = " + marker_char + "0\u23f9", 2, 4),
+            ("x = \\(1 " + marker_char + " 2)", 1, 8),
+            ("x = '" + marker_text + "' " + marker_char + "  # " + marker_text, 1, 15),
+            ("operator " + marker_char, 1, 9),
+        ):
+            try:
+                parse_with_state(bad_code)
+            except CoconutParseError as err:
+                assert str(err).startswith("invalid character '" + marker_char + "' (U+"), (bad_code, err)
+                assert err.location is not None and err.location[:2] == (bad_line - 1, bad_col), (bad_code, err, err.location)
+            else:
+                assert False, bad_code
+        assert_raises(-> parse_with_state("x = f'{1 " + marker_char + "}'"), CoconutParseError, err_has="invalid character '" + marker_char + "'")
+        assert parse_with_state("echo a" + marker_char + " " + marker_char + "0\u23f9  # NOQA", "xonsh").startswith("echo a" + marker_char + " " + marker_char + "0\u23f9")
+        assert parse_with_state("x = $(echo " + marker_char + ")", "xonsh").startswith("x = $(echo " + marker_char + ")")
+    for marker_code in ("x = 'A0A'", "x = f'A0A{1}'", "x = 1  # A0A", "\\\\x = 'A0A'"):
+        assert marker_text + "0" + marker_text in parse_with_state(marker_code.replace("A", marker_text)), marker_code
+    # (two items with no separator between them in a multidimensional array literal are parse errors too)
     for bad_code in ("[1;2 match]", "[1 data;2]", "[1, operator 2;;3]", "[f [1;2] ;; [3;4]]", "[() [1;2] ;; [3;4]]"):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError)
     # parse errors in statements that span lines point at the line parsing failed on
