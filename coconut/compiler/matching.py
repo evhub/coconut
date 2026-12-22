@@ -419,6 +419,12 @@ def case_prefilters(matchers, get_fact_var, only_shared=False):
 # (the most cases that type_checking_declarations makes for one case of a case def whose patterns have alternatives)
 max_declaration_alternatives = 16
 
+# what to do instead of using something other than new names in a search pattern with multiple separators, which only finds the
+#  first occurrence of each one (comparing names in a guard instead would miss matches, since guards don't restart the search)
+search_one_at_a_time_hint = (
+    " (to try every place that could match, search for one separator at a time, as in 'x + \",\" + (y + \",\" + x)')"
+)
+
 
 def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_subject=False):
     """Get code that only type checkers see that declares the names that the type checking shadows (see
@@ -1957,7 +1963,7 @@ if {assign_to} is _coconut_sentinel:
                 if len(separators) > 1:
                     raise CoconutDeferredSyntaxError(
                         "search patterns with multiple separators can only have names between their separators, not other patterns"
-                        " (use names and match them against the other patterns afterward instead)",
+                        + search_one_at_a_time_hint,
                         self.loc,
                     )
             elif capture[0] != wildcard and (capture[0] in already_bound or whole_uses.get(capture[0], 0) > 1):
@@ -1973,8 +1979,7 @@ if {assign_to} is _coconut_sentinel:
                         repeated_name = repeated_name or name
             if repeated_name is not None:
                 raise CoconutDeferredSyntaxError(
-                    "found repeated name '" + repeated_name + "' in search pattern with multiple separators"
-                    " (use different names and compare them in an 'if' guard instead)",
+                    "found repeated name '" + repeated_name + "' in search pattern with multiple separators" + search_one_at_a_time_hint,
                     self.loc,
                     # (the second use of the name)
                     r"(?<![\w.]){name}(?!\w)[^\n]*?(?<![\w.])({name})(?!\w)".format(name=re.escape(repeated_name)),

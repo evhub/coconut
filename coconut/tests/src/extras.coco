@@ -1519,7 +1519,7 @@ duplicate data field 'x' (line 1)
             -> parse_with_state(f"match {repeated_pattern} in t: pass"),
             CoconutSyntaxError,
             err_has=[
-                "found repeated name 'x' in search pattern with multiple separators (use different names and compare them in an 'if' guard instead)",
+                "found repeated name 'x' in search pattern with multiple separators (to try every place that could match, search for one separator at a time, as in 'x + \",\" + (y + \",\" + x)')",
                 "\n" + " " * (len("  match ") + repeated_pattern.rindex("x")) + "^~",
             ],
         )

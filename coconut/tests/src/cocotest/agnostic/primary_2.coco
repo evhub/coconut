@@ -180,6 +180,15 @@ def search_split_test() -> bool:
         assert (part1, part2, part3) == ("1", "", "3,4")
     else:
         assert False
+    # (searching for one separator at a time tries every place, unlike comparing the names in a guard)
+    match same + "," + (mid_s + "," + same) in "a,b,c,a":
+        assert (same, mid_s) == ("a", "b,c")
+    else:
+        assert False
+    match before_s + "," + ((int -> mid_n) + "," + after_s) in "a,5,c":
+        assert (before_s, mid_n, after_s) == ("a", 5, "c")
+    else:
+        assert False
     key + "=" + value + ";" + rest_of_s = "k;v=x;y=z"
     assert (key, value, rest_of_s) == ("k;v", "x", "y=z")
     assert [s matches _ + "=" + _ + ";" + _ for s in ("k=v;", "=;", "k;v=x", "", "=")] == [True, True, False, False, False]
