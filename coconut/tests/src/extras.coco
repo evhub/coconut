@@ -4921,6 +4921,10 @@ else:
     where_imports_compiled = parse(where_imports_code, "sys")
     assert """from statistics import NormalDist as _coconut_where_NormalDist_0
 import os.path as _coconut_import_0, os as _coconut_where_os_0
+if TYPE_CHECKING:
+    class _coconut_submodules_0:
+        import os.path  # pyright: ignore
+    _coconut_where_os_0 = _coconut_submodules_0.os
 import collections.abc as _coconut_where_ab_0
 from urllib.parse import quote as _coconut_where_quote_0
 
@@ -4938,6 +4942,26 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     assert where_imports_vars["x"][0] == "a%20b"
     assert where_imports_vars["x"][1].__name__ == "HTTPError"
     assert where_imports_vars["urllib"] == 1
+    # (and the names of modules have all the submodules that the block has imported so far for type checkers)
+    where_submodules_code = parse("x = a, b, c where:\n    import a.b, b  # type: ignore\n    import a.c.d, b.c, e as c\n    import a", "block")
+    assert """if TYPE_CHECKING:
+    class _coconut_submodules_1:
+        import a.b  # pyright: ignore
+        import a.c.d  # pyright: ignore
+        import b.c  # pyright: ignore
+    _coconut_where_a_0 = _coconut_submodules_1.a
+    _coconut_where_b_0 = _coconut_submodules_1.b
+import a as _coconut_where_a_0
+if TYPE_CHECKING:
+    class _coconut_submodules_2:
+        import a.b  # pyright: ignore
+        import a.c.d  # pyright: ignore
+    _coconut_where_a_0 = _coconut_submodules_2.a
+
+x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submodules_code, where_submodules_code
+    assert "import a.b as _coconut_import_0, a as _coconut_where_a_0  # type: ignore\nimport b as _coconut_where_b_0  # type: ignore\n" in where_submodules_code, where_submodules_code
+    for other_import in ("x = a where:\n    import a, b as c", "x = a where:\n    from a.b import a", "x = 1 where:\n    def f():\n        import a.b", "import a.b\nx = 1 where:\n    import b"):
+        assert "submodules" not in parse(other_import, "block"), other_import
     # (nor do they get into the annotations of what has a name of its own that's the same, whether they're strings or comments)
     where_annotations_code = """y = f where:
     class T

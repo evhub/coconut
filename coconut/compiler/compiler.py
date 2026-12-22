@@ -10899,7 +10899,55 @@ else:
                     path_parts = imp[0].split(".")
                     for i in range(1, len(path_parts) + 1):
                         module_paths.add(".".join(path_parts[:i]))
-        return self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy) if imports else "pass"
+        if not imports:
+            return "pass"
+        import_code = self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
+        submodules_code = self.where_submodules_code(loc, imports) if imp_from is None else None
+        if submodules_code is not None:
+            import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))
+        return import_code
+
+    def where_submodules_code(self, loc, imports):
+        """Get what to add after the given imports if they're in the block of a where statement and import any submodules, for
+        type checkers to know that the modules those are in have them, or None if there's nothing to add.
+
+        There, 'import a.b' compiles to 'import a.b as x, a as y' (see scoping.Renamer), after which Pyright doesn't know that
+        y has a b. It does if y is instead the a that an 'import a.b' in a class binds."""
+        where_context = self.current_parsing_context("where")
+        if (
+            where_context is None
+            or where_context["assigns"] is None
+            or where_context["scope"] is not self.current_parsing_context("scope")
+        ):
+            return None
+        # (what the name of a module refers to has all the submodules that the block has imported so far)
+        submodules_by_loc = where_context["submodules"]
+        submodules_by_loc[loc] = [imp[0] for imp in imports if len(imp) == 1 and "." in imp[0]]
+        top_names = dictset(imp[0].split(".", 1)[0] for imp in imports if len(imp) == 1)
+        submodules = dictset(
+            submodule for submodule_loc in sorted(submodules_by_loc) if submodule_loc <= loc
+            for submodule in submodules_by_loc[submodule_loc] if submodule.split(".", 1)[0] in top_names
+        )
+        if not submodules:
+            return None
+        class_name = self.get_temp_var("submodules", loc)
+        # (whatever's wrong with importing them is already reported for the import itself)
+        ignore = " " + self.wrap_comment(" pyright: ignore")
+        return handle_indentation(
+            """
+if TYPE_CHECKING:
+    class {class_name}:
+        {imports}
+    {assigns}
+            """,
+        ).format(
+            class_name=class_name,
+            imports="\n".join(self.make_import_stmt(None, submodule, None, raw=True) + ignore for submodule in submodules),
+            assigns="\n".join(
+                top_name + " = " + class_name + "." + top_name for top_name in top_names
+                if any(submodule.startswith(top_name + ".") for submodule in submodules)
+            ),
+        )
 
     def complex_raise_stmt_handle(self, loc, tokens):
         """Process Python 3 raise from statement."""
@@ -14752,6 +14800,8 @@ else:
                 # what the block assigns to (or None while handling the statement)
                 "assigns": None,
                 "scope": self.current_parsing_context("scope"),
+                # {the location of each import in the block: the submodules it imports} (see where_submodules_code)
+                "submodules": {},
             },
         }):
             yield
