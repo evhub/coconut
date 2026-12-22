@@ -392,6 +392,10 @@ from coconut.compiler.scoping import (
     WhereRenamer,
     where_target_prefix,
 )
+from coconut.compiler.expression_lines import (
+    SourceStatement,
+    get_indent_width,
+)
 from coconut.compiler.exhaustiveness import (
     exhaustiveness_check,
     case_def_exhaustiveness_tree,
@@ -438,6 +442,11 @@ comment_marker_regex = lazy_regex(r"#(\d+)" + re.escape(unwrapper))
 type_ignore_comment_regex = lazy_regex(r"^\s*type:\s*ignore(\[[^\]]*\])?\s*(#.*)?$")
 # (matches at the start of a comment that type checkers would read as a type comment)
 type_comment_start_regex = lazy_regex(r"#(\s*)type:")
+# (matches in comments that tell other tools something about the whole statement that they're on, e.g. pylint: disable=...)
+statement_comment_regex = lazy_regex(
+    r"\b(?:noqa|nosec|nosemgrep)\b|\b(?:type|pyright|mypy|pyre|pytype|ty|pylint|ruff|flake8|isort|fmt|yapf|pragma)\s*:|\bpyre-",
+    re.IGNORECASE,
+)
 # the '...' default of a parameter in compiled parameters, as in a case def's type(...) signatures (see Compiler.case_def_type_default)
 ellipsis_default_regex = lazy_regex(r"=\.\.\.(?=\s*[,)])")
 # (finds everything that might be a name, including in strings, so it can find too many but never too few)
@@ -948,6 +957,8 @@ class Compiler(Grammar, CompilerSettings):
         self.err_lines_cache = None
         self.indchar = None
         self.comments = defaultdict(dictset)
+        # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
+        self.continued_lines = {}
         self.wrapped_type_ignore = None
         # every reference added, in order, and each reference by its identifier (see add_ref)
         self.refs = []
@@ -962,6 +973,8 @@ class Compiler(Grammar, CompilerSettings):
         self.passthrough_exprs = {}
         self.exec_str_code = {}
         self.annotation_strs = set()
+        # the f-string in the source that each string that one is compiled to came from, by the references to both
+        self.string_origins = {}
         self.skips = []
         self.docstring = ""
         # what name_chars_proc replaced characters with, and what each of those replaced
@@ -1073,6 +1086,7 @@ class Compiler(Grammar, CompilerSettings):
         line_numbers, self.line_numbers = self.line_numbers, False
         keep_lines, self.keep_lines = self.keep_lines, False
         comments, self.comments = self.comments, defaultdict(dictset)
+        continued_lines, self.continued_lines = self.continued_lines, {}
         wrapped_type_ignore, self.wrapped_type_ignore = self.wrapped_type_ignore, None
         skips, self.skips = self.skips, []
         docstring, self.docstring = self.docstring, ""
@@ -1098,6 +1112,7 @@ class Compiler(Grammar, CompilerSettings):
             self.line_numbers = line_numbers
             self.keep_lines = keep_lines
             self.comments = comments
+            self.continued_lines = continued_lines
             self.wrapped_type_ignore = wrapped_type_ignore
             self.skips = skips
             self.docstring = docstring
@@ -2007,9 +2022,9 @@ class Compiler(Grammar, CompilerSettings):
         """Wrap a format string."""
         return strwrapper + self.add_ref("f_str", (strchar, string_parts, exprs)) + unwrapper
 
-    def wrap_compiled_f_str(self, strchar, string_parts, exprs):
+    def wrap_compiled_f_str(self, strchar, string_parts, exprs, origin):
         """Wrap the text of a format string that is compiled to one, given and keeping track of its expressions as compiled
-        by inner_parse_eval but before post-processing."""
+        by inner_parse_eval but before post-processing, where origin is the reference to it in the source."""
         compiled_exprs = []
         for expr in exprs:
             compiled_expr = self.inner_post(expr)
@@ -2019,6 +2034,7 @@ class Compiler(Grammar, CompilerSettings):
         index = wrapped[len(strwrapper):-len(unwrapper)]
         self.f_str_exprs[index] = exprs
         self.f_str_parts[index] = string_parts
+        self.string_origins[index] = origin
         return wrapped
 
     def wrap_passthrough_expr(self, expr):
@@ -4066,6 +4082,8 @@ class Compiler(Grammar, CompilerSettings):
         opens = []
         # indentation levels at which a return/raise/break/continue statement has ended the current block
         terminal_indents = set()
+        # (line number, line) for each of the lines that new[-1] is made of
+        continued_lines = []
         # split_comment(new[-1]), kept up to date as lines are joined onto new[-1] (or None to recompute it),
         #  since splitting all of new[-1] again for each line of a long bracketed expression would be quadratic
         last_split = None
@@ -4088,20 +4106,24 @@ class Compiler(Grammar, CompilerSettings):
                 else:
                     new.append(line)
                     last_split = None
+                    continued_lines = []
             elif last_line is not None and last_line.endswith("\\"):  # backslash line continuation
                 self.strict_err("found backslash continuation (use parenthetical continuation instead)", new[-1], len(last_line) - 1, self.adjust(ln - 1), endpoint=len(last_line))
                 skips = addskip(skips, self.adjust(ln))
                 line_base, line_comment = split_comment(line)
                 last_split = (last_line[:-1] + non_syntactic_newline + line_base, line_comment + last_comment)
                 new[-1] = last_split[0] + last_split[1]
+                self.add_continued_line(continued_lines, self.adjust(ln), line)
             elif opens:  # inside parens
                 skips = addskip(skips, self.adjust(ln))
                 line_base, line_comment = split_comment(line)
                 last_split = (last_line + non_syntactic_newline + line_base, line_comment + last_comment)
                 new[-1] = last_split[0] + last_split[1]
+                self.add_continued_line(continued_lines, self.adjust(ln), line)
             else:
                 # (as in Python, the indentation starts after any form feed at the start of the line)
                 line = line[line.rfind("\x0c", 0, len(line) - len(line.lstrip())) + 1:]
+                continued_lines = [(self.adjust(ln), line)]
                 check = self.leading_whitespace(line, self.adjust(ln))
                 if self.strict:
                     terminal_indents = self.check_unreachable(line, check, ln, terminal_indents)
@@ -4164,6 +4186,12 @@ class Compiler(Grammar, CompilerSettings):
             raise self.make_err(CoconutSyntaxError, "unclosed open " + repr(open_char), open_line, open_col_ind, open_adj_ln)
         new.append(closeindent * len(levels))
         return "\n".join(new)
+
+    def add_continued_line(self, continued_lines, ln, line):
+        """Record that the statement on the given lines continues on the given line."""
+        if continued_lines:
+            self.continued_lines[continued_lines[0][0]] = continued_lines
+            continued_lines.append((ln, line))
 
     def check_unreachable(self, line, indent, ln, terminal_indents):
         """Raise an error on a statement that comes after a return, raise, break, or continue
@@ -4318,7 +4346,13 @@ class Compiler(Grammar, CompilerSettings):
         src_lns_with_content = set(src_ln for line, src_ln, has_wrapped_ln in lines_with_src_lns if line.strip())
         src_lns_with_blank_comments = set()
         out_lines = []
-        for line, src_ln, has_wrapped_ln in lines_with_src_lns:
+        split_lines = {}
+        if self.line_numbers and not reformatting and self.continued_lines:
+            split_lines = self.split_by_source_line(lines_with_src_lns)
+        for i, (line, src_ln, has_wrapped_ln) in enumerate(lines_with_src_lns):
+            if i in split_lines:
+                out_lines += split_lines[i]
+                continue
             if src_ln is not None:
                 try:
                     # (lines that are just generated comments, e.g. a function's type comment, don't need the source line's comments)
@@ -4335,6 +4369,52 @@ class Compiler(Grammar, CompilerSettings):
                         complain(err)
             out_lines.append(line)
         return "\n".join(out_lines)
+
+    def split_by_source_line(self, lines_with_src_lns):
+        """Split the lines of compiled code of each statement that spans several lines of source, inside of their brackets, such
+        that each part is on a line of its own with the number of the line of source that it came from (see expression_lines).
+        Returns {index of the line: [line, ...]} (with their comments) for the lines that that changes."""
+        line_inds_of = defaultdict(list)
+        for i, (line, src_ln, _) in enumerate(lines_with_src_lns):
+            if src_ln in self.continued_lines and line.strip():
+                line_inds_of[src_ln].append(i)
+        out = {}
+        for first_ln, line_inds in line_inds_of.items():
+            # (comments on the statement that say something about the line that they're on, like type: ignore, have to stay on
+            #  the same line as all of it)
+            comment_markers = ["#" + index + unwrapper for comment in self.comments[first_ln] for index in comment_marker_regex.findall(comment)]
+            if any(statement_comment_regex.search(self.get_ref("comment", marker[1:-1])) for marker in comment_markers):
+                continue
+            src_lns, src_lines = zip(*self.continued_lines[first_ln])
+            code_lines = [lines_with_src_lns[i][0] for i in line_inds]
+            split_lines = SourceStatement(src_lines, self.string_origins).split_lines(code_lines)
+            for i, line, parts in zip(line_inds, code_lines, split_lines):
+                if len(parts) > 1 or parts[0][1] != 0:
+                    out[i] = self.join_split_line(line, parts, src_lns, src_lines, comment_markers)
+        return out
+
+    def join_split_line(self, line, parts, src_lns, src_lines, comment_markers):
+        """Get the lines that the given line of compiled code becomes when it's split into the given parts (see SourceStatement)."""
+        # put the comments on each line of the source on the first part that came from it (or else at the end)
+        comments_on = defaultdict(list)
+        part_line_inds = [line_ind for _, line_ind in parts]
+        for comment_marker in comment_markers:
+            for part_ind, line_ind in enumerate(part_line_inds):
+                if comment_marker in src_lines[line_ind]:
+                    break
+            else:
+                part_ind = len(parts) - 1
+            comments_on[part_ind].append(comment_marker)
+
+        line_indent = line[:len(line) - len(line.lstrip())]
+        out = []
+        for i, (part, line_ind) in enumerate(parts):
+            if i:
+                # (indented as in the source, but always by at least one level)
+                indent = max(get_indent_width(src_lines[line_ind]) - get_indent_width(src_lines[0]), tabideal)
+                part = line_indent + " " * (indent * self.tabideal // tabideal) + part
+            out.append(part + " ".join(comments_on[i]) + self.ln_comment(src_lns[line_ind]))
+        return out
 
     def base_passthrough_repl(self, inputstring, wrap_char, ignore_errors=False, **kwargs):
         """Add back passthroughs."""
@@ -6350,21 +6430,30 @@ if TYPE_CHECKING:
     def python_err_source_loc(self, ln, text="", code_lines=None):
         """Get (original source, start, end, line number) of text in source line ln, if text is there just once,
         or else of the whole line (also looking for text in the lines after ln that don't have compiled lines of their own,
-        like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given)."""
+        like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given, and then in the
+        rest of the statement that ln is part of, if it spans several lines)."""
         original = "\n".join(self.original_lines)
-        line_start = sum(len(line) + 1 for line in self.original_lines[:ln - 1])
-        source_line = self.original_lines[ln - 1]
-        last_ln = ln
+        # [(first line, last line), ...] of what to look for text in
+        line_ranges = [(ln, ln)]
         if text and code_lines is not None and (self.line_numbers or self.keep_lines):
             later_lns = [src_ln for src_ln in (self.compiled_line_src_ln(line) for line in code_lines) if src_ln is not None and src_ln > ln]
-            last_ln = min(later_lns) - 1 if later_lns else len(self.original_lines)
-        source_lines = "\n".join(self.original_lines[ln - 1:last_ln])
-        if text and source_lines.count(text) == 1:
-            text_ind = source_lines.index(text)
-            loc = line_start + text_ind
-            endpoint = loc + len(text)
-            ln += source_lines.count("\n", 0, text_ind)
+            line_ranges = [(ln, min(later_lns) - 1 if later_lns else len(self.original_lines))]
+            line_ranges += sorted(
+                (first_ln, continued_lines[-1][0])
+                for first_ln, continued_lines in self.continued_lines.items()
+                if first_ln <= ln <= continued_lines[-1][0]
+            )
+        for first_ln, last_ln in line_ranges:
+            source_lines = "\n".join(self.original_lines[first_ln - 1:last_ln])
+            if text and source_lines.count(text) == 1:
+                text_ind = source_lines.index(text)
+                loc = sum(len(line) + 1 for line in self.original_lines[:first_ln - 1]) + text_ind
+                endpoint = loc + len(text)
+                ln = first_ln + source_lines.count("\n", 0, text_ind)
+                break
         else:
+            line_start = sum(len(line) + 1 for line in self.original_lines[:ln - 1])
+            source_line = self.original_lines[ln - 1]
             loc = line_start + len(source_line) - len(source_line.lstrip())
             endpoint = line_start + len(source_line.rstrip())
         return original, loc, endpoint, ln
@@ -13133,7 +13222,7 @@ __annotations__["{name}"] = {annotation}
         if is_t:
             if self.target_info >= (3, 14):
                 # Native t-string syntax
-                return "t" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs)
+                return "t" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
             else:
                 # build the Template with the tstr backport from the values of the compiled expressions, rather than
                 #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
@@ -13145,14 +13234,16 @@ __annotations__["{name}"] = {annotation}
             #  (though f strings are supported on 3.6+, nested strings with the same strchars are only
             #   supported on 3.12+, so we should only use the literal syntax there)
             if self.target_info >= (3, 12):
-                return "f" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs)
+                return "f" + ("r" if raw else "") + self.wrap_compiled_f_str(strchar, string_parts, parsed_exprs, origin=string)
 
             else:
                 names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
                 new_text = interleaved_join(string_parts, names)
 
                 # generate format call
-                return ("r" if raw else "") + self.wrap_str(new_text, strchar) + ".format(" + ", ".join(
+                wrapped = self.wrap_str(new_text, strchar)
+                self.string_origins[wrapped[1:-1]] = string
+                return ("r" if raw else "") + wrapped + ".format(" + ", ".join(
                     name + "=(" + self.wrap_passthrough_expr(expr) + ")"
                     for name, expr in zip(names, parsed_exprs)
                 ) + ")"

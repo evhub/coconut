@@ -343,6 +343,22 @@ data Point(x, y)
 def get_x(d):
     {"x": x} = d
     return x
+
+def scale(xs, by):
+    if (
+        by
+        and len(xs)
+        > 0
+    ):
+        return (
+            xs
+            |> map$(
+                (x) =>
+                    x * by
+            )
+            |> list
+        )
+    return xs
 """
 
 pickle_main_snip = """
@@ -3555,6 +3571,21 @@ class TestShell(unittest.TestCase):
                     assert_output=expected,
                     assert_output_only_at_end=False,
                 )
+            # (including the line of a multi-line expression that an error came from, on Pythons that keep track of it)
+            if CPYTHON and sys.version_info >= (3, 8):
+                expr_file = os.path.join(temp_dir, "expr_test.coco")
+                with univ_open(expr_file, "w") as opened:
+                    opened.write("results = (\n    ['1', 'x']\n    |> map$(int)\n    |> list\n)\n")
+                call_coconut([expr_file, dest_dir, "--force"])
+                run_expr_file = "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "expr_test.py")) + ", run_name='__main__')"
+                for expected in ("#4 (line in Coconut source)", 'compiled from "' + expr_file + '", line 4:', "      |> list"):
+                    call_python(
+                        ["-c", run_expr_file],
+                        check_errors=False,
+                        expect_retcode=1,
+                        assert_output=expected,
+                        assert_output_only_at_end=False,
+                    )
             # (and the same for warnings, which the warnings module formats differently below Python 3.6)
             warning_file = os.path.join(temp_dir, "warning_test.coco")
             with univ_open(warning_file, "w") as opened:
@@ -3665,12 +3696,13 @@ class TestShell(unittest.TestCase):
                     opened.write("[run]\nplugins = coconut.coverage_plugin\nsource = coverage_test_pkg\nbranch = True\n")
                 with univ_open(os.path.join(temp_dir, "run_branch_coverage_test.py"), "w") as opened:
                     opened.write(
-                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x\n"
+                        "from coverage_test_pkg.branches import clamp, describe, total, Point, get_x, scale\n"
                         + "assert clamp(20) == 10\n"
                         + "assert [describe(p) for p in ((0, 0), (1, 0), (1, 1))] == ['origin', 'x-axis', 'other']\n"
                         + "assert total(3) == 6\n"
                         + "assert Point(1, 2).y == 2\n"
                         + "assert get_x({'x': 1}) == 1\n"
+                        + "assert [scale([1, 2], 3), scale([], 3)] == [[3, 6], []]\n"
                     )
                 stdout, stderr, retcode = call_output([sys.executable, "-m", "coverage", "run", "run_branch_coverage_test.py"], cwd=temp_dir, color=False)
                 assert retcode == 0, "".join(stdout + stderr)

@@ -51,6 +51,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from importlib import import_module
 
+from coconut.constants import CPYTHON
 from coconut.exceptions import CoconutException, CoconutWarning
 from coconut.tracebacks import (
     compiled_code_section_regex,
@@ -90,8 +91,23 @@ case_check_regex = re.compile(r"^_coconut_(case_)?match_check_\d+$")
 # how many cases to nest in each other at most (since Python limits how deep code can be nested)
 max_nested_cases = 50
 
-# lines of Coconut code that only end one part of a statement and start another, without doing anything themselves
-partless_line_regex = re.compile(r"^(else|try|finally)\s*:")
+# lines of Coconut code that only start something (and maybe end what comes before it), without doing anything themselves
+#  (the return of a conditional expression that's compiled to an if statement is on the lines of what it returns)
+partless_line_regex = re.compile(r"^((else|try|finally)\s*:|return\s*\(\s*(#|$))")
+
+# whether Python runs the parts of a statement on the lines of their own that the syntax tree says they're on (before Python 3.8,
+#  it only ever goes to a later line than the last one, and other implementations of Python can differ)
+has_expr_line_numbers = CPYTHON and sys.version_info >= (3, 8)
+
+# expressions that don't do anything themselves, other than getting variables and putting values together
+stepless_exprs = (
+    ast.Name, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.IfExp, ast.BoolOp, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp,
+) + tuple(
+    getattr(ast, name) for name in ("Constant", "Starred", "Slice", "NamedExpr") if hasattr(ast, name)
+)
+
+# the functions that partial application is compiled to calls of
+partial_func_regex = re.compile(r"^_coconut_(\w*partial|\w+_section)$")
 
 # the flag that the code objects of functions, but not those of classes, have
 co_optimized = 0x01
@@ -156,9 +172,119 @@ def make_source_line_finder(compiled_lines, line_map, source_lines):
     return get_source_line
 
 
+def set_line_number(node, ln):
+    """Put the given node of a syntax tree on the given line, with no column numbers (which would be wrong)."""
+    if hasattr(node, "lineno"):
+        node.lineno = ln
+        node.col_offset = -1
+        if hasattr(node, "end_lineno"):
+            node.end_lineno = ln
+            node.end_col_offset = -1
+
+
+def get_children_as_run(node):
+    """Get the nodes in the given node of a syntax tree in the order that they're run in."""
+    if isinstance(node, ast.Dict):
+        children = [child for item in zip(node.keys, node.values) for child in item]
+    else:
+        fields = list(ast.iter_fields(node))
+        # (what's assigned is run before what it's assigned to)
+        if not isinstance(node, ast.AugAssign):
+            fields.sort(key=lambda field: field[0] not in ("iter", "value"))
+        children = [child for _, value in fields for child in (value if isinstance(value, list) else [value])]
+    return [child for child in children if isinstance(child, ast.AST)]
+
+
+def is_stepless(node, is_arg_on_same_line):
+    """Get whether the given expression doesn't do anything itself (see map_expr_line_numbers), as opposed to what's in it."""
+    if isinstance(node, ast.Call):
+        # (for f$(x) in a pipeline, only what's done with the result is a step)
+        return is_arg_on_same_line and isinstance(node.func, ast.Name) and partial_func_regex.match(node.func.id) is not None
+    elif isinstance(node, ast.Attribute):
+        # (_coconut.name is a built-in)
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        return isinstance(node, ast.Name) and node.id == "_coconut"
+    else:
+        return isinstance(node, stepless_exprs)
+
+
+def get_expr_line(node, get_source_line):
+    """Get the line of the Coconut source that Python says that the given expression is on."""
+    func = node.func if isinstance(node, ast.Call) else node
+    # (for a method and calls of it, that's the line that the method's name is on)
+    return get_source_line(func.end_lineno if isinstance(func, ast.Attribute) else node.lineno)
+
+
+def map_expr_line_numbers(expr, ln, get_source_line):
+    """Give everything in the given expression (or other part of a statement) the line numbers of the Coconut source, where ln is
+    the line of what's run before it. Returns the line of the last thing in it that's run.
+
+    Only what does something, like a call, is put on its own line. Getting a variable or a constant doesn't, so it's put on the
+    line of what's run before it, such that a statement always starts on its first line, and then each line is a single step."""
+    if not has_expr_line_numbers:
+        for node in ast.walk(expr):
+            set_line_number(node, ln)
+        return ln
+
+    has_run = False  # whether anything has been run yet
+    run_later = []  # [(expression that isn't run right after what comes before it, the line that running it starts on), ...]
+    # [(node, its own line, or None if what's in it hasn't been looked at yet, the line of the call that it's in), ...]
+    to_visit = [(expr, None, None)]
+    while to_visit:
+        node, node_ln, call_ln = to_visit.pop()
+        if node_ln is not None:
+            if has_run and not is_stepless(node, is_arg_on_same_line=node_ln == call_ln):
+                ln = node_ln
+            set_line_number(node, ln)
+            has_run = True
+            continue
+
+        children = get_children_as_run(node)
+        if isinstance(node, ast.expr):
+            node_ln = get_expr_line(node, get_source_line)
+            runs_before_children = False
+            if isinstance(node, ast.Lambda):
+                children = [node.args]
+                run_later.append((node.body, get_expr_line(node.body, get_source_line)))
+            elif "generators" in node._fields:
+                first_iter = node.generators[0].iter
+                for clause in node.generators:
+                    clause_ln = get_expr_line(clause.iter, get_source_line)
+                    run_later += [(child, clause_ln) for child in (clause.iter, clause.target) if child is not first_iter]
+                    run_later += [(cond, get_expr_line(cond, get_source_line)) for cond in clause.ifs]
+                run_later += [(child, get_expr_line(child, get_source_line)) for child in children if isinstance(child, ast.expr)]
+                children = [first_iter]
+                # (this makes a function, and then calls it on what the first for clause goes through)
+                if isinstance(node, ast.GeneratorExp) or sys.version_info < (3, 12):
+                    runs_before_children = True
+                    node_ln = get_expr_line(first_iter, get_source_line)
+            elif isinstance(node, (ast.Tuple, ast.List)) and isinstance(node.ctx, ast.Store):
+                runs_before_children = True
+            elif type(node).__name__ in ("JoinedStr", "TemplateStr"):
+                # (what's in an f-string doesn't always have the right line numbers)
+                children = []
+                for child in ast.walk(node):
+                    set_line_number(child, node_ln if has_run else ln)
+            if runs_before_children:
+                if has_run:
+                    ln = node_ln
+                set_line_number(node, ln)
+                has_run = True
+            else:
+                to_visit.append((node, node_ln, call_ln))
+            if isinstance(node, ast.Call):
+                call_ln = node_ln
+        to_visit += [(child, None, call_ln) for child in reversed(children)]
+
+    for child, start_ln in run_later:
+        map_expr_line_numbers(child, start_ln, get_source_line)
+    return ln
+
+
 def map_line_numbers(tree, get_source_line):
-    """Give the syntax tree of compiled Coconut code the line numbers of its Coconut source, with everything in a statement on
-    the line of that statement (so that each statement is a single step), and no column numbers (which would be wrong)."""
+    """Give the syntax tree of compiled Coconut code the line numbers of its Coconut source, and no column numbers (which would
+    be wrong)."""
     to_visit = [(tree, 1)]
     while to_visit:
         node, ln = to_visit.pop()
@@ -166,16 +292,16 @@ def map_line_numbers(tree, get_source_line):
             ln = get_source_line(node.lineno)
         elif type(node).__name__ == "match_case":
             ln = get_source_line(node.pattern.lineno)
-        if hasattr(node, "lineno"):
-            node.lineno = ln
-            node.col_offset = -1
-            if hasattr(node, "end_lineno"):
-                node.end_lineno = ln
-                node.end_col_offset = -1
-        for name, value in ast.iter_fields(node):
-            for child in value if isinstance(value, list) else [value]:
-                if isinstance(child, ast.AST):
-                    to_visit.append((child, get_source_line(child.lineno) if name == "decorator_list" else ln))
+        last_ln = ln
+        for child in get_children_as_run(node):
+            if isinstance(child, (ast.stmt, ast.excepthandler)) or type(child).__name__ == "match_case":
+                to_visit.append((child, ln))
+            elif any(child is decorator for decorator in getattr(node, "decorator_list", ())):
+                map_expr_line_numbers(child, get_source_line(child.lineno), get_source_line)
+            else:
+                last_ln = map_expr_line_numbers(child, last_ln, get_source_line)
+        # (returning a value isn't a step of its own, nor is ignoring it)
+        set_line_number(node, last_ln if isinstance(node, (ast.Return, ast.Expr)) else ln)
 
 
 def make_line_numbers_increase(stmts, ln=1):

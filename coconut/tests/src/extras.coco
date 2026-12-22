@@ -9,6 +9,7 @@ os.environ["COCONUT_USE_COLOR"] = "False"
 from coconut.__coconut__ import consume as coc_consume
 from coconut.builtins import consume as builtins_consume
 from coconut.constants import (
+    CPYTHON,
     IPY,
     NUMPY,
     PY35,
@@ -4896,12 +4897,12 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     # as does the main statement of a where statement, even though it goes after the where block
     where_line_numbers_out = parse("z = a where:\n    a = 1\nw = [\n    1]\n", "lenient")
     assert "z = _coconut_where_a_0  #1 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
-    assert "w = [1,]  #3 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
+    assert "w = [  #3 (line in Coconut source)\n    1,]  #4 (line in Coconut source)" in where_line_numbers_out, where_line_numbers_out
     # and each case of a case def, as well as the code around them
     case_def_line_numbers_out = parse("case def g:\n    case(0) = 1\n\n    case(_) = 2\nw = [\n    1]\n", "lenient")
     assert "if not _coconut_match_check_0:  #4 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     assert "raise _coconut_FunctionMatchError('case def g:', _coconut_match_args)  #1 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
-    assert "w = [1,]  #5 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
+    assert "w = [  #5 (line in Coconut source)\n    1,]  #6 (line in Coconut source)" in case_def_line_numbers_out, case_def_line_numbers_out
     # (and a type: ignore never ends up on a line of its own)
     assert not re.search(r"^\s*# type: ignore", parse("class H:\n    pass\ndef H.m(self, x):\n    return x\ndef H.n(self) = 1  # type: ignore\n", "lenient"), re.M)
     # code generated after a class's body (e.g. to backport lazy annotations) gets the line number of its last line
@@ -4992,7 +4993,7 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     for expected in (
         "    _coconut_FunctionMatchError = _coconut_get_function_match_error() if _coconut_pattern_calls else _coconut_MatchError  #1 (line in Coconut source)",
         "        raise _coconut_FunctionMatchError('match def f(0):', _coconut_match_args)  #1 (line in Coconut source)",
-        "    return (1)  #3 (line in Coconut source)",
+        "    return (  #3 (line in Coconut source)\n        1)  #4 (line in Coconut source)\n",
         "    __slots__ = ()  #8 (line in Coconut source)",
         "            raise _coconut_FunctionMatchError('match data M(int() as y)', _coconut_match_args)  #8 (line in Coconut source)",
         "z = 1  #9 (line in Coconut source)",
@@ -6871,6 +6872,339 @@ def test_lazy_regex() -> bool:
     return True
 
 
+def test_expression_lines() -> bool:
+    """Check that each line of a statement that spans several gets a line of its own in the compiled code, wherever it's
+    in brackets, with the right line number."""
+    import ast
+    import traceback
+    def short_line_numbers(code) = re.sub(r"  #(\d+) \(line in Coconut source\)$", r"  #\1", code, flags=re.M)
+
+    setup(line_numbers=True, target="3.8")
+    for source, compiled in (
+        (
+            """results = [
+    load("1"),
+    load("7,x"),
+    "a", "b",
+]
+z = 1
+""",
+            """results = [  #1
+    load("1"),  #2
+    load("7,x"),  #3
+    "a", "b"]  #4
+z = 1  #6
+""",
+        ),
+        # (a pipeline comes out in reverse, with each function on the line that it's on in the source)
+        (
+            """def f(text) = (
+    text.split(",")
+    |> map$(int)
+    |> map$(int)
+    |> list
+)
+""",
+            """def f(text):  #1
+    return ((list)(  #5
+        (map)(int,  #4
+        (map)(int,  #3
+        text.split(",")))))  #2
+""",
+        ),
+        (
+            """x = (
+    foo <|
+    bar(
+        1
+    )
+    .baz()
+    .baz(2)[
+        i
+    ]
+)
+""",
+            """x = (  #1
+    (foo)(  #2
+    bar(  #3
+        1)  #4
+    .baz()  #6
+    .baz(2)[  #7
+        i]))  #8
+""",
+        ),
+        (
+            """if (
+    a.b
+    and not c.d(1)
+    or a.b(2)
+):
+    x = [
+        num.y
+        for num in xs()
+        if num.x
+    ]
+""",
+            """if (  #1
+    a.b  #2
+    and not c.d(1)  #3
+    or a.b(2)):  #4
+    x = [  #6
+        num.y  #7
+        for num in xs()  #8
+        if num.x]  #9
+""",
+        ),
+        # (comments stay on their lines, except for ones that are about all of the line that they're on, which nothing splits)
+        (
+            """x = f(  # c1
+    1,  # c2
+    y,
+)
+x = f(
+    1,
+    y,  # type: ignore
+)
+""",
+            """x = f(  # c1  #1
+    1,  # c2  #2
+    y)  #3
+x = f(1, y)  # type: ignore  #5
+""",
+        ),
+        # (what a statement is compiled to several of starts wherever it came from)
+        (
+            """def f(x) = (
+    x.small
+    if x.is_small() else
+    f(
+        x.parent,
+    )
+)
+""",
+            """@_coconut_tco  #1
+def f(x):  #1
+    while True:  #1
+        if x.is_small():  #3
+            return x.small  #2
+        try:  #4
+            _coconut_tre_check_0 = f is _coconut_recursive_func_0  #4
+        except _coconut.NameError:  #4
+            _coconut_tre_check_0 = False  #4
+        if _coconut_tre_check_0:  #4
+            (x,) = (  #4
+                    x.parent,)  #5
+            continue  #4
+        else:  #4
+            return _coconut_tail_call_of(f)(  #4
+                    x.parent)  #5
+        return None  #1
+
+_coconut_recursive_func_0 = f  #1
+""",
+        ),
+        (
+            """x = g(
+    1,
+    def (y) ->
+        z = y.a;
+        z.b
+)
+""",
+            """def _coconut_lambda_0(y):  #4
+    z = y.a  #4
+    return z.b  #5
+
+x = g(  #1
+    1, _coconut_lambda_0)  #2
+""",
+        ),
+        (
+            """@dec(
+    1,
+)
+def f(
+    x=g(2),
+    *,
+    y=g(3),
+): return x
+class A(
+    B,
+    metaclass=g(4),
+):
+    x = 1
+""",
+            """@dec(  #1
+    1)  #2
+def f(  #4
+    x=g(2), *,  #5
+    y=g(3),):  #7
+    return x  #8
+
+class A(  #9
+    B,  #10
+    metaclass=g(4)):  #11
+    x = 1  #13
+""",
+        ),
+        # (there's nowhere in this to put a newline)
+        (
+            """x = y.z \\
+    + a.b
+""",
+            "x = y.z + a.b  #1",
+        ),
+    ):
+        out = parse(source, "lenient") |> short_line_numbers
+        assert out.strip() == compiled.strip(), out
+
+    # only newlines are added to the code, in the same places every time, and only with line numbers
+    for source in (
+        """x = f"{a.b}" + (
+    f"{c.d} e"
+    .upper()
+)
+""",
+        """match [
+    x, y,
+] in f(
+    1,
+    g(2),
+) if (
+    x.y
+    > y
+):
+    pass
+""",
+        """{"a": [
+    x, *xs
+], **rest} = f(
+    g(),
+    f$(1, ?, x=2),
+    (.+1) ..> (.x.y()),
+)
+""",
+        """data P(
+    x: int,
+    y=max(
+        1, 2
+    ),
+) from A(
+    B
+):
+    def norm(self) = (
+        self.x
+        + self.y
+    )
+""",
+        """match def f(
+    {"a": x},
+    int(y) if (
+        y > 1
+    )
+) = (
+    x,
+    y,
+)
+z = f(x) + (
+    y
+) where:
+    y = (
+        1
+    )
+""",
+        """def f(x):
+    case (
+        x.y
+    ):
+        case [z,
+              1] if (
+            z
+        ): return z
+        case _:
+            return (| x,
+               x.z |)
+""",
+        """async def f(x) = (
+    await x.y()
+    ?? "a"
+    "b"
+    .lower()
+)
+""",
+        """with (
+    f(1) as y,
+    f(2) as z,
+): pass
+""",
+        """for x, y in (
+    xs
+    |> zip$(?, [y for y in (
+        ys ++ (
+            zs
+        )
+    )])
+): print(
+    x, '''a
+    b''',
+    y,
+)
+""",
+        """x = [
+  [x, y, 1],
+  [y,
+     z, z,
+     # comment
+     [-1,
+-2, -(
+  3)]],
+  \\(raw
+    (code))
+]
+""",
+        "x = (\n    " + "\n    + ".join("f(x{i}, y={{'x': x{j}.y}})".format(i=i, j=i // 3) for i in range(40)) + "\n)\n",
+    ):
+        setup(line_numbers=False, target="sys")
+        without_line_numbers = parse(source, "lenient")
+        setup(line_numbers=True, target="sys")
+        with_line_numbers = parse(source, "lenient")
+        assert parse(source, "lenient") == with_line_numbers
+        assert (
+            re.sub(r"  #\d+$", "", with_line_numbers |> short_line_numbers, flags=re.M).split() |> "".join
+            == without_line_numbers.split() |> "".join
+        ), with_line_numbers
+        if CPYTHON:
+            assert with_line_numbers |> ast.parse |> ast.dump == without_line_numbers |> ast.parse |> ast.dump, with_line_numbers
+
+    # errors come from the right line (below Python 3.8, calls are on the line that their arguments end on)
+    if CPYTHON and PY38:
+        for ln, source in (
+            (3, "x = [\n    int('1'),\n    int('a'),\n    int('2'),\n]"),
+            (4, "(\n    ['1', 'a']\n    |> map$(int)\n    |> list\n    |> print\n)"),
+            (3, "(\n    '1'\n    |> .a\n    |> print\n)"),
+            (5, "x = {\n    'a': 1,\n    'b': [\n        2,\n        [].x,\n    ],\n}"),
+            (4, "x = (\n    1\n    if True\n    and [].y else\n    2\n)"),
+            (4, "x = (\n    'a'\n    .upper()\n    .x()\n    .lower()\n)"),
+            (3, "x = [\n    1 / y\n    for y in [int('a')]\n]"),
+            (2, "x = [\n    1 / y\n    for y in [0]\n]"),
+            (3, "x = [0] |> map$(\n    def (x) ->\n        1 / x\n) |> list"),
+            (4, "def f(x) = (\n    x\n    if x > 0 else\n    1 / x\n)\nf(0)"),
+            (5, "def f(x) = (\n    x\n    if x > 1 else\n    -x if x < 0 else\n    -int('a' * x)\n)\nf(1)"),
+            (6, "def f(x) = (\n    x\n)\nx = print(\n    '',\n    end=f(1) + '',\n)"),
+        ):
+            code = parse(source, "exec")
+            try:
+                exec(code, {"__name__": "test_expression_lines"})
+            except Exception as err:
+                err_ln = traceback.extract_tb(err.__traceback__)[-1].lineno
+                assert err_ln is not None, source
+                err_line = code.splitlines()[err_ln - 1]
+                assert err_line.endswith("  #{ln} (line in Coconut source)".format(ln=ln)), (source, err_line)
+            else:
+                assert False, source
+    return True
+
+
 def test_typecheck_messages() -> bool:
     from coconut.typecheck_messages import clean_message, mentions_internals
     # type checkers' messages are put in terms of the Coconut code rather than Coconut's internals
@@ -7433,6 +7767,8 @@ def test_extras() -> bool:
     assert test_parse_in_threads() is True
     assert test_first_match_closes() is True
     assert test_lazy_regex() is True
+    if not SKIP_API_TESTS:
+        assert test_expression_lines() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True
     # everything after here uses incremental parsing, so it must come last

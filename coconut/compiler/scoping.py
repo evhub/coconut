@@ -758,7 +758,8 @@ class CodeWalker(object):
         elif tok.ref in comp.f_str_exprs:
             _, strchar = comp.get_ref("str", tok.ref)
             string_parts = comp.f_str_parts[tok.ref]
-            self.nested_exprs(tok, comp.f_str_exprs[tok.ref], scope, lambda *exprs: comp.wrap_compiled_f_str(strchar, string_parts, list(exprs)))
+            origin = comp.string_origins[tok.ref]
+            self.nested_exprs(tok, comp.f_str_exprs[tok.ref], scope, lambda *exprs: comp.wrap_compiled_f_str(strchar, string_parts, list(exprs), origin))
         elif tok.ref in comp.exec_str_code:
             # (which sees all the names where the exec is, and defines its own names in a namespace of its own)
             code = comp.exec_str_code[tok.ref]
