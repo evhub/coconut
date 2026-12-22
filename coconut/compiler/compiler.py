@@ -6533,6 +6533,8 @@ if TYPE_CHECKING:
         """Make a CoconutSyntaxError for a SyntaxError that Python's compiler raised for compiled code,
         pointing at the Coconut source line that the compiled line came from."""
         message = err.msg or "invalid syntax"
+        if message.startswith("duplicate ") and "'_'" in message:
+            message += " (only pattern-matching functions can have several parameters called '_', as in 'match def (_, _) => ...')"
         code_lines = code.split("\n")
         line_ind = clip((err.lineno or 1) - 1, min=0, max=len(code_lines) - 1)
         compiled_line = code_lines[line_ind]

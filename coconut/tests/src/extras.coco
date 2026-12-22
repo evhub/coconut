@@ -5810,6 +5810,9 @@ def f[T](x):
     #  (which Python 3.15 calls a duplicate parameter, rather than a duplicate argument)
     duplicate_err = error_of("def f(x, x):\n    pass\n")
     assert "duplicate argument" in duplicate_err.bare_message or "duplicate parameter" in duplicate_err.bare_message, duplicate_err.bare_message
+    assert "pattern-matching" not in duplicate_err.bare_message, duplicate_err.bare_message
+    assert_raises(-> parse("f = (_, _) => 1", "sys"), CoconutSyntaxError, err_has="(only pattern-matching functions can have several parameters called '_', as in 'match def (_, _) => ...')")
+    assert parse("f = match def (_, _) => 1", "sys")
     #  (with or without line numbers, as long as it's clear which source line the error is on)
     setup(line_numbers=True)
     assert error_of("s = '''\nmulti\nline\n'''\nreturn s\n").line == 4
