@@ -8529,7 +8529,7 @@ def __new__({new_cls}, {match_func_paramdef}):
             check_var=check_var,
             matching=matching,
             pattern_error=pattern_error,
-            arg_tuple=tuple_str_of([new_field_vars.get(name, name) for name in matcher.name_list]),
+            arg_tuple=tuple_str_of([new_field_vars.get(field, field) for field in matcher.name_list]),
         )
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
