@@ -985,10 +985,34 @@ duplicate data field 'x' (line 1)
         ("y = [1, 2\u3001 3]", "invalid character '\u3001' (U+3001)"),
     ):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError, err_has=expected_msg)
-    # (the compiler's own markers in code are parse errors, not crashes)
-    for bad_code in ("def:0", "x \u24d8 y", "x = 1 \u24d8", "\u22ee"):
-        assert_raises(-> parse_with_state(bad_code), CoconutParseError)
-    # (as are two items with no separator between them in a multidimensional array literal)
+    # (the compiler's own markers in code are parse errors, not crashes, but are fine in strings, comments, and xonsh commands)
+    assert_raises(-> parse_with_state("def:0"), CoconutParseError)
+    marker_text = "\u204b\xb6\u25b6\u2038\u2021\u23f9\u24d8\u22ee"
+    for marker_char in marker_text:
+        for bad_code, bad_line, bad_col in (
+            (marker_char, 1, 0),
+            ("x " + marker_char + " y", 1, 2),
+            ("x = 1 " + marker_char, 1, 6),
+            ("x" + marker_char + " = 1", 1, 1),
+            ("x = 1\n" + marker_char + " y = 2", 2, 0),
+            ("x = 'a'\ny = " + marker_char + "0\u23f9", 2, 4),
+            ("x = \\(1 " + marker_char + " 2)", 1, 8),
+            ("x = '" + marker_text + "' " + marker_char + "  # " + marker_text, 1, 15),
+            ("operator " + marker_char, 1, 9),
+        ):
+            try:
+                parse_with_state(bad_code)
+            except CoconutParseError as err:
+                assert str(err).startswith("invalid character '" + marker_char + "' (U+"), (bad_code, err)
+                assert err.location is not None and err.location[:2] == (bad_line - 1, bad_col), (bad_code, err, err.location)
+            else:
+                assert False, bad_code
+        assert_raises(-> parse_with_state("x = f'{1 " + marker_char + "}'"), CoconutParseError, err_has="invalid character '" + marker_char + "'")
+        assert parse_with_state("echo a" + marker_char + " " + marker_char + "0\u23f9  # NOQA", "xonsh").startswith("echo a" + marker_char + " " + marker_char + "0\u23f9")
+        assert parse_with_state("x = $(echo " + marker_char + ")", "xonsh").startswith("x = $(echo " + marker_char + ")")
+    for marker_code in ("x = 'A0A'", "x = f'A0A{1}'", "x = 1  # A0A", "\\\\x = 'A0A'"):
+        assert marker_text + "0" + marker_text in parse_with_state(marker_code.replace("A", marker_text)), marker_code
+    # (two items with no separator between them in a multidimensional array literal are parse errors too)
     for bad_code in ("[1;2 match]", "[1 data;2]", "[1, operator 2;;3]", "[f [1;2] ;; [3;4]]", "[() [1;2] ;; [3;4]]"):
         assert_raises(-> parse_with_state(bad_code), CoconutParseError)
     # parse errors in statements that span lines point at the line parsing failed on
@@ -1007,6 +1031,28 @@ duplicate data field 'x' (line 1)
             assert "(line " + str(expected_ln) + ")" in str(err), (bad_code, err)
         else:
             assert False, bad_code
+    # errors show code passthroughs as they were written, and point at the right place after them
+    for bad_code in (
+        "x = \\(1 + 2) \u2603 3",
+        "x = f(\\( a ), \\(')'), \u2603)",
+        "x = f(\\(f(1)(2)), y=\\(), \u2603)",
+        "pass\n\\\\x = 1\ny = \\(u'a') \u2603",
+        "x = f(\\(1 +\n    2), \u2603)",
+    ):
+        try:
+            parse_with_state(bad_code)
+        except CoconutParseError as err:
+            bad_ln, bad_line = [(i, line) for i, line in enumerate(bad_code.splitlines()) if "\u2603" in line][0]
+            assert err.location is not None and err.location[:2] == (bad_ln, bad_line.index("\u2603")), (bad_code, err, err.location)
+            _, shown_line, caret_line = str(err).splitlines()
+            assert shown_line.strip() == bad_line.strip(), (bad_code, err)
+            assert caret_line.index("^") == shown_line.index("\u2603"), (bad_code, err)
+        else:
+            assert False, bad_code
+    # (what comes after '\\\\' on its line is passed through without the whitespace before it, but shown with it)
+    for line_passthrough in ("\\\\  cimport foo", "\\\\cimport foo"):
+        assert parse_with_state("if True: " + line_passthrough).endswith("    cimport foo\n"), line_passthrough
+        assert_raises(-> parse_with_state("y = 1; " + line_passthrough), CoconutParseError, err_has="\n  y = 1; " + line_passthrough + "\n")
     assert_raises(-> parse_with_state("print(x ? 'a' : 'b')"), CoconutParseError, err_has="use 'a if cond else b' instead of 'cond ? a : b'")
     # (these parse, but then the '?' has nothing after it)
     for bad_code, expected_msg in (
@@ -2422,6 +2468,20 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("exec('B = 1', globals())\nprint(B)\n")
     assert_raises(-> parse("x = globals().get('y')\nprint(C)\n"), CoconutStyleError, err_has="undefined name 'C'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
+    # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
+    #  comprehensions in f-strings are only theirs)
+    for f_str_target in ("3.8", "3.12"):
+        setup(line_numbers=False, strict=True, target=f_str_target)
+        assert parse('print(f"{(x := 1)}", x)\ndef f() = x\n')
+        assert parse('def f():\n    print(f"{1:{(x := 2)}}")\n    return x\n')
+        assert parse("""def f(xs):\n    print(f"{f'{[(x := y) for y in xs]}'}")\n    return x\n""")
+        assert parse('y = x where:\n    print(f"{(x := 1)}")\n')
+        assert_raises(-> parse('def f():\n    print(f"{(x := 1)}")\ndef g() = x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        assert_raises(-> parse('def f(xs):\n    print(f"{[x for x in xs]}")\n    return x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        # (so the defaults of a data type's fields have to get the ones of a class body that it's in from outside of it)
+        in_class_body = parse('class A:\n    print(f"{(x := 1)}")\n    data B(y=x)\n')
+        assert "_coconut_data_default_x_0" in in_class_body, in_class_body
+    setup(line_numbers=False, strict=True)
 
     # forward references shouldn't hide actual errors later in the file
     assert_raises(-> parse(d"""
@@ -2481,11 +2541,36 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     import collections.abc
     collections.abc.Mapping
     """)
+    #  (wherever each of the imports is)
+    with collect_warnings() as collected:
+        assert parse(d"""
+        import xml.dom
+        if xml:
+            import xml.sax
+        else: import xml
+        x = 1; import xml.etree
+        import xml.parsers as parsers, xml.parsers.expat
+        def f():
+            import (
+                xml.sax.handler,
+                xml.sax.saxutils,
+            )
+            return xml
+        def g() = xml.dom, p, x, parsers where:
+            lazy import xml.dom.minidom
+            p = xml
+        """)
+    assert not collected, collected
     assert_raises(-> parse(d"""
     import os
     import sys as os
     os.path
     """), CoconutStyleError, err_has="shadows import")
+    #  (but importing it does shadow something else that was imported by its name, and the other way around)
+    for shadowed_import in ("import os as xml", "import xml.dom as xml", "from os import path as xml", "from os import xml"):
+        for shadowing_code in ("import xml.sax\n", "if xml:\n    import xml.sax\n"):
+            assert_raises(-> parse(shadowed_import + "\n" + shadowing_code), CoconutStyleError, err_has="assignment shadows imported 'xml'")
+        assert_raises(-> parse("import xml.sax\nif xml:\n    " + shadowed_import + "\n"), CoconutStyleError, err_has="assignment shadows imported 'xml'")
     # class attribute shadowing should be allowed (not module-level shadowing)
     # (use NOQA to suppress unused import warning since we're intentionally shadowing)
     assert parse(d"""
@@ -2752,6 +2837,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (but not 'def obj.method(...)', which sets an attribute rather than assigning obj, even in the body of a loop)
     assert parse("class A\nfor cls in (A,):  # NOQA\n    def cls.m(self) = 1\n")
     # (addpattern def of an imported or assigned function defines a new one, which reassigns it, so case def is suggested)
+    # (importing submodules of the same package binds its name to the same module each time)
+    for module_imports in (
+        "import os.path\nimport os\nprint(os)\n",
+        "import xml.sax\nif xml:\n    import xml.dom, xml.etree\nprint(xml)\n",
+        "def f():\n    import xml.sax\n    import xml.dom\n    return xml\nprint(f)\n",
+    ):
+        assert parse(module_imports), module_imports
+    for module_reassign in ("import sys as os\nimport os.path", "os = 1\nimport os.path", "import os.path\nimport sys as os", "import os.path\nos = 1", "from sys import path as os\nimport os"):
+        assert_raises(-> parse(module_reassign + "\nprint(os)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 'os'")
     assert_raises(-> parse("from os.path import join\naddpattern def join(int(x)) = x\nprint(join)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'join' by 'addpattern def'", "in one 'case def join:' where it's defined, or, if that isn't your code, in a new function"))
     assert_raises(-> parse("match def g(int(x)) = x\nh = g\naddpattern def h(str(x)) = x\nprint(h)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'h' by 'addpattern def'", "in one 'case def h:' where it's defined, or in a new function with 'case def' whose last case calls 'h'; or use explicit '\\h' syntax"))
     assert parse("from os.path import join\naddpattern def \\join(int(x)) = x\nprint(join)\n")
@@ -3855,7 +3949,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("return f(m) if n else 0 where:", "    m = f(n - 1)"), all_of_recursion + not_tail_call, 3, "f(n - 1)"),
         (recursive_func("m = f(n - 2) where:", "    k = 1", "return f(m) if n else 0"), all_of_recursion + not_tail_call, 2, "f(n - 2)"),
         (recursive_func("return f(m) if n else 0 where:", "    m = k() - 1", "    k = -> n"), all_of_recursion + "this tail call comes after a lambda (on line 4) in the same function, where tail calls aren't turned into loop iterations, since the lambda could go on using the variables that the loop gives new values (move the lambda into another function, or make the tail call before it)", 2, "f(m)"),
-        (recursive_func("x = \\(f(n - 2))", "return f(n - 1) if n else 0"), all_of_recursion + "this use of it is in code that is passed through to Python as it is, where tail calls aren't turned into loop iterations", 2, "x = f(n - 2)"),
+        (recursive_func("x = \\(f(n - 2))", "return f(n - 1) if n else 0"), all_of_recursion + "this use of it is in code that is passed through to Python as it is, where tail calls aren't turned into loop iterations", 2, "x = \\(f(n - 2))"),
         # (tail calls that aren't turned into loop iterations)
         (recursive_func("try:", "    return f(n - 1) if n else 0", "except ValueError:", "    return 0"), all_of_recursion + "this tail call is in a 'try' block, where tail calls aren't turned into loop iterations, since the block isn't done until the call returns (move the call out of the 'try' block)", 3, "f(n - 1)"),
         (recursive_func("with xs:", "    return f(n - 1) if n else 0"), all_of_recursion + "this tail call is in a 'with' block, where tail calls aren't turned into loop iterations, since the block isn't done until the call returns (move the call out of the 'with' block)", 3, "f(n - 1)"),
@@ -4048,15 +4142,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             ("[a for (a, ==({kwd} x)) in x]", "a comprehension's pattern"),
         ):
             for outer_kwd, outer_def in (("yield", "def"), ("await", "async def")):
-                outer_kwd_func = outer_def + " f(x):\n    return " + outer_kwd_code.format(kwd=outer_kwd) + "\n"
-                assert_raises(-> parse(outer_kwd_func, "block"), CoconutSyntaxError, err_has="'" + outer_kwd + "' can't be used in " + outer_kwd_where)
+                outer_kwd_expr = outer_kwd_code.format(kwd=outer_kwd)
+                # (including in the f-strings in it)
+                for outer_kwd_ret in (outer_kwd_expr, outer_kwd_expr.replace("(" + outer_kwd + " x)", "f'{(" + outer_kwd + " x)}'")):
+                    outer_kwd_func = outer_def + " f(x):\n    return " + outer_kwd_ret + "\n"
+                    assert_raises(-> parse(outer_kwd_func, "block"), CoconutSyntaxError, err_has="'" + outer_kwd + "' can't be used in " + outer_kwd_where)
         for default_yield_code in ("match def f(x, y=(yield x)) = y", "case def f:\n    case(x, y=(yield)) = y", "match data D(x, y=(yield x))"):
             assert_raises(-> parse(default_yield_code, "block"), CoconutSyntaxError, err_has="'yield' can't be used in the default of a pattern-matching function's argument")
         assert_raises(-> parse("def f(x):\n    x ::= (yield)", "block"), CoconutSyntaxError, err_has="'yield' can't be used in a lazy list or '::' chain")
         assert_raises(-> parse("def f(x):\n    return (| (yield y) for y in x |)", "block"), CoconutSyntaxError, err_has="'yield' inside lazy list comprehension")
         assert_raises(-> parse("async def f(x):\n    return (| (await y) for y in x |)", "block"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
         # (but a lambda in them can have a yield)
-        for own_yield_code in ("(| (=> (yield 1)), 2 |)", "[1] :: g((a, b) => (yield a))", "(| (=> (yield y)) for y in g(=> (yield 1)) |)", "x matches g(=> (yield 1)) -> y"):
+        for own_yield_code in ("(| (=> (yield 1)), 2 |)", "(| f'{(=> (yield 1))}', 2 |)", "[1] :: g((a, b) => (yield a))", "(| (=> (yield y)) for y in g(=> (yield 1)) |)", "x matches g(=> (yield 1)) -> y"):
             assert "(yield " in parse("def f(g, x):\n    return " + own_yield_code, "block")
         assert parse("def f(x):\n    yield (| x |)\n    yield x :: x", "block").count("yield _coconut") == 2
     setup(line_numbers=False, target="3.8")
@@ -4064,6 +4161,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(-> parse("async def f(x):\n    return (| [y async for y in x], 1 |)", "block"), CoconutSyntaxError, err_has="'async for' can't be used in a lazy list or '::' chain")
     assert parse("async def f(x):\n    return (| (y async for y in x), ((await y) for y in x) |)", "block")
     assert_raises(-> parse("ys = (| x for x in (y := xs) |)"), CoconutSyntaxError, err_has="PEP 572 disallows assignment expressions in comprehension iterable expressions")
+    # (and an assignment expression in a lazy list would assign to a variable of the lambda that it's in)
+    for walrus_code in ("(| (y := x) |)", "(| 1, f'{(y := x)}' |)", "x :: f'{(y := x)}'", "x :: f'{1:{(y := x)}}'"):
+        assert_raises(-> parse("def f(x):\n    return " + walrus_code, "block"), CoconutSyntaxError, err_has="illegal assignment expression in lazy list or chain expression")
+    # (what f-strings have in them counts the same everywhere else too)
+    for f_str_target in ("3.8", "3.12"):
+        setup(line_numbers=False, target=f_str_target)
+        assert_raises(-> parse("async def f(x):\n    return (| f'{(await y)}' for y in x |)", "block"), CoconutSyntaxError, err_has="lazy lists can't be asynchronous")
+        assert_raises(-> parse("def f():\n    try: pass\n    except A as e if f'{(yield e)}': pass", "block"), CoconutSyntaxError, err_has="'yield' can't be used in the guard of an 'except' clause")
+        assert_raises(-> parse("def f(x):\n    return [y for y in x.y ?? f'{(yield x)}']", "block"), CoconutSyntaxError, err_has="'yield' can't be used with the None-coalescing operator here")
+        assert "tco" not in parse("def f(g):\n    f'{(yield 1)}'\n    return g()", "block")
+    setup(line_numbers=False, target="3.8")
+    assert_raises(-> parse("async def f(a, b):\n    return [f'{[i async for i in a]}' for j in b]"), CoconutTargetError, err_has="--target 3.11")
     # a guard on an except clause is evaluated while Python is looking for a clause that handles the exception (in a list
     #  comprehension, which awaits and assigns names in the scope that it's in, except where Python 2 has to be supported)
     guarded = parse("try: pass\nexcept A, B as e if e.x:\n    pass", "block")
@@ -4862,6 +4971,10 @@ else:
     where_imports_compiled = parse(where_imports_code, "sys")
     assert """from statistics import NormalDist as _coconut_where_NormalDist_0
 import os.path as _coconut_import_0, os as _coconut_where_os_0
+if TYPE_CHECKING:
+    class _coconut_submodules_0:
+        import os.path  # pyright: ignore
+    _coconut_where_os_0 = _coconut_submodules_0.os
 import collections.abc as _coconut_where_ab_0
 from urllib.parse import quote as _coconut_where_quote_0
 
@@ -4879,6 +4992,42 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     assert where_imports_vars["x"][0] == "a%20b"
     assert where_imports_vars["x"][1].__name__ == "HTTPError"
     assert where_imports_vars["urllib"] == 1
+    # (and the names of modules have all the submodules that the block has imported so far for type checkers)
+    where_submodules_code = parse("x = a, b, c where:\n    import a.b, b  # type: ignore\n    import a.c.d, b.c, e as c\n    import a", "block")
+    assert """if TYPE_CHECKING:
+    class _coconut_submodules_1:
+        import a.b  # pyright: ignore
+        import a.c.d  # pyright: ignore
+        import b.c  # pyright: ignore
+    _coconut_where_a_0 = _coconut_submodules_1.a
+    _coconut_where_b_0 = _coconut_submodules_1.b
+import a as _coconut_where_a_0
+if TYPE_CHECKING:
+    class _coconut_submodules_2:
+        import a.b  # pyright: ignore
+        import a.c.d  # pyright: ignore
+    _coconut_where_a_0 = _coconut_submodules_2.a
+
+x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submodules_code, where_submodules_code
+    assert "import a.b as _coconut_import_0, a as _coconut_where_a_0  # type: ignore\nimport b as _coconut_where_b_0  # type: ignore\n" in where_submodules_code, where_submodules_code
+    for other_import in ("x = a where:\n    import a, b as c", "x = a where:\n    from a.b import a", "x = 1 where:\n    def f():\n        import a.b", "import a.b\nx = 1 where:\n    import b"):
+        assert "submodules" not in parse(other_import, "block"), other_import
+    #  (which also goes for the cases of case defs, where imports are renamed if other cases use the name for something else)
+    case_submodules_code = parse("def f(a) = g where:\n    case def g:\n        case(0):\n            import a.b\n            import a.c\n            return a.b, a.c\n        case(1) = a", "sys")
+    assert """
+                import a.b as _coconut_import_0, a as _coconut_case_a_0
+                if TYPE_CHECKING:
+                    class _coconut_submodules_0:
+                        import a.b  # pyright: ignore
+                    _coconut_case_a_0 = _coconut_submodules_0.a
+                import a.c as _coconut_import_1, a as _coconut_case_a_0
+                if TYPE_CHECKING:
+                    class _coconut_submodules_1:
+                        import a.b  # pyright: ignore
+                        import a.c  # pyright: ignore
+                    _coconut_case_a_0 = _coconut_submodules_1.a
+                return _coconut_case_a_0.b, _coconut_case_a_0.c
+""" in case_submodules_code, case_submodules_code
     # (nor do they get into the annotations of what has a name of its own that's the same, whether they're strings or comments)
     where_annotations_code = """y = f where:
     class T
@@ -4901,7 +5050,9 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
     assert "nonlocal y, _coconut_where_z_0" in where_nonlocal_compiled, where_nonlocal_compiled
     where_nonlocal_compiled = parse("x = g() where:\n    z = 2\n    def g():\n        y = 1\n        def h():\n            nonlocal y, z\n            y = z = 3\n        h()", "sys")
     assert "global _coconut_where_z_0; nonlocal y" in where_nonlocal_compiled, where_nonlocal_compiled
-    assert_raises(-> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
+    # (it's Python that finds this error, which it can only do for a target that it can run the compiled code of)
+    if PY38:
+        assert_raises(-> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
     # the names of a case def's cases are only changed when one case's variable is something else in another case, which anything
     #  that isn't a use of the name, like a keyword argument or a string, doesn't count as
     case_scopes_compiled = parse("""case def f:
@@ -4922,6 +5073,24 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
         y = z = 2""", "sys")
     assert "_coconut_case_x_0" in case_scopes_compiled and "return (x, _coconut_case_y_0)" in case_scopes_compiled, case_scopes_compiled
     assert case_scopes_compiled.count("    global y\n") == 1 == case_scopes_compiled.count("    global z\n"), case_scopes_compiled
+    # (in Python 2, the variables of a list comprehension are those of the function that it's in)
+    case_comps = """case def f:
+    case(0) = x
+    case(1) = [x for x in y], (x for x in y), (def -> [x for x in y])"""
+    try:
+        for target, is_renamed in (("3", False), ("universal", True), ("2", True)):
+            setup(line_numbers=False, target=target)
+            case_comps_compiled = parse(case_comps, "lenient")
+            new_comp = "[_coconut_case_x_0 for _coconut_case_x_0 in y], (x for x in y)"
+            assert (new_comp if is_renamed else "[x for x in y], (x for x in y)") in case_comps_compiled, case_comps_compiled
+            assert ("_coconut_case_" in case_comps_compiled) is is_renamed, case_comps_compiled
+            # (or of the class body that it's in, so it can see the names of a data type's fields, or change what they are)
+            comp_defaults_compiled = parse("def f(y):\n    data A(x, y=[y for _ in xs])\n    data B(x, y=[-x for x in xs])\n    data C(x, y=[z for z in xs])", "lenient")
+            for comp_default in ("y=_coconut.list(y for _ in xs)", "y=_coconut.list(-x for x in xs)") if is_renamed else ("y=[y for _ in xs]", "y=[-x for x in xs]"):
+                assert comp_default in comp_defaults_compiled, comp_defaults_compiled
+            assert "y=[z for z in xs]" in comp_defaults_compiled, comp_defaults_compiled
+    finally:
+        setup(line_numbers=False, target="3.8")
     # the defaults of the fields of a data type are only stored outside of it when they use a name that's something else in it
     assert "_coconut_data_default_" not in parse("""w = 2
 data A(x, y=w, z=[w], *q)
@@ -5707,6 +5876,9 @@ def f[T](x):
     #  (which Python 3.15 calls a duplicate parameter, rather than a duplicate argument)
     duplicate_err = error_of("def f(x, x):\n    pass\n")
     assert "duplicate argument" in duplicate_err.bare_message or "duplicate parameter" in duplicate_err.bare_message, duplicate_err.bare_message
+    assert "pattern-matching" not in duplicate_err.bare_message, duplicate_err.bare_message
+    assert_raises(-> parse("f = (_, _) => 1", "sys"), CoconutSyntaxError, err_has="(only pattern-matching functions can have several parameters called '_', as in 'match def (_, _) => ...')")
+    assert parse("f = match def (_, _) => 1", "sys")
     #  (with or without line numbers, as long as it's clear which source line the error is on)
     setup(line_numbers=True)
     assert error_of("s = '''\nmulti\nline\n'''\nreturn s\n").line == 4
@@ -6024,6 +6196,19 @@ def f[T](x):
             ("[y => [y for z in range(x)] for x in xs]", ["'x'"]),
             ("[[=> x for y in xs] for x in xs]", ["'x'"]),
             ("[[=> (x, y) for y in xs] for x in xs]", ["'y'", "'x'"]),
+            # (including in the statement lambdas and matches patterns in them, which only capture the values that its variables have
+            #  once the lambda is called)
+            ("[=> (def y => x + y) for x in xs]", ["'x'"]),
+            ("[z => (def (y) => (z, x)) for (x, y) in zip(xs, xs)]", ["'x'"]),
+            ("[=> (def (y, a=x) => a) for x in xs]", ["'x'"]),
+            ("[=> (def ((y, a)) => x) for x in xs]", ["'x'"]),
+            ("[=> (copyclosure def y => print(x); x) for x in xs]", ["'x'"]),
+            ("[=> (async def y => x) for x in xs]", ["'x'"]),
+            ("[=> (def y => (def (z) => (y, z, x))) for x in xs]", ["'x'"]),
+            ("{x: (=> (def y => (def => (y => x)))) for x in xs}", ["'x'"]),
+            ("[y => list(map((def z => (x, y, z)), xs)) for x in xs]", ["'x'"]),
+            ("[y => y matches ==x for x in xs]", ["'x'"]),
+            ("[y => y matches (_, (def a => a == x) -> True) for x in xs]", ["'x'"]),
             # (when they don't use its variables, or not once they're called)
             ("[=> z for x in xs]", []),
             ("[x => x + z for x in xs]", []),
@@ -6040,6 +6225,19 @@ def f[T](x):
             # (when they capture the values of its variables, as statement lambdas, partials, and operator sections do)
             ("[def => x for x in xs]", []),
             ("[copyclosure def => x for x in xs]", []),
+            ("[def => (=> x) for x in xs]", []),
+            ("[def => (def => x) for x in xs]", []),
+            ("[(y=(def => x)) => y for x in xs]", []),
+            ("[def y => y matches ==x for x in xs]", []),
+            ("[=> (def (x) => x) for x in xs]", []),
+            ("[=> (def ((x, y)) => x + y) for x in xs]", []),
+            ("[=> (def y => (def (x) => x)) for x in xs]", []),
+            ("[=> (def y => [x for x in y]) for x in xs]", []),
+            ("[=> (def y => x = 1; x + y) for x in xs]", []),
+            ("[x => (def y => x + y) for x in xs]", []),
+            ("[=> x => (def y => x + y) for x in xs]", []),
+            ("[=> print(end=(def (y) => y.x)) for x in xs]", []),
+            ("[y => y matches (x, 1) for x in xs]", []),
             ("[print$(x, ?) for x in xs]", []),
             ("[(1, (. + x), .index(x), .[x]) for x in xs]", []),
             # (when they're used while its variables still have the same values, for all that Coconut can tell)
@@ -7345,17 +7543,19 @@ z = f(x) + (
         for ln, source in (
             (3, "x = [\n    int('1'),\n    int('a'),\n    int('2'),\n]"),
             (4, "(\n    ['1', 'a']\n    |> map$(int)\n    |> list\n    |> print\n)"),
-            (3, "(\n    '1'\n    |> .a\n    |> print\n)"),
             (5, "x = {\n    'a': 1,\n    'b': [\n        2,\n        [].x,\n    ],\n}"),
             (4, "x = (\n    1\n    if True\n    and [].y else\n    2\n)"),
-            (4, "x = (\n    'a'\n    .upper()\n    .x()\n    .lower()\n)"),
             (3, "x = [\n    1 / y\n    for y in [int('a')]\n]"),
             (2, "x = [\n    1 / y\n    for y in [0]\n]"),
             (3, "x = [0] |> map$(\n    def (x) ->\n        1 / x\n) |> list"),
             (4, "def f(x) = (\n    x\n    if x > 0 else\n    1 / x\n)\nf(0)"),
             (5, "def f(x) = (\n    x\n    if x > 1 else\n    -x if x < 0 else\n    -int('a' * x)\n)\nf(1)"),
             (6, "def f(x) = (\n    x\n)\nx = print(\n    '',\n    end=f(1) + '',\n)"),
-        ):
+        ) + (
+            # (below 3.10, attributes are on the line that what they're of starts on)
+            (3, "(\n    '1'\n    |> .a\n    |> print\n)"),
+            (4, "x = (\n    'a'\n    .upper()\n    .x()\n    .lower()\n)"),
+        ) * (sys.version_info >= (3, 10)):
             code = parse(source, "exec")
             try:
                 exec(code, {"__name__": "test_expression_lines"})

@@ -143,8 +143,8 @@ mypy_location_regex = re.compile(r"^(?P<color>(?:\x1b\[[0-9;]*m)*)(?P<path>[^:\n
 # matches the compiled location that map_mypy_line puts at the end of a MyPy message
 mypy_compiled_location_regex = re.compile(r" \(compiled: [^\n]*?:\d+\)")
 
-# matches the error count in MyPy's summary line
-mypy_error_count_regex = re.compile(r"^((?:\x1b\[[0-9;]*m)*Found )(\d+)( errors?)")
+# matches the counts in MyPy's summary line
+mypy_error_count_regex = re.compile(r"^(?P<start>(?:\x1b\[[0-9;]*m)*Found )(?P<errors>\d+) errors? in (?P<files>\d+) files?(?P<rest> \((?:checked (?P<checked>[^)]+)|[^)]*)\).*)$", re.S)
 
 # matches ANSI color codes
 ansii_escape_regex = re.compile(r"\x1b\[[0-9;]*m")
@@ -1441,7 +1441,10 @@ class Command(object):
             #  are also shown at the start of the case's body (see Matcher.guards_for_type_checkers), twice, at the same
             #  Coconut line, so identical messages, but for where they are in the compiled code, are only shown once)
             shown_msgs = set()
-            num_repeated = 0
+            num_hidden = 0
+            # (so MyPy's count of the errors has to wait until we know which of them are shown)
+            error_count_match = None
+            paths_with_errs = set()
             for line, is_err in mypy_run(args):
                 line = line.rstrip()
                 if code is None:  # file
@@ -1456,13 +1459,16 @@ class Command(object):
                     if shown_msg in shown_msgs:
                         logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
                         if ": error: " in ansii_escape_regex.sub("", line):
-                            num_repeated += 1
+                            num_hidden += 1
                         continue
                     shown_msgs.add(shown_msg)
                     count_match = mypy_error_count_regex.match(line)
-                    if count_match and num_repeated:
-                        num_errors = int(count_match.group(2)) - num_repeated
-                        line = count_match.group(1) + str(num_errors) + (" error" if num_errors == 1 else " errors") + line[count_match.end():]
+                    if count_match:
+                        logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
+                        error_count_match = count_match
+                        continue
+                    if location and ": error: " in ansii_escape_regex.sub("", line):
+                        paths_with_errs.add(location.group("path"))
                 else:  # interpreter
                     line = "\n".join(self.clean_mypy_message(line.split("\n")))
                 logger.log("[MyPy:{std}]".format(std="err" if is_err else "out"), line)
@@ -1483,9 +1489,25 @@ class Command(object):
                         if code is not None:  # interpreter
                             logger.printerr(line)
                         self.mypy_errs.append(line)
-            for line in self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache):
+            shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
+            for line in shown_unused_ignore_reports:
                 logger.printerr(self.map_mypy_line(line, compiled_lines_cache))
                 self.register_exit_code(errmsg="MyPy error")
+                paths_with_errs.add(mypy_location_regex.match(line.split("\n", 1)[0]).group("path"))
+            if error_count_match is not None:
+                num_hidden += len(unused_ignore_reports) - len(shown_unused_ignore_reports)
+                num_errors = int(error_count_match.group("errors")) - num_hidden
+                num_files = int(error_count_match.group("files")) - len(set(path for path, _, _ in unused_ignore_reports) - paths_with_errs)
+                if num_errors:
+                    logger.printerr("{start}{errors} in {files}{rest}".format(
+                        start=error_count_match.group("start"),
+                        errors="1 error" if num_errors == 1 else str(num_errors) + " errors",
+                        files="1 file" if num_files == 1 else str(num_files) + " files",
+                        rest=error_count_match.group("rest"),
+                    ))
+                    self.register_exit_code(errmsg="MyPy error")
+                else:
+                    logger.print("MyPy", "Success: no issues found in " + error_count_match.group("checked"))
         if self.pyright:
             if code is not None:
                 logger.warn("--pyright only works on files, not code snippets or at the interpreter (use --mypy instead)")

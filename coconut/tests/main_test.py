@@ -1485,6 +1485,25 @@ lookup({}, "a", None)  # ERR
 lookup({}, "a", "b")  # ERR
 '''.lstrip()
 
+clean_code_snip = '''
+import xml.dom
+
+x: int = 1
+print(x)
+match [first, *_] in [x, "a".nothing]:  # type: ignore
+    print(first)
+handler = missing_module.sub.Handler where:
+    import missing_module.sub  # type: ignore
+print(handler)
+case def missing_submodule:
+    type(n: int) -> object
+    case(0):
+        import xml.missing_submodule  # type: ignore
+        return xml.missing_submodule
+    case(_) = xml.dom.Node
+print(missing_submodule(1))
+'''.lstrip()
+
 generated_code_snip = '''
 import typing
 
@@ -4075,12 +4094,16 @@ class TestShell(unittest.TestCase):
                     ]))
                     assert mypy_error_lines == expected_errors, (target_args, mypy_error_lines, expected_errors, mypy_output)
                     assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == 1, (target_args, mypy_output)
+                    # (which are the errors that it says it found)
+                    num_errors = len(re.findall(r"\.coco:[0-9]+: error:", mypy_output))
+                    assert "\nFound " + str(num_errors) + " errors in 1 file (checked 1 source file)\n" in mypy_output, (target_args, num_errors, mypy_output)
 
                 # (code with nothing to complain about should pass MyPy's --strict, which complains about unneeded
-                #  type: ignore comments and generic types without type arguments, including in Coconut's stubs)
+                #  type: ignore comments and generic types without type arguments, including in Coconut's stubs, but
+                #  not about the ones that are only unneeded on some of the lines that their source line compiles to)
                 clean_coco = os.path.join(generated_code_dir, "clean_code_test.coco")
                 with open(clean_coco, "w") as clean_file:
-                    clean_file.write("x: int = 1\nprint(x)\n")
+                    clean_file.write(clean_code_snip)
                 for target_args in ([], ["--target", "sys"]):
                     stdout, stderr, retcode = call_output(
                         ["coconut", clean_coco, "--force", "--no-cache"] + target_args + [
@@ -4091,6 +4114,7 @@ class TestShell(unittest.TestCase):
                     )
                     clean_output = "".join(stdout + stderr)
                     assert retcode == 0 and "error:" not in clean_output, (target_args, clean_output)
+                    assert "Success: no issues found in 1 source file" in clean_output, (target_args, clean_output)
 
                 pyright_error_lines, pyright_output = get_error_lines("--target", "sys", "--pyright", env=pyright_env)
                 assert pyright_error_lines == expected_errors, (pyright_error_lines, expected_errors, pyright_output)

@@ -99,6 +99,12 @@ match def same_kwd_args(x, y=2, *, x, y=2, **rest) = (x, y, rest)
 case def same_kwd_args_cases:
     case(x as y, *, x) = ("same", x, y)
     case(x, _=None) = ("last", x)
+# (and an argument with several names can be passed by any one of them that isn't the name of one before it)
+match def renamed_args(x as y, y as z) = (x, y, z)
+match def renamed_kwd_args(x, *, x as y, y as z) = (x, y, z)
+match def renamed_kwd_args_default(*, x as y = 1, x as z = 2) = (x, y, z)
+# (even if it has the same name twice)
+match def twice_named_args(int() as x and x, y and int(y) = 2, *, z as z) = (x, y, z)
 
 # a name used more than once in a pattern has to be equal each time, including inside class and data patterns
 class RepFoo:
@@ -1040,6 +1046,13 @@ def primary_test_2_part_2() -> bool:
         acc, new = xs |*> (def (acc, (i, x)) => func(i, acc, x))
         n = (xs |*> (def (int(n), _) => func(n, n, n)))[1]
     assert where_pattern_lambdas((1, (2, 3)), (i, acc, x) -> (i, acc + x)) == (2, 4, 2)
+    def where_comprehensions(x, xs):
+        # (Python 2 gives the variables of list comprehensions to the function that they're in)
+        ys = [x for x in xs] + [x, y] where:
+            y = [x * 2 for x in xs][-1]
+            x = 0
+        return (x, ys)
+    assert where_comprehensions("arg", (1, 2, 3)) |> .[0] == "arg"
     def where_class() = (Inner.x, Inner.y, Inner.zs, Inner().method(x=3), x) where:
         x = 1
         y0 = 2
@@ -1134,6 +1147,17 @@ def primary_test_2_part_2() -> bool:
     assert where_imports(1)[0] == 1
     assert where_imports(1)[1] == where_imports(1)[2]
     assert where_imports(1)[3:] == ("a%20b", 1, "a")
+    # (including submodules, which type checkers know that their modules have, without it changing what a module's name is outside)
+    logging = "outer"
+    def where_submodule_imports() = (logging.handlers.MemoryHandler(1).capacity, xml.etree.ElementTree.fromstring("<a/>").tag, xml.dom.minidom.Document.__name__) where:
+        import logging.handlers
+        import xml.etree.ElementTree
+        import xml.dom.minidom
+    assert where_submodule_imports() == (1, "a", "Document")
+    if True:
+        assert email.mime.text.MIMEText("a").get_payload() == "a" where:
+            lazy import email.mime.text
+    assert logging == "outer"
     def where_operators(n) = (n <+> n) <-+-> 1 where:
         from operator import mul as (<+>)
         def a <-+-> b = a * c + b
@@ -1230,6 +1254,17 @@ def primary_test_2_part_2() -> bool:
     assert case_scopes("kwargs") == {"lim": 5, "n": 10, "x": 1}
     assert case_scopes(n=1, lim=2) == (5, {"lim": 2})
     assert case_scopes(n=2, x=3) == (2, 3)
+    # (whose modules type checkers know the submodules of)
+    def make_case_submodules(xml):
+        case def case_submodules:
+            case("tag"):
+                import xml.etree.ElementTree
+                import xml.dom.minidom
+                return (xml.etree.ElementTree.fromstring("<a/>").tag, xml.dom.minidom.Document.__name__)
+            case("xml") = xml
+        return case_submodules
+    assert make_case_submodules("outer")("tag") == ("a", "Document")
+    assert make_case_submodules("outer")("xml") == "outer"
     def make_case_scopes_loop(acc, me):
         recursive case def count_up_to:
             case(0) = acc
@@ -1264,7 +1299,8 @@ def primary_test_2_part_2() -> bool:
     assert count_up_to(10000, 1) == 10001
     assert list(case_items(0)) == [7]
     assert list(case_items([1, 2])) == [1, 2]
-    assert CaseMethods().method(10000)() == "me"
+    # (its cases call it on different names, so this is only optimized with --tco)
+    assert CaseMethods().method(10000 if "_coconut_tco" in globals() else 10)() == "me"
     assert local_func(0) == "me"
     assert local_func(1) == 2
     assert local_class(0) == "me"
@@ -1300,6 +1336,9 @@ def primary_test_2_part_2() -> bool:
     assert tuple(matched_y) == (0, 1, (0, 1))
     assert tuple(destructured) == (5, 3, ())
     assert circle.y == 4 and square.y == 5 and oval.y == 4
+    # (Python 2 runs list comprehensions in the class body that they're in)
+    data CompDefaults(x, y=[[x for x in range(y)] for y in (1, 2)])
+    assert CompDefaults(5).x == 5 and CompDefaults(5).y == [[0], [0, 1]]
     class HasDataDefaults:
         size = 5
         names = ("a", "b")
@@ -1915,6 +1954,18 @@ def primary_test_2_part_4() -> bool:
     assert same_kwd_args_cases(1, x=1) == ("same", 1, 1) == same_kwd_args_cases(y=1, x=1)
     assert same_kwd_args_cases(x=1) == ("last", 1) == same_kwd_args_cases(1)
     assert_raises(-> same_kwd_args_cases(1, x=2), MatchError)
+    assert renamed_args(1, 1) == renamed_args(1, z=1) == renamed_args(x=1, z=1) == renamed_args(y=1, z=1) == (1, 1, 1)
+    assert renamed_kwd_args(1, x=1, z=1) == renamed_kwd_args(1, y=1, z=1) == (1, 1, 1)
+    assert renamed_kwd_args_default(x=2) == renamed_kwd_args_default(y=2) == (2, 2, 2)
+    assert renamed_kwd_args_default(z=1) == (1, 1, 1)
+    for args, kwargs in [((), {"x": 1, "y": 1}), ((1,), {"y": 1}), ((1, 1), {"z": 1}), ((), {"x": 1, "y": 1, "z": 1}), ((1,), {"z": 2})]:
+        assert_raises(-> renamed_args(*args, **kwargs), MatchError)
+        assert_raises(-> renamed_kwd_args(*args, **kwargs), MatchError)
+    assert_raises(-> renamed_kwd_args_default(x=2, y=2), MatchError)
+    assert twice_named_args(1, z=3) == (1, 2, 3) == twice_named_args(x=1, z=3) == twice_named_args(y=2, x=1, z=3)
+    assert_raises(-> twice_named_args(1, **{"x": 1, "z": 3}), MatchError)
+    str_kwargs: dict[str, Any] = {"x": "1", "z": 3}
+    assert_raises(-> twice_named_args(**str_kwargs), MatchError)
 
     # informative assert messages
     def assert_msg_of(f):

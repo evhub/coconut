@@ -288,7 +288,10 @@ def map_line_numbers(tree, get_source_line):
     to_visit = [(tree, 1)]
     while to_visit:
         node, ln = to_visit.pop()
-        if isinstance(node, (ast.stmt, ast.excepthandler)):
+        if isinstance(node, (ast.Return, ast.Expr)) and has_expr_line_numbers:
+            # (the first line of what's compiled might be the last one of a pipeline)
+            ln = min(get_source_line(child.lineno) for child in ast.walk(node) if hasattr(child, "lineno"))
+        elif isinstance(node, (ast.stmt, ast.excepthandler)):
             ln = get_source_line(node.lineno)
         elif type(node).__name__ == "match_case":
             ln = get_source_line(node.pattern.lineno)

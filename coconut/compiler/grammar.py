@@ -635,14 +635,8 @@ def make_lambda(body, params=""):
     return "lambda" + (" " + params if params else "") + ": " + body
 
 
-def lazy_list_handle(loc, tokens):
-    """Process lazy lists."""
-    # (parse actions mustn't take extra arguments, since pure-Python pyparsing infers their arity)
-    return make_lazy_list(loc, tokens)
-
-
-def make_lazy_list(loc, tokens, eager_names=False):
-    """Make a lazy list.
+def make_lazy_list(loc, tokens, show_code, eager_names=False):
+    """Make a lazy list, where show_code (Compiler.with_f_str_exprs) gets the code to check for what can't be in one.
 
     If eager_names, operands that are just names are looked up immediately if they're
     defined (there's no benefit to delaying the lookup, and doing so would make e.g.
@@ -652,7 +646,7 @@ def make_lazy_list(loc, tokens, eager_names=False):
         return "_coconut_reiterable(())"
     else:
         for tok in tokens:
-            disallow_yield_and_await(tok, loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
+            disallow_yield_and_await(show_code(tok), loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
         lambda_exprs = ", ".join(
             (
                 "_coconut_eager_thunk(lambda: " + tok + ")"
@@ -660,12 +654,13 @@ def make_lazy_list(loc, tokens, eager_names=False):
                 else make_lambda(tok)
             ) for tok in tokens
         )
+        shown_exprs = show_code(lambda_exprs)
         # := changes meaning inside lambdas, so we must disallow it when wrapping
         #  user expressions in lambdas
-        if has_assignment_expr(lambda_exprs):
+        if has_assignment_expr(shown_exprs):
             raise CoconutDeferredSyntaxError("illegal assignment expression in lazy list or chain expression", loc)
         # the None-aware operators' temporary variables are fine inside the lambdas, but not in a comprehension's iterable
-        if has_none_aware_temp_var(lambda_exprs):
+        if has_none_aware_temp_var(shown_exprs):
             return "_coconut_reiterable(_coconut.map(lambda {func_var}: {func_var}(), ({lambdas}{tuple_comma})))".format(
                 func_var=func_var,
                 lambdas=lambda_exprs,
@@ -678,11 +673,11 @@ def make_lazy_list(loc, tokens, eager_names=False):
         )
 
 
-def lazy_comp_handle(loc, tokens):
-    """Process lazy list comprehensions."""
-    comp, = tokens
-    comp_kwd = own_yield_or_await(comp)
-    if async_or_await_regex.search(comp) or comp_kwd == "await":
+def make_lazy_comp(loc, comp, show_code):
+    """Make a lazy list from a comprehension (see make_lazy_list for show_code)."""
+    shown_comp = show_code(comp)
+    comp_kwd = own_yield_or_await(shown_comp)
+    if async_or_await_regex.search(shown_comp) or comp_kwd == "await":
         raise CoconutDeferredSyntaxError("lazy lists can't be asynchronous, since they're only evaluated once they're needed (use a list comprehension or an asynchronous generator instead)", loc)
     if comp_kwd == "yield":
         raise CoconutDeferredSyntaxError("'yield' inside lazy list comprehension", loc)
@@ -700,17 +695,6 @@ def lazy_comp_handle(loc, tokens):
         iterable_lambda=make_lambda(comp[start:end].strip()),
         rest=" " + comp[end:] if comp[end:] else "",
     )
-
-
-def chain_handle(loc, tokens):
-    """Process chain calls."""
-    if len(tokens) == 1:
-        return tokens[0]
-    else:
-        return "_coconut_flatten(" + make_lazy_list(loc, tokens, eager_names=True) + ")"
-
-
-chain_handle.ignore_one_token = True
 
 
 def infix_handle(tokens):
@@ -1352,17 +1336,20 @@ class Grammar(object):
         nonfinal_classname = Forward()
         final_outer_setname = Forward()
         nonfinal_outer_setname = Forward()
+        # the a that import a or import a.b binds to the module or package a
+        nonfinal_module_setname = Forward()
 
         name_ref = combine(Optional(backslash) + base_name)
         final_setname_ref = keyword("final").suppress() + name_ref
         setname = final_setname | nonfinal_setname
         classname = final_classname | nonfinal_classname
         outer_setname = final_outer_setname | nonfinal_outer_setname
+        module_setname = final_setname | nonfinal_module_setname
         unsafe_name = combine(Optional(backslash.suppress()) + base_name)
 
         # use unsafe_name for dotted components since name should only be used for base names
         dotted_refname = condense(refname + ZeroOrMore(dot + unsafe_name))
-        dotted_setname = condense(setname + ZeroOrMore(dot + unsafe_name))
+        dotted_module_setname = condense(module_setname + ZeroOrMore(dot + unsafe_name))
         dotted_outer_setname = condense(outer_setname + ZeroOrMore(dot + unsafe_name))
         unsafe_dotted_name = condense(unsafe_name + ZeroOrMore(dot + unsafe_name))
         must_be_dotted_name = condense(refname + OneOrMore(dot + unsafe_name))
@@ -1467,9 +1454,12 @@ class Grammar(object):
         nonbf_string = string | u_string | d_string
         nonb_string = nonbf_string | f_string | t_string | df_string | dt_string
         any_string = nonb_string | b_string
-        # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports)
+        # (f-strings, t-strings, and bytes aren't docstrings, so they can't go before a module's __future__ imports, or before
+        #  the code that matches a function's arguments)
         moduledoc = nonbf_string + newline
-        docstring = condense(any_string + newline)
+        docstring = condense(nonbf_string + newline)
+        # (what can be written where only a docstring could go)
+        docstring_like = condense(any_string + newline)
 
         pipe_augassign = any_of(
             combine(pipe + equals),
@@ -2001,10 +1991,10 @@ class Grammar(object):
         dict_letter_literal_ref = combine(dict_letter + FollowedBy(lbrace)) + (dict_literal | dict_comp)
 
         lazy_items = Optional(tokenlist(test, comma))
-        lazy_list = (
-            attach(lbanana.suppress() + lazy_items + rbanana.suppress(), lazy_list_handle)
-            | attach(lbanana.suppress() + comprehension_expr + rbanana.suppress(), lazy_comp_handle)
-        )
+        lazy_list = Forward()
+        lazy_list_ref = lbanana.suppress() + lazy_items + rbanana.suppress()
+        lazy_comp = Forward()
+        lazy_comp_ref = lbanana.suppress() + comprehension_expr + rbanana.suppress()
 
         # for const_atom, value should be known at compile time
         const_atom <<= (
@@ -2050,6 +2040,7 @@ class Grammar(object):
                 | set_letter_literal
                 | dict_letter_literal
                 | lazy_list
+                | lazy_comp
             )
             # a name that starts with the letters of a string prefix or of a set or dict literal fails exactly where
             #  trying every kind of known_atom would have: right after those letters (without skipping whitespace,
@@ -2344,7 +2335,8 @@ class Grammar(object):
         bar_expr_ref = tokenlist(xor_expr, bar, suppress=False, allow_trailing=False)
         or_expr = typedef_or_expr | bar_expr
 
-        chain_expr = attach(tokenlist(or_expr, dubcolon, allow_trailing=False), chain_handle)
+        chain_expr = Forward()
+        chain_expr_ref = tokenlist(or_expr, dubcolon, allow_trailing=False)
 
         compose_expr = Forward()
         compose_expr_ref = tokenlist(
@@ -2772,7 +2764,7 @@ class Grammar(object):
             | passthrough_item
         )
         dotted_imp_name = (
-            dotted_setname
+            dotted_module_setname
             | passthrough_item
         )
         unsafe_dotted_imp_name = (
@@ -3349,7 +3341,8 @@ class Grammar(object):
                 newline.suppress()
                 - indent.suppress()
                 - Optional(docstring)
-                - attach(condense(OneOrMore(stmt)), make_suite_handle)
+                # (a function with only a docstring just matches its arguments)
+                - (attach(condense(OneOrMore(stmt)), make_suite_handle) | fixto(FollowedBy(dedent), "\n" + openindent + "pass\n" + closeindent))
                 - dedent.suppress()
             )
             | attach(simple_stmt, make_suite_handle)
@@ -3513,7 +3506,8 @@ class Grammar(object):
                     (
                         newline.suppress()
                         - indent.suppress()
-                        - Optional(docstring)
+                        # (a string that's all there is is what gets returned)
+                        - Optional(docstring + ~dedent)
                         - attach(math_funcdef_body, make_suite_handle)
                         - dedent.suppress()
                     )
@@ -3572,7 +3566,7 @@ class Grammar(object):
             + colon.suppress()
             - newline.suppress()
             - indent.suppress()
-            - Optional(docstring)
+            - Optional(docstring_like)
             - Group(OneOrMore(
                 labeled_group(
                     case_funcdef_case,
@@ -3785,7 +3779,7 @@ class Grammar(object):
             + colon.suppress()
             - newline.suppress()
             - indent.suppress()
-            - Optional(docstring, default="")
+            - Optional(docstring_like, default="")
             - Group(OneOrMore(
                 # variants must come first so that case lines aren't parsed as statements
                 # (with locations so that line numbers can be kept accurate after reordering)
@@ -3851,7 +3845,7 @@ class Grammar(object):
         union_body <<= (
             newline.suppress()
             - indent.suppress()
-            - Optional(docstring, default="")
+            - Optional(docstring_like, default="")
             - Group(ZeroOrMore(
                 # (with locations so that line numbers can be kept accurate after reordering)
                 labeled_group(stores_loc_item + union_data_variant, "data")
@@ -4298,7 +4292,8 @@ class Grammar(object):
             - rparen.suppress()
         )
 
-        just_a_string = StartOfStrGrammar(string_atom + end_marker)
+        # (which isn't an f-string, since those have to go on being evaluated where they are)
+        just_a_string = StartOfStrGrammar(fixed_len_string_tokens + end_marker)
 
         unsafe_equals = Literal("=")
 
@@ -4323,9 +4318,7 @@ class Grammar(object):
         start_f_str_regex_len = 5
         yield_start_regex = lazy_compile_regex(r"\s*yield\b")
         simple_name_regex = lazy_compile_regex(r"[^\W\d]\w*$", re.U)
-        # (e.g. import a.b after import a just binds a to the same module again)
-        reimport_line_regex = lazy_compile_regex(r"[ \t]*import\b(?![^\n]*\bas\b)")
-        # (and from a import b after from a import b just binds b to the same thing again)
+        # (e.g. from a import b after from a import b just binds b to the same thing again)
         from_import_line_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
         # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
         addpattern_def_name_prefix_regex = lazy_compile_regex(

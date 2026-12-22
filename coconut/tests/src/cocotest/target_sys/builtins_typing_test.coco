@@ -708,7 +708,12 @@ def fmap_typing_test() -> bool:
         def int_agen() -> AsyncIterator[int]:
             raise NotImplementedError
         assert_type(fmap(show, int_agen()), AsyncIterator[str])
+        assert_type([1, 2] |> fmap$(.+1), List[int])
+        assert_type([1, 2] |> fmap$(.==1), List[bool])
+        assert_type(m{1} |> fmap$(.+1), multiset[int])
+        assert_type(["a"] |> fmap$(.*2), List[str])
         fmap(to_upper, [1])  # type: ignore[arg-type]
+        fmap((.+1), 1)  # type: ignore[call-overload]
         fmap(show, "ab")  # type: ignore[arg-type]
         fmap(show, Box("a"))  # type: ignore[arg-type]
         # (including with type parameters that aren't solved yet, where Pyright only knows that the result is a Box)
@@ -750,6 +755,26 @@ def fmap_typing_test() -> bool:
     assert nested_str_box.item.item == "1"
     incremented: List[int] = fmap$(x -> x + 1)([1, 2])
     assert incremented == [2, 3]
+    # (neither type checker takes what a partial of fmap with a function that has types gives back to be something that it isn't)
+    nested_inc: List[List[int]] = [[1], [2]] |> fmap$(fmap$(inc))
+    assert nested_inc == [[2], [3]]
+    nested_show: List[Tuple[str, ...]] = [(1, 2)] |> fmap$(fmap$(show))
+    assert nested_show == [("1", "2")]
+    nested_section: List[List[int]] = [[1], [2]] |> fmap$(fmap$(.+1))
+    assert nested_section == [[2], [3]]
+    nested_left_section: List[Tuple[int, ...]] = [(1, 2)] |> fmap$(fmap$(1-.))
+    assert nested_left_section == [(0, -1)]
+    nested_set: List[Set[int]] = [{1, 2}] |> fmap$(fmap$(.*2))
+    assert nested_set == [{2, 4}]
+    nested_multiset: List[multiset[int]] = [m{1, 1}] |> fmap$(fmap$(.+1))
+    assert nested_multiset == [m{2, 2}]
+    nested_map: List[map[int]] = [range(2)] |> fmap$(fmap$(.+1))
+    assert nested_map[0] |> list == [1, 2]
+    inc_all = fmap$(.+1)
+    inc_list: List[int] = inc_all([1, 2])
+    inc_tuple: Tuple[int, ...] = inc_all((1, 2))
+    assert inc_list == [2, 3]
+    assert inc_tuple == (2, 3)
     assert fmap(show, NamedParamBox(1)).item == "1"
     assert map_box(show, Box(1)).item == "1"
     assert box_to_list(Box(1)).item == [1]
