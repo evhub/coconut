@@ -922,7 +922,8 @@ def _coconut_is_deep_reiterable(iterable, levels):
     """Whether iterable, and its items down to the given number of levels, can already be iterated over multiple times."""
     if not _coconut_is_reiterable(iterable):
         return False
-    return not levels or _coconut.all(_coconut_is_deep_reiterable(it, levels - 1) for it in iterable)
+    # (only containers can be looked into, since getting the items of anything else could evaluate ones that are never used, as in xs :: ys)
+    return not levels or _coconut.isinstance(iterable, (_coconut.abc.Sequence, _coconut.abc.Mapping, _coconut.abc.Set)) and _coconut.all(_coconut_is_deep_reiterable(it, levels - 1) for it in iterable)
 def _coconut_deep_reiterable(iterable, levels):
     """Make iterable, and its items down to the given number of levels, reiterable."""
     if _coconut_is_deep_reiterable(iterable, levels):
@@ -1744,7 +1745,9 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
     def __reduce__(self):
         return (self.__class__, (self.iter, self.levels))
     def __copy__(self):
-        return self.__class__(self.get_new_iter(), self.levels)
+        copy = self.__class__(self.get_new_iter(), self.levels)
+        copy._made_reit = True{COMMENT.so_that_copies_of_copies_dont_each_add_another_layer}
+        return copy
     def __contains__(self, elem):
         if self.levels == 1:
             return _coconut.any(elem in it for it in self.get_new_iter())

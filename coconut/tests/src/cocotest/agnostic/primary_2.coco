@@ -176,6 +176,36 @@ def data_named_like_builtins_test() -> bool:
     return True
 
 
+def lazy_parts_test() -> bool:
+    """Test that only the parts of a chain (or of what's being flattened) that are used are evaluated, even when it's copied."""
+    from copy import copy
+    evaluated: list = []
+    def part(*xs) -> tuple:
+        evaluated.append(xs)
+        return xs
+    def chained() = reiterable((1,) :: part(2) :: part(3))
+    assert chained()$[:1] |> list == [1] and chained()$[0] == 1
+    assert chained() |> iter |> next == 1 == (copy(chained()) |> iter |> next)
+    assert chained() |> map$(.+1) |> iter |> next == 2 == (chained() |> fmap$((x) -> x + 1) |> iter |> next)
+    match [first] :: _ = chained()
+    assert first == 1
+    assert evaluated == []
+    chain = chained()
+    copied = copy(copy(chain))
+    assert chain$[1] == 2 and evaluated == [(2,)]
+    assert list(copied) == [1, 2, 3] == list(chain) == list(copy(copied))
+    assert evaluated == [(2,), (3,)]
+    def ones() = (1,) :: ones()
+    assert copy(copy(ones()))$[:3] |> list == [1, 1, 1] == reiterable(ones())$[:3] |> list
+    # (including for the parts of each part, and those that can only be iterated over once)
+    del evaluated[:]
+    nested = flatten(([iter(part(i)), part(-i)] for i in (1, 2)), 2)
+    nested_copy = copy(nested)
+    assert nested_copy$[:2] |> list == [1, -1] and evaluated == [(1,), (-1,)]
+    assert list(nested) == [1, -1, 2, -2] == list(nested_copy) == list(copy(nested))
+    assert evaluated == [(1,), (-1,), (2,), (-2,)]
+    return True
+
 def search_split_test() -> bool:
     # search patterns can have any number of separators
     match year + "-" + month + "-" + day in "2026-12-22":
@@ -3194,5 +3224,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
 
     assert data_named_like_builtins_test()
     assert search_split_test()
+    assert lazy_parts_test()
 
     return True
