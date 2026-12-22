@@ -58,7 +58,7 @@ Tests take a long time: give them a long timeout, or run them in the background.
 - `make test` (about 5 minutes on 4 cores): runs `header_test.py`, then compiles the whole suite with `--strict --keep-lines --force --no-cache --target sys --pyright` and runs it. Use it for any change to the compiler or the header. Pyright errors in the test sources fail it.
 - `make test-tests`: `make test` without cleaning or `--force`, for changes to the test files only (unchanged files aren't recompiled with your modified compiler).
 - `make test-mypy`: `make test` with MyPy instead of Pyright. Run it too when you change type stubs or anything else type checkers see, since CI runs both type checkers.
-- `make test` doesn't run `main_test.py` (CLI, integrations, the AI guide, Jupyter, ...), `lsp_test.py`, or `constants_test.py`. CI runs all of them (`make test-all`). Run the ones your change touches, e.g. `pytest --strict-markers -s coconut/tests/lsp_test.py` or `pytest --strict-markers -s coconut/tests/main_test.py -k test_ai_docs`.
+- `make test` doesn't run `main_test.py` (CLI, integrations, the AI guide, Jupyter, ...), `lsp_test.py`, `debugger_test.py`, or `constants_test.py`. CI runs all of them (`make test-all`). Run the ones your change touches, e.g. `pytest --strict-markers -s coconut/tests/lsp_test.py` or `pytest --strict-markers -s coconut/tests/main_test.py -k test_ai_docs`.
 - Tests are written in Coconut, as `assert`s in `.coco` files under `coconut/tests/src/`. CONTRIBUTING.md says which file each kind of test goes in.
 - **Never skip, weaken, or quarantine a test to get a run green**, and don't add a `# type: ignore` to valid code without the maintainer's approval (approved ones work around a type checker's own bug, link its issue in a comment, and include `unused-ignore` among their codes, like the ones on `sum_evens` in `suite.coco`). A skipped test once hid a real Python 2 pickling bug. If a test itself is wrong, fix it and say why.
 
@@ -113,7 +113,7 @@ gh api repos/evhub/coconut/actions/jobs/<job_id>/logs                 # a job's 
 - **`coconut/compiler/`**: `compiler.py` (`Compiler`, which inherits from `Grammar` in `grammar.py`), `matching.py` (`Matcher`, for all pattern matching), `parse_errors.py` (explains why parsing failed), `exhaustiveness.py`, `header.py`, and `util.py` (PyParsing utilities and the computation graph).
 - **`coconut/command/`**: `command.py` (`Command`, whose `start` method is the CLI entry point), `cli.py` (the arguments), `util.py` (`Prompt`, `Runner`, stub installation).
 - **`coconut/lsp/`**: the language server (`coconut --lsp`), the MCP server (`coconut --mcp`), and their CLI (`python -m coconut.lsp`).
-- **`coconut/icoconut/`**: the Jupyter kernel. **`coconut/formatter.py`**: the formatter (`coconut --format`).
+- **`coconut/icoconut/`**: the Jupyter kernel. **`coconut/formatter.py`**: the formatter (`coconut --format`). **`coconut/debugger.py`**: the debugger (`python -m coconut.debugger`).
 - **`coconut/api.py`**: the external API (`cmd()`, `parse()`, `setup()`, the import hook). `coconut/convenience.py` is a deprecated alias for it. `coconut/main.py` has the entry points for `coconut` and `coconut-run`.
 
 ## Code Conventions
