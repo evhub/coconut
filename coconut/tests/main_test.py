@@ -3410,6 +3410,24 @@ def run_cpython_tests(modules):
     )
 
 
+def run_external_tests(path, **kwargs):
+    """Runs the pytest tests of another project, showing where they are and failing if they take over 20 minutes (since they'd
+    otherwise only stop when CI does, hours later, if they got stuck).
+
+    xonsh's pytest plugin is only installed for our own tests, and it changes how all signals are handled, which other projects
+    don't expect (coconut-prelude can only tell that threads are deadlocked if nothing handles signals)."""
+    call([
+        sys.executable,
+        "-c",
+        "import sys; sys.path.pop(0); import faulthandler, pytest; faulthandler.dump_traceback_later(20 * 60, exit=True); sys.exit(pytest.main(sys.argv[1:]))",
+        "--strict-markers",
+        "-s",
+        "-p",
+        "no:xonsh",
+        path,
+    ], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
+
+
 def comp_pyprover(args=[], **kwargs):
     """Compiles evhub/pyprover (whose Coconut files are compiled in place, for Python 3.10+)."""
     call(["git", "clone", pyprover_git])
@@ -3419,7 +3437,7 @@ def comp_pyprover(args=[], **kwargs):
 def run_pyprover(**kwargs):
     """Runs pyprover's tests."""
     call(["pip", "install", "-e", pyprover])
-    call(["pytest", "--strict-markers", "-s", os.path.join(pyprover, "pyprover", "tests.py")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
+    run_external_tests(os.path.join(pyprover, "pyprover", "tests.py"), **kwargs)
 
 
 def comp_prelude(args=[], **kwargs):
@@ -3436,7 +3454,7 @@ def comp_prelude(args=[], **kwargs):
 
 def run_prelude(**kwargs):
     """Runs coconut-prelude's tests."""
-    call(["pytest", "--strict-markers", "-s", os.path.join(prelude, "prelude", "tests")], assert_output=" passed in ", assert_output_only_at_end=False, **kwargs)
+    run_external_tests(os.path.join(prelude, "prelude", "tests"), **kwargs)
 
 
 def comp_bbopt(args=[], **kwargs):
