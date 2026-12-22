@@ -641,7 +641,9 @@ def lazy_comp_handle(loc, tokens):
     # generator expressions evaluate their first iterable immediately, outside of the comprehension, so that has to be delayed
     #  with a lambda (which is also created outside of the comprehension, so that it can't see the comprehension's variables)
     first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")
-    return "_coconut_reiterable({elem}for {func_var} in (lambda: {iterable},) {target} {func_var}(){rest})".format(
+    # (the generator expression has its own parentheses since otherwise Pyright, which doesn't support native unpacking in
+    #  comprehensions, can't tell that it's a generator expression at all when elem is unpacked on --target 3.15)
+    return "_coconut_reiterable(({elem}for {func_var} in (lambda: {iterable},) {target} {func_var}(){rest}))".format(
         func_var=func_var,
         elem=comp[:first_for],
         target=comp[first_for:start],
