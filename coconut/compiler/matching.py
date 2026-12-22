@@ -2011,6 +2011,9 @@ if {assign_to} is _coconut_sentinel:
         pos_matches, name_matches, star_match, dubstar_match = self.split_data_or_class_matches(matches)
         num_pos = len(pos_matches)
         known_data = may_be_data and cls_name in self.comp.data_type_names
+        # (whether cls_name is a built-in type like int unless it's been redefined, which could be as a data type, so what's
+        #  only right for the built-in has to check that it still is; py_int etc. aren't in the _coconut namespace)
+        maybe_builtin = cls_name in self_match_types and not cls_name.startswith("py_") and not known_data
         if may_be_data:
             self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
@@ -2037,16 +2040,20 @@ if {assign_to} is _coconut_sentinel:
             fields_expr = ("_coconut_match_data_fields" if see_fields else "_coconut_match_fields") + "(" + ", ".join(match_fields_args) + ")"
             # as in Python, a class pattern for a built-in type like int, or for a subclass of one that doesn't define
             #  __match_args__, matches the whole object to its positional pattern (see _coconut_self_match)
-            if cls_name in self_match_types and not cls_name.startswith("py_") and num_pos == 1:
+            if maybe_builtin and num_pos == 1:
                 fields_expr = "(" + item + ",) if " + cls_name + " is _coconut." + cls_name + " else " + fields_expr
-            fields = self.get_temp_var()
-            self.add_def(fields + " = " + fields_expr)
+            # (while for int(), there's nothing else to match)
+            if maybe_builtin and not num_pos and star_match is None and dubstar_match is None:
+                self.add_check("(" + cls_name + " is _coconut." + cls_name + " or " + fields_expr + " is not None)")
+            else:
+                fields = self.get_temp_var()
+                self.add_def(fields + " = " + fields_expr)
 
-            with self.down_a_level():
-                self.add_check(fields + " is not None")
-                self.match_all_in(pos_matches, fields)
-                if star_match is not None:
-                    self.match(star_match, fields + "[" + str(num_pos) + ":]")
+                with self.down_a_level():
+                    self.add_check(fields + " is not None")
+                    self.match_all_in(pos_matches, fields)
+                    if star_match is not None:
+                        self.match(star_match, fields + "[" + str(num_pos) + ":]")
 
         with self.down_a_level():
             # handle keyword args
@@ -2251,12 +2258,6 @@ else:
 
     def match_data_or_class(self, tokens, item):
         """Matches an ambiguous data or class match."""
-        cls_name, matches = tokens
-
-        # built-in types like int can't be data types
-        if cls_name in self_match_types:
-            return self.match_class(tokens, item)
-
         with self.item_as_name(item) as item:
             self.match_class_named(tokens, item, may_be_data=True)
 
@@ -2587,7 +2588,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             if cls_pattern_start is None:
                 return wildcard, True
             pos_matches, name_matches, _, _ = self.split_data_or_class_matches(matches)
-            if cls_name in self_match_types:
+            if cls_name in self_match_types and cls_name not in self.comp.data_type_names:
                 # Python only allows a built-in type a single positional pattern, which matches the whole
                 #  value, as in Coconut's class patterns, but Coconut's data patterns match their elements
                 if "data" in tokens or len(pos_matches) > 1 or name_matches:

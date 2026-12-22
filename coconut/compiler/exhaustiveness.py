@@ -168,7 +168,7 @@ def pattern_coverage(tokens, data_type_names):
         kwd_covs = [(name, pattern_coverage(match, data_type_names)) for name, match in name_matches.items()]
         if any(not is_any(cov) for cov in pos_covs):
             # positional fields are only accessible (by index) for data types we know about
-            if "class" in tokens or cls_name in self_match_types or cls_name not in data_type_names:
+            if "class" in tokens or cls_name not in data_type_names:
                 raise Unanalyzable()
         return class_coverage(
             cls_name,

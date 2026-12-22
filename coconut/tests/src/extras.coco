@@ -1795,6 +1795,12 @@ line 6''')
     assert parse_with_state("data Const(name='a')\nmatch Const() in Const():\n    pass")
     # (the same goes for data patterns that leave out some of the required fields)
     assert_raises(-> parse_with_state("data Pair(a, b)\nmatch Pair(a=x) in Pair(1, 2):\n    pass"), CoconutStyleError, err_has=["never matches, since it leaves out the required field 'b' of 'Pair'", "add 'b=_' or '**_'", "\n        ^~~~~~~~~/"])
+    # (including with a comment in brackets that the pattern is in a lambda in, or after a call of one)
+    for noqa_code in ("fs = [\n    x => x matches Const(),{noqa}\n    x => x,\n]", "f(\n    => x matches Const(),{noqa}\n)", "(=> x matches Const())(){noqa}"):
+        assert_raises(-> parse_with_state("data Const(name)\n" + noqa_code.format(noqa="")), CoconutStyleError, err_has="never matches")
+        assert parse_with_state("data Const(name)\n" + noqa_code.format(noqa="  # NOQA")), noqa_code
+    # (and for data types named like built-in types)
+    assert_raises(-> parse_with_state("data \\list(a, b)\nmatch list(x) in list(1, 2):\n    pass"), CoconutStyleError, err_has="leaves out the required field 'b' of 'list'")
     assert_raises(-> parse_with_state("data Triple(a, b, c=3)\nmatch Triple(.c=z) in Triple(1, 2):\n    pass"), CoconutStyleError, err_has="leaves out the required fields 'a', 'b' of 'Triple'")
     assert parse_with_state("data Pair(a, b)\nmatch Pair(a=x, **_) in Pair(1, 2):\n    pass")
     assert parse_with_state("data Pair(a, b)\nmatch Pair(x, b=_) in Pair(1, 2):\n    pass")

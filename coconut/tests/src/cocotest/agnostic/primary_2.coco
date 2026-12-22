@@ -151,6 +151,25 @@ def bare_annotated_local_is_unbound() -> bool:
     return "a" not in locals()
 
 
+def data_named_like_builtins_test() -> bool:
+    # data types named like built-in types match the same way as any other data type, whether Coconut knows about them or not
+    data \set(a, b)
+    from .util import node as \list
+    node_, set_ = list(1, 2), set(1, 2)
+    assert [
+        node_ matches list(_), node_ matches list(l=1), node_ matches list(), node_ matches list(_, _, _),
+        node_ matches list(1, _), node_ matches list(1, *_), node_ matches list(_, r=2), node_ matches class list(),
+    ] == [
+        set_ matches set(_), set_ matches set(a=1), set_ matches set(), set_ matches set(_, _, _),  # NOQA
+        set_ matches set(1, _), set_ matches set(1, *_), set_ matches set(_, b=2), set_ matches class set(),
+    ] == [False] * 4 + [True] * 4
+    match list(first_, *rest_) = list(3, 4)
+    assert (first_, rest_) == (3, (4,))
+    # (and the real built-in types still match the whole object)
+    assert {1: 2} matches dict() and {1: 2} matches dict({1: 2}) and 5 matches int(real=5) and not (5 matches int(real=6)) and not (5 matches str())
+    return True
+
+
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
     recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
@@ -3010,5 +3029,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
         else:
             found = 3
     assert ClauseInClass.found == 2
+
+    assert data_named_like_builtins_test()
 
     return True
