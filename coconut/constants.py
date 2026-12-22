@@ -1676,7 +1676,7 @@ all_reqs = {
 
 # min versions are inclusive
 unpinned_min_versions = {
-    "cPyparsing": (2, 4, 7, 2, 5, 2),
+    "cPyparsing": (2, 4, 7, 2, 6, 0),
     ("pre-commit", "py3"): (4,),
     ("psutil", "py3;notwasm"): (7,),
     "jupyter": (1, 1),
