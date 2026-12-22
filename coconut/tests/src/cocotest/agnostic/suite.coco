@@ -2065,6 +2065,14 @@ def tco_test() -> bool:
     assert is_even(5000) and is_odd(5001)
     assert is_even_(5000) and is_odd_(5001)
     assert is_even_ternary(5000) and is_odd_ternary(5001)
+    mutual = mutual_tail_calls()
+    assert mutual.down(5000) == (mutual, (), {}) and mutual.down(5000, 1, x=2) == (mutual, (1,), {"x": 2})
+    assert mutual.cls_down(5000) == (mutual_tail_calls, 5000) == mutual_tail_calls.cls_down(5000)
+    assert mutual.static_down(5000) == "done" == mutual_tail_calls.static_down(5000)
+    assert mutual.pattern_down(5000) is mutual.unbound_down(5000) is mutual(5000) is mutual
+    assert logged_down(5000) == "done" and logged_tail_calls == [5000, *reversed(range(5000))]
+    assert is_even.__name__ == "is_even" and is_even.__module__ == is_even_ternary.__module__ == mutual_tail_calls.__module__
+    assert pickle_round_trip(is_even) is is_even
     assert hasattr(ret_none, "_coconut_tco_func")
     assert hasattr(tricky_tco, "_coconut_tco_func")
     assert not hasattr(tail_call_partial, "_coconut_tco_func") and tail_call_partial(-> _ + 1, 1)() == 2

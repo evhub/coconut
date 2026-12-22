@@ -290,6 +290,7 @@ from coconut.compiler.util import (
     split_trailing_indent,
     split_leading_trailing_indent,
     parse,
+    does_parse,
     transform,
     cached_parse,
     cached_try_parse,
@@ -997,6 +998,9 @@ class Compiler(Grammar, CompilerSettings):
         self.passthrough_names = set()
         # whether globals() is used in a way that could define names (as in 'globals().update(...)')
         self.globals_modified = False
+        # the names that are defined as classes so far, for known_import_targets (or None in the interpreter, where later
+        #  input can redefine them)
+        self.class_names = None if keep_state else set()
         # whether everything has been parsed, so that every name that the code defines is known
         self.done_parsing = False
         # need to keep earlier_names in interpreter, since later input uses what earlier input defined
@@ -2726,7 +2730,8 @@ class Compiler(Grammar, CompilerSettings):
     def known_import_targets(self, original, loc, in_scope, is_stmt_lambda, name, ignore_unknown=False):
         """Get what the given name is known to be at loc in the given scope (that of the function, for something in the body
         of a function that's being processed): the set of what it's imported as (see import_targets), which is empty for a
-        name that nothing defines, such as that of a built-in, or None if it's defined some other way, or might be.
+        name that nothing defines, such as that of a built-in, and has only "class <name>" in it for a module-level class
+        that's the only thing by that name (see note_if_class), or None if it's defined some other way, or might be.
 
         If ignore_unknown, only what defines the name itself counts, not what could define any name (a star import or the use
         of globals()), which is for when nothing goes wrong if the name turns out to be something else.
@@ -2768,9 +2773,18 @@ class Compiler(Grammar, CompilerSettings):
                 is_bound = in_module_scope = True
         if is_bound:
             import_locs = self.get_import_name_locs(original, name)
-            if not import_locs or info["stmt_assigned"] - import_locs:
+            if (
+                self.class_names is not None
+                and name in self.class_names
+                and in_module_scope
+                and info["module_assigned"]
+                and len(info["stmt_assigned"]) == 1
+            ):
+                targets.add("class " + name)
+            elif not import_locs or info["stmt_assigned"] - import_locs:
                 return None
-            targets |= self.import_targets[name]
+            else:
+                targets |= self.import_targets[name]
 
         # a statement lambda can also see the names of the lambdas and comprehensions that it's in
         if is_stmt_lambda:
@@ -2779,10 +2793,10 @@ class Compiler(Grammar, CompilerSettings):
             if name in expr_bound_names(original[line_start:len(original) if line_end == -1 else line_end]):
                 return None
 
-        # a star import could define anything that isn't imported after it
+        # a star import could define anything that isn't imported or defined after it
         if self.shadowing_star_import_locs and not ignore_unknown and (not is_bound or in_module_scope):
             last_star_loc = max(self.shadowing_star_import_locs)
-            if not is_bound or any(imp_loc < last_star_loc for imp_loc in info["imported"]):
+            if not is_bound or any(name_loc < last_star_loc for name_loc in info["imported"] | info["stmt_assigned"]):
                 return None
         if not is_bound:
             for module in self.known_star_imports:
@@ -2821,6 +2835,11 @@ class Compiler(Grammar, CompilerSettings):
         scope that it's in."""
         targets = name_targets(name)
         return targets is not None and all(target in [module + "." + name for module in modules_of_builtins] for target in targets)
+
+    def is_known_class(self, name_targets, name):
+        """Whether name is known to be a class that this module defines, where name_targets is known_import_targets for the
+        scope that it's in."""
+        return self.class_names is not None and name in self.class_names and name_targets(name) == set(["class " + name])
 
     def is_known_no_tco_func(self, name_targets, name, is_module):
         """Whether name is known to be what's meant by it in shadowable_no_tco_funcs, or, if is_module, in untcoable_modules,
@@ -4568,6 +4587,9 @@ else:
                         and not self.is_known_no_tco_func(name_targets, name, is_module=bool(is_attr))
                     ):
                         tco_return = self.shadowed_tco_return
+                    # (classes can't return tail calls, so making a tail call of one would only call it from the same frame)
+                    elif self.is_known_class(name_targets, name) and does_parse(self.return_name_call, base):
+                        return None, False
                 tco_base = self.post_transform(tco_return, base)
                 if tco_base is not None:
                     return tco_base, False
@@ -7896,6 +7918,7 @@ if TYPE_CHECKING:
             defined_before_use(body[1:], "__slots__", ignore_uses=True, top_level=top_level) for top_level in (0, 1)
         )
         self.note_if_no_dict(class_name, known_bases, self.with_raw_funcdefs(body) if has_slots else "", has_slots)
+        self.note_if_class(class_name, known_bases, decorators)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -9496,6 +9519,12 @@ if not TYPE_CHECKING:
                     yield line_start + content_start, content
             line_start = line_end + 1
 
+    def note_if_class(self, name, bases, decorators):
+        """Keep track of the given name being defined as a class, unless it has decorators or keyword arguments (e.g. a
+        metaclass), or bases is None because it might, since those could define it as something else."""
+        if self.class_names is not None and not decorators and bases is not None and not any("=" in base or "*" in base for base in bases):
+            self.class_names.add(name)
+
     def note_if_no_dict(self, name, bases, body_code, has_slots=True):
         """Keep track of whether the instances of the class with the given name, base classes, and body are known not to have
         a __dict__, which is only if its __slots__ is empty (has_slots is whether it has any) and all of its base classes
@@ -9697,6 +9726,7 @@ if not TYPE_CHECKING:
         if variant_of is not None:
             bases.append(variant_of[0])
         self.note_if_no_dict(data_name, [base for base in bases if base.strip()], body_code)
+        self.note_if_class(data_name, bases, decorators)
         if data_name in self.no_dict_class_names:
             self.warn_no_dict_cached_property(
                 original,

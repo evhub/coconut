@@ -70,10 +70,13 @@ def comp_loop(n, acc) =
     acc if n == 0 else comp_loop(n - 1, acc + [list(n for _ in [None]) for \list in [iter]])
 
 
-# actual built-ins are left alone
+# actual built-ins (and classes) are left alone
 
 def builtin_len_of(xs) = str(xs)
 def caller_frame() = sys._getframe(1)
+data Box(x)
+def box(x) = Box(x)
+def box_or_none(x) = None if x is None else x |> Box
 def frozenset_loop(n, acc) =
     acc if n == 0 else frozenset_loop(n - 1, acc + [frozenset(n for _ in [None])])
 
@@ -100,6 +103,8 @@ def shadowed_tail_calls_test(using_tco: bool) -> bool:
 
     assert not hasattr(builtin_len_of, "_coconut_tco_func") and builtin_len_of(1) == "1"
     assert caller_frame().f_code.co_name == "shadowed_tail_calls_test"
+    assert not hasattr(box, "_coconut_tco_func") and box(1) == Box(1)
+    assert not hasattr(box_or_none, "_coconut_tco_func") and box_or_none(1) == Box(1) and box_or_none(None) is None
     assert frozenset_loop(3, []) == [frozenset([3]), frozenset([2]), frozenset([1])]
     assert frozenset_loop(DEPTH, [])[-1] == frozenset([1])
     return True

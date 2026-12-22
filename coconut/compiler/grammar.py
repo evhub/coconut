@@ -4182,6 +4182,15 @@ class Grammar(object):
             ) + end_marker,
             tco_return_handle,
         ))
+        # (a return of just a call of a name, which might be in parentheses, as in what xs |> f compiles to)
+        return_name_call = StartOfStrGrammar(
+            keyword("return")
+            + maybeparens(
+                lparen,
+                (lparen + unsafe_name + rparen | unsafe_name) + parens,
+                rparen,
+            ) + end_marker,
+        )
 
         rest_of_lambda = Forward()
         lambdas = keyword("lambda") - rest_of_lambda - colon

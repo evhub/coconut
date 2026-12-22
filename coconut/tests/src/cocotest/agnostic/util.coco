@@ -481,6 +481,38 @@ class tail_call_methods:
     def plain(self, x) = x + 1
     def tail_call_plain(self, x) = self.plain(x)
     def tail_call_tco(self, n) = n if n <= 0 else self.tail_call_tco(n - 1)
+# (every kind of method that can return tail calls itself, whose tail calls of each other go through what they're bound to)
+class mutual_tail_calls:
+    def down(self, n, *args, **kwargs) = (self, args, kwargs) if n == 0 else self.back_down(n - 1, *args, **kwargs)
+    def back_down(self, n, *args, **kwargs) = self.down(n, *args, **kwargs)
+    @classmethod
+    def cls_down(cls, n, acc=0) = (cls, acc) if n == 0 else cls.cls_back_down(n - 1, acc=acc + 1)
+    @classmethod
+    def cls_back_down(cls, n, acc) = cls.cls_down(n, acc=acc)
+    @staticmethod
+    def static_down(n) = "done" if n == 0 else mutual_tail_calls.static_back_down(n - 1)
+    @staticmethod
+    def static_back_down(n) = mutual_tail_calls.static_down(n)
+    def pattern_down(self, 0) = self
+    addpattern def pattern_down(self, n) = self.pattern_back_down(n - 1)
+    def pattern_back_down(self, None) = None
+    addpattern def pattern_back_down(self, n) = self.pattern_down(n)
+    def unbound_down(self, n) = self if n == 0 else mutual_tail_calls.unbound_back_down(self, n - 1)
+    def unbound_back_down(self, n) = mutual_tail_calls.unbound_down(self, n)
+    def __call__(self, n) = self if n == 0 else self.back_down(n)[0]
+# (decorators that use functools.wraps copy the attributes of a tail call optimized function onto what might be another one)
+def tail_call_logger(log):
+    def decorator(func):
+        @wraps(func)
+        def wrapped(n):
+            log.append(n)
+            return func(n)
+        return wrapped
+    return decorator
+logged_tail_calls: typing.List[int] = []
+@tail_call_logger(logged_tail_calls)
+def logged_down(n) = "done" if n == 0 else logged_back_down(n - 1)
+def logged_back_down(n) = logged_down(n)
 # (tail calls of what Coconut's syntax compiles to calls of, and of lambdas, which can't return tail calls, aren't tail call optimized)
 def tail_call_partial(f, x) = f$(x)
 def tail_call_section(x) = (.+x)

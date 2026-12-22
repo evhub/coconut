@@ -176,6 +176,18 @@ print(scale(x=3))
 print(scale(3, by=4))
 '''
 
+tail_calls_code = '''def count([]) = 0
+addpattern def count([_] + rest) = call(count, rest)
+
+def call(func, arg) = func(arg)
+
+class Counter:
+    def count(self, xs) = call(self.finish, xs)
+    def finish(self, xs) = count(xs)
+
+print(Counter().count([1]))
+'''
+
 except_guard_code = '''def handle(err):
     try:
         raise err
@@ -245,6 +257,7 @@ all_code = {
     "set_trace.coco": set_trace_code,
     "patterns.coco": patterns_code,
     "except_guards.coco": except_guard_code,
+    "tail_calls.coco": tail_calls_code,
 }
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -451,6 +464,17 @@ def test_tail_calls(code_dir):
         ("next", "main.coco(45)<module>()\n-> print(result, sys.argv[1:])"),
         ("p result", "liftoff"),
         ("tbreak 41", "main.coco:41"),
+        ("quit", ""),
+    ])
+
+
+def test_showing_tail_calls(code_dir):
+    debug(["tail_calls.coco"], code_dir, [
+        ("break call", "tail_calls.coco:4"),
+        ("continue", "tail_calls.coco(4)call()\n-> def call(func, arg) = func(arg)"),
+        ("return", "tail_calls.coco(4)call()-><tail call of finish([1])>"),
+        ("continue", "tail_calls.coco(4)call()\n-> def call(func, arg) = func(arg)"),
+        ("return", "tail_calls.coco(4)call()-><tail call of count([])>"),
         ("quit", ""),
     ])
 
