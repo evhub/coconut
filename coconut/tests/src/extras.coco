@@ -5486,7 +5486,7 @@ def f[T](x):
     setup(line_numbers=False, minify=True)
     assert parse("123  # derp", "lenient") == "123# derp"
     # (in a class body, the lambdas in a lazy list can't see the functions that statement lambdas in it compile to)
-    minified_vars = {}
+    minified_vars: dict = {}
     exec(parse("class A:\n    xs = (| (def () => 1)(), (def (x) => x)(2) |)\nxs = list(A.xs)", "exec"), minified_vars)
     assert minified_vars["xs"] == [1, 2]
 
