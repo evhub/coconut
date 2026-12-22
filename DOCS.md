@@ -1242,6 +1242,8 @@ where `func` has to go at the beginning. (An implicit partial can also do severa
 
 If Coconut compiled each of the partials in the pipe syntax as an actual partial application object, it would make the Coconut-style syntax significantly slower than the Python-style syntax. Thus, Coconut does not do that. If any of the above styles of partials or implicit partials are used in pipes (including parenthesized implicit partials, such that `obj |> (.attribute)` is the same as `obj |> .attribute`), they will whenever possible be compiled to the Python-style syntax, producing no intermediate partial application objects (and letting type checkers see exactly what each step returns).
 
+That includes partials with one positional `?`, such that `obj |> func$(?, arg)` is just `func(obj, arg)`. Since a partial's arguments are evaluated before what's piped into it, that's only done when evaluating `obj` before what comes after the `?` can't make a difference: when one of them is just names and literals, or neither of them calls anything. Thus, `f(x) |> func$(?, arg)` and `x + 1 |> func$(?, arg + 1)` are just calls, but `f(x) |> func$(?, g(arg))` still makes a partial.
+
 The same is true of [update sections](#update-sections), and consecutive update sections in a pipe are additionally merged into a single update, such that `obj |> (.a.x = 1) |> (.b += 1)` copies `obj` only once. (Consecutive update sections in a [function composition](#function-composition), as in `(.a.x = 1) ..> (.b += 1)`, are merged the same way.)
 
 This applies even to in-place pipes such as `|>=`.

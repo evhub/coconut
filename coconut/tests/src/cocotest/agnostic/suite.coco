@@ -327,6 +327,22 @@ def suite_test() -> bool:
     # (a ? before star unpacking is still the argument before what's unpacked)
     assert ret_args$(?, *(2, 3))(1) == (1, 2, 3) == ret_args$(1, ?, *(3,))(2)
     assert (1, 4) |*> ret_args_kwargs$(?, *(2, 3), a="k") == ((1, 2, 3, 4), {"a": "k"})
+    # piping into a partial with one ? gives what calling the partial does, and evaluates everything in the same order
+    assert 1 |> ret_args_kwargs$(?, 2, a="k") == ((1, 2), {"a": "k"}) == ret_args_kwargs$(?, 2, a="k")(1)
+    assert 2 |> ret_args_kwargs$(1, ?, *(3, 4), **{"a": "k"}) == ((1, 2, 3, 4), {"a": "k"}) == ret_args_kwargs$(?, 2, *(3, 4), a="k") <| 1
+    assert (1, 4) |*> ret_args$(?, 2, 3) == (1, 2, 3, 4) and (None |?> ret_args$(?, 2)) is None and 1 |?> ret_args$(?, 2) == (1, 2)
+    assert 1 |> ret_args$(?, 2) |> ret_args$(0, ?, 3) == (0, (1, 2), 3)
+    for piped_args in (ret_args(1), ret_args(1)):
+        piped_args |>= ret_args$(?, 2)
+        piped_args |?>= ret_args$(0, ?)
+        assert piped_args == (0, ((1,), 2))
+    evaluated: int[] = []
+    def eval_num(num: int) -> int:
+        evaluated.append(num)
+        return num
+    assert eval_num(3) |> ret_args_kwargs$(eval_num(1), ?, eval_num(2)) == ((1, 3, 2), {})
+    assert eval_num(5) |> ret_args_kwargs$(eval_num(4), ?, 6, a=evaluated) == ((4, 5, 6), {"a": evaluated})
+    assert (eval_num(len(evaluated)) |> ret_args$(?, len(evaluated)), evaluated) == ((5, 5), [1, 2, 3, 4, 5, 5])
     assert args_kwargs_func() is True
     assert int_func() == 0 == int_func(1)
     assert one_int_or_str(1) == 1

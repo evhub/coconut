@@ -231,6 +231,7 @@ from coconut.compiler.grammar import (
     comp_pipe_handle,
     compose_expr_handle,
     NoneCoalesceResult,
+    PlaceholderPartialResult,
     ImplicitPartialResult,
     plain_name_regex,
 )
@@ -278,6 +279,7 @@ from coconut.compiler.util import (
     count_end,
     paren_change,
     is_lambda_expr,
+    split_display,
     split_tail_ternary,
     stores_scope,
     expr_bound_names,
@@ -6943,6 +6945,32 @@ if TYPE_CHECKING:
             endpoint=method_match.end() - 1 if method_match else None,
         )
 
+    def is_independent_expr(self, original, expr):
+        """Whether evaluating the given compiled expression does nothing, and gives the same thing whatever has been run before
+        it: whether it's a literal, a name that isn't assigned anywhere other than in its own scope, a lambda without
+        defaults, or a tuple, list, set, or dict display of those."""
+        expr = strip_enclosing_parens(expr)
+        if self.is_literal_methodcaller_args(expr):
+            return True
+        if plain_name_regex.match(expr):
+            return not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(expr) + r"\b", original)
+        if is_lambda_expr(expr):
+            return "=" not in expr.split(":", 1)[0]
+        in_brackets = expr[:1] in ("[", "{") and split_at_top_level(expr, "", start=1, stop_at=close_chars)[1] == len(expr) - 1
+        items = split_display(expr[1:-1] if in_brackets else expr)
+        return (in_brackets or len(items) > 1) and all(self.is_independent_expr(original, item) for item in items)
+
+    def can_swap_evaluation(self, original, expr, later_exprs):
+        """Whether it can't make a difference that the given compiled expression is evaluated before later_exprs (each of which
+        can also be unpacked, as in '*xs') rather than after them, assuming that operators and attributes that don't involve
+        a call only compute a value."""
+        return (
+            all(self.is_independent_expr(original, later_expr) for later_expr in later_exprs) and ":=" not in expr
+            or self.is_independent_expr(original, expr) and not any(":=" in later_expr for later_expr in later_exprs)
+            # (including the code in f-strings and passthroughs)
+            or not any(self.runs_code_regex.search(self.unhide_code(code)[0]) for code in [expr] + later_exprs)
+        )
+
     def pipe_expr_handle(self, original, loc, tokens):
         """Process pipes, checking their operands for ?? expressions."""
         self.check_none_coalesce_operands(original, tokens)
@@ -7063,6 +7091,9 @@ if TYPE_CHECKING:
                 if name == "expr":
                     func, = split_item
                     self.check_pipe_into_call(loc, func)
+                    # (a partial with a ?, as in x |> f$(?, y), which would evaluate y before x)
+                    if isinstance(func, PlaceholderPartialResult) and not stars and self.can_swap_evaluation(original, subexpr, func.values_after):
+                        return "({f})({args})".format(f=func.func, args=join_args((func.args_before, subexpr, func.args_after)))
                     # Pyright types the parameters of a lambda that's called directly as if its arguments
                     #  weren't unpacked, so pass star piped lambdas to the star pipe functions instead,
                     #  whose overloads give the lambda's parameters their types
@@ -7532,6 +7563,7 @@ if TYPE_CHECKING:
                             )
                     pos_args, star_args, base_kwd_args, dubstar_args = self.split_function_call(original, loc, trailer[1])
 
+                    func = out
                     has_question_mark = False
                     needs_complex_partial = False
 
@@ -7563,9 +7595,9 @@ if TYPE_CHECKING:
                     if needs_complex_partial:
                         extra_args_str = join_args(star_args, kwd_args, dubstar_args)
                         if argdict_pairs or pos_kwargs or extra_args_str:
-                            out = (
+                            partial_code = (
                                 "_coconut_complex_partial("
-                                + out
+                                + func
                                 + ", {" + ", ".join(argdict_pairs) + "}"
                                 + ", " + str(len(pos_args))
                                 + ", " + tuple_str_of(pos_kwargs, add_quotes=True)
@@ -7576,7 +7608,21 @@ if TYPE_CHECKING:
                             raise CoconutDeferredSyntaxError("a non-? partial application argument is required", loc)
                     else:
                         args = join_args([arg for arg in pos_args if arg != "?"], star_args, kwd_args, dubstar_args)
-                        out = self.get_partial_func(args, out) + "(" + out + ", " + args + ")"
+                        partial_code = self.get_partial_func(args, func) + "(" + func + ", " + args + ")"
+
+                    # (so that piping into it can be compiled to a call; anything after it in the item makes this a plain str)
+                    if pos_args.count("?") == 1 and not pos_kwargs:
+                        placeholder_ind = pos_args.index("?")
+                        pos_args_after = pos_args[placeholder_ind + 1:]
+                        out = PlaceholderPartialResult(
+                            partial_code,
+                            func,
+                            args_before=join_args(pos_args[:placeholder_ind]),
+                            args_after=join_args(pos_args_after, star_args, kwd_args, dubstar_args),
+                            values_after=pos_args_after + star_args + [arg.split("=", 1)[1] for arg in kwd_args] + dubstar_args,
+                        )
+                    else:
+                        out = partial_code
 
                 else:
                     raise CoconutInternalException("invalid special trailer", trailer[0])
@@ -7690,7 +7736,10 @@ while True:
         self.internal_assert("simple" in augassign, original, loc, "invalid augmented assignment rhs tokens", augassign)
         op, item = augassign
 
-        if op == "|>=":
+        if op in ("|>=", "|?>=") and isinstance(item, PlaceholderPartialResult):
+            pipe_tokens = [ParseResults([name], name="expr"), op, ParseResults([item], name="expr")]
+            return name + " = " + self.pipe_handle(original, loc, pipe_tokens, value_used=True)
+        elif op == "|>=":
             return name + " = (" + item + ")(" + name + ")"
         elif op == "|*>=":
             return name + " = (" + item + ")(*" + name + ")"

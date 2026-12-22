@@ -3533,12 +3533,52 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
+    # piping into a partial with one ? is just a call, unless that would evaluate anything in a different order
+    for placeholder_pipe, placeholder_call in (
+        ("x |> f$(?, y)", "(f)(x, y)"),
+        ("f$(?, y) <| x", "(f)(x, y)"),
+        ("x |> f$(y, ?)", "(f)(y, x)"),
+        ("x - 1 |> f$(?, x + y, z[0])", "(f)(x - 1, x + y, z[0])"),
+        ("g(x) |> f$(g(1), ?, y, 'a', a=[y, (1, z)], b=n -> g(n))", "(f)(g(1), g(x), y, 'a', a=[y, (1, z)], b=lambda n: g(n))"),
+        ("x |> f$(?, g(y), *z, **z)", "(f)(x, g(y), *z, **z)"),
+        ("x |> f$(?, 1) |> f$(?, 2) |> f$(3, ?)", "(f)(3, (f)((f)(x, 1), 2))"),
+        ("x |?> f$(?, y)", "(None if x is None else (f)(x, y))"),
+        ("f$(?, y) <?| x", "(None if x is None else (f)(x, y))"),
+        ("g(x) |?> f$(?, g(y))", "(None if (__coconut_none_coalesce_0__ := g(x)) is None else (f)(__coconut_none_coalesce_0__, g(y)))"),
+        # (what's after the ? is evaluated first in all of these)
+        ("g(x) |> f$(?, g(y))", "(_coconut_complex_partial(f, {1: g(y)}, 2, ()))(g(x))"),
+        ("g(x) |> f$(?, y.z)", "(_coconut_complex_partial(f, {1: y.z}, 2, ()))(g(x))"),
+        ("x + 1 |> f$(?, g(y))", "(_coconut_complex_partial(f, {1: g(y)}, 2, ()))(x + 1)"),
+        ("x + 1 |> f$(?, *y)", "(_coconut_complex_partial(f, {}, 1, (), *y))(x + 1)"),
+        ("x + 1 |> f$(?, a=(n := x))", "(_coconut_partial(f, a=(n := x)))(x + 1)"),
+        ("(x := 1) |> f$(?, x)", "(_coconut_complex_partial(f, {1: x}, 2, ()))((x := 1))"),
+        ("x + 1 |> f$(?, [n for n in y])", "(_coconut_complex_partial(f, {1: [n for n in y]}, 2, ()))(x + 1)"),
+        # (and these aren't always a call with one more argument)
+        ("x |*> f$(?, y)", "(_coconut_complex_partial(f, {1: y}, 2, ()))(*x)"),
+        ("x |> f$(?, ?, y)", "(_coconut_complex_partial(f, {2: y}, 3, ()))(x)"),
+        ("x |> f$(a=?)", "(_coconut_complex_partial(f, {}, 0, ('a',)))(x)"),
+        ("x |> f$(?, y)$(1)", "(_coconut_partial(_coconut_complex_partial(f, {1: y}, 2, ()), 1))(x)"),
+    ):
+        assert parse("def h(x, y, z):\n    n = " + placeholder_pipe + "\n    return n", "block") == "def h(x, y, z):\n    n = " + placeholder_call + "\n    return n\n", placeholder_pipe
+    for placeholder_pipe, placeholder_call in (
+        ("x |>= f$(?, y)", "x = (f)(x, y)"),
+        ("x.y |>= f$(1, ?)", "x.y = (f)(1, x.y)"),
+        ("x |?>= f$(?, y)", "x = (None if x is None else (f)(x, y))"),
+        ("x[0] |>= f$(?, g(y))", "x[0] = (_coconut_complex_partial(f, {1: g(y)}, 2, ()))(x[0])"),
+    ):
+        assert parse("def h(x, y):\n    " + placeholder_pipe, "block") == "def h(x, y):\n    " + placeholder_call + "\n", placeholder_pipe
+    # (including a name that calls could reassign)
+    for placeholder_pipe in ("g() |> f$(?, y)", "y |> f$(?, g())"):
+        for reassigns, has_partial in (("global x, y\n    y += 1", True), ("y = 1", False)):
+            assert ("_partial(" in parse("def g():\n    " + reassigns + "\nx = " + placeholder_pipe)) is has_partial, (placeholder_pipe, reassigns)
     # a tail call of the function itself that is written as a pipe or an infix call is turned into a loop just the same
     for tre_pipe_call, tre_pipe_rebind in (
         ("a - 1 |> f", "(a,) = (a - 1,)"),
         ("f <| a - 1", "(a,) = (a - 1,)"),
         ("(a - 1,) |*> f", "(a,) = _coconut_mock_0(*(a - 1,))"),
         ("{'a': a - 1} |**> f", "(a,) = _coconut_mock_0(**"),
+        ("a - 1 |> f$(?)", "(a,) = (a - 1,)"),
+        ("a - 1 |> f$(?, b=a)", "(a,) = _coconut_mock_0(a - 1, b=a)"),
     ):
         tre_pipe_out = parse("def f(a):\n    return " + tre_pipe_call + "\n", "block")
         assert tre_pipe_rebind in tre_pipe_out and "continue" in tre_pipe_out, tre_pipe_out
