@@ -1410,6 +1410,9 @@ def suite_test_part_4() -> bool:
     else:
         assert False
     assert unrelated_fields(u) == (1, 2) and unrelated_fields(Unrelated(1, 2, 4)) == (1, 2, 4)
+    assert same_file_fields(PlainPair(1, 2)) == (1, 2) == same_file_fields(OddPair(1, 2)) and same_file_fields(SeqOne(1)) == 1
+    assert same_file_fields(SeqTwo(1, 2)) == (1, 2)
+    assert_raises(-> same_file_fields(tuple.__new__(PlainPair, (1, 2, 3))), MatchError)
     assert u |> (.a = 5) |> (.[2] = 7) == Unrelated(5, 2, 7) and Unrelated._make((1, 2, 3)) == u and u._asdict() == {"a": 1, "b": 2, "c": 3}
     su = StarUnrelated(1, 2, 3)
     assert su.rest == (2, 3) and repr(su) == "StarUnrelated(a=1, *rest=(2, 3))" and su matches StarUnrelated(1, 2, 3)

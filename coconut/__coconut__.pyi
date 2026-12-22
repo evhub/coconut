@@ -54,6 +54,7 @@ from __coconut__ import (
     _coconut_partial as _coconut_partial,
     _coconut_complex_partial as _coconut_complex_partial,
     _coconut_get_function_match_error as _coconut_get_function_match_error,
+    _coconut_pattern_calls as _coconut_pattern_calls,
     _coconut_base_pattern_func as _coconut_base_pattern_func,
     _coconut_addpattern as _coconut_addpattern,
     _coconut_sentinel as _coconut_sentinel,

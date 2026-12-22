@@ -1721,6 +1721,7 @@ duplicate data field 'x' (line 1)
 
 
 def test_api() -> bool:
+    import threading
     assert not logger.enable_colors(sys.stdout)
     if IPY:
         import coconut.highlighter  # noqa # type: ignore
@@ -4481,24 +4482,56 @@ class C(_coconut_data_fields_C, _coconut.object):
 """ in parse("data C(cls: int, *count: str)", "lenient")
     setup(line_numbers=False, target="3.8")
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_data_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n        _coconut_match_set_name_b = _coconut_match_temp_0[1]\n        _coconut_match_set_name_c = _coconut_match_temp_0[2:]\n" in parse(starred_match_src, "lenient")
+    # functions only get the fields directly from instances of data types that are known to be plain tuples of them
+    for data_src, pattern, reads_directly in (
+        ("data D(a, b)", "D(x, y)", True),
+        ("data D[T](a: T, b: int = 0)", "D(x, y)", True),
+        ("union U:\n    data D(a, b)\n    data E(a)", "D(x, y)", True),
+        ("data D(a, b=0)", "D(x)", False),
+        ("data D(a, *b)", "D(x, y)", False),
+        ("data D(a, b) from Base", "D(x, y)", False),
+        ("union U from Base:\n    data D(a, b)\n    data E(a)", "D(x, y)", False),
+        ("data D(a, b):\n    def __getitem__(self, i) = 1", "D(x, y)", False),
+        ("union U:\n    data D(a, b)\n    data E(a)\n    with:\n        def __len__(self) = 1", "D(x, y)", False),
+        ("@dec\ndata D(a, b)", "D(x, y)", False),
+        ("@dec\nunion U:\n    data D(a, b)\n    data E(a)", "D(x, y)", False),
+        ("data D(a, b)\nD = dec(D)", "D(x, y)", False),
+        ("data D(a, b)", "D(x, y), D", False),
+    ):
+        fields_src = data_src + "\nmatch def f(" + pattern + ") = x"
+        fields_out = parse(fields_src, "lenient")
+        assert "_coconut_match_data_fields(_coconut_match_temp_0, D, 'D', " in fields_out, fields_src
+        assert ("_coconut_match_temp_0 if _coconut_type(_coconut_match_temp_0) is D and _coconut.len(_coconut_match_temp_0) == 2 else " in fields_out) is reads_directly, fields_src
     # the methods that handle starred data fields are only for runtime, as type checkers get them from _coconut.data_fields
     starred_data = parse("data S(*xs)", "lenient")
     assert "    if TYPE_CHECKING:\n        _coconut_data_starred = True\n    else:\n        __match_args__ = ()\n" in starred_data
     assert "    if not TYPE_CHECKING:\n        @_coconut.classmethod\n        def _make(" in starred_data
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
-    assert "if TYPE_CHECKING:\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
+    assert "if TYPE_CHECKING:\n        _coconut_match_set_name_x = _coconut_sentinel\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
+    assert parse("match def f(x) = x", "lenient").count("_coconut_match_set_name_x = ") == 2
     # type checkers don't see a literal default, since they'd otherwise see its type as one of the types of the argument, and so
     #  reject code that uses the argument as anything else
     assert "    if not TYPE_CHECKING and _coconut_match_temp_0 is _coconut_sentinel:\n" in parse("match def f(x=()) = x", "lenient")
     # pattern-matching functions' parameters are annotated as Any where the target allows it (so type checkers don't treat the first one as self)
     setup(line_numbers=False, target="3.5")
-    assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse("match def f(x) = x", "lenient")
+    assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse("class C:\n    match def f(x) = x", "lenient")
+    # (which there's only a separate parameter for where super() might need it)
+    for no_super_code in ("match def f(x) = x", "def g():\n    match def f(x) = x\n    return f", "case def f:\n    case(x) = x.__class__"):
+        assert "def f(*_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse(no_super_code, "lenient"), no_super_code
+    for super_code in ("class C:\n    case def f:\n        case(x) = x", "class C:\n    def g(self):\n        match def f(x) = x\n        return f", "def g(c):\n    __class__ = c\n    match def f(x) = super().f(x)\n    return f"):
+        assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse(super_code, "lenient"), super_code
     # (and case defs declare their check variable as a bool, so type checkers know when every case returns)
     assert "_coconut_match_check_0 = False  # type: _coconut.bool\n" in parse("case def f:\n    case(x) = x", "lenient")
+    # (whose bodies go where their names are bound, inside of their guards)
+    assert re.search(
+        r"\n( +)if _coconut_match_check_0:\n\1    x = _coconut_match_set_name_x\n\s*if x > 0:\n\s*# one\n\1        return x\n\1    else:\n\1        _coconut_match_check_0 = False\n",
+        parse("case def f:\n    case(x if x > 0):\n        # one\n        return x\n    case(x) = -x", "lenient"),
+    )
     setup(line_numbers=False, target="3.4")
-    assert "def f(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs):" in parse("match def f(x) = x", "lenient")
+    assert "def f(*_coconut_match_args, **_coconut_match_kwargs):" in parse("match def f(x) = x", "lenient")
+    assert "def f(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs):" in parse("class C:\n    match def f(x) = x", "lenient")
     # (where they can't be, type checkers are told that the first one is Any instead)
-    assert "if TYPE_CHECKING:\n        _coconut_match_first_arg = _coconut.typing.cast(_coconut.typing.Any, _coconut_match_first_arg)\n" in parse("match def f(x) = x", "lenient")
+    assert "    if TYPE_CHECKING:\n            _coconut_match_first_arg = _coconut.typing.cast(_coconut.typing.Any, _coconut_match_first_arg)\n" in parse("class C:\n    match def f(x) = x", "lenient")
     setup(line_numbers=False, target="3.8")
     # the type signatures of a typed case def mean what they would on the same kind of def: those of an async one are async
     #  defs, so that their return types are what awaiting it gives, and those of a generator are generators, so that their
@@ -4681,7 +4714,7 @@ else:
     #  type goes with its data line, rather than with its first decorator's, which match data's error doesn't show either)
     match_def_line_numbers_out = parse('match def f(0):\n    """doc"""\n    return (\n        1)\n\n@ident\n# c\nmatch data M(int() as y)\nz = 1\n', "lenient")
     for expected in (
-        "    _coconut_FunctionMatchError = _coconut_get_function_match_error()  #1 (line in Coconut source)",
+        "    _coconut_FunctionMatchError = _coconut_get_function_match_error() if _coconut_pattern_calls else _coconut_MatchError  #1 (line in Coconut source)",
         "        raise _coconut_FunctionMatchError('match def f(0):', _coconut_match_args)  #1 (line in Coconut source)",
         "    return (1)  #3 (line in Coconut source)",
         "    __slots__ = ()  #8 (line in Coconut source)",
@@ -4845,6 +4878,28 @@ def local():
     sep_three = addpattern(separate_vars["sep_h"])(sep_k)
     assert (sep_three(0), sep_three(1), sep_three(2)) == (0, 1, 2)
     assert_raises(-> sep_three(3), MatchError)
+    # (including with Coconut 3.4.0's, which doesn't know about _coconut_pattern_calls, whichever comes first)
+    class OldFunctionMatchError(MatchError)
+    match_error_ns = sys.__dict__["_coconut_function_match_error_ns"]
+    try:
+        for old_first in (False, True):
+            sys.__dict__.pop("_coconut_function_match_error_ns")
+            if old_first:
+                sys.__dict__["_coconut_function_match_error_ns"] = threading.local()
+            with_old_vars: dict = {"__name__": "compiled_with_old"}
+            exec(parse('match def f(0) = "zero"\naddpattern def f(1) = "one"\n', "file"), with_old_vars)
+            f_with_old = with_old_vars["f"]
+            assert (f_with_old(0), f_with_old(1), bool(with_old_vars["_coconut_pattern_calls"])) == ("zero", "one", old_first)
+            # (what an addpattern function of Coconut 3.4.0's does)
+            old_contexts = sys.__dict__["_coconut_function_match_error_ns"].__dict__.setdefault("contexts", [])
+            old_contexts.append(OldFunctionMatchError)
+            assert_raises(-> f_with_old.patterns[0](2), OldFunctionMatchError)
+            assert old_contexts.pop() is None
+            assert (f_with_old(0), f_with_old(1)) == ("zero", "one")
+            assert_raises(-> f_with_old(2), with_old_vars["MatchError"])
+            assert old_contexts == []
+    finally:
+        sys.__dict__["_coconut_function_match_error_ns"] = match_error_ns
 
     # inspect.signature shows which parameters of a typed case def are keyword-only, which its type signature can only say
     #  where Python can, since it compiles to a def for type checkers
@@ -5168,7 +5223,7 @@ def f[T](x):
             "case def (<+>):\n    case(x, 0) = x\n    case(x, y) = y",
         ):
             op_func_parsed = parse("operator <+>\n(<+>) = min\n" + op_func_def, "block")
-            assert "def _coconut_op_U3c_U2b_U3e(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs)" in op_func_parsed, op_func_def
+            assert "def _coconut_op_U3c_U2b_U3e(*_coconut_match_args, **_coconut_match_kwargs)" in op_func_parsed, op_func_def
             assert "_coconut_FunctionMatchError('" + op_func_def.split("\n")[0] + "', " in op_func_parsed or op_func_def.startswith("case"), op_func_def
             assert ("_coconut_addpattern(_coconut_op_U3c_U2b_U3e)" in op_func_parsed) is op_func_def.startswith("addpattern"), op_func_def
         #  (which is the function that every use of the operator calls)

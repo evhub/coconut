@@ -258,6 +258,7 @@ class MatchError(Exception):
 _coconut_MatchError = MatchError
 
 
+_coconut_pattern_calls: _t.List[None] = ...
 def _coconut_get_function_match_error() -> _t.Type[MatchError]: ...
 
 

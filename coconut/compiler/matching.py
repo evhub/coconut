@@ -130,10 +130,21 @@ def is_simple_name(item):
     return simple_name_regex.match(item) is not None
 
 
+def is_tuple_or_list_check(item):
+    """Check whether item is a tuple or a list, which is quick (and quicker than checking for both at once)."""
+    return "_coconut.isinstance(" + item + ", _coconut.tuple) or _coconut.isinstance(" + item + ", _coconut.list)"
+
+
 def is_sequence_check(item):
     """Check whether item is a collections.abc.Sequence, quickly for tuples and lists (and their subclasses,
     which are always Sequences), since checking against the ABC itself is slow."""
-    return "(_coconut.isinstance(" + item + ", (_coconut.tuple, _coconut.list)) or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
+    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
+
+
+def is_iterable_check(item):
+    """Check whether item is a collections.abc.Iterable, quickly for tuples and lists, as for is_sequence_check (which type
+    checkers don't see, since they'd see anything that they don't know isn't a tuple or a list as one afterwards)."""
+    return "(not TYPE_CHECKING and (" + is_tuple_or_list_check(item) + ") or _coconut.isinstance(" + item + ", _coconut.abc.Iterable))"
 
 
 def len_check(min_len, max_len, item_len):
@@ -272,20 +283,21 @@ def match_funcdef_setup_code(
 ):
     """Get initial code to set up a match funcdef.
 
-    If the function's parameters aren't annotated as Any, type checkers are told that first_arg is,
-    since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef), unless it's
-    the class that a method like __new__ takes first, which they do treat it as (see Compiler.match_func_first_arg).
+    If the function has a first_arg (see Compiler.match_func_first_arg), and its parameters aren't annotated as Any, type
+    checkers are told that first_arg is, since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef),
+    unless it's the class that a method like __new__ takes first, which they do treat it as.
 
     If the function's first argument has a default, then _coconut_sentinel can be explicitly passed for it along with other
     arguments, since that's what the function's signature gives as its default (see Compiler.match_param_default)."""
-    # pop the FunctionMatchError from context
-    # and fix args to include first_arg, which we have to do to make super work
-    return handle_indentation("""
-{function_match_error_var} = _coconut_get_function_match_error()
+    # get the FunctionMatchError from context
+    code = function_match_error_var + " = _coconut_get_function_match_error() if _coconut_pattern_calls else _coconut_MatchError\n"
+    if first_arg is None:
+        return code
+    # fix args to include first_arg, which we have to do to make super work
+    return code + handle_indentation("""
 {first_arg_is_any}if {first_arg} is not _coconut_sentinel{or_args}:
     {args} = ({first_arg},) + {args}
     """).format(
-        function_match_error_var=function_match_error_var,
         first_arg_is_any="" if annotated or first_arg == match_cls_arg_var else handle_indentation("""
 if TYPE_CHECKING:
     {first_arg} = _coconut.typing.cast(_coconut.typing.Any, {first_arg})
@@ -294,6 +306,30 @@ if TYPE_CHECKING:
         args=args,
         or_args=" or " + args if first_has_default else "",
     )
+
+
+def case_kwargs_code(matchers):
+    """Get code to put before each of the given matchers of the cases of a case def, in order, and the setup code that it
+    needs before all of them, so that each case sees all the keyword arguments, even if an earlier one took some of them out
+    of match_to_kwargs_var or bound a pattern to it. Returns (setup code, code for each case)."""
+    kwargs_store = match_to_kwargs_var + "_store"
+    case_code = []
+    changed = False
+    for matcher in matchers[:-1]:
+        if matcher.kwargs_bound:
+            kwargs_expr = kwargs_store + ".copy()"
+        elif matcher.kwargs_may_change:
+            # (there's nothing to take out of them if there aren't any, as there usually aren't)
+            kwargs_expr = kwargs_store + ".copy() if " + kwargs_store + " else " + kwargs_store
+        else:
+            kwargs_expr = kwargs_store if changed else None
+        case_code.append("" if kwargs_expr is None else match_to_kwargs_var + " = " + kwargs_expr + "\n")
+        changed = changed or matcher.kwargs_bound or matcher.kwargs_may_change
+    # (no case after the last one needs them, so it can change them)
+    if changed:
+        return kwargs_store + " = " + match_to_kwargs_var + "\n", case_code + [match_to_kwargs_var + " = " + kwargs_store + "\n"]
+    else:
+        return "", case_code + [""]
 
 
 def match_args_len_code(args=match_to_args_var):
@@ -328,36 +364,32 @@ class CaseFact(object):
     """Something about what a case of a match (or of a case def) is matched against that the case checks before anything
     else (and so before any of its own code that could change it): key identifies it across cases, def_expr computes it
     (before the case, which it can then be shared with later cases through), use_fmt is the check of the case (or
-    something that it implies) in terms of it (as {fact}), inline_expr is that check without it (or None if checking it
-    before the case isn't worth it when no other case shares it, since checking it again in the case is slow), implies
-    is the key of a fact that this one implies, if the case checks that just before, stable is whether it can't change
-    between cases (see Matcher.may_change_facts), and unknown is what it's shared as if it can't be computed, which
-    use_fmt never accepts."""
-    __slots__ = ("key", "def_expr", "use_fmt", "inline_expr", "implies", "stable", "unknown")
+    something that it implies) in terms of it (as {fact}), implies is the key of a fact that this one implies, if the case
+    checks that just before, stable is whether it can't change between cases (see Matcher.may_change_facts), and unknown is
+    what it's shared as if it can't be computed, which use_fmt never accepts."""
+    __slots__ = ("key", "def_expr", "use_fmt", "implies", "stable", "unknown")
 
-    def __init__(self, key, def_expr, use_fmt="{fact}", inline_expr=True, implies=None, stable=False, unknown="False"):
+    def __init__(self, key, def_expr, use_fmt="{fact}", implies=None, stable=False, unknown="False"):
         self.key = key
         self.def_expr = def_expr
         self.use_fmt = use_fmt
-        self.inline_expr = def_expr if inline_expr is True else inline_expr
         self.implies = implies
         self.stable = stable
         self.unknown = unknown
 
 
-def case_prefilters(matchers, get_fact_var, only_shared=False):
+def case_prefilters(matchers, get_fact_var):
     """Get what each of the given matchers, one for each case of a match (or of a case def) in order, checks first, as a
     (code defining the facts that it shares with later cases, condition) pair, or (None, None) for nothing, to check before
-    running the case at all (see Matcher.leading_facts), so that a case that won't match is skipped as soon as possible,
-    and what several cases check is only checked once. Only runtime code uses these (type checkers see no difference: the
-    facts are only defined if not TYPE_CHECKING, and the condition is only checked if not TYPE_CHECKING, as in
-    'if TYPE_CHECKING or <condition>:'), so moving checks into them doesn't stop type checkers from narrowing anything.
+    running the case at all (see Matcher.leading_facts), so that what several cases check is only checked once when it means
+    that they don't match. Only runtime code uses these (type checkers see no difference: the facts are only defined if not
+    TYPE_CHECKING, and the condition is only checked if not TYPE_CHECKING, as in 'if TYPE_CHECKING or <condition>:'), so
+    moving checks into them doesn't stop type checkers from narrowing anything.
 
-    Since a case that matches still checks everything itself, only what's worth checking first is used: a fact is only
-    shared if at least three cases check it (and, if only_shared, the first of them just checks it itself), and only
-    checks of what's being matched (rather than of how many arguments a function got, which are only there to make it
-    safe to check its arguments) are worth checking first, if they're shared, or if only_shared is false, which it
-    should be when what a case does before its checks is slow."""
+    Since a case that matches still checks everything itself, and what it does before its checks is quick, a fact is only
+    worth checking first if at least three cases check it (and the first of them just checks it itself), and only if it's
+    about what's being matched (rather than about how many arguments a function got, which is only checked before the facts
+    about its arguments to make them safe to check)."""
     # facts that aren't stable can only be shared between cases from one case that may change them to the next, and
     #  a fact can only be computed once what a case checks before it holds (as the argument of a function that it's
     #  about only exists once the function's arguments have been checked), so it's shared as unknown otherwise, and only
@@ -383,40 +415,32 @@ def case_prefilters(matchers, get_fact_var, only_shared=False):
     prefilters = []
     fact_vars = {}
     for i in range(len(matchers)):
-        # (conds is of (fact, use key or None to check it inline) pairs)
-        conds = []
+        defs = []
+        cond = None
+        # (what makes it safe to compute the next fact)
+        earlier_cond = None
         for j, fact in enumerate(all_leading_facts[i]):
             fact_key = use_key(fact, i, j)
             fact_users = users[fact_key]
-            if len(fact_users) >= 3 and not (only_shared and i == fact_users[0]):
-                conds.append((fact, fact_key))
-            elif not only_shared and fact.inline_expr is not None and len(matchers) > 1:
-                conds.append((fact, None))
-            else:
+            if len(fact_users) < 3 or i == fact_users[0]:
                 # (what comes after it might not be safe to check without it)
                 break
-        while conds and conds[-1][0].key[0] == "arity":
-            conds.pop()
-        if not conds or only_shared and all(fact_key is None for _, fact_key in conds):
-            prefilters.append((None, None))
-            continue
-        defs = []
-        cond_strs = []
-        for fact, fact_key in conds:
-            if fact_key is None:
-                cond_strs.append("(" + fact.inline_expr + ")")
-            else:
-                fact_var = fact_vars.get(fact_key)
-                if fact_var is None:
-                    fact_var = fact_vars[fact_key] = get_fact_var()
-                    fact_def = fact.def_expr
-                    if cond_strs:
-                        fact_def = "(" + fact_def + ") if " + " and ".join(cond_strs) + " else " + fact.unknown
-                    defs.append(fact_var + " = " + fact_def + "\n")
-                cond_strs.append(fact.use_fmt.format(fact=fact_var))
-        prefilters.append((
+            if fact.key[0] == "arity":
+                earlier_cond = fact.def_expr
+                continue
+            fact_var = fact_vars.get(fact_key)
+            if fact_var is None:
+                fact_var = fact_vars[fact_key] = get_fact_var()
+                defs.append(
+                    fact_var + " = "
+                    + (fact.def_expr if earlier_cond is None else "(" + fact.def_expr + ") if " + earlier_cond + " else " + fact.unknown)
+                    + "\n"
+                )
+            # (which implies all of the ones before it, since it's shared as unknown if they don't hold)
+            cond = earlier_cond = fact.use_fmt.format(fact=fact_var)
+        prefilters.append((None, None) if cond is None else (
             "if not TYPE_CHECKING:\n" + openindent + "".join(defs) + closeindent if defs else "",
-            " and ".join(cond_strs),
+            cond,
         ))
     return prefilters
 
@@ -616,7 +640,7 @@ class Matcher(object):
         "child_group_matches",
         "guards",
         "parent_names",
-        "old_rule_flags",
+        "old_rule_conds",
         "hidden_from_type_checkers",
         "never_succeeds",
         "ends_outer_search",
@@ -704,7 +728,7 @@ class Matcher(object):
         # (for each child group, the defs that this matcher only has for the sake of it, and a list of make_child_match for
         #  everything that it matches, for matching that again inside of another child group; see match_in_children)
         self.child_group_matches = []
-        self.old_rule_flags = []
+        self.old_rule_conds = []
         self.hidden_from_type_checkers = False
         # (set for a child matcher that only ever raises an error, so it doesn't count when working out what names
         #  its siblings always bind)
@@ -751,7 +775,7 @@ class Matcher(object):
         # (whether the function patterns that this matcher matches use match_to_args_len_var, which the function then has
         #  to define with match_args_len_code, and whether they can change match_to_kwargs_var, by taking keyword arguments out
         #  of it or by binding a pattern to it, which a case def then has to copy for them so that its other cases still see
-        #  all the keyword arguments; see case_kwargs_expr)
+        #  all the keyword arguments; see case_kwargs_code)
         self.args_len_used = False
         self.kwargs_may_change = False
         self.kwargs_bound = False
@@ -970,13 +994,14 @@ class Matcher(object):
         """Adds cond as a guard."""
         self.guards.append(cond)
 
-    def add_old_rule_check(self, cond):
-        """Record that the checks just added only pass under Coconut's old,
-        deprecated sequence matching rules (not Python's PEP 634 rules) when cond is true.
-        If the overall match then succeeds, a deprecation warning is issued at runtime."""
-        flag_var = self.get_temp_var()
-        self.add_pure_def(flag_var + " = " + cond)
-        self.old_rule_flags.append(flag_var)
+    def add_old_rule_check(self, item, allow_non_sequences=False):
+        """Record that the checks just added only pass under Coconut's old, deprecated sequence matching rules (not Python's
+        PEP 634 rules) when item is a string or, if allow_non_sequences, isn't a sequence. If the overall match then succeeds,
+        a deprecation warning is issued at runtime."""
+        old_rule_cond = "_coconut.isinstance(" + item + ", _coconut.str_like_types)"
+        if allow_non_sequences:
+            old_rule_cond = "(not _coconut.isinstance(" + item + ", _coconut.abc.Sequence) or " + old_rule_cond + ")"
+        self.old_rule_conds.append("not (" + is_tuple_or_list_check(item) + ") and " + old_rule_cond)
 
     def iter_children(self):
         """Iterate over all child matchers."""
@@ -1002,12 +1027,14 @@ class Matcher(object):
 
     def all_type_checking_decls(self, declared=None):
         """Get the type_checking_decls and escaping_temp_decls of this matcher and all its children that type checkers see,
-        other than those of names in declared or declared before (which the top-level matcher makes before any of its
-        checks, since a child's checks can be anywhere in them)."""
+        and declarations of the variables that store what their names get bound to, other than those of names in declared or
+        declared before (which the top-level matcher makes before any of its checks, since a child's checks can be anywhere
+        in them)."""
         if declared is None:
             declared = set()
         decls = []
-        for decl in self.type_checking_decls + self.escaping_temp_decls:
+        set_name_decls = [self.get_set_name_var(name) + " = _coconut_sentinel" for name in self.names]
+        for decl in set_name_decls + self.type_checking_decls + self.escaping_temp_decls:
             name = assigned_name_regex.match(decl).group(1)
             if name not in declared:
                 declared.add(name)
@@ -1018,7 +1045,7 @@ class Matcher(object):
 
     def uses_old_rules(self):
         """Whether this matcher or any of its children might match using Coconut's old sequence matching rules."""
-        return bool(self.old_rule_flags) or any(child.uses_old_rules() for child in self.iter_children())
+        return bool(self.old_rule_conds) or any(child.uses_old_rules() for child in self.iter_children())
 
     def old_rules_warning(self):
         """Get code to issue a deprecation warning for a match that only succeeded due to Coconut's old sequence matching rules."""
@@ -1083,7 +1110,7 @@ class Matcher(object):
         return self.comp.get_temp_var("match_temp")
 
     def get_set_name_var(self, name):
-        """Gets the var for checking whether a name should be set."""
+        """Gets the var that stores what a name matched until everything has matched."""
         return match_set_name_var + "_" + name
 
     def add_default_expr(self, assign_to, default):
@@ -1111,19 +1138,7 @@ if {hide}{assign_to} is _coconut_sentinel:
             vars_var = self.get_temp_var()
             add_names_code = []
             for name in list(self.names) + [name for name in sorted(names_in_code(code) or ()) if name in self.parent_names]:
-                add_names_code.append(
-                    handle_indentation(
-                        """
-if {set_name_var} is not _coconut_sentinel:
-    {vars_var}["{name}"] = {set_name_var}
-                        """,
-                        add_newline=True,
-                    ).format(
-                        set_name_var=self.get_set_name_var(name),
-                        vars_var=vars_var,
-                        name=name,
-                    )
-                )
+                add_names_code.append(vars_var + '["' + name + '"] = ' + self.get_set_name_var(name) + "\n")
             # the variables of an enclosing function aren't in the function's locals() unless the function itself
             #  refers to them, so refer to the names in the default here (skipping any that aren't defined, or are
             #  local variables that aren't set yet, which will get looked up as globals as before)
@@ -1391,10 +1406,10 @@ if {assign_to} is _coconut_sentinel:
         """Check that item is iterable, before matching what it iterates over (which might consume it)."""
         self.runs_other_code = True
         fact_item = self.resolve_fact_item(item)
-        check = "_coconut.isinstance(" + item + ", _coconut.abc.Iterable)"
+        check = is_iterable_check(item)
         self.add_fact_check(
             check,
-            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr="_coconut.isinstance(" + fact_item + ", _coconut.abc.Iterable)", inline_expr=None),
+            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr=is_iterable_check(fact_item)),
         )
 
     def match_all_in(self, matches, item):
@@ -1408,21 +1423,6 @@ if {assign_to} is _coconut_sentinel:
         if check is not None:
             self.add_check(check)
         return check
-
-    def case_kwargs_expr(self, is_last_case):
-        """Get what a case def should set match_to_kwargs_var to for this matcher from the keyword arguments that it was
-        called with, which it keeps in match_to_kwargs_var + "_store"."""
-        kwargs_store = match_to_kwargs_var + "_store"
-        # (no case after the last one needs them)
-        if is_last_case:
-            return kwargs_store
-        elif self.kwargs_bound:
-            return kwargs_store + ".copy()"
-        elif self.kwargs_may_change:
-            # (there's nothing to take out of them if there aren't any, as there usually aren't)
-            return kwargs_store + ".copy() if " + kwargs_store + " else " + kwargs_store
-        else:
-            return kwargs_store
 
     def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var):
         """Match pattern-matching function tokens."""
@@ -1561,7 +1561,7 @@ if {assign_to} is _coconut_sentinel:
             check = args_len() + (" >= " if allow_star_args else " == ") + str(num_args) + " and not " + kwargs + " or " + check
         if check is not None:
             # (the case fact is only the length, since that's all that makes it safe to check the arguments in args)
-            self.add_fact_check(check, CaseFact(key=("arity", check_len), def_expr="(" + check_len + ")", stable=True) if check_len is not None else None)
+            self.add_fact_check(check, CaseFact(key=("arity", check_len), def_expr=check_len, stable=True) if check_len is not None else None)
 
     def match_with_default(self, match, item, default):
         """Match a function argument with a default value, where item is _coconut_sentinel if it wasn't passed."""
@@ -1757,7 +1757,6 @@ if {assign_to} is _coconut_sentinel:
                     key=("seq_len", seq_fact_item),
                     def_expr="_coconut.len(" + seq_fact_item + ") if " + is_sequence_check(seq_fact_item) + " else -1",
                     use_fmt=("0 <= " if not min_len and max_len else "") + len_check(min_len, max_len, "{fact}"),
-                    inline_expr=is_sequence_check(seq_fact_item) + " and " + len_check(min_len, max_len, "_coconut.len(" + seq_fact_item + ")"),
                     implies=("seq", seq_fact_item),
                     unknown="-1",
                 )
@@ -2172,7 +2171,7 @@ if {assign_to} is _coconut_sentinel:
             None if fact_item is None else CaseFact(key=("seq", fact_item), def_expr=is_sequence_check(fact_item)),
         )
         # TODO: in Coconut v4, switch to PEP 634 rules and don't match strings here
-        self.add_old_rule_check("_coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check(item)
 
         # extract groups
         seq_type, seq_groups = self.proc_sequence_match(tokens)
@@ -2206,7 +2205,7 @@ if {assign_to} is _coconut_sentinel:
         # abc check
         self.add_iterable_check(item)
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
-        self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check(item, allow_non_sequences=True)
 
         # match sequence
         temp_item_var = self.get_temp_var()
@@ -2221,7 +2220,7 @@ if {assign_to} is _coconut_sentinel:
         # abc check
         self.add_iterable_check(item)
         # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
-        self.add_old_rule_check("not " + is_sequence_check(item) + " or _coconut.isinstance(" + item + ", _coconut.str_like_types)")
+        self.add_old_rule_check(item, allow_non_sequences=True)
 
         self.handle_star_sequence(tokens, item)
 
@@ -3264,23 +3263,17 @@ except _coconut.Exception as _coconut_view_func_exc:
         self.type_checking_shadow_names = bound
         return "".join(match_stmts), bound
 
-    def out(self, old_rules_flag=None):
+    def out(self, old_rules_flag=None, body=None):
         """Return pattern-matching code assuming check_var starts False.
+
+        If body is passed, it's put where it runs once everything has matched, in the same block as what binds the names, which
+        is faster than putting it in one after this, but type checkers then only know what the names are in it.
 
         If old_rules_flag is passed, this matcher is a child matcher, and old_rules_flag will be set to True
         if this matcher succeeds using Coconut's old sequence matching rules. Otherwise, this matcher
         is the top-level matcher and will issue a deprecation warning if it succeeds using those rules."""
         out = []
-        old_rule_flags = self.old_rule_flags[:]
-
-        # initialize our own old rules flags (they're only checked after they're set, but they're
-        #  set deep inside the checks, which type checkers might not see, e.g. due to TYPE_CHECKING guards)
-        for flag_var in self.old_rule_flags:
-            out.append(flag_var + " = False\n")
-
-        # set match_set_name_vars to sentinels
-        for name in self.names:
-            out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
+        old_rule_conds = self.old_rule_conds[:]
 
         # remember what the names that might get assigned before this fails were
         old_vars = []
@@ -3334,7 +3327,7 @@ if not TYPE_CHECKING:
             # handle parameterized child groups
             if isinstance(children[0], str):
                 parameterization, child = children
-                child_flag = self.init_child_old_rules_flag(child, out, old_rule_flags)
+                child_flag = self.init_child_old_rules_flag(child, out, old_rule_conds)
                 out.append(
                     handle_indentation(
                         """
@@ -3358,7 +3351,7 @@ if {check_var}:
 
             # handle normal child groups
             else:
-                child_flags = [self.init_child_old_rules_flag(child, out, old_rule_flags) for child in children]
+                child_flags = [self.init_child_old_rules_flag(child, out, old_rule_conds) for child in children]
                 child_outs = [child.out(child_flag) for child, child_flag in zip(children, child_flags)]
                 hidden_child_outs.extend(
                     child_out for child, child_out in zip(children, child_outs) if child.hidden_from_type_checkers
@@ -3404,40 +3397,19 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
                 ).format(check_var=self.check_var, old_var=old_var, name=name)
             )
 
-        # commit variable definitions
-        name_set_code = []
-        for name in self.names:
-            name_set_code.append(
-                handle_indentation(
-                    """
-if {set_name_var} is not _coconut_sentinel:
-    {name} = {set_name_var}
-                    """,
-                    add_newline=True,
-                ).format(
-                    set_name_var=self.get_set_name_var(name),
-                    name=name,
-                )
-            )
-        if name_set_code:
-            out.append(
-                handle_indentation(
-                    """
-if {check_var}:
-    {name_set_code}
-                    """,
-                ).format(
-                    check_var=self.check_var,
-                    name_set_code="".join(name_set_code),
-                )
-            )
+        # commit variable definitions (once this has matched, all of them have been set)
+        name_set_code = [name + " = " + self.get_set_name_var(name) + "\n" for name in self.names]
+        if name_set_code or body is not None:
+            out.append("if " + self.check_var + ":\n" + openindent + "".join(name_set_code) + (closeindent if body is None else ""))
 
         # show type checkers more precise types for the names bound at the top level
         if not self.is_child and self.include_type_checking_shadow:
             out.append(self.type_checking_shadow())
 
         # handle guards
-        if self.guards:
+        if self.guards and body is not None:
+            out.append("if " + paren_join(self.guards, "and") + ":\n" + openindent)
+        elif self.guards:
             out.append(
                 handle_indentation(
                     """
@@ -3451,30 +3423,10 @@ if {check_var} and not ({guards}):
                 )
             )
 
-        # handle use of old sequence matching rules
-        if old_rule_flags:
-            out.append(
-                handle_indentation(
-                    """
-if {check_var} and ({old_rule_flags}):
-    {on_old_rules}
-                    """,
-                    add_newline=True,
-                ).format(
-                    check_var=self.check_var,
-                    old_rule_flags=" or ".join(old_rule_flags),
-                    on_old_rules=(
-                        self.old_rules_warning() if old_rules_flag is None
-                        else old_rules_flag + " = True"
-                    ),
-                )
-            )
-
         # the code after the checks (that of the children, the shadow, and the guards) only runs when they all pass, which
         #  type checkers can't tell, so the temporary variables that the checks define and it reads get declared first
         #  (unless type checkers always see them defined, since the checks around them always pass for type checkers,
-        #  they're declared with a type comment where they're defined, which only their first definition can have,
-        #  or they're old rules flags, which always start out defined)
+        #  or they're declared with a type comment where they're defined, which only their first definition can have)
         #  (and those that only the code of children hidden from type checkers reads don't need to be)
         after_checks = "".join(out[after_checks_ind:])
         for hidden_child_out in hidden_child_outs:
@@ -3488,10 +3440,33 @@ if {check_var} and ({old_rule_flags}):
                 temp_var = assigned_name_match.group(1)
                 if (
                     temp_var in self.comp.temp_var_bases
-                    and temp_var not in self.old_rule_flags
                     and re.search(r"\b" + temp_var + r"\b", after_checks)
                 ):
                     self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel")
+
+        # handle use of old sequence matching rules (which type checkers don't need to see)
+        if old_rule_conds:
+            out.append(
+                handle_indentation(
+                    """
+if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
+    {on_old_rules}
+                    """,
+                    add_newline=True,
+                ).format(
+                    check_var=self.check_var,
+                    old_rule_conds=" or ".join(old_rule_conds),
+                    on_old_rules=(
+                        self.old_rules_warning() if old_rules_flag is None
+                        else old_rules_flag + " = True"
+                    ),
+                )
+            )
+
+        if body is not None:
+            out.append(body + "\n" + closeindent)
+            if self.guards:
+                out.append("else:\n" + openindent + self.check_var + " = False\n" + closeindent * 2)
 
         if not self.is_child:
             type_checking_lines = self.type_checking_setup + self.all_type_checking_decls()
@@ -3527,27 +3502,25 @@ if {check_var} and ({old_rule_flags}):
             names.update(child.names_assigned_by_checks())
         return names
 
-    def init_child_old_rules_flag(self, child, out, old_rule_flags):
+    def init_child_old_rules_flag(self, child, out, old_rule_conds):
         """If child might use old sequence matching rules, get a flag for it to set,
-        initialize that flag, and register it in old_rule_flags."""
+        initialize that flag, and register it in old_rule_conds."""
         if not child.uses_old_rules():
             return None
         child_flag = self.get_temp_var()
         out.append(child_flag + " = False\n")
-        old_rule_flags.append(child_flag)
+        old_rule_conds.append(child_flag)
         return child_flag
 
-    def guards_for_type_checkers(self, loc=None):
+    def guards_for_type_checkers(self):
         """Get code that shows type checkers what the guards tell them about the types of things (e.g. that x is an
         int after 'if isinstance(x, int)'), to go at the start of the code that runs when the match succeeds (since,
-        at runtime, the guards are only checked once, in the code that sets check_var, which they can't see through).
-
-        The code gets the line number of loc, if passed, or else of the match."""
+        at runtime, the guards are only checked once, in the code that sets check_var, which they can't see through)."""
         if not self.guards:
             return ""
         return self.comp.mark_lines_with_ln(
             "if TYPE_CHECKING:\n" + openindent + "assert " + paren_join(self.guards, "and") + "\n" + closeindent,
-            lineno(self.loc if loc is None else loc, self.original),
+            lineno(self.loc, self.original),
         )
 
     def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False, set_check_var_only=False):
