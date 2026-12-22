@@ -7685,6 +7685,7 @@ z = f(x) + (
 
     # errors come from the right line (below Python 3.8, calls are on the line that their arguments end on)
     if CPYTHON and PY38:
+        setup(line_numbers=True, target="sys")
         for ln, source in (
             (3, "x = [\n    int('1'),\n    int('a'),\n    int('2'),\n]"),
             (4, "(\n    ['1', 'a']\n    |> map$(int)\n    |> list\n    |> print\n)"),
