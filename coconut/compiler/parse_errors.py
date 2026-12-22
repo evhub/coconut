@@ -1645,6 +1645,65 @@ def lambda_params_message(stripped_before, stripped_after):
     return "a lambda that pattern-matches its arguments has to be a statement lambda (" + shown + ")"
 
 
+def lambda_stmt_message(params, assignment, in_parens=False):
+    """Get the message for a lambda with the given parameters that isn't a statement lambda but has a statement that starts
+    with the given assignment in its body."""
+    if params and not params.startswith("("):
+        params = "(" + params + ")"
+    stmt_lambda = "def " + (params + " " if params else "") + "=> " + assignment + " ...; ..."
+    return (
+        "only statement lambdas can have statements like '" + assignment + " ...' in their body (as in '"
+        + ("(" + stmt_lambda + ")" if in_parens else stmt_lambda) + "', with a ';' after each statement but the last)"
+    )
+
+
+# a lambda whose body starts on the next line with an assignment to several names, as in 'y =>' followed by 'a, b = y'
+lambda_block_re = lazy_regex(
+    r"(?:(\([^()]*\)|[^\W\d]\w*)[ \t]*)?=>[ \t]*(?:\x0c[ \t]*)*\x0c([ \t]+)((?:\*?[^\W\d]\w*[ \t]*,[ \t]*)+\*?([^\W\d]\w*)[ \t]*=)(?![=>])",
+    re.U,
+)
+# where a line of a block can end and the next one can start, such that they can't be parts of the same expression, other than
+#  as a call or index (or implicit function application) that's split across the lines
+block_line_end_re = lazy_regex(r"[\w)\]}" + unwrapper + r"]\Z", re.U)
+block_line_start_re = lazy_regex(r"(?!(?:for|async|if|else|and|or|not|in|is)\b)[\w(\[{\\" + strwrapper + "]", re.U)
+
+
+def lambda_blocks(original, open_index):
+    """Find the lambdas directly in the brackets that open at open_index that aren't statement lambdas, but whose body is an
+    indented block that starts with an assignment to several names, as in
+        f(
+            y =>
+                a, b = y
+                [a, b],
+            3,
+        )
+    where 'b = y[a, b]' is actually a keyword argument that comes after 'y => a'.
+
+    Yields (the lambda's location, the location that its block ends at, the last name assigned to, the message about it)."""
+    close_index = closing_bracket(original, open_index + 1, len(original))
+    end = len(original) if close_index is None else close_index
+    for match in lambda_block_re.finditer(original, open_index + 1, end):
+        if unclosed_bracket(original, match.start()) != open_index:
+            continue
+        arg = split_top_level(original[open_index + 1:match.start()], ",")[-1]
+        if re.search(r"(?<![\w.])def\b", arg, re.U):
+            continue
+        params, indent, assignment, name = match.groups()
+        # split what's left of the brackets into lines, leaving out the lines that are inside of other brackets, up to the
+        #  first one that isn't in the block
+        lines = []
+        block_end = match.end()
+        for line in split_top_level(original[match.end():end], "\x0c"):
+            if lines and line.strip() and not line.startswith(indent):
+                break
+            block_end += len(line) + 1
+            if line.strip():
+                lines.append(line.rstrip())
+        # (if there's nothing between its first two lines that could make them parts of the same expression, it's a block)
+        if len(lines) > 1 and block_line_end_re.search(lines[0]) and block_line_start_re.match(lines[1], len(indent)):
+            yield match.start(), min(block_end, end), name, lambda_stmt_message(params, assignment, in_parens=True)
+
+
 def unparenthesized_section(line_text):
     """Get the first operator implicit partial (as in .+1) in line_text that doesn't have its own parentheses, if any."""
     for match in section_start_re.finditer(line_text):
@@ -2847,6 +2906,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             if original[open_index] == "(" and not re.search(r"(?<![\w.])for[ \t]*\Z", before[:open_index]):
                 return ("';' separates statements, so it can't go inside parentheses", endpoint + len(after) - len(stripped_after))
 
+    # a lambda that isn't a statement lambda with an indented block that starts with an assignment to several names, as in
+    #  'y =>' followed by 'a, b = y' and '[a, b]', where the parser only stops after that assignment
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is not None:
+        for lambda_loc, block_end, _, message in lambda_blocks(original, open_index):
+            if lambda_loc < endpoint <= block_end:
+                return (message, lambda_loc)
+
     # an assignment in the body of a lambda that isn't a statement lambda, as in 'map$(x => y = 1/x; y * 2)'
     #  (or an augmented assignment, as in 'x => total += x', where the parser stops after the '+')
     augmented_ops = r"\*\*|//|<<|>>|[-+*/%@&|^]"
@@ -2868,8 +2935,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         assignment = lambda_assign_match.group(2) + " " + (lambda_assign_match.group(3) or assign_op_match.group(1) or "") + "="
         arrow_end = before.index("=>", lambda_assign_match.end(1)) + 2
         return (
-            "only statement lambdas can have statements like '" + assignment + " ...' in their body (as in 'def " + params
-            + " => " + assignment + " ...; ...', with a ';' after each statement but the last)",
+            lambda_stmt_message(params, assignment),
             lambda_assign_match.start(1),
             (original[lambda_assign_match.start(1):arrow_end], "def " + params + " =>"),
         )

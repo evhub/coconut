@@ -867,6 +867,7 @@ duplicate data field 'x' (line 1)
         ("match xs:\n    case [x] :: rest rest:\n        pass", "'rest' appears twice in a row (line 2)"),
         ("first def[T](xs: list[T]) -> T = xs[0]", "'def' goes before the function's name (as in 'def first(...)')"),
         ("M = L |> map$(x => y = 1/x; y * 2)", "only statement lambdas can have statements like 'y = ...' in their body (as in 'def (x) => y = ...; ...', with a ';' after each statement but the last)"),
+        ("f(\n    y =>\n        a, b = y\n        c = a + b\n        c,\n    3,\n)", "only statement lambdas can have statements like 'a, b = ...' in their body (as in '(def (y) => a, b = ...; ...)', with a ';' after each statement but the last) (line 2)"),
         ("L |> map$(x => total += x) |> list", "only statement lambdas can have statements like 'total += ...' in their body"),
         ("def f(n) =\n    if n == 0:\n        1\n    else:\n        n * f(n-1)", "an assignment function has to end with an expression for it to return, not an 'if' block (use a conditional expression, as in 'if cond then a else b', or 'def f(...):' with 'return') (line 2)"),
         ("class A:\n    def f(self, n) -> int =\n        while n:\n            n -= 1\nx = 1", "not a 'while' block (use 'def f(...):' with 'return') (line 3)"),
@@ -1231,6 +1232,26 @@ duplicate data field 'x' (line 1)
     # (where other things with a comma after an '=' keep their own explanations)
     assert_raises(-> parse_with_state("y = (a = 1, b)"), CoconutParseError, err_has="an anonymous namedtuple needs a name for every item")
     assert_raises(-> parse_with_state("f(x = 1, 2)"), CoconutSyntaxError, err_has="positional arguments must come before keyword arguments")
+    # (which is only because of what looks like a keyword argument in the block of a lambda that isn't a statement lambda, or not)
+    for lambda_params, call_start, call_end in (
+        ("(y) ", "f(\n", "    3)"),
+        ("(x, y) ", "f$(?,\n    y => y,\n", "    3, 4)"),
+        ("", "f.g(\n", "    => 3)"),
+    ):
+        lambda_block_call = call_start + "    " + lambda_params + "=>\n        a, b = y\n        [a, b],\n" + call_end
+        assert_raises(
+            -> parse_with_state(lambda_block_call),
+            CoconutSyntaxError,
+            err_has="only statement lambdas can have statements like 'a, b = ...' in their body (as in '(def " + lambda_params + "=> a, b = ...; ...)', with a ';' after each statement but the last)",
+        )
+    for not_lambda_block in (
+        "f(\n    y =>\n        a, b = y,\n    3,\n)",
+        "f(\n    y =>\n        a, b = y\n        .z,\n    3,\n)",
+        "f(\n    y =>\n        a, b = y\n            [a, b],\n    3,\n)",
+        "f(\n    y =>\n        a, b = y\n        [a, b],\n    k=1, 3,\n)",
+        "f(k=1,\n    y =>\n        a, b = y\n        [a, b],\n    3,\n)",
+    ):
+        assert_raises(-> parse_with_state(not_lambda_block), CoconutSyntaxError, err_has="positional arguments must come before keyword arguments")
     # operator sections that are missing their '.' say how to write them, whatever the operator
     for bad_code, explanation, suggestion in (
         ("f = (g ..>)", "expected an expression after '..>' (for an operator section, use '(g ..> .)')", ("(g ..>)", "(g ..> .)")),

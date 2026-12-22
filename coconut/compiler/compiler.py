@@ -235,6 +235,7 @@ from coconut.compiler.grammar import (
 )
 from coconut.compiler.parse_errors import (
     diagnose_parse_error,
+    lambda_blocks,
     unclosed_bracket,
     closing_bracket,
     top_level_text,
@@ -6367,6 +6368,22 @@ if TYPE_CHECKING:
 # HANDLERS:
 # -----------------------------------------------------------------------------------------------------------------------
 
+    call_start_regex = lazy_compile_regex(r"[\w.$ \t]*\(", re.U)
+
+    def check_lambda_blocks(self, original, loc, kwd_args):
+        """Raise the right error for a positional argument that comes after the given (compiled) keyword arguments of the call
+        at loc if they're only there because of lambdas with blocks in them (see lambda_blocks)."""
+        # (loc is where the call, its parentheses, or its first argument starts)
+        call_match = self.call_start_regex.match(original, loc)
+        open_index = call_match.end() - 1 if call_match else unclosed_bracket(original, loc)
+        if open_index is None:
+            return
+        blocks = {name: (lambda_loc, message) for lambda_loc, _, name, message in lambda_blocks(original, open_index)}
+        kwd_names = [kwd_arg.split("=", 1)[0] for kwd_arg in kwd_args]
+        if all(name in blocks for name in kwd_names):
+            lambda_loc, message = blocks[kwd_names[0]]
+            raise CoconutDeferredSyntaxError(message, lambda_loc, r"[^\x0c]*?=>")
+
     def split_function_call(self, original, loc, tokens, keep_order=False):
         """Split into positional arguments and keyword arguments.
 
@@ -6383,6 +6400,8 @@ if TYPE_CHECKING:
             argstr = "".join(arg)
             if len(arg) == 1:
                 if kwd_args or dubstar_args:
+                    if not dubstar_args:
+                        self.check_lambda_blocks(original, loc, kwd_args)
                     raise CoconutDeferredSyntaxError(
                         "positional arguments must come before keyword arguments",
                         loc,
