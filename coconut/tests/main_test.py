@@ -1190,7 +1190,7 @@ def make_plain(x: object) -> Plain = Plain()
 
 match_narrowing_snip = """
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Sequence, TypeVar
-from typing_extensions import Final, Protocol, TypedDict  # NOQA
+from typing_extensions import Final, Literal, Protocol, TypedDict  # NOQA
 
 from .defs import Shape, Circle, Square, Tri, Plain, Other
 from . import defs
@@ -1294,6 +1294,16 @@ def in_try(obj: Any) -> int:
     except AttributeError:
         return obj.anything
     return obj.anything if obj else 1
+# (which MyPy 2.3 can't narrow)
+def of_letters(letter: Literal["a", "b", "c", "d"]) -> Literal["b", "c"]:
+    match letter:
+        case "a" | "d":
+            return "b"
+        case "b":
+            print(letter)
+        case _:
+            return letter
+    return letter
 CONST: Final = Circle(1)
 current: Shape = Circle(1)
 def of_globals() -> int:

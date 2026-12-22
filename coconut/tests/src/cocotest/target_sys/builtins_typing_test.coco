@@ -313,7 +313,7 @@ if TYPE_CHECKING:
         BLUE = 2
         GREEN = 3
 
-    def match_consts(color: Color?, letter: Literal["a", "b", "c"], flag: bool?) -> None:
+    def match_consts(color: Color?, flag: bool?) -> None:
         match color:
             case ==Color.RED:
                 assert_type(color, Literal[Color.RED])
@@ -323,11 +323,6 @@ if TYPE_CHECKING:
                 pass
             case _:
                 assert_type(color, Literal[Color.BLUE])
-        match letter:
-            case "a" | "b":
-                pass
-            case _:
-                assert_type(letter, Literal["c"])
         match flag:
             case True:
                 pass
