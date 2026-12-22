@@ -7292,10 +7292,13 @@ def outer(x, y, d, log, fmt):
         "7 7 \\7", "3!", "4!", "5?", "44\\\n", "03\n", "13\n",
         "31\t",
     ]
+    setup(line_numbers=False, target="sys")
+    header_vars: dict = {}
+    exec(parse("", "exec"), header_vars)
     for f_str_target in ("", "3", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.14"):
         if sys.version_info >= tuple(int(num) for num in f_str_target.split(".") if num):
             setup(line_numbers=False, target=f_str_target)
-            f_str_vars = dict(globals())
+            f_str_vars = header_vars.copy()
             exec(parse(source, "block"), f_str_vars)
             log: list = []
             results = f_str_vars["outer"](3, 4, {"a": 1}, log, ">2")
