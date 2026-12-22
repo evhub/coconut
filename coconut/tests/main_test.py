@@ -3800,15 +3800,25 @@ class TestShell(unittest.TestCase):
                         snip_file.write(snip)
                 snip_lines = imported_exhaustiveness_snip.splitlines()
 
-                def check_errors(target, *extra_args):
+                def check_errors(target, *extra_args, **kwargs):
+                    standalone_defs = kwargs.pop("standalone_defs", False)
+                    assert not kwargs, kwargs
                     for i, type_checking_args in enumerate((
                         # (MyPy's cache can report stale errors for files of the same name in other directories)
                         ["--mypy", "--cache-dir", os.path.join(exhaustiveness_dir, ".mypy_cache")],
                         ["--pyright"],
                     )):
+                        source, dest = src_dir, os.path.join(exhaustiveness_dir, "dest_" + str(i))
+                        if standalone_defs:
+                            # (compiled without type checking them, which would compile them in package mode)
+                            stdout, stderr, retcode = call_output(
+                                ["coconut", os.path.join(src_dir, "defs.coco"), dest, "--standalone", "--force", "--no-cache", "--target", target]
+                                + (["--use-mypy-types"] if "--mypy" in type_checking_args else []),
+                            )
+                            assert retcode == 0, stdout + stderr
+                            source = os.path.join(src_dir, "exhaustiveness_test.coco")
                         stdout, stderr, retcode = call_output(
-                            ["coconut", src_dir, os.path.join(exhaustiveness_dir, "dest_" + str(i)), "--force", "--no-cache", "--target", target]
-                            + list(extra_args) + type_checking_args,
+                            ["coconut", source, dest, "--force", "--no-cache", "--target", target] + list(extra_args) + type_checking_args,
                             color=False,
                         )
                         output = "".join(stdout + stderr)
@@ -3826,6 +3836,15 @@ class TestShell(unittest.TestCase):
                 for target in ("sys", "3.8", "universal"):
                     check_errors(target)
                 check_errors("sys", "--pure")
+                # (type checkers can only tell what's in a standalone file by not looking at its header, which also takes
+                #  Pyright a long time to check, if it can at all)
+                for target in ("sys", "universal"):
+                    check_errors(target, standalone_defs=True)
+                    stdout, stderr, retcode = call_output(
+                        [sys.executable, "-m", "pyright", "-p", pyright_config_file, os.path.join(exhaustiveness_dir, "dest_1", "defs.py")],
+                        color=False,
+                    )
+                    assert retcode == 0, (target, stdout + stderr)
             finally:
                 shutil.rmtree(exhaustiveness_dir)
 

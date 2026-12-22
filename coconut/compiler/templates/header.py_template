@@ -1761,9 +1761,7 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
         return {_coconut_}map(func, self)
 class cartesian_product(_coconut_baseclass):
     __slots__ = ("iters", "repeat")
-    __doc__ = getattr(_coconut.itertools.product, "__doc__", "Cartesian product of input iterables.") + """
-
-Additionally supports Cartesian products of numpy arrays."""
+    __doc__ = getattr(_coconut.itertools.product, "__doc__", "Cartesian product of input iterables.") + "\n\nAdditionally supports Cartesian products of numpy arrays."
     def __new__(cls, *iterables, **kwargs):
         repeat = _coconut.operator.index(kwargs.pop("repeat", 1))
         if kwargs:
@@ -3721,10 +3719,7 @@ def consume(iterable, keep_last=0):
     return _coconut.collections.deque(iterable, maxlen=keep_last)
 class starmap(_coconut_baseclass, _coconut.itertools.starmap):
     __slots__ = ("func", "iter")
-    __doc__ = getattr(_coconut.itertools.starmap, "__doc__", "starmap(func, iterable) = (func(*args) for args in iterable)") + """
-
-If map_using is passed, instead returns map_using(args => function(*args), iterable)
-(e.g. map_using=process_map), using a function that can be pickled if function can be."""
+    __doc__ = getattr(_coconut.itertools.starmap, "__doc__", "starmap(func, iterable) = (func(*args) for args in iterable)") + "\n\nIf map_using is passed, instead returns map_using(args => function(*args), iterable)\n(e.g. map_using=process_map), using a function that can be pickled if function can be."
     def __new__(cls, function, iterable, **kwargs):
         map_using = kwargs.pop("map_using", None)
         if kwargs:

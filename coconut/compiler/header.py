@@ -630,9 +630,9 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         jax_numpy_modules=tuple_str_of(jax_numpy_modules, add_quotes=True),
         coconut_source_exts=tuple_str_of(code_exts, add_quotes=True),
         self_match_types=tuple_str_of(self_match_types),
-        update_op_funcs="_coconut.dict((" + ", ".join(
-            '("' + op + '", ' + func + ")" for op, func in sorted(update_op_funcs.items())
-        ) + "))",
+        update_op_funcs="{" + ", ".join(
+            '"' + op + '": ' + func for op, func in sorted(update_op_funcs.items())
+        ) + "}",
         lstatic="staticmethod(" if not target.startswith("3") else "",
         rstatic=")" if not target.startswith("3") else "",
         all_keys="self.func_kwargs.keys() | kwargs.keys()" if target_info >= (3,) else "_coconut.set(self.func_kwargs.keys()) | _coconut.set(kwargs.keys())",
@@ -1737,9 +1737,20 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
         newline=True,
     ).format(**format_dict)
 
-    header += get_builtins_header(target, format_dict)
+    builtins_header = get_builtins_header(target, format_dict)
 
-    if which == "file":
-        header += section("Compiled Coconut")
+    if which != "file":
+        return header + builtins_header
 
-    return header
+    # type checkers can't understand most of what defines the built-ins, so they see a standalone file as importing them,
+    #  as a file with a package header does, which gets them from the type stubs
+    return header + '''
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from __coconut__ import *  # pyright: ignore[reportAssignmentType]
+    from __coconut__ import {underscore_imports}
+{import_handle_cls_kwargs_from_coconut}else:
+'''.format(
+        import_handle_cls_kwargs_from_coconut=_indent(import_handle_cls_kwargs_from("__coconut__")),
+        **format_dict
+    ) + _indent(builtins_header) + section("Compiled Coconut")
