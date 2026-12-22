@@ -402,20 +402,22 @@ from coconut.compiler.header import (
 custom_op_name_re = lazy_regex(r"(?<!\w)(`)?" + custom_op_var + r"((?:_U[0-9a-f]+)+)(?(1)`)(?!\w)")
 
 
-match_func_paramdef = "{match_first_arg_var}=_coconut_sentinel, *{match_to_args_var}, **{match_to_kwargs_var}".format(
-    match_first_arg_var=match_first_arg_var,
+# (the parameters of a pattern-matching function that isn't in a class; see Compiler.match_func_first_arg)
+match_args_paramdef = "*{match_to_args_var}, **{match_to_kwargs_var}".format(
     match_to_args_var=match_to_args_var,
     match_to_kwargs_var=match_to_kwargs_var,
 )
-typed_match_func_paramdef = "{match_first_arg_var}: _coconut.typing.Any = _coconut_sentinel, *{match_to_args_var}: _coconut.typing.Any, **{match_to_kwargs_var}: _coconut.typing.Any".format(
-    match_first_arg_var=match_first_arg_var,
+typed_match_args_paramdef = "*{match_to_args_var}: _coconut.typing.Any, **{match_to_kwargs_var}: _coconut.typing.Any".format(
     match_to_args_var=match_to_args_var,
     match_to_kwargs_var=match_to_kwargs_var,
 )
+# (the parameters of one that is)
+match_func_paramdef = match_first_arg_var + "=_coconut_sentinel, " + match_args_paramdef
+typed_match_func_paramdef = match_first_arg_var + ": _coconut.typing.Any = _coconut_sentinel, " + typed_match_args_paramdef
 # (the parameters of a pattern-matching method that takes its class first, whose first parameter
 #  is left unannotated so that type checkers see it as the class; see Compiler.match_func_first_arg)
-cls_match_func_paramdef = match_func_paramdef.replace(match_first_arg_var, match_cls_arg_var, 1)
-typed_cls_match_func_paramdef = typed_match_func_paramdef.replace(match_first_arg_var + ": _coconut.typing.Any = ", match_cls_arg_var + "=", 1)
+cls_match_func_paramdef = match_cls_arg_var + "=_coconut_sentinel, " + match_args_paramdef
+typed_cls_match_func_paramdef = match_cls_arg_var + "=_coconut_sentinel, " + typed_match_args_paramdef
 
 
 comment_marker_regex = lazy_regex(r"#(\d+)" + re.escape(unwrapper))
@@ -5253,7 +5255,7 @@ else:
             def_stmt = self.add_comment_to_first_line(def_stmt, " pyright: ignore[reportRedeclaration]")
 
         # detect pattern-matching functions
-        is_match_func = func_paramdef in (match_func_paramdef, cls_match_func_paramdef)
+        is_match_func = func_paramdef in (match_args_paramdef, match_func_paramdef, cls_match_func_paramdef)
 
         # handle addpattern functions
         if addpattern:
@@ -10443,7 +10445,7 @@ raise {raise_from_var}
             raise CoconutInternalException("invalid match function definition tokens", tokens)
 
         check_var = self.get_temp_var("match_check", loc)
-        first_arg = self.match_func_first_arg()
+        first_arg = self.match_func_first_arg(original)
         matcher = self.get_matcher(original, loc, check_var)
         matcher.match_function_toks(matches, first_arg=first_arg)
         if cond is not None:
@@ -10746,7 +10748,7 @@ def {name}{typed_params}{typed_ret}
             #  first type signature does (type checkers want the name of a class parameter, and they check that
             #  the implementation accepts each signature, so it has to accept its first argument by that name too)
             first_param = ""
-            if self.match_func_first_arg() == match_cls_arg_var:
+            if self.match_func_first_arg(original) == match_cls_arg_var:
                 first_param = self.first_param_name(all_typed_params[0], loc) or "cls"
                 first_param += ", "
             all_type_defs.append(handle_indentation("""
@@ -10767,7 +10769,7 @@ def {name}({first_param}{star_params}):
         # the code before and after the cases gets the case def's line number
         #  (and then we go back to the last line of the case def for whatever comes after it)
         case_def_ln = lineno(loc, original)
-        first_arg = self.match_func_first_arg()
+        first_arg = self.match_func_first_arg(original)
         before_cases, after_cases = handle_indentation("""
 def {name}({match_func_paramdef}):
     {docstring}
@@ -14396,26 +14398,42 @@ else:
         return self.target_info >= (3, 5)
 
     def get_match_func_paramdef(self, first_arg=match_first_arg_var):
-        """Get the parameters of a pattern-matching function whose first parameter is called first_arg (see match_func_first_arg).
+        """Get the parameters of a pattern-matching function whose first parameter, if it has one, is called first_arg (see
+        match_func_first_arg).
 
         Where the target allows it, they're annotated as Any, which keeps type checkers from treating the first one
         as self in methods (when it can be anything the patterns match) and lets them infer return types from the body
         (which they don't do from each call for a function this complex), except for the first parameter of a method
         that takes its class first, which type checkers should see as the class."""
+        if first_arg is None:
+            return typed_match_args_paramdef if self.match_func_params_annotated() else match_args_paramdef
         if first_arg == match_cls_arg_var:
             return typed_cls_match_func_paramdef if self.match_func_params_annotated() else cls_match_func_paramdef
         internal_assert(first_arg == match_first_arg_var, "invalid first parameter of a pattern-matching function", first_arg)
         return typed_match_func_paramdef if self.match_func_params_annotated() else match_func_paramdef
 
-    def match_func_first_arg(self):
-        """Get what the first parameter of the pattern-matching function being defined is called.
+    # (__class__ as a variable, rather than as an attribute)
+    class_cell_regex = lazy_compile_regex(r"(?<![\w.])__class__\b")
+
+    def match_func_first_arg(self, original):
+        """Get what the first parameter of the pattern-matching function being defined is called, or None if it doesn't have
+        one, since it's slower to have one, and only super() needs it, which gets the object from the first parameter of the
+        function that it's in, and so can only be used in a class (or where a function that this one is in defines __class__).
 
         For a method that takes its class as its first argument (__new__, __init_subclass__, __class_getitem__, or a class
         method), that's __cls, since type checkers require a name like cls there (and, unlike cls, Python mangles __cls in a
         class body, so a keyword argument named cls still goes to the patterns); otherwise, it's a reserved name. Either way,
         the patterns bind their own names."""
         func_context = self.current_parsing_context("func")
-        return match_cls_arg_var if func_context is not None and func_context["takes_cls"] else match_first_arg_var
+        if func_context is not None and func_context["takes_cls"]:
+            return match_cls_arg_var
+        elif (
+            self.current_parsing_context("class") is None
+            and not (func_context is not None and func_context["in_function"] and self.class_cell_regex.search(original))
+        ):
+            return None
+        else:
+            return match_first_arg_var
 
     def assignment_exprs_bind_in_class_body(self):
         """Determine whether an assignment expression here would bind its name directly in a class body."""
@@ -15414,7 +15432,7 @@ else:
         if before_prev is not None and indentation_of(before_prev[1]) == indentation and strip_line(before_prev[1]).startswith("@"):
             return
         is_match_func = (
-            any(paramdef in next(literal_lines(funcdef, True), "") for paramdef in (match_func_paramdef, cls_match_func_paramdef))
+            match_args_paramdef in next(literal_lines(funcdef, True), "")
             or "match" in prev_match.group(1) or "addpattern" in prev_match.group(1)
             or self.looks_like_pattern_params(prev_match.group(2))
         )
@@ -15886,7 +15904,7 @@ else:
         else:
             compiled = self.parse(inputstring, self.xonsh_parser, {"strip": True}, {"header": "none", "initial": "none"}, streamline=False, **kwargs)
         # xonsh's parser can't parse an annotated **kwargs after *args (and type checkers don't check xonsh code)
-        return compiled.replace(typed_match_func_paramdef, match_func_paramdef).replace(typed_cls_match_func_paramdef, cls_match_func_paramdef)
+        return compiled.replace(typed_match_func_paramdef, match_func_paramdef).replace(typed_match_args_paramdef, match_args_paramdef)
 
     def warm_up(self, streamline=False, enable_incremental_mode=False, set_debug_names=False):
         """Warm up the compiler by streamlining the file_parser."""

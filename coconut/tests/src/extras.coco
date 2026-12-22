@@ -4492,13 +4492,19 @@ class C(_coconut_data_fields_C, _coconut.object):
     assert "    if not TYPE_CHECKING and _coconut_match_temp_0 is _coconut_sentinel:\n" in parse("match def f(x=()) = x", "lenient")
     # pattern-matching functions' parameters are annotated as Any where the target allows it (so type checkers don't treat the first one as self)
     setup(line_numbers=False, target="3.5")
-    assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse("match def f(x) = x", "lenient")
+    assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse("class C:\n    match def f(x) = x", "lenient")
+    # (which there's only a separate parameter for where super() might need it)
+    for no_super_code in ("match def f(x) = x", "def g():\n    match def f(x) = x\n    return f", "case def f:\n    case(x) = x.__class__"):
+        assert "def f(*_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse(no_super_code, "lenient"), no_super_code
+    for super_code in ("class C:\n    case def f:\n        case(x) = x", "class C:\n    def g(self):\n        match def f(x) = x\n        return f", "def g(c):\n    __class__ = c\n    match def f(x) = super().f(x)\n    return f"):
+        assert "def f(_coconut_match_first_arg: _coconut.typing.Any = _coconut_sentinel, *_coconut_match_args: _coconut.typing.Any, **_coconut_match_kwargs: _coconut.typing.Any):" in parse(super_code, "lenient"), super_code
     # (and case defs declare their check variable as a bool, so type checkers know when every case returns)
     assert "_coconut_match_check_0 = False  # type: _coconut.bool\n" in parse("case def f:\n    case(x) = x", "lenient")
     setup(line_numbers=False, target="3.4")
-    assert "def f(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs):" in parse("match def f(x) = x", "lenient")
+    assert "def f(*_coconut_match_args, **_coconut_match_kwargs):" in parse("match def f(x) = x", "lenient")
+    assert "def f(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs):" in parse("class C:\n    match def f(x) = x", "lenient")
     # (where they can't be, type checkers are told that the first one is Any instead)
-    assert "if TYPE_CHECKING:\n        _coconut_match_first_arg = _coconut.typing.cast(_coconut.typing.Any, _coconut_match_first_arg)\n" in parse("match def f(x) = x", "lenient")
+    assert "    if TYPE_CHECKING:\n            _coconut_match_first_arg = _coconut.typing.cast(_coconut.typing.Any, _coconut_match_first_arg)\n" in parse("class C:\n    match def f(x) = x", "lenient")
     setup(line_numbers=False, target="3.8")
     # the type signatures of a typed case def mean what they would on the same kind of def: those of an async one are async
     #  defs, so that their return types are what awaiting it gives, and those of a generator are generators, so that their
@@ -5190,7 +5196,7 @@ def f[T](x):
             "case def (<+>):\n    case(x, 0) = x\n    case(x, y) = y",
         ):
             op_func_parsed = parse("operator <+>\n(<+>) = min\n" + op_func_def, "block")
-            assert "def _coconut_op_U3c_U2b_U3e(_coconut_match_first_arg=_coconut_sentinel, *_coconut_match_args, **_coconut_match_kwargs)" in op_func_parsed, op_func_def
+            assert "def _coconut_op_U3c_U2b_U3e(*_coconut_match_args, **_coconut_match_kwargs)" in op_func_parsed, op_func_def
             assert "_coconut_FunctionMatchError('" + op_func_def.split("\n")[0] + "', " in op_func_parsed or op_func_def.startswith("case"), op_func_def
             assert ("_coconut_addpattern(_coconut_op_U3c_U2b_U3e)" in op_func_parsed) is op_func_def.startswith("addpattern"), op_func_def
         #  (which is the function that every use of the operator calls)

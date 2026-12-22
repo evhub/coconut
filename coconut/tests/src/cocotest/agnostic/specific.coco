@@ -70,7 +70,7 @@ def signatures_test() -> bool:
     assert sig(sig_nameless) == "(_coconut_match_arg_0, _coconut_match_arg_1, /, c)", sig(sig_nameless)
     assert sig(sig_pos_only) == "(x, /, y=None, *, k)", sig(sig_pos_only)
     # (what can't be written as a signature is shown as taking anything)
-    assert sig(sig_two_names) == "(_coconut_match_first_arg=..., *_coconut_match_args, **_coconut_match_kwargs)", sig(sig_two_names)
+    assert sig(sig_two_names) == "(*_coconut_match_args, **_coconut_match_kwargs)", sig(sig_two_names)
     # what covers every case, or what the type signature says, with the defaults that the cases have
     assert sig(sig_same_cases) == "(n, k=...)", sig(sig_same_cases)
     assert sig(sig_other_cases) == "(x, *_coconut_match_args, **_coconut_match_kwargs)", sig(sig_other_cases)

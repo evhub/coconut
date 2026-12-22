@@ -1156,10 +1156,11 @@ class CoconutPdb(pdb.Pdb, object):
         # pattern-matching functions take their arguments in _coconut_match_* arguments
         match_args = frame_locals.get("_coconut_match_args")
         if match_args is not None:
-            first_arg = frame_locals.get("_coconut_match_first_arg")
-            # (_coconut_match_first_arg is added to _coconut_match_args by the function itself)
-            if "_coconut_FunctionMatchError" not in frame_locals and type(first_arg).__name__ != "_coconut_Sentinel":
-                match_args = (first_arg,) + tuple(match_args)
+            # (the _coconut_match_first_arg of a function in a class is added to _coconut_match_args by the function itself)
+            if "_coconut_match_first_arg" in frame_locals and "_coconut_FunctionMatchError" not in frame_locals:
+                first_arg = frame_locals["_coconut_match_first_arg"]
+                if type(first_arg).__name__ != "_coconut_Sentinel":
+                    match_args = (first_arg,) + tuple(match_args)
             self.message("*args = " + self.get_repr(match_args))
             self.message("**kwargs = " + self.get_repr(frame_locals.get("_coconut_match_kwargs")))
 
