@@ -3453,6 +3453,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         parse("class A", "block")
         assert "_coconut_tail_call" in parse_with_state("class B\ndef f(x) = A(x)\ndef g(x) = B(x)", "block")
         # (so tail calls of a function that something defined as a class turns out to be can go as deep as those of any other)
+        setup(line_numbers=False, target="sys")
         for class_code in (
             "class A\ndef redefine():\n    global A\n    A = f\nredefine()",
             "def as_function(cls) = cls.down\n@as_function\nclass A:\n    @staticmethod\n    def down(n) = f(n)",
@@ -3460,6 +3461,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             class_vars: dict = {}
             exec(parse("def f(n) = 'done' if n == 0 else A(n - 1)\n" + class_code + "\n", "exec"), class_vars)
             assert class_vars["f"](10000) == "done", class_code
+        setup(line_numbers=False, target="3.8")
     # tail recursion elimination rebinds a function's arguments directly when a tail call just passes all of them by position,
     #  and otherwise (keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError)
     #  binds them the way the function does

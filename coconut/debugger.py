@@ -358,6 +358,8 @@ class SourceFile(object):
         self.lines = set()
         # name (e.g. "f" or "Class.f") -> [(name of its code object, first line), ...] for each function
         self.functions = {}
+        # the full name (e.g. "Class.f" but not "f") of each function
+        self.full_names = set()
         to_visit = [(code, "")]
         while to_visit:
             code_obj, prefix = to_visit.pop()
@@ -369,6 +371,7 @@ class SourceFile(object):
                         to_visit.append((const, prefix))
                     else:
                         if const.co_flags & co_optimized:
+                            self.full_names.add(prefix + name)
                             for func_name in {name, prefix + name}:
                                 self.functions.setdefault(func_name, []).append((const.co_name, const.co_firstlineno))
                         to_visit.append((const, prefix + name + "."))
@@ -1275,18 +1278,21 @@ class CoconutPdb(pdb.Pdb, object):
         """Get [(filename, name of its code object, first line), ...] for each definition of the function with the given name, in the form
         that break takes it in: something that evaluates to the function, or function, class.function, or file:function."""
         path, _, func_name = name.rpartition(":")
+        codes = []
         if path:
             path = self.lookupmodule(path.strip())
         else:
             try:
                 codes = get_function_codes(self.evaluate(name))
             except:  # NOQA
-                codes = []
-            if codes:
-                return sorted(set((code.co_filename, code.co_name, code.co_firstlineno) for code in codes))
+                pass
             path = self.defaultFile()
         # it might not have been defined yet
         source_file = get_source_file(path) if path and is_coconut_path(path) else None
+        if codes:
+            # (and until it is, its name might be that of something else, such as a built-in)
+            if source_file is None or func_name.strip() not in source_file.full_names or any(is_coconut_path(code.co_filename) for code in codes):
+                return sorted(set((code.co_filename, code.co_name, code.co_firstlineno) for code in codes))
         if source_file is None:
             return []
         return sorted(set((path, co_name, ln) for co_name, ln in source_file.functions.get(func_name.strip(), ())))

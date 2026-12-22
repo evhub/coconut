@@ -189,6 +189,15 @@ class Counter:
 print(Counter().count(1))
 '''
 
+replaces_import_code = '''from textwrap import dedent, fill
+print(dedent("  1"))
+def dedent(x) =
+    x + 1
+print(dedent(1))
+class Page:
+    def fill(self) = self
+'''
+
 except_guard_code = '''def handle(err):
     try:
         raise err
@@ -259,6 +268,7 @@ all_code = {
     "patterns.coco": patterns_code,
     "except_guards.coco": except_guard_code,
     "tail_calls.coco": tail_calls_code,
+    "replaces_import.coco": replaces_import_code,
 }
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -465,6 +475,16 @@ def test_tail_calls(code_dir):
         ("next", "main.coco(45)<module>()\n-> print(result, sys.argv[1:])"),
         ("p result", "liftoff"),
         ("tbreak 41", "main.coco:41"),
+        ("quit", ""),
+    ])
+
+
+def test_break_function_replacing_import(code_dir):
+    debug(["replaces_import.coco"], code_dir, [
+        ("next", "replaces_import.coco(2)"),
+        ("break dedent", "replaces_import.coco:3"),  # (not the one that was imported, though it's the only one so far)
+        ("break fill", "textwrap.py:"),  # (not the method of the same name)
+        ("continue", "replaces_import.coco(4)dedent()\n-> x + 1"),
         ("quit", ""),
     ])
 
