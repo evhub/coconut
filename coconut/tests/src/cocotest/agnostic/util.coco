@@ -692,7 +692,7 @@ def where_tre_funcs(n, funcs=()):
     return where_tre_funcs(n - 1, new_funcs) if n else funcs
 def where_tre_lambdas(n, funcs=()) = where_tre_lambdas(n - 1, funcs + (func,)) if n else funcs where:
     func = -> n
-def where_tco_funcs(n, k=None) = where_tco_funcs(n - 1, func) if n > 0 else k where:
+def where_tco_funcs(n, k=(-> 0)) = where_tco_funcs(n - 1, func) if n > 0 else k where:
     func = -> n
 # (and where statements can have what makes a function a generator in them)
 def where_yields(n):
