@@ -302,7 +302,9 @@ def run_cmd(cmd, cwd, stdin="", expected_retcode=0):
 
 def get_traceback(output):
     """Get (filename, line number, function, source line) for each entry of the traceback in the given output."""
-    return re.findall(r'File ".*?([^/\\"]+)", line (\d+), in (\S+)\n +(.*)', output)
+    entries = re.findall(r'File ".*?([^/\\"]+)", line (\d+), in (\S+)\n +(.*)', output)
+    # (PyPy's functools.partial, which compiled code uses, is written in Python, so PyPy shows it in tracebacks, even in Python code)
+    return [entry for entry in entries if entry[0] != "_functools.py"]
 
 
 def debug(args, cwd, steps, cmd=debugger_cmd, expected_retcode=0):
