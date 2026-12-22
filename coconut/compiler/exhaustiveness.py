@@ -50,6 +50,10 @@ max_case_def_call_shapes = 32
 # full mode: anything left over is an error (for --pure and assert_never)
 total_check_func = "_coconut.match_must_be_total"
 
+# in full mode, what's left over of something whose length was checked if it's a tuple: type checkers narrow an Any to
+#  a tuple to do that, which is then left over along with the Any, and so only counts if nothing but tuples is left over
+tuple_leftover_template = "_coconut.tuple_leftover({expr}, {expr} if not _coconut.isinstance({expr}, _coconut.tuple) else _coconut.typing.cast(_coconut.typing.NoReturn, None))"
+
 # union mode: only union variants left over are an error
 union_check_func = "_coconut.match_must_handle_union"
 union_leftover_func = "_coconut.union_leftover"
@@ -280,10 +284,12 @@ class TreeBuilder(object):
             raise Unanalyzable()
         return self.line(header) + openindent + body + closeindent
 
-    def check(self, expr):
-        """Check that nothing is left over in expr."""
+    def check(self, expr, checked_len=False):
+        """Check that nothing is left over in expr (whose length, if checked_len, was checked if it's a tuple)."""
         if self.check_func == union_check_func:
             out = self.line(self.check_func + "(" + union_leftover_func + "(" + expr + "))")
+        elif checked_len:
+            out = self.line(self.check_func + "(" + tuple_leftover_template.format(expr=expr) + ")")
         else:
             out = self.line(self.check_func + "(" + expr + ")")
         if self.unmatched:
@@ -385,7 +391,7 @@ class TreeBuilder(object):
             else:
                 default_body = self.handled()
         else:
-            default_body = self.check(expr)
+            default_body = self.check(expr, checked_len=any(key[0] == "tuple" for key in keys))
         out.append(self.block("else:", default_body) if keys else default_body)
         return "".join(out)
 
