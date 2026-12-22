@@ -273,7 +273,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     @staticmethod
     def match_must_be_total(unhandled):
         """Only ever used by type checkers, for exhaustiveness checking."""
-    match_must_handle_union = union_leftover = tuple_leftover = match_unhandled = match_must_be_total
+    match_must_handle_union = union_leftover = tuple_leftover = fields_of = match_unhandled = match_must_be_total
     @staticmethod
     def match_already_handled():
         """Only ever used by type checkers, for exhaustiveness checking."""

@@ -54,6 +54,10 @@ total_check_func = "_coconut.match_must_be_total"
 #  a tuple to do that, which is then left over along with the Any, and so only counts if nothing but tuples is left over
 tuple_leftover_template = "_coconut.tuple_leftover({expr}, {expr} if not _coconut.isinstance({expr}, _coconut.tuple) else _coconut.typing.cast(_coconut.typing.NoReturn, None))"
 
+# gets a function that returns the instance of a class that it's given, for a data type (which type checkers see as the tuple
+#  of its fields), or an Any, for anything else that a pattern can use as a class, since getting its fields could be an error
+fields_func = "_coconut.fields_of"
+
 # union mode: only union variants left over are an error
 union_check_func = "_coconut.match_must_handle_union"
 union_leftover_func = "_coconut.union_leftover"
@@ -171,8 +175,9 @@ def pattern_coverage(tokens, data_type_names):
         pos_covs = [pattern_coverage(match, data_type_names) for match in pos_matches]
         kwd_covs = [(name, pattern_coverage(match, data_type_names)) for name, match in name_matches.items()]
         if any(not is_any(cov) for cov in pos_covs):
-            # positional fields are only accessible (by index) for data types we know about
-            if "class" in tokens or cls_name not in data_type_names:
+            # (the positional pattern of a built-in type matches the whole object instead of a field, and those of a class
+            #  pattern match what its __match_args__ says)
+            if "class" in tokens or cls_name in self_match_types and cls_name not in data_type_names:
                 raise Unanalyzable()
         return class_coverage(
             cls_name,
@@ -248,6 +253,22 @@ def constructor_key(cov):
     raise Unanalyzable()
 
 
+def may_overlap(key, other_key, data_type_names):
+    """Whether, as far as we know, there could be something that the constructors with the given keys (from the same column, so
+    not both a class and a tuple) both match."""
+    if key[0] == "tuple" or other_key[0] == "tuple" or key[0] == other_key[0] == "literal":
+        return False
+    if key[0] == "literal":
+        key, other_key = other_key, key
+    cls_name = key[1]
+    if other_key[0] == "literal":
+        # (e.g. an int can be 0, and a class from another file can be an enum)
+        return cls_name not in data_type_names and other_key[2] != "None"
+    # (a class from another file could be a base class of anything, a data type is a tuple, and a bool is an int)
+    known_names = [name for name in (cls_name, other_key[1]) if name in data_type_names or name in self_match_types and not name.startswith("py_")]
+    return len(known_names) < 2 or "tuple" in known_names or set(known_names) == set(("bool", "int"))
+
+
 def expand_ors(rows, col):
     """Split rows with or-patterns in the given column into one row per alternative."""
     out = []
@@ -302,6 +323,57 @@ class TreeBuilder(object):
             return self.line(handled_func + "()")
         return self.line("pass")
 
+    def is_unknown_class(self, key):
+        """Whether the given key is for a class that we don't know to be a data type or a built-in type."""
+        return key[0] == "class" and key[1] not in self.data_type_names and key[1] not in self_match_types
+
+    def cond(self, expr, key):
+        """The condition for whether expr is something that the constructor with the given key matches."""
+        if key[0] == "class":
+            return "_coconut.isinstance(" + expr + ", " + key[1] + ")"
+        if key[0] == "tuple":
+            return "_coconut.isinstance(" + expr + ", _coconut.tuple) and _coconut.len(" + expr + ") == " + str(key[1])
+        _, op, value = key
+        return expr + op + value
+
+    def specialize(self, exprs, rows, col, key):
+        """Get (subject expressions, rows of coverages, code to go before anything that uses them) for when the constructor with
+        the given key matches the subject in the given column, with that subject replaced by any of its fields that some row
+        looks at (each with a name of its own, since not all type checkers can narrow e.g. x[0] directly)."""
+        expr = exprs[col]
+        num_pos_and_fields = []
+        new_rows = []
+        for row in rows:
+            fields = {}
+            if not is_any(row[col]):
+                if constructor_key(row[col]) != key:
+                    continue
+                if key[0] != "literal":
+                    pos_covs, kwd_covs = row[col][2:] if key[0] == "class" else (row[col][1], ())
+                    # (all of the positional fields, by index, sort before all of the named ones)
+                    fields = dict(((0, i), cov) for i, cov in enumerate(pos_covs) if not is_any(cov))
+                    fields.update(((1, name), cov) for name, cov in kwd_covs)
+                    num_pos_and_fields.append((len(pos_covs), fields))
+            new_rows.append((fields, row))
+        all_fields = sorted(set(field for _, fields in num_pos_and_fields for field in fields))
+        # (a named field could be the same one as a positional field, unless some pattern has both)
+        for by_name, i in all_fields:
+            for other_by_name, name in all_fields:
+                if other_by_name and not by_name and not any(num_pos > i and (1, name) in fields for num_pos, fields in num_pos_and_fields):
+                    raise Unanalyzable()
+
+        field_exprs = tuple(self.get_temp_var("exhaustiveness_field") for _ in all_fields)
+        if self.is_unknown_class(key):
+            expr = fields_func + "(" + key[1] + ")(" + expr + ")"
+        return (
+            exprs[:col] + field_exprs + exprs[col + 1:],
+            [row[:col] + tuple(fields.get(field, ANY) for field in all_fields) + row[col + 1:] for fields, row in new_rows],
+            "".join(
+                self.line(field_expr + " = " + expr + ("." + ref if by_name else "[" + str(ref) + "]"))
+                for field_expr, (by_name, ref) in zip(field_exprs, all_fields)
+            ),
+        )
+
     def build(self, exprs, rows):
         """Build the decision tree for the given subject expressions and rows of coverages."""
         if not rows:
@@ -316,70 +388,48 @@ class TreeBuilder(object):
 
         # the constructors used in that column, in order
         keys = []
-        key_covs = {}
         for row in rows:
             if not is_any(row[col]):
                 key = constructor_key(row[col])
-                if key not in key_covs:
+                if key not in keys:
                     keys.append(key)
-                    key_covs[key] = []
-                key_covs[key].append(row[col])
 
         # a tuple can be an instance of a class (data types are tuples), which each branch would then have to consider
         if len(set(key[0] for key in keys if key[0] != "literal")) > 1:
             raise Unanalyzable()
 
-        # classes we don't know to be disjoint from others (e.g. base classes) are only safe when nothing needs splitting
-        needs_splitting = any(cov[0] == "class" and (cov[2] or cov[3]) for covs in key_covs.values() for cov in covs)
-        if needs_splitting:
-            for key in keys:
-                if key[0] == "class" and key[1] not in self.data_type_names and key[1] not in self_match_types:
-                    raise Unanalyzable()
+        # the constructors whose rows handle everything they match, and the others, with the code that checks what they don't
+        handled_keys = []
+        partial_keys = []
+        partial_bodies = []
+        for key in keys:
+            new_exprs, new_rows, field_defs = self.specialize(exprs, rows, col, key)
+            if any(all(is_any(cov) for cov in row) for row in new_rows):
+                handled_keys.append(key)
+            else:
+                partial_keys.append(key)
+                partial_bodies.append(field_defs + self.build(new_exprs, new_rows))
+
+        # what's handled goes first, so that no other branch gets it, even if it's also what another constructor matches (e.g. an
+        #  instance of a subclass); something that several of the others match, however, could be handled by any of their
+        #  rows, but we don't check whether it is, since type checkers think that there could be something like that for
+        #  most pairs of classes (namely an instance of a subclass of both), and wouldn't know the types of its fields
+        handled_conds = [self.cond(expr, key) for key in handled_keys]
+        for i, key in enumerate(partial_keys):
+            overlapping_conds = [self.cond(expr, other_key) for other_key in partial_keys[i + 1:] if may_overlap(key, other_key, self.data_type_names)]
+            if overlapping_conds:
+                handled_conds.append(self.cond(expr, key) + " and " + (
+                    "(" + " or ".join(overlapping_conds) + ")" if len(overlapping_conds) > 1 else overlapping_conds[0]
+                ))
 
         out = []
-        for i, key in enumerate(keys):
-            if key[0] in ("class", "tuple"):
-                if key[0] == "class":
-                    cond = "_coconut.isinstance(" + expr + ", " + key[1] + ")"
-                    # the fields that rows for this class look at
-                    num_pos = max(len(cov[2]) for cov in key_covs[key])
-                    kwd_names = sorted(set(name for cov in key_covs[key] for name, _ in cov[3]))
-                else:
-                    num_pos = key[1]
-                    cond = "_coconut.isinstance(" + expr + ", _coconut.tuple) and _coconut.len(" + expr + ") == " + str(num_pos)
-                    kwd_names = []
-                field_accesses = [expr + "[" + str(j) + "]" for j in range(num_pos)] + [expr + "." + name for name in kwd_names]
-                # give each field a name, since not all type checkers can narrow e.g. x[0] directly
-                field_exprs = [self.get_temp_var("exhaustiveness_field") for _ in field_accesses]
-                field_defs = "".join(self.line(field_expr + " = " + access) for field_expr, access in zip(field_exprs, field_accesses))
-                new_rows = []
-                for row in rows:
-                    cov = row[col]
-                    if is_any(cov):
-                        field_covs = (ANY,) * len(field_exprs)
-                    elif constructor_key(cov) == key:
-                        pos_covs, kwd_covs = cov[2:] if key[0] == "class" else (cov[1], ())
-                        pos_covs += (ANY,) * (num_pos - len(pos_covs))
-                        kwd_cov_dict = dict(kwd_covs)
-                        field_covs = pos_covs + tuple(kwd_cov_dict.get(name, ANY) for name in kwd_names)
-                    else:
-                        continue
-                    new_rows.append(row[:col] + field_covs + row[col + 1:])
-                new_exprs = exprs[:col] + tuple(field_exprs) + exprs[col + 1:]
-            else:
-                _, op, value = key
-                cond = expr + op + value
-                new_rows = [row[:col] + row[col + 1:] for row in rows if is_any(row[col]) or constructor_key(row[col]) == key]
-                new_exprs = exprs[:col] + exprs[col + 1:]
-                field_defs = ""
-            if not new_exprs:
-                body = self.handled()
-            elif new_rows and all(is_any(cov) for cov in new_rows[0]):
-                # (no need to name the fields if nothing is going to check them)
-                body = self.build(new_exprs, new_rows)
-            else:
-                body = field_defs + self.build(new_exprs, new_rows)
-            out.append(self.block(("if " if i == 0 else "elif ") + cond + ":", body))
+        if handled_conds:
+            out.append(self.block("if " + " or ".join(handled_conds) + ":", self.handled()))
+        for key, body in zip(partial_keys, partial_bodies):
+            if out and (len(exprs) > 1 or self.is_unknown_class(key)):
+                # (if the earlier branches got everything, then nothing that isn't known to come from expr needs checking here)
+                body = self.line(unhandled_func + "(" + expr + ")") + body
+            out.append(self.block(("elif " if out else "if ") + self.cond(expr, key) + ":", body))
 
         # everything else in this column
         default_rows = [row[:col] + row[col + 1:] for row in rows if is_any(row[col])]

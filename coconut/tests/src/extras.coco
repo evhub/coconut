@@ -3827,7 +3827,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     case_def_method = "union E:\n    data A(x)\n    data B(x)\n    with:\n        case def f:\n            type(self, n: int) -> int\n            case(A(x), n) = n\n            case(B(x), n) = n\n        def g(self: E) = 1\n"
     case_def_method_out = parse(case_def_method, "lenient")
     assert "    if TYPE_CHECKING:\n        def f(self: E, n: int) -> int:  # pyright: ignore[reportGeneralTypeIssues]\n" in case_def_method_out, case_def_method_out
-    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A):\n" in case_def_method_out, case_def_method_out
+    assert "        def _coconut_case_def_exhaustiveness_check_0_0(self: E, n: int) -> None:  # pyright: ignore[reportGeneralTypeIssues]\n            if _coconut.isinstance(self, A) or _coconut.isinstance(self, B):\n" in case_def_method_out, case_def_method_out
     assert "    def g(self: E):  # pyright: ignore[reportGeneralTypeIssues]\n        return 1\n" in case_def_method_out, case_def_method_out
     assert parse(case_def_method.replace("type(self,", "type(self: E,"), "lenient") == case_def_method_out
     setup(line_numbers=False, target="3.5")
@@ -4181,6 +4181,15 @@ class Pair(_coconut_data_fields_Pair[_coconut_typevar_A_0, _coconut_typevar_B_0]
     assert "match_must" not in parse(two_cases.replace("Square(s)", "y"), "lenient")
     assert "match_must" not in parse(two_cases.replace("Square(s)", "[y]"), "lenient")
     assert "match_must" not in parse(two_cases.replace("match x:", "match x:  # type: ignore"), "lenient")
+    # (what's handled goes first, then each class that's only partly handled, whose instances could also be instances of another
+    #  such class, and could have any fields, unless they're both data types from the same file)
+    partial_cases = "def f(x):\n    match x:\n        case Circle(0):\n            pass\n        case Square(_):\n            pass\n        case Rect(_, w=0):\n            pass\n"
+    imported_partial_cases = parse(partial_cases, "lenient")
+    assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square) or _coconut.isinstance(_coconut_case_match_to_0, Circle) and _coconut.isinstance(_coconut_case_match_to_0, Rect):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut.match_unhandled(_coconut_case_match_to_0)\n                _coconut_exhaustiveness_field_0 = _coconut.fields_of(Circle)(_coconut_case_match_to_0)[0]\n" in imported_partial_cases, imported_partial_cases
+    assert " = _coconut.fields_of(Rect)(_coconut_case_match_to_0).w\n" in imported_partial_cases, imported_partial_cases
+    same_file_partial_cases = parse("data Circle(r)\ndata Square(s)\ndata Rect(l, w)\n" + partial_cases, "lenient")
+    assert "\n            if _coconut.isinstance(_coconut_case_match_to_0, Square):\n                _coconut.match_already_handled()\n            elif _coconut.isinstance(_coconut_case_match_to_0, Circle):\n                _coconut_exhaustiveness_field_0 = _coconut_case_match_to_0[0]\n" in same_file_partial_cases, same_file_partial_cases
+    assert "fields_of" not in same_file_partial_cases, same_file_partial_cases
     never_match = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n        case _:\n            assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_match and "assert_never(x)  # type: ignore" in never_match
     never_else = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n    else:\n        typing.assert_never(x)\n", "lenient")

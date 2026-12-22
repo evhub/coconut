@@ -2881,7 +2881,7 @@ def _coconut_match_fields(
     star: bool = ...,
     dubstar: bool = ...,
     data: bool = ...,
-) -> _t.Any: ...
+) -> _t.Tuple[_t.Any, ...]: ...
 # (a data type is the tuple of its fields)
 def _coconut_match_data_fields(
     item: _T,
