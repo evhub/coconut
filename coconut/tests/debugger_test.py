@@ -47,6 +47,10 @@ else:
 # CODE:
 # -----------------------------------------------------------------------------------------------------------------------
 
+# whether each line of an expression that does something has a line number of its own, rather than that of its statement
+has_expr_line_numbers = CPYTHON and sys.version_info >= (3, 8)
+needs_expr_line_numbers = pytest.mark.skipif(not has_expr_line_numbers, reason="needs CPython 3.8+")
+
 # (the tests below refer to the line numbers in all of these)
 
 helper_code = '''"""Imported by main.coco."""
@@ -127,7 +131,7 @@ main([1, 0])
 failing_traceback = [
     ("failing.coco", "15", "<module>", "main([1, 0])"),
     ("failing.coco", "12", "main", "return inverses(xs)"),
-    ("failing.coco", "3", "inverses", "def inverses(xs) = ("),
+    ("failing.coco", "6", "inverses", "|> list") if has_expr_line_numbers else ("failing.coco", "3", "inverses", "def inverses(xs) = ("),
 ]
 
 breakpoint_code = '''from coconut.debugger import set_trace, post_mortem
@@ -166,6 +170,40 @@ def f(x):
     return y
 
 print("f:", f(1))
+'''
+
+multi_line_code = '''def area((w, h)) = w * h
+
+report = [
+    area((1, 2)),
+    # (this only makes a function)
+    [area$((3, 4)), "constant"],
+    {
+        "nested": area(
+            (5, 6)
+        ),
+    },
+    " text "
+    .strip()
+    .upper(),
+    [
+        num + 1
+        for num in range(2)
+        if area((num, 1)) > 0
+    ],
+]
+double = (
+    x ->
+    area((x, 2))
+)
+if (
+    report
+    and len(report) == 5
+):
+    print(
+        "doubled:",
+        double(3),
+    )
 '''
 
 patterns_code = '''match def scale(x, by=2) =
@@ -265,6 +303,7 @@ all_code = {
     "failing.coco": failing_code,
     "breakpoints.coco": breakpoint_code,
     "set_trace.coco": set_trace_code,
+    "multi_line.coco": multi_line_code,
     "patterns.coco": patterns_code,
     "except_guards.coco": except_guard_code,
     "tail_calls.coco": tail_calls_code,
@@ -353,25 +392,89 @@ def debug(args, cwd, steps, cmd=debugger_cmd, expected_retcode=0):
 
 
 def test_breakpoints(code_dir):
+    # (each item is only gone through by sum)
+    in_total = "20)<module>()\n-> |> sum" if has_expr_line_numbers else "16)<module>()\n-> total = ("
     debug(["main.coco"], code_dir, [
         (None, "main.coco(1)<module>()\n-> import sys"),
-        # (inside of the pipeline)
-        ("break 19", "main.coco:16"),
+        ("break 16", "main.coco:16"),
         ("break 12", "main.coco:12"),
         ("break 9999", "End of file"),
         ("continue", "main.coco(16)<module>()\n-> total = ("),
         ("continue", "main.coco(12)area()\n-> size = w * h"),
         ("p h", "3"),
-        ("where", "main.coco(16)<module>()\n-> total = (\n> "),
+        ("where", "main.coco(" + in_total + "\n> "),
         ("continue", "main.coco(12)area()\n-> size = w * h"),
         ("p h", "4"),
-        ("up", "main.coco(16)<module>()\n-> total = ("),
+        ("up", "main.coco(" + in_total),
         ("p len(shapes)", "3"),
-        ("list", " 16 B->\ttotal = ("),
+        ("list", " 20  ->\t    |> sum" if has_expr_line_numbers else " 16 B->\ttotal = ("),
         ("clear 1 2", ""),
         # (after a multi-line string)
         ("tbreak 34", "main.coco:34"),
         ("continue", "main.coco(34)<module>()\n-> print(Greeter()"),
+        ("quit", ""),
+    ])
+
+
+@needs_expr_line_numbers
+def test_breakpoints_in_expressions(code_dir):
+    debug(["multi_line.coco"], code_dir, [
+        # (anything that doesn't do anything itself goes with what comes before it)
+        ("break 3", "multi_line.coco:3"),
+        ("break 4", "multi_line.coco:4"),
+        ("break 7", "multi_line.coco:6"),
+        ("break 9", "multi_line.coco:8"),
+        ("break 13", "multi_line.coco:13"),
+        ("tbreak 18", "multi_line.coco:18"),
+        ("break 23", "multi_line.coco:23"),
+        ("break 27", "multi_line.coco:27"),
+        ("break 31", "multi_line.coco:31"),
+        ("continue", "multi_line.coco(3)<module>()\n-> report = ["),
+        ("continue", "multi_line.coco(4)<module>()\n-> area((1, 2)),"),
+        ("continue", "multi_line.coco(6)<module>()\n-> [area$((3, 4)), \"constant\"],"),
+        ("continue", "multi_line.coco(8)<module>()\n-> \"nested\": area("),
+        ("continue", "multi_line.coco(13)<module>()\n-> .strip()"),
+        ("continue", "multi_line.coco(18)"),
+        ("p num", "0"),
+        ("continue", "multi_line.coco(27)<module>()\n-> and len(report) == 5"),
+        ("continue", "multi_line.coco(31)<module>()\n-> double(3),"),
+        # (inside of the lambda)
+        ("continue", "multi_line.coco(23)<lambda>()\n-> area((x, 2))"),
+        ("p x", "3"),
+        ("continue", "doubled: 6"),
+        ("quit", ""),
+    ])
+
+
+@needs_expr_line_numbers
+def test_stepping_through_expressions(code_dir):
+    debug(["multi_line.coco"], code_dir, [
+        ("tbreak 3", "multi_line.coco:3"),
+        ("continue", "multi_line.coco(3)<module>()\n-> report = ["),
+        ("next", "multi_line.coco(4)<module>()\n-> area((1, 2)),"),
+        ("next", "multi_line.coco(6)<module>()\n-> [area$((3, 4)), \"constant\"],"),
+        ("next", "multi_line.coco(8)<module>()\n-> \"nested\": area("),
+        ("next", "multi_line.coco(13)<module>()\n-> .strip()"),
+        ("step", "multi_line.coco(14)<module>()\n-> .upper(),"),
+        ("tbreak 21", "multi_line.coco:21"),
+        ("continue", "multi_line.coco(21)<module>()\n-> double = ("),
+        ("next", "multi_line.coco(25)<module>()\n-> if ("),
+        # (before Python 3.12, this goes back to the first line after each part of the condition)
+        ("tbreak 27", "multi_line.coco:27"),
+        ("next", "multi_line.coco(27)<module>()\n-> and len(report) == 5"),
+        ("tbreak 29", "multi_line.coco:29"),
+        ("continue", "multi_line.coco(29)<module>()\n-> print("),
+        ("next", "multi_line.coco(31)<module>()\n-> double(3),"),
+        ("quit", ""),
+    ])
+    # (a pipeline goes in the order that it's written in)
+    debug(["main.coco"], code_dir, [
+        ("tbreak 16", "main.coco:16"),
+        ("continue", "main.coco(16)<module>()\n-> total = ("),
+        ("next", "main.coco(18)<module>()\n-> |> map$(area)"),
+        ("next", "main.coco(19)<module>()\n-> |> map$(.*2)"),
+        ("next", "main.coco(20)<module>()\n-> |> sum"),
+        ("next", "main.coco(22)<module>()\n-> [first] + rest = shapes"),
         ("quit", ""),
     ])
 
@@ -414,9 +517,10 @@ def test_stepping(code_dir):
         ("next", "main.coco(6)<module>()\n-> data Rect(w, h) from Shape"),
         ("next", "main.coco(8)<module>()\n-> case def area:"),
         ("next", "main.coco(15)<module>()\n-> shapes = "),
-        # (each of these is a single step, however many lines of Python it's compiled to)
         ("next", "main.coco(16)<module>()\n-> total = ("),
-        ("next", "main.coco(22)<module>()\n-> [first] + rest = shapes"),
+        ("tbreak 22", "main.coco:22"),
+        # (each of these is a single step, however many lines of Python it's compiled to)
+        ("continue", "main.coco(22)<module>()\n-> [first] + rest = shapes"),
         ("next", "main.coco(23)<module>()\n-> case total:"),
         ("p rest", "[Rect(w=2, h=3), Rect(w=3, h=4)]"),
         ("next", "main.coco(24)<module>()\n-> case 0:"),
@@ -437,8 +541,12 @@ def test_stepping(code_dir):
 
 def test_stepping_into_functions(code_dir):
     debug(["main.coco"], code_dir, [
-        ("break 16", "main.coco:16"),
+        ("tbreak 16", "main.coco:16"),
         ("continue", "main.coco(16)<module>()"),
+    ] + [
+        ("tbreak 20", "main.coco:20"),
+        ("continue", "main.coco(20)<module>()\n-> |> sum"),
+    ] * has_expr_line_numbers + [
         # (this skips the code of map and |>)
         ("step", "--Call--\n> " + os.path.join(code_dir, "main.coco") + "(8)area()\n-> case def area:"),
         ("tbreak 10", "main.coco:10"),
@@ -456,6 +564,11 @@ def test_stepping_through_except_guards(code_dir):
         ("continue", "except_guards.coco(4)handle()\n-> except KeyError:"),
         ("next", "except_guards.coco(6)handle()\n-> except ValueError as err if err.args[0] > 5:"),
         ("next", "except_guards.coco(8)handle()\n-> except (ValueError, TypeError) as err if ("),
+    ] + [
+        # (guards are compiled to comprehensions, which are functions of their own before Python 3.12)
+        ("next", "except_guards.coco(9)handle()\n-> err.args[0] > 1"),
+        ("next", "except_guards.coco(8)handle()\n-> except (ValueError, TypeError) as err if ("),
+    ] * (has_expr_line_numbers and sys.version_info >= (3, 12)) + [
         ("next", "except_guards.coco(11)handle()\n-> return \"small\""),
         ("quit", ""),
     ])
@@ -609,9 +722,9 @@ def test_modules_and_compiled_files(code_dir):
 
     steps = [
         ("tbreak helper.coco:3", "helper.coco:3"),
-        ("tbreak 5", "__main__.coco:3"),
+        ("tbreak 5", "__main__.coco:5" if has_expr_line_numbers else "__main__.coco:3"),
         ("continue", "helper.coco(3)<module>()\n-> def shout(text) = "),
-        ("continue", "__main__.coco(3)<module>()\n-> print("),
+        ("continue", "__main__.coco(5)<module>()\n-> |> shout" if has_expr_line_numbers else "__main__.coco(3)<module>()\n-> print("),
         ("step", "helper.coco(3)shout()\n-> def shout(text) = "),
         ("quit", ""),
     ]
@@ -813,10 +926,10 @@ def test_debugpy(code_dir):
             ]),
             (helper_path, [{"line": 8}]),
         ])
-        # (the breakpoint inside of the pipeline is put on the line that the pipeline starts on)
-        assert client.run() == [("<module>", "main.coco", 16)]
+        # (the breakpoint is inside of the pipeline)
+        assert client.run() == [("<module>", "main.coco", 19 if has_expr_line_numbers else 16)]
         # (this skips Circle(1) and Rect(2, 3) because of the conditions)
-        assert client.run("continue") == [("area", "main.coco", 13), ("<module>", "main.coco", 16)]
+        assert client.run("continue") == [("area", "main.coco", 13), ("<module>", "main.coco", 20 if has_expr_line_numbers else 16)]
         variables = client.get_variables()
         assert (variables["w"], variables["h"], variables["size"]) == ("3", "4", "12")
         assert client.evaluate("[w, h] |> map$(.+size) |> list") == "[15, 16]"
@@ -842,7 +955,7 @@ def test_debugpy(code_dir):
 def test_debugpy_exceptions_and_breakpoint(code_dir):
     with debugpy_client(["--run", "--no-tco", "failing.coco"], code_dir) as client:
         client.start([])
-        assert client.run() == [("inverses", "failing.coco", 3), ("main", "failing.coco", 12), ("<module>", "failing.coco", 15)]
+        assert client.run() == [("inverses", "failing.coco", 6 if has_expr_line_numbers else 3), ("main", "failing.coco", 12), ("<module>", "failing.coco", 15)]
         assert client.stop_reason == "exception"
         assert client.evaluate("xs") == "[1, 0]"
         assert client.run("continue") is None
