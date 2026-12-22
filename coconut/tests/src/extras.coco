@@ -5001,6 +5001,22 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
     assert "import a.b as _coconut_import_0, a as _coconut_where_a_0  # type: ignore\nimport b as _coconut_where_b_0  # type: ignore\n" in where_submodules_code, where_submodules_code
     for other_import in ("x = a where:\n    import a, b as c", "x = a where:\n    from a.b import a", "x = 1 where:\n    def f():\n        import a.b", "import a.b\nx = 1 where:\n    import b"):
         assert "submodules" not in parse(other_import, "block"), other_import
+    #  (which also goes for the cases of case defs, where imports are renamed if other cases use the name for something else)
+    case_submodules_code = parse("def f(a) = g where:\n    case def g:\n        case(0):\n            import a.b\n            import a.c\n            return a.b, a.c\n        case(1) = a", "sys")
+    assert """
+                import a.b as _coconut_import_0, a as _coconut_case_a_0
+                if TYPE_CHECKING:
+                    class _coconut_submodules_0:
+                        import a.b  # pyright: ignore
+                    _coconut_case_a_0 = _coconut_submodules_0.a
+                import a.c as _coconut_import_1, a as _coconut_case_a_0
+                if TYPE_CHECKING:
+                    class _coconut_submodules_1:
+                        import a.b  # pyright: ignore
+                        import a.c  # pyright: ignore
+                    _coconut_case_a_0 = _coconut_submodules_1.a
+                return _coconut_case_a_0.b, _coconut_case_a_0.c
+""" in case_submodules_code, case_submodules_code
     # (nor do they get into the annotations of what has a name of its own that's the same, whether they're strings or comments)
     where_annotations_code = """y = f where:
     class T

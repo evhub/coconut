@@ -10915,26 +10915,28 @@ else:
         if not imports:
             return "pass"
         import_code = self.universal_import(loc, imports, imp_from=imp_from, lazy=lazy)
-        submodules_code = self.where_submodules_code(loc, imports) if imp_from is None else None
+        submodules_code = self.renamed_submodules_code(loc, imports) if imp_from is None else None
         if submodules_code is not None:
             import_code = self.mark_lines_with_ln(import_code + "\n" + submodules_code, lineno(loc, original))
         return import_code
 
-    def where_submodules_code(self, loc, imports):
-        """Get what to add after the given imports if they're in the block of a where statement and import any submodules, for
-        type checkers to know that the modules those are in have them, or None if there's nothing to add.
+    def renamed_submodules_code(self, loc, imports):
+        """Get what to add after the given imports if they're in the block of a where statement or in a case of a case def and
+        import any submodules, for type checkers to know that the modules those are in have them, or None if there's nothing
+        to add.
 
-        There, 'import a.b' compiles to 'import a.b as x, a as y' (see scoping.Renamer), after which Pyright doesn't know that
-        y has a b. It does if y is instead the a that an 'import a.b' in a class binds."""
+        There, 'import a.b' compiles to 'import a.b as x, a as y' (see scoping.Renamer; in a case, only if another case uses
+        some other a, which isn't known yet), after which Pyright doesn't know that y has a b. It does if y is instead the a
+        that an 'import a.b' in a class binds."""
         where_context = self.current_parsing_context("where")
-        if (
-            where_context is None
-            or where_context["assigns"] is None
-            or where_context["scope"] is not self.current_parsing_context("scope")
-        ):
+        scope = self.current_parsing_context("scope")
+        # (what the name of a module refers to has all the submodules that the block or case has imported so far)
+        if where_context is not None and where_context["assigns"] is not None and where_context["scope"] is scope:
+            submodules_by_loc = where_context["submodules"]
+        elif "case_submodules" in scope:
+            submodules_by_loc = scope["case_submodules"]
+        else:
             return None
-        # (what the name of a module refers to has all the submodules that the block has imported so far)
-        submodules_by_loc = where_context["submodules"]
         submodules_by_loc[loc] = [imp[0] for imp in imports if len(imp) == 1 and "." in imp[0]]
         top_names = dictset(imp[0].split(".", 1)[0] for imp in imports if len(imp) == 1)
         submodules = dictset(
@@ -14818,7 +14820,7 @@ else:
                 # what the block assigns to (or None while handling the statement)
                 "assigns": None,
                 "scope": self.current_parsing_context("scope"),
-                # {the location of each import in the block: the submodules it imports} (see where_submodules_code)
+                # {the location of each import in the block: the submodules it imports} (see renamed_submodules_code)
                 "submodules": {},
             },
         }):
@@ -15136,7 +15138,8 @@ else:
         """Manage the scope for each case clause in a case def (and, for its type(...) signatures,
         which only type checkers see, the defaults of their parameters; see param_default_handle)."""
         context = {
-            "scope": self.get_empty_scope(),
+            # (with {the location of each import in the case: the submodules it imports}; see renamed_submodules_code)
+            "scope": dict(self.get_empty_scope(), case_submodules={}),
         }
         if is_type:
             # (how deep in functions and lambdas the signature's own parameters are, so that the

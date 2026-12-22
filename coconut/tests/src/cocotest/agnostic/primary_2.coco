@@ -1059,6 +1059,17 @@ def primary_test_2_part_2() -> bool:
     assert case_scopes("kwargs") == {"lim": 5, "n": 10, "x": 1}
     assert case_scopes(n=1, lim=2) == (5, {"lim": 2})
     assert case_scopes(n=2, x=3) == (2, 3)
+    # (whose modules type checkers know the submodules of)
+    def make_case_submodules(xml):
+        case def case_submodules:
+            case("tag"):
+                import xml.etree.ElementTree
+                import xml.dom.minidom
+                return (xml.etree.ElementTree.fromstring("<a/>").tag, xml.dom.minidom.Document.__name__)
+            case("xml") = xml
+        return case_submodules
+    assert make_case_submodules("outer")("tag") == ("a", "Document")
+    assert make_case_submodules("outer")("xml") == "outer"
     def make_case_scopes_loop(acc, me):
         recursive case def count_up_to:
             case(0) = acc
