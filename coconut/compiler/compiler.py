@@ -7704,20 +7704,32 @@ if TYPE_CHECKING:
         body = self.lazy_annotate_class_body(original, loc, classlist_toks, body)
         return typevar_defs + self.make_classdef(original, loc, decorators, name, paramdefs, classlist_toks, body)
 
+    def lazy_annotate_class_call(self, cls_context, always=False, closure_names=(), data_fields=()):
+        """Get the call that goes at the end of the body of a class to backport Python 3.14's lazy annotations to it, or None if
+        it doesn't need one, which depends on its class parsing context, cls_context, unless always.
+
+        closure_names are the names that the annotations that Coconut adds to it might use from the functions that it's in, and
+        data_fields, for a data type with typed fields, are the names of its fields."""
+        if not self.lazy_annotations or not (always or cls_context.get("lazy_annotations")):
+            return None
+        all_closure_names = list(cls_context.get("lazy_annotation_closure_names", ()))
+        all_closure_names += [name for name in closure_names if name not in all_closure_names]
+        return (
+            "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
+            + (", " + self.closure_dict_str(all_closure_names) if all_closure_names else "")
+            # (below 3.7, we wrap variable annotations in strings ourselves; see typed_assign_stmt_handle)
+            + (", string_annotations=True" if cls_context.get("lazy_string_annotations") or data_fields and self.target_info < (3, 7) else "")
+            + (", data_fields=" + tuple_str_of(data_fields, add_quotes=True) if data_fields else "")
+            + ")"
+        )
+
     def lazy_annotate_class_body(self, original, loc, classlist_toks, body):
         """Backport Python 3.14's lazy annotations to the given body of the class being defined, whose base classes are
         classlist_toks, if it needs them (which depends on the current class parsing context, so it has to be called in that
         of the class)."""
-        cls_context = self.current_parsing_context("class")
-        if not (self.lazy_annotations and cls_context is not None and cls_context.get("lazy_annotations")):
+        lazy_annotate_call = self.lazy_annotate_class_call(self.current_parsing_context("class", {}))
+        if lazy_annotate_call is None:
             return body
-        closure_names = cls_context.get("lazy_annotation_closure_names", [])
-        lazy_annotate_call = (
-            "_coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals()"
-            + (", " + self.closure_dict_str(closure_names) if closure_names else "")
-            + (", string_annotations=True" if cls_context.get("lazy_string_annotations") else "")
-            + ")"
-        )
         # type checkers don't need to see this, but they don't allow any statements other than
         #  annotations in TypedDict and NamedTuple class bodies, so those need a type: ignore too
         #  (which some versions of MyPy only respect on the first line of a multi-line if)
@@ -7881,12 +7893,13 @@ if TYPE_CHECKING:
             decorators, name, match_tokens, inherit, stmts = tokens
         else:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
-        new_def, replace_def, namedtuple_call, fields = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields)
+        new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, field_types=field_types)
 
     def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
         """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definition of its
-        __new__, which checks them, the definition of its _replace, which checks them again, the class of its fields, its fields)."""
+        __new__, which checks them, the definition of its _replace, which checks them again, the class of its fields, its fields,
+        their types, which are None for those that don't have one)."""
         self.data_type_names.add(name)
 
         if len(match_tokens) == 1:
@@ -7926,8 +7939,9 @@ def __new__({new_cls}, {match_func_paramdef}):
             arg_tuple=tuple_str_of(matcher.name_list),
         )
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
-        namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=self.match_data_field_types(loc, matches, matcher.name_list))
-        return new_def, replace_def, namedtuple_call, matcher.name_list
+        field_types = self.match_data_field_types(loc, matches, matcher.name_list)
+        namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
+        return new_def, replace_def, namedtuple_call, matcher.name_list, tuple(field_types.get(i) for i in range(len(matcher.name_list)))
 
     def match_data_replace_def(self, loc, matches, fields):
         """Get a _replace for a pattern-matching data type that reruns its constructor's checks.
@@ -7981,7 +7995,7 @@ if not TYPE_CHECKING:
     def _replace(_self, {kwd_only}_coconut_match_new=__new__, **kwds):
         _coconut_unexpected_fields = _coconut.set(kwds) - _coconut.set({fields_tuple})
         if _coconut_unexpected_fields:
-            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(_coconut_unexpected_fields)))
+            raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(_coconut_unexpected_fields)))
         return _coconut_match_new(_self.__class__, {call_args})
             """,
             add_newline=True,
@@ -8029,7 +8043,7 @@ if not TYPE_CHECKING:
     def _replace(_self, **kwds):
         result = _coconut.tuple.__new__(_self.__class__, _coconut.map(kwds.pop, {fields_tuple}, _coconut.tuple.__iter__(_self)))
         if kwds:
-            raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
+            raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(_coconut.list(kwds)))
         return result
             """,
             add_newline=True,
@@ -8288,6 +8302,9 @@ if not TYPE_CHECKING:
         cls_context = self.current_parsing_context("class")
         name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
 
+        # (the class parsing contexts of the variants, including those of the unions in it, are kept in the union's own)
+        union_class = cls_context if outer is None else outer["class"]["variant_classes"][name]
+
         # type checkers see self in a method of the base class as an instance of the base class, which isn't any of the variants,
         #  so it can't be used where the union is expected (as in a method that returns Neg(self)) or matched exhaustively, even
         #  though it's always one of the variants, so we tell them that it's an instance of the union
@@ -8358,7 +8375,7 @@ if not TYPE_CHECKING:
             # decorators apply to the base class, as they would to a class with later subclasses: before the
             #  variants are defined, such that they inherit from whatever the decorators return
             #  (and after the base class has its real name, so that's the name the decorators see)
-            out += [decorators, "@_coconut.union_named(", base_name_str, ")", endline]
+            out += [decorators, "@_coconut.class_named(", base_name_str, ")", endline]
         out += [
             "class ", base_name, params["native_params"], "(", ", ".join(base_bases), "):", endline,
             openindent,
@@ -8373,11 +8390,19 @@ if not TYPE_CHECKING:
             openindent,
             "_coconut_union_variants = ", tuple_str_of(self.union_leaf_variant_names(info), add_quotes=True), endline,
             closeindent,
-        ] + shared_stmts + [
-            closeindent,
-        ]
+        ] + shared_stmts
+        if shared_stmts:
+            # (which always need this below 3.14, since we annotate self in them (see annotate_union_self))
+            lazy_annotate_call = self.lazy_annotate_class_call(
+                union_class,
+                always=self.target.startswith("3"),
+                closure_names=get_annotation_names(self.reformat(self_type, ignore_errors=True)) if self.parsing_context["func"] else (),
+            )
+            if lazy_annotate_call is not None:
+                out += ["if not TYPE_CHECKING: ", lazy_annotate_call, endline]
+        out.append(closeindent)
         if not decorators:
-            out += [base_name, ".__name__ = ", base_name, ".__qualname__ = ", base_name_str, endline]
+            out += ["_coconut.class_named(", base_name_str, ")(", base_name, ")", endline]
         # the runtime sees the base class, which with --no-wrap must be defined before the variants, since
         #  their field types can refer to it, but otherwise is defined after them, since type checkers
         #  don't resolve references to the type checking definition properly after another definition
@@ -8423,7 +8448,7 @@ if not TYPE_CHECKING:
                 variant_bases = [variant_base for variant_base in variant_bases if variant_base and variant_base != "object"]
                 variant_inherit = ", ".join(variant_bases + ["_coconut.union_variant"] + [from_base for from_base in from_bases if from_base not in variant_bases])
                 variant_paramdefs = params["paramdefs"] if self.target_info >= (3, 12) else ()
-                variant_of = (base, shared_code, info["kind"] + " variant")
+                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name])
                 if variant_kind == "data":
                     variant_def = self.make_datadef(original, variant_loc, [
                         variant_decorators,
@@ -8453,6 +8478,7 @@ if not TYPE_CHECKING:
                 # (every line before the body of a union's base class already has its line number)
                 variant_decorators = True
                 variant_def, nested_variant_names = self.make_union(original, variant, outer={
+                    "class": union_class,
                     "params": params,
                     "base": base,
                     "from_bases": from_bases,
@@ -8526,7 +8552,7 @@ if not TYPE_CHECKING:
         """Make the pattern-matching data variant (see union_match_data_variant_handle) of a union at loc, which inherits
         from inherit after its fields, and is generic in the given type parameters (on targets that have them), where
         variant_of is as for make_datadef."""
-        decorators, name, _, _, stmts, new_def, replace_def, namedtuple_call, fields = variant
+        decorators, name, _, _, stmts, new_def, replace_def, namedtuple_call, fields, field_types = variant
         body_code = self.data_body_code(stmts)
         shared_code = variant_of[1]
         # a __new__ or _replace that the with: block of the union defines replaces the one that checks the patterns, as one
@@ -8543,7 +8569,7 @@ if not TYPE_CHECKING:
                 """,
                 add_newline=True,
             )
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, variant_of=variant_of)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, variant_of=variant_of, field_types=field_types)
 
     def union_leaf_variant_names(self, info):
         """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it."""
@@ -8724,8 +8750,8 @@ if not TYPE_CHECKING:
         generic_args are the type parameters (as subscript arguments) that the data type is generic in
         (by default, those of its own type parameters), which its fields' types can refer to.
 
-        variant_of is, for a union variant (which is made in the handler for its union),
-        (the base class of the variants, the code of the union's with: block, what kind of variant it is for messages)."""
+        variant_of is, for a union variant (which is made in the handler for its union), (the base class of the variants, the
+        code of the union's with: block, what kind of variant it is for messages, its class parsing context)."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -8865,7 +8891,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(_coconut.tuple(_coconut.map(kwds.pop, {quoted_base_args_tuple}, {self_iter})) + kwds.pop("{starred_arg}", _self.{starred_arg}))
     if kwds:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
                     '''),
                     (starred_arg, '''
@@ -8922,7 +8948,7 @@ def _asdict(self):
 def _replace(_self, **kwds):
     result = _self._make(kwds.pop("{arg}", {self_iter}))
     if kwds:
-        raise _coconut.ValueError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
+        raise _coconut.TypeError("Got unexpected field names: " + _coconut.repr(kwds.keys()))
     return result
                     '''),
                     (starred_arg, '''
@@ -8953,16 +8979,19 @@ def __new__({new_cls}, {all_args}){new_sig_end}
             )
 
         if arg_defaults:
-            # (only pattern-matching uses this, and type checkers can't see that __new__.__defaults__ exists)
+            # (only pattern-matching uses the first of these, and the second is the namedtuple attribute that other libraries
+            #  get the defaults from; type checkers can't see that __new__.__defaults__ exists)
             extra_stmts += handle_indentation(
                 '''
 if not TYPE_CHECKING:
     {data_defaults_var} = {arg_defaults}
+    _field_defaults = {field_defaults}
                 ''',
                 add_newline=True,
             ).format(
                 data_defaults_var=data_defaults_var,
                 arg_defaults=dict_to_str(arg_defaults),
+                field_defaults="{" + ", ".join('"' + base_args[i] + '": ' + default for i, default in ordered(arg_defaults.items())) + "}",
             )
             # (once the field defaults have been taken from our __new__, it has to make way for
             #  one that the with: block of a union defines, which it would otherwise hide)
@@ -9011,7 +9040,21 @@ if not TYPE_CHECKING:
             fields_def=fields_def,
             variant_of=variant_of,
             field_names=base_args + ([starred_arg] if starred_arg is not None else []),
+            field_types=tuple(types.get(i) for i in range(len(namedtuple_args))),
         )
+
+    def data_field_annotations(self, field_names, field_types):
+        """Get the statements that annotate the given fields of a data type in its body with their types (see assemble_data)."""
+        if not any(field_types):
+            return []
+        annotations = [
+            # (the necessary add_code_before will already have been done for the class that the fields come from)
+            (name, self.wrap_typedef(typedef or "_coconut.typing.Any", for_py_typedef=self.target_info >= (3, 6), duplicate=True))
+            for name, typedef in zip(field_names, field_types)
+        ]
+        if self.target_info >= (3, 6):
+            return [name + ": " + annotation for name, annotation in annotations]
+        return ["__annotations__ = {" + ", ".join('"' + name + '": ' + annotation for name, annotation in annotations) + "}"]
 
     def get_any_type_param_args(self, paramdefs):
         """Get the arguments to subscript a generic class with for the given type parameter definitions, as for
@@ -9082,6 +9125,8 @@ if not TYPE_CHECKING:
         #  either way, and so sees a NamedTuple, with its more precise _replace and _fields, wherever one can be generic
         #  (that takes the class syntax, which needs variable annotations, which there are none of below 3.6) and can
         #  describe the data type (which it can't with a starred field, whose elements are the data type's own)
+        # (at runtime, a NamedTuple made with the class syntax still has to be given its data type's name)
+        set_name_stmt = "_coconut.class_named(_coconut_py_str(" + repr(name) + "))(" + base_name + ")\n"
         if self.use_mypy_types and self.target_info >= (3, 6) and starred_arg is None:
             # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
             #  only helps type checkers other than MyPy anyway)
@@ -9092,13 +9137,13 @@ if not TYPE_CHECKING:
             runtime_is_type_checking_def = False
 
         if runtime_is_type_checking_def:
-            fields_def = type_checking_def
+            fields_def = type_checking_def + "if not TYPE_CHECKING:\n" + openindent + set_name_stmt + closeindent
         else:
             if not is_generic:
                 # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
                 runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
             elif self.target_info >= (3, 12):
-                runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
+                runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
             else:
                 # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
                 #  a generic subclass of a functional NamedTuple stands in for it
@@ -9135,7 +9180,7 @@ if not TYPE_CHECKING:
         """Define a NamedTuple with the given fields using the class syntax (which is the only way to define a generic one)."""
         out = ["class ", class_name, "(_coconut.typing.NamedTuple", (", " + generic if generic else ""), "):\n", openindent]
         for argname, field_type in zip(namedtuple_args, field_types):
-            out += [argname, ": ", self.wrap_typedef(field_type, for_py_typedef=False), self.data_field_type_ignore(argname), "\n"]
+            out += [argname, ": ", self.wrap_typedef(field_type, for_py_typedef=True), self.data_field_type_ignore(argname), "\n"]
         out.append(closeindent)
         return "".join(out)
 
@@ -9567,13 +9612,15 @@ if not TYPE_CHECKING:
             out += "if not TYPE_CHECKING:\n" + handle_indentation(runtime_code, add_newline=True, extra_indent=1)
         return out
 
-    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", variant_of=None, field_names=None):
+    def assemble_data(self, original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, match_args, paramdefs=(), match_args_differ=False, fields_def="", variant_of=None, field_names=None, field_types=()):
         """Create a data class definition from the given components.
 
         variant_of is, for a union variant, whose type variables are handled by its union, (the base class of the variants,
-        which comes first in its bases, the code of the union's with: block, what kind of variant it is for messages).
+        which comes first in its bases, the code of the union's with: block, what kind of variant it is for messages, its class
+        parsing context).
 
-        field_names are the names of all the fields, including a starred one (by default, match_args).
+        field_names are the names of all the fields, including a starred one (by default, match_args), and field_types are their
+        types (with None for each one that doesn't have one).
 
         IMPORTANT: Any changes to assemble_data must be reflected in the
         definition of Expected in header.py_template.
@@ -9625,19 +9672,26 @@ if not TYPE_CHECKING:
                 "data types have",
                 "data " + data_name + "(...) from Base",
             )
-        own_methods = []
+        # (the class that a data type gets its fields from has their types too, but only the class that a type annotation is in has
+        #  it in its __annotations__, which is where other libraries look for it)
+        own_methods = self.data_field_annotations(field_names, field_types)
         # (namedtuple's _make, _replace, and _asdict go through its __len__ and __iter__, which it can define, as does its
         #  __repr__ on PyPy 2, so it gets ones that use the tuple of its fields, as everything else that's about its fields
         #  does; data types with a starred field already have their own)
-        if not match_args_differ:
-            for method_name, method_def in (
+        #  (as does the __replace__ that namedtuple has on Python 3.13+, which is what copy.replace uses, so that goes
+        #  through the data type's _replace, which, for a pattern-matching data type, checks its patterns)
+        for method_name, method_def in (
+            () if match_args_differ else (
                 ("_make", "_coconut.classmethod(_coconut.data_fields_make)"),
                 ("_replace", "_coconut.data_fields_replace"),
                 ("_asdict", "_coconut.data_fields_asdict"),
                 ("__repr__", "_coconut.data_fields_repr"),
-            ):
-                if not defines(method_name):
-                    own_methods.append(method_name + " = " + method_def)
+            )
+        ) + (
+            ("__replace__", "_coconut.data_copy_replace"),
+        ):
+            if not defines(method_name):
+                own_methods.append(method_name + " = " + method_def)
         # (where namedtuple's fields are properties that go through its own __getitem__, as they do below Python 3.8 and on
         #  PyPy, or its own __len__, as on GraalPy, whatever the target, they get ones that read the tuple of its fields
         #  instead, which the header works out once by trying a namedtuple; its starred field, if any, already has its own)
@@ -9714,7 +9768,9 @@ __slots__ = ()
             for op_name in data_tuple_ops
         ] + [
             ("__ne__", "__ne__ = _coconut.object.__ne__"),
-            ("__eq__", "def __eq__(self, other):\n    return self.__class__ is other.__class__ and _coconut.tuple.__eq__(self, other)"),
+            # (tuple's __eq__ returns NotImplemented for anything that isn't a tuple, so that the other object's __eq__ gets
+            #  to decide, as it does for namedtuples and dataclasses, e.g. for unittest.mock.ANY and pytest.approx)
+            ("__eq__", "def __eq__(self, other):\n    return (self.__class__ is other.__class__ or not _coconut.isinstance(other, _coconut.tuple)) and _coconut.tuple.__eq__(self, other)"),
             ("__hash__", "def __hash__(self):\n    return _coconut.tuple.__hash__(self) ^ _coconut.hash(self.__class__)"),
         ]:
             if not self.data_body_overrides(body_code, shared_code, method_name):
@@ -9730,6 +9786,16 @@ __slots__ = ()
         if own_methods:
             all_extra_stmts += "if not TYPE_CHECKING:\n" + openindent + "\n".join(own_methods) + "\n" + closeindent
         all_extra_stmts += extra_stmts
+        # backport Python 3.14's lazy annotations (as in lazy_annotate_class_body)
+        lazy_annotate_call = self.lazy_annotate_class_call(
+            self.current_parsing_context("class") if variant_of is None else variant_of[3],
+            always=any(field_types),
+            closure_names=self.annotation_closure_names(typedef for typedef in field_types if typedef) if self.parsing_context["func"] else (),
+            data_fields=field_names if any(field_types) else (),
+        )
+        if lazy_annotate_call is not None and "complex" not in stmts and "simple" not in stmts:
+            all_extra_stmts += "if not TYPE_CHECKING: " + lazy_annotate_call + "\n"
+            lazy_annotate_call = None
         # (the generated statements go with the data line, rather than whatever line comes before them)
         all_extra_stmts = self.mark_lines_with_ln(all_extra_stmts, data_ln)
 
@@ -9758,6 +9824,13 @@ __slots__ = ()
         # create full data definition
         if rest is not None and rest != "pass\n":
             out.append(rest)
+        if lazy_annotate_call is not None:
+            # (which goes with the last line of code in the data type, then goes back to its last line, as for classes)
+            data_code = "".join(out)
+            out += [
+                "if not TYPE_CHECKING: ", lazy_annotate_call, self.wrap_line_number(self.last_ln_in(data_code, data_ln, code_lines_only=True)), "\n",
+                self.wrap_line_number(self.last_ln_in(data_code, data_ln)), "\n",
+            ]
         out.append(closeindent)
 
         # add override detection
@@ -13860,8 +13933,10 @@ else:
         scope_stack = self.parsing_context["scope"]
         outer_class = cls_stack.pop() if cls_stack else None
         outer_scope = scope_stack.pop() if scope_stack else None
+        variant_class = None
         try:
             with self.class_manage(original, loc, item):
+                variant_class = self.current_parsing_context("class")
                 # names visible in the union (e.g. its type parameters) are visible in its variants
                 variant_scope = self.current_parsing_context("scope")
                 if outer_scope is not None and outer_scope["all_vars"] is not None and variant_scope["all_vars"] is not None:
@@ -13877,6 +13952,9 @@ else:
                 scope_stack.append(outer_scope)
             if outer_class is not None:
                 cls_stack.append(outer_class)
+                # (which is needed to make the variant, in the handler for the (outermost) union; see make_union)
+                if variant_class is not None:
+                    outer_class.setdefault("variant_classes", {})[variant_class["name"]] = variant_class
 
     @contextmanager
     def func_manage(self, original, loc, item, is_async=False, is_stmt_lambda=False):

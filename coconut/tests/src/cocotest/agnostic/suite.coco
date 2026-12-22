@@ -2,6 +2,8 @@
 # pyright: reportRedeclaration=false
 import collections
 import copy
+import inspect
+import pickle
 import traceback
 import typing
 
@@ -1734,7 +1736,7 @@ def suite_test_part_4() -> bool:
     assert interval._replace(hi=5) == UInterval(1, 5) and interval._replace(lo=2).width() == 1
     assert_raises(-> interval._replace(hi=0), MatchError)
     assert_raises(-> interval._replace(lo="a"), MatchError)  # type: ignore
-    assert_raises(-> interval._replace(foo=1), ValueError)  # type: ignore
+    assert_raises(-> interval._replace(foo=1), TypeError)  # type: ignore
     assert_raises(-> interval |> (.hi = 0), MatchError)
     assert_raises(-> interval |> (.[1] = 0), MatchError)
     # (updates on data types that check their values can't be merged, since intermediate values have to be checked)
@@ -2011,9 +2013,51 @@ def suite_test_part_4() -> bool:
     else:
         assert False
 
+    assert data_protocols_test() is True
+
     # must come at end
     assert fibs_calls[0] == 1
     assert lols[0] == 5
+    return True
+
+def data_protocols_test() -> bool:
+    """Test the attributes and methods that other libraries use to find out about data types and unions, or to work with them."""
+    # a namedtuple's defaults
+    assert SeenPoint._field_defaults == {"y": 0, "label": None}
+    assert SeenUntyped._field_defaults == {"b": 1} and SeenCircle._field_defaults == {"r": 1.0}
+    # a class's annotations
+    assert SeenPoint.__annotations__ == {"x": int, "y": int, "label": typing.Any}, SeenPoint.__annotations__
+    assert SeenPath.__annotations__ == {"name": str, "points": typing.Tuple[SeenPoint, ...]}, SeenPath.__annotations__
+    assert SeenCircle.__annotations__ == {"r": float} and SeenHolder.InnerInt.__annotations__ == {"x": int}
+    assert "__annotations__" not in vars(SeenUntyped)
+    # copy.replace (which only exists on 3.13+) goes through the data type's own _replace
+    def copy_replace(obj, **changes) = getattr(obj, "__replace__")(**changes)
+    assert copy_replace(SeenPoint(1), y=2) == SeenPoint(1, 2) and copy_replace(SeenUntyped(1), b=2) == SeenUntyped(1, 2)
+    assert copy_replace(SeenPath("a", SeenPoint(1)), points=(SeenPoint(2), SeenPoint(3))) == SeenPath("a", SeenPoint(2), SeenPoint(3))
+    assert copy_replace(SeenPath("a", SeenPoint(1)), name="b") == SeenPath("b", SeenPoint(1))
+    assert copy_replace(UInterval(1, 3), hi=5) == UInterval(1, 5)
+    assert_raises(-> copy_replace(UInterval(1, 3), hi=0), MatchError)
+    for obj in (SeenPoint(1), SeenPath("a"), SeenUntyped(1), UInterval(1, 3), UPair((1, 2))):
+        assert_raises(-> copy_replace(obj, not_a_field=1), TypeError)
+    if sys.version_info >= (3, 13):
+        assert copy.replace(SeenPath("a"), points=(SeenPoint(1),)) == SeenPath("a", SeenPoint(1))
+    # objects that decide for themselves what they're equal to, like unittest.mock.ANY and pytest.approx
+    equals_anything = EqualsAnything()
+    for other in (SeenPoint(1), SeenPath("a"), SeenUntyped(1), SeenCircle(), UInterval(1, 3), (+)$(1), (. + 1), (.x = 1), ident ..> ident, map(ident, [1])):
+        assert other == equals_anything and equals_anything == other and not (other != equals_anything)
+        assert [other] == [equals_anything]
+        assert other != 1 and not (other == 1) and other != None
+    # (which other tuples don't get to, even though they'd be equal to the tuple of the data type's fields)
+    assert SeenUntyped(1, 2) != (1, 2) and (1, 2) != SeenUntyped(1, 2) and not (SeenUntyped(1, 2) == (1, 2))
+    assert SeenCircle(1.0) != SeenSquare(1.0) and UPlainPair(1, 2) != SeenUntyped(1, 2)
+    # the names and docstrings that errors, documentation, and pickle use
+    assert SeenCircle.__union__.__name__ == "SeenShape" and inspect.getdoc(SeenCircle.__union__) is None
+    if sys.version_info >= (3, 4):
+        assert SeenCircle.__union__.__qualname__ == "SeenShape"
+        assert SeenCircle.area.__qualname__ == "SeenShape.area" and SeenCircle.unit.__qualname__ == "SeenShape.unit"
+        assert SeenHolder.InnerInt.__union__.__qualname__ == "SeenHolder.Inner" and SeenHolder.InnerInt.twice.__qualname__ == "SeenHolder.Inner.twice"
+        assert pickle.loads(pickle.dumps(SeenHolder.InnerInt.__union__)) is SeenHolder.InnerInt.__union__
+        assert pickle.loads(pickle.dumps(SeenHolder.InnerInt(1))) == SeenHolder.InnerInt(1)
     return True
 
 def tco_test() -> bool:
