@@ -171,7 +171,12 @@ def evaluate_all_tokens(all_tokens, expand_inner=True, **kwargs):
     all_evaluated_toks = []
     later_exc_node = None
     warnings = None
+    has_evaluated_toklists = bool(kwargs.get("evaluated_toklists"))
     for toks in all_tokens:
+        # (avoid the overhead of the call for strings, which are most tokens)
+        if type(toks) is str and not has_evaluated_toklists:
+            all_evaluated_toks.append(toks)
+            continue
         evaluated_toks = evaluate_tokens(toks, **kwargs)
         if isinstance(evaluated_toks, special_evaluated_nodes):
             # what's evaluated is used without the warnings found evaluating it, which go with what this evaluates to
@@ -417,6 +422,9 @@ class ComputationNode(pickleable_obj):
                 except Exception:
                     raise ValueError("unpickleable action in ComputationNode: " + repr(action))
         if ignore_no_tokens and len(tokens) == 0 or ignore_one_token and len(tokens) == 1:
+            # (avoid the overhead of the call if there can't be any names to keep, since most nodes end up here)
+            if tokens._ParseResults__name is None and not tokens._ParseResults__tokdict:
+                return tokens
             # could be a ComputationNode, so we can't have an __init__
             return build_new_toks_for(tokens, tokens, unchanged=True)
         else:
@@ -3200,10 +3208,12 @@ def split_comment(line, move_indents=False):
         line, indent = split_trailing_indent(line, handle_comments=False)
     else:
         indent = ""
-    for i, c in enumerate(append_it(line, None)):
-        if c in comment_chars:
-            break
-    return line[:i] + indent, line[i:]
+    comment_start = len(line)
+    for c in comment_chars:
+        i = line.find(c, 0, comment_start)
+        if i != -1:
+            comment_start = i
+    return line[:comment_start] + indent, line[comment_start:]
 
 
 def extract_line_num_from_comment(line, default=None):

@@ -3692,6 +3692,10 @@ class Compiler(Grammar, CompilerSettings):
 
     def passthrough_proc(self, inputstring, **kwargs):
         """Process python passthroughs."""
+        # passthroughs are rare, so short-circuit if we know there are none
+        if "\\" not in inputstring:
+            return inputstring + "\n"
+
         out = []
         found = None  # store of characters that might be the start of a passthrough
         hold = None  # the contents of the passthrough so far
