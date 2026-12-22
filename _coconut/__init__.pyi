@@ -171,9 +171,9 @@ class union_base:
     """Base class of the base classes of all unions."""
 class union_variant:
     """Base class of all union variants."""
-_T_union = _t.TypeVar("_T_union", bound=_t.Type[union_base])
-def union_named(name: str) -> _t.Callable[[_T_union], _T_union]:
-    """Decorator that gives the base class of a decorated union its name before its decorators see it."""
+_T_named = _t.TypeVar("_T_named", bound=_t.Type[_t.Any])
+def class_named(name: str) -> _t.Callable[[_T_named], _T_named]:
+    """Decorator that gives a class that's defined under an internal name (such as the base class of a union) its name."""
 # (the __hash__ of a union variant that has an __eq__ of its own but gets its __hash__ from the with: block
 #  of its union, which type checkers see as having the type of that __hash__, whatever its return type)
 union_hash: _t.Any = ...

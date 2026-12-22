@@ -3324,6 +3324,17 @@ data SeenUntyped(a, b=1)
 union SeenShape:
     data SeenCircle(r: float = 1.0)
     data SeenSquare(side: float)
+    with:
+        def area(self) -> float = 0.0
+        @staticmethod
+        def unit() -> SeenShape = SeenCircle()
+
+class SeenHolder:
+    union Inner:
+        data InnerInt(x: int)
+        with:
+            @staticmethod
+            def twice(x: int) -> int = 2 * x
 
 class EqualsAnything:
     def __eq__(self, other: object) -> bool = True

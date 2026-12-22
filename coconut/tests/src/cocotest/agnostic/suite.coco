@@ -2,6 +2,8 @@
 # pyright: reportRedeclaration=false
 import collections
 import copy
+import inspect
+import pickle
 import traceback
 import typing
 
@@ -2043,6 +2045,14 @@ def data_protocols_test() -> bool:
     # (which other tuples don't get to, even though they'd be equal to the tuple of the data type's fields)
     assert SeenUntyped(1, 2) != (1, 2) and (1, 2) != SeenUntyped(1, 2) and not (SeenUntyped(1, 2) == (1, 2))
     assert SeenCircle(1.0) != SeenSquare(1.0) and UPlainPair(1, 2) != SeenUntyped(1, 2)
+    # the names and docstrings that errors, documentation, and pickle use
+    assert SeenCircle.__union__.__name__ == "SeenShape" and inspect.getdoc(SeenCircle.__union__) is None
+    if sys.version_info >= (3, 4):
+        assert SeenCircle.__union__.__qualname__ == "SeenShape"
+        assert SeenCircle.area.__qualname__ == "SeenShape.area" and SeenCircle.unit.__qualname__ == "SeenShape.unit"
+        assert SeenHolder.InnerInt.__union__.__qualname__ == "SeenHolder.Inner" and SeenHolder.InnerInt.twice.__qualname__ == "SeenHolder.Inner.twice"
+        assert pickle.loads(pickle.dumps(SeenHolder.InnerInt.__union__)) is SeenHolder.InnerInt.__union__
+        assert pickle.loads(pickle.dumps(SeenHolder.InnerInt(1))) == SeenHolder.InnerInt(1)
     return True
 
 def tco_test() -> bool:

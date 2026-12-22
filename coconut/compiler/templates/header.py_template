@@ -181,11 +181,9 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     abc.Sequence.register(collections.deque)
     Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, print, bytearray, StopAsyncIteration = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration
     str_like_types = str, bytes, bytearray
-    class union_base{object}:
-        """Base class of the base classes of all unions (which type checkers see as the Union of their variants instead). Each variant inherits from its union's base class first, and lists the bases from the union's 'from' again after its own bases (and its fields), which puts those after them in its MRO."""
+    class union_base{object}:{COMMENT.base_class_of_the_base_classes_of_all_unions_which_type_checkers_see_as_the_Union_of_their_variants_instead__each_variant_inherits_from_its_unions_base_class_first_and_lists_the_bases_from_the_unions_from_again_after_its_own_bases_and_its_fields_which_puts_those_after_them_in_its_MRO__neither_this_nor_its_methods_have_docstrings_since_inspect_getdoc_and_help_would_show_them_for_unions_and_variants_without_their_own}
         __slots__ = ()
-        def __new__(cls, *args, **kwargs):
-            """Raises a TypeError for a union itself, whose variants are what can be instantiated, and otherwise makes the object with the __new__ after this one (for a union variant whose __init_subclass__ below didn't give it that __new__ directly)."""
+        def __new__(cls, *args, **kwargs):{COMMENT.raises_a_TypeError_for_a_union_itself_whose_variants_are_what_can_be_instantiated_and_otherwise_makes_the_object_with_the_new_after_this_one__for_a_union_variant_whose_init_subclass_below_didnt_give_it_that_new_directly}
             variants = cls.__dict__.get("_coconut_union_variants")
             if variants is not None:
                 raise _coconut.TypeError("union '" + cls.__name__ + "' can't be instantiated itself (instantiate one of its variants instead: " + ", ".join(variants) + ")")
@@ -199,8 +197,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                         raise _coconut.TypeError(cls.__name__ + "() takes no arguments")
                 return new(cls)
             return new(cls, *args, **kwargs)
-        def __init_subclass__(cls, **kwargs):
-            """Gives each union variant that would otherwise get the __new__ above the __new__ that comes after it directly, so that making one doesn't have to go through the __new__ above (on 3.6+, which calls __init_subclass__), unless that's object's, which needs the __new__ above to leave out the arguments."""
+        def __init_subclass__(cls, **kwargs):{COMMENT.gives_each_union_variant_that_would_otherwise_get_the_new_above_the_new_that_comes_after_it_directly_so_that_making_one_doesnt_have_to_go_through_the_new_above__on_3_6_and_up_which_calls_this__unless_thats_objects_which_needs_the_new_above_to_leave_out_the_arguments}
             _coconut.super(_coconut.union_base, cls).__init_subclass__(**kwargs)
             if "_coconut_union_variants" not in cls.__dict__ and cls.__new__ is _coconut.union_base.__new__:
                 mro = cls.__mro__
@@ -209,14 +206,21 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
                         if base is not _coconut.object:
                             cls.__new__ = base.__dict__["__new__"]
                         break
-    class union_variant{object}:
-        """Base class of all union variants."""
+    class union_variant{object}:{COMMENT.base_class_of_all_union_variants}
         __slots__ = ()
     @staticmethod
-    def union_named(name):
-        """Decorator that gives the base class of a decorated union its name before its decorators see it."""
+    def class_named(name, _methods=(classmethod, staticmethod)):
+        """Decorator that gives a class that's defined under an internal name (the base class of a union or of a generic data type) its name, including in its methods' qualified names, which errors show, and in namedtuple's docstring."""
         def set_name(cls):
-            cls.__name__ = cls.__qualname__ = name
+            old_name, old_qualname = cls.__name__, _coconut.getattr(cls, "__qualname__", "")
+            cls.__name__ = name
+            cls.__qualname__ = old_qualname[:-_coconut.len(old_name)] + name if old_qualname.endswith(old_name) else name{COMMENT.python_2_classes_dont_have_one_so_this_is_none_or_a_base_classs}
+            for attr in _coconut.tuple(cls.__dict__.values()):
+                func = attr.__func__ if _coconut.isinstance(attr, _methods) else attr
+                if _coconut.isinstance(func, _coconut.types.FunctionType) and _coconut.getattr(func, "__qualname__", "") in (old_qualname + "." + func.__name__, old_name + "." + func.__name__):
+                    func.__qualname__ = cls.__qualname__ + "." + func.__name__
+            if (cls.__doc__ or "").startswith(old_name + "("):
+                cls.__doc__ = name + cls.__doc__[_coconut.len(old_name):]
             return cls
         return set_name
     @staticmethod

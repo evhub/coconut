@@ -8344,7 +8344,7 @@ if not TYPE_CHECKING:
             # decorators apply to the base class, as they would to a class with later subclasses: before the
             #  variants are defined, such that they inherit from whatever the decorators return
             #  (and after the base class has its real name, so that's the name the decorators see)
-            out += [decorators, "@_coconut.union_named(", base_name_str, ")", endline]
+            out += [decorators, "@_coconut.class_named(", base_name_str, ")", endline]
         out += [
             "class ", base_name, params["native_params"], "(", ", ".join(base_bases), "):", endline,
             openindent,
@@ -8363,7 +8363,7 @@ if not TYPE_CHECKING:
             closeindent,
         ]
         if not decorators:
-            out += [base_name, ".__name__ = ", base_name, ".__qualname__ = ", base_name_str, endline]
+            out += ["_coconut.class_named(", base_name_str, ")(", base_name, ")", endline]
         # the runtime sees the base class, which with --no-wrap must be defined before the variants, since
         #  their field types can refer to it, but otherwise is defined after them, since type checkers
         #  don't resolve references to the type checking definition properly after another definition
@@ -9071,6 +9071,8 @@ if not TYPE_CHECKING:
         #  either way, and so sees a NamedTuple, with its more precise _replace and _fields, wherever one can be generic
         #  (that takes the class syntax, which needs variable annotations, which there are none of below 3.6) and can
         #  describe the data type (which it can't with a starred field, whose elements are the data type's own)
+        # (at runtime, a NamedTuple made with the class syntax still has to be given its data type's name)
+        set_name_stmt = "_coconut.class_named(_coconut_py_str(" + repr(name) + "))(" + base_name + ")\n"
         if self.use_mypy_types and self.target_info >= (3, 6) and starred_arg is None:
             # (a NamedTuple made with the class syntax can't have other base classes, so this doesn't get data_ops, which
             #  only helps type checkers other than MyPy anyway)
@@ -9081,13 +9083,13 @@ if not TYPE_CHECKING:
             runtime_is_type_checking_def = False
 
         if runtime_is_type_checking_def:
-            fields_def = type_checking_def
+            fields_def = type_checking_def + "if not TYPE_CHECKING:\n" + openindent + set_name_stmt + closeindent
         else:
             if not is_generic:
                 # (without type parameters, what the data type inherits from at runtime doesn't need a class of its own)
                 runtime_def = base_name + " = " + self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True) + "\n"
             elif self.target_info >= (3, 12):
-                runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types)
+                runtime_def = self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types) + set_name_stmt
             else:
                 # the class syntax only supports generic NamedTuples at runtime on 3.11+, so at runtime
                 #  a generic subclass of a functional NamedTuple stands in for it
@@ -9124,7 +9126,7 @@ if not TYPE_CHECKING:
         """Define a NamedTuple with the given fields using the class syntax (which is the only way to define a generic one)."""
         out = ["class ", class_name, "(_coconut.typing.NamedTuple", (", " + generic if generic else ""), "):\n", openindent]
         for argname, field_type in zip(namedtuple_args, field_types):
-            out += [argname, ": ", self.wrap_typedef(field_type, for_py_typedef=False), self.data_field_type_ignore(argname), "\n"]
+            out += [argname, ": ", self.wrap_typedef(field_type, for_py_typedef=True), self.data_field_type_ignore(argname), "\n"]
         out.append(closeindent)
         return "".join(out)
 
