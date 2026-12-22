@@ -206,6 +206,35 @@ def later_case_total(xs: Tuple[int, ...]) -> int:
                 assert_type(other, Tuple[int, ...])
             return len(other)
 
+# match expressions that are the results of the cases of others give the types of their results, and a where block's names have the
+#  types they got there, even if patterns bind the same names to something else
+def nested_match_types(xs: List[int], x: int | str) -> int:
+    total = match xs:
+        case [n] if n > limit = match x:
+            case int(m) =
+                if TYPE_CHECKING:
+                    assert_type(m, int)
+                    assert_type(limit, int)
+                n + m + limit
+            case str(s) = n + len(s)
+        case _ =
+            half = limit // 2
+            match x:
+                case int() = half
+                case _ = limit
+    where:
+        limit = len("limit")
+    return total
+
+def nested_match_name(xs: List[int]) -> str = match xs:
+    case [n, *_] if n > 0 =
+        if TYPE_CHECKING:
+            assert_type(n, int)
+        str(n)
+    case _ = n
+where:
+    n = "none"
+
 # a starred capture in a sequence pattern is a list, which is what Coconut binds it to, even when what's matched is a tuple
 def star_rest(xs: Tuple[int, ...]) -> List[int]:
     match xs:
@@ -1299,12 +1328,14 @@ def syntax_typing_test() -> bool:
     assert (??)(pos_or_none(-1), 1) == 1
     assert (in)(1, {1}) and (not in)(2, {1})
 
-    # pattern matching (see later_case_total and star_rest)
+    # pattern matching (see later_case_total, nested_match_types, nested_match_name, and star_rest)
     assert later_case_total((1,)) == 1
     assert later_case_total((1, 2)) == 3
     assert later_case_total((1, 2, 3, 4)) == 7
     assert later_case_total(()) == 0
     assert star_rest((1, 2, 3)) == [2, 3]
+    assert nested_match_types([7], "ab") == 9 and nested_match_types([1], 5) == 2
+    assert nested_match_name([7]) == "7" and nested_match_name([0]) == "none"
 
     # except clauses with guards
     for guarded_err, guarded_result in (

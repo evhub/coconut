@@ -54,6 +54,16 @@ from coconut.compiler.util import (
 #  of a where statement, as in 'x |>= f where: ...', so that they can be told apart from any others in it
 where_target_prefix = reserved_prefix + "_where_target_"
 
+# the lines around the code of a case of a match expression whose pattern binds any of the names that a where block for it
+#  does, where the first one has those names after it
+case_names_start = reserved_prefix + "_case_names_start"
+case_names_end = reserved_prefix + "_case_names_end"
+innermost_case_names_regex = lazy_regex(
+    r"^([ \t" + openindent + closeindent + r"]*)" + case_names_start + r"([^\n]*)\n"
+    + r"((?:(?!" + case_names_start + r").)*?)" + case_names_end + r"\n",
+    re.M | re.S,
+)
+
 # kinds of tokens
 NAME, OP, STR, RAW_STR, PASSTHROUGH, NEWLINE, INDENT, DEDENT, OTHER, END = range(10)
 
@@ -232,8 +242,8 @@ class Renamer(object):
     """Finds what the names in pieces of compiled code refer to, and renames the variables of the root scopes that the pieces
     are run in.
 
-    comp is the compiler, names are the names to look for, and in_module and in_class are whether the root scopes are those of
-    the top level of a module or of a class body, rather than those of functions."""
+    comp is the compiler, names are the names to look for (or None for all of them), and in_module and in_class are whether the
+    root scopes are those of the top level of a module or of a class body, rather than those of functions."""
 
     # whether what's being gone through is the statement of a where statement
     in_main_stmt = False
@@ -263,7 +273,7 @@ class Renamer(object):
         """Add a use in the given scope of the name that the given token is, unless it's not one of the names to look for."""
         if name is None:
             name = tok.text
-        if name in self.names:
+        if self.names is None or name in self.names:
             self.uses.append(NameUse(tok, name, scope, len(self.uses), kind, last_tok))
 
     def add_binding(self, tok, scope, name=None, for_type_checkers=False, **kwargs):
@@ -372,22 +382,51 @@ class WhereRenamer(Renamer):
         # how many uses came before the where statement's statement assigned to each name that it assigns to
         self.assigned_by_stmt = {}
 
-    def rename(self, block, main_stmt, get_new_name):
-        """Rename the variables of the given compiled block of a where statement to what get_new_name gives for each of
-        them, in the block and in the given compiled statement, returning (new block, new statement)."""
+    def rename(self, block, value_code, main_stmt, get_new_name):
+        """Rename the variables of the given compiled block of a where statement to what get_new_name gives for each of them, in the
+        block, in any code that only gets the value for the given compiled statement, and in that statement, returning all three."""
         block_toks = self.go_through(block, self.root)
         block_vars = [
             name for name, _ in sorted(self.root.bound.items(), key=lambda item: item[1])
             if name in self.names and name not in self.root.declared
         ]
+        value_toks = self.go_through(value_code, self.root)
         self.in_main_stmt = True
         main_toks = self.go_through(main_stmt, self.root)
         self.rename_uses(self.is_block_var, dict([(name, get_new_name(name)) for name in block_vars]))
-        return join_toks(block_toks), join_toks(main_toks)
+        return join_toks(block_toks), join_toks(value_toks), join_toks(main_toks)
 
     def is_block_var(self, use):
         """Determine whether the given use of a name that's one of the block's variables refers to that variable."""
         return use.num < self.assigned_by_stmt.get(use.name, len(self.uses)) and (self.is_root_var(use) or self.is_leaked_var(use))
+
+
+class PatternRenamer(Renamer):
+    """Renames what the pattern of a case of a match expression binds in the case, where names are the names that it binds."""
+
+    def __init__(self, comp, names, in_module, in_class):
+        super(PatternRenamer, self).__init__(comp, names, in_module, in_class)
+        self.binding_toks = set()
+        # {each name: how many uses of names came before it was bound (other than for type checkers)}
+        self.bound_at = {}
+
+    def add_binding(self, tok, scope, name=None, for_type_checkers=False, **kwargs):
+        """Add a use of a name that binds it."""
+        self.binding_toks.add(tok)
+        if scope.kind == "root" and not for_type_checkers:
+            self.bound_at.setdefault(tok.text if name is None else name, len(self.uses))
+        super(PatternRenamer, self).add_binding(tok, scope, name=name, for_type_checkers=for_type_checkers, **kwargs)
+
+    def rename(self, code):
+        """Rename what the pattern binds in the given compiled code for the case to new names."""
+        toks = self.go_through(code, Scope("root"))
+        self.rename_uses(self.is_pattern_var, dict([(name, self.comp.get_temp_var(("case", name))) for name in self.names]))
+        return join_toks(toks)
+
+    def is_pattern_var(self, use):
+        """Determine whether the given use of a name refers to what the pattern binds, which what comes before that in the pattern
+        doesn't."""
+        return (use.tok in self.binding_toks or use.num >= self.bound_at[use.name]) and (self.is_root_var(use) or self.is_leaked_var(use))
 
 
 class CaseRenamer(Renamer):
@@ -500,7 +539,7 @@ class LazyListCapturer(Renamer):
     (What an assignment expression in a comprehension assigns to isn't one of the comprehension's variables.)"""
 
     def __init__(self, comp):
-        super(LazyListCapturer, self).__init__(comp, ())
+        super(LazyListCapturer, self).__init__(comp, None)
         # (its CodeWalker, the index of its _coconut_reiterable, its scope, how many uses of names came before those in it, how
         #  many came before the end of it) for each lazy list, where those in others come before them
         self.lazy_lists = []
@@ -537,10 +576,6 @@ class LazyListCapturer(Renamer):
             new_pieces.append(new_piece)
             next(toks)
         return new_pieces[:-1], new_pieces[-1]
-
-    def add_use(self, tok, scope, kind="name", name=None, last_tok=None):
-        """Add a use of any name."""
-        self.uses.append(NameUse(tok, tok.text if name is None else name, scope, len(self.uses), kind, last_tok))
 
     def add_lazy_list(self, walker, i, scope, uses_start):
         """Add a lazy list to look at once everything has been gone through."""
@@ -1094,3 +1129,23 @@ class CodeWalker(object):
         walker = CodeWalker(self.renamer, annotation)
         self.renamer.nested_code.append((tok, [(annotation, walker.all_toks)], make_text))
         walker.expr(0, walker.end, scope, in_annotation=True)
+
+
+def names_in_target(comp, target):
+    """Get all the names that the given compiled target of an assignment uses or binds."""
+    renamer = Renamer(comp, None)
+    walker = CodeWalker(renamer, target)
+    walker.target(0, walker.end, Scope("root"))
+    return set([use.name for use in renamer.uses])
+
+
+def separate_case_names(comp, code, **kwargs):
+    """Rename what's bound by the pattern of each case marked with case_names_start and case_names_end in the given compiled code,
+    so that they're separate variables from those of the where blocks for the case (which the later cases need if the guard of
+    that one fails, and which can have other types)."""
+    while case_names_start in code:
+        case_match = innermost_case_names_regex.search(code)
+        indent, names, case_code = case_match.groups()
+        case_code = PatternRenamer(comp, names.split(), **kwargs).rename(case_code)
+        code = code[:case_match.start()] + indent + case_code + code[case_match.end():]
+    return code

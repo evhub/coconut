@@ -899,6 +899,36 @@ def int_named_total_complete(x: int | str) -> int = match x:
     case str(s) = len(s)
     case _ as unreachable = assert_never(unreachable)
 
+# (match expressions in the cases of others get checks of their own)
+def nested_expr_missing(a: Shape, b: Shape) -> float = match a:
+    case Circle(r) = match b:  # ERR
+        case Circle(s) = r * s
+    case Square(s) =
+        t = s
+        match b:  # ERR
+            case Square(s) = s * t
+
+def nested_expr_complete(a: Shape, b: Shape) -> float = match a:
+    case Circle(r) = match b:
+        case Circle(s) = r * s * k
+        case Square(s) = r * s * k
+    case Square(s) =
+        t = s
+        match b:
+            case Circle(r) = r * t * k
+            case Square(s) = s * t * k
+        where:
+            k = 1.5
+where:
+    k = 2.5
+
+def nested_expr_outer_missing(a: Shape, b: Shape) -> float = match a:  # ERR
+    case Circle(r) = match b:
+        case Circle(s) = r * s
+        case Square(s) = r * s
+where:
+    unused = 1
+
 # (what the checks of the earlier cases narrowed something that could be anything to, such as a Circle | Any after one
 #  checked for a Circle, isn't something left over, so only a match whose own type has variants can leave any over)
 def any_guarded(shape: Any) -> None:
