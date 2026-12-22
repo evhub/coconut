@@ -1196,6 +1196,12 @@ except TypeError:
             indent=1,
             newline=True,
         ),
+        import_tstr=pycondition(
+            (3, 14),
+            if_lt='tstr = _coconut_lazy_module("tstr")',
+            if_ge='tstr = _coconut_lazy_module("string.templatelib")',
+            indent=1,
+        ),
         import_asyncio=pycondition(
             (3, 4),
             if_lt='''

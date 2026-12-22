@@ -7345,6 +7345,153 @@ def outer(x, y, d, log, fmt):
     return True
 
 
+def test_f_string_exprs() -> bool:
+    """Check that any expression can be in an f-string or t-string, and that it acts as it would outside of one."""
+    # code that has to go before the statement goes there, and the f-string's expressions are then in the statement itself
+    for f_str_target in ("", "3.8", "3.12", "3.14"):
+        setup(line_numbers=False, target=f_str_target)
+        assert parse("x = 1\nf'{(def (a) -> a)(x)!r:>5}' + f'{x}'", "block") == """x = 1
+def _coconut_lambda_0(a):
+    return a
+
+'{_coconut_format_0!r:>5}'.format(_coconut_format_0=((_coconut_lambda_0)(x))) + """ + ("f'{x}'" if f_str_target else "'{_coconut_format_0}'.format(_coconut_format_0=(x))") + "\n", f_str_target
+
+    # (each on the line that the f-string is on)
+    setup(line_numbers=True, target="3.8")
+    assert parse("""x = y = 1
+x = [
+    y,
+    f"{(def (a) -> b = a; b)(x)}{x:{1}}",
+    y,
+]
+""", "block").replace(" (line in Coconut source)", "") == """x = y = 1  #1
+def _coconut_lambda_0(a):  #4
+    b = a  #4
+    return b  #4
+
+x = [  #2
+    y,  #3
+    "{_coconut_format_0}{_coconut_format_1:{_coconut_format_2}}".format(_coconut_format_0=((_coconut_lambda_0)(x)), _coconut_format_1=(x), _coconut_format_2=(1)),  #4
+    y]  #5
+"""
+
+    # what's valid in Python's f-strings is in Coconut's (Python itself puts parentheses around each expression below 3.12)
+    for expr in ("*xs,", "x, *xs", "*xs, x!r:>5", "x::>5", "x::^{y}"):
+        for f_str_target in ("3.6", "3.12"):
+            setup(line_numbers=False, target=f_str_target)
+            source = "x = y = 1\nxs = [x, y]\nf'{" + expr + "}'\n"
+            out = parse(source, "block")
+            assert out == source, (f_str_target, expr, out)
+
+    # warnings and errors are about the line that the f-string is on
+    setup(line_numbers=False, target="sys")
+    for source, warnings in (
+        ("x = 1\nprint(\n    x,\n    f'{(def (a) -> (a, undefined))(x)}',\n)\n", [("found undefined name 'undefined'", 4)]),
+        ("x = 1\nprint(f'{[(def () -> y)() for y in [x]]} {[y for y in [x]]}{y}')\n", [("found undefined name 'y'", 2)]),
+        ("import os\nimport sys\nprint(f'{(def () -> sys)()}')\n", [("found unused import 'os'", 1)]),
+        ("x = 1\nprint(f'{(def () -> undefined)()}')  # NOQA\n", []),
+        # (as in Python, a format specification can start with a colon)
+        ("x = 1\nprint(f'{x::>3}{x::{x}}{([x] :: [x]) |> list}')\n", []),
+        ("x = 1\nprint(f'{[x] :: [x]}')\n", [("found '::' after '[x]' in f-string, where the first ':' starts the format specification, as in Python (put the whole expression in parentheses", 2)]),
+        ("x = 1\nprint(f'{[x] :: [x]}')  # NOQA\n", []),
+    ):
+        with collect_warnings() as collected:
+            parse(source, "block")
+        assert len(collected) == len(warnings), (source, collected)
+        for warning, (message, ln) in zip(collected, warnings):
+            assert message in str(warning) and f"(line {ln})" in str(warning), (source, warning)
+    assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> (b = a; b))(1)}',\n)\n"), CoconutSyntaxError, err_has=[
+        "parsing failed for format string expression: (def (a) -> (b = a; b))(1) (';' separates statements, so it can't go inside parentheses)",
+        "(line 3)",
+    ])
+    setup(line_numbers=False)
+    assert_raises(-> parse("x = (\n    1,\n    f'{(def (a) -> await a)(1)}',\n)\n"), CoconutTargetError, err_has=["await requires a specific target", "(line 3)"])
+
+    # this has to do the same with different expressions in f-strings for each @@ as with str(...) of the same ones
+    source_parts = r"""
+def deco(value) = func => value
+def run_coro(coro):
+    try:
+        coro.send(None)
+    except StopIteration as err:
+        return err.value
+def outer(xs, y, log):
+    results = [@@, [@@ for y in (3, 4)], [(y => @@)(y) for y in (3, 4)], {y: @@ for y in (3, 4)}, @@ if y else 2]
+    funcs = [def => @@ for y in (3, 4)]
+    results += [func() for func in funcs] + list(@@ for y in (3, 4)) + list((| 1, @@ |)) + list([@@] :: [1])
+    class Body:
+        b = @@
+        def c(self, z=@@) = [z, @@]
+    @deco(@@)
+    def decorated() = 1
+    @deco(def (z=@@) => (z, @@))
+    def decorated2() = 1
+    case def kind:
+        case(int(n) if @@ == str(n)) = ("guard", n)
+        case(y) = @@
+    in_where = (@@, w) where:
+        y = 7
+        w = @@
+    def tail(y) = @@
+    def loop(n, y, acc) = acc if n <= 0 else loop(n - 1, y, acc + [@@, def => @@] + [@@ for y in [n]])
+    def gen(y):
+        yield @@
+        log.append(f"{(yield @@)}")
+    async def coro(y):
+        return @@
+    def typed[T](y: T) -> str = @@
+    data Point(y) from object:
+        def show(self) = [@@ for (y,) in [self]]
+    match y:
+        case int() if @@ != "":
+            results.append(@@)
+    try:
+        raise ValueError(@@)
+    except ValueError as err:
+        results.append(str(err))
+    results += [
+        decorated, decorated2(), kind(2), kind("a"), in_where, tail(5), [x() if callable(x) else x for x in loop(2, 5, [])], list(gen(6)),
+        run_coro(coro(8)), typed(9), Point(10).show(), (def (y) => z = @@; (z, @@))(11), None ?? @@,
+        (@@ `(+)` "z"), {@@: @@}, Body.b, Body().c(),
+    ]
+    return results
+""".split("@@")
+    exprs = (
+        "xs matches [1, *_]",
+        "(def (a) -> a)((xs, y))",
+        "(def (a) -> b = a; (b, y))(xs)",
+        "(match def (a, *rest) => (rest, a, y))(*xs)",
+        "xs |> def a => (a, y)",
+        "[(def () -> (i, y))() for i in xs]",
+        "(z => (def () -> (z, y))())(2)",
+        "*xs, y",
+        "y, *[(def -> y)()], *xs",
+        "'a' if xs matches [_, _] else y",
+        "f'{(def (a) -> a)(xs)} {f\"{(def -> y)()}\"}'",
+        "type((async def (a) -> a)).__name__",
+        "len(((| (def () -> y)(), 1 |) :: xs) |> list)",
+    )
+    setup(line_numbers=False, target="sys")
+    header_vars: dict = {}
+    exec(parse("", "exec"), header_vars)
+    for f_str_target in ("3.7", "sys"):
+        if sys.version_info >= (3, 7):
+            setup(line_numbers=False, target=f_str_target)
+            for first_expr in range(0, len(exprs), 3):
+                outcomes = []
+                for before, after in (("str((", "))"), ('f"""{', '}"""')):
+                    code = source_parts[0]
+                    for i, source_part in enumerate(source_parts[1:], first_expr):
+                        code += before + exprs[i % len(exprs)] + after + source_part
+                    f_str_vars = header_vars.copy()
+                    with collect_warnings() as collected:
+                        exec(parse(code, "block"), f_str_vars)
+                    log: list = []
+                    outcomes.append((f_str_vars["outer"]([1, 2], 2, log), log, [warning.bare_message for warning in collected]))
+                assert outcomes[0] == outcomes[1], (f_str_target, first_expr, outcomes)
+    return True
+
+
 def test_lazy_regex() -> bool:
     import copy
     import threading
@@ -8337,6 +8484,7 @@ def test_extras() -> bool:
     assert test_lazy_regex() is True
     if not SKIP_API_TESTS:
         assert test_f_strings() is True
+        assert test_f_string_exprs() is True
         assert test_expression_lines() is True
     assert test_typecheck_messages() is True
     assert test_formatter() is True

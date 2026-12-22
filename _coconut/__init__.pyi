@@ -70,7 +70,7 @@ class _async_generator:
 # (the optional dependencies below only fail to import when they aren't installed, so their ignores are often unused)
 
 if sys.version_info >= (3, 14):
-    import tstr as _tstr  # type: ignore[import, unused-ignore]
+    import string.templatelib as _tstr
 else:
     _tstr = ...
 

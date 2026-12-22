@@ -192,20 +192,28 @@ class Tokens(object):
 class SourceTokens(Tokens):
     """The tokens of the lines of source that a statement is on, along with which of its lines each one is on."""
 
-    def __init__(self, lines, string_origins={}):
+    def __init__(self, lines, string_origins={}, f_str_exprs={}):
         Tokens.__init__(self, "")
         self.line_inds = []
         # name or string -> the indices of the tokens that are it, in order
         self.inds_of = defaultdict(list)
         for line_ind, line in enumerate(lines):
-            for match in token_regex.finditer(line):
-                if match.lastgroup != "comment":
-                    self.add(match, string_origins)
-                    self.line_inds.append(line_ind)
+            self.add_line(line, line_ind, string_origins, f_str_exprs)
         for i, kind in enumerate(self.kinds):
             if kind in (name_kind, weak_kind):
                 self.inds_of[self.texts[i]].append(i)
         self.body_start = self.find_body_start()
+
+    def add_line(self, line, line_ind, string_origins, f_str_exprs):
+        """Add the tokens of the given code, which is on the given line, including those of the expressions of the f-strings
+        in it that are in f_str_exprs."""
+        for match in token_regex.finditer(line):
+            if match.lastgroup != "comment":
+                self.add(match, string_origins)
+                self.line_inds.append(line_ind)
+                if match.lastgroup == "string":
+                    # (in the compiled code, there's a comma between each of them, since they're arguments)
+                    self.add_line(", ".join(f_str_exprs.get(self.texts[-1][len(strwrapper):], ())), line_ind, string_origins, f_str_exprs)
 
     def find_body_start(self):
         """Get the index of the first token of the body of the function that these tokens define, if they're a def with its body
@@ -233,11 +241,12 @@ class SourceTokens(Tokens):
 class SourceStatement(object):
     """A statement that spans several lines of source.
 
-    lines are those lines, after preprocessing (so with their strings and comments replaced), and string_origins says
-    which string in the source each string that was compiled to a different one came from."""
+    lines are those lines, after preprocessing (so with their strings and comments replaced), string_origins says
+    which string in the source each string that was compiled to a different one came from, and f_str_exprs has the
+    expressions (also after preprocessing) of the f-strings in the source whose expressions are in the compiled code itself."""
 
-    def __init__(self, lines, string_origins={}):
-        self.source = SourceTokens(lines, string_origins)
+    def __init__(self, lines, string_origins={}, f_str_exprs={}):
+        self.source = SourceTokens(lines, string_origins, f_str_exprs)
         self.string_origins = string_origins
 
     def split_lines(self, code_lines):

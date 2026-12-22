@@ -555,6 +555,7 @@ The style issues which will cause `--strict` to throw an error are:
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
 - `f`-strings with no format expressions in them
+- [iterator chains](#iterator-chaining) in `f`-strings that aren't in parentheses, as in `f"{xs :: ys}"`, where the first `:` starts the format specification, as in Python (use `f"{(xs :: ys)}"`)
 - commas after unparenthesized [statement lambdas](#statement-lambdas), including ones that end up inside of a statement lambda in a call's arguments, as in `f(def (x) => x, y)` (not recommended as it can be unclear whether the comma is inside or outside the lambda)
 - missing new line at end of file
 - trailing whitespace at end of lines
@@ -1371,7 +1372,7 @@ _Can't be done without a complicated iterator slicing function and inspection of
 
 ### Iterator Chaining
 
-Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. In a comprehension, a chain also keeps the values that the comprehension's variables have when it's created, just like a [lazy list](#lazy-lists). It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`, and the operator function `(::)` chains the iterables passed to it in the same way (giving a reiterable chain, unlike `itertools.chain`), except that its arguments are evaluated before it's called.
+Coconut uses the `::` operator for iterator chaining. Coconut's iterator chaining is done lazily, in that the arguments are not evaluated until they are needed. The exception is arguments that are just variable names that are already defined, which are looked up immediately, since there's nothing to gain from delaying them and doing so would make e.g. `x = x :: y` refer to itself rather than to the previous value of `x`. In a comprehension, a chain also keeps the values that the comprehension's variables have when it's created, just like a [lazy list](#lazy-lists). It has a precedence in-between bitwise or and infix calls. Chains are reiterable (can be iterated over multiple times and get the same result) only when the iterators passed in are reiterable. The in-place operator is `::=`, and the operator function `(::)` chains the iterables passed to it in the same way (giving a reiterable chain, unlike `itertools.chain`), except that its arguments are evaluated before it's called. In an f-string, a chain has to be in parentheses, as in `f"{(xs :: ys) |> list}"`, since the first `:` there starts the format specification, as in Python.
 
 _Note that [lazy lists](#lazy-lists) and [flatten](#flatten) are used under the hood to implement chaining such that `a :: b` is equivalent to `flatten((|a, b|))`._
 
@@ -2272,7 +2273,7 @@ where `<value>` is the item to match against and `<pattern>` is any [`match` pat
 
 Since a bare name in a pattern matches anything (and assigns to it), Coconut warns about (or, with [`--strict`](#strict-mode), disallows) a `matches` test whose pattern always matches, such as `x matches Point` when `x matches Point()` was meant.
 
-`matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can, except inside of an f-string. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
+`matches` compiles to a call to a function, defined right before the statement, that does the match. That means the pattern is only evaluated when the test is, that it can't use `yield` or `await`, and that the test can be used anywhere an expression can. Note that, like lambdas and comprehensions, a `matches` pattern in a class body can't see variables defined in the class body.
 
 Type checkers can narrow the type of the value with `matches` (via [`TypeGuard`](https://docs.python.org/3/library/typing.html#typing.TypeGuard)) when every value the pattern matches is an instance of the same class, or of one of the classes in an `|` pattern, such as built-in types and [`data`](#data) types defined in the same file. For example, if `shape: Shape` in the example below, then `shape.w` type checks in `shape.w if shape matches Rect(_, _) else 0`, and for `x: int | str`, `x` is an `int` inside of `if x matches int():`.
 

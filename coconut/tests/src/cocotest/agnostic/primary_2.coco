@@ -2208,6 +2208,38 @@ def primary_test_2_part_4() -> bool:
 }, {1+1=\
 !r:>3}" == "1+1 = \\\n2, 1+1=\\\n  2"
 
+    # f-strings can have any expression in them, including ones whose code goes before the statement
+    fs_xs = [1, 2]
+    assert f"{fs_xs matches [1, *_]} {fs_xs matches [_]}" == "True False"
+    assert f"{(def (a) -> b = a + 1; b * 2)(1)}{(def (a) -> a)(5)=:>{(def () -> 3)()}}" == "4(def (a) -> a)(5)=  5"
+    assert f"{(match def ([a, *_]) => a)(fs_xs)!s:>3} {fs_xs |> def xs => len(xs)}" == "  1 2"
+    assert f"{f"{(def () -> f"{(def () -> fs_xs)()}")()}!"}" == "[1, 2]!"
+    assert f"{*fs_xs,} {0, *fs_xs} {*fs_xs, 3=} {*(def () -> fs_xs)(), 3!s:>10}" == "(1, 2) (0, 1, 2) *fs_xs, 3=(1, 2, 3)  (1, 2, 3)"
+    assert f"{7::>3}{(fs_xs :: [3]) |> list}" == "::7[1, 2, 3]"
+    assert [f"{(def (a) -> a * x)(2)}{fs_xs matches [_, ==x]}" for x in fs_xs] == ["2False", "4True"]
+    fs_funcs = [def () => f"{(def () -> (x, y))()}" for x in fs_xs for y in "a"]
+    assert [func()[:2] for func in fs_funcs] == ["(1", "(2"]
+    assert (| f"{(def () -> 1)()}", f"{fs_xs matches []}" |) :: [f"{(def () -> 2)()}"] |> list == ["1", "False", "2"]
+    class FsBody:
+        a = 7
+        b = f"{(def (x=a) -> x)()} {a matches int()}"
+        def c(self, x=f"{(def () -> 8)()}") = f"{(def () -> self.b)()} {x}"
+    assert FsBody().c() == "7 True 8"
+    def fs_where(x) = f"{y matches int()} {(def () -> y)()}" where:
+        y = x + 1
+    assert fs_where(1) == "True 2"
+    case def fs_case:
+        case(x if f"{(def () -> x)()}" == "1") = "one"
+        case(x) = f"{(def () -> x)()}"
+    assert (fs_case(1), fs_case(2)) == ("one", "2")
+    def fs_loop(n, acc) = acc if n <= 0 else fs_loop(n - 1, acc + [f"{(def () -> n)()}"])
+    assert fs_loop(3, []) == ["3", "2", "1"]
+    def fs_gen():
+        got = f"{(def (a) -> a)((yield 1))}"
+        yield got
+    fs_it = fs_gen()
+    assert next(fs_it) == 1 and fs_it.send(2) == "2"
+
     # PEP 798 unpacking in comprehensions
     unpack_xss = [[1, 2], [3], []]
     assert [*xs for xs in unpack_xss] == [1, 2, 3]

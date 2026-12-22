@@ -147,7 +147,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
 {maybe_bind_lru_cache}{import_copyreg}
 {import_asyncio}
     async_generator = _coconut_lazy_module("async_generator", on_import=lambda async_generator: _coconut_register_async_generator(async_generator))
-    tstr = _coconut_lazy_module("tstr")
+{import_tstr}
 {import_pickle}
 {import_OrderedDict}
 {import_collections_abc}
