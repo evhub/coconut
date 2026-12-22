@@ -254,6 +254,15 @@ def colliding_names_test() -> bool:
             def with_default(self, x, y=x) = (x, y)
         return D
     assert make_data(5).y == 5 and make_data(5).zs == [5, 5] and make_data(5)(1).with_default(2) == (2, 5)
+    # (which isn't what it is in a class that the data type is in, other than for the defaults, as for any class or function)
+    def make_data_in_class(x):
+        class HasData:
+            for x in [6]:
+                data D(x=x):
+                    y = x
+                    zs = [x for _ in range(2)]
+        return HasData.D
+    assert make_data_in_class(5)().x == 6 and make_data_in_class(5).y == 5 and make_data_in_class(5).zs == [5, 5]
     assert (D.y, D(3).x, b) == (1, 3, 2) where:
         a, b = 1, 2
         data D(x, b=a or b):

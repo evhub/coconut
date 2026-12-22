@@ -9723,13 +9723,6 @@ if not TYPE_CHECKING:
         cls_stack = self.parsing_context["class"]
         return len(cls_stack) > 1 and not cls_stack[-2]["in_method"]
 
-    def in_outer_class_body(self, name):
-        """Determine whether the given name might be a name of a class body that the data type that's being defined is in."""
-        if not self.data_in_class_body():
-            return False
-        outer_vars = self.current_parsing_context("scope")["parent"]["all_vars"]
-        return outer_vars is None or name in outer_vars
-
     def in_class_body_vars(self, original, loc, names, class_ind=-1):
         """Get which of the given names might be names of the class body with the given index in the class parsing contexts, which
         what's at loc, with the current scope, is directly in."""
@@ -9739,11 +9732,12 @@ if not TYPE_CHECKING:
             return names
         return names & class_vars
 
-    def get_data_default_store(self, loc, name):
-        """Get where to store what the given name is outside of the data type at loc for the defaults of its fields."""
+    def get_data_default_store(self, loc, name, kind="data_default"):
+        """Get where to store what the given name is outside of the data type at loc for the defaults of its fields (or for its
+        body, if kind is "data_outer"; see separate_data_body_vars)."""
         if self.data_in_class_body() and self.parsing_context["func"]:
-            return self.class_store("data_default_" + name, loc, class_ind=-2)
-        store_var = self.get_temp_var(("data_default", name), loc)
+            return self.class_store(kind + "_" + name, loc, class_ind=-2)
+        store_var = self.get_temp_var((kind, name), loc)
         # (a class body can't see the names of a class body that it's in; see def_for_class_lambda)
         return "_coconut.globals()[" + repr(store_var) + "]" if self.data_in_class_body() else store_var
 
@@ -9796,16 +9790,18 @@ if not TYPE_CHECKING:
 
         Returns (definitions that go before the data type, the new body, which has to be wrapped as an early passthrough (see
         process_deferred_code)), or None if the body is fine as it is."""
-        names = set(
-            name for name in self.get_code_names(body, own_scope_only=True) & set(field_names)
-            if not self.in_outer_class_body(name)
-        )
+        names = self.get_code_names(body, own_scope_only=True) & set(field_names)
         if not names:
             return None
-        (new_body,), stores = ClassBodyRenamer(self, names).rename([self.process_deferred_code(body)], partial(self.get_data_default_store, loc))
+        # (unlike a default, the body can't see the names of a class body that the data type is in, as a lambda there can't)
+        in_class_body = self.data_in_class_body()
+        (new_body,), stores = ClassBodyRenamer(self, names).rename(
+            [self.process_deferred_code(body)],
+            partial(self.get_data_default_store, loc, kind="data_outer" if in_class_body else "data_default"),
+        )
         if not stores:
             return None
-        return "".join(store + " = " + name + "\n" for name, store in stores.items()), new_body
+        return "".join(store + " = " + ("(lambda: " + name + ")()" if in_class_body else name) + "\n" for name, store in stores.items()), new_body
 
     def data_field_annotations(self, field_names, field_types):
         """Get the statements that annotate the given fields of a data type in its body with their types (see assemble_data)."""
