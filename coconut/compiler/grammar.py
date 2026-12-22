@@ -103,6 +103,7 @@ from coconut.compiler.util import (
     yield_regex,
     find_comp_clauses,
     find_first_comp_iterable,
+    free_names_in_expr,
     attach,
     add_list_spacing,
     fixto,
@@ -707,22 +708,18 @@ def lambdef_handle(tokens):
         raise CoconutInternalException("invalid lambda tokens", tokens)
 
 
-# whether the body of an implicit lambda (=> <body>) uses its parameter, _
-#  (naive string analysis is safe here since strings have been replaced with markers)
-implicit_lambda_param_regex = lazy_compile_regex(r"(?<![\w.])_(?!\w)")
-
-
 def implicit_lambdef_handle(tokens):
     """Process implicit lambdas (=> <body>), which are (_=None) => <body>.
 
     MyPy only gives a lambda's parameters types from where it's used when the lambda's parameters are of the same kinds as
     what's expected there (e.g. a required positional parameter for map), so the lambda is passed to _coconut_implicit_lambda,
     which returns it at runtime but whose stub gives it type (...) -> <body type> (such that it can be called with or
-    without an argument); if the body uses _, though, type checkers instead see a lambda that takes exactly one argument,
-    which they give a type from where it's used (e.g. making xs |> map$(=> _ + 1) |> list a list of what _ + 1 gives)."""
+    without an argument); if the body uses _, though (and not just that of a lambda or comprehension inside it), type
+    checkers instead see a lambda that takes exactly one argument, which they give a type from where it's used (e.g. making
+    xs |> map$(=> _ + 1) |> list a list of what _ + 1 gives)."""
     body, = tokens
     runtime = "_coconut_implicit_lambda(lambda _=None: " + body + ")"
-    if implicit_lambda_param_regex.search(body):
+    if wildcard in free_names_in_expr(body):
         return "((lambda _: " + body + ") if TYPE_CHECKING else " + runtime + ")"
     return runtime
 

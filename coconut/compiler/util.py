@@ -121,6 +121,8 @@ from coconut.constants import (
     comment_chars,
     non_syntactic_newline,
     allow_explicit_keyword_vars,
+    keyword_vars,
+    const_vars,
     reserved_prefix,
     incremental_mode_cache_size,
     default_incremental_cache_size,
@@ -3698,6 +3700,69 @@ def sub_all(inputstr, regexes, replacements):
     for key, regex in regexes.items():
         inputstr = regex.sub(lambda match: replacements[key], inputstr)
     return inputstr
+
+
+# the brackets, separators, and names in a compiled expression, where a '.' before a name makes it an attribute, and an '='
+#  after it makes it the name of a keyword argument, or of a lambda's parameter that has a default
+free_name_token_regex = lazy_regex(r"[()\[\]{},]|:(?!=)|(\.\s*)?(?<!\w)([^\W\d]\w*)(\s*=(?!=))?", re.U)
+
+
+def free_names_in_expr(code):
+    """Get the names that the given compiled expression uses from outside of it, which leaves out those that it only
+    uses where a lambda or comprehension in it binds them.
+
+    Doesn't look into the code that the given code only refers to (such as passthroughs and f-strings)."""
+    tokens = [(match.group(2) or match.group(), match) for match in free_name_token_regex.finditer(code)]
+
+    def scan_lambda(i):
+        """Get (the free names of the lambda whose parameters start at tokens[i], the index of the token it ends at)."""
+        params = set()
+        names = set()
+        while i < len(tokens) and tokens[i][0] != ":" and tokens[i][0] not in close_chars:
+            token, match = tokens[i]
+            i += 1
+            if token != ",":
+                params.add(token)
+                # (a parameter's default is evaluated outside of the lambda)
+                if match.group(3):
+                    default_names, i = scan(i, stop_at=(",", ":"))
+                    names |= default_names
+        body_names, i = scan(i + 1, stop_at=(",", ":", "for", "async"))
+        return names | (body_names - params), i
+
+    def scan(i, stop_at=()):
+        """Get (the free names of the code that starts at tokens[i], the index of the bracket or stop_at token it ends at)."""
+        names = set()
+        # if the code is a comprehension, what it assigns to and the names in its first iterable, which is evaluated outside of it
+        target_names = set()
+        first_iterable_names = None
+        add_to = names
+        while i < len(tokens):
+            token, match = tokens[i]
+            if token in close_chars or token in stop_at:
+                break
+            i += 1
+            if token in open_chars:
+                inner_names, i = scan(i)
+                i += 1
+                add_to |= inner_names
+            elif token == "lambda":
+                inner_names, i = scan_lambda(i)
+                add_to |= inner_names
+            elif token == "for":
+                add_to = target_names
+            elif token == "in" and add_to is target_names:
+                if first_iterable_names is None:
+                    add_to = first_iterable_names = set()
+                else:
+                    add_to = names
+            elif token in ("if", "async") and add_to is first_iterable_names:
+                add_to = names
+            elif match.group(2) and not match.group(1) and not match.group(3) and token not in keyword_vars + const_vars:
+                add_to.add(token)
+        return (first_iterable_names or set()) | (names - target_names), i
+
+    return scan(0)[0]
 
 
 comp_clause_regex = lazy_regex(r"\b(async\s+for|for|in|if)\b")

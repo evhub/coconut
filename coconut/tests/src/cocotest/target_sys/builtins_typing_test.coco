@@ -71,6 +71,8 @@ def int_gen(n: int) -> Iterator[int]:
 def next_digit(n: int) -> (int; int)? = None if n == 0 else (n % 10, n // 10)
 def digit_str_from_none(n: int?) -> (str; int)? = None if n == 0 else (str((n or 1234) % 10), (n or 1234) // 10)
 def count_from_none(n: int?) -> int = 0 if n is None else n + 1
+def call_thunk(thunk: () -> int) -> int = thunk()
+def call_with_one(func: int -> int) -> int = func(1)
 if TYPE_CHECKING:
     async def ainc(x: int) -> int = x + 1
     async def ashow(x: int) -> str = str(x)
@@ -1090,6 +1092,14 @@ def syntax_typing_test() -> bool:
     counts_at_runtime: DefaultDict[str, int] = collections.defaultdict(=> 0)
     counts_at_runtime["a"] += 1
     assert counts_at_runtime == {"a": 1}
+    # ... and a '_' that a lambda or comprehension inside of an implicit lambda binds isn't the implicit lambda's
+    if TYPE_CHECKING:
+        assert_type((=> call_with_one(_ => _ + 1))(), int)
+    assert call_thunk(=> call_with_one(_ => 3)) == 3 == call_with_one(=> call_with_one(_ => 3))
+    assert call_thunk(=> call_with_one(def _ => 3)) == 3 == call_with_one(=> call_with_one(def _ => 3))
+    assert call_thunk(=> call_with_one(=> _ + 1)) == 2 == call_with_one(=> call_with_one(=> _ + 1))
+    assert call_thunk(=> len([1 for _ in range(4)])) == 4 == call_with_one(=> len([1 for _ in range(4)]))
+    assert call_with_one(=> _ + call_with_one(_ => _ + 1)) == 3 == call_with_one(=> sum(_ for _ in [_, 2]))
 
     # type checkers see statement lambdas passed to calls as the equivalent lambdas (when there is one), so their
     #  parameters get types from where they're used (in Pyright; see test_pyright_sections in main_test.py)
