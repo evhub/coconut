@@ -777,6 +777,53 @@ Additionally, Coconut provides the exact same support for [`pandas`](https://pan
 
 Arrays from any other library that implements the [Python array API standard](https://data-apis.org/array-api/latest/) (that is, arrays with an `__array_namespace__` method, such as [CuPy](https://cupy.dev/) arrays) also work with Coconut's multidimensional array literal and concatenation syntax, `fmap`, `multi_enumerate`, `cartesian_product`, `all_equal`, and implicit coefficients, which use the functions in the array's namespace (e.g. `concat`, `reshape`, and `meshgrid`). That also makes the array API standard the way to give your own array types this support.
 
+#### Serialization and Validation Libraries
+
+Since [`data`](#data) types are [`namedtuple`s](https://docs.python.org/3/library/collections.html#namedtuple-factory-function-for-tuples-with-named-fields) with the same names, types, and defaults for their fields that a [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) would have, libraries that support `typing.NamedTuple`, such as [`pydantic`](https://docs.pydantic.dev/), [`msgspec`](https://jcristharif.com/msgspec/), and [`cattrs`](https://catt.rs/), support `data` types in the same way, usually as arrays with the values of the fields (except for starred fields, which `namedtuple`s don't have). `json.dumps` always writes them that way, which doesn't say which variant of a [`union`](#union) a value is.
+
+To keep track of that, use one of those libraries to convert each variant to and from a dictionary that includes the variant's name. At runtime, a `union` is just the base class of its variants, so tell the library what they are with [`__union_variants__`](#union), which `typing.Union` can turn into a type that these libraries understand. For example, using `cattrs`:
+```coconut
+import json
+import typing
+from cattrs import Converter
+from cattrs.cols import is_namedtuple, namedtuple_dict_structure_factory, namedtuple_dict_unstructure_factory
+from cattrs.strategies import configure_tagged_union
+
+converter = Converter()
+
+# use dictionaries rather than arrays for data types
+converter.register_structure_hook_factory(is_namedtuple, namedtuple_dict_structure_factory)
+converter.register_unstructure_hook_factory(is_namedtuple, namedtuple_dict_unstructure_factory)
+
+def register_union(union_type):
+    """Make converter put the name of the variant in the dictionaries for the variants of the given union."""
+    variants: typing.Any = typing.Union[union_type.__union_variants__]
+    converter.register_structure_hook_func((. is union_type), (value, _) -> converter.structure(value, variants))
+    converter.register_unstructure_hook_func((. is union_type), converter.unstructure$(unstructure_as=variants))
+    configure_tagged_union(variants, converter, tag_name="type")
+
+data Point(x: float, y: float = 0.0)
+
+union Shape:
+    data Circle(center: Point, radius: float)
+    data Square(side: float)
+    data Group(shapes: tuple[Shape, ...])
+
+register_union(Shape)
+
+def to_json(shape: Shape) -> str =
+    shape |> converter.unstructure$(unstructure_as=Shape) |> json.dumps
+def from_json(text: str) -> Shape =
+    text |> json.loads |> converter.structure$(?, Shape)
+
+shape = Group((Circle(Point(1.0), 2.0), Square(3.0)))
+shape |> to_json |> print
+# {"shapes": [{"center": {"x": 1.0, "y": 0.0}, "radius": 2.0, "type": "Circle"}, {"side": 3.0, "type": "Square"}], "type": "Group"}
+assert shape |> to_json |> from_json == shape
+```
+
+The same goes for other libraries that create values from their types. For example, to have [`hypothesis`](https://hypothesis.readthedocs.io/) generate values of a `union` in your tests, use `st.register_type_strategy(Shape, st.one_of(map(st.from_type, Shape.__union_variants__)))`.
+
 #### `xonsh` Support
 
 Coconut integrates with [`xonsh`](https://xon.sh/) to allow the use of Coconut code directly from your command line. To use Coconut in `xonsh`, simply `pip install coconut` should be all you need to enable the use of Coconut syntax in the `xonsh` shell. In some circumstances, in particular depending on the installed `xonsh` version, adding `xontrib load coconut` to your [`xonshrc`](https://xon.sh/xonshrc.html) file might be necessary.
