@@ -13994,10 +13994,11 @@ __annotations__["{name}"] = {annotation}
 
         string_parts and exprs alternate as in the source, where string_parts end with the { that starts a replacement
         field (including those nested in format specs) and start with the rest of the field after its expression."""
-        prefix = "r" if raw else ""
-
         def wrap_lit(text):
-            return prefix + self.wrap_str(text, strchar)
+            # (a raw string can't end with an odd number of backslashes, but the text before a replacement field can)
+            if raw and count_end(text, "\\") % 2 == 1:
+                return self.wrap_str(self.unraw_text(text, strchar), strchar)
+            return ("r" if raw else "") + self.wrap_str(text, strchar)
 
         args = []
         part_i = 0
