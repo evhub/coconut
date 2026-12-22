@@ -3198,18 +3198,16 @@ class _coconut_lazy_annotations(_coconut_py_dict):
     (e.g. because it refers to a name that hasn't been defined yet) stays a string until they're accessed again."""
     __slots__ = ("_coconut_pending", "_coconut_globals", "_coconut_classdict", "_coconut_closure", "_coconut_type_params", "_coconut_data_fields", "_coconut_are_field_types", "_coconut_lock", "_coconut_evaluating")
     def __init__(self, annotations, globals, classdict=None, closure=None, type_params=None, data_fields=(), are_field_types=False):
-        _coconut_py_dict.__init__(self)
-        self._coconut_pending = _coconut.set()
+        _coconut_py_dict.__init__(self, annotations)
+        self._coconut_pending = _coconut.set(annotations){COMMENT.evaluating_ignores_any_that_arent_strings}
         self._coconut_lock = _coconut.threading.RLock()
         self._coconut_evaluating = False
         self._coconut_globals = globals
         self._coconut_classdict = classdict
         self._coconut_closure = {{}} if closure is None else _coconut.dict(closure)
-        self._coconut_type_params = _coconut_type_params_dict(type_params)
+        self._coconut_type_params = _coconut_type_params_dict(type_params) if type_params else {empty_dict}
         self._coconut_data_fields = data_fields
         self._coconut_are_field_types = are_field_types
-        for name, value in _coconut.dict(annotations).items():
-            self[name] = value
     def _coconut_evaluate(self):
         if not self._coconut_pending:
             return
