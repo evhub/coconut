@@ -493,6 +493,11 @@ def primary_test_1() -> bool:
     assert (| f"{ident(None) ?? 1}", f"{ident(2) ?? 3}" |) :: f"{maybe_ints.get('z') ?? 4}" |> list == ["1", "2", "4"]
     assert [x for x in "ab".upper()?.lower() ?? ""] == ["a", "b"]
     assert [*("ab".upper()?.lower() ?? "") for _ in range(2)] == ["a", "b", "a", "b"]
+    # (including in f-strings where they can't be compiled to an assignment expression)
+    assert [x for x in [f"{'ab'.upper()?.lower() ?? 1}", f"{'a':>{(2 ?? 3)?.real?.real}}"]] == ["ab", " a"]
+    class NoneAwareFStrings:
+        strs = [f"{x?.lower()?.upper()}" for x in ["a", None]]
+    assert NoneAwareFStrings.strs == ["A", "None"]
     assert (not (None ?? True)) is False
     assert 1 == (None ?? 1)
     assert 'foo' in (None ?? ['foo', 'bar'])

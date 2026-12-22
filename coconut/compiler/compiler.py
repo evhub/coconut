@@ -1121,9 +1121,13 @@ class Compiler(Grammar, CompilerSettings):
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
         annotation_subscript_locs, self.annotation_subscript_locs = self.annotation_subscript_locs, set()
         outer_scope = self.current_parsing_context("scope")
+        can_use_assignment_expr = self.can_use_assignment_expr()
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
         # (assignment expressions in f-strings also assign to the variables of where statements and of the scopes they're in)
         self.parsing_context["where"] = parsing_context["where"]
+        # (and f-strings can't have any wherever nothing else can)
+        if not can_use_assignment_expr:
+            self.parsing_context["expr_scope"].append("no_assignment_expr")
         inner_scope = self.get_empty_scope(inner=True)
         inner_scope["outside_f_str"] = outer_scope
         try:
@@ -1181,7 +1185,8 @@ class Compiler(Grammar, CompilerSettings):
             got_name = self.temp_vars_by_key.get(key)
             if got_name is not None:
                 return got_name
-        if self.minify:
+        # (make_lambda has to be able to tell which functions are those of statement lambdas)
+        if self.minify and base_name != "lambda":
             base_name = ""
         var_name = None
         while var_name is None or var_name in self.source_reserved_names:
