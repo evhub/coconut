@@ -612,6 +612,7 @@ class Matcher(object):
         "assigned_names",
         "names_being_bound",
         "names_are_new",
+        "can_be_retried",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -718,6 +719,9 @@ class Matcher(object):
         # (whether the names that this matcher binds are the variables of a pattern-matching function, which can't have been
         #  assigned before it, so that they don't have to be restored if it fails)
         self.names_are_new = False
+        # (whether something else gets tried if this matcher fails, which is for one of the alternatives of an or pattern or for
+        #  one of the places that a search tries, so that it has to restore the names that it assigned itself)
+        self.can_be_retried = False
         # (for assign_names_used_by: the matcher that this is a child of, the code that this matcher and its children use to
         #  check what's being matched, each with the position it's used at (or None if it's used by a child), the names that
         #  code uses that get assigned before it's run, each with the position that code can use it from, and the names that
@@ -789,6 +793,7 @@ class Matcher(object):
         child.is_child = True
         child.parent = self
         child.names_being_bound = self.names_being_bound
+        child.names_are_new = self.names_are_new
         return child
 
     def all_names(self):
@@ -804,14 +809,16 @@ class Matcher(object):
         return names
 
     def names_to_restore(self, last=True):
-        """Get the names that this matcher or any of its children might assign before the whole match has succeeded. last is
-        whether this matcher is the last thing that has to match."""
+        """Get the names that have to be restored if what this matcher is part of fails, which are those that it or any of its
+        children might assign before then. last is whether this matcher is the last thing in it that has to match."""
         # (a matcher assigns its names once it matches)
         names = list(self.assigned_names) + ([] if last else list(self.names))
         for i, children in enumerate(self.child_groups):
+            last_group = last and i == len(self.child_groups) - 1
             for child in children:
-                if not isinstance(child, str):
-                    names += child.names_to_restore(last and i == len(self.child_groups) - 1)
+                # (a child that can be retried restores its names itself if it fails)
+                if not isinstance(child, str) and not (last_group and child.can_be_retried):
+                    names += child.names_to_restore(last_group)
         return list(OrderedDict.fromkeys(names))
 
     def definite_names(self):
@@ -826,6 +833,7 @@ class Matcher(object):
         child_group = []
         for _ in range(num_branches):
             new_matcher = self.make_child()
+            new_matcher.can_be_retried = num_branches > 1
             child_group.append(new_matcher)
 
         self.child_groups.append(child_group)
@@ -834,6 +842,7 @@ class Matcher(object):
     def parameterized_branch(self, parameterization):
         """Create a pseudo-child-group parameterized by `for <parameterization>:`."""
         parameterized_child = self.make_child()
+        parameterized_child.can_be_retried = True
         self.child_groups.append((parameterization, parameterized_child))
         return parameterized_child
 
@@ -2890,8 +2899,10 @@ except _coconut.Exception as _coconut_view_func_exc:
         for name in list(self.names) + [name for name in self.reset_names if name not in self.names]:
             out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
 
-        # remember what the names that might get assigned before the match fails were
-        old_vars = [] if self.is_child or self.names_are_new else [(name, self.get_temp_var()) for name in self.names_to_restore()]
+        # remember what the names that might get assigned before this fails were
+        old_vars = []
+        if not self.names_are_new and (not self.is_child or self.can_be_retried):
+            old_vars = [(name, self.get_temp_var()) for name in self.names_to_restore()]
         for name, old_var in old_vars:
             out.append(
                 handle_indentation(
@@ -2995,7 +3006,7 @@ if {check_var}:
                     )
                 )
 
-        # restore names that got assigned if the match fails
+        # restore names that got assigned if this fails
         for name, old_var in old_vars:
             out.append(
                 handle_indentation(

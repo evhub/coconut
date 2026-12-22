@@ -64,6 +64,20 @@ def failing_after_binding(n, v):
         return ("rest", n)
     return ("none", n)
 
+def retrying(n, v):
+    """Alternatives that fail, and places that searches try that fail, don't change any names either."""
+    match ((==n, n, ==n) or (==n, n, _)) in v:
+        return ("or", n)
+    match ((n, ==n) or (_, _)) in v:
+        return ("unbound", n)
+    match (((1 as n) or (2 as n), 3) or [_, _, _, _]) in v:
+        return ("nested", n)
+    match [*_, (==n, n, ==n), *_] in v:
+        return ("search", n)
+    match (| *_, (n, ==n, 0), *_ |) or (| _, |) in v:
+        return ("lazy", n)
+    return ("none", n)
+
 
 def earlier_names_test() -> bool:
     """Tests patterns that use names that they've already bound."""
@@ -148,5 +162,17 @@ def earlier_names_test() -> bool:
     assert failing_after_binding("n", (2, 5)) == ("none", "n")
     assert failing_after_binding("n", ([0, 1], 3)) == ("rest", [1])
     assert failing_after_binding("n", ([0, 1], 5)) == ("none", "n")
+    assert retrying(5, (5, 1, 1)) == ("or", 1)
+    assert retrying(5, (5, 1, 2)) == ("or", 1)
+    assert retrying(5, (2, 2)) == ("unbound", 2)
+    assert retrying(5, (1, 2)) == ("unbound", 5)
+    assert retrying(5, (1, 3, 0, 0)) == ("nested", 5)
+    assert retrying(5, [(5, 1, 2), (1, 1, 1), (5, 2, 2)]) == ("search", 2)
+    assert retrying(5, [(5, 1, 2), (1, 1, 1), (5, 2, 3)]) == ("none", 5)
+    assert retrying(5, [(7, 7, 1)]) == ("lazy", 5)
+    # (including when an expression only looks like it uses a name, as with a lambda's parameter)
+    x = y = 2
+    x `(x, f) -> f(x)` (.== 0) or y = 3
+    assert (x, y) == (2, 3)
 
     return True
