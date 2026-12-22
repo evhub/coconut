@@ -2541,11 +2541,36 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     import collections.abc
     collections.abc.Mapping
     """)
+    #  (wherever each of the imports is)
+    with collect_warnings() as collected:
+        assert parse(d"""
+        import xml.dom
+        if xml:
+            import xml.sax
+        else: import xml
+        x = 1; import xml.etree
+        import xml.parsers as parsers, xml.parsers.expat
+        def f():
+            import (
+                xml.sax.handler,
+                xml.sax.saxutils,
+            )
+            return xml
+        def g() = xml.dom, p, x, parsers where:
+            lazy import xml.dom.minidom
+            p = xml
+        """)
+    assert not collected, collected
     assert_raises(-> parse(d"""
     import os
     import sys as os
     os.path
     """), CoconutStyleError, err_has="shadows import")
+    #  (but importing it does shadow something else that was imported by its name, and the other way around)
+    for shadowed_import in ("import os as xml", "import xml.dom as xml", "from os import path as xml", "from os import xml"):
+        for shadowing_code in ("import xml.sax\n", "if xml:\n    import xml.sax\n"):
+            assert_raises(-> parse(shadowed_import + "\n" + shadowing_code), CoconutStyleError, err_has="assignment shadows imported 'xml'")
+        assert_raises(-> parse("import xml.sax\nif xml:\n    " + shadowed_import + "\n"), CoconutStyleError, err_has="assignment shadows imported 'xml'")
     # class attribute shadowing should be allowed (not module-level shadowing)
     # (use NOQA to suppress unused import warning since we're intentionally shadowing)
     assert parse(d"""

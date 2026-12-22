@@ -1014,9 +1014,10 @@ class Compiler(Grammar, CompilerSettings):
         self.lambda_builder_names = {}
         # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
         #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
-        #  and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
-        #  and of imports in class bodies, which make class attributes)
-        self.name_info = defaultdict(lambda: {"imported": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
+        #  "imported_not_as_module" the locs of imports other than ones like 'import a' and 'import a.b', which bind a to the
+        #  module a, and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported
+        #  (PEP 484), and of imports in class bodies, which make class attributes)
+        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -1464,6 +1465,10 @@ class Compiler(Grammar, CompilerSettings):
         cls.nonfinal_setname <<= attach(
             cls.name_ref,
             cls.method("name_handle", assign=True),
+        )
+        cls.nonfinal_module_setname <<= attach(
+            cls.name_ref,
+            cls.method("name_handle", assign=True, is_module=True),
         )
         cls.final_setname <<= attach(
             cls.final_setname_ref,
@@ -10892,7 +10897,10 @@ else:
                 target = imp[0] if len(imp) == 2 else imp[0].split(".", 1)[0]
             else:
                 target = imp_from + "." + imp[0]
-            self.import_targets[imp[-1].split(".", 1)[0]].add(target)
+            imp_name = imp[-1].split(".", 1)[0]
+            self.import_targets[imp_name].add(target)
+            if target != imp_name:
+                self.name_info[imp_name]["imported_not_as_module"].add(loc)
         # (for is_imported_module, what 'import a.b' and 'import a.b as c' make refer to modules: 'a' and 'a.b', and 'c')
         scope = self.current_parsing_context("scope")
         if imp_from is None and scope is not None:
@@ -15313,7 +15321,7 @@ else:
             for prev_loc in prev_locs
         )
 
-    def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
+    def name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False, is_module=False):
         """Handle the given base name (see base_name_handle).
 
         The names of classes and of final variables and the names that expressions bind (the parameters of lambdas,
@@ -15323,11 +15331,11 @@ else:
         they find go with what they return, in a WarningsNode, which shows them only once the parse it's in is final
         (see greedy_name_warnings_handle), rather than right away (or not at all)."""
         if not (USE_COMPUTATION_GRAPH and not self.strict and (classname or expr_setname or is_final)):
-            return self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final)
+            return self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final, is_module)
         warnings = []
         collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, warnings
         try:
-            result = self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final)
+            result = self.base_name_handle(original, loc, tokens, assign, outer_setname, expr_setname, classname, is_final, is_module)
         finally:
             self.collected_name_warnings = collected_name_warnings
         if not warnings or isinstance(result, ExceptionNode):
@@ -15359,7 +15367,7 @@ else:
                 kwargs["endpoint"] = loc + kwargs.pop("endpoint_offset")
             self.syntax_warning(message, original, loc + loc_offset, **kwargs)
 
-    def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False):
+    def base_name_handle(self, original, loc, tokens, assign=False, outer_setname=False, expr_setname=False, classname=False, is_final=False, is_module=False):
         """Handle the given base name."""
         if classname:
             internal_assert(outer_setname and not expr_setname, "classname should always imply outer_setname", tokens)
@@ -15711,14 +15719,15 @@ else:
             # itself, and later imports (e.g. 'def f(): from x import y as f') can't
             # be shadowed by this assignment
             # (and not for imports that can't have run in the same scope first, as in
-            #  'try: from x import y' / 'except ImportError: y = None')
+            #  'try: from x import y' / 'except ImportError: y = None', nor, for 'import a' or
+            #  'import a.b', for others of the same kind, which bind 'a' to the same module)
             if any(
                 imp_loc < loc
                 and not same_line(original, loc, imp_loc)
                 and not self.in_separate_blocks(original, imp_loc, loc)
                 and not self.is_same_from_import(original, imp_loc, loc)
-                for imp_loc in self.name_info[name]["imported"]
-            ) and not self.reimport_line_regex.match(original, original.rfind("\n", 0, loc) + 1):
+                for imp_loc in self.name_info[name]["imported_not_as_module" if is_module else "imported"]
+            ):
                 err = self.strict_err_or_warn(
                     "assignment shadows imported custom operator '{op}' (to redefine it instead, remove the import and declare it with 'operator {op}')".format(op=self.unmangle_custom_ops(name))
                     if name in self.operators else
