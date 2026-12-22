@@ -7217,6 +7217,7 @@ def test_f_strings() -> bool:
         (r"f'\n{x}'", None, None),
         ("""f'{x}{"#"}{x["#:!="]}'""", None, None),
         ("f'{x != y}{x == y}{(x != y)}{x[y != z]}{x <= y}'", "f'{(x != y)}{(x == y)}{(x != y)}{x[y != z]}{(x <= y)}'", None),
+        ("f'{x => y}'", "f'{(lambda x: y)}'", "f'{(lambda x: y)}'"),
         ("f'{ {x: y}[z] }{ {x} }'", "f'{_coconut_mk_dict(((x, y),))[z]}{ {x}}'", "f'{ {x: y}[z]}{ {x}}'"),
         # (or format specs that are nested more than twice, or that have an escaped brace)
         ("f'{x:{y:>5}}'", None, None),

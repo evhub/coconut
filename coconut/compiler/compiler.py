@@ -284,6 +284,8 @@ from coconut.compiler.util import (
     is_lambda_expr,
     split_display,
     split_tail_expr,
+    find_at_top_level,
+    f_str_lambda_regex,
     make_old_f_str_expr,
     is_old_f_str_text,
     get_old_f_str_quotes,
@@ -2092,6 +2094,11 @@ class Compiler(Grammar, CompilerSettings):
             strchar = get_old_f_str_quotes(strchar, string_parts, compiled_exprs)
             if strchar is None:
                 return None
+        else:
+            compiled_exprs = [
+                "(" + compiled_expr + ")" if "lambda" in compiled_expr and find_at_top_level(f_str_lambda_regex, expr) else compiled_expr
+                for expr, compiled_expr in zip(exprs, compiled_exprs)
+            ]
         # (a replacement field starting with {{ would be an escaped brace)
         compiled_exprs = [" " + expr if expr.startswith("{") else expr for expr in compiled_exprs]
         wrapped = self.wrap_str(interleaved_join(string_parts, compiled_exprs), strchar)

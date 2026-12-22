@@ -2928,6 +2928,8 @@ def find_at_top_level(regex, inputstr):
 simple_str_regex = lazy_compile_regex(r"""'''.*?'''|\"\"\".*?\"\"\"|'[^']*'|"[^"]*\"""", re.S)
 # what would end an expression in an f-string, or needs to be in parentheses in one, before Python 3.12
 f_str_expr_token_regex = lazy_compile_regex(r"[()\[\]{}]|[!:=]|\b(?:lambda|yield)\b", options=re.U)
+# what has to be in parentheses in an f-string on any target
+f_str_lambda_regex = lazy_compile_regex(r"[()\[\]{}]|\blambda\b", options=re.U)
 
 
 def make_old_f_str_expr(expr, target_info):
