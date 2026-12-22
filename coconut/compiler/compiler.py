@@ -393,6 +393,8 @@ from coconut.compiler.util import (
     _value_exc_loc_or_ret,
 )
 from coconut.compiler.scoping import (
+    Renamer,
+    Scope,
     WhereRenamer,
     CaseRenamer,
     ClassBodyRenamer,
@@ -1008,8 +1010,8 @@ class Compiler(Grammar, CompilerSettings):
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
         self.lambda_setnames = defaultdict(set)
-        # the names of the builders made by handle_expr_scope_closure (see code_added_before_in_lambda)
-        self.lambda_builder_names = set()
+        # {the name of each builder made by handle_expr_scope_closure: the name of the function that it builds}
+        self.lambda_builder_names = {}
         # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
         #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
         #  and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
@@ -10933,6 +10935,24 @@ raise {raise_from_var}
     # (next only gets the first item of the generator expression, so nothing changes the variables after that)
     next_call_before_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(?:\(\s*)?\Z")
 
+    # what comes before the def of a function that proc_funcdef hasn't processed yet, other than async
+    raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
+
+    def show_names_used_in_code_added_before(self, code, names, inside=()):
+        """Replace the functions in the given compiled code whose definitions get added before it (those of statement lambdas
+        and of the patterns of matches; see code_added_before_in_lambda) with tuples of the given names that they use from
+        outside of them, for inspecting what the code uses. Leaves out the functions in inside."""
+        def names_used(match):
+            func_name = self.lambda_builder_names.get(match.group(), match.group())
+            if func_name in inside or func_name not in self.add_code_before:
+                return match.group()
+            func_code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(self.add_code_before[func_name]))
+            finder = Renamer(self, names)
+            finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
+            used_names = set(use.name for use in finder.uses if finder.is_root_var(use))
+            return "(" + "".join(name + ", " for name in sorted(used_names)) + ")"
+        return self.word_regex.sub(names_used, code)
+
     def check_stored_lambdas(self, original, loc, elems, comp):
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
         variable that it binds, since they all only look it up once they're called.
@@ -10945,6 +10965,7 @@ raise {raise_from_var}
             # (code that is passed through can have anything in it, including strings that haven't been replaced)
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
+            full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
             for lambda_code, inner_bound_names in stored_lambdas(full_elem):
                 late_names |= (
                     free_names_in_expr(lambda_code, only_when_called=True)
@@ -12704,7 +12725,7 @@ def {builder_name}({builder_params}):
         locals_var = self.get_temp_var("lambda_locals", loc_in_context)
         refs_var = self.get_temp_var("lambda_refs", loc_in_context)
         succeeded_contexts = self.expr_setnames_contexts_out_to(contexts[-1])
-        self.lambda_builder_names.add(builder_name)
+        self.lambda_builder_names[builder_name] = name
 
         # we only know all of the enclosing lambdas' and comprehensions' variables once they're done being parsed
         def stmt_lambdef_callback():
