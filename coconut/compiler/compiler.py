@@ -386,6 +386,8 @@ from coconut.compiler.util import (
 from coconut.compiler.scoping import (
     WhereRenamer,
     CaseRenamer,
+    ClassBodyRenamer,
+    LateVarRenamer,
     type_comment_regex,
     where_target_prefix,
 )
@@ -8067,13 +8069,16 @@ if TYPE_CHECKING:
             decorators, name, match_tokens, inherit, stmts = tokens
         else:
             raise CoconutInternalException("invalid match_datadef tokens", tokens)
-        new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, field_types=field_types)
+        defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
+
+    # what add_default_expr in matching.py makes for a name that nothing before a default has bound
+    default_free_name_regex = lazy_compile_regex(r'\["(\w+)"\] = \1\n', re.U)
 
     def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
-        """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definition of its
-        __new__, which checks them, the definition of its _replace, which checks them again, the class of its fields, its fields,
-        their types, which are None for those that don't have one)."""
+        """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definitions that go
+        before it for its defaults, the definition of its __new__, which checks them, the definition of its _replace, which checks
+        them again, the class of its fields, its fields, their types, which are None for those that don't have one)."""
         self.data_type_names.add(name)
 
         if len(match_tokens) == 1:
@@ -8091,6 +8096,22 @@ if TYPE_CHECKING:
             matcher.add_guard(cond)
 
         matching = matcher.out()
+        # the defaults of the fields are only run when they're needed, by __new__, but still have to be able to use what the names
+        #  in them are outside of the data type
+        defaults_def = ""
+        new_field_vars = {}
+        for free_name in sorted(set(self.default_free_name_regex.findall(matching))):
+            # (__new__ can't see the names of a class body that the data type is in)
+            if self.in_outer_class_body(free_name):
+                store = self.get_data_default_store(loc, free_name)
+                defaults_def += store + " = " + free_name + "\n"
+                matching = matching.replace('["' + free_name + '"] = ' + free_name + "\n", '["' + free_name + '"] = ' + store + "\n")
+            # (nor can it use the name of one of its variables for something else before it binds that, other than for a global,
+            #  which a default gets anyway)
+            elif self.parsing_context["func"] and free_name in matcher.name_list:
+                new_field_vars[free_name] = self.get_temp_var(("field", free_name), loc)
+        if new_field_vars:
+            matching = LateVarRenamer(self, set(new_field_vars)).rename(matching, new_field_vars)
         # (the error shows the data line, rather than the first decorator's line)
         pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
@@ -8110,12 +8131,12 @@ def __new__({new_cls}, {match_func_paramdef}):
             check_var=check_var,
             matching=matching,
             pattern_error=pattern_error,
-            arg_tuple=tuple_str_of(matcher.name_list),
+            arg_tuple=tuple_str_of([new_field_vars.get(name, name) for name in matcher.name_list]),
         )
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
-        return new_def, replace_def, namedtuple_call, matcher.name_list, tuple(field_types.get(i) for i in range(len(matcher.name_list)))
+        return defaults_def, new_def, replace_def, namedtuple_call, matcher.name_list, tuple(field_types.get(i) for i in range(len(matcher.name_list)))
 
     def match_data_replace_def(self, loc, matches, fields):
         """Get a _replace for a pattern-matching data type that reruns its constructor's checks.
@@ -8728,7 +8749,7 @@ if not TYPE_CHECKING:
         """Make the pattern-matching data variant (see union_match_data_variant_handle) of a union at loc, which inherits
         from inherit after its fields, and is generic in the given type parameters (on targets that have them), where
         variant_of is as for make_datadef."""
-        decorators, name, _, _, stmts, new_def, replace_def, namedtuple_call, fields, field_types = variant
+        decorators, name, _, _, stmts, defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = variant
         body_code = self.data_body_code(stmts)
         shared_code = variant_of[1]
         # a __new__ or _replace that the with: block of the union defines replaces the one that checks the patterns, as one
@@ -8745,7 +8766,7 @@ if not TYPE_CHECKING:
                 """,
                 add_newline=True,
             )
-        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, variant_of=variant_of, field_types=field_types)
+        return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def, variant_of=variant_of, field_types=field_types)
 
     def union_leaf_variant_names(self, info):
         """Get the names of the variants of the union that info describes that aren't unions, including those of the unions in it."""
@@ -8946,6 +8967,7 @@ if not TYPE_CHECKING:
         starred_typedef = None  # typedef for the starred arg if there is one else None
         types = {}  # arg position to typedef for arg
         arg_defaults = {}  # arg position to default for arg
+        default_exprs = {}  # arg position to code of default for arg
         for i, arg in enumerate(original_args):
 
             star, default, typedef = False, None, None
@@ -8985,6 +9007,7 @@ if not TYPE_CHECKING:
             else:
                 if default is not None:
                     arg_defaults[i] = "__new__.__defaults__[{i}]".format(i=len(arg_defaults))
+                    default_exprs[i] = default
                 elif arg_defaults:
                     raise CoconutDeferredSyntaxError(
                         "data fields with defaults must come after data fields without",
@@ -8996,8 +9019,7 @@ if not TYPE_CHECKING:
                 base_args.append(argname)
             if typedef:
                 types[i] = "_coconut.typing.Tuple[" + typedef + ", ...]" if star else typedef
-            arg_str = ("*" if star else "") + argname + ("=" + default if default else "")
-            all_args.append((arg_str, typedef))
+            all_args.append((("*" if star else "") + argname, typedef))
 
         self.data_type_required_fields[name] = tuple(base_args[:req_args])
 
@@ -9005,6 +9027,15 @@ if not TYPE_CHECKING:
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
         body_code = self.data_body_code(stmts)
         shared_code = variant_of[1] if variant_of is not None else ""
+        namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
+
+        defaults_def = ""
+        if default_exprs:
+            default_inds = ordered(default_exprs)
+            defaults_def, new_defaults = self.make_data_defaults(loc, namedtuple_args, [default_exprs[i] for i in default_inds], body_code)
+            for i, default in zip(default_inds, new_defaults):
+                arg_str, typedef = all_args[i]
+                all_args[i] = (arg_str + "=" + default, typedef)
 
         def shared_overrides(method_name):
             """Whether the with: block of a union replaces our version of the given method (see shared_stmts_override)."""
@@ -9189,7 +9220,6 @@ if not TYPE_CHECKING:
         #  checkers see as they are, so data types that define none of them compile as they did)
         data_ops = any(defined_before_use(body_code, op_name, ignore_uses=True) for op_name in data_tuple_ops)
 
-        namedtuple_args = base_args + ([] if starred_arg is None else [starred_arg])
         fields_def = ""
         if types and generic_args or starred_arg is not None:
             # type checkers need a class of their own to see the fields as coming from when the fields' types refer to
@@ -9214,11 +9244,57 @@ if not TYPE_CHECKING:
             base_args,
             paramdefs,
             match_args_differ=starred_arg is not None,
-            fields_def=fields_def,
+            fields_def=defaults_def + fields_def,
             variant_of=variant_of,
-            field_names=base_args + ([starred_arg] if starred_arg is not None else []),
+            field_names=namedtuple_args,
             field_types=tuple(types.get(i) for i in range(len(namedtuple_args))),
         )
+
+    def data_in_class_body(self):
+        """Determine whether the data type that's being defined is directly in the body of another class."""
+        cls_stack = self.parsing_context["class"]
+        return len(cls_stack) > 1 and not cls_stack[-2]["in_method"]
+
+    def in_outer_class_body(self, name):
+        """Determine whether the given name might be a name of a class body that the data type that's being defined is in."""
+        if not self.data_in_class_body():
+            return False
+        outer_vars = self.current_parsing_context("scope")["parent"]["all_vars"]
+        return outer_vars is None or name in outer_vars
+
+    def get_data_default_store(self, loc, name):
+        """Get where to store what the given name is outside of the data type at loc for the defaults of its fields."""
+        store_var = self.get_temp_var(("data_default", name), loc)
+        # (a class body can't see the names of a class body that it's in; see matches_test_handle)
+        return "_coconut.globals()[" + repr(store_var) + "]" if self.data_in_class_body() else store_var
+
+    def make_data_defaults(self, loc, field_names, defaults, body_code):
+        """Make the given defaults of the fields of a data type, which are run in its class body, use what the names in them
+        are outside of it, as those of a function do, where body_code is the code of its body. Any that would be something else
+        there are stored in variables, which is only necessary for names that the class body binds, such as those of its fields,
+        and for those of a class body that it's in.
+
+        Returns (definitions that go before the data type, new defaults)."""
+        names = set()
+        for default in defaults:
+            self.get_code_names(default, names)
+        names -= set(("None", "True", "False"))
+        if not names:
+            return "", defaults
+
+        need_store = names & set(field_names)
+        # (at the top level of a module, what's in the body after the defaults doesn't change what they see)
+        if self.parsing_context["func"] or self.data_in_class_body():
+            need_store |= names & self.get_code_names(body_code)
+        need_store = set(
+            name for name in names
+            if not name.startswith(reserved_prefix) and (name in need_store or self.in_outer_class_body(name))
+        )
+        if not need_store:
+            return "", defaults
+
+        new_defaults, stores = ClassBodyRenamer(self, need_store).rename(defaults, partial(self.get_data_default_store, loc))
+        return "".join(store + " = " + name + "\n" for name, store in stores.items()), new_defaults
 
     def data_field_annotations(self, field_names, field_types):
         """Get the statements that annotate the given fields of a data type in its body with their types (see assemble_data)."""

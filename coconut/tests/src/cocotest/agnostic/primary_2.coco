@@ -393,6 +393,10 @@ class HasWhere:
         w = self.w
 
 
+module_default = 7
+data module_data_default(x, module_default=module_default)
+
+
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
     recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
@@ -1065,6 +1069,52 @@ def primary_test_2_part_2() -> bool:
     assert local_func(1) == 2
     assert local_class(0) == "me"
     assert local_class(1) == 8
+    # the defaults of the fields of a data type are run where it's defined, even when they use the names of its fields or of
+    #  what's in its body
+    def data_defaults(x, y, fields=[1, 2]):
+        limit = 10
+        data Untyped(x, y=y, *rest)
+        data Exprs(x, y=(y, [y for _ in fields], (-> y)(), dict(y=y)))
+        data InBody(x, z=limit):
+            limit = 5
+            def get(self) = limit
+        data Swapped(y=x, x=y)
+        data Generic[T](a: T, fields: list = fields)
+        match data Matched(x, y=y, z=(x, y))
+        match data Destructured([x, y]=(y, x), *rest if y != 0)
+        union Shape:
+            data Circle(y=y)
+            match data Square(int(x), y=y)
+            union Round:
+                data Oval(x, y=y)
+        y += 1
+        return (Untyped(0), Exprs(0), InBody(0), Swapped(), Generic(0), Matched(0), Matched(0, 1), Destructured(), Circle(), Square(0), Oval(0))
+    untyped, exprs, in_body, swapped, generic, matched, matched_y, destructured, circle, square, oval = data_defaults(3, 4)
+    assert tuple(untyped) == (0, 4)
+    assert exprs.y == (4, [4, 4], 4, {"y": 4})
+    assert in_body.z == 10 and in_body.get() == 10
+    assert tuple(swapped) == (3, 4)
+    assert generic.fields == [1, 2]
+    # (those of a match data are only run when they're needed)
+    assert tuple(matched) == (0, 5, (0, 5))
+    assert tuple(matched_y) == (0, 1, (0, 1))
+    assert tuple(destructured) == (5, 3, ())
+    assert circle.y == 4 and square.y == 5 and oval.y == 4
+    class HasDataDefaults:
+        size = 5
+        names = ("a", "b")
+        data Untyped(x, size=size, names=names, first=names[0])
+        data Generic[T](x: T, size: int = size)
+        match data Matched(x, size=size, both=(size, names))
+        union Shape:
+            data Circle(size=size)
+            match data Square(int(x), size=size)
+    assert tuple(HasDataDefaults.Untyped(0)) == (0, 5, ("a", "b"), "a")
+    assert HasDataDefaults.Generic(0).size == 5
+    assert tuple(HasDataDefaults.Matched(0)) == (0, 5, (5, ("a", "b")))
+    assert tuple(HasDataDefaults.Matched(0, 1)) == (0, 1, (1, ("a", "b")))
+    assert HasDataDefaults.Circle().size == 5 == HasDataDefaults.Square(0).size
+    assert tuple(module_data_default(0)) == (0, 7)
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)

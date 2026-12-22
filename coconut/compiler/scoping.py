@@ -8,7 +8,7 @@
 """
 Authors: Claude
 License: Apache 2.0
-Description: Renames the variables of where statements and of the cases of case defs, following Python's scoping rules.
+Description: Renames variables in compiled code (such as those of where statements), following Python's scoping rules.
 
 The variables that a where statement's block defines are only available in its statement, and those that a case of a
 case def binds are only available in that case, which is done by renaming them (for a case def, only when another case
@@ -242,8 +242,9 @@ class Renamer(object):
         if name in self.names:
             self.uses.append(NameUse(tok, name, scope, len(self.uses), kind, last_tok))
 
-    def add_binding(self, tok, scope, name=None, **kwargs):
-        """Add a use of a name that binds it in the given scope (see add_use)."""
+    def add_binding(self, tok, scope, name=None, for_type_checkers=False, **kwargs):
+        """Add a use of a name that binds it in the given scope (see add_use), where for_type_checkers is whether only type
+        checkers see it do that."""
         scope.bound.setdefault(tok.text if name is None else name, len(self.uses))
         self.add_use(tok, scope, name=name, **kwargs)
 
@@ -401,6 +402,57 @@ class CaseRenamer(Renamer):
         return self.is_root_var(use) and self.has_var(self.get_root(use), use.name)
 
 
+class ClassBodyRenamer(Renamer):
+    """Renames what the names that expressions in a class body use refer to, so that they can use what the names are outside
+    of the class."""
+
+    def __init__(self, comp, names):
+        super(ClassBodyRenamer, self).__init__(comp, names, in_class=True)
+
+    def rename(self, exprs, get_new_name):
+        """Rename each name that the given compiled expressions use in the class body itself, rather than in a function or
+        comprehension in them (which can't see the names of a class body), to what get_new_name gives for it, returning (the
+        new expressions, {name: new name})."""
+        root = Scope("root")
+        expr_toks = [self.go_through(expr, root) for expr in exprs]
+        new_names = OrderedDict()
+        for use in self.uses:
+            if use.name not in new_names and self.is_root_var(use):
+                new_names[use.name] = get_new_name(use.name)
+        self.rename_uses(self.is_root_var, new_names)
+        return [join_toks(toks) for toks in expr_toks], new_names
+
+
+class LateVarRenamer(Renamer):
+    """Renames variables of a function that code that comes before it binds them uses the same names as for something outside
+    of the function, which Python doesn't allow."""
+
+    def __init__(self, comp, names):
+        super(LateVarRenamer, self).__init__(comp, names)
+        self.binding_toks = set()
+        # {name: how many uses of names came before it was bound}
+        self.bound_at = {}
+
+    def add_binding(self, tok, scope, for_type_checkers=False, **kwargs):
+        """Add a use of a name that binds it in the given scope (see Renamer.add_binding)."""
+        if scope.kind == "root":
+            self.binding_toks.add(tok)
+            if not for_type_checkers:
+                self.bound_at.setdefault(tok.text, len(self.uses))
+        super(LateVarRenamer, self).add_binding(tok, scope, **kwargs)
+
+    def rename(self, code, new_names):
+        """Rename the variables of the given compiled code, which is the body of the function, that are in new_names to what it
+        has for them, except for where they're used before they're bound."""
+        toks = self.go_through(code, Scope("root"))
+        self.rename_uses(self.is_bound_var, new_names)
+        return join_toks(toks)
+
+    def is_bound_var(self, use):
+        """Determine whether the given use of a name binds the function's variable or comes after what does."""
+        return self.is_root_var(use) and (use.tok in self.binding_toks or use.num >= self.bound_at.get(use.name, len(self.uses)))
+
+
 class CodeWalker(object):
     """Goes through a piece of compiled code for a Renamer, finding all the uses of names in it.
 
@@ -451,7 +503,7 @@ class CodeWalker(object):
         if self.unmark_target(tok):
             pass
         elif not (renamer.in_main_stmt and scope.kind == "root"):
-            renamer.add_binding(tok, scope, **kwargs)
+            renamer.add_binding(tok, scope, for_type_checkers=i < self.type_checking_end, **kwargs)
         # what the where statement's statement assigns to isn't the block's variable of that name, and neither is what uses it
         #  after that (as when the rest of a pattern does), other than after what's only assigned for type checkers
         elif i >= self.type_checking_end:

@@ -4789,6 +4789,13 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
         y = z = 2""", "sys")
     assert "_coconut_case_x_0" in case_scopes_compiled and "return (x, _coconut_case_y_0)" in case_scopes_compiled, case_scopes_compiled
     assert case_scopes_compiled.count("    global y\n") == 1 == case_scopes_compiled.count("    global z\n"), case_scopes_compiled
+    # the defaults of the fields of a data type are only stored outside of it when they use a name that's something else in it
+    assert "_coconut_data_default_" not in parse("""w = 2
+data A(x, y=w, z=[w], *q)
+def f(v):
+    data B(x, y=v, z=(w, -> x, [x for x in v]))
+    class C:
+        data D(x, y=v, z=None)""", "sys")
     setup(line_numbers=True, target="3.8")
     line_numbers_out = parse("def f(x) = match x:\n    case [y] = y\n\ndef g(0) = 0\nclass H:\n    pass\ndef H.m(self) = 1\nz = 2\n", "lenient")
     assert "**_coconut_match_kwargs: _coconut.typing.Any):  # pyright: ignore[reportRedeclaration]  #4 (line in Coconut source)" in line_numbers_out, line_numbers_out
