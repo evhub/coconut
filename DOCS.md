@@ -313,6 +313,24 @@ Traceback (most recent call last):
 ZeroDivisionError: division by zero
 ```
 
+When a statement spans multiple lines of Coconut code, its compiled code is split inside of its brackets (where newlines don't mean anything in Python) such that each of those lines that does something, such as call a function, gets a line of its own there too. So, an error points to the line of the statement that it came from, rather than just to the start of it. For example, if the pipeline above were instead
+```coconut
+(
+    pairs
+    |> starmap$(safe_div)
+    |> list
+    |> print
+)
+```
+then the first frame would be the `|> list`, since going through the `starmap` is what called `safe_div`:
+```
+  File "/path/to/demo.py", line 4490, in <module>
+    (list)(  #8 (line in Coconut source)
+    compiled from "/path/to/demo.coco", line 8:
+      |> list
+```
+The exceptions are statements with a comment on them that says something about all of the line that it's on, like `# type: ignore`, `# noqa`, or `# pragma: no cover`, which are always compiled to one line, so that the comment still applies to all of the statement. Below Python 3.8, Python doesn't keep track of what line each part of an expression is on as precisely, so an error can point to another line of the same statement instead.
+
 Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way, e.g.:
 ```
 /path/to/demo.py:4920: UserWarning: careful
@@ -336,11 +354,11 @@ where `<source>` is a Coconut file, a directory with a `__main__.coco` in it, or
 $ python -m coconut.debugger demo.coco
 > /path/to/demo.coco(1)<module>()
 -> def safe_div(a, b) = a / b
-(Pdb) break 6
-Breakpoint 1 at /path/to/demo.coco:4
+(Pdb) break 7
+Breakpoint 1 at /path/to/demo.coco:7
 (Pdb) continue
-> /path/to/demo.coco(4)<module>()
--> results = (
+> /path/to/demo.coco(7)<module>()
+-> |> list
 (Pdb) p pairs |> map$(.[1]) |> list
 [2, 0]
 (Pdb) continue
@@ -356,7 +374,7 @@ Running 'cont' or 'step' will restart the program
 ```
 
 In the debugger:
-- Each Coconut statement is one step, however many lines it's on and however much Python it compiles to. A breakpoint on any line of a statement is put on its first line.
+- Each Coconut statement is one step, however much Python it compiles to, except that when a statement spans multiple lines of Coconut code, each of them that does something, such as call a function, is a step of its own, in the order that they're run in (so a pipeline goes from top to bottom). Breakpoints can be put on any of those lines too, including in lambdas, while one on any other line of a statement is put on the last line before it that does something. (Below Python 3.8, or on implementations of Python other than CPython, all of a statement is one step, on its first line.)
 - `break <function>` sets a breakpoint in every definition of a function that has more than one (with [`addpattern`](#addpattern)), and `args` shows the arguments that a pattern-matching function was called with.
 - Expressions, statements, and the conditions of breakpoints can be written in Coconut or Python (if something is valid as both, it's Python, except on Python 2). Something that starts with the name of a `pdb` command needs a `!` in front of it (e.g. `!n = 5`), unless what follows is a Coconut operator (e.g. `n |> f`).
 - Code that Coconut generates, such as the header, isn't shown or stepped into.
@@ -746,7 +764,7 @@ To explicitly annotate your code with types to be checked, Coconut supports (on 
 
 By default, all type annotations are compiled to Python-2-compatible type comments, which means they should all work on any Python version.
 
-Sometimes, a type checker will not know how to handle certain Coconut constructs. In that case, either hide the offending code using [`TYPE_CHECKING`](#type_checking) or put a `# type: ignore` comment (or, for Pyright, a `# pyright: ignore[<rule>]` comment) on the Coconut line which is generating the line the type checker is complaining about, and the comment will be added to every generated line.
+Sometimes, a type checker will not know how to handle certain Coconut constructs. In that case, either hide the offending code using [`TYPE_CHECKING`](#type_checking) or put a `# type: ignore` comment (or, for Pyright, a `# pyright: ignore[<rule>]` comment) on the Coconut line which is generating the line the type checker is complaining about (or, if that's part of a statement that spans multiple lines, on any of them), and the comment will be added to every generated line.
 
 ##### Interpreter
 
