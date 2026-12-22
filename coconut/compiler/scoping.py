@@ -182,7 +182,7 @@ def join_toks(toks):
 
 class Scope(object):
     """A scope of compiled code."""
-    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaks")
+    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaky_brackets")
 
     def __init__(self, kind, parent=None):
         # one of:
@@ -201,9 +201,9 @@ class Scope(object):
         self.declared = {}
         # whether the default values of the fields of the data type that this is the body of are still to come
         self.field_defaults = False
-        # whether it's that of a list comprehension in code that Python 2, which gives its variables to the scope that it's in,
-        #  might run
-        self.leaks = False
+        # if it's that of a list comprehension in code that Python 2, which runs those in the scope that they're in, might run,
+        #  the tokens of its brackets
+        self.leaky_brackets = None
 
 
 class NameUse(object):
@@ -296,11 +296,16 @@ class Renamer(object):
         scope = use.scope
         while scope.kind != "root" and use.name not in scope.bound and use.name not in scope.declared:
             scope = scope.parent
-        if not scope.leaks:
-            return False
-        while scope.leaks:
+        return self.get_leaky_comp(scope) is not None
+
+    def get_leaky_comp(self, scope):
+        """Get the scope of the outermost list comprehension that the given scope is that of or in if Python 2 runs what's in
+        that scope in the root scope, otherwise None."""
+        while scope.leaky_brackets is not None:
+            if scope.parent.kind == "root":
+                return scope
             scope = scope.parent
-        return scope.kind == "root"
+        return None
 
     def rename_uses(self, should_rename, new_names):
         """Rename all the uses for which should_rename(use) to what new_names has for their names."""
@@ -445,13 +450,20 @@ class ClassBodyRenamer(Renamer):
     def rename(self, exprs, get_new_name):
         """Rename each name that the given compiled expressions use in the class body itself, rather than in a function or
         comprehension in them (which can't see the names of a class body), to what get_new_name gives for it, returning (the
-        new expressions, {name: new name})."""
+        new expressions, {name: new name}). Also keeps list comprehensions that use any of the names from being run in the class
+        body in Python 2, since they could then see its names, or overwrite them."""
         root = Scope("root")
         expr_toks = [self.go_through(expr, root) for expr in exprs]
         new_names = OrderedDict()
         for use in self.uses:
-            if use.name not in new_names and self.is_root_var(use):
-                new_names[use.name] = get_new_name(use.name)
+            if self.is_root_var(use):
+                if use.name not in new_names:
+                    new_names[use.name] = get_new_name(use.name)
+            else:
+                comp_scope = self.get_leaky_comp(use.scope)
+                if comp_scope is not None:
+                    open_tok, close_tok = comp_scope.leaky_brackets
+                    open_tok.text, close_tok.text = "_coconut.list(", ")"
         self.rename_uses(self.is_root_var, new_names)
         return [join_toks(toks) for toks in expr_toks], new_names
 
@@ -873,7 +885,7 @@ class CodeWalker(object):
         """Go through what's in the brackets that open at i."""
         toks = self.toks
         end = self.after(i) - 1
-        opener = toks[i].text
+        open_tok, close_tok = toks[i], toks[end]
         if in_annotation and toks[i].text == "[" and toks[i - 1].text in ("Literal", "Annotated"):
             in_annotation = False
             if toks[i - 1].text == "Annotated":
@@ -881,11 +893,12 @@ class CodeWalker(object):
         i += 1
         for_ind = self.find(("for",), i, end)
         if for_ind == end:
-            self.expr(i, end, scope, in_annotation=in_annotation, in_call=opener == "(")
+            self.expr(i, end, scope, in_annotation=in_annotation, in_call=open_tok.text == "(")
             return end + 1
 
         comp_scope = Scope("comprehension", scope)
-        comp_scope.leaks = opener == "[" and not self.comp.target.startswith("3")
+        if open_tok.text == "[" and not self.comp.target.startswith("3"):
+            comp_scope.leaky_brackets = (open_tok, close_tok)
         self.expr(i, for_ind, comp_scope)
         # (the first iterable is evaluated outside of the comprehension)
         iter_scope = scope

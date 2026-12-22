@@ -1113,6 +1113,9 @@ def primary_test_2_part_2() -> bool:
     assert tuple(matched_y) == (0, 1, (0, 1))
     assert tuple(destructured) == (5, 3, ())
     assert circle.y == 4 and square.y == 5 and oval.y == 4
+    # (Python 2 runs list comprehensions in the class body that they're in)
+    data CompDefaults(x, y=[[x for x in range(y)] for y in (1, 2)])
+    assert CompDefaults(5).x == 5 and CompDefaults(5).y == [[0], [0, 1]]
     class HasDataDefaults:
         size = 5
         names = ("a", "b")

@@ -4933,6 +4933,11 @@ x = _coconut_where_NormalDist_0, _coconut_where_os_0.path, _coconut_where_ab_0, 
             new_comp = "[_coconut_case_x_0 for _coconut_case_x_0 in y], (x for x in y)"
             assert (new_comp if is_renamed else "[x for x in y], (x for x in y)") in case_comps_compiled, case_comps_compiled
             assert ("_coconut_case_" in case_comps_compiled) is is_renamed, case_comps_compiled
+            # (or of the class body that it's in, so it can see the names of a data type's fields, or change what they are)
+            comp_defaults_compiled = parse("def f(y):\n    data A(x, y=[y for _ in xs])\n    data B(x, y=[-x for x in xs])\n    data C(x, y=[z for z in xs])", "lenient")
+            for comp_default in ("y=_coconut.list(y for _ in xs)", "y=_coconut.list(-x for x in xs)") if is_renamed else ("y=[y for _ in xs]", "y=[-x for x in xs]"):
+                assert comp_default in comp_defaults_compiled, comp_defaults_compiled
+            assert "y=[z for z in xs]" in comp_defaults_compiled, comp_defaults_compiled
     finally:
         setup(line_numbers=False, target="3.8")
     # the defaults of the fields of a data type are only stored outside of it when they use a name that's something else in it
