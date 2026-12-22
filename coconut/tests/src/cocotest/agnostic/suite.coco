@@ -324,6 +324,25 @@ def suite_test() -> bool:
     assert does_raise_exc(raise_exc)
     assert ret_none(10) is None
     assert (2, 3, 5) |*> ret_args_kwargs$(1, ?, ?, 4, ?, *(6, 7), a="k") == ((1, 2, 3, 4, 5, 6, 7), {"a": "k"})
+    # (a ? before star unpacking is still the argument before what's unpacked)
+    assert ret_args$(?, *(2, 3))(1) == (1, 2, 3) == ret_args$(1, ?, *(3,))(2)
+    assert (1, 4) |*> ret_args_kwargs$(?, *(2, 3), a="k") == ((1, 2, 3, 4), {"a": "k"})
+    # piping into a partial with one ? gives what calling the partial does, and evaluates everything in the same order
+    assert 1 |> ret_args_kwargs$(?, 2, a="k") == ((1, 2), {"a": "k"}) == ret_args_kwargs$(?, 2, a="k")(1)
+    assert 2 |> ret_args_kwargs$(1, ?, *(3, 4), **{"a": "k"}) == ((1, 2, 3, 4), {"a": "k"}) == ret_args_kwargs$(?, 2, *(3, 4), a="k") <| 1
+    assert (1, 4) |*> ret_args$(?, 2, 3) == (1, 2, 3, 4) and (None |?> ret_args$(?, 2)) is None and 1 |?> ret_args$(?, 2) == (1, 2)
+    assert 1 |> ret_args$(?, 2) |> ret_args$(0, ?, 3) == (0, (1, 2), 3)
+    for piped_args in (ret_args(1), ret_args(1)):
+        piped_args |>= ret_args$(?, 2)
+        piped_args |?>= ret_args$(0, ?)
+        assert piped_args == (0, ((1,), 2))
+    evaluated: int[] = []
+    def eval_num(num: int) -> int:
+        evaluated.append(num)
+        return num
+    assert eval_num(3) |> ret_args_kwargs$(eval_num(1), ?, eval_num(2)) == ((1, 3, 2), {})
+    assert eval_num(5) |> ret_args_kwargs$(eval_num(4), ?, 6, a=evaluated) == ((4, 5, 6), {"a": evaluated})
+    assert (eval_num(len(evaluated)) |> ret_args$(?, len(evaluated)), evaluated) == ((5, 5), [1, 2, 3, 4, 5, 5])
     assert args_kwargs_func() is True
     assert int_func() == 0 == int_func(1)
     assert one_int_or_str(1) == 1
@@ -761,6 +780,21 @@ def suite_test_part_3() -> bool:
     assert methtest3().sum_to_(20000) == 200010000
     assert count_down_ternary(20000) == 20000
     assert collatz_steps(27) == 111
+    assert sum_to_pipe(20000) == 200010000 and none_negative([]) is True and none_negative([1, 0, 2]) is True and none_negative([1, -1, 2]) is False
+    assert all_positive([1] * 20000) is True and all_positive([1] * 20000 + [0, 1]) is False
+    assert find_first((.> 19000), range(20000)) == 19001 and find_first((.> 1), [0, 1]) is False
+    assert first_not_none([None] * 5000 + [0, 1]) == 0 and first_not_none([None]) is None
+    assert bool_op_methods().down(20000) is True
+    assert none_or_big(None) is True is none_or_big(11) and none_or_big(1) is False and is_int_and_big("a") is False and is_int_and_big(11) is True
+    assert not_0_and_none_or_big(0) is False and not_0_and_none_or_big(None) is True is not_0_and_none_or_big(6)
+    assert len_or_big(None, 11) is False and len_or_big([1, 2], 1) == 2 and len_or_big([], 11) is True
+    # and and or return the operand that decides them, after testing the truth of each one once
+    truthy, falsy = UnusualBool(True), UnusualBool(False)
+    assert lt_or(truthy) is truthy and lt_or(falsy) |> .[0] is falsy and (truthy.num_tests, falsy.num_tests) == (1, 1)
+    assert lt_and(truthy) |> .[0] is truthy and lt_and(falsy) is falsy and (truthy.num_tests, falsy.num_tests) == (2, 2)
+    assert lt_or_and(falsy, falsy) is falsy and lt_or_and(falsy, truthy) |> .[0] is falsy
+    assert lt_and_or(truthy, truthy) is truthy and lt_and_or(truthy, falsy) |> .[0] is truthy
+    assert ternary_or(True, 1, 0) == 1 and ternary_or(False, 1, 0) == (1, "last") and ternary_or(False, (), "") == ((), "last")
     assert ternary_not_tail(2) == (2, 3) and callable(ternary_not_tail(None)) and ternary_not_tail(0) == () and ternary_not_tail(-1) == 1
     assert tail_call_pair(1) == (1, 1) and tail_call_empty() == ()
     assert tail_call_func_args_kwargs(2) == (2, 2, 2)
@@ -2076,6 +2110,7 @@ def tco_test() -> bool:
     assert is_even_ternary(5000) and is_odd_ternary(5001)
     assert where_is_even(5000) and where_is_odd(5001)
     assert where_tco_funcs(5000)() == 1
+    assert is_even_or(5000) is True is is_odd_and(5001) and is_even_or(5001) is False is is_odd_and(5000)
     mutual = mutual_tail_calls()
     assert mutual.down(5000) == (mutual, (), {}) and mutual.down(5000, 1, x=2) == (mutual, (1,), {"x": 2})
     assert mutual.cls_down(5000) == (mutual_tail_calls, 5000) == mutual_tail_calls.cls_down(5000)

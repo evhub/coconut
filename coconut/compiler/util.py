@@ -143,6 +143,7 @@ from coconut.constants import (
     incremental_use_hybrid,
     test_computation_graph_pickling,
     gen_expr_consuming_builtins,
+    none_coalesce_var,
 )
 from coconut.exceptions import (
     CoconutException,
@@ -2899,28 +2900,90 @@ def split_ternary_once(inputstr):
     return True
 
 
-def split_tail_ternary(inputstr):
-    """If the given (compiled) expression is a conditional expression, split it into its
-    [(condition, value if true), ...] pairs and its value if all the conditions are false
-    (so 'a if b else c if d else e' gives ([("b", "a"), ("d", "c")], "e")), otherwise return None."""
-    conds_and_vals = []
-    inputstr = inputstr.strip()
-    while True:
-        # (look for a conditional expression inside of parentheses around the whole expression,
-        #  but keep the parentheses on a value, since they might make it a tuple, as in '()')
-        unwrapped = strip_enclosing_parens(inputstr)
-        split = split_ternary_once(unwrapped)
-        if isinstance(split, tuple):
-            if_true, cond, inputstr = split
-            conds_and_vals.append((cond, if_true))
-        elif conds_and_vals and (split is True or unwrapped != inputstr):
-            return conds_and_vals, inputstr
-        else:
-            return None
+# what splits an expression into the expressions whose values it can have, or means that it can't be split like that
+tail_expr_token_regex = lazy_compile_regex(r"[()\[\]{}]|,|:=|\b(?:if|else|or|and|lambda|for|yield)\b", options=re.U)
+# what means that an expression can only be True or False, or that it might not be
+bool_expr_token_regex = lazy_compile_regex(r"[()\[\]{}]|,|:=|[<>=!]|\b(?:not|is|in|if|else|or|and|lambda|for|yield)\b", options=re.U)
+
+
+def find_at_top_level(regex, inputstr):
+    """Get the matches of the given regex, which has to match every bracket, that aren't in any brackets in inputstr
+    (or None if its brackets don't match)."""
+    depth = 0
+    matches = []
+    for match in regex.finditer(inputstr):
+        token = match.group()
+        if token in open_chars:
+            depth += 1
+        elif token in close_chars:
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            matches.append(match)
+    return None if depth else matches
+
+
+def split_tail_expr(inputstr):
+    """If the given (compiled) expression evaluates to the value of one of the expressions that it's made of, get
+    ("if", [value if true, condition, value if false]) for a conditional expression or ("or" or "and", its operands) for an
+    or or and, and otherwise get (None, None)."""
+    inputstr = strip_enclosing_parens(inputstr)
+    matches = find_at_top_level(tail_expr_token_regex, inputstr)
+    if not matches:
+        return None, None
+    tokens = [match.group() for match in matches]
+    if not all(token in ("if", "else", "or", "and") for token in tokens):
+        return None, None
+    if "if" in tokens or "else" in tokens:
+        if "if" not in tokens or "else" not in tokens or tokens.index("else") < tokens.index("if"):
+            return None, None
+        op = "if"
+        separators = [matches[tokens.index("if")], matches[tokens.index("else")]]
+    else:
+        # (or binds less tightly than and)
+        op = "or" if "or" in tokens else "and"
+        separators = [match for match, token in zip(matches, tokens) if token == op]
+    starts = [0] + [match.end() for match in separators]
+    ends = [match.start() for match in separators] + [len(inputstr)]
+    return op, [inputstr[start:end].strip() for start, end in zip(starts, ends)]
+
+
+# (the start of the lambda that None-aware operators on anything other than a name compile to where they can't use an assignment
+#  expression, as in (lambda _coconut_x: (y if _coconut_x is None else _coconut_x))(x()), which is always called right there)
+none_aware_lambda_start = "(lambda " + none_coalesce_var + ": "
+
+
+def split_none_aware_lambda(inputstr):
+    """If the given (compiled) expression is a call of the lambda of a None-aware operator, split it into (the body of the
+    lambda, the value that it's called with), and otherwise return None."""
+    inputstr = strip_enclosing_parens(inputstr)
+    if not inputstr.startswith(none_aware_lambda_start):
+        return None
+    _, body_end = split_at_top_level(inputstr, "", start=1, stop_at=close_chars)
+    _, value_end = split_at_top_level(inputstr, "", start=body_end + 2, stop_at=close_chars)
+    if inputstr[body_end:body_end + 2] != ")(" or value_end != len(inputstr) - 1:
+        return None
+    return inputstr[len(none_aware_lambda_start):body_end], inputstr[body_end + 2:value_end]
+
+
+def is_bool_expr(inputstr):
+    """Whether the given (compiled) expression, which split_tail_expr can't split, can only be True or False, whatever the
+    objects in it are: a not, or a comparison that only uses is, is not, in, and not in."""
+    inputstr = strip_enclosing_parens(inputstr)
+    matches = find_at_top_level(bool_expr_token_regex, inputstr)
+    if not matches:
+        return False
+    tokens = set(match.group() for match in matches)
+    if matches[0].group() == "not" and matches[0].start() == 0:
+        tokens.difference_update("<>=!")
+    return tokens <= set(("not", "is", "in"))
 
 
 # (the brackets and keywords that decide whether a line of compiled code stores its scope)
-stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:lambda|for)\b", options=re.U)
+#  (other than the lambdas of None-aware operators, which don't last any longer than the operators do)
+stored_lambda_regex_str = r"\blambda\b(?! " + none_coalesce_var + r":)"
+stores_scope_token_regex = lazy_compile_regex(r"[()\[\]{}]|\bfor\b|" + stored_lambda_regex_str, options=re.U)
 # what comes right before the parentheses of a call that uses up the generator expressions it's given before it returns
 #  (including a built-in in parentheses, which is what piping into it compiles to, the calls that set and dict comprehensions
 #  compile to on targets that need them, and any join method, since that could only be wrong for an object that isn't a string
@@ -3045,12 +3108,14 @@ def stores_scope(line, is_builtin):
 
 
 lambda_regex = lazy_compile_regex(r"\blambda\b")
+stored_lambda_regex = lazy_compile_regex(stored_lambda_regex_str)
 
 
 def in_lambda(line, index, body_only=False):
-    """Determine whether the given index in a line of compiled code is inside of a lambda, or, if body_only, inside of what
-    a lambda does when it's called (rather than in the defaults of its parameters, which are evaluated outside of it)."""
-    for lambda_match in lambda_regex.finditer(line, 0, index):
+    """Determine whether the given index in a line of compiled code is inside of a lambda (other than that of a None-aware
+    operator), or, if body_only, inside of what any lambda does when it's called (rather than in the defaults of its
+    parameters, which are evaluated outside of it)."""
+    for lambda_match in (lambda_regex if body_only else stored_lambda_regex).finditer(line, 0, index):
         depth = 0
         in_body = False
         for c in line[lambda_match.end():index]:
@@ -3464,6 +3529,12 @@ def has_assignment_expr(code):
 def has_none_aware_temp_var(code):
     """Determine if the given compiled code assigns a temporary variable for a None-aware operator."""
     return none_aware_temp_assign_regex.search(code) is not None
+
+
+def block_code(header, body):
+    """Get the code (with openindent and closeindent, as from handle_indentation) of a compound statement with the given
+    header (e.g. 'if x') and body."""
+    return header + ":\n" + openindent + body + ("" if body.endswith(closeindent) else "\n") + closeindent
 
 
 def handle_indentation(inputstr, add_newline=False, extra_indent=0):

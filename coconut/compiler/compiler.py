@@ -231,6 +231,7 @@ from coconut.compiler.grammar import (
     comp_pipe_handle,
     compose_expr_handle,
     NoneCoalesceResult,
+    PlaceholderPartialResult,
     ImplicitPartialResult,
     plain_name_regex,
 )
@@ -278,11 +279,15 @@ from coconut.compiler.util import (
     count_end,
     paren_change,
     is_lambda_expr,
-    split_tail_ternary,
+    split_display,
+    split_tail_expr,
+    split_none_aware_lambda,
+    stored_lambda_regex,
+    is_bool_expr,
+    block_code,
     stores_scope,
     expr_bound_names,
     word_regex,
-    lambda_regex,
     in_lambda,
     is_called_at,
     is_plain_positional_args,
@@ -4584,23 +4589,56 @@ else:
 
         return False
 
-    def tail_call_refs(self, base, tre_return_grammar, self_ref_regex):
-        """Get the indices, among the function's references to itself in the given line of its (compiled) body,
+    def tail_call_refs(self, expr, tre_return_grammar, self_ref_regex):
+        """Get the indices, among the function's references to itself in the given (compiled) expression that it returns,
         of the ones that are tail calls (whether or not tail recursion elimination was done on them)."""
-        if not self.return_regex.match(base):
-            return set()
-        ternary = split_tail_ternary(assert_remove_prefix(base, "return")) if "else" in base else None
-        if ternary is None:
-            return set([0]) if self.tre_transform(tre_return_grammar, base) is not None else set()
-        conds_and_vals, last_val = ternary
+        op, pieces = split_tail_expr(expr)
+        none_aware_lambda = split_none_aware_lambda(expr)
+        if none_aware_lambda is not None:
+            return self.tail_call_refs(none_aware_lambda[0], tre_return_grammar, self_ref_regex)
+        elif op is None:
+            return set([0]) if self.tre_transform(tre_return_grammar, "return " + expr) is not None else set()
         tail_calls = set()
         num_refs = 0
-        for cond, val in conds_and_vals + [(None, last_val)]:
-            if self.tre_transform(tre_return_grammar, "return " + val) is not None:
-                tail_calls.add(num_refs)
-            # (each value comes before its condition)
-            num_refs += len(self_ref_regex.findall(val)) + (0 if cond is None else len(self_ref_regex.findall(cond)))
+        for i, piece in enumerate(pieces):
+            if i == len(pieces) - 1 or op == "if" and i == 0:
+                tail_calls.update(num_refs + ref_ind for ref_ind in self.tail_call_refs(piece, tre_return_grammar, self_ref_regex))
+            num_refs += len(self_ref_regex.findall(piece))
         return tail_calls
+
+    def early_return_code(self, original, loc, expr, if_true):
+        """Get the code that returns the value of the given (compiled) operand of an or (if if_true) or an and (otherwise) if
+        that's what the or or and evaluates to, and whether the code needs a temporary variable for it."""
+        op, pieces = split_tail_expr(expr)
+        if op == "if":
+            if_true_expr, cond, if_false_expr = pieces
+            if_true_code, if_true_needs_temp_var = self.early_return_code(original, loc, if_true_expr, if_true)
+            if_false_code, if_false_needs_temp_var = self.early_return_code(original, loc, if_false_expr, if_true)
+            return block_code("if " + cond, if_true_code) + block_code("else", if_false_code), if_true_needs_temp_var or if_false_needs_temp_var
+        elif op is not None and (op == "or") is if_true:
+            # (as for 'a or b' in '(a or b) or c')
+            codes, need_temp_vars = zip(*[self.early_return_code(original, loc, piece, if_true) for piece in pieces])
+            return "".join(codes), any(need_temp_vars)
+        elif op is not None:
+            # (as for 'a and b' in 'a and b or c', which can only be true, and thus b, if a is true)
+            cond = (" " + op + " ").join(pieces[:-1])
+            code, needs_temp_var = self.early_return_code(original, loc, pieces[-1], if_true)
+            return block_code("if " + (cond if if_true else "not (" + cond + ")"), code), needs_temp_var
+        inner_expr = strip_enclosing_parens(expr)
+        # (other than a name with a global or nonlocal statement, which could be reassigned in between testing it and returning it)
+        if plain_name_regex.match(inner_expr) and self.is_independent_expr(original, inner_expr):
+            return block_code("if " + (inner_expr if if_true else "not " + inner_expr), "return " + inner_expr), False
+        elif is_bool_expr(inner_expr):
+            if if_true:
+                cond = inner_expr
+            elif inner_expr.startswith("not"):
+                cond = assert_remove_prefix(inner_expr, "not").strip()
+            else:
+                cond = "not (" + inner_expr + ")"
+            return block_code("if " + cond, "return " + str(if_true)), False
+        else:
+            temp_var = self.get_temp_var("tail_operand", loc)
+            return temp_var + " = " + expr + "\n" + block_code("if " + (temp_var if if_true else "not " + temp_var), "return " + temp_var), True
 
     def transform_returns(self, original, loc, raw_lines, tre_return_grammar=None, is_async=False, is_gen=False, self_ref_regex=None, name_targets=None):
         """Apply TCO, TRE, async, and generator return universalization to the given function.
@@ -4674,6 +4712,63 @@ else:
                     return tco_base, False
             return None, False
 
+        def tail_transform_expr(expr, num_refs, tre_ref_inds, is_inner=False):
+            """Apply TRE or TCO to the tail calls in returning the given expression.
+
+            num_refs is how many of the function's references to itself come before the expression in its line (if
+            self_ref_regex), tre_ref_inds is the set to add the indices of those that TRE is done on to, and is_inner is
+            whether the expression is part of an or, and, or None-aware operator that's being transformed.
+
+            Returns (the transformed code, or None if there are no tail calls to transform, whether it needs a temporary
+            variable for an operand of one of those, which type checkers shouldn't see)."""
+            def hide_temp_var(code):
+                """Have type checkers see the original expression, since they wouldn't narrow any types based on a temporary
+                variable, or use the function's return type to infer the type of one."""
+                return code if is_inner else block_code("if TYPE_CHECKING", "return " + expr) + block_code("else", code)
+
+            # what None-aware operators compile to when they can't use an assignment expression to only evaluate x once,
+            #  as in 'return (lambda _coconut_x: (f(n - 1) if _coconut_x is None else _coconut_x))(x())'
+            none_aware_lambda = split_none_aware_lambda(expr)
+            if none_aware_lambda is not None:
+                body, value = none_aware_lambda
+                body_code, _ = tail_transform_expr(body, num_refs, tre_ref_inds, is_inner=True)
+                if body_code is None:
+                    return None, False
+                return hide_temp_var(none_coalesce_var + " = (" + value + ")\n" + body_code), is_inner
+
+            op, pieces = split_tail_expr(expr)
+            if op is None:
+                new_base, did_tre = tail_transform("return " + expr)
+                if did_tre:
+                    tre_ref_inds.add(num_refs)
+                return new_base, False
+
+            # a conditional expression, or, or and with tail calls in it, as in 'return f(n - 1) if n else n' or
+            #  'return not n or f(n - 1)', becomes if statements with a return for each value that it can have, so that those
+            #  can be transformed (and since it's never a tail call itself, it's only transformed if it has any in it)
+            last_num_refs = num_refs
+            if self_ref_regex is not None:
+                last_num_refs += sum(len(self_ref_regex.findall(piece)) for piece in pieces[:-1])
+            last_code, needs_temp_var = tail_transform_expr(pieces[-1], last_num_refs, tre_ref_inds, is_inner or op != "if")
+            if op == "if":
+                if_true, cond, if_false = pieces
+                if_true_code, if_true_needs_temp_var = tail_transform_expr(if_true, num_refs, tre_ref_inds, is_inner)
+                if if_true_code is None and last_code is None:
+                    return None, False
+                code = block_code("if " + cond, if_true_code or "return " + if_true) + (last_code or "return " + if_false)
+                return code, needs_temp_var or if_true_needs_temp_var
+            if last_code is None:
+                return None, False
+            code = ""
+            for operand in pieces[:-1]:
+                operand_code, operand_needs_temp_var = self.early_return_code(original, loc, operand, if_true=op == "or")
+                code += operand_code
+                needs_temp_var = needs_temp_var or operand_needs_temp_var
+            code += last_code
+            if needs_temp_var:
+                code = hide_temp_var(code)
+            return code, needs_temp_var and is_inner
+
         # normalize_indent_markers is required for ..._until_level to work
         norm_lines = list(normalize_indent_markers(raw_lines))
 
@@ -4730,7 +4825,7 @@ else:
             # check if there is anything that stores a scope reference, and if so,
             #  disable TRE, since it can't handle that
             if attempt_tre and stores_scope(base, partial(self.is_known_builtin, name_targets)):
-                tre_stopped_by = ("lambda" if lambda_regex.search(base) else "generator expression", line_ln)
+                tre_stopped_by = ("lambda" if stored_lambda_regex.search(base) else "generator expression", line_ln)
                 attempt_tre = False
 
             # attempt tco/tre/async universalization
@@ -4783,42 +4878,10 @@ else:
 
                 # TRE and TCO
                 if attempt_tre or attempt_tco:
-                    # a conditional expression with tail calls in it, as in 'return f(n - 1) if n else n',
-                    #  becomes an if statement with a return for each value, so that those can be transformed
-                    #  (and since a conditional expression is never a tail call itself, the whole statement
-                    #  is only transformed if it isn't one)
-                    ternary = None
-                    if "else" in base and self.return_regex.match(base):
-                        ternary = split_tail_ternary(assert_remove_prefix(base, "return"))
-                    if ternary is None:
-                        new_base, did_tre = tail_transform(base)
-                        if did_tre:
-                            tre_ref_inds.add(0)
+                    if self.return_regex.match(base):
+                        new_base, _ = tail_transform_expr(assert_remove_prefix(base, "return").strip(), 0, tre_ref_inds)
                     else:
-                        conds_and_vals, last_val = ternary
-                        new_base = None
-                        did_tre = False
-                        new_parts = []
-                        num_refs = 0
-                        for cond, val in conds_and_vals + [(None, last_val)]:
-                            val_return = "return " + val
-                            val_base, val_tre = tail_transform(val_return)
-                            if val_tre:
-                                tre_ref_inds.add(num_refs)
-                            if self_ref_regex is not None:
-                                # (each value comes before its condition)
-                                num_refs += len(self_ref_regex.findall(val)) + (0 if cond is None else len(self_ref_regex.findall(cond)))
-                            if val_base is not None:
-                                new_base = True  # (the actual new base is set after the loop)
-                                did_tre = did_tre or val_tre
-                            else:
-                                val_base = val_return
-                            if cond is None:
-                                new_parts.append(val_base)
-                            else:
-                                new_parts.append("if " + cond + ":\n" + openindent + val_base + "\n" + closeindent)
-                        if new_base is not None:
-                            new_base = "".join(new_parts)
+                        new_base, _ = tail_transform(base)
 
                     if new_base is not None:
                         # (otherwise all but the last line of a transformed return that spans multiple lines would get the
@@ -4828,7 +4891,7 @@ else:
                             if return_lns:
                                 new_base = self.mark_lines_with_ln(new_base, int(return_lns[0]))
                         line = indent + new_base + comment + dedent
-                        if did_tre:
+                        if tre_ref_inds:
                             tre = True
                             # when tco is available, tre falls back on it if the function is changed
                             tco = tco or not self.no_tco
@@ -4845,8 +4908,8 @@ else:
                     next((kind for start, end, kind in reversed(hidden) if start <= ref_match.start() < end), None)
                     for ref_match in ref_matches
                 ]
-                if hidden_kinds.count(None) > len(tre_ref_inds):
-                    tail_calls = self.tail_call_refs(base, tre_return_grammar, self_ref_regex)
+                if hidden_kinds.count(None) > len(tre_ref_inds) and self.return_regex.match(base):
+                    tail_calls = self.tail_call_refs(assert_remove_prefix(base, "return").strip(), tre_return_grammar, self_ref_regex)
                 else:
                     tail_calls = ()
                 num_in_base = 0
@@ -6968,6 +7031,32 @@ if TYPE_CHECKING:
             endpoint=method_match.end() - 1 if method_match else None,
         )
 
+    def is_independent_expr(self, original, expr):
+        """Whether evaluating the given compiled expression does nothing, and gives the same thing whatever has been run before
+        it: whether it's a literal, a name that isn't assigned anywhere other than in its own scope, a lambda without
+        defaults, or a tuple, list, set, or dict display of those."""
+        expr = strip_enclosing_parens(expr)
+        if self.is_literal_methodcaller_args(expr):
+            return True
+        if plain_name_regex.match(expr):
+            return not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(expr) + r"\b", original)
+        if is_lambda_expr(expr):
+            return "=" not in expr.split(":", 1)[0]
+        in_brackets = expr[:1] in ("[", "{") and split_at_top_level(expr, "", start=1, stop_at=close_chars)[1] == len(expr) - 1
+        items = split_display(expr[1:-1] if in_brackets else expr)
+        return (in_brackets or len(items) > 1) and all(self.is_independent_expr(original, item) for item in items)
+
+    def can_swap_evaluation(self, original, expr, later_exprs):
+        """Whether it can't make a difference that the given compiled expression is evaluated before later_exprs (each of which
+        can also be unpacked, as in '*xs') rather than after them, assuming that operators and attributes that don't involve
+        a call only compute a value."""
+        return (
+            all(self.is_independent_expr(original, later_expr) for later_expr in later_exprs) and ":=" not in expr
+            or self.is_independent_expr(original, expr) and not any(":=" in later_expr for later_expr in later_exprs)
+            # (including the code in f-strings and passthroughs)
+            or not any(self.runs_code_regex.search(self.unhide_code(code)[0]) for code in [expr] + later_exprs)
+        )
+
     def pipe_expr_handle(self, original, loc, tokens):
         """Process pipes, checking their operands for ?? expressions."""
         self.check_none_coalesce_operands(original, tokens)
@@ -7088,6 +7177,9 @@ if TYPE_CHECKING:
                 if name == "expr":
                     func, = split_item
                     self.check_pipe_into_call(loc, func)
+                    # (a partial with a ?, as in x |> f$(?, y), which would evaluate y before x)
+                    if isinstance(func, PlaceholderPartialResult) and not stars and self.can_swap_evaluation(original, subexpr, func.values_after):
+                        return "({f})({args})".format(f=func.func, args=join_args((func.args_before, subexpr, func.args_after)))
                     # Pyright types the parameters of a lambda that's called directly as if its arguments
                     #  weren't unpacked, so pass star piped lambdas to the star pipe functions instead,
                     #  whose overloads give the lambda's parameters their types
@@ -7557,6 +7649,7 @@ if TYPE_CHECKING:
                             )
                     pos_args, star_args, base_kwd_args, dubstar_args = self.split_function_call(original, loc, trailer[1])
 
+                    func = out
                     has_question_mark = False
                     needs_complex_partial = False
 
@@ -7569,6 +7662,8 @@ if TYPE_CHECKING:
                             if last_pos_i != i - 1:
                                 needs_complex_partial = True
                             argdict_pairs.append(str(i) + ": " + arg)
+                    if has_question_mark and star_args:
+                        needs_complex_partial = True
 
                     pos_kwargs = []
                     kwd_args = []
@@ -7586,9 +7681,9 @@ if TYPE_CHECKING:
                     if needs_complex_partial:
                         extra_args_str = join_args(star_args, kwd_args, dubstar_args)
                         if argdict_pairs or pos_kwargs or extra_args_str:
-                            out = (
+                            partial_code = (
                                 "_coconut_complex_partial("
-                                + out
+                                + func
                                 + ", {" + ", ".join(argdict_pairs) + "}"
                                 + ", " + str(len(pos_args))
                                 + ", " + tuple_str_of(pos_kwargs, add_quotes=True)
@@ -7599,7 +7694,21 @@ if TYPE_CHECKING:
                             raise CoconutDeferredSyntaxError("a non-? partial application argument is required", loc)
                     else:
                         args = join_args([arg for arg in pos_args if arg != "?"], star_args, kwd_args, dubstar_args)
-                        out = self.get_partial_func(args, out) + "(" + out + ", " + args + ")"
+                        partial_code = self.get_partial_func(args, func) + "(" + func + ", " + args + ")"
+
+                    # (so that piping into it can be compiled to a call; anything after it in the item makes this a plain str)
+                    if pos_args.count("?") == 1 and not pos_kwargs:
+                        placeholder_ind = pos_args.index("?")
+                        pos_args_after = pos_args[placeholder_ind + 1:]
+                        out = PlaceholderPartialResult(
+                            partial_code,
+                            func,
+                            args_before=join_args(pos_args[:placeholder_ind]),
+                            args_after=join_args(pos_args_after, star_args, kwd_args, dubstar_args),
+                            values_after=pos_args_after + star_args + [arg.split("=", 1)[1] for arg in kwd_args] + dubstar_args,
+                        )
+                    else:
+                        out = partial_code
 
                 else:
                     raise CoconutInternalException("invalid special trailer", trailer[0])
@@ -7724,7 +7833,10 @@ while True:
         self.internal_assert("simple" in augassign, original, loc, "invalid augmented assignment rhs tokens", augassign)
         op, item = augassign
 
-        if op == "|>=":
+        if op in ("|>=", "|?>=") and isinstance(item, PlaceholderPartialResult):
+            pipe_tokens = [ParseResults([name], name="expr"), op, ParseResults([item], name="expr")]
+            return name + " = " + self.pipe_handle(original, loc, pipe_tokens, value_used=True)
+        elif op == "|>=":
             return name + " = (" + item + ")(" + name + ")"
         elif op == "|*>=":
             return name + " = (" + item + ")(*" + name + ")"

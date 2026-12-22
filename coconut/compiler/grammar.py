@@ -485,6 +485,20 @@ class ImplicitPartialResult(str):
         return self
 
 
+class PlaceholderPartialResult(str):
+    """The compiled code of a partial with one positional '?' (e.g. f$(?, x)), marked as such, along with the function, its
+    arguments before and after the '?' (as in a call), and the values of the ones after it, so that piping something into
+    one can be compiled to a call of the function."""
+
+    def __new__(cls, code, func, args_before, args_after, values_after):
+        self = super(PlaceholderPartialResult, cls).__new__(cls, code)
+        self.func = func
+        self.args_before = args_before
+        self.args_after = args_after
+        self.values_after = values_after
+        return self
+
+
 lambda_keyword_regex = lazy_regex(r"\blambda\b")
 
 
@@ -4119,6 +4133,10 @@ class Grammar(object):
         trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([^\W\d]\w*)$", options=re.S)
         simple_index_regex = lazy_compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
         await_yield_regex = lazy_compile_regex(r"(?<![\w.])(?:await|yield)\b")
+        # (a call, comprehension, await, yield, assignment expression, or unpacking)
+        runs_code_regex = lazy_compile_regex(
+            r"(?<!\w)(?!(?:and|or|not|in|is|if|else)\b)[^\W\d]\w*\s*\(|[)\]}]\s*\(|(?<![\w.])(?:for|await|yield)\b|:=|^\s*\*",
+        )
 
         original_function_call_tokens = (
             lparen.suppress() + rparen.suppress()
