@@ -77,7 +77,7 @@ from coconut._pyparsing import (
     _trim_arity,
     _ParseResultsWithOffset,
     line as _line,
-    lineno,
+    lineno as _lineno,
     all_parse_elements,
 )
 
@@ -3875,6 +3875,26 @@ def import_stmt_end(original, start):
         elif depth <= 0 and (c == ";" or c == "\n" and original[i - 1] != "\\"):
             return i
     return len(original)
+
+
+# the (strg, loc, line number of loc) of the last call to lineno
+last_lineno = (None, 0, 1)
+
+
+def lineno(loc, strg):
+    """Version of PyParsing's lineno that, if it's given the same strg as last time, only counts the lines between loc and
+    the last loc, since counting them from the start every time takes a long time in a long file."""
+    global last_lineno
+    last_strg, last_loc, ln = last_lineno
+    if strg is not last_strg or loc < 0:
+        ln = _lineno(loc, strg)
+    elif loc >= last_loc:
+        ln += strg.count("\n", last_loc, loc)
+    else:
+        ln -= strg.count("\n", loc, last_loc)
+    if loc >= 0:
+        last_lineno = (strg, loc, ln)
+    return ln
 
 
 def same_line(original, loc1, loc2):

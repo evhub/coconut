@@ -52,7 +52,6 @@ from coconut._pyparsing import (
     ParserElement,
     FollowedBy,
     col as getcol,
-    lineno,
     nums,
     _trim_arity,
     all_parse_elements,
@@ -255,6 +254,7 @@ from coconut.compiler.parse_errors import (
     elvis_message,
 )
 from coconut.compiler.util import (
+    lineno,
     defined_before_use,
     isolated_packrat_cache,
     get_pyparsing_cache,
@@ -1593,20 +1593,19 @@ class Compiler(Grammar, CompilerSettings):
         self.skips = skips
 
     def adjust(self, ln, skips=None):
-        """Converts a parsing line number into an original line number."""
+        """Converts a parsing line number into an original line number (skips has to be sorted without duplicates)."""
         if skips is None:
             skips = self.skips
-        adj_ln = ln
-        need_unskipped = 0
-        for i in skips:
-            if i <= ln:
-                need_unskipped += 1
-            elif adj_ln + need_unskipped < i:
-                break
+        # find how many skips come before the ln-th line that isn't skipped with a binary search, since skips[i] - i is
+        #  one more than how many lines before skips[i] aren't skipped
+        low, high = 0, len(skips)
+        while low < high:
+            mid = (low + high) // 2
+            if skips[mid] - mid <= ln:
+                low = mid + 1
             else:
-                need_unskipped -= i - adj_ln - 1
-                adj_ln = i
-        return adj_ln + need_unskipped
+                high = mid
+        return ln + low
 
     def reformat_post_deferred_code_proc(self, snip):
         """Do post-processing that comes after deferred_code_proc."""
