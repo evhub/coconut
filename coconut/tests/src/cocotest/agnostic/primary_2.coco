@@ -2187,6 +2187,11 @@ def primary_test_2_part_4() -> bool:
         yield got
     fs_it = fs_gen()
     assert next(fs_it) == 1 and fs_it.send(2) == "2"
+    # and format specs can be nested twice
+    fs_width = 5
+    assert f"{1:{fs_width!r:{1}}}|{'a':{'>':{1}}{3:{1}}}|{fs_width}" == "    1|  a|5"
+    assert f"{(def (a) -> a)('b'):{'>':{(def () -> 1)()}}{fs_width matches int()!r:.0}{fs_width}}{fs_width:{1}}" == "    b5"
+    assert f"""{'"':{"'":{">"}{1}}>{2}}""" == "'\""
 
     # PEP 798 unpacking in comprehensions
     unpack_xss = [[1, 2], [3], []]

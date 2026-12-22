@@ -2946,6 +2946,42 @@ def make_old_f_str_expr(expr, target_info):
     return "(" + expr + ")" if top_level_tokens else expr
 
 
+# the braces in the text of an f-string, and anything else that can have braces in it (names of characters, other than in raw strings)
+f_str_brace_regex = lazy_compile_regex(r"\\\\|\\N\{[^{}]*\}|[{}]")
+raw_f_str_brace_regex = lazy_compile_regex(r"[{}]")
+
+
+def f_str_close_braces(text, raw):
+    """Get the locations of the closing braces in the text after an expression in an f-string."""
+    for match in (raw_f_str_brace_regex if raw else f_str_brace_regex).finditer(text):
+        if match.group() == "}":
+            yield match.start()
+
+
+def next_f_str_field_depth(depth, text, raw):
+    """Get the depth of the replacement field that starts after the given text of an f-string, where depth is that of the one
+    before the text (or 0 if there isn't one). A field's depth is 1 if it isn't in the format spec of another one, 2 if it's in
+    the format spec of one that isn't, and so on."""
+    if depth:
+        for _ in f_str_close_braces(text, raw):
+            depth -= 1
+            if not depth:
+                break
+    return depth + 1
+
+
+def split_f_str_field(string_parts, depths, i, raw):
+    """Split the ith replacement field, where depths has the depth of each one, from what's after it in an f-string. Returns
+    (the index of the next field that isn't in it, the string_parts in it that come after its expression, the text after it)."""
+    end = i + 1
+    while end < len(depths) and depths[end] > depths[i]:
+        end += 1
+    # (the text that the field ends in can also have the ends of others that are in it)
+    close_braces = tuple(f_str_close_braces(string_parts[end], raw))
+    field_end = close_braces[depths[end - 1] - depths[i]]
+    return end, string_parts[i + 1:end] + [string_parts[end][:field_end]], string_parts[end][field_end + 1:]
+
+
 # what comes after an expression in an f-string: the end of its field, or the start of its format spec
 f_str_field_end_regex = lazy_compile_regex(r"(?:![rsa])?([}:])")
 

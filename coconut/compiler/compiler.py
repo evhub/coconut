@@ -290,6 +290,8 @@ from coconut.compiler.util import (
     f_str_lambda_regex,
     make_old_f_str_expr,
     is_old_f_str_text,
+    next_f_str_field_depth,
+    split_f_str_field,
     get_old_f_str_quotes,
     split_none_aware_lambda,
     stored_lambda_regex,
@@ -3859,12 +3861,15 @@ class Compiler(Grammar, CompilerSettings):
                     elif hold.get("saw_brace", False):
                         internal_assert(is_f, "saw_brace should only be for f string holds, not", hold)
                         hold["saw_brace"] = False
-                        if c == "{":
+                        field_depth = next_f_str_field_depth(hold["field_depth"], self.str_hold_contents(hold), hold["raw"])
+                        # (as in Python, there aren't any escaped braces in format specs)
+                        if c == "{" and field_depth == 1:
                             self.str_hold_contents(hold, append=c)
                         elif c == "}":
                             raise self.make_err(CoconutSyntaxError, "empty expression in format string", inputstring, i, reformat=False)
                         else:
                             hold["in_expr"] = True
+                            hold["field_depth"] = field_depth
                             hold["exprs"].append("")
                             rerun = True
 
@@ -3958,6 +3963,8 @@ class Compiler(Grammar, CompilerSettings):
                             "raw": "r" in is_f.group(0).lower(),
                             "str_parts": [""],
                             "exprs": [],
+                            # the depth of the last replacement field (see next_f_str_field_depth)
+                            "field_depth": 0,
                             "saw_brace": False,
                             "in_expr": False,
                             "paren_level": 0,
@@ -14024,6 +14031,17 @@ __annotations__["{name}"] = {annotation}
                     noqa_able=True,
                 )
 
+        # find which replacement fields are in the format specs of others
+        depths = []
+        depth = 0
+        for part in string_parts:
+            depth = next_f_str_field_depth(depth, part, raw)
+            depths.append(depth)
+        if depths.pop() != 1:
+            raise CoconutDeferredSyntaxError("imbalanced braces in format string (escape braces by doubling to '{{' and '}}')", loc)
+        if max(depths or [0]) > 3:
+            raise CoconutDeferredSyntaxError("format specifications can only be nested two deep, as in f'{x:{y:{z}}}'", loc)
+
         # handle Python 3.8 f string = specifier
         for i, expr in enumerate(exprs):
             # the = specifier shows the expression without comments (but with line breaks)
@@ -14064,7 +14082,7 @@ __annotations__["{name}"] = {annotation}
                 # build the Template with the tstr backport from the values of the compiled expressions, rather than
                 #  with tstr.t, which evaluates them in its caller's frame (which tail call optimization changes, and
                 #  which doesn't have the variables of enclosing functions that only the t-string uses)
-                return self.backport_t_string(original, loc, string_parts, exprs, parsed_exprs, strchar, raw)
+                return self.backport_t_string(string_parts, exprs, parsed_exprs, depths, strchar, raw)
 
         else:
             # reconstitute string
@@ -14073,102 +14091,95 @@ __annotations__["{name}"] = {annotation}
                 if wrapped is not None:
                     return "f" + ("r" if raw else "") + wrapped
 
-            # generate format call
-            names = [format_var + "_" + str(i) for i in range(len(parsed_exprs))]
-            wrapped = self.wrap_str(interleaved_join(string_parts, names), strchar)
-            self.string_origins[wrapped[1:-1]] = string
-            return ("r" if raw else "") + wrapped + ".format(" + ", ".join(
-                name + "=(" + (expr if uses_code_before else self.wrap_passthrough_expr(expr)) + ")"
-                for name, expr in zip(names, parsed_exprs)
-            ) + ")"
+            return self.format_call(
+                string_parts,
+                [expr if uses_code_before else self.wrap_passthrough_expr(expr) for expr in parsed_exprs],
+                depths,
+                strchar,
+                raw,
+                origin=string,
+            )
 
-    def backport_t_string(self, original, loc, string_parts, exprs, compiled_exprs, strchar, raw):
+    def wrap_f_str_text(self, text, strchar, raw, origin=None):
+        """Wrap a string of the given text from the f-string that origin is the reference to."""
+        # (a raw string can't end with an odd number of backslashes, but the text before a replacement field can)
+        if raw and count_end(text, "\\") % 2 == 1:
+            raw = False
+            text = self.unraw_text(text, strchar)
+        wrapped = self.wrap_str(text, strchar)
+        if origin is not None:
+            self.string_origins[wrapped[1:-1]] = origin
+        return ("r" if raw else "") + wrapped
+
+    def format_call(self, string_parts, args, depths, strchar, raw, origin=None):
+        """Compile an f-string to a call of str.format, where args are its compiled expressions and depths are how deep each of
+        them is (see next_f_str_field_depth)."""
+        string_parts, args, depths = list(string_parts), list(args), list(depths)
+        # (str.format doesn't support anything three deep, so what that's in has to be formatted first, by a call of its own)
+        for i in reversed(range(len(args))):
+            if depths[i] == 2 and depths[i + 1:i + 2] == [3]:
+                end, field_parts, rest = split_f_str_field(string_parts, depths, i, raw)
+                args[i:end] = [self.format_call(
+                    ["{"] + field_parts[:-1] + [field_parts[-1] + "}"],
+                    args[i:end],
+                    [depth - 1 for depth in depths[i:end]],
+                    strchar,
+                    raw,
+                    origin,
+                )]
+                string_parts[i + 1:end + 1] = ["}" + rest]
+                depths[i:end] = [2]
+        names = [format_var + "_" + str(i) for i in range(len(args))]
+        return self.wrap_f_str_text(interleaved_join(string_parts, names), strchar, raw, origin) + ".format(" + ", ".join(
+            name + "=(" + arg + ")" for name, arg in zip(names, args)
+        ) + ")"
+
+    def backport_t_string(self, string_parts, exprs, compiled_exprs, depths, strchar, raw):
         """Compile a t-string to a call of the tstr backport's Template.
 
         string_parts and exprs alternate as in the source, where string_parts end with the { that starts a replacement
-        field (including those nested in format specs) and start with the rest of the field after its expression."""
-        def wrap_lit(text):
-            # (a raw string can't end with an odd number of backslashes, but the text before a replacement field can)
-            if raw and count_end(text, "\\") % 2 == 1:
-                return self.wrap_str(self.unraw_text(text, strchar), strchar)
-            return ("r" if raw else "") + self.wrap_str(text, strchar)
-
+        field (including those nested in format specs) and start with the rest of the field after its expression, and depths
+        are how deep each field is (see next_f_str_field_depth)."""
         args = []
-        part_i = 0
-        part = string_parts[0]
-        pos = 0
-        lit = ""
+        text = string_parts[0]
+        i = 0
         while True:
             # literal text, where {{ and }} are escaped braces
-            while pos < len(part):
-                if part.startswith("{{", pos) or part.startswith("}}", pos):
-                    lit += part[pos]
-                    pos += 2
-                elif part[pos] == "{":
-                    internal_assert(pos == len(part) - 1, "invalid t-string replacement field start", part)
-                    break
-                else:
-                    lit += part[pos]
-                    pos += 1
-            else:
-                internal_assert(part_i == len(string_parts) - 1, "invalid t-string literal text", string_parts)
+            if i < len(exprs):
+                text = assert_remove_suffix(text, "{")
+            args.append(self.wrap_f_str_text(text.replace("{{", "{").replace("}}", "}"), strchar, raw))
+            if i >= len(exprs):
                 break
-            args.append(wrap_lit(lit))
-            lit = ""
 
-            # a replacement field: its expression, then !conversion and :format_spec until its closing }
-            expr_i = part_i
-            part_i += 1
-            part = string_parts[part_i]
-            pos = 0
+            # a replacement field: its expression, then !conversion and :format_spec
+            end, field_parts, text = split_f_str_field(string_parts, depths, i, raw)
+            after_expr = field_parts[0]
             conversion = "None"
-            if part.startswith("!", pos):
-                conversion = '"' + part[pos + 1] + '"'
-                pos += 2
-            spec_text = ""
-            spec_names = []
-            spec_exprs = []
-            if part.startswith(":", pos):
-                pos += 1
-                while True:
-                    close_i = part.find("}", pos)
-                    open_i = part.find("{", pos)
-                    if open_i == -1 or close_i != -1 and close_i < open_i:
-                        internal_assert(close_i != -1, "unclosed t-string replacement field", string_parts)
-                        spec_text += part[pos:close_i]
-                        pos = close_i
-                        break
-                    # a replacement field nested in the format spec, which goes to format
-                    internal_assert(open_i == len(part) - 1, "invalid t-string nested replacement field start", part)
-                    spec_text += part[pos:open_i]
-                    name = format_var + "_" + str(len(spec_names))
-                    spec_names.append(name)
-                    spec_exprs.append(compiled_exprs[part_i])
-                    part_i += 1
-                    part = string_parts[part_i]
-                    nested_close_i = part.find("}")
-                    internal_assert(nested_close_i != -1, "unclosed t-string nested replacement field", part)
-                    spec_text += "{" + name + part[:nested_close_i] + "}"
-                    pos = nested_close_i + 1
-            internal_assert(part.startswith("}", pos), "invalid t-string replacement field end", part[pos:])
-            pos += 1
-
-            if spec_names:
-                format_spec = wrap_lit(spec_text) + ".format(" + ", ".join(
-                    name + "=(" + expr + ")" for name, expr in zip(spec_names, spec_exprs)
-                ) + ")"
+            if after_expr.startswith("!"):
+                conversion = '"' + after_expr[1] + '"'
+                after_expr = after_expr[2:]
+            internal_assert(not after_expr or after_expr.startswith(":"), "invalid t-string replacement field end", after_expr)
+            field_parts[0] = after_expr[1:]
+            if end > i + 1:
+                format_spec = self.format_call(
+                    field_parts,
+                    compiled_exprs[i + 1:end],
+                    [depth - 1 for depth in depths[i + 1:end]],
+                    strchar,
+                    raw,
+                )
             else:
-                format_spec = wrap_lit(spec_text)
+                format_spec = self.wrap_f_str_text(field_parts[0], strchar, raw)
             args.append(
                 "_coconut.tstr.Interpolation(("
-                + compiled_exprs[expr_i]
+                + compiled_exprs[i]
                 # (as in Python, the expression's text doesn't include trailing whitespace)
-                + "), " + self.wrap_str_of(exprs[expr_i].rstrip())
+                + "), " + self.wrap_str_of(exprs[i].rstrip())
                 + ", " + conversion
                 + ", " + format_spec
                 + ")"
             )
-        args.append(wrap_lit(lit))
+            i = end
         return "_coconut.tstr.Template(" + ", ".join(args) + ")"
 
     def t_string_handle(self, original, loc, tokens):
