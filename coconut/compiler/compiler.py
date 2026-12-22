@@ -11621,7 +11621,7 @@ def {builder_name}({builder_params}):
             self.add_code_before_replacements[builder_name] = (
                 builder_ref + "("
                 + (
-                    "_coconut.locals(), None if TYPE_CHECKING else (lambda: ("
+                    "_coconut.locals(), TYPE_CHECKING or (lambda: ("
                     + "".join("lambda: " + setname + ", " for setname in names)
                     + "))" if names else ""
                 )

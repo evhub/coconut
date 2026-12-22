@@ -2536,12 +2536,13 @@ except _coconut.Exception as _coconut_view_func_exc:
                     self.match_depth -= 1
         raise CoconutInternalException("invalid pattern-matching tokens", tokens)
 
-    def python_literal_pattern(self, const):
-        """Get the Python literal or value pattern for the given match constant, or None if there isn't one."""
+    def python_literal_pattern(self, const, bound_names):
+        """Get the Python literal or value pattern for the given match constant, or None if there isn't one. bound_names are the
+        names that the match has already bound, which the constant uses, but which Python's value patterns wouldn't."""
         if const in ("None", "True", "False") or python_number_pattern_regex.match(const):
             return const
         if "." in const and python_dotted_name_regex.match(const):
-            return const
+            return None if const.split(".", 1)[0] in bound_names else const
         str_match = python_str_pattern_regex.match(const)
         if str_match:
             reftype, _ = self.comp.get_ref(None, str_match.group(2))
@@ -2549,15 +2550,19 @@ except _coconut.Exception as _coconut_view_func_exc:
                 return const
         return None
 
-    def python_class_pattern(self, cls_name, class_vars):
+    def python_class_pattern(self, cls_name, class_vars, bound_names):
         """Get the start of a Python class pattern for the given class, or None if there isn't one.
 
         Since a name used as a class in a Coconut pattern might not be a class (it can be anything
         isinstance accepts, e.g. a tuple of classes) or might be a data type with a starred field
         (whose positional patterns match differently), classes that aren't built-in or data types
         defined in this file are matched through variables assigned to _coconut.match_class(cls, cls),
-        which type checkers see as Any in those cases. class_vars maps those classes to their variables."""
+        which type checkers see as Any in those cases. class_vars maps those classes to their variables, which
+        are assigned before the match, so there isn't a pattern for a class that uses any of bound_names, the
+        names that the match has already bound."""
         if not python_dotted_name_regex.match(cls_name) or cls_name in ("None", "True", "False"):
+            return None
+        if cls_name.split(".", 1)[0] in bound_names:
             return None
         if cls_name in self_match_types or cls_name in self.comp.data_type_names:
             return cls_name + "("
@@ -2588,7 +2593,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             pattern, irrefutable = self.python_pattern(match, bound, class_vars, suppress)
             # (x is cls can become cls() as x, but there's no way to check against more than one class)
             if irrefutable and (pattern == wildcard or python_name_regex.match(pattern)):
-                cls_pattern_start = self.python_class_pattern(isinstance_checks[0], class_vars)
+                cls_pattern_start = self.python_class_pattern(isinstance_checks[0], class_vars, bound + list(suppress))
                 if cls_pattern_start is not None:
                     if pattern == wildcard:
                         return cls_pattern_start + ")", False
@@ -2615,7 +2620,9 @@ except _coconut.Exception as _coconut_view_func_exc:
                 parts = [match]
                 for infix_tok in infix_toks:
                     if len(infix_tok) == 2 and infix_tok[0] in ("isinstance", "_coconut.isinstance"):
-                        cls_pattern_start = self.python_class_pattern(infix_tok[1], class_vars)
+                        # (an infix check can use the names from its own pattern)
+                        bound_names = bound + list(suppress) + get_all_match_names(match)
+                        cls_pattern_start = self.python_class_pattern(infix_tok[1], class_vars, bound_names)
                         if cls_pattern_start is not None:
                             parts.append(cls_pattern_start + ")")
             else:
@@ -2672,7 +2679,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             const, = tokens
             if "is" in tokens and const not in ("None", "True", "False"):
                 return wildcard, True
-            literal = self.python_literal_pattern(const)
+            literal = self.python_literal_pattern(const, () if "dotted_const" in tokens else bound + list(suppress))
             if literal is None:
                 return wildcard, True
             return literal, False
@@ -2719,8 +2726,9 @@ except _coconut.Exception as _coconut_view_func_exc:
             else:
                 matches, rest = tokens
             items = []
-            for k, v in matches:
-                key = self.python_literal_pattern(k)
+            for pair in matches:
+                k, v = pair
+                key = self.python_literal_pattern(k, () if "dotted_const" in pair else bound + list(suppress))
                 if key is not None:
                     items.append(key + ": " + self.python_pattern(v, bound, class_vars, suppress)[0])
             if rest is not None and rest not in (wildcard, "{}") and rest not in bound and rest not in suppress:
@@ -2730,7 +2738,7 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         if "class" in tokens or "data" in tokens or "data_or_class" in tokens:
             cls_name, matches = tokens
-            cls_pattern_start = self.python_class_pattern(cls_name, class_vars)
+            cls_pattern_start = self.python_class_pattern(cls_name, class_vars, bound + list(suppress))
             if cls_pattern_start is None:
                 return wildcard, True
             pos_matches, name_matches, _, _ = self.split_data_or_class_matches(matches)
