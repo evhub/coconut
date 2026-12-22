@@ -8,7 +8,7 @@
 """
 Authors: Claude
 License: Apache 2.0
-Description: Type-checker-only exhaustiveness checks for pattern-matching.
+Description: Type-checker-only exhaustiveness checks and narrowing for pattern-matching.
 
 Coconut can't know the types of the things being matched, but type checkers can, so for
 each match, we generate (behind "if TYPE_CHECKING:", so it never runs) a decision tree of
@@ -16,6 +16,11 @@ isinstance and literal checks over the subject and its fields that mirrors the c
 path that ends in "pass" is definitely handled by some case, and at every point where
 something might be left over, we pass the unhandled remainder to a checking function that
 type checkers will reject if anything is in fact left over.
+
+We also work out what each case knows about what's being matched (that it's an instance of the
+class in its pattern, and that it isn't of those that the earlier cases handled), which type
+checkers get told about in assertions that never run either, since what the compiled code
+actually checks is a copy of what's being matched, so that's all that they'd narrow.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -33,9 +38,11 @@ from coconut.constants import (
     openindent,
     closeindent,
     strwrapper,
+    unwrapper,
     self_match_types,
     wildcard,
 )
+from coconut.util import lazy_regex
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -127,6 +134,11 @@ def tuple_elem_patterns(tokens):
     return None
 
 
+def is_literal(const):
+    """Whether the given constant is a number or a string (which has already been replaced by a marker at this point)."""
+    return const.startswith(strwrapper) or const.lstrip("-").replace(".", "", 1).isdigit()
+
+
 def pattern_coverage(tokens, data_type_names):
     """Get the coverage of the given pattern tokens: what values the pattern definitely matches."""
     if "var" in tokens:
@@ -158,7 +170,7 @@ def pattern_coverage(tokens, data_type_names):
     if "const" in tokens:
         const, = tokens
         # (strings have already been replaced by markers at this point)
-        if const.startswith(strwrapper) or const.lstrip("-").replace(".", "", 1).isdigit():
+        if is_literal(const):
             return ("literal", " == ", const)
         if "." in const and all(part.replace("_", "a").isalnum() and not part[:1].isdigit() for part in const.split(".")):
             # dotted names (e.g. enum members) are compared by identity, which type checkers narrow on
@@ -473,21 +485,182 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, ge
         return None
 
 
-def exhaustiveness_check(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker="", unmatched_check_var=None, setup=None):
-    """Same as exhaustiveness_tree, but wrapped in "if TYPE_CHECKING:" so that it never runs.
+# -----------------------------------------------------------------------------------------------------------------------
+# NARROWING:
+# -----------------------------------------------------------------------------------------------------------------------
 
-    If unmatched_check_var is given, the check goes after the cases, where unmatched_check_var
-    is False when no case matched. If setup is given, it's a line of code that goes before the
-    tree, in the same block."""
-    tree = exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_names, get_temp_var, ln_marker, unmatched=unmatched_check_var is not None)
-    if tree is None:
+# what type checkers can narrow: names, attributes, and constant indexes (where strings have been replaced by markers)
+narrowable_regex = lazy_regex(r"[^\W\d]\w*(?:\.[^\W\d]\w*|\[(?:-?\d+|" + strwrapper + r"\d+" + unwrapper + r")\])*\Z", re.U)
+walrus_regex = lazy_regex(r"\(*([^\W\d]\w*)[ \t]*:=", re.U)
+dotted_name_regex = lazy_regex(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*\Z", re.U)
+
+# the kinds of patterns that never match None, in addition to those that python literals and classes make
+not_none_pattern_kinds = (
+    "sequence",
+    "implicit_tuple",
+    "star",
+    "lazy",
+    "lazy_star",
+    "iter",
+    "string_sequence",
+    "dict",
+    "set",
+    "anon_named_tuple",
+)
+
+# (what a pattern can check about what it matches, as far as narrowing goes, is a (kind, value) pair: ("class", <class>) for
+#  being an instance of a class, ("is", <value>) and ("==", <value>) for being a value, and ("not None", None))
+
+
+class MatchNarrowing(object):
+    """What to tell type checkers about what a match with the given number of cases matches (see Compiler.get_match_narrowing):
+    the conditions for it to be something that each case might match (matched), something that the cases before each case don't
+    all handle (before), and something that none of the cases handle (unmatched), each None if there's nothing to say; whether
+    each case's guard should only be shown to type checkers in its body, where they know what it matched (hides_guards); and
+    whether what comes after each case has to be in an else of the case's body rather than after it (exclusive)."""
+    __slots__ = ("matched", "before", "unmatched", "hides_guards", "exclusive")
+
+    def __init__(self, num_cases):
+        self.matched = [None] * num_cases
+        self.before = [None] * num_cases
+        self.unmatched = None
+        self.hides_guards = [False] * num_cases
+        self.exclusive = [False] * num_cases
+
+
+def narrowable_subject(item):
+    """Get what type checkers can narrow when the given compiled expression is matched, or None if there's nothing they can."""
+    walrus_match = walrus_regex.match(item)
+    if walrus_match is not None:
+        return walrus_match.group(1)
+    if narrowable_regex.match(item) is None or item in ("None", "True", "False"):
         return None
-    if setup is not None:
-        tree = setup + ln_marker + "\n" + tree
-    out = "if TYPE_CHECKING:" + ln_marker + "\n" + openindent + tree + closeindent
-    if unmatched_check_var is not None:
-        out = "if " + unmatched_check_var + " is False:" + ln_marker + "\n" + openindent + out + closeindent
-    return out
+    return item
+
+
+def implied_checks(tokens):
+    """Get the checks such that everything that the given pattern matches passes at least one of them, or None if there
+    aren't any that we know of."""
+    if "paren" in tokens or "as" in tokens:
+        return implied_checks(tokens[0])
+    if "or" in tokens:
+        checks = []
+        for match in tokens:
+            alt_checks = implied_checks(match)
+            if alt_checks is None:
+                return None
+            checks += [check for check in alt_checks if check not in checks]
+        return checks
+    if "and" in tokens:
+        # (just what one of the patterns implies, preferably something more than that it's not None)
+        best = None
+        for match in tokens:
+            checks = implied_checks(match)
+            if checks is not None and (best is None or any(kind in ("not None", "==") for kind, _ in best)):
+                best = checks
+        return best
+    if "isinstance_is" in tokens or "infix" in tokens:
+        if "infix" in tokens:
+            cls_names = [infix_tok[1] for infix_tok in tokens[1:] if len(infix_tok) == 2 and infix_tok[0] in ("isinstance", "_coconut.isinstance")]
+        else:
+            cls_names = tokens[1:]
+        for cls_name in cls_names:
+            if dotted_name_regex.match(cls_name):
+                return [("class", cls_name)]
+        return implied_checks(tokens[0])
+    if "data" in tokens or "class" in tokens or "data_or_class" in tokens:
+        return [("class", tokens[0])]
+    if "is" in tokens:
+        value, = tokens
+        return [("is", value)] if dotted_name_regex.match(value) else None
+    if "const" in tokens:
+        const, = tokens
+        if is_literal(const) or "." in const and dotted_name_regex.match(const):
+            return [("==", const)]
+        return None
+    if any(kind in tokens for kind in not_none_pattern_kinds):
+        return [("not None", None)]
+    return None
+
+
+def handled_checks(tokens, data_type_names, data_type_fields):
+    """Get the checks such that the given pattern matches everything that passes any of them."""
+    # (a pattern that binds the same name twice only matches when the values it binds are equal, like one with a guard)
+    if pattern_names(tokens) is None:
+        return []
+    if "paren" in tokens or "as" in tokens:
+        return handled_checks(tokens[0], data_type_names, data_type_fields)
+    if "or" in tokens:
+        checks = []
+        for match in tokens:
+            checks += [check for check in handled_checks(match, data_type_names, data_type_fields) if check not in checks]
+        return checks
+    if "is" in tokens:
+        return implied_checks(tokens) or []
+    try:
+        cov = pattern_coverage(tokens, data_type_names)
+        if "and" in tokens:
+            matches = [match for match in tokens if not is_any(pattern_coverage(match, data_type_names))]
+            return handled_checks(matches[0], data_type_names, data_type_fields) if matches else []
+    except Unanalyzable:
+        return []
+    if cov[0] == "literal":
+        return [("==", cov[2])]
+    if cov[0] != "class" or cov[2] or cov[3]:
+        return []
+    cls_name = cov[1]
+    if ("data" in tokens or "data_or_class" in tokens) and cls_name in data_type_fields:
+        # (a data pattern only matches if the fields that it leaves out have their defaults)
+        pos_matches, name_matches = split_class_args(tokens[1])
+        if (
+            any(field not in name_matches for field in data_type_fields[cls_name][len(pos_matches):])
+            and not any(len(match_arg) == 2 for match_arg in tokens[1])
+        ):
+            return []
+    return [("class", cls_name)]
+
+
+def usable_checks(checks, bound_names):
+    """Get the given checks without those that use any of bound_names, which the patterns of the match bind."""
+    return [(kind, value) for kind, value in checks if value is None or value.split(".", 1)[0] not in bound_names]
+
+
+def class_cond(expr, checks):
+    """The condition for expr to be an instance of any of the classes in the given checks, or None if there aren't any."""
+    cls_names = [value for kind, value in checks if kind == "class"]
+    if not cls_names:
+        return None
+    return "_coconut.isinstance(" + expr + ", " + (cls_names[0] if len(cls_names) == 1 else "(" + ", ".join(cls_names) + ")") + ")"
+
+
+def implied_cond(expr, checks, data_type_names):
+    """Get the condition for expr to pass any of the given checks, or, if some of them are for literals (or are for something
+    that type checkers can't see), just the condition for it to not be None, if passing them implies that, since type checkers
+    think that an Any that's equal to a literal can't be anything else (unlike one that a literal pattern matched).
+    Returns None if there's nothing to say."""
+    if any(kind == "not None" or kind == "==" and is_literal(value) for kind, value in checks):
+        for kind, value in checks:
+            # (what isn't a literal could be None, and some classes, such as object, have None as an instance)
+            if value is not None and not (
+                value in ("True", "False") or is_literal(value)
+                or kind == "class" and (value in self_match_types or value in data_type_names)
+            ):
+                return None
+        return expr + " is not None"
+    cls_cond = class_cond(expr, checks)
+    return " or ".join(([] if cls_cond is None else [cls_cond]) + [expr + " " + kind + " " + value for kind, value in checks if kind != "class"])
+
+
+def excluded_cond(expr, checks):
+    """Get the condition for expr to not pass any of the given checks."""
+    cls_cond = class_cond(expr, checks)
+    values = [value for kind, value in checks if kind == "=="]
+    return " and ".join(
+        ([] if cls_cond is None else ["not " + cls_cond])
+        + [expr + " is not " + value for kind, value in checks if kind == "is"]
+        # (rather than comparing it to each one, which some type checkers don't allow for one that it's known not to be)
+        + ([expr + " not in (" + ", ".join(values) + ("," if len(values) == 1 else "") + ")"] if values else [])
+    )
 
 
 # -----------------------------------------------------------------------------------------------------------------------

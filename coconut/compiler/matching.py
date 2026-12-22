@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import re
 from contextlib import contextmanager
+from functools import partial
 from collections import OrderedDict
 
 from coconut._pyparsing import (
@@ -213,6 +214,12 @@ def get_all_match_names(match):
         if not isinstance(toks, str):
             names.extend(get_all_match_names(toks))
     return [name for name in names if name != wildcard]
+
+
+def type_checking_asserts(conds, kwd="if"):
+    """Get code that only type checkers see that asserts each of the given conditions (other than those that are None)."""
+    asserts = "".join("assert " + cond + "\n" for cond in conds if cond is not None)
+    return kwd + " TYPE_CHECKING:\n" + openindent + asserts + closeindent if asserts else ""
 
 
 def get_search_matches(seq_groups):
@@ -675,6 +682,8 @@ class Matcher(object):
         "names_being_bound",
         "names_are_new",
         "can_be_retried",
+        "subject_check",
+        "hides_guards",
     )
     matchers = {
         "dict": lambda self: self.match_dict,
@@ -795,6 +804,10 @@ class Matcher(object):
         # (whether the names that this matcher binds are the variables of a pattern-matching function, which can't have been
         #  assigned before it, so that they don't have to be restored if it fails)
         self.names_are_new = False
+        # (what's known about what's being matched wherever it matched, if there's something to tell type checkers about it, and
+        #  whether the guards need it, such that type checkers should only see them after it; see Compiler.get_match_narrowing)
+        self.subject_check = None
+        self.hides_guards = False
         # (whether something else gets tried if this matcher fails, which is for one of the alternatives of an or pattern or for
         #  one of the places that a search tries, so that it has to restore the names that it assigned itself)
         self.can_be_retried = False
@@ -3400,8 +3413,11 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
             out.append(self.type_checking_shadow())
 
         # handle guards
+        guards = paren_join(self.guards, "and")
+        if self.hides_guards:
+            guards = "_coconut.bool() if TYPE_CHECKING else " + ("(" + guards + ")" if len(self.guards) == 1 else guards)
         if self.guards and body is not None:
-            out.append("if " + paren_join(self.guards, "and") + ":\n" + openindent)
+            out.append("if " + guards + ":\n" + openindent)
         elif self.guards:
             out.append(
                 handle_indentation(
@@ -3412,7 +3428,7 @@ if {check_var} and not ({guards}):
                     add_newline=True,
                 ).format(
                     check_var=self.check_var,
-                    guards=paren_join(self.guards, "and"),
+                    guards=guards,
                 )
             )
 
@@ -3468,7 +3484,8 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
             if declarations is None:
                 declarations = ""
                 if self.include_type_checking_shadow and self.comp.use_mypy_types:
-                    declared = set(assigned_name_regex.match(line).group(1) for line in type_checking_lines)
+                    assigned_name_matches = [assigned_name_regex.match(line) for line in type_checking_lines]
+                    declared = set(assigned_name_match.group(1) for assigned_name_match in assigned_name_matches if assigned_name_match is not None)
                     declarations = type_checking_declarations([self], unavailable=self.names_assigned_by_checks() - declared)
             names_lines = [name + " = _coconut_sentinel" for name in self.all_names()]
             if type_checking_lines or declarations or names_lines:
@@ -3505,19 +3522,20 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
         old_rule_conds.append(child_flag)
         return child_flag
 
-    def guards_for_type_checkers(self):
-        """Get code that shows type checkers what the guards tell them about the types of things (e.g. that x is an
-        int after 'if isinstance(x, int)'), to go at the start of the code that runs when the match succeeds (since,
-        at runtime, the guards are only checked once, in the code that sets check_var, which they can't see through)."""
-        if not self.guards:
-            return ""
-        return self.comp.mark_lines_with_ln(
-            "if TYPE_CHECKING:\n" + openindent + "assert " + paren_join(self.guards, "and") + "\n" + closeindent,
-            lineno(self.loc, self.original),
-        )
+    def matched_asserts(self, kwd="if"):
+        """Get code that shows type checkers what's known once this has matched: what's being matched (see subject_check), and
+        what the guards tell them about the types of things (e.g. that x is an int after 'if isinstance(x, int)'), to go at
+        the start of the code that runs when the match succeeds (since, at runtime, those are only checked once, in the code
+        that sets check_var, which they can't see through)."""
+        return type_checking_asserts([self.subject_check] + ([paren_join(self.guards, "and")] if self.guards else []), kwd)
 
-    def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False, set_check_var_only=False):
-        """Construct code for performing the match then executing stmts (or just for setting check_var, if set_check_var_only)."""
+    def guards_for_type_checkers(self):
+        """Get matched_asserts with the line number of the pattern."""
+        return self.comp.mark_lines_with_ln(self.matched_asserts(), lineno(self.loc, self.original))
+
+    def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False, set_check_var_only=False, else_suite=None, unmatched_check=None):
+        """Construct code for performing the match then executing stmts, and else_suite, if given, otherwise (or just for setting
+        check_var, if set_check_var_only). If given, unmatched_check is what type checkers should be told is true if it fails."""
         out = []
         if set_check_var:
             out.append(
@@ -3529,9 +3547,17 @@ if {check_var} and not TYPE_CHECKING and ({old_rule_conds}):
             return "".join(out)
         out.append(self.out())
         if stmts is not None:
-            out.append(
-                "if " + ("not " if invert else "") + self.check_var + ":" + "\n" + openindent
-                + ("" if invert else self.guards_for_type_checkers())
-                + "".join(stmts) + closeindent
-            )
+            stmts = "".join(stmts)
+            get_asserts = [self.matched_asserts, partial(type_checking_asserts, [unmatched_check])]
+            if invert:
+                get_asserts.reverse()
+            stmts_asserts, else_asserts = get_asserts
+            header = "if " + ("not " if invert else "") + self.check_var + ":\n" + openindent
+            out.append(header + self.comp.mark_lines_with_ln(stmts_asserts(), lineno(self.loc, self.original)) + stmts + closeindent)
+            if else_suite is not None:
+                out.append("else" + self.comp.put_in_block(else_suite, else_asserts(), ":"))
+            # (without an else, the guards aren't needed)
+            elif not invert or self.subject_check is not None:
+                # (which has to have the last line number before it, since the line number after that is what comes after it)
+                out.append(self.comp.mark_lines_with_ln(else_asserts(kwd="elif"), self.comp.last_ln_in(stmts, lineno(self.loc, self.original))))
         return "".join(out)

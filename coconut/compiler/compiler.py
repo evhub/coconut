@@ -152,6 +152,7 @@ from coconut.constants import (
     match_wildcard_target,
     max_name_lookbehind,
     max_call_arg_lookbehind,
+    max_match_nesting,
 )
 from coconut.compiler_settings import CompilerSettings
 from coconut.util import (
@@ -201,7 +202,9 @@ from coconut.compiler.matching import (
     match_args_len_code,
     case_kwargs_code,
     get_match_names,
+    get_all_match_names,
     get_match_class,
+    type_checking_asserts,
 )
 from coconut.compiler.grammar import (
     Grammar,
@@ -300,6 +303,8 @@ from coconut.compiler.util import (
     is_called_at,
     is_plain_positional_args,
     ind_change,
+    is_blank,
+    max_indentation,
     rem_comment,
     split_comment,
     attach,
@@ -412,11 +417,18 @@ from coconut.compiler.expression_lines import (
     get_indent_width,
 )
 from coconut.compiler.exhaustiveness import (
-    exhaustiveness_check,
+    exhaustiveness_tree,
     case_def_exhaustiveness_tree,
     pattern_coverage,
     is_any,
     Unanalyzable,
+    narrowable_subject,
+    implied_checks,
+    handled_checks,
+    usable_checks,
+    implied_cond,
+    excluded_cond,
+    MatchNarrowing,
 )
 from coconut.compiler.header import (
     minify_header,
@@ -1050,6 +1062,8 @@ class Compiler(Grammar, CompilerSettings):
         # names of the required fields of the data types defined so far, which pattern-matching uses
         #  to warn about data patterns that can never match
         self.data_type_required_fields = {}
+        # names of all the fields of the data types defined so far, to tell which data patterns match every value of one
+        self.data_type_fields = {}
         # locations of addpattern defs by function name, so that the functions they redefine can be marked as such
         self.addpattern_def_locs = defaultdict(set)
         # locations of the names of definitions reported for redefining a name that --pure mode or 'final' keeps from
@@ -2054,13 +2068,14 @@ class Compiler(Grammar, CompilerSettings):
         else:
             raise CoconutInternalException("unknown str ref type", reftype)
 
-    def names_used_by(self, code_pieces):
-        """Get the names that any of the given pieces of compiled code might use, in order, including in the statement
-        lambdas and f-strings in them (and possibly some that they don't, such as the names of keyword arguments)."""
+    def code_used_by(self, code_pieces):
+        """Iterate over (code, the names it uses that nothing before it does) for each of the given pieces of compiled code
+        and the code of the statement lambdas in them, with the expressions of the f-strings in them put back."""
         names = []
         code_pieces = list(code_pieces)
         while code_pieces:
             code, _ = self.unhide_code(self.with_raw_funcdefs(code_pieces.pop(0)))
+            first_new_name = len(names)
             for name in word_regex.findall(code):
                 if name not in names:
                     names.append(name)
@@ -2070,7 +2085,12 @@ class Compiler(Grammar, CompilerSettings):
                         code_pieces.append(self.lambda_builder_names[name])
                     elif name in self.add_code_before:
                         code_pieces.append(self.add_code_before[name])
-        return names
+            yield code, names[first_new_name:]
+
+    def names_used_by(self, code_pieces):
+        """Get the names that any of the given pieces of compiled code might use, in order, including in the statement
+        lambdas and f-strings in them (and possibly some that they don't, such as the names of keyword arguments)."""
+        return [name for _, names in self.code_used_by(code_pieces) for name in names]
 
     def wrap_str(self, text, strchar, multiline=False):
         """Wrap a string."""
@@ -9517,6 +9537,7 @@ if not TYPE_CHECKING:
             all_args.append((("*" if star else "") + argname, typedef))
 
         self.data_type_required_fields[name] = tuple(base_args[:req_args])
+        self.data_type_fields[name] = tuple(base_args + ([] if starred_arg is None else [starred_arg]))
 
         # (a field named cls would conflict with the usual name for __new__'s first argument)
         new_cls = "_coconut_cls" if "cls" in base_args or starred_arg == "cls" else "cls"
@@ -11293,8 +11314,12 @@ raise {raise_from_var}
             return raise_stmt
         return "if " + check_var + " is False:" + ln_marker + "\n" + openindent + raise_stmt + closeindent
 
-    def full_match_handle(self, original, loc, tokens, match_to_var=None, match_check_var=None):
-        """Process match blocks."""
+    def full_match_handle(self, original, loc, tokens):
+        """Process match blocks (or destructuring statements, whose stmts are None)."""
+        else_suite = None
+        if tokens[-1] is not None and "else" in tokens[-1]:
+            else_suite, = tokens[-1]
+            tokens = tokens[:-1]
         if len(tokens) == 4:
             matches, match_type, item, stmts = tokens
             cond = None
@@ -11310,16 +11335,24 @@ raise {raise_from_var}
         else:
             raise CoconutInternalException("invalid match type", match_type)
 
-        if match_to_var is None:
-            match_to_var = self.get_temp_var("match_to", loc)
-        if match_check_var is None:
-            match_check_var = self.get_temp_var("match_check", loc)
+        match_to_var = self.get_temp_var("match_to", loc)
+        match_check_var = self.get_temp_var("match_check", loc)
 
         matching = self.get_matcher(original, loc, match_check_var)
         matching.match(matches, match_to_var)
         if cond:
             matching.add_guard(cond)
-        return handle_indentation(
+
+        if stmts is None:
+            matched, unmatched = None, "raise"
+        elif invert:
+            matched, unmatched = else_suite, stmts
+        else:
+            matched, unmatched = stmts, else_suite
+        narrowing = self.get_match_narrowing(item, [(matches, cond, matched)], unmatched)
+        matching.subject_check = narrowing.matched[0]
+        matching.hides_guards = narrowing.hides_guards[0]
+        out = handle_indentation(
             '''
 {match_to_var} = {item}
 {match}
@@ -11327,18 +11360,17 @@ raise {raise_from_var}
         ).format(
             match_to_var=match_to_var,
             item=assignable_namedexpr(item),
-            match=matching.build(stmts, invert=invert),
+            match=matching.build(stmts, invert=invert, else_suite=else_suite, unmatched_check=narrowing.unmatched),
         )
+        if stmts is None:
+            out += self.pattern_error(original, loc, match_to_var, match_check_var) + type_checking_asserts([matching.subject_check], kwd="elif")
+        return out
 
     def destructuring_stmt_handle(self, original, loc, tokens):
         """Process match assign blocks."""
         matches, item = tokens
         self.check_destructuring_function_name(original, loc)
-        match_to_var = self.get_temp_var("match_to", loc)
-        match_check_var = self.get_temp_var("match_check", loc)
-        out = self.full_match_handle(original, loc, [matches, "in", item, None], match_to_var, match_check_var)
-        out += self.pattern_error(original, loc, match_to_var, match_check_var)
-        return out
+        return self.full_match_handle(original, loc, [matches, "in", item, None])
 
     def name_match_funcdef_handle(self, original, loc, tokens, mark_ln=True):
         """Process match defs. Result must be passed to insert_docstring_handle.
@@ -13452,9 +13484,17 @@ __annotations__["{name}"] = {annotation}
             + openindent + matching.guards_for_type_checkers() + "".join(stmts) + closeindent
         )
 
-    def match_case_else_line(self, check_var, original, tokens):
-        """Build the line that checks that no earlier case matched before the given case."""
-        return self.mark_lines_with_ln("if " + check_var + " is False:\n", lineno(int(tokens[0]), original))
+    def match_case_else_line(self, check_var, original, tokens, after_exclusive=False):
+        """Build the line that checks that no earlier case matched before the given case (just an else if the case before it is
+        exclusive; see get_match_narrowing)."""
+        return self.mark_lines_with_ln("else:\n" if after_exclusive else "if " + check_var + " is False:\n", lineno(int(tokens[0]), original))
+
+    def put_in_block(self, block, code, header):
+        """Put the given lines of code at the start of the given block of compiled code (at the start of the indented block
+        after header, if it starts with that)."""
+        before, indent, after = block.partition(openindent) if block.startswith(header) else ("", "", block)
+        ln = self.first_ln_in([before])
+        return before + indent + (code if ln is None else self.mark_lines_with_ln(code, ln)) + after
 
     def is_assert_never_code(self, code):
         """Whether the given compiled code is just a call to assert_never."""
@@ -13582,9 +13622,9 @@ __annotations__["{name}"] = {annotation}
         orig_var = match_var + "_orig"
         return orig_var, match_var + " = " + orig_var
 
-    def match_exhaustiveness_check(self, original, loc, match_var, check_var, cases, default, setup=None):
-        """Get type-checker-only code checking the exhaustiveness of the given match cases, which goes after all of them
-        (after setup, if given, a line of code that only type checkers see).
+    def match_exhaustiveness_check(self, original, loc, match_var, cases, default):
+        """Get type-checker-only code checking the exhaustiveness of the given match cases, for where none of them matched
+        (after resetting match_var; see match_subject_reset).
         Returns (code, default), with an assert_never in default marked to not be type checked (the default, which includes the
         body of any final case that always matches, such as case _:, is never run if the match is total, so the check has to
         see what gets to it)."""
@@ -13604,30 +13644,149 @@ __annotations__["{name}"] = {annotation}
         # type: ignore on the match line ignores the type errors there, including exhaustiveness errors
         if self.has_type_ignore_comment(original, loc):
             return "", default
-        code = exhaustiveness_check([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, self.wrap_loc(original, loc), unmatched_check_var=check_var, setup=setup)
-        return code or "", default
+        ln_marker = self.wrap_loc(original, loc)
+        code = exhaustiveness_tree([match_var], case_patterns, total, self.data_type_names, self.get_temp_var, ln_marker, unmatched=True)
+        if code is None:
+            return "", default
+        _, reset_match_var = self.match_subject_reset(match_var)
+        return reset_match_var + ln_marker + "\n" + code, default
 
-    def match_cases_code(self, original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=False):
-        """Build the code for all the given cases, with the given exhaustiveness check code after them (and if needs_orig, or
-        there's more than one case, with the copy of match_var from match_subject_reset, which the later cases reset it to)."""
+    # a line that type checkers can't get past (as the last one of a block)
+    ends_block_regex = lazy_compile_regex(r"(?:return|raise|break|continue)\b")
+
+    def may_fall_through(self, code):
+        """Whether what comes after the given compiled block of code (or suite, which starts with a colon) might run after it,
+        judging by its last line."""
+        top_level = 1 if code.lstrip().startswith(":") else 0
+        level = 0
+        last_level, last_line = 0, ""
+        for line in code.split("\n"):
+            indent, line = split_leading_indent(line)
+            level += ind_change(indent)
+            if not is_blank(line):
+                last_level, last_line = level, line
+            level += ind_change(line)
+        return last_level != top_level or self.ends_block_regex.match(last_line) is None
+
+    def get_match_narrowing(self, item, cases, unmatched):
+        """Work out what to tell type checkers about item, the compiled expression that a match statement (or match expression,
+        match ... in statement, or destructuring statement) matches, where they can narrow it, but don't, since the compiled
+        code only checks a copy of it. Returns a MatchNarrowing.
+
+        cases has the (pattern, guard or None, code) of each case, and unmatched is the code that runs if none of them match,
+        where None for either code means that it's just what comes after the statement.
+
+        What a case matched only gets asserted where that makes a difference (since the case or its guard uses it, or since it
+        gets assigned to, such that what it is after the match depends on which case matched). If the code after the match can
+        run after such a case, then type checkers, which can't tell that check_var is still True there, would think that the
+        later cases could too, with item still narrowed (which for an Any makes it a Circle | Any, which can't be used as an
+        Any), so those have to go in an else instead (see MatchNarrowing.exclusive). item never gets assigned what it was
+        before, since that would keep type checkers from narrowing it in lambdas, and could make it a local variable."""
+        narrowing = MatchNarrowing(len(cases))
+        expr = narrowable_subject(item)
+        if expr is None or expr.startswith(reserved_prefix):
+            return narrowing
+        bound_names = set(name for matches, _, _ in cases for name in get_all_match_names(matches))
+        if name_regex.match(expr).group() in bound_names or any(":=" in code for code in iter_strings([case[0] for case in cases])):
+            return narrowing
+
+        implied = []
+        handled = []
+        for matches, cond, _ in cases:
+            checks = implied_checks(matches)
+            if checks is not None and usable_checks(checks, bound_names) == checks:
+                # (some type checkers don't allow comparing it to a value that it's known not to be, as an earlier case handled it)
+                checks = [check for check in checks if check[0] == "class" or not any(check in earlier_checks for earlier_checks in handled)] or checks
+                implied.append(implied_cond(expr, checks, self.data_type_names))
+            else:
+                implied.append(None)
+            handled.append([] if cond else usable_checks(handled_checks(matches, self.data_type_names, self.data_type_fields), bound_names))
+        if not any(implied) and not any(handled):
+            return narrowing
+
+        # (strings are hidden, so any constant indexes are left out)
+        expr_regex = compile_regex(r"(?<![\w.])" + re.escape(expr.split("[", 1)[0]) + r"(?!\w)")
+
+        def uses_expr(code):
+            return bool(code) and any(expr_regex.search(used_code) for used_code, _ in self.code_used_by([code]))
+        bodies = [None if code is None else "".join(code) for _, _, code in cases]
+        unmatched = None if unmatched is None else "".join(unmatched)
+        assign_regex = compile_regex(r"(?<![\w.])" + re.escape(expr) + r"[ \t]*(?:[-+*/%@&|^:]|//|\*\*|<<|>>)?=(?!=)")
+        assigns = any(code is not None and assign_regex.search(code) for code in bodies + [unmatched])
+        ends = [code is not None and not self.may_fall_through(code) for code in bodies]
+        unmatched_ends = unmatched is not None and not self.may_fall_through(unmatched)
+
+        max_depth = max(max_indentation(self.with_raw_funcdefs(code)) for code in bodies + [unmatched] if code is not None)
+        depth = 0
+        # what the earlier cases handle, how much of that type checkers have been told, and whether they know what's been handled
+        #  by the time that they get to the next case, which they don't once a case that might have changed item can get there
+        excluded = []
+        num_told = 0
+        knows_excluded = True
+        for i, ((_, cond, _), code) in enumerate(zip(cases, bodies)):
+            guard_uses = uses_expr(cond)
+            uses = guard_uses or uses_expr(code)
+            if uses and knows_excluded:
+                narrowing.before[i] = excluded_cond(expr, excluded[num_told:]) or None
+                num_told = len(excluded)
+            if uses or assigns and not ends[i] or code is None and (assigns or unmatched_ends):
+                if ends[i] or code is None:
+                    can_narrow = True
+                else:
+                    new_depth = depth + (1 if i == 0 or narrowing.exclusive[i - 1] else 2)
+                    can_narrow = narrowing.exclusive[i] = new_depth + max_depth <= max_match_nesting
+                    if can_narrow:
+                        depth = new_depth
+                    else:
+                        knows_excluded = False
+                if can_narrow:
+                    narrowing.matched[i] = implied[i]
+                    # (names that the guard assigns can also be used if it's false)
+                    narrowing.hides_guards[i] = implied[i] is not None and guard_uses and ":=" not in cond
+            elif not ends[i]:
+                # (the code after this case can also get to the later ones, as far as type checkers know)
+                num_told = 0
+            excluded += [check for check in handled[i] if check not in excluded]
+        after_differs = not unmatched_ends and (assigns or any(ends)) and all(
+            end or exclusive or code is None for end, exclusive, code in zip(ends, narrowing.exclusive, bodies)
+        )
+        if knows_excluded and (after_differs or uses_expr(unmatched)):
+            narrowing.unmatched = excluded_cond(expr, excluded[num_told:]) or None
+        return narrowing
+
+    def match_cases_code(self, original, loc, item, match_var, check_var, cases, exhaustiveness_code, default, default_code, needs_orig=False):
+        """Build the code for all the given cases, which match item, with the given exhaustiveness check code after them (and if
+        needs_orig, or there's more than one case, with the copy of match_var from match_subject_reset, which the later cases
+        reset it to), and then default_code, which checks that none of them matched itself (unless they all return), and whose
+        body is default (or None for no default_code)."""
         matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
         if needs_orig or len(matchers) > 1:
             orig_var, reset_match_var = self.match_subject_reset(match_var)
             matchers[0].type_checking_setup.append(orig_var + " = " + match_var)
             for matching in matchers[1:]:
                 matching.type_checking_setup.append(reset_match_var)
+        narrowing = self.get_match_narrowing(item, [(case[1], case[2] if len(case) == 4 else None, case[-1]) for case in cases], default)
+        for i, matching in enumerate(matchers):
+            matching.subject_check = narrowing.matched[i]
+            matching.hides_guards = narrowing.hides_guards[i]
+            if narrowing.before[i] is not None:
+                matching.type_checking_setup.append("assert " + narrowing.before[i])
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
         match_outs = [matching.out() for matching in matchers]
         out = ""
+        closes = ""
         for i, (case, matching, prefilter, match_out) in enumerate(zip(cases, matchers, prefilters, match_outs)):
+            case_code = self.match_case_tokens(match_var, check_var, original, case, i == 0, matching, prefilter, match_out)
             if i == 0:
-                out += self.match_case_tokens(match_var, check_var, original, case, True, matching, prefilter, match_out)
+                out += case_code
             else:
-                out += (
-                    self.match_case_else_line(check_var, original, case) + openindent
-                    + self.match_case_tokens(match_var, check_var, original, case, False, matching, prefilter, match_out) + closeindent
-                )
+                out += self.match_case_else_line(check_var, original, case, narrowing.exclusive[i - 1]) + openindent + case_code
+                # (what only runs if this case doesn't match has to go in the same block)
+                if narrowing.exclusive[i - 1] or narrowing.exclusive[i]:
+                    closes += closeindent
+                else:
+                    out += closeindent
         out = self.fill_type_checking_declarations(
             out,
             declarations_placeholder,
@@ -13635,9 +13794,33 @@ __annotations__["{name}"] = {annotation}
             [lineno(int(case[0]), original) for case in cases],
             same_subject=True,
         )
-        if exhaustiveness_code:
-            out = self.back_to_last_line_number(out + exhaustiveness_code, original, loc)
-        return out
+
+        # what goes where none of the cases matched
+        ln_marker = self.wrap_loc(original, loc)
+        default_header = "if " + check_var + " is False"
+        checks_code = exhaustiveness_code
+        if narrowing.unmatched is not None:
+            if default_code and not exhaustiveness_code:
+                default_code = self.put_in_block(default_code, type_checking_asserts([narrowing.unmatched]), default_header)
+            else:
+                # (after the exhaustiveness check, which nothing gets past if there's nothing left)
+                checks_code += "assert " + narrowing.unmatched + ln_marker + "\n"
+        exclusive = narrowing.exclusive[-1]
+        if checks_code:
+            out += (
+                ("else" if exclusive else default_header) + ":" + ln_marker + "\n" + openindent
+                + "if TYPE_CHECKING:" + ln_marker + "\n" + openindent + checks_code + closeindent
+            )
+            if not exclusive:
+                out += closeindent
+            out = self.back_to_last_line_number(out, original, loc) + default_code
+            if exclusive:
+                out += closeindent
+        elif exclusive and default_code:
+            out += "else" + assert_remove_prefix(default_code, default_header)
+        else:
+            out += default_code
+        return out + closes
 
     def cases_stmt_handle(self, original, loc, tokens):
         """Process case blocks."""
@@ -13677,12 +13860,12 @@ __annotations__["{name}"] = {annotation}
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
-        _, reset_match_var = self.match_subject_reset(match_var)
 
         # (the exhaustiveness check gets the body of an irrefutable final case without the name it binds,
         #  so that case other: assert_never(other) works the same way as case _: assert_never(x))
-        exhaustiveness_code, default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, default, setup=reset_match_var)
+        exhaustiveness_code, default = self.match_exhaustiveness_check(original, loc, match_var, cases, default)
         if irrefutable_case is not None:
+            _, reset_match_var = self.match_subject_reset(match_var)
             # (the check of whether no earlier case matched gets the case's line number, as it does for any other case)
             default = (
                 self.mark_lines_with_ln(":\n", lineno(int(irrefutable_case[0]), original))
@@ -13690,13 +13873,14 @@ __annotations__["{name}"] = {annotation}
                 + openindent + self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var, None if exhaustiveness_code else reset_match_var)
                 + default + closeindent
             )
-        out = (
+        return (
             match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=bool(exhaustiveness_code or bound_names))
+            + self.match_cases_code(
+                original, loc, item, match_var, check_var, cases, exhaustiveness_code,
+                default, "" if default is None else "if " + check_var + " is False" + default,
+                needs_orig=bool(exhaustiveness_code or bound_names),
+            )
         )
-        if default is not None:
-            out += "if " + check_var + " is False" + default
-        return out
 
     def split_match_expr_body(self, body):
         """Split the body of a match expression case into (stmts, result expr, newline)."""
@@ -13778,8 +13962,7 @@ __annotations__["{name}"] = {annotation}
 
         check_var = self.get_temp_var("case_match_check", loc)
         match_var = self.get_temp_var("case_match_to", loc)
-        _, reset_match_var = self.match_subject_reset(match_var)
-        exhaustiveness_code, raw_default = self.match_exhaustiveness_check(original, loc, match_var, check_var, cases, raw_default, setup=reset_match_var)
+        exhaustiveness_code, raw_default = self.match_exhaustiveness_check(original, loc, match_var, cases, raw_default)
 
         def set_result_in(body, raw_body=None):
             """Add set_result to the given body, where raw_body is the body as possibly changed by the exhaustiveness check."""
@@ -13796,25 +13979,30 @@ __annotations__["{name}"] = {annotation}
             list(case[:-1]) + [set_result_in(body)]
             for case, body in zip(cases, bodies)
         ]
-        out = (
-            match_var + " = " + assignable_namedexpr(item) + "\n"
-            + self.match_cases_code(original, loc, match_var, check_var, cases, exhaustiveness_code, needs_orig=bool(exhaustiveness_code or bound_names))
-        )
-
         # every case that matches either returns or assigns, so if we
         #  return, we only get past the cases when nothing has matched
         if default is not None:
             default_code = set_result_in(default_body, raw_default)
             if irrefutable_case is not None:
+                _, reset_match_var = self.match_subject_reset(match_var)
                 # (where there's an exhaustiveness check, it's already reset match_var, and then narrowed it to what's left)
                 default_code = self.irrefutable_case_binding(original, irrefutable_case, bound_names, match_var, None if exhaustiveness_code else reset_match_var) + default_code
-            if returns:
-                out += default_code
-            else:
-                out += "if " + check_var + " is False:\n" + openindent + default_code + closeindent
+            default = default_code
+            if not returns:
+                default_code = "if " + check_var + " is False:\n" + openindent + default_code + closeindent
         else:
             # (the error comes after the match expression, but should point to its first line)
-            out += self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
+            default = "raise"
+            default_code = self.pattern_error(original, loc, match_var, None if returns else check_var, ln_marker=self.wrap_loc(original, loc))
+        out = (
+            match_var + " = " + assignable_namedexpr(item) + "\n"
+            + self.match_cases_code(
+                original, loc, item, match_var, check_var, cases, exhaustiveness_code,
+                default, default_code,
+                needs_orig=bool(exhaustiveness_code or bound_names),
+            )
+        )
+        if default == "raise":
             out = self.back_to_last_line_number(out, original, loc)
         return out
 

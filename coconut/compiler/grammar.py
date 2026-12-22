@@ -3038,8 +3038,8 @@ class Grammar(object):
             # avoid match match-case blocks
             + ~FollowedBy(colon + newline + indent + keyword("case") + ~keyword("def"))
             + full_suite
+            - Optional(labeled_group(keyword("else").suppress() - suite, "else"))
         )
-        match_stmt = condense(full_match - Optional(else_stmt))
 
         destructuring_stmt = Forward()
         base_destructuring_stmt = Optional(keyword("match").suppress()) + many_match + equals.suppress() + test_expr
@@ -3909,7 +3909,7 @@ class Grammar(object):
             decoratable_data_stmt,
             case_datadef,
             union_stmt,
-            match_stmt,
+            full_match,
             passthrough_stmt,
         )
 

@@ -244,6 +244,10 @@ anon_namedtuple_typevar_prefix = "_coconut_anon_T"
 kill_children_max_rounds = 5
 kill_children_timeout = 3
 
+# how deeply to nest the cases of a match for the sake of type checkers (well below the 100 levels of indentation that Python
+#  allows in total, which includes everything that the match is in and the code that checks its patterns)
+max_match_nesting = 20
+
 # how long the repr of a value shown in the error message of a failed assert can be
 max_assert_msg_repr_len = 1000
 

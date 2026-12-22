@@ -3250,6 +3250,18 @@ def ind_change(inputstr):
     return inputstr.count(openindent) - inputstr.count(closeindent)
 
 
+def max_indentation(code):
+    """Get the most levels of indentation that anything in the given compiled code has."""
+    level = max_level = 0
+    for char in code:
+        if char == openindent:
+            level += 1
+            max_level = max(max_level, level)
+        elif char == closeindent:
+            level -= 1
+    return max_level
+
+
 def defined_before_use(code, name, ignore_uses=False, top_level=0):
     """Determine whether the given compiled block defines the given name at its top level
     (with a def or an assignment) before anything in it refers to that name.
