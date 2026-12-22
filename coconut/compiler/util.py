@@ -3448,6 +3448,7 @@ def none_aware_temp_var(base_var):
     return "_" + base_var + "__"
 
 
+assignment_expr_target_regex = lazy_regex(r"(?<![\w.])([^\W\d]\w*)\s*:=", re.U)
 none_aware_temp_assign_regex = lazy_regex(r"\(_" + re.escape(reserved_prefix) + r"_\w+__ := ")
 
 
@@ -3707,14 +3708,17 @@ def sub_all(inputstr, regexes, replacements):
 free_name_token_regex = lazy_regex(r"[()\[\]{},]|:(?!=)|(\.\s*)?(?<!\w)([^\W\d]\w*)(\s*=(?!=))?", re.U)
 
 
-def free_names_in_expr(code):
+def free_names_in_expr(code, only_when_called=False):
     """Get the names that the given compiled expression uses from outside of it, which leaves out those that it only
     uses where a lambda or comprehension in it binds them.
+
+    If only_when_called, the expression has to be a lambda, and the names that it only uses in the defaults of its
+    parameters, which are evaluated when the lambda is created, are also left out.
 
     Doesn't look into the code that the given code only refers to (such as passthroughs and f-strings)."""
     tokens = [(match.group(2) or match.group(), match) for match in free_name_token_regex.finditer(code)]
 
-    def scan_lambda(i):
+    def scan_lambda(i, include_defaults=True):
         """Get (the free names of the lambda whose parameters start at tokens[i], the index of the token it ends at)."""
         params = set()
         names = set()
@@ -3726,7 +3730,8 @@ def free_names_in_expr(code):
                 # (a parameter's default is evaluated outside of the lambda)
                 if match.group(3):
                     default_names, i = scan(i, stop_at=(",", ":"))
-                    names |= default_names
+                    if include_defaults:
+                        names |= default_names
         body_names, i = scan(i + 1, stop_at=(",", ":", "for", "async"))
         return names | (body_names - params), i
 
@@ -3762,6 +3767,8 @@ def free_names_in_expr(code):
                 add_to.add(token)
         return (first_iterable_names or set()) | (names - target_names), i
 
+    if only_when_called:
+        return scan_lambda(1, include_defaults=False)[0]
     return scan(0)[0]
 
 
@@ -3808,6 +3815,82 @@ def find_first_comp_iterable(own_clauses, code):
             # the first iterable goes from the first own 'in' to the next own clause
             return loc + len(kwd), next((end for kwd, _, end in clauses if kwd != "in"), len(code))
     return None
+
+
+def comp_target_names(comp):
+    """Get the names that might be bound by the for clauses of the comprehension with the given (compiled) clauses, in order,
+    leaving out those of any other comprehensions inside of it (unlike comprehension_target_names)."""
+    own_clauses, _ = find_comp_clauses(comp)
+    names = []
+    for i, (kwd, _, loc) in enumerate(own_clauses):
+        if kwd == "for":
+            target_end = own_clauses[i + 1][-1] if i + 1 < len(own_clauses) else len(comp)
+            names += word_regex.findall(comp[loc:target_end])
+    return [name for name in names if name not in keyword_vars]
+
+
+# (what splits a display into its items, unless it's part of the parameters of a lambda)
+display_token_regex = lazy_regex(r"[()\[\]{},]|:(?!=)|\blambda\b")
+
+
+def split_display(code):
+    """Split the given (compiled) inside of the brackets of a display into its items (or their keys and values)."""
+    items = []
+    depth = 0
+    # (how many lambdas we're in the parameters of)
+    in_params = 0
+    item_start = 0
+    for match in display_token_regex.finditer(code):
+        token = match.group()
+        if token in open_chars:
+            depth += 1
+        elif token in close_chars:
+            depth -= 1
+        elif depth > 0:
+            pass
+        elif token == "lambda":
+            in_params += 1
+        elif token == ":" and in_params:
+            in_params -= 1
+        elif not in_params:
+            items.append(code[item_start:match.start()])
+            item_start = match.end()
+    items.append(code[item_start:])
+    return items
+
+
+# what a dict display or comprehension compiles to on targets without PEP 448, and an implicit lambda to (see implicit_lambdef_handle)
+display_func_regex = lazy_regex(r"(?:_coconut_mk_dict|_coconut\.iter|_coconut_implicit_lambda)(?=\()")
+
+
+def stored_lambdas(code):
+    """Get the lambdas that the given compiled expression is, or that it stores if it's a tuple, list, set, or dict display
+    or a comprehension, each along with the names that any comprehensions in the expression that it's inside of might bind."""
+    code = strip_enclosing_parens(code.strip().lstrip("*"))
+    for_loc = next((loc for kwd, _, loc in find_comp_clauses(code)[0] if kwd == "for"), None)
+    if for_loc is not None:
+        bound_names = frozenset(comp_target_names(code))
+        return [
+            (lambda_code, inner_bound_names | bound_names)
+            for item in split_display(code[:for_loc])
+            for lambda_code, inner_bound_names in stored_lambdas(item)
+        ]
+    items = split_display(code)
+    if len(items) == 1:
+        if is_lambda_expr(code):
+            return [(code, frozenset())]
+        ternary = split_ternary_once(code)
+        if isinstance(ternary, tuple):
+            if_true, cond, if_false = ternary
+            return ([] if cond == "TYPE_CHECKING" else stored_lambdas(if_true)) + stored_lambdas(if_false)
+        func_match = display_func_regex.match(code)
+        if func_match:
+            code = code[func_match.end():]
+        # (get what's inside of the brackets if they enclose all of what's left of the expression)
+        if not func_match and code[:1] not in ("[", "{") or split_at_top_level(code, "", start=1, stop_at=close_chars)[1] != len(code) - 1:
+            return []
+        items = [code[1:-1]]
+    return [stored for item in items for stored in stored_lambdas(item)]
 
 
 def has_nested_async_comp(elem, comp):

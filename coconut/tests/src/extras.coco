@@ -5600,6 +5600,71 @@ def f[T](x):
     ):
         assert len(called_exc_warnings(elsewhere_code)) == 1, elsewhere_code
 
+    # lambdas stored by a comprehension that use the variables that it binds, which have all changed once they're called
+    def stored_lambda_warnings(code) =
+        with collect_warnings() as collected:
+            parse("xs = range(3)\nz = 1\n" + code, "exec")
+        [warn.bare_message for warn in collected if "every lambda that this comprehension makes" in warn.bare_message]
+    assert stored_lambda_warnings("fs = [(() => x) for x in xs]") == [
+        "every lambda that this comprehension makes will use the latest value of 'x' when it's called, not the one that it was made with (use a"
+        + " statement lambda, as in 'def (...) => ...', which captures its value, or partial application, as in 'f$(x)') (add '# NOQA' to suppress)",
+    ]
+    setup(line_numbers=False, target="sys", strict=True)
+    assert_raises(-> parse("def f(xs) = [(() => x) for x in xs]\n"), CoconutStyleError, err_has="will use the latest value of 'x' when it's called")
+    assert parse("def f(xs) = [(() => x) for x in xs]  # NOQA\n")
+    for lambda_target in ("2.7", "3.8", "sys", "3.15"):
+        setup(line_numbers=False, target=lambda_target)
+        for stored_lambda_code, late_names in (
+            ("[() => (y, x) for (x, y) in zip(xs, xs) if x]", ["'x' and 'y'"]),
+            ("[=> x + _ for x in xs]", ["'x'"]),
+            ("[lambda a, b=1, *c: b + x for x in xs]", ["'x'"]),
+            ("{x -> x + y for y in xs}", ["'y'"]),
+            ("{x: (y => x + y) for x in xs}", ["'x'"]),
+            ("((=> x) for x in xs)", ["'x'"]),
+            ("(| => x for x in xs |)", ["'x'"]),
+            ("[(=> x) match for [x, 1] in xs]", ["'x'"]),
+            ("{z: (=> x) for [x, 1] in xs}", ["'x'"]),
+            ("[*[=> x] for x in xs]", ["'x'"]),
+            ("{**{1: => x} for x in xs}", ["'x'"]),
+            ("[(1, [{2: (a, b) => x}]) for x in xs]", ["'x'"]),
+            ("[None if x else (y => x) for x in xs]", ["'x'"]),
+            ('[=> f"{x}" for x in xs]', ["'x'"]),
+            ("[y => (a, b=x) => a for x in xs]", ["'x'"]),
+            ("[y => [y for z in range(x)] for x in xs]", ["'x'"]),
+            ("[[=> x for y in xs] for x in xs]", ["'x'"]),
+            ("[[=> (x, y) for y in xs] for x in xs]", ["'y'", "'x'"]),
+            # (when they don't use its variables, or not once they're called)
+            ("[=> z for x in xs]", []),
+            ("[x => x + z for x in xs]", []),
+            ("[(*x, **y) => x for x in xs for y in xs]", []),
+            ("[(x=x) => x for x in xs]", []),
+            ("[(a, b=x) => a for x in xs]", []),
+            ("[(a=(() => x)) => z for x in xs]", []),
+            ("[=> z.x(x=1) for x in xs]", []),
+            ("[=> [x for x in xs] for x in xs]", []),
+            ("[=> z for x in [z for z in xs]]", []),
+            ("[=> z for xs[z] in xs]", []),
+            ("[[x => x for y in xs] for x in xs]", []),
+            ('[=> "{x}" for x in xs]', []),
+            # (when they capture the values of its variables, as statement lambdas, partials, and operator sections do)
+            ("[def => x for x in xs]", []),
+            ("[copyclosure def => x for x in xs]", []),
+            ("[print$(x, ?) for x in xs]", []),
+            ("[(1, (. + x), .index(x), .[x]) for x in xs]", []),
+            # (when they're used while its variables still have the same values, for all that Coconut can tell)
+            ("[map(y => x + y, xs) |> list for x in xs]", []),
+            ("[(=> x)() for x in xs]", []),
+            ("[(y => x + y) |> call$(?, 1) for x in xs]", []),
+            ("[x for x in xs if (y => x)(1)]", []),
+            ("next((y => x + y) for x in xs if x)", []),
+            ("next(((y => x + y) for x in xs if x), None)", []),
+        ):
+            stored_lambda_msgs = stored_lambda_warnings(stored_lambda_code)
+            assert len(stored_lambda_msgs) == len(late_names), (stored_lambda_code, lambda_target, stored_lambda_msgs)
+            for msg, names in zip(stored_lambda_msgs, late_names):
+                assert f" of {names} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
+    setup(line_numbers=False)
+
     # ambiguous operator partials, whose operand binds less tightly than their operator
     def partial_warnings(code) =
         with collect_warnings() as collected:

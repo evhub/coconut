@@ -351,6 +351,10 @@ from coconut.compiler.util import (
     is_same_bracket_level,
     has_nested_async_comp,
     async_or_await_regex,
+    assignment_expr_target_regex,
+    comp_target_names,
+    free_names_in_expr,
+    stored_lambdas,
     is_constant_code,
     split_def_annotations,
     split_named_def_annotations,
@@ -1320,8 +1324,9 @@ class Compiler(Grammar, CompilerSettings):
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
         )
-        cls.match_comp_expr <<= manage(
+        cls.match_comp_expr <<= handle_and_manage(
             cls.match_comp_expr_ref,
+            cls.method("normal_comp_expr_handle"),
             cls.method("has_expr_setname_manage"),
             include_in_packrat_context=True,
             packrat_nesting_group="expr_setnames",
@@ -10412,10 +10417,57 @@ raise {raise_from_var}
             )
         return None
 
+    # (next only gets the first item of the generator expression, so nothing changes the variables after that)
+    next_call_before_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(?:\(\s*)?\Z")
+
+    def check_stored_lambdas(self, original, loc, elems, comp):
+        """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
+        variable that it binds, since they all only look it up once they're called.
+        Returns an error to return if there is one, otherwise None."""
+        late_names = set()
+        for elem in elems:
+            if "lambda" not in elem:
+                continue
+            full_elem, hidden = self.unhide_code(elem)
+            # (code that is passed through can have anything in it, including strings that haven't been replaced)
+            if any(kind != "f-string" for _, _, kind in hidden):
+                full_elem = elem
+            for lambda_code, inner_bound_names in stored_lambdas(full_elem):
+                late_names |= (
+                    free_names_in_expr(lambda_code, only_when_called=True)
+                    - inner_bound_names
+                    - set(assignment_expr_target_regex.findall(lambda_code))
+                )
+        # (the names in for clauses that aren't bound by them are the ones in targets like the one of 'for xs[i] in ...')
+        late_names &= self.current_parsing_context("expr_setnames")["new_names"]
+        used_names = []
+        for name in comp_target_names(comp) if late_names else ():
+            if name in late_names and name not in used_names:
+                used_names.append(name)
+        if not used_names or self.next_call_before_regex.search(original[:loc]):
+            return None
+        plural = len(used_names) > 1
+        return self.strict_err_or_warn(
+            "every lambda that this comprehension makes will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
+            " (use a statement lambda, as in 'def (...) => ...', which captures {them}, or partial application, as in 'f$({args})')".format(
+                values="values" if plural else "value",
+                names=join_words(["'" + name + "'" for name in used_names], "and"),
+                ones="ones" if plural else "one",
+                them="their values" if plural else "its value",
+                args=", ".join(used_names),
+            ),
+            original,
+            loc,
+            noqa_able=True,
+            raise_err_func=self.deferred_error,
+        )
+
     def normal_comp_expr_handle(self, original, loc, tokens):
         """Process standard list/set/generator comprehensions."""
         elem, comp = tokens
         err = self.check_nested_async_comp(original, loc, elem, comp)
+        if err is None:
+            err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
             return err
         return elem + " " + comp
@@ -10424,6 +10476,8 @@ raise {raise_from_var}
         """Process standard dictionary comprehension."""
         key, val, comp = tokens
         err = self.check_nested_async_comp(original, loc, key + ": " + val, comp)
+        if err is None:
+            err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
             return err
         # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
@@ -10438,9 +10492,12 @@ raise {raise_from_var}
         else:
             return "_coconut_mk_dict(_coconut.iter(((" + key + "), (" + val + ")) " + comp + "))"
 
-    def unpack_comp_expr_handle(self, loc, tokens):
+    def unpack_comp_expr_handle(self, original, loc, tokens):
         """Process PEP 798 iterable unpacking in list/set/generator comprehensions."""
         item, comp = tokens
+        err = self.check_stored_lambdas(original, loc, [item], comp)
+        if err is not None:
+            return err
         if self.target_info >= (3, 15):
             return "*" + item + " " + comp
         # [*e for x in xs] is equivalent to [y for x in xs for y in e]
@@ -10450,6 +10507,9 @@ raise {raise_from_var}
     def unpack_dict_comp_handle(self, original, loc, tokens):
         """Process PEP 798 dict unpacking in dict comprehensions."""
         item, comp = tokens
+        err = self.check_stored_lambdas(original, loc, [item], comp)
+        if err is not None:
+            return err
         if self.target_info >= (3, 15):
             return "{**" + item + " " + comp + "}"
         # {**e for x in xs} is equivalent to {k: m[k] for x in xs for m in (e,) for k in m.keys()}

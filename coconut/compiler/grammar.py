@@ -2695,7 +2695,7 @@ class Grammar(object):
             + keyword("in").suppress()
             + comp_it_item
         ) + Optional(comp_iter, default="")
-        match_comp_expr_ref = addspace(namedexpr_test + match_comp_for)
+        match_comp_expr_ref = namedexpr_test + match_comp_for
         normal_comp_expr_ref = namedexpr_test + comp_for
         # PEP 798 iterable unpacking in comprehensions
         unpack_comp_expr = Forward()
