@@ -51,6 +51,7 @@ from coconut._pyparsing import (
     SUPPORTS_INCREMENTAL,
     SUPPORTS_ADAPTIVE,
     SUPPORTS_PACKRAT_CONTEXT,
+    set_packrat_context,
     INCREMENTAL_CACHES_REUSED_FAILURES,
     ZeroOrMore,
     OneOrMore,
@@ -76,7 +77,7 @@ from coconut._pyparsing import (
     _trim_arity,
     _ParseResultsWithOffset,
     line as _line,
-    lineno,
+    lineno as _lineno,
     all_parse_elements,
 )
 
@@ -170,7 +171,12 @@ def evaluate_all_tokens(all_tokens, expand_inner=True, **kwargs):
     all_evaluated_toks = []
     later_exc_node = None
     warnings = None
+    has_evaluated_toklists = bool(kwargs.get("evaluated_toklists"))
     for toks in all_tokens:
+        # (avoid the overhead of the call for strings, which are most tokens)
+        if type(toks) is str and not has_evaluated_toklists:
+            all_evaluated_toks.append(toks)
+            continue
         evaluated_toks = evaluate_tokens(toks, **kwargs)
         if isinstance(evaluated_toks, special_evaluated_nodes):
             # what's evaluated is used without the warnings found evaluating it, which go with what this evaluates to
@@ -416,6 +422,9 @@ class ComputationNode(pickleable_obj):
                 except Exception:
                     raise ValueError("unpickleable action in ComputationNode: " + repr(action))
         if ignore_no_tokens and len(tokens) == 0 or ignore_one_token and len(tokens) == 1:
+            # (avoid the overhead of the call if there can't be any names to keep, since most nodes end up here)
+            if tokens._ParseResults__name is None and not tokens._ParseResults__tokdict:
+                return tokens
             # could be a ComputationNode, so we can't have an __init__
             return build_new_toks_for(tokens, tokens, unchanged=True)
         else:
@@ -840,6 +849,25 @@ def force_reset_packrat_cache():
         ParserElement.enablePackrat(packrat_cache_size)
 
 
+def swap_packrat_cache(new_cache=None):
+    """Replace the packrat cache with new_cache (or, if not given, forcibly reset it), returning the old one.
+
+    Without incremental parsing, on cPyparsing, this replaces what's in ParserElement.packrat_cache rather than
+    ParserElement.packrat_cache itself, since it's done for every inner parse, and changing an attribute of ParserElement
+    makes all the parsing after it slower (see set_packrat_context)."""
+    if CPYPARSING and not ParserElement._incrementalEnabled:
+        packrat_cache = ParserElement.packrat_cache
+        old_cache = packrat_cache.cache
+        packrat_cache.cache = old_cache.__class__() if new_cache is None else new_cache
+    else:
+        old_cache = ParserElement.packrat_cache
+        if new_cache is None:
+            force_reset_packrat_cache()
+        else:
+            ParserElement.packrat_cache = new_cache
+    return old_cache
+
+
 @contextmanager
 def isolated_packrat_cache():
     """Give the parses in this context their own packrat cache, so that they leave the current one as it was.
@@ -850,16 +878,17 @@ def isolated_packrat_cache():
     if not ParserElement._packratEnabled:
         yield
         return
-    old_cache = ParserElement.packrat_cache
     old_cache_stats = ParserElement.packrat_cache_stats[:]
     # (resetting the cache replaces these, rather than clearing them, so nothing from the parses in this context gets
     #  into the ones put back)
-    old_incremental_state = [(attr, getattr(ParserElement, attr)) for attr in incremental_state_attrs if hasattr(ParserElement, attr)]
-    force_reset_packrat_cache()
+    old_incremental_state = [
+        (attr, getattr(ParserElement, attr)) for attr in incremental_state_attrs if hasattr(ParserElement, attr)
+    ] if ParserElement._incrementalEnabled else []
+    old_cache = swap_packrat_cache()
     try:
         yield
     finally:
-        ParserElement.packrat_cache = old_cache
+        swap_packrat_cache(old_cache)
         ParserElement.packrat_cache_stats[:] = old_cache_stats
         for attr, value in old_incremental_state:
             setattr(ParserElement, attr, value)
@@ -896,16 +925,13 @@ def parsing_context(inner_parse=None):
         current_cache_matters
         and will_clear_cache
     ):
-        # store old packrat cache
-        old_cache = ParserElement.packrat_cache
+        # give inner parser a new packrat cache, storing the old one
         old_cache_stats = ParserElement.packrat_cache_stats[:]
-
-        # give inner parser a new packrat cache
-        force_reset_packrat_cache()
+        old_cache = swap_packrat_cache()
         try:
             yield
         finally:
-            ParserElement.packrat_cache = old_cache
+            swap_packrat_cache(old_cache)
             if logger.verbose:
                 ParserElement.packrat_cache_stats[0] += old_cache_stats[0]
                 ParserElement.packrat_cache_stats[1] += old_cache_stats[1]
@@ -2012,6 +2038,9 @@ class Wrap(ParseElementEnhance):
     """PyParsing token that wraps the given item in the given context manager."""
     global_instance_counter = 0
     nesting_depths = defaultdict(int)
+    # tells cPyparsing that it doesn't have to try this where the wrapped item can't start with the character there (since
+    #  nothing that a wrapper does matters if all that happens inside of it is that)
+    failsLikeExpr = True
 
     def __init__(self, item, wrapper, greedy=False, include_in_packrat_context=True, packrat_nesting_group=None):
         super(Wrap, self).__init__(item)
@@ -2061,13 +2090,13 @@ class Wrap(ParseElementEnhance):
                 identifier = (self.identifier, Wrap.nesting_depths[nesting_group], loc)
         old_packrat_context = ParserElement.packrat_context
         new_packrat_context = old_packrat_context | frozenset((identifier,))
-        ParserElement.packrat_context = new_packrat_context
+        set_packrat_context(new_packrat_context)
         try:
             return self.parse_wrapped_item(original, loc, args, kwargs)
         finally:
             if ParserElement.packrat_context != new_packrat_context:
                 internal_assert(False, "invalid popped Wrap identifier", self.identifier)
-            ParserElement.packrat_context = old_packrat_context
+            set_packrat_context(old_packrat_context)
             if nesting_group is not None:
                 Wrap.nesting_depths[nesting_group] -= 1
 
@@ -2569,6 +2598,8 @@ def stores_loc_action(loc, tokens):
 
 always_match = Empty()
 stores_loc_item = attach(always_match, stores_loc_action)
+# tells cPyparsing that it doesn't have to run this item's action to find out that what comes after it can't match
+stores_loc_item.pureActions = True
 
 
 def disallow_keywords(kwds, with_suffix=""):
@@ -3182,10 +3213,12 @@ def split_comment(line, move_indents=False):
         line, indent = split_trailing_indent(line, handle_comments=False)
     else:
         indent = ""
-    for i, c in enumerate(append_it(line, None)):
-        if c in comment_chars:
-            break
-    return line[:i] + indent, line[i:]
+    comment_start = len(line)
+    for c in comment_chars:
+        i = line.find(c, 0, comment_start)
+        if i != -1:
+            comment_start = i
+    return line[:comment_start] + indent, line[comment_start:]
 
 
 def extract_line_num_from_comment(line, default=None):
@@ -3863,6 +3896,26 @@ def import_stmt_end(original, start):
         elif depth <= 0 and (c == ";" or c == "\n" and original[i - 1] != "\\"):
             return i
     return len(original)
+
+
+# the (strg, loc, line number of loc) of the last call to lineno
+last_lineno = (None, 0, 1)
+
+
+def lineno(loc, strg):
+    """Version of PyParsing's lineno that, if it's given the same strg as last time, only counts the lines between loc and
+    the last loc, since counting them from the start every time takes a long time in a long file."""
+    global last_lineno
+    last_strg, last_loc, ln = last_lineno
+    if strg is not last_strg or loc < 0:
+        ln = _lineno(loc, strg)
+    elif loc >= last_loc:
+        ln += strg.count("\n", last_loc, loc)
+    else:
+        ln -= strg.count("\n", loc, last_loc)
+    if loc >= 0:
+        last_lineno = (strg, loc, ln)
+    return ln
 
 
 def same_line(original, loc1, loc2):
