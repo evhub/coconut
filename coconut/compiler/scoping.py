@@ -447,36 +447,6 @@ class ClassBodyRenamer(Renamer):
         return use.kind != "annotation" and use.name not in self.root.bound and use.name not in self.root.declared and self.is_root_var(use)
 
 
-class LateVarRenamer(Renamer):
-    """Renames variables of a function that code that comes before it binds them uses the same names as for something outside
-    of the function, which Python doesn't allow."""
-
-    def __init__(self, comp, names):
-        super(LateVarRenamer, self).__init__(comp, names)
-        self.binding_toks = set()
-        # {name: how many uses of names came before it was bound}
-        self.bound_at = {}
-
-    def add_binding(self, tok, scope, for_type_checkers=False, **kwargs):
-        """Add a use of a name that binds it in the given scope (see Renamer.add_binding)."""
-        if scope.kind == "root":
-            self.binding_toks.add(tok)
-            if not for_type_checkers:
-                self.bound_at.setdefault(tok.text, len(self.uses))
-        super(LateVarRenamer, self).add_binding(tok, scope, **kwargs)
-
-    def rename(self, code, new_names):
-        """Rename the variables of the given compiled code, which is the body of the function, that are in new_names to what it
-        has for them, except for where they're used before they're bound."""
-        toks = self.go_through(code, Scope("root"))
-        self.rename_uses(self.is_bound_var, new_names)
-        return join_toks(toks)
-
-    def is_bound_var(self, use):
-        """Determine whether the given use of a name binds the function's variable or comes after what does."""
-        return self.is_root_var(use) and (use.tok in self.binding_toks or use.num >= self.bound_at.get(use.name, len(self.uses)))
-
-
 class CodeWalker(object):
     """Goes through a piece of compiled code for a Renamer, finding all the uses of names in it.
 
@@ -912,6 +882,9 @@ class CodeWalker(object):
                 quote = tok.text[-1]
                 self.annotation_str(tok, tok.text, scope, lambda annotation: quote + annotation.replace("\\", r"\\").replace(quote, "\\" + quote) + quote)
             else:
+                # (the name of a class body that a default looks up; see Compiler.make_match_default)
+                if "".join(prev_tok.text for prev_tok in toks[max(0, i - 8):i]) == "_coconut.locals().get(":
+                    self.renamer.add_use(tok, scope, kind="string", name=tok.text[1:-1])
                 # (an entry in what lazy annotations or the code of a copyclosure method look names up in; see closure_dict_str
                 #  and proc_funcdef)
                 value_toks = toks[i + 2:i + 5]

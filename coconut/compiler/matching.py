@@ -51,7 +51,6 @@ from coconut.constants import (
     match_to_kwargs_var,
     strwrapper,
     unwrapper,
-    reserved_prefix,
 )
 from coconut.util import (
     noop_ctx,
@@ -68,7 +67,6 @@ from coconut.compiler.util import (
     getline,
     lazy_compile_regex,
     is_literal_code,
-    names_in_code,
     dont_reuse_failures_over,
 )
 
@@ -636,6 +634,8 @@ class Matcher(object):
         "checkdefs",
         "names",
         "name_list",
+        "default_defs",
+        "default_funcs",
         "child_groups",
         "child_group_matches",
         "guards",
@@ -785,6 +785,10 @@ class Matcher(object):
         self.pure_defs = set()
         self.fact_aliases = {}
         self.fact_roots = set()
+        # (for the top-level matcher, the functions that evaluate the defaults that it uses, and what to call each of them as; see
+        #  get_default_func)
+        self.default_defs = []
+        self.default_funcs = {}
         # (whether this matcher runs code other than its checks of what's being matched, for may_change_facts)
         self.runs_other_code = False
         # (whether the names that this matcher binds are the variables of a pattern-matching function, which can't have been
@@ -1119,11 +1123,11 @@ class Matcher(object):
         self.runs_other_code = True
         default_expr, = default
         assign_prefix = assign_to + " = "
-        # (including the definitions of any statement lambdas in the default, which can only go in the code to exec)
+        # (including the definitions of any statement lambdas in the default)
         code = None if "const" in default else self.comp.reformat(assign_prefix + default_expr, ignore_errors=False)
-        # (a literal doesn't need the names that have been matched so far, nor the slow exec that gives them to it; since type
-        #  checkers would see it as one of the types of the argument, which would then only be allowed to be used as something
-        #  of its type, they don't see it, just as they don't see what's in an exec)
+        # (a literal doesn't need a function to evaluate it where the names in it are what they are outside of the function;
+        #  type checkers don't see either of them, since they'd see what they give as one of the types of the argument, which
+        #  would then only be allowed to be used as something of its type)
         if code is None or code.startswith(assign_prefix) and is_literal_code(code[len(assign_prefix):]):
             self.add_def(handle_indentation("""
 if {hide}{assign_to} is _coconut_sentinel:
@@ -1135,56 +1139,32 @@ if {hide}{assign_to} is _coconut_sentinel:
             )))
         else:
             internal_assert("expr" in default, "invalid match default tokens", default)
-            vars_var = self.get_temp_var()
-            add_names_code = []
-            for name in list(self.names) + [name for name in sorted(names_in_code(code) or ()) if name in self.parent_names]:
-                add_names_code.append(vars_var + '["' + name + '"] = ' + self.get_set_name_var(name) + "\n")
-            # the variables of an enclosing function aren't in the function's locals() unless the function itself
-            #  refers to them, so refer to the names in the default here (skipping any that aren't defined, or are
-            #  local variables that aren't set yet, which will get looked up as globals as before)
-            free_names = [
-                name for name in sorted(names_in_code(code) or ())
-                if name != assign_to
-                and name not in self.names
-                and name not in self.parent_names
-                and not name.startswith(reserved_prefix)
-            ]
-            if free_names:
-                add_free_names_code = handle_indentation(
-                    """
-if not TYPE_CHECKING:
-    {set_names}
-                    """,
-                    add_newline=True,
-                ).format(
-                    set_names="".join(
-                        handle_indentation(
-                            """
-try:
-    {vars_var}["{name}"] = {name}
-except _coconut.NameError:
-    pass
-                            """,
-                            add_newline=True,
-                        ).format(vars_var=vars_var, name=name)
-                        for name in free_names
-                    ),
-                )
-            else:
-                add_free_names_code = ""
+            own_type_params = self.comp.current_parsing_context("typevars", {}).get("own_type_params", ())
+            args = OrderedDict(
+                (name, self.get_set_name_var(name) if name in self.names or name in self.parent_names else name)
+                for name in self.comp.names_used_by(default)
+                if name in self.names or name in self.parent_names or name in own_type_params
+            )
             self.add_def(handle_indentation("""
-if {assign_to} is _coconut_sentinel:
-    {vars_var} = _coconut.globals().copy()
-    {vars_var}.update(_coconut.locals())
-    {add_free_names_code}{add_names_code}_coconut_exec({code_str}, {vars_var})
-    {assign_to} = {vars_var}["{assign_to}"]
+if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
+    {assign_to} = {default_func}({args})
             """).format(
-                vars_var=vars_var,
-                add_free_names_code=add_free_names_code,
-                add_names_code="".join(add_names_code),
                 assign_to=assign_to,
-                code_str=self.comp.wrap_str_of(code),
+                default_func=self.get_default_func(default_expr, tuple(args)),
+                args=", ".join(args.values()),
             ))
+
+    def get_default_func(self, default_expr, names):
+        """Get what to call with the values that the given names have been matched to so far to evaluate the given default (see
+        Compiler.make_match_default)."""
+        matcher = self.get_top_matcher()
+        # (the same default can be needed in several children; see match_with_default)
+        if (default_expr, names) not in matcher.default_funcs:
+            # (only the matcher for a data type has a name_list)
+            default_def, default_func = self.comp.make_match_default(self.original, self.loc, default_expr, names, in_data=matcher.name_list is not None)
+            matcher.default_defs.append(default_def)
+            matcher.default_funcs[default_expr, names] = default_func
+        return matcher.default_funcs[default_expr, names]
 
     def register_name(self, name):
         """Register a new name at the current position."""

@@ -3192,7 +3192,7 @@ def defined_before_use(code, name, ignore_uses=False, top_level=0):
     If ignore_uses is passed, any definition at the top level counts, even after a use. top_level is the
     indentation level of the block's top level (1 for the indented body of a class that starts with its colon)."""
     def_regex = compile_regex(
-        r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|matchself|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+" + re.escape(name) + r"\s*\("
+        r"(?:(?:async|copyclosure|recursive)\s+|(?:matchsig|matchdefaults|matchself|case)\s+\d+" + re.escape(unwrapper) + r")*def\s+" + re.escape(name) + r"\s*\("
         + r"|" + re.escape(name) + r"\s*(?::[^=\n]*)?=(?!=)",
     )
     use_regex = compile_regex(r"\b" + re.escape(name) + r"\b")

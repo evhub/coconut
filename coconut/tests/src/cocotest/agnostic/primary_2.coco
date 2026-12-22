@@ -262,6 +262,75 @@ def colliding_names_test() -> bool:
     assert with_self$(?, self=3)(1) == (1, 3)
     return True
 
+late_name = "global"
+
+# what's in the defaults of pattern-matching functions is what it is where the function is, as for any other function
+class MatchDefaultsInClass:
+    late_name = "class"
+    match def method(self, y=(late_name, len(late_name))) = y
+    case def case_method:
+        case(self, int(x), y=[late_name]) = (x, y)
+        case(self, x, y=(late_name, x)) = (x, y)
+    in_lambda = match def (x, y=(late_name, x)) => y
+    match data D(x, y=(late_name, x))
+    for in_loop in ["a", "b"]:
+        match def loop_method(self, y=[in_loop]) = y
+    late_name = "later"
+
+def match_default_names_test(late_name=1) -> bool:
+    """Test the names in the defaults of the arguments of pattern-matching functions."""
+    match def f(int(x), y=[late_name, x]) = y
+    addpattern def f(x, y=(late_name, x)) = y
+    case def g:
+        case(==0, y=[late_name]) = y
+        case(x, y=(late_name, x)) = y
+    in_lambda = match def (x, y=(late_name, x)) => y
+    copyclosure match def copied(x, y=(late_name, x)) = y
+    match data D(x, y=(late_name, x))
+    # including one with the name of the argument that it's for
+    match def same_name(x, late_name=late_name) = late_name
+    case def same_name_cases:
+        case(==0, late_name=late_name) = late_name
+        case(_, late_name) = late_name
+        case(x) = (late_name, x)
+    assert f(5) == [1, 5] and f("a") == (1, "a")
+    assert g(0) == [1] and g(5) == (1, 5) == in_lambda(5) == copied(5) == D(5).y
+    assert same_name(5) == 1 == same_name_cases(0) and same_name_cases(5, 6) == 6 and same_name_cases(5) == (1, 5)
+    # defaults are run when the function is called
+    late_name = 2
+    assert f(5) == [2, 5] and f("a") == (2, "a")
+    assert g(0) == [2] and g(5) == (2, 5) == in_lambda(5) == D(5).y
+    assert same_name(5) == 2 == same_name_cases(0)
+    # a class body that they're in is done by then, though
+    assert MatchDefaultsInClass().method() == ("class", 5)
+    assert MatchDefaultsInClass().case_method(1) == (1, ["class"]) and MatchDefaultsInClass().case_method("a") == ("a", ("class", "a"))
+    assert MatchDefaultsInClass.in_lambda(1) == ("class", 1) == MatchDefaultsInClass.D(1).y
+    assert MatchDefaultsInClass().loop_method() == ["b"]
+    def make_class(late_name, other):
+        class Made:
+            in_class = other
+            match def method(self, y=(late_name, other, in_class)) = y
+            copyclosure match def copied(self, y=(late_name, other, in_class)) = y
+            match data D(y=(late_name, other, in_class))
+        return Made
+    Made1, Made2 = make_class(1, 2), make_class(3, 4)
+    assert Made1().method() == (1, 2, 2) == Made1().copied() == Made1.D().y
+    assert Made2().method() == (3, 4, 4) == Made2().copied() == Made2.D().y
+    # the function's own type parameters are there too
+    from typing import cast
+    match def generic[T](x, y=cast(T, 5)) = (x, y)
+    assert generic(1) == (1, 5)
+    # and they can have anything in them that an expression can
+    n = 10
+    match def with_exprs(
+        x,
+        lambdas=[(def (y) => y + i + n + x)(1) for i in [1, 2]],
+        matched=[i for i in [1, "a"] if i matches int()],
+        items=(| x, (def (n) => n + x)(1) |),
+    ) = (lambdas, matched, items |> list)
+    assert with_exprs(100) == ([112, 113], [1], [100, 101])
+    return True
+
 def lazy_parts_test() -> bool:
     """Test that only the parts of a chain (or of what's being flattened) that are used are evaluated, even when it's copied."""
     from copy import copy
@@ -3674,5 +3743,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert search_split_test()
     assert lazy_parts_test()
     assert colliding_names_test()
+    assert match_default_names_test()
 
     return True

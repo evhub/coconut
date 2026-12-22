@@ -38,7 +38,7 @@ import __future__
 import warnings
 from contextlib import contextmanager
 from functools import update_wrapper
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from threading import Lock
 from copy import copy
 
@@ -395,7 +395,6 @@ from coconut.compiler.scoping import (
     WhereRenamer,
     CaseRenamer,
     ClassBodyRenamer,
-    LateVarRenamer,
     type_comment_regex,
     where_target_prefix,
 )
@@ -1007,8 +1006,10 @@ class Compiler(Grammar, CompilerSettings):
         self.temp_vars_by_key = {}
         self.matches_setnames = defaultdict(set)
         self.lambda_setnames = defaultdict(set)
-        # the names of the builders made by handle_expr_scope_closure (see code_added_before_in_lambda)
-        self.lambda_builder_names = set()
+        # the names of the builders made by handle_expr_scope_closure, and of the function that each of them makes
+        self.lambda_builder_funcs = {}
+        # the names of the variables made by class_store
+        self.class_store_vars = set()
         # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
         #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
         #  and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported (PEP 484),
@@ -2034,7 +2035,11 @@ class Compiler(Grammar, CompilerSettings):
             for name in word_regex.findall(code):
                 if name not in names:
                     names.append(name)
-                    if name in self.add_code_before:
+                    # (the code that makes a statement lambda in another lambda or in a comprehension isn't there until
+                    #  that's been parsed; see handle_expr_scope_closure)
+                    if name in self.lambda_builder_funcs:
+                        code_pieces.append(self.lambda_builder_funcs[name])
+                    elif name in self.add_code_before:
                         code_pieces.append(self.add_code_before[name])
         return names
 
@@ -5395,6 +5400,8 @@ else:
         #  see match_self_prefix)
         match_self_names = None
         is_case_def = False
+        # (the functions for the defaults of a pattern-matching function's arguments; see make_match_default)
+        match_defaults_code = ""
         done = False
         while not done:
             if def_stmt.startswith("matchsig "):
@@ -5405,6 +5412,10 @@ else:
                 def_stmt = assert_remove_prefix(def_stmt, "matchself ")
                 match_self_ref, def_stmt = def_stmt.split(unwrapper, 1)
                 match_self_names, is_case_def = self.get_ref("match_self", match_self_ref)
+            elif def_stmt.startswith("matchdefaults "):
+                def_stmt = assert_remove_prefix(def_stmt, "matchdefaults ")
+                match_defaults_ref, def_stmt = def_stmt.split(unwrapper, 1)
+                match_defaults_code = self.deferred_code_proc(self.get_ref("match_defaults", match_defaults_ref))
             elif def_stmt.startswith("addpattern "):
                 def_stmt = assert_remove_prefix(def_stmt, "addpattern ")
                 addpattern = True
@@ -6041,9 +6052,13 @@ if True:
             if decorators:
                 func_from_vars = call_decorators(decorators, func_from_vars)
                 decorators = ""
-            code = "".join(out)
+            code = match_defaults_code + "".join(out)
+            match_defaults_code = ""
             # (locals() in a class body doesn't have the variables of the functions that the class is in)
-            outer_names = self.outer_func_names(func_scope["parent"], self.get_code_names(code)) if annotation_scope == (True, True) else ()
+            outer_names = []
+            if annotation_scope == (True, True):
+                outer_names += self.outer_func_names(func_scope["parent"], self.get_code_names(code))
+                outer_names += OrderedDict.fromkeys(name for name in self.word_regex.findall(code) if name in self.class_store_vars)
             outer_vars_code = "".join(
                 "try: " + vars_var + '.update({"' + name + '": ' + name + "})\nexcept _coconut.NameError: pass\n"
                 for name in outer_names
@@ -6127,7 +6142,7 @@ if TYPE_CHECKING:
             if not out[-1].endswith("\n"):
                 out.append("\n")
             out.append(lazy_annotate_stmt)
-        return "".join(out)
+        return match_defaults_code + "".join(out)
 
     def modify_add_code_before(self, add_code_before_names, code_modifier):
         """Apply code_modifier to all the code corresponding to add_code_before_names."""
@@ -6195,6 +6210,14 @@ if TYPE_CHECKING:
                 return True
         return False
 
+    def get_raw_funcdef(self, func_id):
+        """Get (what goes before the given deferred function, its definition), unprocessed."""
+        decorators, funcdef = self.get_ref("func", func_id)[2:4]
+        defaults_match = self.match_defaults_regex.search(funcdef)
+        if defaults_match:
+            decorators = self.get_ref("match_defaults", defaults_match.group(1)) + decorators
+        return decorators, funcdef
+
     def with_raw_funcdefs(self, inputstring):
         """Replace the deferred functions in the given code with their unprocessed definitions, for inspecting what the code defines."""
         out = []
@@ -6202,8 +6225,7 @@ if TYPE_CHECKING:
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
             if line.startswith(funcwrapper):
                 func_id = int(assert_remove_prefix(line, funcwrapper))
-                decorators, funcdef = self.get_ref("func", func_id)[2:4]
-                line = decorators + funcdef
+                line = "".join(self.get_raw_funcdef(func_id))
             out += [bef_ind, line, aft_ind]
         return "".join(out)
 
@@ -8435,9 +8457,6 @@ if TYPE_CHECKING:
         defaults_def, new_def, replace_def, namedtuple_call, fields, field_types = self.make_match_data_parts(original, loc, decorators, name, match_tokens)
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, new_def + replace_def, stmts, fields, fields_def=defaults_def, field_types=field_types)
 
-    # what add_default_expr in matching.py makes for a name that nothing before a default has bound
-    default_free_name_regex = lazy_compile_regex(r'\["(\w+)"\] = \1\n', re.U)
-
     def make_match_data_parts(self, original, loc, decorators, name, match_tokens):
         """Get the parts of the pattern-matching data type at loc that its patterns (match_tokens) make: (the definitions that go
         before it for its defaults, the definition of its __new__, which checks them, the definition of its _replace, which checks
@@ -8459,22 +8478,6 @@ if TYPE_CHECKING:
             matcher.add_guard(cond)
 
         matching = matcher.out()
-        # the defaults of the fields are only run when they're needed, by __new__, but still have to be able to use what the names
-        #  in them are outside of the data type
-        defaults_def = ""
-        new_field_vars = {}
-        for free_name in sorted(set(self.default_free_name_regex.findall(matching))):
-            # (__new__ can't see the names of a class body that the data type is in)
-            if self.in_outer_class_body(free_name):
-                store = self.get_data_default_store(loc, free_name)
-                defaults_def += store + " = " + free_name + "\n"
-                matching = matching.replace('["' + free_name + '"] = ' + free_name + "\n", '["' + free_name + '"] = ' + store + "\n")
-            # (nor can it use the name of one of its variables for something else before it binds that, other than for a global,
-            #  which a default gets anyway)
-            elif self.parsing_context["func"] and free_name in matcher.name_list:
-                new_field_vars[free_name] = self.get_temp_var(("field", free_name), loc)
-        if new_field_vars:
-            matching = LateVarRenamer(self, set(new_field_vars)).rename(matching, new_field_vars)
         # (the error shows the data line, rather than the first decorator's line)
         pattern_error = self.pattern_error(original, self.get_data_loc(original, loc, decorators), match_to_args_var, check_var, function_match_error_var)
         # (if the patterns use the name cls, it can't also be the usual name for __new__'s first argument)
@@ -8494,12 +8497,12 @@ def __new__({new_cls}, {match_func_paramdef}):
             check_var=check_var,
             matching=matching,
             pattern_error=pattern_error,
-            arg_tuple=tuple_str_of([new_field_vars.get(name, name) for name in matcher.name_list]),
+            arg_tuple=tuple_str_of(matcher.name_list),
         )
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
-        return defaults_def, new_def, replace_def, namedtuple_call, matcher.name_list, tuple(field_types.get(i) for i in range(len(matcher.name_list)))
+        return "".join(matcher.default_defs), new_def, replace_def, namedtuple_call, matcher.name_list, tuple(field_types.get(i) for i in range(len(matcher.name_list)))
 
     def match_data_replace_def(self, loc, matches, fields):
         """Get a _replace for a pattern-matching data type that reruns its constructor's checks.
@@ -9627,6 +9630,15 @@ if not TYPE_CHECKING:
             return False
         outer_vars = self.current_parsing_context("scope")["parent"]["all_vars"]
         return outer_vars is None or name in outer_vars
+
+    def in_class_body_vars(self, original, loc, names, class_ind=-1):
+        """Get which of the given names might be names of the class body with the given index in the class parsing contexts, which
+        what's at loc, with the current scope, is directly in."""
+        class_vars = self.current_parsing_context("scope")["parent"]["all_vars"]
+        # (what the header of a compound statement binds, such as a for loop's variable, isn't known until after what's in it)
+        if class_vars is None or ind_change(original[self.parsing_context["class"][class_ind]["loc"]:loc]) > 1:
+            return names
+        return names & class_vars
 
     def get_data_default_store(self, loc, name):
         """Get where to store what the given name is outside of the data type at loc for the defaults of its fields."""
@@ -11133,7 +11145,10 @@ raise {raise_from_var}
         before_colon = self.match_sig_prefix(
             self.match_func_signature(loc, matches) if mark_ln else None,
             self.get_match_params(loc, matches),
-        ) + before_colon
+        ) + self.match_defaults_prefix([
+            self.mark_lines_with_ln(default_def, lineno(loc, original)) if mark_ln else default_def
+            for default_def in matcher.default_defs
+        ]) + before_colon
         after_docstring = (
             openindent
             + check_var + " = False\n"
@@ -11315,7 +11330,7 @@ raise {raise_from_var}
                         self.get_code_names(self.add_code_before[name] or "", names, own_scope_only)
                         self.get_code_names(self.add_code_before_replacements.get(name) or "", names, own_scope_only)
             elif func_index:
-                decorators, funcdef = self.get_ref("func", func_index)[2:4]
+                decorators, funcdef = self.get_raw_funcdef(func_index)
                 if own_scope_only:
                     funcdef = funcdef.split(openindent, 1)[0]
                 self.get_code_names(decorators + "\n" + funcdef, names, own_scope_only)
@@ -11609,6 +11624,10 @@ if TYPE_CHECKING:
 
         func_code = (
             self.match_sig_prefix(None, self.get_case_def_match_params(loc, all_matches, all_type_sigs, own_type_params))
+            + self.match_defaults_prefix([
+                self.mark_lines_with_ln(default_def, lineno(int(cases[case_ind][1]), original))
+                for case_ind in ordered(matchers) for default_def in matchers[case_ind].default_defs
+            ])
             + self.match_self_prefix(loc, all_matches, is_case_def=True, new_names=new_names)
             + func_code
         )
@@ -11625,6 +11644,61 @@ if TYPE_CHECKING:
                     check_defs.append(check_def)
 
         return "case " + self.add_ref("case_def", (type_param_code, all_type_defs, check_defs)) + unwrapper + func_code
+
+    def make_match_default(self, original, loc, default_expr, names, in_data):
+        """Make the function that evaluates the given default of an argument of the current pattern-matching function (or
+        of a field of the current pattern-matching data type, if in_data), which goes before that function (or data type), so
+        that names in the default are what they are there (except for the given names, which that function has matched so far
+        and passes to it), but still what they are there when it's called, since that's when the default is evaluated.
+
+        As for the default of an ordinary function, that includes the names of a class body that it's directly in, but, since
+        nothing can see those once the class body is done, they're what they are when the function is defined.
+
+        Returns (its definition, how the pattern-matching function refers to it)."""
+        disallow_yield_and_await(default_expr, loc, "the default of a pattern-matching function's argument", "those are evaluated in a function of their own")
+        name = self.get_temp_var("match_default")
+        if in_data:
+            in_class_body, in_function, class_ind = self.data_in_class_body(), bool(self.parsing_context["func"]), -2
+        else:
+            func_context = self.current_parsing_context("func", {})
+            # (a statement lambda in a lambda or comprehension is defined in a function of its own; see handle_expr_scope_closure)
+            in_class_body = func_context.get("in_class_body", False) and not self.enclosing_expr_setnames()
+            in_function, class_ind = func_context.get("in_function", False), -1
+
+        params = list(names)
+        if in_class_body:
+            maybe_class_vars = set(
+                class_var for class_var in self.get_code_names(default_expr)
+                if class_var not in names and class_var not in keyword_vars + const_vars + ("TYPE_CHECKING",) and not class_var.startswith(reserved_prefix)
+            )
+            # (what a where statement's statement uses isn't known until its block, which comes after it)
+            if in_data or not func_context["is_stmt_lambda"]:
+                maybe_class_vars = self.in_class_body_vars(original, loc, maybe_class_vars, class_ind)
+
+            def get_class_var(class_var):
+                """Get what the given name is in the default."""
+                param = self.get_temp_var(("match_default", class_var))
+                # (Python replaces private names in classes, but not in strings)
+                if class_var.startswith("__") and not class_var.endswith("__"):
+                    params.append(param + "=" + class_var)
+                    return param
+                # (CodeWalker.string expects exactly this)
+                params.append(param + '=_coconut.locals().get("' + class_var + '", _coconut_sentinel)')
+                return "(" + class_var + " if " + param + " is _coconut_sentinel else " + param + ")"
+            (default_expr,), _ = ClassBodyRenamer(self, maybe_class_vars).rename([default_expr], get_class_var)
+
+        code = "def " + name + "(" + ", ".join(params) + "):\n" + openindent + "return " + default_expr + "\n" + closeindent
+        if in_class_body:
+            code, name = self.def_for_class_lambda("match_default", name, code, None, in_function, class_ind)
+        # (type checkers would see whatever type the default has as one of the types of the argument)
+        return "if not TYPE_CHECKING:\n" + openindent + code + closeindent, name
+
+    def match_defaults_prefix(self, match_defaults):
+        """Get the prefix (see proc_funcdef) that has the given functions that make_match_default made go before a
+        pattern-matching function."""
+        if not match_defaults:
+            return ""
+        return "matchdefaults " + self.add_ref("match_defaults", "".join(match_defaults)) + unwrapper
 
     def match_sig_prefix(self, signature, match_params):
         """Get the prefix (see proc_funcdef) that gives a pattern-matching function the signature that type checkers see it
@@ -12196,7 +12270,7 @@ if TYPE_CHECKING:
         whether each of them is in body would, since one can start with another)."""
         self.compile_add_code_before_regexes()
         for name in self.word_regex.findall(body):
-            if name in self.add_code_before or name in self.lambda_builder_names:
+            if name in self.add_code_before or name in self.lambda_builder_funcs:
                 return True
         return any(code_name in body for code_name in self.add_code_before_nonword_names)
 
@@ -12680,17 +12754,22 @@ def {builder_name}({builder_params}):
             context = context["parent"]
         return contexts
 
-    def handle_expr_scope_closure(self, name, loc):
-        """Extracts the definition of a name to a separate function that closes on the values that
-        all the variables of the enclosing lambdas and comprehensions have where it's defined."""
-        # the enclosing lambdas and comprehensions whose variables can be seen from here (the first iterable
-        #  of a comprehension and the defaults of a lambda's parameters are evaluated outside of it)
+    def enclosing_expr_setnames(self):
+        """Get the expr_setnames contexts of the enclosing lambdas and comprehensions whose variables can be seen from here,
+        from the inside out (the first iterable of a comprehension and the defaults of a lambda's parameters are evaluated
+        outside of it)."""
         contexts = []
         context = self.current_parsing_context("expr_setnames")
         while context is not None:
             if not context["outside"]:
                 contexts.append(context)
             context = context["parent"]
+        return contexts
+
+    def handle_expr_scope_closure(self, name, loc):
+        """Extracts the definition of a name to a separate function that closes on the values that
+        all the variables of the enclosing lambdas and comprehensions have where it's defined."""
+        contexts = self.enclosing_expr_setnames()
         if not contexts:
             return name
 
@@ -12701,7 +12780,7 @@ def {builder_name}({builder_params}):
         locals_var = self.get_temp_var("lambda_locals", loc_in_context)
         refs_var = self.get_temp_var("lambda_refs", loc_in_context)
         succeeded_contexts = self.expr_setnames_contexts_out_to(contexts[-1])
-        self.lambda_builder_names.add(builder_name)
+        self.lambda_builder_funcs[builder_name] = name
 
         # we only know all of the enclosing lambdas' and comprehensions' variables once they're done being parsed
         def stmt_lambdef_callback():
@@ -14431,9 +14510,10 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
             store_var + " = _coconut.typing.cast(_coconut.typing.Any, None) if TYPE_CHECKING else [None]\n",
             frozenset(),
         )
+        self.class_store_vars.add(store_var)
         return store_var + "[0]"
 
-    def def_for_class_lambda(self, kind, name, code, loc, in_function):
+    def def_for_class_lambda(self, kind, name, code, loc, in_function, class_ind=-1):
         """For the given code that defines the function with the given name in a class body, which is in a function if
         in_function, get (code that defines it such that lambdas and comprehensions in the class body, which can't see
         class-level names, can use it, how they refer to it).
@@ -14579,6 +14659,9 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
                 # 3.12 has type parameter syntax but not defaults, which we can't mix with the TypeVar backport
                 if self.target_info < (3, 13):
                     return self.check_py("313", "type parameter default (or use a target below 3.12)", original, loc, [""])
+            typevar_info = self.current_parsing_context("typevars")
+            if typevar_info is not None:
+                typevar_info["own_type_params"].append(name)
             return stars + name + (": " + raw_bound if raw_bound is not None else "") + raw_default
 
         # on < 3.12, return a type variable assignment
@@ -14864,6 +14947,8 @@ else:
                 "typevar_locs": {},
                 # the names that the bounds, constraints, and defaults of each of new_typevars look up
                 "referenced_names": {},
+                # the names of the scope's own type parameters on 3.12+, where they aren't defined outside of it
+                "own_type_params": [],
             },
         }):
             yield
@@ -14977,6 +15062,7 @@ else:
             "name_prefix": name_prefix,
             "name": None,
             "in_method": False,
+            "loc": loc,
         })
         try:
             # handles support for class type variables and opens a new scope

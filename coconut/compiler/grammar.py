@@ -4069,9 +4069,10 @@ class Grammar(object):
         left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*)", re.U)
 
         def_regex = lazy_compile_regex(r"((async|addpattern|copyclosure|recursive)\s+)*def\b")
-        # (a pattern-matching function's signature, and a pattern-matching method's names for its first argument, come right
-        #  before its def; see Compiler.name_match_funcdef_handle)
-        addpattern_def_regex = lazy_compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:(?:matchsig|matchself)\s+\d+" + unwrapper + r")*def\s+([\w.]+)")
+        # (a pattern-matching function's signature, the functions for its defaults, and a pattern-matching method's names for
+        #  its first argument come right before its def; see Compiler.name_match_funcdef_handle)
+        addpattern_def_regex = lazy_compile_regex(r"(?:(?:copyclosure|recursive)\s+)*addpattern\s+(?:(?:copyclosure|recursive)\s+)*(?:(?:matchsig|matchdefaults|matchself)\s+\d+" + unwrapper + r")*def\s+([\w.]+)")
+        match_defaults_regex = lazy_compile_regex(r"\bmatchdefaults (\d+)" + unwrapper)
 
         yield_regex = lazy_compile_regex(r"\byield(?!\s+_coconut\.asyncio_From)\b")
         async_generator_yield_from_regex = lazy_compile_regex(r"\b_coconut\.async_generator\.yield_from_\(")
