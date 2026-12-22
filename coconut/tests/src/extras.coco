@@ -2468,6 +2468,20 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert parse("exec('B = 1', globals())\nprint(B)\n")
     assert_raises(-> parse("x = globals().get('y')\nprint(C)\n"), CoconutStyleError, err_has="undefined name 'C'")
     assert parse("from enum import IntEnum, global_enum\n@global_enum\nclass Month(IntEnum):\n    JANUARY = 1\nprint(JANUARY)\n")
+    # assignment expressions in f-strings assign to variables of the scope that the f-string is in (but the variables of
+    #  comprehensions in f-strings are only theirs)
+    for f_str_target in ("3.8", "3.12"):
+        setup(line_numbers=False, strict=True, target=f_str_target)
+        assert parse('print(f"{(x := 1)}", x)\ndef f() = x\n')
+        assert parse('def f():\n    print(f"{1:{(x := 2)}}")\n    return x\n')
+        assert parse("""def f(xs):\n    print(f"{f'{[(x := y) for y in xs]}'}")\n    return x\n""")
+        assert parse('y = x where:\n    print(f"{(x := 1)}")\n')
+        assert_raises(-> parse('def f():\n    print(f"{(x := 1)}")\ndef g() = x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        assert_raises(-> parse('def f(xs):\n    print(f"{[x for x in xs]}")\n    return x\n'), CoconutStyleError, err_has="undefined name 'x'")
+        # (so the defaults of a data type's fields have to get the ones of a class body that it's in from outside of it)
+        in_class_body = parse('class A:\n    print(f"{(x := 1)}")\n    data B(y=x)\n')
+        assert "_coconut_data_default_x_0" in in_class_body, in_class_body
+    setup(line_numbers=False, strict=True)
 
     # forward references shouldn't hide actual errors later in the file
     assert_raises(-> parse(d"""

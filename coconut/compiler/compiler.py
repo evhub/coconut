@@ -1114,12 +1114,15 @@ class Compiler(Grammar, CompilerSettings):
         collected_name_warnings, self.collected_name_warnings = self.collected_name_warnings, None
         deferred_errs, self.deferred_errs = self.deferred_errs, {}
         annotation_subscript_locs, self.annotation_subscript_locs = self.annotation_subscript_locs, set()
+        outer_scope = self.current_parsing_context("scope")
         parsing_context, self.parsing_context = self.parsing_context, defaultdict(list)
-        # (assignment expressions in f-strings also assign to the variables of where statements)
+        # (assignment expressions in f-strings also assign to the variables of where statements and of the scopes they're in)
         self.parsing_context["where"] = parsing_context["where"]
+        inner_scope = self.get_empty_scope(inner=True)
+        inner_scope["outside_f_str"] = outer_scope
         try:
             with self.add_to_parsing_context({
-                "scope": self.get_empty_scope(inner=True),
+                "scope": inner_scope,
             }):
                 with ComputationNode.using_overrides():
                     yield
@@ -15469,8 +15472,13 @@ else:
                 and scope["parent"]["all_vars"] is not None
             ):
                 scope["parent"]["all_vars"].add(name)
-            elif not expr_setname and scope["all_vars"] is not None:
-                scope["all_vars"].add(name)
+            elif not expr_setname:
+                # (see inner_environment)
+                var_scope = scope
+                while var_scope.get("outside_f_str") is not None:
+                    var_scope = var_scope["outside_f_str"]
+                if var_scope["all_vars"] is not None:
+                    var_scope["all_vars"].add(name)
         else:
             self.name_info[name]["referenced"].add(loc)
             # globals() and enum.global_enum can define names that undefined name checking can't see
