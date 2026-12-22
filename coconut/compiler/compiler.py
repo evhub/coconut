@@ -205,6 +205,7 @@ from coconut.compiler.matching import (
 )
 from coconut.compiler.grammar import (
     Grammar,
+    make_lambda,
     lazy_list_handle,
     disallow_yield_and_await,
     get_infix_items,
@@ -1434,9 +1435,15 @@ class Compiler(Grammar, CompilerSettings):
             cls.method("comp_it_item_manage"),
             include_in_packrat_context=True,
         )
-        cls.lambda_param_default <<= manage(
+        lambda_param_default = manage(
             cls.lambda_param_default_ref,
             cls.method("lambda_param_default_manage"),
+            include_in_packrat_context=True,
+        )
+        # (likewise for what functions they can't use the variables of, and for whether they're in a class body)
+        param_default = manage(
+            cls.param_default_ref,
+            cls.method("param_default_manage"),
             include_in_packrat_context=True,
         )
         cls.unpack_comp_item <<= manage(
@@ -1512,7 +1519,8 @@ class Compiler(Grammar, CompilerSettings):
         cls.simple_assign <<= attach(cls.simple_assign_ref, cls.method("simple_assign_handle"))
         cls.expr_simple_assign <<= attach(cls.expr_simple_assign_ref, cls.method("simple_assign_handle"))
         cls.unsafe_simple_assign <<= attach(cls.unsafe_simple_assign_ref, cls.method("simple_assign_handle"))
-        cls.param_default <<= attach(cls.param_default_ref, cls.method("param_default_handle"))
+        cls.param_default <<= attach(param_default, cls.method("param_default_handle"))
+        cls.lambda_param_default <<= attach(lambda_param_default, cls.method("param_default_handle"))
         cls.basic_stmt <<= attach(cls.basic_stmt_ref, cls.method("basic_stmt_handle"))
 
         # handle all star assignments with star_assign_item_check
@@ -1597,7 +1605,13 @@ class Compiler(Grammar, CompilerSettings):
         cls.cases_stmt <<= attach(cls.cases_stmt_ref, cls.method("cases_stmt_handle"))
         cls.assign_match_expr_stmt <<= attach(cls.assign_match_expr_stmt_ref, cls.method("assign_match_expr_stmt_handle"))
         cls.return_match_expr <<= attach(cls.return_match_expr_ref, cls.method("return_match_expr_handle"))
-        cls.decorators <<= attach(cls.decorators_ref, cls.method("decorators_handle"))
+        # (every kind of statement that can have decorators tries to parse them in its own parsing contexts)
+        cls.decorators <<= handle_and_manage(
+            cls.decorators_ref,
+            cls.method("decorators_handle"),
+            cls.method("decorators_manage"),
+            include_in_packrat_context=False,
+        )
         cls.unsafe_typedef_or_expr <<= attach(cls.unsafe_typedef_or_expr_ref, cls.method("unsafe_typedef_or_expr_handle"))
         cls.testlist_star_expr <<= attach(cls.testlist_star_expr_ref, cls.method("testlist_star_expr_handle"))
         cls.list_expr <<= attach(cls.list_expr_ref, cls.method("list_expr_handle"))
@@ -5335,6 +5349,17 @@ else:
             span = self.funcdef_name_span(original, loc)
         return self.make_err(CoconutSyntaxError, message, original, span[0], endpoint=span[1])
 
+    def outer_func_names(self, scope, names):
+        """Get which of the given names might be variables of the functions that the given class scope is in."""
+        outer_names = set()
+        while scope is not None and scope["parent"] is not None:
+            if scope["all_vars"] is None:
+                return sorted(names - set(keyword_vars + const_vars))
+            if not scope.get("is_class"):
+                outer_names |= names & scope["all_vars"]
+            scope = scope["parent"]
+        return sorted(outer_names)
+
     def proc_funcdef(self, original, loc, decorators, funcdef, is_async, in_method, is_stmt_lambda, annotation_scope=(False, False), func_scope=None):
         """Determines if TCO or TRE can be done and if so does it,
         handles dotted function names, and universalizes async functions.
@@ -6017,6 +6042,12 @@ if True:
                 func_from_vars = call_decorators(decorators, func_from_vars)
                 decorators = ""
             code = "".join(out)
+            # (locals() in a class body doesn't have the variables of the functions that the class is in)
+            outer_names = self.outer_func_names(func_scope["parent"], self.get_code_names(code)) if annotation_scope == (True, True) else ()
+            outer_vars_code = "".join(
+                "try: " + vars_var + '.update({"' + name + '": ' + name + "})\nexcept _coconut.NameError: pass\n"
+                for name in outer_names
+            )
             # (the generated code goes with the first line of the function, rather than the generated lines after the
             #  function getting the next line's number, after which the next line gets its own number again)
             def_ln = lineno(loc, original)
@@ -6027,7 +6058,7 @@ if TYPE_CHECKING:
     {vars_var} = {{"{def_name}": {def_name}}}
 else:
     {vars_var} = _coconut.globals().copy()
-    {vars_var}.update(_coconut.locals())
+    {outer_vars_code}{vars_var}.update(_coconut.locals())
     _coconut_exec({code_str}, {vars_var})
 {func_name} = {func_from_vars}{dotted_assign_comment}
                 ''',
@@ -6042,6 +6073,7 @@ else:
                             func_name=func_name,
                             def_name=def_name,
                             vars_var=vars_var,
+                            outer_vars_code=outer_vars_code,
                             code_str=self.wrap_exec_str(code),
                             func_from_vars=func_from_vars,
                             dotted_assign_comment=dotted_assign_comment,
@@ -8168,7 +8200,7 @@ if TYPE_CHECKING:
                 ),
                 loc,
             )
-        return "(lambda {x}: {body})({value})".format(x=none_coalesce_var, body=lambda_body, value=value)
+        return "(" + make_lambda(lambda_body, none_coalesce_var) + ")(" + value + ")"
 
     def none_coalesce_handle(self, original, loc, tokens):
         """Process the None-coalescing operator."""
@@ -8205,7 +8237,7 @@ if TYPE_CHECKING:
         """Process class definitions."""
         decorators, name, paramdefs, classlist_toks, body = tokens
         # (type params on >= 3.12 and type var assignments on < 3.12)
-        typevar_defs = "" if self.target_info >= (3, 12) else self.class_typevar_defs("".join(paramdefs))
+        typevar_defs = self.class_typevar_defs("" if self.target_info >= (3, 12) else "".join(paramdefs))
         body = self.lazy_annotate_class_body(original, loc, classlist_toks, body)
         return typevar_defs + self.make_classdef(original, loc, decorators, name, paramdefs, classlist_toks, body)
 
@@ -8801,12 +8833,14 @@ if not TYPE_CHECKING:
         if outer is None:
             paramdefs = info["paramdefs"]
             native_params = ""
+            own_typevar_defs = ""
             if self.target_info >= (3, 12):
                 if paramdefs:
                     native_params = "[" + ", ".join(paramdefs) + "]"
             else:
-                # (which go with the union line, rather than with the first decorator's line)
-                out.append(self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), lineno(data_loc, original))))
+                own_typevar_defs = "".join(paramdefs)
+            # (which go with the union line, rather than with the first decorator's line)
+            out.append(self.class_typevar_defs(self.mark_lines_with_ln(own_typevar_defs, lineno(data_loc, original))))
             param_args = self.get_type_param_args(paramdefs)
             any_param_args = self.get_any_type_param_args(paramdefs)
             params = {
@@ -9596,8 +9630,10 @@ if not TYPE_CHECKING:
 
     def get_data_default_store(self, loc, name):
         """Get where to store what the given name is outside of the data type at loc for the defaults of its fields."""
+        if self.data_in_class_body() and self.parsing_context["func"]:
+            return self.class_store("data_default_" + name, loc, class_ind=-2)
         store_var = self.get_temp_var(("data_default", name), loc)
-        # (a class body can't see the names of a class body that it's in; see matches_test_handle)
+        # (a class body can't see the names of a class body that it's in; see def_for_class_lambda)
         return "_coconut.globals()[" + repr(store_var) + "]" if self.data_in_class_body() else store_var
 
     def make_data_defaults(self, loc, field_names, defaults, body_code):
@@ -9610,7 +9646,7 @@ if not TYPE_CHECKING:
         names = set()
         for default in defaults:
             self.get_code_names(default, names)
-        names -= set(("None", "True", "False"))
+        names -= set(keyword_vars + const_vars)
         if not names:
             return "", defaults
 
@@ -9627,6 +9663,24 @@ if not TYPE_CHECKING:
 
         new_defaults, stores = ClassBodyRenamer(self, need_store).rename(defaults, partial(self.get_data_default_store, loc))
         return "".join(store + " = " + name + "\n" for name, store in stores.items()), new_defaults
+
+    def separate_data_body_vars(self, loc, field_names, body):
+        """Make what the given compiled body of a data type uses in the class body itself, rather than in a method, be what it is
+        outside of the data type, even if it has the name of a field, as Coconut's own code for the fields binds their names in
+        the class body.
+
+        Returns (definitions that go before the data type, the new body, which has to be wrapped as an early passthrough (see
+        process_deferred_code)), or None if the body is fine as it is."""
+        names = set(
+            name for name in self.get_code_names(body, own_scope_only=True) & set(field_names)
+            if not self.in_outer_class_body(name)
+        )
+        if not names:
+            return None
+        (new_body,), stores = ClassBodyRenamer(self, names).rename([self.process_deferred_code(body)], partial(self.get_data_default_store, loc))
+        if not stores:
+            return None
+        return "".join(store + " = " + name + "\n" for name, store in stores.items()), new_body
 
     def data_field_annotations(self, field_names, field_types):
         """Get the statements that annotate the given fields of a data type in its body with their types (see assemble_data)."""
@@ -10332,12 +10386,16 @@ if not TYPE_CHECKING:
         out = []
         # paramdefs are type params on >= 3.12 and type var assignments on < 3.12
         if self.target_info >= (3, 12):
+            own_typevar_defs = ""
             if paramdefs:
                 name += "[" + ", ".join(paramdefs) + "]"
-        elif variant_of is None:
-            out += [self.class_typevar_defs(self.mark_lines_with_ln("".join(paramdefs), data_ln))]
         else:
-            internal_assert(not paramdefs, "union variant with its own type parameters", paramdefs)
+            own_typevar_defs = "".join(paramdefs)
+        if variant_of is None:
+            out += [self.class_typevar_defs(self.mark_lines_with_ln(own_typevar_defs, data_ln))]
+        else:
+            internal_assert(not own_typevar_defs, "union variant with its own type parameters", paramdefs)
+        fields_def_ind = len(out)
         out += [
             self.mark_lines_with_ln(fields_def, data_ln),
             decorators,
@@ -10449,12 +10507,23 @@ __slots__ = ()
         # create full data definition
         if rest is not None and rest != "pass\n":
             out.append(rest)
+        # (which line of the data type is the last one with code on it, and which one is its last one)
+        data_code = "".join(out)
+        last_code_ln = self.last_ln_in(data_code, data_ln, code_lines_only=True)
+        last_ln = self.last_ln_in(data_code, data_ln)
+        if rest is not None:
+            separated_vars = self.separate_data_body_vars(loc, field_names, rest)
+            if separated_vars is not None:
+                outer_defs, new_rest = separated_vars
+                out[-1] = self.wrap_passthrough(new_rest, early=True)
+                out[fields_def_ind] = self.mark_lines_with_ln(fields_def + "".join(
+                    outer_def for outer_def in literal_lines(outer_defs, True) if outer_def not in fields_def
+                ), data_ln)
         if lazy_annotate_call is not None:
             # (which goes with the last line of code in the data type, then goes back to its last line, as for classes)
-            data_code = "".join(out)
             out += [
-                "if not TYPE_CHECKING: ", lazy_annotate_call, self.wrap_line_number(self.last_ln_in(data_code, data_ln, code_lines_only=True)), "\n",
-                self.wrap_line_number(self.last_ln_in(data_code, data_ln)), "\n",
+                "if not TYPE_CHECKING: ", lazy_annotate_call, self.wrap_line_number(last_code_ln), "\n",
+                self.wrap_line_number(last_ln), "\n",
             ]
         out.append(closeindent)
 
@@ -10462,10 +10531,9 @@ __slots__ = ()
         #  (which goes with the last line of code in the data type, rather than getting the next line's number and comments,
         #  then goes back to the data type's last line, as for classes)
         if self.target_info < (3, 6):
-            data_code = "".join(out)
             out += [
-                "_coconut_call_set_names(", name, ")", self.wrap_line_number(self.last_ln_in(data_code, data_ln, code_lines_only=True)), "\n",
-                self.wrap_line_number(self.last_ln_in(data_code, data_ln)), "\n",
+                "_coconut_call_set_names(", name, ")", self.wrap_line_number(last_code_ln), "\n",
+                self.wrap_line_number(last_ln), "\n",
             ]
 
         return "".join(out)
@@ -11232,9 +11300,11 @@ raise {raise_from_var}
         re.U,
     )
 
-    def get_code_names(self, code, names=None):
+    def get_code_names(self, code, names=None, own_scope_only=False):
         """Get all the names in the given compiled code, other than attributes, including those in the functions, f-strings,
-        annotations, etc. that it refers to, adding them to names if given."""
+        annotations, etc. that it refers to, adding them to names if given.
+
+        If own_scope_only, those that are only in the bodies of deferred functions are left out."""
         if names is None:
             names = set()
         for func_index, ref_index, name in self.code_name_regex.findall(code):
@@ -11242,11 +11312,13 @@ raise {raise_from_var}
                 if name not in names:
                     names.add(name)
                     if name in self.add_code_before:
-                        self.get_code_names(self.add_code_before[name] or "", names)
-                        self.get_code_names(self.add_code_before_replacements.get(name) or "", names)
+                        self.get_code_names(self.add_code_before[name] or "", names, own_scope_only)
+                        self.get_code_names(self.add_code_before_replacements.get(name) or "", names, own_scope_only)
             elif func_index:
                 decorators, funcdef = self.get_ref("func", func_index)[2:4]
-                self.get_code_names(decorators + "\n" + funcdef, names)
+                if own_scope_only:
+                    funcdef = funcdef.split(openindent, 1)[0]
+                self.get_code_names(decorators + "\n" + funcdef, names, own_scope_only)
             elif ref_index:
                 reftype, ref = self.get_ref(None, ref_index)
                 if ref_index in self.f_str_exprs:
@@ -11262,7 +11334,7 @@ raise {raise_from_var}
                 while parts:
                     part = parts.pop()
                     if isinstance(part, str):
-                        self.get_code_names(part, names)
+                        self.get_code_names(part, names, own_scope_only)
                     elif isinstance(part, (tuple, list)):
                         parts += part
         return names
@@ -11292,8 +11364,10 @@ raise {raise_from_var}
                 # (all the cases share the names of Coconut's own that they use)
                 if not name.startswith(reserved_prefix)
             ))
-            # (it does have the variables of where statements, which are early passthroughs)
-            names_known_bound.append(assigned if assigned is not None and early_passthrough_wrapper not in case_code else set())
+            # (it does have the variables of where statements, which are early passthroughs, and of matches tests, which are in
+            #  functions of their own)
+            only_own_vars = early_passthrough_wrapper not in case_code and not any(name.startswith(reserved_prefix + "_matches_") for name in code_names[i])
+            names_known_bound.append(assigned if assigned is not None and only_own_vars else set())
         maybe_bound = set().union(*bound_names)
         used_in = defaultdict(set)
         for i in range(len(case_codes)):
@@ -11994,8 +12068,7 @@ if TYPE_CHECKING:
                 )
             self.add_code_before[name] = funcdef_code
 
-        # (statement lambdas are parsed in their own function parsing context; see func_manage)
-        runtime = self.handle_expr_scope_closure(name, loc, in_class_body=self.current_parsing_context("func", {}).get("in_class_body", False))
+        runtime = self.handle_expr_scope_closure(name, loc)
         # (in a call, the lambda has to be right there for type checkers to give its parameters types from the call)
         if type_checking_lambda is not None and is_call_arg:
             return "(" + type_checking_lambda + " if TYPE_CHECKING else " + runtime + ")"
@@ -12345,17 +12418,12 @@ def {func_name}({item_var}):
         #  comprehension variables (note that this means patterns can't reference variables
         #  bound by earlier comprehension clauses)
         func_code = self.decoratable_funcdef_stmt_handle(original, loc, [funcdef], is_stmt_lambda=True)
-        # comprehensions can't see class-level names, so inside of class bodies we bind the function globally
-        #  (and look it up via globals() since type checkers don't understand that)
-        cls_context = self.current_parsing_context("class")
-        if cls_context is not None and not self.in_method:
-            func_code = "global " + func_name + "\n" + func_code
-            func_ref = "_coconut.globals()[" + repr(func_name) + "]"
-        else:
-            func_ref = func_name
+        if self.current_parsing_context("class") is not None and not self.in_method:
+            func_code, func_ref = self.def_for_class_lambda("match_comp", func_name, func_code, self.loc_in_context(loc), in_function=bool(self.parsing_context["func"]))
+            self.add_code_before_replacements[func_name] = func_ref
         self.add_code_before[func_name] = func_code
 
-        out = for_kwd + item_var + " in " + iterable + " for " + unpack + " in (" + func_ref + "(" + item_var + "),)"
+        out = for_kwd + item_var + " in " + iterable + " for " + unpack + " in (" + func_name + "(" + item_var + "),)"
         if rest:
             out += " " + rest
         return out
@@ -12408,15 +12476,12 @@ def {func_name}({item_var}):
         match_code = matcher.build()
         disallow_yield_and_await(match_code, loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
-        # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
-        #  the function globally (and look it up via globals() since type checkers don't understand that)
-        cls_context = self.current_parsing_context("class")
-        bind_globally = cls_context is not None and not self.in_method
+        in_class_body = self.current_parsing_context("class") is not None and not self.in_method
 
         # if everything the pattern matches is an instance of some class, tell type checkers
         #  that the value is one if the test is True (in a type comment, so it's never evaluated)
         #  (but not in class bodies, where type checkers see the function as a method)
-        match_cls = None if bind_globally else self.get_match_class_or_union(pattern)
+        match_cls = None if in_class_body else self.get_match_class_or_union(pattern)
         if match_cls is None:
             return_type = "_coconut.bool"
         else:
@@ -12441,10 +12506,10 @@ def {func_name}({match_to_var}):{type_comment}
 
         def set_func_code(code, ref):
             """Define the match function with the given code, and refer to it with the given ref."""
-            if bind_globally:
+            if in_class_body:
                 ref_name = ref.split("(", 1)[0]
-                code = "global " + ref_name + "\n" + code
-                ref = "_coconut.globals()[" + repr(ref_name) + "]" + ref[len(ref_name):]
+                code, store_ref = self.def_for_class_lambda("matches", ref_name, code, loc_in_context, in_function=bool(self.parsing_context["func"]))
+                ref = store_ref + ref[len(ref_name):]
             self.add_code_before[func_name] = code
             if ref != func_name:
                 self.add_code_before_replacements[func_name] = ref
@@ -12615,7 +12680,7 @@ def {builder_name}({builder_params}):
             context = context["parent"]
         return contexts
 
-    def handle_expr_scope_closure(self, name, loc, in_class_body=False):
+    def handle_expr_scope_closure(self, name, loc):
         """Extracts the definition of a name to a separate function that closes on the values that
         all the variables of the enclosing lambdas and comprehensions have where it's defined."""
         # the enclosing lambdas and comprehensions whose variables can be seen from here (the first iterable
@@ -12629,6 +12694,8 @@ def {builder_name}({builder_params}):
         if not contexts:
             return name
 
+        # (statement lambdas are parsed in their own function parsing context; see func_manage)
+        func_context = self.current_parsing_context("func", {})
         loc_in_context = self.loc_in_context(loc)
         builder_name = self.get_temp_var("lambda_builder", loc_in_context)
         locals_var = self.get_temp_var("lambda_locals", loc_in_context)
@@ -12655,15 +12722,9 @@ def {builder_name}({builder_params}):
             #  why names that aren't local where the function is defined are looked up from there instead; names
             #  that aren't bound yet there (e.g. the variables of later for clauses) are left unbound, just as they
             #  are there (the actual code for the function will automatically be added by add_code_before for name)
-            # lambdas and comprehensions can't see class-level names, so inside of class bodies we bind
-            #  the builder globally (and look it up via globals() since type checkers don't understand that)
-            if in_class_body:
-                builder_ref = "_coconut.globals()[" + repr(builder_name) + "]"
-            else:
-                builder_ref = builder_name
+            builder_ref = builder_name
             builder_code = "".join(
-                ["global " + builder_name + "\n" if in_class_body else ""]
-                + ["def " + builder_name + "(" + (locals_var + ", " + refs_var if names else "") + "):\n" + openindent]
+                ["def " + builder_name + "(" + (locals_var + ", " + refs_var if names else "") + "):\n" + openindent]
                 + ([
                     # (type checkers just see all of the variables as Any, without looking at the builder's
                     #  arguments, which they'd otherwise see as those of a method in a class body)
@@ -12678,6 +12739,8 @@ def {builder_name}({builder_params}):
                 ] + [closeindent] if names else [])
                 + ["return " + name + closeindent]
             )
+            if func_context.get("in_class_body", False):
+                builder_code, builder_ref = self.def_for_class_lambda("lambda", builder_name, builder_code, loc_in_context, in_function=func_context["in_function"])
             self.add_code_before[builder_name] = builder_code
             # locals() only has the variables of the enclosing lambdas and comprehensions that the code where
             #  it's called refers to, so we refer to all of them in the lambda used to look up non-local names
@@ -14358,10 +14421,35 @@ class {protocol_var}({tokens}, _coconut.typing.Protocol): pass
         self.add_hoisted_typevar_defs(cls_context, self.mark_lines_with_ln(typevar_defs, lineno(loc, original)), self.new_typevar_referenced_names())
         return True
 
+    def class_store(self, kind, loc, class_ind=-1):
+        """Get where to store something for the code of the class body with the given index in the class parsing contexts that
+        can't see the names of the class body, such as that of a lambda or comprehension, which could run after the function
+        that the class is in, if it's in one, is called again."""
+        store_var = self.get_temp_var(kind + "_store", loc)
+        self.add_hoisted_typevar_defs(
+            self.parsing_context["class"][class_ind],
+            store_var + " = _coconut.typing.cast(_coconut.typing.Any, None) if TYPE_CHECKING else [None]\n",
+            frozenset(),
+        )
+        return store_var + "[0]"
+
+    def def_for_class_lambda(self, kind, name, code, loc, in_function):
+        """For the given code that defines the function with the given name in a class body, which is in a function if
+        in_function, get (code that defines it such that lambdas and comprehensions in the class body, which can't see
+        class-level names, can use it, how they refer to it).
+
+        Outside of functions, it's a global, set and looked up via globals() since type checkers don't understand a global
+        statement in a class, and there can't be a second one if the same code goes in two places (see stmt_lambdef_handle)."""
+        if in_function:
+            store = self.class_store(kind, loc)
+        else:
+            store = "_coconut.globals()[" + repr(name) + "]"
+        return code.rstrip("\n") + "\n" + store + " = " + name + "\ndel " + name + "\n", store
+
     def class_typevar_defs(self, own_typevar_defs=""):
         """Get the definitions of the type variables that go before the current class on targets below 3.12: those for its
         own type parameters (own_typevar_defs), followed by those for the type parameters of its methods and of the classes
-        in its body.
+        in its body, as well as (on any target) those of the variables for class_store.
 
         A type variable defined in a class body wouldn't be visible in the bodies of the methods of that class (where
         type parameters are on 3.12+), so the type variables of a class that is directly in the body of another class
@@ -14808,10 +14896,11 @@ else:
         or outside of any of them."""
         context = expr_setnames_context
         while context is not None:
-            if wildcard in context["new_names"]:
+            if self.implicit_lambda_start_regex.match(original, context["loc"]):
+                if not context["outside"]:
+                    return True
+            elif wildcard in context["new_names"]:
                 return False
-            if not context["outside"] and self.implicit_lambda_start_regex.match(original, context["loc"]):
-                return True
             context = context["parent"]
         return False
 
@@ -14990,10 +15079,11 @@ else:
     @contextmanager
     def has_expr_setname_manage(self, original, loc, item, is_lambda=False):
         """Handle parses that can assign expr_setname (lambdas and comprehensions)."""
+        is_implicit_lambda = is_lambda and self.implicit_lambda_start_regex.match(original, loc)
         with self.add_to_parsing_context({
             "expr_setnames": {
                 "parent": self.current_parsing_context("expr_setnames"),
-                "new_names": set(),
+                "new_names": set((wildcard,) if is_implicit_lambda else ()),
                 "callbacks": [],
                 "loc": loc,
                 # whether what's being parsed is evaluated outside of the lambda or comprehension (see outside_expr_scope_manage)
@@ -15052,6 +15142,50 @@ else:
         """Manage the defaults of a lambda's parameters, which are evaluated outside of the lambda."""
         with self.outside_expr_scope_manage(self.current_parsing_context("expr_setnames")):
             yield
+
+    @contextmanager
+    def outside_func_manage(self):
+        """Manage parts of a function's definition that are evaluated outside of the function."""
+        func_context = self.parsing_context["func"].pop()
+        cls_context = self.current_parsing_context("class")
+        if cls_context is not None:
+            in_method, cls_context["in_method"] = cls_context["in_method"], not func_context["in_class_body"]
+        try:
+            yield
+        finally:
+            if cls_context is not None:
+                cls_context["in_method"] = in_method
+            self.parsing_context["func"].append(func_context)
+
+    @contextmanager
+    def param_default_manage(self, original, loc, item):
+        """Manage the defaults of a function's parameters, which are evaluated outside of the function."""
+        expr_scope = self.parsing_context["expr_scope"].pop()
+        try:
+            with self.outside_func_manage():
+                yield
+        finally:
+            self.parsing_context["expr_scope"].append(expr_scope)
+
+    @contextmanager
+    def decorators_manage(self, original, loc, item):
+        """Manage the decorators of a function or class, which are evaluated outside of it."""
+        expr_scope = self.parsing_context["expr_scope"].pop()
+        scope = self.parsing_context["scope"].pop()
+        try:
+            if expr_scope == "class":
+                cls_context = self.parsing_context["class"].pop()
+                try:
+                    yield
+                finally:
+                    self.parsing_context["class"].append(cls_context)
+            else:
+                internal_assert(expr_scope == "function", "invalid expr_scope for decorators", expr_scope)
+                with self.outside_func_manage():
+                    yield
+        finally:
+            self.parsing_context["scope"].append(scope)
+            self.parsing_context["expr_scope"].append(expr_scope)
 
     @contextmanager
     def no_assignment_expr_manage(self, original, loc, item):

@@ -183,6 +183,85 @@ def data_named_like_builtins_test() -> bool:
     return True
 
 
+def call_with_deco_items(items) = func => (func, items)
+# a statement lambda can use the variables of the functions, lambdas, and comprehensions that it's in, and be used in anything
+#  there, wherever that is in a class
+class LambdasInClass:
+    lazy = (| (def (x) => x + 1)(1), (def (x) => x + 2)(1) |)
+    chained = [(def (x) => x + 1)(1)] :: [3]
+    coalesced = (def (x) => x)(None) ?? (def (x) => x + 1)(1)
+    in_default = def (x, ys=[(def (y) => y + 1)(i) for i in [1, 2]]) => (x, ys)
+    def method(self, y=(def (y) => y + 1)(1), is_int=1 matches int()) = (y, is_int)
+    @call_with_deco_items([(def (y) => y + 1)(i) for i in [1, 2]])
+    def decorated(self) = 1
+@call_with_deco_items([(def (y) => y + 1)(i) for i in [1, 2]])
+class DecoratedClass
+
+def colliding_names_test() -> bool:
+    """Test names that are the same as other names that they don't have anything to do with."""
+    assert LambdasInClass.lazy |> list == [2, 3] == LambdasInClass.chained |> list
+    assert LambdasInClass.coalesced == 2
+    assert LambdasInClass.in_default(1) == (1, [2, 3])
+    assert LambdasInClass().method() == (2, True)
+    assert LambdasInClass.decorated[1] == [2, 3] == globals()["DecoratedClass"][1]
+    assert (5 |> (=> (def (x) => (x, _))(1))) == (1, 5)
+    # what's in a class that a function defines uses that call's variables, even after the function is called again
+    def make_class(n):
+        class Made:
+            is_n = x => x matches (==n)
+            add_n = x => (def (y) => y + n)(x)
+            with_n = xs => [i for (==n, i) in xs]
+            def method(self, ys=[(def (y) => y + n)(i) for i in [1, 2]], is_int=[i matches int() for i in [1, ""]]) = (ys, is_int)
+            match data D(x=n)
+            @call_with_deco_items([(def (y) => y + n)(i) for i in [1, 2]])
+            def decorated(self) = n
+            copyclosure def copied(self) = n
+            copyclosure case def copied_case:
+                case(self, int()) = n
+        return Made
+    Made1, Made2 = make_class(1), make_class(2)
+    assert Made1.is_n(1) and not Made1.is_n(2) and Made2.is_n(2)
+    assert Made1.add_n(1) == 2 and Made2.add_n(1) == 3
+    assert Made1.with_n([(1, 10)]) == [10] and Made2.with_n([(2, 20)]) == [20]
+    assert Made1().method() == ([2, 3], [True, False]) and Made2().method() == ([3, 4], [True, False])
+    assert Made1.D().x == 1 and Made2.D().x == 2
+    assert Made1.decorated[1] == [2, 3] and Made2.decorated[1] == [3, 4]
+    assert Made1().copied() == 1 == Made1().copied_case(0) and Made2().copied() == 2 == Made2().copied_case(0)
+    # a name in the body of a data type that's the name of one of its fields is still what it is outside of the data type
+    def make_data(x):
+        data D(x):
+            y = x
+            zs = [x for _ in range(2)]
+            def with_default(self, x, y=x) = (x, y)
+        return D
+    assert make_data(5).y == 5 and make_data(5).zs == [5, 5] and make_data(5)(1).with_default(2) == (2, 5)
+    assert (D.y, D(3).x, b) == (1, 3, 2) where:
+        a, b = 1, 2
+        data D(x, b=a or b):
+            y = a
+    # the variables of a case def's cases, when a 'matches' in one uses a name that another one binds
+    seen = 8
+    case def with_matches:
+        case(==0, _) = (_ => seen)(1 if [1] matches [seen] else 0)
+        case(_, seen) = seen
+    assert with_matches(0, 1) == 8 and with_matches(1, 2) == 2
+    # a case def at the start of the block of a match statement
+    match [first] in [1]:
+        case def starts_block:
+            case(==0) = first
+            case(x) = x
+        assert starts_block(0) == 1 and starts_block(5) == 5
+    else:
+        assert False
+    # self as the name of a parameter
+    match def with_self(0, self=0) = ("zero", self)
+    addpattern def with_self(x, self=0) = (x, self)
+    assert with_self(0, self=3) == ("zero", 3) and (with_self ..> list)(1, self=3) == [1, 3]
+    assert flip(with_self, 1)(1, self=3) == (1, 3) and const(1)(self=3) == 1
+    assert lift(with_self)(ident, self=ident)(1) == (1, 1) == lift(=> _)(with_self)(1, self=1)
+    assert with_self$(?, self=3)(1) == (1, 3)
+    return True
+
 def lazy_parts_test() -> bool:
     """Test that only the parts of a chain (or of what's being flattened) that are used are evaluated, even when it's copied."""
     from copy import copy
@@ -3594,5 +3673,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert data_named_like_builtins_test()
     assert search_split_test()
     assert lazy_parts_test()
+    assert colliding_names_test()
 
     return True

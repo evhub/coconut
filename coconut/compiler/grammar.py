@@ -28,7 +28,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import re
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 from contextlib import contextmanager
 from coconut.root import _coconut_partial as partial
 from coconut._pyparsing import (
@@ -622,6 +622,19 @@ def disallow_yield_and_await(code, loc, where, reason):
         )
 
 
+stmt_lambda_name_regex = lazy_regex(r"\b" + reserved_prefix + r"_lambda_[0-9]+\b")
+
+
+def make_lambda(body, params=""):
+    """Get the code for a lambda with the given compiled body that Coconut makes for code that isn't in one.
+
+    The functions of the statement lambdas in the body are defaults, as they're defined outside of the lambda, which
+    couldn't see them in a class body, and could only see the ones of the last iteration in a loop."""
+    for name in OrderedDict.fromkeys(stmt_lambda_name_regex.findall(body)):
+        params += (", " if params else "") + name + "=" + name
+    return "lambda" + (" " + params if params else "") + ": " + body
+
+
 def lazy_list_handle(loc, tokens):
     """Process lazy lists."""
     # (parse actions mustn't take extra arguments, since pure-Python pyparsing infers their arity)
@@ -644,7 +657,7 @@ def make_lazy_list(loc, tokens, eager_names=False):
             (
                 "_coconut_eager_thunk(lambda: " + tok + ")"
                 if eager_names and plain_name_regex.match(tok) and tok not in keyword_vars
-                else "lambda: " + tok
+                else make_lambda(tok)
             ) for tok in tokens
         )
         # := changes meaning inside lambdas, so we must disallow it when wrapping
@@ -680,11 +693,11 @@ def lazy_comp_handle(loc, tokens):
     first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")
     # (the generator expression has its own parentheses since otherwise Pyright, which doesn't support native unpacking in
     #  comprehensions, can't tell that it's a generator expression at all when elem is unpacked on --target 3.15)
-    return "_coconut_reiterable(({elem}for {func_var} in (lambda: {iterable},) {target} {func_var}(){rest}))".format(
+    return "_coconut_reiterable(({elem}for {func_var} in ({iterable_lambda},) {target} {func_var}(){rest}))".format(
         func_var=func_var,
         elem=comp[:first_for],
         target=comp[first_for:start],
-        iterable=comp[start:end].strip(),
+        iterable_lambda=make_lambda(comp[start:end].strip()),
         rest=" " + comp[end:] if comp[end:] else "",
     )
 
@@ -1750,7 +1763,7 @@ class Grammar(object):
         param_default = Forward()
         param_default_ref = default
         lambda_param_default = Forward()
-        lambda_param_default_ref = param_default
+        lambda_param_default_ref = default
         unsafe_typedef_default_ref = setname + colon.suppress() + typedef_test + Optional(param_default)
         typedef_default_ref = unsafe_typedef_default_ref + arg_comma
         tfpdef = condense(setname + arg_comma) | typedef
@@ -3031,7 +3044,7 @@ class Grammar(object):
             + testlist_star_namedexpr
             + match_guard
             # avoid match match-case blocks
-            + ~FollowedBy(colon + newline + indent + keyword("case"))
+            + ~FollowedBy(colon + newline + indent + keyword("case") + ~keyword("def"))
             + full_suite
         )
         match_stmt = condense(full_match - Optional(else_stmt))

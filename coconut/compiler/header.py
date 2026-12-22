@@ -635,7 +635,7 @@ def process_header_args(which, use_hash, target, no_tco, strict, no_wrap):
         ) + "}",
         lstatic="staticmethod(" if not target.startswith("3") else "",
         rstatic=")" if not target.startswith("3") else "",
-        all_keys="self.func_kwargs.keys() | kwargs.keys()" if target_info >= (3,) else "_coconut.set(self.func_kwargs.keys()) | _coconut.set(kwargs.keys())",
+        all_keys="func_kwargs.keys() | kwargs.keys()" if target_info >= (3,) else "_coconut.set(func_kwargs.keys()) | _coconut.set(kwargs.keys())",
 
         set_super=(
             # we have to use _coconut_super even on the universal target, since once we set __class__ it becomes a local variable

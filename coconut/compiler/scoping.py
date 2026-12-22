@@ -218,6 +218,7 @@ class NameUse(object):
         # - "import_parts": the first part of what's imported by an import of a submodule ('import name.submodule', where
         #    last_tok is that last part)
         # - "string": a name in a string that Coconut made
+        # - "annotation": a name in an annotation
         self.kind = kind
         self.last_tok = last_tok
 
@@ -421,24 +422,29 @@ class CaseRenamer(Renamer):
 
 
 class ClassBodyRenamer(Renamer):
-    """Renames what the names that expressions in a class body use refer to, so that they can use what the names are outside
-    of the class."""
+    """Renames what the names that code in a class body uses refer to, so that it can use what the names are outside of the
+    class."""
 
     def __init__(self, comp, names):
         super(ClassBodyRenamer, self).__init__(comp, names, in_class=True)
+        self.root = Scope("root")
 
-    def rename(self, exprs, get_new_name):
-        """Rename each name that the given compiled expressions use in the class body itself, rather than in a function or
-        comprehension in them (which can't see the names of a class body), to what get_new_name gives for it, returning (the
-        new expressions, {name: new name})."""
-        root = Scope("root")
-        expr_toks = [self.go_through(expr, root) for expr in exprs]
+    def rename(self, pieces, get_new_name):
+        """Rename each name that the given pieces of compiled code use in the class body itself, rather than in a function or
+        comprehension in them (which can't see the names of a class body), without binding it there, to what get_new_name gives
+        for it, returning (the new pieces, {name: new name})."""
+        piece_toks = [self.go_through(piece, self.root) for piece in pieces]
         new_names = OrderedDict()
         for use in self.uses:
-            if use.name not in new_names and self.is_root_var(use):
+            if use.name not in new_names and self.is_outer_var(use):
                 new_names[use.name] = get_new_name(use.name)
-        self.rename_uses(self.is_root_var, new_names)
-        return [join_toks(toks) for toks in expr_toks], new_names
+        self.rename_uses(self.is_outer_var, new_names)
+        return [join_toks(toks) for toks in piece_toks], new_names
+
+    def is_outer_var(self, use):
+        """Determine whether the given use of a name in the class body itself refers to something outside of the class (other
+        than in an annotation, which type checkers wouldn't take what it's renamed to in)."""
+        return use.kind != "annotation" and use.name not in self.root.bound and use.name not in self.root.declared and self.is_root_var(use)
 
 
 class LateVarRenamer(Renamer):
@@ -844,7 +850,7 @@ class CodeWalker(object):
                         target_scope = target_scope.parent
                     self.renamer.add_binding(tok, target_scope)
                 else:
-                    self.renamer.add_use(tok, scope)
+                    self.renamer.add_use(tok, scope, kind="annotation" if in_annotation else "name")
             elif tok.text in open_brackets and tok.close is not None:
                 self.brackets(i, scope, in_annotation)
             elif tok.kind in (STR, RAW_STR):
@@ -905,9 +911,14 @@ class CodeWalker(object):
                 # (which is in an annotation in a string itself, so the strings in it can't be references)
                 quote = tok.text[-1]
                 self.annotation_str(tok, tok.text, scope, lambda annotation: quote + annotation.replace("\\", r"\\").replace(quote, "\\" + quote) + quote)
-            # (an entry in what lazy annotations look names up in; see closure_dict_str)
-            elif [next_tok.text for next_tok in toks[i + 1:i + 5]] == [":", "lambda", ":", tok.text[1:-1]]:
-                self.renamer.closure_entries.append((tok, toks[i + 4]))
+            else:
+                # (an entry in what lazy annotations or the code of a copyclosure method look names up in; see closure_dict_str
+                #  and proc_funcdef)
+                value_toks = toks[i + 2:i + 5]
+                if value_toks and value_toks[0].text == "lambda":
+                    value_toks = value_toks[2:]
+                if toks[i + 1].text == ":" and value_toks and value_toks[0].text == tok.text[1:-1]:
+                    self.renamer.closure_entries.append((tok, value_toks[0]))
         elif tok.ref in comp.f_str_exprs:
             _, strchar = comp.get_ref("str", tok.ref)
             string_parts = comp.f_str_parts[tok.ref]
