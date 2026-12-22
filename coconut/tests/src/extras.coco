@@ -2837,6 +2837,15 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # (but not 'def obj.method(...)', which sets an attribute rather than assigning obj, even in the body of a loop)
     assert parse("class A\nfor cls in (A,):  # NOQA\n    def cls.m(self) = 1\n")
     # (addpattern def of an imported or assigned function defines a new one, which reassigns it, so case def is suggested)
+    # (importing submodules of the same package binds its name to the same module each time)
+    for module_imports in (
+        "import os.path\nimport os\nprint(os)\n",
+        "import xml.sax\nif xml:\n    import xml.dom, xml.etree\nprint(xml)\n",
+        "def f():\n    import xml.sax\n    import xml.dom\n    return xml\nprint(f)\n",
+    ):
+        assert parse(module_imports), module_imports
+    for module_reassign in ("import sys as os\nimport os.path", "os = 1\nimport os.path", "import os.path\nimport sys as os", "import os.path\nos = 1", "from sys import path as os\nimport os"):
+        assert_raises(-> parse(module_reassign + "\nprint(os)\n"), CoconutStyleError, err_has="disallowed reassignment of variable 'os'")
     assert_raises(-> parse("from os.path import join\naddpattern def join(int(x)) = x\nprint(join)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'join' by 'addpattern def'", "in one 'case def join:' where it's defined, or, if that isn't your code, in a new function"))
     assert_raises(-> parse("match def g(int(x)) = x\nh = g\naddpattern def h(str(x)) = x\nprint(h)\n"), CoconutStyleError, err_has=("disallowed reassignment of variable 'h' by 'addpattern def'", "in one 'case def h:' where it's defined, or in a new function with 'case def' whose last case calls 'h'; or use explicit '\\h' syntax"))
     assert parse("from os.path import join\naddpattern def \\join(int(x)) = x\nprint(join)\n")

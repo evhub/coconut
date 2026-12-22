@@ -1015,9 +1015,10 @@ class Compiler(Grammar, CompilerSettings):
         # ("stmt_assigned" holds the locs of all assignments other than of the parameters of lambdas and the variables of
         #  comprehensions (which are also recorded in parses that don't get used), "module_assigned" the ones at module level,
         #  "imported_not_as_module" the locs of imports other than ones like 'import a' and 'import a.b', which bind a to the
-        #  module a, and "reexported" the locs of imports like 'from a import b as b' that mark b as explicitly re-exported
-        #  (PEP 484), and of imports in class bodies, which make class attributes)
-        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
+        #  module a, "set_to_module" the locs of the a in those, and "reexported" the locs of imports like
+        #  'from a import b as b' that mark b as explicitly re-exported (PEP 484), and of imports in class bodies, which make
+        #  class attributes)
+        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "handled": set()})
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
         #  as (name, call, loc, composed)
         self.pipe_into_calls = []
@@ -15589,6 +15590,9 @@ else:
         if self.pure:
             pure_vars = var_scope["pure_vars"]
             pure_def_locs = var_scope["pure_def_locs"]
+            set_to_module = self.name_info[name]["set_to_module"]
+            if is_module:
+                set_to_module.add(loc)
             # names bound in different alternatives, such as the patterns of different cases of
             #  one match block or different patterns of one or pattern, don't reassign each other
             #  (which only goes for the names that the patterns bind, not for the targets of assignment
@@ -15599,6 +15603,8 @@ else:
                 for prev_loc, prev_alternatives in pure_vars.get(name, {}).items()
                 if prev_loc != loc  # allow reassign in same loc (speculative parsing duplicate)
                 and not are_alternatives(prev_alternatives, name_alternatives)
+                # (nor do 'import a.b' and 'import a.c', which both bind a to the same module)
+                and not (is_module and prev_loc in set_to_module)
                 # (nor do the names of the exceptions in different except clauses of one try statement)
                 and not (
                     self.is_except_name(original, loc)
