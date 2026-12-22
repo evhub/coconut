@@ -8759,6 +8759,7 @@ if not TYPE_CHECKING:
                 lambda method_name: True,
                 # (the methods that the with: block defines get derived for each variant that's decorated with derive_data_methods)
                 all(self.derives_data_methods(variant_decorators) for variant_decorators in data_variant_decorators),
+                is_union=True,
             )
         self.note_if_no_dict(base_name, base_bases, own_shared_code)
         self.note_if_plain_data(base_name, base_bases, own_shared_code, decorators)
@@ -9918,8 +9919,8 @@ if not TYPE_CHECKING:
         """Whether the given decorators of a data type include derive_data_methods."""
         return bool(decorators) and self.derive_data_methods_decorator_regex.search(decorators) is not None
 
-    def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own, derives, field_names=()):
-        """Warn about the methods of the data type (or the with: block of the union, according to kind) at loc,
+    def warn_inconsistent_data_methods(self, original, loc, body_loc, kind, name, defines, is_own, derives, field_names=(), is_union=False):
+        """Warn about the methods of the data type (or, if is_union, the with: block of the union) of the given kind at loc,
         whose body starts at body_loc (or None if it's on the data line), which defines the ones that defines says it does (and
         is_own says which of them it defines itself, rather than getting them from its union), that are inconsistent
         with the ones that it otherwise gets from the tuple of its fields, except for the ones that derive_data_methods
@@ -9971,9 +9972,9 @@ if not TYPE_CHECKING:
                     " (@derive_data_methods can only derive the others from __getitem__ and __len__, so it raises an error without them)"
                 )
             elif not missing_core:
-                fix = "define {missing_and} too, leave out {triggered}, or use @derive_data_methods"
+                fix = "define {missing_and} too, leave out {triggered}, or {derive_them}"
             elif len(missing_core) < len(missing):
-                fix = "define {missing_and} too, leave out {triggered}, or define just {missing_core_and} and use @derive_data_methods"
+                fix = "define {missing_and} too, leave out {triggered}, or define just {missing_core_and} and {derive_them}"
             else:
                 fix = "define {missing_and} too, or leave out {triggered}"
             warn_loc, warn_endpoint = self.find_block_def(original, body_loc, next(method_name for method_name in defined if is_own(method_name)), loc)
@@ -9989,6 +9990,8 @@ if not TYPE_CHECKING:
                     missing=join_words(missing, "or"),
                     missing_and=join_words(missing, "and"),
                     missing_core_and=join_words(missing_core, "and"),
+                    # (derive_data_methods can't be applied to a union itself)
+                    derive_them="put @derive_data_methods before each of its data variants" if is_union else "use @derive_data_methods",
                     those="those" if len(missing) > 1 else "that",
                     what=what if len(missing) > 1 else what.replace("come ", "comes ").replace("compare ", "compares "),
                     match="don't match" if len(missing) > 1 else "doesn't match",
