@@ -170,6 +170,148 @@ def data_named_like_builtins_test() -> bool:
     return True
 
 
+def search_split_test() -> bool:
+    # search patterns can have any number of separators
+    match year + "-" + month + "-" + day in "2026-12-22":
+        assert (year, month, day) == ("2026", "12", "22")
+    else:
+        assert False
+    match "(" + part1 + "," + part2 + "," + part3 + ")" in "(1,,3,4)":
+        assert (part1, part2, part3) == ("1", "", "3,4")
+    else:
+        assert False
+    key + "=" + value + ";" + rest_of_s = "k;v=x;y=z"
+    assert (key, value, rest_of_s) == ("k;v", "x", "y=z")
+    assert [s matches _ + "=" + _ + ";" + _ for s in ("k=v;", "=;", "k;v=x", "", "=")] == [True, True, False, False, False]
+    byte1 + b"," + byte2 + b";" + byte3 = b"1;2,3;4;5"
+    assert (byte1, byte2, byte3) == (b"1;2", b"3", b"4;5")
+    found_sep = ", "
+    fstr1 + f"{found_sep}" + fstr2 + f"{found_sep}" + fstr3 = "a, b, c, d"
+    assert (fstr1, fstr2, fstr3) == ("a", "b", "c, d")
+    match [*before, 0, *between, 1, *after] in [1, 0, 0, 1, 1]:
+        assert (before, between, after) == ([1], [0], [1])
+    else:
+        assert False
+    tup1 + (0,) + tup2 + (0,) + tup3 = (1, 0, 2, 0, 3, 0)
+    assert (tup1, tup2, tup3) == ((1,), (2,), (3, 0))
+    match [5, *seq1, 0, 0, *seq2, 0, *seq3, 1, *seq4, 5] in [5, 0, 1, 0, 0, 0, 1, 1, 5]:
+        assert (seq1, seq2, seq3, seq4) == ([0, 1], [], [], [1])
+    else:
+        assert False
+    (| *lazy1, 0, *lazy2, 0, *lazy3 |) = iter([1, 0, 2, 0, 3])
+    assert (lazy1, lazy2, lazy3) == ([1], [2], [3])
+    iter1 :: [0] :: iter2 :: [0] :: iter3 = count() |> map$(.%4)
+    assert (iter1, iter2, iter3$[:3] |> list) == ([], [1, 2, 3], [1, 2, 3])
+    iter4 :: (0,) :: iter5 :: (| 0 |) :: iter6 :: [0] = iter([1, 0, 0, 2, 0])
+    assert (iter4, iter5, iter6) == ((1,), (), (2,))
+    match [*_, int(int1), *_, str(str1), *_, int(int2) and (1 | 2), *_] in ["a", 5, 6, "b", 3, 2, 1]:
+        assert (int1, str1, int2) == (5, "b", 2)
+    else:
+        assert False
+
+    # separators can't overlap each other, the start, or the end
+    assert [xs matches [*_, 0, 0, *_, 0, *_] for xs in ([0, 0, 0], [0, 0], [0, 1, 0, 0])] == [True, False, False]
+    assert [xs matches [0, *_, 0, *_, 0, *_, 0] for xs in ([0] * 4, [0] * 3)] == [True, False]
+    assert [s matches _ + "aa" + _ + "a" + _ for s in ("aaa", "aa")] == [True, False]
+    assert [s matches "," + _ + "," + _ + "," + _ + "," for s in (",,,,", ",,,")] == [True, False]
+
+    # with multiple separators, each item is only compared to one of them
+    compared = []
+    def compare(sep, x) =
+        compared.append((sep, x))
+        sep == x
+    items = [0, 0, 3, 1, 0, 1, 4, 0, 1]
+    for get_items in (-> items, -> iter(items)):
+        compared[:] = []
+        assert not (get_items() matches (| *_, compare$(0) -> True, *_, compare$(1) -> True, *_, compare$(2) -> True, *_ |))
+        assert compared == list(zip([0, 1, 1, 1, 2, 2, 2, 2, 2], items))
+
+    # with one separator, what's around it can be parenthesized patterns, and if they don't match at its first occurrence,
+    #  its other ones get tried
+    match name + "," + (((.isdigit()) -> True) as age) in "x,y,12":
+        assert (name, age) == ("x,y", "12")
+    else:
+        assert False
+    assert [s matches (==name) + "1" + (=="2") for s in ("x,y12", "x,y112", "x,y11", "y12")] == [True, False, False, False]
+    assert [s matches _ + "," + ("2") for s in ("1,2", "1,1,2", "2,1", "2")] == [True, True, False, False]
+    assert [s matches ("1,1") + "," + _ for s in ("1,1,2", "1,2", ",1,1,")] == [True, False, False]
+    assert [s matches _ + b"," + (b"2") for s in (b"1,2", b"1,1,2", b"2,1")] == [True, True, False]
+    assert [s matches _ + f"{found_sep}" + ("2") for s in ("1, 2", "1, 1, 2", "2, 1")] == [True, True, False]
+    assert [s matches "<" + _ + "-" + ("2") + ">" for s in ("<1-2>", "<1-1-2>", "<1-2>>")] == [True, True, False]
+    assert [xs matches _ + [0] + ([1]) for xs in ([0, 1], [0, 2, 0, 1], [0, 1, 0])] == [True, True, False]
+    assert [xs matches [*_, 0, *([1])] for xs in ([0, 1], [0, 2, 0, 1], [0, 1, 0])] == [True, True, False]
+    assert [xs matches (| *_, 0, *([1]) |) for xs in ([0, 1], [0, 2, 0, 1], [0, 1, 0])] == [True, True, False]
+    assert [iter(xs) matches _ :: [0] :: ((| 1 |)) for xs in ([0, 1], [0, 2, 0, 1], [0, 1, 0])] == [True, True, False]
+    assert [xs matches [*([_, _]), 0, *_] for xs in ([1, 2, 0], [0, 0, 0], [1, 0, 1])] == [True, True, False]
+    ([*mid1, 1, *mid2, 1, *mid3] as mid) + [0] + (end1) = [4, 1, 0, 1, 5, 0, 6]
+    assert (mid, mid1, mid2, mid3, end1) == ([4, 1, 0, 1, 5], [4], [0], [5], [6])
+    [fst] :: _ :: [0] :: ((| snd, 3 |)) = iter([1, 0, 2, 0, 2, 3])
+    assert (fst, snd) == (1, 2)
+
+    # which also applies to anything else in the whole pattern that depends on where the separator is
+    def halves(x + "0" + x) = x
+    assert ["0", "101", "1020102"] |> map$(halves) |> list == ["", "1", "102"]
+    assert_raises(-> halves("10102"), MatchError)
+    # (including the occurrences that overlap each other)
+    assert [s matches x + "aa" + x for s in ("aa", "aaa", "aaaa", "baaab", "aaaaaa")] == [True, False, True, False, True]
+    assert [xs matches [*x, 0, *x] for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    assert [xs matches x + [0] + x for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    assert [xs matches (| *x, 0, *x |) for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    assert [iter(xs) matches x :: [0] :: x for xs in ([1, 0, 2, 0, 1, 0, 2], [0], [0, 0, 0], [0, 0])] == [True, True, True, False]
+    match (key1 + "=" + value1, value1) in ("a=b=c", "c"):
+        assert (key1, value1) == ("a=b", "c")
+    else:
+        assert False
+    match (value2, key2 + "=" + value2) in ("c", "a=b=c"):
+        assert (key2, value2) == ("a=b", "c")
+    else:
+        assert False
+    def last_word(_ + " " + word, word="c") = word
+    assert last_word("a b c") == "c"
+    assert_raises(-> last_word("a b"), MatchError)
+    def same_twice([*_, x, *_], [*_, x, *_]) = x
+    assert same_twice([1, 2, 3, 4], [5, 4, 3]) == 3
+    assert_raises(-> same_twice([1, 2], [3, 4]), MatchError)
+    assert [vs matches (_ :: [x] :: _, _ :: [x] :: _) for vs in ((iter([1, 2]), iter([3, 2])), (iter([1, 2]), iter([3, 4])))] == [True, False]
+    assert [vs matches ([*_, x, *_], (1 as x) | (2 as x)) for vs in (([0, 2], 2), ([0, 3], 3), ([0, 2], 1))] == [True, False, False]
+    assert [vs matches ((x, _) | (_, x), x) for vs in (((1, 2), 1), ((1, 2), 2), ((1, 2), 3))] == [True, True, False]
+    assert [vs matches ((x, _) | (_, x), (y, _) | (_, y), [x, y] | [y, 0, x]) for vs in (((1, 2), (3, 4), [2, 4]), ((1, 2), (3, 4), [4, 0, 1]), ((1, 2), (3, 4), [4, 1]))] == [True, True, False]
+    match ([*_, [*_, x, *_], *_], [x, *_]) in ([[1, 2], [3, 4]], [4, 5]):
+        assert x == 4
+    else:
+        assert False
+
+    # a search pattern only binds anything if all of it matches
+    unbound_x, unbound_y = [-1], -1
+    assert not ([1, 0, 5, 2] matches [*unbound_x, 0, *_, int(unbound_y), *_, 3, *_])
+    match [*unbound_x, int(unbound_y), 0, *([1])] in [1, 0, 5, 0, 2]:
+        assert False
+    assert (unbound_x, unbound_y) == ([-1], -1)
+
+    # search patterns work wherever patterns do
+    case def parse_field:
+        case(field + ":" + num + ";" + _) = (field, num)
+        case([*_, 0, *between_0s, 0, *_]) = ("0s", len(between_0s))
+        case(_) = ("none", 0)
+    assert ["a:1;b", [1, 0, 2, 3, 0], "a:1", [0], ";:"] |> map$(parse_field) |> list == [("a", "1"), ("0s", 2), ("none", 0), ("none", 0), ("none", 0)]
+    def version_tuple(major + "." + minor + "." + patch) = (major, minor, patch)
+    assert version_tuple("3.15.0") == ("3", "15", "0")
+    assert_raises(-> version_tuple("3.15"), MatchError)
+    assert "a|b|c" |> (def (a + "|" + b + "|" + c) -> c + b + a) == "cba"
+    assert [(m, d) match for _ + "/" + m + "/" + d in ["2026/12/22", "2027/1/2"]] == [("12", "22"), ("1", "2")]
+    match "x->y->z":
+        case _ + "->" + _ + "->" + _ + "->" + _:
+            assert False
+        case x + "->" + y + "->" + z if y == "z":
+            assert False
+        case x + "->" + y + "->" + z if y == "y":
+            assert (x, z) == ("x", "z")
+        case _:
+            assert False
+
+    return True
+
+
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
     recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
@@ -3031,5 +3173,6 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert ClauseInClass.found == 2
 
     assert data_named_like_builtins_test()
+    assert search_split_test()
 
     return True

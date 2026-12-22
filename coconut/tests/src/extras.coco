@@ -178,8 +178,6 @@ def test_setup_none() -> bool:
     assert_raises(-> parse_with_state("10 20"), CoconutSyntaxError, err_has="expected ',' or an operator between '10' and '20'")
     assert_raises(-> parse_with_state("xs = [1..10]"), CoconutSyntaxError, err_has="'..' composes functions, so '1..10' isn't a range (for the numbers from 1 to 10, use 'range(1, 11)')")
     assert_raises(-> parse_with_state("x = [1 2, 3]"), CoconutSyntaxError, err_has="expected ',' or an operator between '1' and '2' (multiplying two or more numeric literals with implicit coefficient syntax is prohibited)")
-    assert_raises(-> parse_with_state('x + "1" + (=="2") = "test"'), CoconutSyntaxError)
-    assert_raises(-> parse_with_state('(==x) + "1" + y = "test"'), CoconutSyntaxError)
     assert_raises(-> parse_with_state(r'd"\n    hello"'), CoconutSyntaxError)
     assert_raises(-> parse_with_state('d"""    hello"""'), CoconutSyntaxError)
 
@@ -1506,6 +1504,48 @@ duplicate data field 'x' (line 1)
         assert_raises(-> parse_with_state(final_block_code), CoconutException, err_has=final_block_msg)
     assert_raises(-> parse_with_state("match T(**r, a=x) in t: pass"), CoconutSyntaxError, err_has="double-starred arg must come last")
     assert_raises(-> parse_with_state("match T(*s, **r) in t: pass"), CoconutSyntaxError, err_has="both starred arg and double-starred arg")
+    # (search patterns with multiple separators only ever find the first occurrence of each one, so they can't have anything
+    #  that might not match there)
+    for repeated_pattern in (
+        "x + ',' + y + ',' + x",
+        "[*x, 0, *_, 0, *x]",
+        "[*_, x, *_, x, *_]",
+        "([*_, x, *_, 0, *_], x)",
+        "[*x, 0, *_, ==x, *_]",
+        "_ :: [0] :: x :: [{'a': 1, **x}] :: _",
+        "_ + [0] + _ + [1] + x and ((-> x) -> [2])",
+    ):
+        assert_raises(
+            -> parse_with_state(f"match {repeated_pattern} in t: pass"),
+            CoconutSyntaxError,
+            err_has=[
+                "found repeated name 'x' in search pattern with multiple separators (use different names and compare them in an 'if' guard instead)",
+                "\n" + " " * (len("  match ") + repeated_pattern.rindex("x")) + "^~",
+            ],
+        )
+    for non_name_pattern in ("a + ',' + (int(b)) + ',' + c", "[*_, 0, *[1, *_], 0, *_]", "_ :: [0] :: _ :: [0] :: ([1])"):
+        assert_raises(-> parse_with_state(f"match {non_name_pattern} in t: pass"), CoconutSyntaxError, err_has="search patterns with multiple separators can only have names between their separators, not other patterns")
+    # (and trying every combination of the places that more than two of them could be at could take too long)
+    for slow_pattern in (
+        "([*_, x, *_], [*_, (x, y), *_], [*_, y, *_])",
+        "([*_, x, *_], [*_, y, *_], [*_, ==(x + y), *_])",
+        "a + [0] + (b + [0] + (c + [0] + d))",
+    ):
+        assert_raises(-> parse_with_state(f"match {slow_pattern} in t: pass"), CoconutSyntaxError, err_has="found more than two search patterns that are inside of each other or depend on each other's names, which could take too long to match")
+    for fine_pattern in (
+        "x + ',' + x",
+        "x + ',' + (x)",
+        "[x, *_, 0, *_, x, *_]",
+        "(| *x, 0, *([_, *x]) |)",
+        "([*_, x, *_], [*_, x, *_], [*_, x, *_])",
+        "([*_, x, *_], [*_, x, *_], [*_, y, *_], [*_, y, *_])",
+        "[*_, [*_, [*_, 0, *_], *_], *_]",
+        "[*a, 0, *[*b, 1, *[*c, 2, *d]]]",
+        "a + ',' + b + ',' + c + ',' + d",
+    ):
+        parse_with_state(f"match {fine_pattern} in t: pass")
+    assert_raises(-> parse_with_state("match a + ',' + b + c in t: pass"), CoconutSyntaxError, err_has="cannot contain multiple consecutive arbitrary-length captures")
+    assert_raises(-> parse_with_state("match a :: [0] :: b :: [] :: c in t: pass"), CoconutSyntaxError, err_has="found empty iterable search pattern")
     assert parse_with_state("def f(x):\n ${var}", "xonsh") == "def f(x):\n    ${var}\n"
     assert "data ABC" not in parse_with_state("data ABC:\n ${var}", "xonsh")
     # backslash continuations in shell commands (#906)

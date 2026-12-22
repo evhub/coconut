@@ -1748,7 +1748,8 @@ infix_pattern ::= bar_or_pattern ("`" EXPR "`" [EXPR])*  # infix check
 
 bar_or_pattern ::= pattern ("|" pattern)*  # match any
 
-capture ::= NAME | "(" pattern ")"  # in unambiguous capture positions
+capture ::= NAME | "(" pattern ")"  # matches a part of a sequence, iterable, or string (only
+                                    #  NAMEs are allowed if there's more than one search split)
 
 base_pattern ::= (
     "(" pattern ")"                  # parentheses
@@ -1776,36 +1777,35 @@ base_pattern ::= (
     | ("(" | "[" | "(|")             # star splits
         [patterns ","]
         "*" pattern
+        ("," patterns "," "*" pattern)*  # search splits
         ["," patterns]
-        ["*" pattern
-        ["," patterns]]
       (")" | "]" | "|)")
     | [(                             # sequence splits
         "(" patterns ")"
         | "[" patterns "]"
-      ) "+"] capture ["+" (
-        "(" patterns ")"                 # this match must be the same
-        | "[" patterns "]"               #  construct as the first match
-      )] ["+" NAME ["+" (              # search splits require NAME
-        "(" patterns ")"                 # must be same as first match
+      ) "+"] capture ("+" (          # search splits
+        "(" patterns ")"                 # all of these must be the
+        | "[" patterns "]"               #  same construct
+      ) "+" capture)* ["+" (
+        "(" patterns ")"
         | "[" patterns "]"
-      )]]
+      )]
     | [(                             # iterable splits
         "(" patterns ")"
         | "[" patterns "]"
         | "(|" patterns "|)"
-      ) "::"] capture ["::" (
+      ) "::"] capture ("::" (        # search splits
         "(" patterns ")"
         | "[" patterns "]"
         | "(|" patterns "|)"
-      )] [ "::" NAME [               # search splits require NAME
+      ) "::" capture)* ["::" (
         "(" patterns ")"
         | "[" patterns "]"
         | "(|" patterns "|)"
-      ]]
+      )]
     | [STRING "+"] capture           # complex string matching
+        ("+" STRING "+" capture)*    # search splits
         ["+" STRING]
-        ["+" NAME ["+" STRING]]      # search splits require NAME
 )
 ```
 
@@ -1844,10 +1844,14 @@ base_pattern ::= (
   - Head-Tail Splits (`<list/tuple> + <capture>` or `(<patterns>, *<var>)`): will match the beginning of the sequence against the `<list/tuple>`/`<patterns>`, then bind the rest to `<capture>`, and make it the type of the construct used. `<capture>` can be a variable name or a parenthesized match pattern (e.g. `(int -> x)`).
   - Init-Last Splits (`<capture> + <list/tuple>` or `(*<var>, <patterns>)`): exactly the same as head-tail splits, but on the end instead of the beginning of the sequence.
   - Head-Last Splits (`<list/tuple> + <capture> + <list/tuple>` or `(<patterns>, *<var>, <patterns>)`): the combination of a head-tail and an init-last split.
-  - Search Splits (`<var1> + <list/tuple> + <var2>` or `(*<var1>, <patterns>, *<var2>)`): searches for the first occurrence of the `<list/tuple>`/`<patterns>` in the sequence, then puts everything before into `<var1>` and everything after into `<var2>`. Search split captures must be variable names, not parenthesized patterns.
-  - Head-Last Search Splits (`<list/tuple> + <var> + <list/tuple> + <var> + <list/tuple>` or `(<patterns>, *<var>, <patterns>, *<var>, <patterns>)`): the combination of a head-tail split and a search split.
-  - Iterable Splits (`<list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list> :: <var> :: <list/tuple/lazy list>`): same as other sequence destructuring, but works on any iterable (`collections.abc.Iterable`), including infinite iterators (note that if an iterator is matched against it will be modified unless it is [`reiterable`](#reiterable)).
-  - Complex String Matching (`<string> + <capture> + <string> + <var> + <string>`): string matching supports the same destructuring options as above. In unambiguous positions (single capture), `<capture>` can be a variable name or a parenthesized match pattern (e.g. `(int -> n) + "px"`).
+  - Search Splits (`<capture1> + <list/tuple> + <capture2>` or `(*<var1>, <patterns>, *<var2>)`): searches the sequence for a separator (the `<list/tuple>`/`<patterns>`), then matches everything before it against `<capture1>` and everything after it against `<capture2>`.
+    * If the separator is in the sequence multiple times, the first place where the whole pattern matches is used. So `_ + [0] + ([x])` matches `[0, 1, 0, 2]` with `x = 2`, `[*x, 0, *x]` matches `[1, 0, 2, 0, 1, 0, 2]` with `x = [1, 0, 2]`, and `([*_, x, *_], ==x)` matches `([1, 2, 3], 2)`. Trying multiple places can take quadratic time, but if the captures are all just different names that aren't used anywhere else in the pattern, the first place always matches, and so finding it only takes linear time.
+    * If a search split depends on where another one finds its separator, because they use the same names, as in `([*_, x, *_], [*_, x, *_])` (which matches any two sequences with an item in common), or because it's inside of one of the other one's captures, every combination of places is tried. It's an error if that would need every combination of the places for more than two of them, since that could take much longer.
+    * There can also be multiple separators, each with a capture on both sides of it (e.g. `<capture1> + <list/tuple> + <capture2> + <list/tuple> + <capture3>` or `(*<var1>, <patterns>, *<var2>, <patterns>, *<var3>)`). Then, each separator is found at its first occurrence after the one before it, which only takes linear time. So that there can't be a match that this doesn't find, all of the captures have to be just names, and neither they nor any names that the separators bind can be used anywhere else in the pattern. To match what's in between the separators against other patterns, do so afterward.
+    * Guards are only checked once everything else has matched, as in Python, so if a guard fails, no other places are tried.
+  - Head-Last Search Splits (`<list/tuple> + <capture> + <list/tuple> + <capture> + <list/tuple>` or `(<patterns>, *<var>, <patterns>, *<var>, <patterns>)`): the combination of a head-last split and a search split, which searches what's in between the head and the last part.
+  - Iterable Splits (`<list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list> :: <capture> :: <list/tuple/lazy list>`): same as other sequence destructuring, but works on any iterable (`collections.abc.Iterable`), including infinite iterators (note that if an iterator is matched against it will be modified unless it is [`reiterable`](#reiterable)). Search splits only go through the iterable until they've found a match, and the last `<capture>` is matched against an iterator over the rest of it.
+  - Complex String Matching (`<string> + <capture> + <string> + <capture> + <string>`): string matching supports the same destructuring options as above, including search splits (e.g. `year + "-" + month + "-" + day`) and parenthesized captures (e.g. `(int -> n) + "px"`). F-strings in a string pattern can use names that were bound before the string pattern, but not ones that are bound by it.
 
 _Note: Like [iterator slicing](#iterator-slicing), iterator and lazy list matching make no guarantee that the original iterator matched against be preserved (to preserve the iterator, use Coconut's [`reiterable`](#reiterable) built-in)._
 
@@ -1943,6 +1947,20 @@ case def twin_primes:
 twin_primes()$[:5] |> list |> print
 ```
 _Showcases the use of an iterable search pattern and a view pattern to construct an iterator of all twin primes._
+
+```coconut
+case def parse_date:
+    case(year + "-" + month + "-" + day) = (int(year), int(month), int(day))
+    case(month + "/" + day + "/" + year) = (int(year), int(month), int(day))
+
+"2026-12-22" |> parse_date |> print
+"12/22/2026" |> parse_date |> print
+
+def first_in_common([*_, x, *_], [*_, x, *_]) = x
+
+first_in_common([1, 2, 3, 4], [6, 4, 3]) |> print
+```
+_Showcases the use of search patterns with multiple separators to split up strings, and of search patterns with a repeated name to find an item that's in two lists._
 
 **Python:**
 _Can't be done without a long series of checks for each `match` statement. See the compiled code for the Python syntax._

@@ -205,6 +205,24 @@ def get_all_match_names(match):
     return [name for name in names if name != wildcard]
 
 
+def get_search_matches(seq_groups):
+    """Get all the matches in the given groups of a sequence pattern."""
+    matches = []
+    for gtype, gcontents in seq_groups:
+        if gtype == "capture":
+            matches.append(gcontents)
+        elif gtype == "elem_matches":
+            matches.extend(gcontents)
+    return matches
+
+
+def strip_match_parens(match):
+    """Get the match inside of any parentheses around the given match."""
+    while "paren" in match:
+        (match,) = match
+    return match
+
+
 def get_match_class(match, data_type_names):
     """Get the name of a class that everything the given match matches is an instance of, or None if there isn't one.
 
@@ -285,11 +303,14 @@ def match_args_len_code(args=match_to_args_var):
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+def get_group_children(child_group):
+    """Get the matchers in a child group of a matcher."""
+    return child_group[1:] if isinstance(child_group[0], str) else child_group
+
+
 def group_definite_names(child_group):
     """Get the names that a child group of a matcher always binds when it succeeds (those that all of its children bind)."""
-    if isinstance(child_group[0], str):
-        child_group = child_group[1:]
-    child_names = [child.definite_names() for child in child_group if not child.never_succeeds]
+    child_names = [child.definite_names() for child in get_group_children(child_group) if not child.never_succeeds]
     if not child_names:
         return set()
     return set.intersection(*child_names)
@@ -581,12 +602,17 @@ class Matcher(object):
         "names",
         "name_list",
         "child_groups",
+        "child_group_matches",
         "guards",
         "parent_names",
         "old_rule_flags",
         "hidden_from_type_checkers",
         "never_succeeds",
-        "reset_names",
+        "ends_outer_search",
+        "search_depth",
+        "in_starred_search",
+        "whole_pattern",
+        "whole_name_uses",
         "is_child",
         "top_level_matches",
         "or_branches",
@@ -664,14 +690,24 @@ class Matcher(object):
         self.names = OrderedDict()  # ensures deterministic ordering of name setting code
         self.guards = []
         self.child_groups = []
+        # (for each child group, the defs that this matcher only has for the sake of it, and a list of make_child_match for
+        #  everything that it matches, for matching that again inside of another child group; see match_in_children)
+        self.child_group_matches = []
         self.old_rule_flags = []
         self.hidden_from_type_checkers = False
         # (set for a child matcher that only ever raises an error, so it doesn't count when working out what names
         #  its siblings always bind)
         self.never_succeeds = False
-        # (names that this matcher's children bind but that it checks too, which it has to set to the sentinel itself, so
-        #  that type checkers see them as always bound)
-        self.reset_names = []
+        # (set for a child matcher that searches for a separator inside of the search for the one before it, if that one has
+        #  to end when this one fails; see handle_search)
+        self.ends_outer_search = False
+        # (how many searches this matcher is inside of, such that it can have to match again for each place that they find, and
+        #  whether it's only inside of them because it's in their starred captures; see handle_search_pattern)
+        self.search_depth = 0
+        self.in_starred_search = False
+        # (for the top-level matcher, everything it matches, and how many times that uses each name; see get_whole_name_uses)
+        self.whole_name_uses = None
+        self.whole_pattern = None
         self.is_child = False
         # (False if whoever uses this matcher shows type checkers type_checking_shadow_stmts itself)
         self.include_type_checking_shadow = True
@@ -794,6 +830,10 @@ class Matcher(object):
         child.parent = self
         child.names_being_bound = self.names_being_bound
         child.names_are_new = self.names_are_new
+        child.search_depth = self.search_depth
+        child.in_starred_search = self.in_starred_search
+        # (python_cases, which only the top-level matcher uses, needs any or pattern that gets matched by a child)
+        child.or_branches = self.or_branches
         return child
 
     def all_names(self):
@@ -828,8 +868,9 @@ class Matcher(object):
             names.update(group_definite_names(children))
         return names
 
-    def branches(self, num_branches):
-        """Create num_branches child matchers, one of which must match for the parent match to succeed."""
+    def branches(self, num_branches, do_match):
+        """Create num_branches child matchers, one of which must match for the parent match to succeed. do_match has to be a
+        function that makes a given matcher match what they're about to match."""
         child_group = []
         for _ in range(num_branches):
             new_matcher = self.make_child()
@@ -837,13 +878,16 @@ class Matcher(object):
             child_group.append(new_matcher)
 
         self.child_groups.append(child_group)
+        self.child_group_matches.append(((), [self.make_child_match(do_match)]))
         return child_group
 
-    def parameterized_branch(self, parameterization):
-        """Create a pseudo-child-group parameterized by `for <parameterization>:`."""
+    def parameterized_branch(self, parameterization, do_match, setup_defs=()):
+        """Create a pseudo-child-group parameterized by `for <parameterization>:`. See branches for do_match.
+        setup_defs has to be any defs that this matcher only has for the sake of the child."""
         parameterized_child = self.make_child()
         parameterized_child.can_be_retried = True
         self.child_groups.append((parameterization, parameterized_child))
+        self.child_group_matches.append((setup_defs, [self.make_child_match(do_match)]))
         return parameterized_child
 
     def get_checks(self, position=None):
@@ -1055,7 +1099,7 @@ if {hide}{assign_to} is _coconut_sentinel:
             internal_assert("expr" in default, "invalid match default tokens", default)
             vars_var = self.get_temp_var()
             add_names_code = []
-            for name in self.names:
+            for name in list(self.names) + [name for name in sorted(names_in_code(code) or ()) if name in self.parent_names]:
                 add_names_code.append(
                     handle_indentation(
                         """
@@ -1123,6 +1167,118 @@ if {assign_to} is _coconut_sentinel:
         if self.name_list is not None and name not in self.name_list:
             self.name_list.append(name)
 
+    def make_child_match(self, do_match):
+        """Get what match_in_children needs to match something again: (do_match, all the names that are bound so far,
+        names_being_bound)."""
+        return do_match, self.get_top_matcher().all_names(), self.names_being_bound
+
+    def match_in_children(self, names, matches, do_match):
+        """If any of the given names, which have to be the ones that something in the given matches or their defaults needs, are
+        bound by one of this matcher's child groups, make its children match the matches by calling do_match on them, and return
+        True.
+
+        Child groups are for searches and or patterns, which have to go on to the next place or alternative if what uses the
+        names they bind doesn't match, so that has to be inside of them. If multiple child groups bind the names, then all but
+        the first of them also have to be inside of the first one, so that every combination of them gets tried. (Child groups
+        only run after all of this matcher's own checks and defs, so what's being matched is always defined by then.)"""
+        def binds_names(child_group):
+            return any(name in child.all_names() for child in get_group_children(child_group) for name in names)
+        if not any(binds_names(child_group) for child_group in self.child_groups):
+            return False
+        # (once it's in a child, everything else that it uses has to be too)
+        names = list(names) + list(self.get_name_uses(matches))
+        first_ind = next(i for i, child_group in enumerate(self.child_groups) if binds_names(child_group))
+
+        # figure out which groups to move into the first one
+        child_matches = [self.make_child_match(do_match)]
+        moved_names = set(get_all_match_names(matches))
+        moved_names.update(name for name in self.get_top_matcher().all_names() if name in names)
+        for i in reversed(range(first_ind + 1, len(self.child_groups))):
+            group_children = get_group_children(self.child_groups[i])
+            group_code_names = self.comp.names_used_by([
+                code for child in group_children for used_code, _ in child.used_code for code in used_code
+            ])
+            _, names_before, _ = self.child_group_matches[i][1][0]
+            if (
+                binds_names(self.child_groups[i])
+                # (what gets moved into the first one assigns names earlier than before, so any code in between that uses what
+                #  they were before that has to come before it)
+                or any(name in moved_names and name not in names_before for name in group_code_names)
+            ):
+                moved_names.update(name for child in group_children for name in child.all_names())
+                moved_names.update(name for name in group_code_names if name in names_before)
+                self.child_groups.pop(i)
+                setup_defs, group_matches = self.child_group_matches.pop(i)
+                child_matches = group_matches + child_matches
+                for _, defs in self.checkdefs:
+                    defs[:] = [def_item for def_item in defs if def_item not in setup_defs]
+        self.child_group_matches[first_ind][1].extend(child_matches)
+
+        # match them in the first one
+        bound_names = self.get_top_matcher().all_names()
+        for child in get_group_children(self.child_groups[first_ind]):
+            for do_child_match, names_before, names_being_bound in child_matches:
+                # (code that came before a name still can't use it)
+                orig_names_being_bound = child.names_being_bound
+                child.names_being_bound = names_being_bound + tuple(name for name in bound_names if name not in names_before)
+                do_child_match(child)
+                child.names_being_bound = orig_names_being_bound
+        return True
+
+    def get_name_uses(self, matches, only_code=False):
+        """Get a dict of how many times the given matches (or function arguments) use each name, to bind it (unless only_code)
+        or in code that could use what it's bound to. For an or pattern, only the alternative that uses it the most counts."""
+        uses = OrderedDict()
+
+        def add_uses(names, count=1):
+            for name in names:
+                if name != wildcard:
+                    uses[name] = uses.get(name, 0) + count
+        # (in reverse, since whether a default counts depends on what uses the argument after it)
+        for match in reversed(matches):
+            default = None
+            if isinstance(match, tuple):
+                match, default = match
+            if match is None or isinstance(match, (str, int)):
+                continue
+            for flag in self.matchers:
+                if flag in match:
+                    code, _ = self.get_used_code(flag, match)
+                    for code_piece in code:
+                        add_uses(self.comp.names_used_by([code_piece]))
+                    break
+            if "or" in match:
+                alt_uses = [self.get_name_uses([alt_match], only_code) for alt_match in match]
+                for name in OrderedDict.fromkeys(name for alt in alt_uses for name in alt):
+                    add_uses([name], max(alt.get(name, 0) for alt in alt_uses))
+            else:
+                if only_code:
+                    pass
+                elif "var" in match:
+                    add_uses(match)
+                elif "as" in match or "dict" in match:
+                    add_uses(match[1:])
+                for name, count in self.get_name_uses(match, only_code).items():
+                    add_uses([name], count)
+            # (a default can only keep a function from matching if it's matched against something other than a new name)
+            if default is not None and ("var" not in match or uses.get(match[0], 0) > 1):
+                add_uses(self.comp.names_used_by(default))
+        return uses
+
+    def get_whole_name_uses(self):
+        """Get get_name_uses for everything that the top-level matcher matches."""
+        top_matcher = self.get_top_matcher()
+        if top_matcher.whole_name_uses is None:
+            top_matcher.whole_name_uses = top_matcher.get_name_uses(top_matcher.whole_pattern)
+        return top_matcher.whole_name_uses
+
+    def get_top_matcher(self):
+        """Get the top-level matcher that this matcher is or is a descendant of."""
+        matcher = self
+        while matcher.parent is not None:
+            matcher = matcher.parent
+        return matcher
+
     def match_var(self, tokens, item, bind_wildcard=False):
         """Matches a variable."""
         varname, = tokens
@@ -1139,13 +1295,8 @@ if {assign_to} is _coconut_sentinel:
             var_pos = self.names[varname]
             with self.down_to(var_pos):
                 self.add_check(set_name_var + " == " + item)
-        elif any(varname in group_definite_names(children) for children in self.child_groups):
-            # (bound by one of this matcher's child groups, which only run after all of this matcher's own checks,
-            #  so it has to be checked by a new child group, which runs after them)
-            only_child, = self.branches(1)
-            only_child.add_check(set_name_var + " == " + item)
-            if varname not in self.reset_names:
-                self.reset_names.append(varname)
+        elif self.match_in_children([varname], [tokens], lambda child: child.match_var(tokens, item, bind_wildcard)):
+            pass
         else:
             set_name_def = set_name_var + " = " + item
             # (an argument of a function, or the arguments after some of them, is just taken out of its arguments)
@@ -1192,9 +1343,10 @@ if {assign_to} is _coconut_sentinel:
 
         assign_at = {}
         for name in used_names:
-            if name in self.names:
+            if name in self.names or name in self.parent_names:
                 if name not in self.assigned_names:
-                    assign_at[name] = self.names[name]
+                    # (a name that a parent binds is already bound when this matcher starts)
+                    assign_at[name] = self.names.get(name, 1)
                     # (code before the name in the pattern uses what it was before the match)
                     for earlier_code, earlier_position in self.used_code:
                         if name in self.comp.names_used_by(earlier_code):
@@ -1206,19 +1358,15 @@ if {assign_to} is _coconut_sentinel:
                 return None
 
         for name in used_names:
-            assignment = name + " = " + self.get_set_name_var(name)
-            if name in self.names:
-                if name in assign_at:
-                    self.assigned_names[name] = assign_at[name]
-                    # (this comes after what sets the set name var, which is at the position before the name's)
-                    orig_position = self.position
-                    self.set_position(assign_at[name] - 1)
-                    self.add_def(assignment)
-                    self.set_position(orig_position)
+            if name in assign_at:
+                self.assigned_names[name] = assign_at[name]
+                # (this comes after what sets the set name var, which is at the position before the name's)
+                orig_position = self.position
+                self.set_position(assign_at[name] - 1)
+                self.add_def(name + " = " + self.get_set_name_var(name))
+                self.set_position(orig_position)
+            if name in self.assigned_names:
                 position = max(position, self.assigned_names[name])
-            elif name in self.parent_names and name not in self.assigned_names:
-                self.assigned_names[name] = 0
-                self.get_defs(0).append(assignment)
 
         if code or outer_code:
             self.used_code.append((code + outer_code, position))
@@ -1292,6 +1440,8 @@ if {assign_to} is _coconut_sentinel:
     ):
         """Matches a pattern-matching function."""
         self.names_are_new = True
+        self.whole_pattern = list(pos_only_match_args) + list(match_args) + [star_arg] + list(kwd_only_match_args) + [dubstar_arg]
+
         if include_setup:
             self.add_def(match_funcdef_setup_code(first_arg, args, annotated=self.comp.match_func_params_annotated()))
 
@@ -1367,11 +1517,7 @@ if {assign_to} is _coconut_sentinel:
                     if not names:
                         tempvar = self.get_temp_var()
                         self.add_pure_def(tempvar + " = " + args + "[" + str(i) + "] if " + args_len() + " > " + str(i) + " else _coconut_sentinel")
-                        # go down to end to ensure we've matched as much as possible before evaluating the default
-                        with self.down_to_end():
-                            self.add_default_expr(tempvar, default)
-                            with self.down_a_level():
-                                self.match(match, tempvar)
+                        self.match_with_default(match, tempvar, default)
                     else:
                         self.kwargs_may_change = True
                         arg_checks.append(at_most_one_check([args_len() + " > " + str(i)] + ['"' + name + '" in ' + kwargs for name in names]))
@@ -1385,11 +1531,7 @@ if {assign_to} is _coconut_sentinel:
                             )
                             + "_coconut_sentinel"
                         )
-                        # go down to end to ensure we've matched as much as possible before evaluating the default
-                        with self.down_to_end():
-                            self.add_default_expr(tempvar, default)
-                            with self.down_a_level():
-                                self.match(match, tempvar)
+                        self.match_with_default(match, tempvar, default)
 
         # checking which arguments were passed and how
         num_args = len(pos_only_match_args) + len(match_args)
@@ -1402,6 +1544,30 @@ if {assign_to} is _coconut_sentinel:
         if check is not None:
             # (the case fact is only the length, since that's all that makes it safe to check the arguments in args)
             self.add_fact_check(check, CaseFact(key=("arity", check_len), def_expr="(" + check_len + ")", stable=True) if check_len is not None else None)
+
+    def match_with_default(self, match, item, default):
+        """Match a function argument with a default value, where item is _coconut_sentinel if it wasn't passed."""
+        # (a default that uses a name that a child binds can only be evaluated in that child)
+        if self.child_groups and self.match_in_children(
+            self.comp.names_used_by(default),
+            [match],
+            lambda child: child.match_with_child_default(match, item, default),
+        ):
+            return
+        # go down to end to ensure we've matched as much as possible before evaluating the default
+        with self.down_to_end():
+            self.add_default_expr(item, default)
+            with self.down_a_level():
+                self.match(match, item)
+
+    def match_with_child_default(self, match, item, default):
+        """match_with_default for a child of the matcher that defined item."""
+        # (each place that a search finds has its own default)
+        child_item = self.get_temp_var()
+        with self.down_to_end():
+            self.add_def(child_item + " = " + item)
+            with self.down_a_level():
+                self.match_with_default(match, child_item, default)
 
     def match_in_kwargs(self, match_args, kwargs):
         """Matches against kwargs."""
@@ -1424,11 +1590,7 @@ if {assign_to} is _coconut_sentinel:
                     self.add_check(tempvar + " is not _coconut_sentinel")
                     self.match(match, tempvar)
             else:
-                # go down to end to ensure we've matched as much as possible before evaluating the default
-                with self.down_to_end():
-                    self.add_default_expr(tempvar, default)
-                    with self.down_a_level():
-                        self.match(match, tempvar)
+                self.match_with_default(match, tempvar, default)
 
     def match_dict(self, tokens, item):
         """Matches a dictionary."""
@@ -1615,13 +1777,18 @@ if {assign_to} is _coconut_sentinel:
         start_ind = add_int_and_strs(start_ind_int, start_ind_strs)
 
         # match tail
+        late_tail = []
         last_ind_int = -1
         last_ind_strs = []
         if seq_groups[-1][0] == "elem_matches":
             internal_assert(not iter_match, "iter_match=True should not be passed for tail patterns")
             _, matches = seq_groups.pop()
-            for i, match in enumerate(matches):
-                self.match(match, item + "[-" + str(len(matches) - i) + "]")
+            tail = [(match, item + "[-" + str(len(matches) - i) + "]") for i, match in enumerate(matches)]
+            if self.order_matters(get_search_matches(seq_groups), matches):
+                late_tail = tail
+            else:
+                for match, tail_item in tail:
+                    self.match(match, tail_item)
             last_ind_int -= len(matches)
         elif seq_groups[-1][0] == "f_string":
             internal_assert(not iter_match, "cannot be both f string and iter match")
@@ -1686,111 +1853,291 @@ if {assign_to} is _coconut_sentinel:
                     gtype, match = seq_groups[0]
                     internal_assert(gtype == "capture", "invalid sequence match middle group", seq_groups)
                     self.match(match, mid_item)
-                    return
-                internal_assert(len(seq_groups) >= 3, "invalid sequence match middle groups", seq_groups)
 
-                # handle linear search patterns
-                if len(seq_groups) == 3:
-                    (front_gtype, front_match), mid_group, (back_gtype, back_match) = seq_groups
-                    internal_assert(front_gtype == "capture" == back_gtype, "invalid sequence match middle groups", seq_groups)
-                    if "paren" in front_match or "paren" in back_match:
-                        raise CoconutDeferredSyntaxError("parenthesized match patterns cannot be used in sequence search patterns", self.loc)
-                    mid_gtype, mid_contents = mid_group
+                # handle search patterns
+                else:
+                    internal_assert(
+                        len(seq_groups) >= 3 and [gtype == "capture" for gtype, _ in seq_groups] == [True, False] * (len(seq_groups) // 2) + [True],
+                        "invalid sequence match middle groups",
+                        seq_groups,
+                    )
+                    if iter_match and iterable_var is None:
+                        # ensure we have an iterator to work with
+                        iterable_var = self.get_temp_var()
+                        self.add_def(iterable_var + " = _coconut.iter(" + mid_item + ")")
+                        mid_item = iterable_var
+                    self.handle_search_pattern(seq_type, seq_groups, mid_item, iter_match)
 
-                    if iter_match:
-                        internal_assert(mid_gtype == "elem_matches", "invalid iterable search match middle group", mid_group)
-                        mid_len = len(mid_contents)
-                        if mid_len == 0:
-                            raise CoconutDeferredSyntaxError("found empty iterable search pattern", self.loc)
+        # match any tail that has to be matched after the middle
+        for match, tail_item in late_tail:
+            self.match(match, tail_item)
 
-                        # ensure we have an iterable var to work with
-                        if iterable_var is None:
-                            iterable_var = self.get_temp_var()
-                            self.add_def(iterable_var + " = _coconut.iter(" + mid_item + ")")
+    def order_matters(self, first_matches, second_matches):
+        """Whether any code in first_matches or second_matches uses any names that the other binds, such that first_matches have
+        to be matched before second_matches (since code uses the names that are bound before it in the pattern)."""
+        for code_matches, name_matches in ((first_matches, second_matches), (second_matches, first_matches)):
+            code_names = self.get_name_uses(code_matches, only_code=True)
+            if any(name in code_names for name in get_all_match_names(name_matches)):
+                return True
+        return False
 
-                        # create a cache variable to store elements so far
-                        iter_cache_var = self.get_temp_var()
-                        self.add_def(iter_cache_var + " = []")
+    def handle_search_pattern(self, seq_type, seq_groups, item, iter_match=False):
+        """Match item (which has to be an iterator if iter_match) against captures with separators in between them.
 
-                        # construct a parameterized child to perform the search
-                        iter_item_var = self.get_temp_var()
-                        parameterized_child = self.parameterized_branch(
-                            "for {iter_item_var} in {iterable_var}".format(
-                                iter_item_var=iter_item_var,
-                                iterable_var=iterable_var,
-                            ),
-                        )
-                        parameterized_child.add_def(iter_cache_var + ".append(" + iter_item_var + ")")
-                        with parameterized_child.down_a_level():
-                            parameterized_child.add_check("_coconut.len(" + iter_cache_var + ") >= " + str(mid_len))
+        If there's any way to split up item that lets the whole pattern match, it has to be found. So if there's anything that
+        might not match the first place that a separator is at, all the others have to be tried too, which is fine for one search
+        or for two that depend on each other, since that's at most quadratically many places to try, but it shouldn't be
+        possible to write anything worse than that by accident."""
+        captures = [capture for _, capture in seq_groups[::2]]
+        separators = seq_groups[1::2]
+        always_match = self.captures_always_match(captures, separators)
+        if self.search_depth > 1 and not self.in_starred_search:
+            raise CoconutDeferredSyntaxError(
+                "found more than two search patterns that are inside of each other or depend on each other's names, which could take too long to match"
+                " (use different names and match them against the other patterns afterward instead)",
+                self.loc,
+            )
 
-                            # get the items to search against
-                            front_item = "{iter_cache_var}[:-{mid_len}]".format(iter_cache_var=iter_cache_var, mid_len=mid_len)
-                            searching_through = "{iter_cache_var}[-{mid_len}:]".format(iter_cache_var=iter_cache_var, mid_len=mid_len)
-                            back_item = iterable_var
+        # (f-strings can't use anything that's bound after them, so they have to be evaluated before any children do the search)
+        if not always_match:
+            for i, (gtype, gcontents) in enumerate(seq_groups):
+                if gtype == "f_string":
+                    f_str_var = self.get_temp_var()
+                    self.add_def(f_str_var + " = " + gcontents[0])
+                    seq_groups = seq_groups[:i] + [("string", (f_str_var, "_coconut.len(" + f_str_var + ")"))] + seq_groups[i + 1:]
+            separators = seq_groups[1::2]
 
-                            # perform the matches in the child
-                            search_item = parameterized_child.get_temp_var()
-                            parameterized_child.add_def(search_item + " = " + searching_through)
-                            with parameterized_child.down_a_level():
-                                parameterized_child.handle_sequence(seq_type, [mid_group], search_item)
-                                # no need to make temp_vars here since these are guaranteed to be var matches
-                                parameterized_child.match(front_match, front_item)
-                                parameterized_child.match(back_match, back_item)
+        # (each time that a child does the search, it needs its own copy of the iterator, which only an itertools.tee iterator can
+        #  give it)
+        position = self.position
+        tee_vars = []
 
-                    elif mid_gtype == "elem_matches":
-                        mid_len = len(mid_contents)
+        def do_match(matcher):
+            if iter_match:
+                if not tee_vars:
+                    tee_vars.append(self.get_temp_var())
+                    orig_position = self.position
+                    self.set_position(position)
+                    self.add_def(tee_vars[0] + " = _coconut.itertools.tee(" + item + ", 1)[0]")
+                    self.set_position(orig_position)
+                matcher.handle_copy_search_pattern(seq_type, seq_groups, tee_vars[0])
+            else:
+                matcher.handle_search_pattern(seq_type, seq_groups, item)
 
-                        # construct a parameterized child to perform the search
-                        seq_ind_var = self.get_temp_var()
-                        parameterized_child = self.parameterized_branch(
-                            "for {seq_ind_var} in _coconut.range(_coconut.len({mid_item}))".format(
-                                seq_ind_var=seq_ind_var,
-                                mid_item=mid_item,
-                            ),
-                        )
+        matches = get_search_matches(seq_groups)
+        if self.child_groups and self.match_in_children(self.get_name_uses(matches), matches, do_match):
+            pass
+        elif separators[0][0] == "elem_matches":
+            self.handle_search(seq_type, captures, separators, item, do_match, iter_match=iter_match)
+        else:
+            internal_assert(not iter_match, "cannot be both string and iter match")
+            self.handle_string_search(captures, separators, item, do_match, always_match)
 
-                        # get the items to search against
-                        front_item = "{mid_item}[:{seq_ind_var}]".format(
-                            mid_item=mid_item,
-                            seq_ind_var=seq_ind_var,
-                        )
-                        searching_through = "{mid_item}[{seq_ind_var}:{seq_ind_var} + {mid_len}]".format(
-                            mid_item=mid_item,
-                            seq_ind_var=seq_ind_var,
-                            mid_len=mid_len,
-                        )
-                        back_item = "{mid_item}[{seq_ind_var} + {mid_len}:]".format(
-                            mid_item=mid_item,
-                            seq_ind_var=seq_ind_var,
-                            mid_len=mid_len,
-                        )
+    def handle_copy_search_pattern(self, seq_type, seq_groups, tee_item):
+        """handle_search_pattern on a copy of the given itertools.tee iterator."""
+        copy_var = self.get_temp_var()
+        self.add_def(copy_var + " = _coconut.itertools.tee(" + tee_item + ")[1]")
+        with self.down_a_level():
+            self.handle_search_pattern(seq_type, seq_groups, copy_var, iter_match=True)
 
-                        # perform the matches in the child
-                        search_item = parameterized_child.get_temp_var()
-                        parameterized_child.add_def(search_item + " = " + searching_through)
-                        with parameterized_child.down_a_level():
-                            parameterized_child.handle_sequence(seq_type, [mid_group], search_item)
-                            # these are almost always var matches, so we don't bother to make new temp vars here
-                            parameterized_child.match(front_match, front_item)
-                            parameterized_child.match(back_match, back_item)
+    def captures_always_match(self, captures, separators):
+        """Get whether the given captures of a search pattern match no matter where its separators are found, such that finding
+        the first occurrence of each separator after the one before it always finds a match if there is one.
 
-                    elif mid_gtype in ("string", "f_string"):
-                        str_item, str_len = mid_contents
-                        found_loc = self.get_temp_var()
-                        self.add_def(found_loc + " = " + mid_item + ".find(" + str_item + ")")
-                        with self.down_a_level():
-                            self.add_check(found_loc + " != -1")
-                            # no need to make temp_vars here since these are guaranteed to be var matches
-                            self.match(front_match, "{mid_item}[:{found_loc}]".format(mid_item=mid_item, found_loc=found_loc))
-                            self.match(back_match, "{mid_item}[{found_loc} + {str_len}:]".format(mid_item=mid_item, found_loc=found_loc, str_len=str_len))
+        Raise an error if that's not the case and there are multiple separators, since then only that gets tried."""
+        already_bound = BoundNames(self.names, self.parent_names, self.child_groups)
+        whole_uses = self.get_whole_name_uses()
 
-                    else:
-                        raise CoconutInternalException("invalid linear search group type", mid_gtype)
-                    return
+        always_match = True
+        repeated_name = None
+        for capture in captures:
+            capture = strip_match_parens(capture)
+            if "var" not in capture:
+                always_match = False
+                if len(separators) > 1:
+                    raise CoconutDeferredSyntaxError(
+                        "search patterns with multiple separators can only have names between their separators, not other patterns"
+                        " (use names and match them against the other patterns afterward instead)",
+                        self.loc,
+                    )
+            elif capture[0] != wildcard and (capture[0] in already_bound or whole_uses.get(capture[0], 0) > 1):
+                always_match = False
+                repeated_name = repeated_name or capture[0]
+        if len(separators) > 1:
+            for sep_group in separators:
+                sep_matches = get_search_matches([sep_group])
+                sep_uses = self.get_name_uses(sep_matches)
+                for name in get_all_match_names(sep_matches):
+                    # (what a separator matches also can't depend on what's matched after it)
+                    if name not in already_bound and whole_uses.get(name, 0) > sep_uses.get(name, 0):
+                        repeated_name = repeated_name or name
+            if repeated_name is not None:
+                raise CoconutDeferredSyntaxError(
+                    "found repeated name '" + repeated_name + "' in search pattern with multiple separators"
+                    " (use different names and compare them in an 'if' guard instead)",
+                    self.loc,
+                    # (the second use of the name)
+                    r"(?<![\w.]){name}(?!\w)[^\n]*?(?<![\w.])({name})(?!\w)".format(name=re.escape(repeated_name)),
+                )
+        return always_match
 
-                # raise on unsupported quadratic matches
-                raise CoconutDeferredSyntaxError("nonlinear sequence search patterns are not supported", self.loc)
+    def match_search_captures(self, captures, capture_items, matcher):
+        """Match captures of a search pattern that this matcher is matching against the given expressions, using matcher, which
+        runs for each place that the search finds."""
+        for capture, capture_item in zip(captures, capture_items):
+            stripped_capture = strip_match_parens(capture)
+            matcher.search_depth = self.search_depth + 1
+            # (starred captures have always allowed searches in them, no matter how many they're inside of)
+            matcher.in_starred_search = (self.in_starred_search or not self.search_depth) and "paren" not in capture
+            if "paren" in capture and "var" not in stripped_capture:
+                capture_var = matcher.get_temp_var()
+                matcher.add_def(capture_var + " = " + capture_item)
+                with matcher.down_a_level():
+                    matcher.match(stripped_capture, capture_var)
+            else:
+                # these are almost always var matches, so we don't bother to make new temp vars here
+                matcher.match(stripped_capture, capture_item)
+            matcher.in_starred_search = False
+
+    def handle_string_search(self, captures, separators, item, do_match, always_match):
+        """Match a string against captures with string separators in between them, which it finds at their first occurrences
+        if the captures always match, or else, if there's only one, at its first occurrence where the captures match."""
+        start_ind = ""
+        capture_items = []
+        for i, (sep_gtype, (str_item, str_len)) in enumerate(separators):
+            internal_assert(sep_gtype in ("string", "f_string"), "invalid string search separator group type", sep_gtype)
+            found_loc = self.get_temp_var()
+            with self.down_a_level(by=i):
+                self.add_def(found_loc + " = " + item + ".find(" + str_item + (", " + start_ind if start_ind else "") + ")")
+            with self.down_a_level(by=i + 1):
+                self.add_check(found_loc + " != -1")
+            capture_items.append(item + "[" + start_ind + ":" + found_loc + "]")
+            start_ind = found_loc + " + " + str(str_len)
+        capture_items.append(item + "[" + start_ind + ":]")
+
+        if always_match:
+            with self.down_a_level(by=len(separators)):
+                for capture, capture_item in zip(captures, capture_items):
+                    self.match(strip_match_parens(capture), capture_item)
+        else:
+            # construct a parameterized child to try every occurrence (which can overlap each other)
+            loc_var = self.get_temp_var()
+            parameterized_child = self.parameterized_branch(
+                "for {loc_var} in _coconut.range({found_loc}, {item}.rfind({str_item}) + 1)".format(
+                    loc_var=loc_var,
+                    found_loc=found_loc,
+                    item=item,
+                    str_item=str_item,
+                ),
+                do_match,
+            )
+            parameterized_child.add_check(item + ".startswith(" + str_item + ", " + loc_var + ")")
+            capture_items = [
+                item + "[:" + loc_var + "]",
+                item + "[" + loc_var + " + " + str(str_len) + ":]",
+            ]
+            self.match_search_captures(captures, capture_items, parameterized_child)
+
+    def handle_search(self, seq_type, captures, separators, item, do_match, iter_match=False):
+        """Match item (which has to be an iterator if iter_match) against captures with separators in between them, by
+        searching for each separator with a loop, inside of the loop for the one before it, starting from where that one ends.
+
+        With only one separator, that finds its first occurrence where the captures match. With more than one, the captures
+        always match (see captures_always_match), so what comes after the first occurrence of a separator also comes after any later
+        one, and so the loops all end once an inner one doesn't find its separator."""
+        copy_item = None
+        setup_defs = []
+        if iter_match:
+            # if the last capture has to consume the iterator to see if it matches, it can only match against a copy of it,
+            #  so that the search can go on if it doesn't
+            last_capture = strip_match_parens(captures[-1])
+            if "var" not in last_capture:
+                copy_item = "_coconut.itertools.tee({item})[1]"
+            elif last_capture[0] != wildcard:
+                if (
+                    last_capture[0] in BoundNames(self.names, self.parent_names, self.child_groups)
+                    or self.get_name_uses(captures + get_search_matches(separators))[last_capture[0]] > 1
+                ):
+                    # (it's only equal to the captures before the last one, which are lists, if it's one too)
+                    copy_item = "_coconut.list(_coconut.itertools.tee({item})[1])"
+                elif self.get_whole_name_uses().get(last_capture[0], 0) > 1:
+                    copy_item = "_coconut.itertools.tee({item})[1]"
+            if copy_item is not None:
+                tee_var = self.get_temp_var()
+                setup_defs.append(tee_var + " = _coconut.itertools.tee(" + item + ", 1)[0]")
+                self.add_def(setup_defs[-1])
+                item = tee_var
+
+        # (if there are multiple separators, the captures can't have any code or use names that anything else does)
+        capture_first = len(separators) == 1 and self.order_matters(captures[:1], get_search_matches(separators))
+
+        matcher = self
+        start_ind = ""
+        capture_items = []
+        for sep_group in separators:
+            internal_assert(sep_group[0] == "elem_matches", "invalid search separator group", sep_group)
+            sep_len = len(sep_group[1])
+
+            if iter_match:
+                if sep_len == 0:
+                    raise CoconutDeferredSyntaxError("found empty iterable search pattern", self.loc)
+
+                # create a cache variable to store elements so far
+                iter_cache_var = self.get_temp_var()
+                setup_defs.append(iter_cache_var + " = []")
+                matcher.add_def(setup_defs[-1])
+
+                # construct a parameterized child to perform the search
+                iter_item_var = self.get_temp_var()
+                parameterized_child = matcher.parameterized_branch("for " + iter_item_var + " in " + item, do_match, setup_defs)
+                parameterized_child.add_def(iter_cache_var + ".append(" + iter_item_var + ")")
+                parameterized_child.increment()
+                parameterized_child.add_check("_coconut.len(" + iter_cache_var + ") >= " + str(sep_len))
+
+                # get the items to search against
+                capture_items.append(iter_cache_var + "[:-" + str(sep_len) + "]")
+                searching_through = iter_cache_var + "[-" + str(sep_len) + ":]"
+
+            else:
+                # construct a parameterized child to perform the search
+                seq_ind_var = self.get_temp_var()
+                parameterized_child = matcher.parameterized_branch(
+                    "for {seq_ind_var} in _coconut.range({start}_coconut.len({item}){end})".format(
+                        seq_ind_var=seq_ind_var,
+                        start=start_ind + ", " if start_ind else "",
+                        item=item,
+                        # (an empty separator can also be at the very end)
+                        end="" if sep_len else " + 1",
+                    ),
+                    do_match,
+                )
+
+                # get the items to search against
+                capture_items.append(item + "[" + start_ind + ":" + seq_ind_var + "]")
+                start_ind = seq_ind_var + " + " + str(sep_len)
+                searching_through = item + "[" + seq_ind_var + ":" + start_ind + "]"
+
+            if matcher is not self:
+                parameterized_child.ends_outer_search = True
+            matcher = parameterized_child
+
+            # match the separator in the child
+            search_item = self.get_temp_var()
+            matcher.add_def(search_item + " = " + searching_through)
+            matcher.increment()
+            if capture_first:
+                self.match_search_captures(captures[:1], capture_items, matcher)
+                captures, capture_items = captures[1:], []
+            matcher.handle_sequence(seq_type, [sep_group], search_item)
+        if not iter_match:
+            capture_items.append(item + "[" + start_ind + ":]")
+        elif copy_item is not None:
+            capture_items.append(copy_item.format(item=item))
+        else:
+            capture_items.append(item)
+
+        # match the captures in the innermost child
+        self.match_search_captures(captures, capture_items, matcher)
 
     def match_sequence(self, tokens, item):
         """Matches an arbitrary sequence pattern."""
@@ -2449,7 +2796,11 @@ else:
 
     def match_or(self, tokens, item):
         """Matches or."""
-        new_matchers = self.branches(len(tokens))
+        def do_match(matcher):
+            matcher.match_or(tokens, item)
+        if self.child_groups and self.match_in_children(self.get_name_uses([tokens]), [tokens], do_match):
+            return
+        new_matchers = self.branches(len(tokens), do_match)
         self.or_branches.append((tokens, new_matchers))
         for m, tok in zip(new_matchers, tokens):
             m.match(tok, item)
@@ -2520,14 +2871,21 @@ except _coconut.Exception as _coconut_view_func_exc:
     def match(self, tokens, item):
         """Performs pattern-matching processing."""
         internal_assert(not isinstance(tokens, str), "invalid match tokens", tokens)
+        if not self.is_child and self.whole_pattern is None:
+            self.whole_pattern = [tokens]
         if not self.is_child and not self.match_depth:
             self.top_level_matches.append((tokens, item))
         for flag, get_handler in self.matchers.items():
             if flag in tokens:
-                position = self.assign_names_used_by(*self.get_used_code(flag, tokens))
+                code, outer_code = self.get_used_code(flag, tokens)
+                position = self.assign_names_used_by(code, outer_code)
                 if position is None:
-                    only_child, = self.branches(1)
-                    return only_child.match(tokens, item)
+                    def do_match(matcher):
+                        matcher.match(tokens, item)
+                    if not self.match_in_children(self.comp.names_used_by(code), [tokens], do_match):
+                        only_child, = self.branches(1, do_match)
+                        do_match(only_child)
+                    return
                 self.match_depth += 1
                 try:
                     with self.down_to(position):
@@ -2904,7 +3262,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             out.append(flag_var + " = False\n")
 
         # set match_set_name_vars to sentinels
-        for name in list(self.names) + [name for name in self.reset_names if name not in self.names]:
+        for name in self.names:
             out.append(self.get_set_name_var(name) + " = _coconut_sentinel\n")
 
         # remember what the names that might get assigned before this fails were
@@ -2969,7 +3327,10 @@ if {check_var}:
         {child_checks}
         if {check_var}:
             break
-                        """,
+                        """ + ("""
+    if not {check_var}:
+        break
+                        """ if child.ends_outer_search else ""),
                         add_newline=True,
                     ).format(
                         check_var=self.check_var,

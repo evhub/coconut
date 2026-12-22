@@ -78,6 +78,26 @@ def retrying(n, v):
         return ("lazy", n)
     return ("none", n)
 
+def splitting(n, v):
+    """Split patterns can use names that were bound anywhere before them, including in the split itself."""
+    match ([*_, ==n, *_], n, [*_, ==n, *_]) in v:
+        return ("both", n)
+    match ([*_, ==n, n, *_], ==n) in v:
+        return ("after", n)
+    match "<" + f"{n}" + "=" + n in v:
+        return ("f-string", n)
+    match ("end", *_, ==n, *_, n) in v:
+        return ("end", n)
+    match ([==n]) + [n, "part"] + _ in v:
+        return ("part", n)
+    match ("last", *_, ==n, *n, n) in v:
+        return ("last", n)
+    match ([x, _] | [_, x], [*_, ==n, *_], [x, n], "moved") in v:
+        return ("moved", (x, n))
+    match ([*_, x, *_], y + f"{n}" + _, ==f"{x}{y}", n, ==f"{x}{n}") in v:
+        return ("moved f-string", (x, y, n))
+    return ("none", n)
+
 
 def earlier_names_test() -> bool:
     """Tests patterns that use names that they've already bound."""
@@ -170,6 +190,39 @@ def earlier_names_test() -> bool:
     assert retrying(5, [(5, 1, 2), (1, 1, 1), (5, 2, 2)]) == ("search", 2)
     assert retrying(5, [(5, 1, 2), (1, 1, 1), (5, 2, 3)]) == ("none", 5)
     assert retrying(5, [(7, 7, 1)]) == ("lazy", 5)
+    # splits find the place where everything that uses the names they bind matches
+    assert [v matches ([*_, x, *_], ==x) for v in [([1, 2, 3], 2), ([1, 2, 3], 3), ([1, 2, 3], 4)]] == [True, True, False]
+    assert [v matches ([*_, x, *_], Box(==(x + 1))) for v in [([1, 2, 3], Box(4)), ([1, 2, 3], Box(1))]] == [True, False]
+    assert [v matches ([*_, x, *_], [*_, y, *_], ==(x + y)) for v in [([1, 2], [10, 20], 21), ([1, 2], [10, 20], 23)]] == [True, False]
+    assert [v matches (_ :: [x] :: _, _ :: [y] :: _, ==(x + y)) for v in [(iter([1, 2]), iter([10, 20]), 21), (iter([1, 2]), iter([10, 20]), 23)]] == [True, False]
+    assert [v matches (k + "=" + v, ==f"{v}={k}") for v in [("a=b=c", "c=a=b"), ("a=b=c", "a=b=c")]] == [True, False]
+    assert [v matches [*_, x, ==x, *_] for v in [[1, 2, 2], [1, 2, 1]]] == [True, False]
+    assert [v matches [*xs, ==(len(xs)), *_] for v in [[5, 1, 5], [5, 5, 5]]] == [True, False]
+    assert [v matches xs :: [==(len(xs))] :: _ for v in [iter([5, 1, 5]), iter([5, 5, 5])]] == [True, False]
+    assert [v matches [*xs, 0, *_, ==(len(xs))] for v in [[1, 0, 2, 0, 1], [1, 0, 2, 0, 3], [1, 0, 2, 0, 2]]] == [True, True, False]
+    assert [v matches [*xs, ==(len(xs))] for v in [[5, 5, 2], [5, 5, 3]]] == [True, False]
+    assert [v matches xs + [0] + ((ys -> len(ys) > len(xs)) -> True) for v in [[1, 0, 2, 3], [1, 0, 2]]] == [True, False]
+    assert [v matches pre + "," + ((.startswith(pre)) -> True) for v in ["b,a,b,ab", "a,b,c", "b,b"]] == [True, False, True]
+    assert [v matches (sep, _ + f"{sep}" + ("b")) for v in [("-", "a-a-b"), ("-", "a-b-a")]] == [True, False]
+    assert [v matches (Box(n), [*_, ==n, *_, ==(n + 1), *_]) for v in [(Box(1), [0, 1, 0, 2]), (Box(1), [2, 1])]] == [True, False]
+    assert [v matches (((1 as n) or (2 as n)), [*_, ==n, *_]) for v in [(2, [1, 2]), (2, [1, 1])]] == [True, False]
+    assert splitting(5, ([1, 5], 2, [1, 2])) == ("both", 2)
+    assert splitting(5, ([1, 2], 2, [1, 2])) == ("none", 5)
+    assert splitting(5, ([1, 5], 2, [1, 5])) == ("none", 5)
+    assert splitting(5, ([5, 1, 5, 2], 2)) == ("after", 2)
+    assert splitting(5, ([5, 1, 5, 2], 3)) == ("none", 5)
+    assert splitting("a", "<a=b") == ("f-string", "b")
+    assert splitting("a", "<b=b") == ("none", "a")
+    assert splitting(5, ("end", 5, 1)) == ("end", 1)
+    assert splitting(5, ("end", 1, 1)) == ("none", 5)
+    assert splitting(5, [5, 1, "part", 2]) == ("part", 1)
+    assert splitting(5, [1, 1, "part", 2]) == ("none", 5)
+    assert splitting(5, ("last", 5, 1, 5, 2, [2])) == ("last", [2])
+    assert splitting(5, ([1, 2], [0, 5], [2, 6], "moved")) == ("moved", (2, 6))
+    assert splitting(5, ([1, 2], [0, 6], [2, 6], "moved")) == ("none", 5)
+    assert splitting("-", (["a", "b"], "c-d-e", "bc-d", "+", "b+")) == ("moved f-string", ("b", "c-d", "+"))
+    assert splitting("-", (["a", "b"], "c-d-e", "bc-d", "+", "b-")) == ("none", "-")
+
     # (including when an expression only looks like it uses a name, as with a lambda's parameter)
     x = y = 2
     x `(x, f) -> f(x)` (.== 0) or y = 3
