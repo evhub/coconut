@@ -307,6 +307,7 @@ from coconut.compiler.util import (
     has_assignment_expr,
     split_leading_comments,
     split_at_top_level,
+    find_top_level_assign,
     compile_regex,
     lazy_compile_regex,
     append_it,
@@ -356,6 +357,7 @@ from coconut.compiler.util import (
     free_names_in_expr,
     stored_lambdas,
     is_constant_code,
+    inert_expr_kind,
     split_def_annotations,
     split_named_def_annotations,
     get_annotation_names,
@@ -943,6 +945,10 @@ class Compiler(Grammar, CompilerSettings):
         """
         self.filename = filename
         self.header_source_path = None
+        self.compiling_whole_file = False
+        self.parsing_xonsh = False
+        # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
+        self.continued_line_locs = set()
         self.outer_ln = None
         self.err_lines_cache = None
         self.indchar = None
@@ -3454,6 +3460,10 @@ class Compiler(Grammar, CompilerSettings):
             use_cache = USE_CACHE
         use_cache = use_cache and codepath is not None
         with self.parsing(keep_state, codepath), self.using_file_directives(inputstring, codepath):
+            # (rather than code from the interpreter, a notebook, etc., which use the value of the last statement, or, as in
+            #  a file with '# %%' cells, of the last one in each cell)
+            self.compiling_whole_file = preargs.get("nl_at_eof_check", False) and "# %%" not in inputstring
+            self.parsing_xonsh = parser is self.xonsh_parser or parser is self.xonsh_exec_parser
             self.header_source_path = get_source_path_from(codepath, destpath)
             self.source_reserved_names = frozenset(
                 part
@@ -7310,9 +7320,98 @@ if TYPE_CHECKING:
             in_scope = False
         return False
 
+    # a line that starts with what looks like it was meant to go on with the line before it: a + or -, which is only a sign
+    #  there, or the start of a .name or .name(...), which is only a function there
+    continued_line_regex = lazy_compile_regex(r"\n(?:\s|#\d+" + unwrapper + r")*(?P<op>[+-](?!>)(?P<space>\s)?|\.[^\W\d])", re.U)
+    comment_ref_regex = lazy_compile_regex(r"#\d+" + unwrapper)
+    # what an expression that might be inert (see inert_expr_kind) starts with, and what its compiled code does if it's a lambda
+    inert_expr_start_regex = lazy_compile_regex(r"[\[{(+~.\d-]|[^\W\d]\w*(?:[ \t]*(?:,|#|;|\n)|\Z)", re.U)
+    inert_lambda_regex = lazy_compile_regex(r"\(*(?:lambda\b|_coconut_implicit_lambda\(|_coconut_lambda_\d+\)*\Z)")
+    # the headers of blocks in which evaluating something could be all that's wanted (to see if it raises an error, or so
+    #  that type checkers see it), and of those that start a new scope
+    tried_block_regex = lazy_compile_regex(r"(?:async\s+)?(?:try|with)\b|(?:if|elif)\b.*\bTYPE_CHECKING\b")
+    def_block_regex = lazy_compile_regex(r"(?:\w+\s+)*def\b")
+    class_block_regex = lazy_compile_regex(r"(?:(?:case|match)\s+)?(?:class|data|union)\s+[^\W\d]", re.U)
+
+    def expr_stmt_is_wanted(self, original, loc, kind):
+        """Determine whether the statement at loc, which is just an expression of the given kind (see inert_expr_kind), is
+        somewhere where that can be of use even though its value is thrown away."""
+        header_start = line_bounds(original, loc)[0]
+        header = (header_start, original[header_start:loc])
+        while header is not None:
+            header_code = strip_line(header[1])
+            if self.tried_block_regex.match(header_code):
+                return True
+            elif self.def_block_regex.match(header_code):
+                return False
+            elif self.class_block_regex.match(header_code):
+                # (a metaclass's __prepare__ can make a name in a class body do something)
+                return kind == "name"
+            header = enclosing_header(original, header[0])
+        # (the values of the statements outside of any function are shown by the interpreter, notebooks, etc.)
+        return not self.compiling_whole_file
+
+    def check_expr_stmt(self, original, loc, stmt):
+        """Check for a statement at loc that's just an expression, with the given compiled code, whose value is thrown away even
+        though it can't do anything else, or even though the next line looks like it was meant to be part of the expression.
+        Returns an error to return if there is one, otherwise None."""
+        # (xonsh runs some of these as commands)
+        if self.parsing_xonsh:
+            return None
+        end = original.find("\n", loc)
+        continued = self.continued_line_regex.match(original, end) if end != -1 else None
+        may_be_inert = self.inert_expr_start_regex.match(original, loc) or self.inert_lambda_regex.match(stmt)
+        if not continued and not may_be_inert:
+            return None
+
+        stmts = split_top_level(self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]), ";")
+        source = stmts[0].rstrip()
+        kind = None
+        if may_be_inert:
+            # (what's in a string doesn't matter here, other than for an f-string, which has a prefix)
+            for code in (source, stmt) if self.inert_lambda_regex.match(stmt) else (source,):
+                kind = kind or inert_expr_kind(self.str_ref_regex.sub("''", code).replace("\n", " ").strip())
+            if kind in ("string", "placeholder"):
+                return None
+            # (evaluating a name that was imported can do something if the import was lazy, and is also how some code marks
+            #  the import as used, while using __class__ gives a method a cell for it)
+            if kind == "name" and (source.startswith("__") or source in self.name_info and self.name_info[source]["imported"]):
+                kind = None
+            if kind is not None and self.expr_stmt_is_wanted(original, loc, kind):
+                return None
+
+        # (with a space after it, a + or - can't have been meant as a sign, as the one in 'print(x)' and then '-x' could be)
+        already_found = loc in self.continued_line_locs
+        if continued and (
+            len(stmts) > 1
+            or kind is None and (not (already_found or continued.group("space")) or find_top_level_assign(source) != -1)
+        ):
+            continued = None
+        if continued:
+            self.continued_line_locs.add(continued.start("op"))
+        # (the lines that go on after the first one don't need another warning)
+        if already_found:
+            return None
+
+        if kind is not None:
+            msg = "this statement does nothing, since it's just an expression whose value is thrown away"
+            hint = " (the '{op}' that the next line starts with doesn't continue it; put parentheses around the whole expression if it's supposed to)"
+        elif continued:
+            msg = "the value of this expression is thrown away"
+            hint = ", since the '{op}' that the next line starts with doesn't continue it (put parentheses around the whole expression if it's supposed to)"
+        else:
+            return None
+        if continued:
+            msg += hint.format(op=continued.group("op")[0])
+        return self.strict_err_or_warn(msg, original, loc, noqa_able=True, endpoint=loc + len(source), raise_err_func=self.deferred_error)
+
     def basic_stmt_handle(self, original, loc, tokens):
-        """Process basic statements, checking for in-place mutating method calls in --pure mode."""
+        """Process basic statements, checking for ones that are just an expression that does nothing, and for in-place mutating
+        method calls in --pure mode."""
         stmt, = tokens
+        err = self.check_expr_stmt(original, loc, stmt)
+        if err is not None:
+            return err
         if self.pure:
             match = self.mutating_method_call_regex.match(stmt)
             # (calling a function of a module, as in 'import vec as V; V.update(v, x)', mutates no object)

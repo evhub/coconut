@@ -4428,6 +4428,56 @@ def is_literal_code(code):
     return not names_in_code(code)
 
 
+def is_inert_node(node, is_operand=False):
+    """Determine whether evaluating the given ast node can't do anything other than make its value, which is to say that it's a
+    literal, a name, a lambda, a list, tuple, set, or dict display of such things, or an operator applied to literals and
+    displays (is_operand), rather than to names, whose types could make it do anything."""
+    kind = type(node).__name__
+    if kind in ("Constant", "Num", "Str", "Bytes", "NameConstant", "Ellipsis"):
+        return True
+    elif kind == "Name":
+        return not is_operand
+    elif kind == "Lambda":
+        return not is_operand and all(is_inert_node(default) for default in node.args.defaults + getattr(node.args, "kw_defaults", []) if default is not None)
+    elif kind in ("List", "Tuple", "Set"):
+        return all(is_inert_node(elt) for elt in node.elts)
+    elif kind == "Dict":
+        # (the key of a ** is None)
+        return all(key is not None and is_inert_node(key) for key in node.keys) and all(is_inert_node(value) for value in node.values)
+    elif kind == "UnaryOp":
+        return not isinstance(node.op, ast.Not) and is_inert_node(node.operand, is_operand=True)
+    elif kind == "BinOp":
+        # (not those that raise a ZeroDivisionError, as in 1 / 0, which is how some code raises one)
+        return isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)) and is_inert_node(node.left, is_operand=True) and is_inert_node(node.right, is_operand=True)
+    # (what Coconut compiles lambdas without parameters to)
+    elif kind == "Call":
+        return isinstance(node.func, ast.Name) and node.func.id == "_coconut_implicit_lambda" and all(is_inert_node(arg) for arg in node.args)
+    else:
+        return False
+
+
+def inert_expr_kind(code):
+    """Get "string", "placeholder" (for ... and None), "name", or "expression" for what the given Python expression is if
+    evaluating it can't do anything other than make its value (see is_inert_node), or None if it could or can't be parsed."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            node = ast.parse(code, mode="eval").body
+    except Exception:
+        return None
+    if not is_inert_node(node):
+        return None
+    kind = type(node).__name__
+    value = getattr(node, "value", None)
+    if kind in ("Str", "Bytes") or kind == "Constant" and isinstance(value, (str, bytes)):
+        return "string"
+    # (None is a Name on Python 2)
+    elif kind == "Ellipsis" or kind in ("Constant", "NameConstant") and value in (None, Ellipsis) or getattr(node, "id", None) == "None":
+        return "placeholder"
+    else:
+        return "name" if kind == "Name" else "expression"
+
+
 def is_constant_code(code):
     """Determine whether the given Python expression is just an immutable literal, such that it's the same every time it's evaluated."""
     if not is_literal_code(code):

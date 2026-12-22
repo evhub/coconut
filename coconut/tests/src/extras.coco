@@ -5765,6 +5765,69 @@ def f[T](x):
     ):
         assert len(called_exc_warnings(elsewhere_code)) == 1, elsewhere_code
 
+    # statements that are just an expression that does nothing, or that look like they were meant to go on in the next line
+    def expr_stmt_warnings(code, mode="package") =
+        with collect_warnings() as collected:
+            parse(code, mode)
+        [
+            ("nothing" if "this statement does nothing" in warn.bare_message else "dropped", "' that the next line starts with" in warn.bare_message)
+            for warn in collected if "thrown away" in warn.bare_message
+        ]
+    in_expr_stmt_func = "def f(x, y, g):\n    {}\n    return y\n".format
+    with collect_warnings() as expr_stmt_collected:
+        parse("def g(x) = x\ndef f(x) =\n    [x]\n    + g(x)\ndef h(x) =\n    g(x)\n    - g(x)\n", "package")
+    assert [warn.bare_message for warn in expr_stmt_collected] == [
+        "this statement does nothing, since it's just an expression whose value is thrown away (the '+' that the next line starts with doesn't"
+        + " continue it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
+        "the value of this expression is thrown away, since the '-' that the next line starts with doesn't continue it (put parentheses around"
+        + " the whole expression if it's supposed to) (add '# NOQA' to suppress)",
+    ]
+    setup(line_numbers=False, target="sys", strict=True)
+    assert_raises(-> parse("def f(x) =\n    [x]\n    + x\n", "package"), CoconutStyleError, err_has="\n  [x]")
+    assert parse("def f(x) =\n    [x]  # NOQA\n    + x\n", "package")
+    for expr_stmt_target in ("2.7", "3.8", "sys", "3.15"):
+        setup(line_numbers=False, target=expr_stmt_target)
+        for inert_stmt in (
+            "x", "(x)", "x, y", "[x]", "{x, 1}", "{x: [y], 1: (x, y)}", "[]", "()", "1", "-1", "1.5 + 2", "True", '("a", x)', '["a"] + ["b"]',
+            "x => y", "=> x", "(-> x)", "def (x) => y", "[\n        x,  # c\n        y\n    ]", "if x: x", "if x:\n        [y]", "g(x); [x]", "x  # c",
+        ):
+            assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", False)], inert_stmt
+        for inert_stmt in ("[x]\n    + y", "[x]\n    -y", "x  # c\n\n    # d\n    + g(x)", "x\n    .foo(1)", "x\n    + x\n    + g(x)"):
+            assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", True)], inert_stmt
+        for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - 1", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + 1", "x + y\n    + 1", "x == y\n    + 1"):
+            assert expr_stmt_warnings(in_expr_stmt_func(dropped_stmt)) == [("dropped", True)], dropped_stmt
+        for used_stmt in (
+            # (strings, and what stands for doing nothing)
+            '"a"', '"""a"""', '"a" + "b" |> g', "...", "None", "pass",
+            # (what could do anything else)
+            "g(x)", "x |> g", "[g(x)]", "[g(y) for y in x]", "x.y", "x[0]", "x >> y", "x == y", "x + y", "-x", "not x", "x and y", "x if y else x",
+            "1 / 0", "[*x]", "{**x}", "x, g(x)", "x = y", "[x, y] = x", "x: int", "del x", "return x", "raise x",
+            "x.y = [x]", "x = [y]\n    + y", "g(x)\n    -y", "g(x)\n    +y |> g", "x = y; [x] |> g",
+            # (what's only there to see whether it raises an error, or for type checkers)
+            "try:\n        x\n    except NameError:\n        pass", "try: x\n    except NameError: pass", "with g(x):\n        if y:\n            x", "with g(x): x",
+            "if TYPE_CHECKING:\n        x", "if TYPE_CHECKING: [x]",
+        ):
+            assert expr_stmt_warnings(in_expr_stmt_func(used_stmt)) == [], used_stmt
+        # (what a function returns, what the names of an import, which could be lazy, or of a class body could do, and values
+        #  that are used)
+        for used_code in (
+            "def f(x) = x\n", "def f(x) =\n    x\n", "def f(x) =\n    print(x)\n    -x\n", "def f(x) =\n    y = [x]\n    [y]\n",
+            "case def f:\n    case([x]) = x\n    case(x) =\n        [x]\n", "def f(x) = def (y) => print(y); x\n",
+            "import os\nos\n", "class A:\n    print\n", "class A:\n    def f(self):\n        __class__\n", "x = 1\nz = match x:\n    case 1 = 2\n    case _ = x\n", "x = where:\n    y = 5\n    [y]\n",
+            "x = [y] where:\n    y = 1\n", "# %%\nx = 1\nx\n",
+        ):
+            assert expr_stmt_warnings(used_code) == [], used_code
+        for module_code in ("x = 1\nx\n", "x = 1\nif x:\n    [x]\n"):
+            assert expr_stmt_warnings(module_code) == [("nothing", False)] == expr_stmt_warnings(module_code, "file"), module_code
+            # (the interpreter, etc. show the values of statements)
+            for shown_mode in ("block", "sys", "exec", "lenient"):
+                assert expr_stmt_warnings(module_code, shown_mode) == [], module_code
+        assert expr_stmt_warnings("class A:\n    [1]\n    def f(self):\n        self\n") == [("nothing", False), ("nothing", False)]
+        assert expr_stmt_warnings("def f(x):\n    x\n", "block") == [("nothing", False)]
+        # (xonsh runs commands in functions too)
+        assert expr_stmt_warnings("def f(ls):\n    ls\n", "xonsh") == []
+    setup(line_numbers=False, target="sys")
+
     # lambdas stored by a comprehension that use the variables that it binds, which have all changed once they're called
     def stored_lambda_warnings(code) =
         with collect_warnings() as collected:
